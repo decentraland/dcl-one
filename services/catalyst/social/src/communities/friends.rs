@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
 use crate::Address;
-use crate::comms::limits::RateLimitDecision;
 
 use super::friendship::{friendship_status, try_friendship_statuses};
 use super::http::CommError;
@@ -211,7 +210,7 @@ pub async fn list_friends(
         };
         key(a).cmp(&key(b))
     });
-    let total = friends.len() as i64;
+    let total = crate::casts::len_i64(friends.len());
     Ok(Json(FriendsResponse { friends, total }))
 }
 
@@ -301,7 +300,7 @@ pub async fn send_message(
         )
         .await?;
     let peer = parse_peer(&peer)?;
-    if state.dm_limiter.check(me.as_str()) == RateLimitDecision::Deny {
+    if !state.dm_limiter.allow(&state.pool, me.as_str()).await {
         return Err(CommError::status(
             StatusCode::TOO_MANY_REQUESTS,
             "rate limit exceeded",

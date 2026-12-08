@@ -1,20 +1,16 @@
-import {
-  AuthChain,
-  AuthIdentity,
-  AuthLinkType,
-  Authenticator
-} from '@dcl/crypto'
+import type { AuthChain, AuthIdentity } from '@dcl/crypto'
+import { AuthLinkType, Authenticator } from '@dcl/crypto'
 import { ethSign } from '@dcl/crypto/dist/crypto'
 import { hexToBytes } from 'eth-connect'
 import { createWallet } from '../../../../packages/@dcl/sdk-commands/src/logic/account'
+import type { InsightsSession } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/session'
 import {
   buildSignedFetchPayload,
   createEphemeralIdentity,
   getInsightsSessionMessage,
   createSessionFromChain,
   createSessionFromPrivateKey,
-  delegationFromLinkerChain,
-  InsightsSession
+  delegationFromLinkerChain
 } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/session'
 
 const METADATA = JSON.stringify({ sceneId: 'example.dcl.eth', realmName: 'example.dcl.eth' })

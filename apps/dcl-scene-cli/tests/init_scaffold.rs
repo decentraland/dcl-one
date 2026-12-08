@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, reason = "test support")]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -14,8 +16,10 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new(tag: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("dcl-scene-cli-initgate-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "dcl-scene-cli-initgate-{tag}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Fixture(dir)

@@ -30,7 +30,9 @@ async-compat = { workspace = true }
 strum = { workspace = true }
 strum_macros = { workspace = true }
 bevy_kira_audio = { workspace = true }
+image = { workspace = true }
 
+base64 = { workspace = true }
 hex = "0.4.3"
 smallvec = "1.11"
 rmp-serde = "1.3"

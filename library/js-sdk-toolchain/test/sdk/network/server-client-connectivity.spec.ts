@@ -1,4 +1,4 @@
-import {
+import type {
   IEngine,
   Transform,
   NetworkEntity,
@@ -6,9 +6,9 @@ import {
   SyncComponents,
   EngineInfo,
   CrdtMessage,
-  Entity,
-  Engine
+  Entity
 } from '../../../packages/@dcl/ecs/dist'
+import { Engine } from '../../../packages/@dcl/ecs/dist'
 import * as components from '../../../packages/@dcl/ecs/src/components'
 import { addSyncTransport } from '../../../packages/@dcl/sdk/network/message-bus-sync'
 import { CommsMessage, encodeString } from '../../../packages/@dcl/sdk/network/binary-message-bus'
@@ -29,9 +29,9 @@ function defineComponents(engine: IEngine) {
 
 describe('Server-Client Connectivity', () => {
   // Create 3 engines: 2 clients + 1 server
-  const clientEngineA = Engine()
-  const clientEngineB = Engine()
-  const serverEngine = Engine()
+  const clientEngineA = Engine(undefined, { authoritativePuts: true })
+  const clientEngineB = Engine(undefined, { authoritativePuts: true })
+  const serverEngine = Engine(undefined, { authoritativePuts: true })
 
   const interceptedMessages: any[] = []
 

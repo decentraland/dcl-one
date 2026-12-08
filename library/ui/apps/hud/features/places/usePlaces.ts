@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getLogin } from '@explorer-core/features/auth/sso'
+import { track } from '@explorer-core/lib/analytics'
 import {
   BROWSE_ARGS,
   fetchDestinations,
@@ -20,12 +21,15 @@ export type PlacesSort = 'most_active' | 'like_score_best' | 'created_at' | 'nam
 
 export interface UsePlaces {
   places: DiscoverPlace[]
+  total: number
   loading: boolean
   loadingMore: boolean
   hasMore: boolean
   loadMore: () => void
   retry: () => void
   error: string | null
+  /** A personal section (Favorites, My Places) is open without a signed-in account, so there is nothing to read. */
+  signedOut: boolean
   search: string
   setSearch: (s: string) => void
   category: string
@@ -36,10 +40,19 @@ export interface UsePlaces {
   setSection: (s: PlacesSection) => void
 }
 
-export function usePlaces(account?: string | null): UsePlaces {
+interface Page {
+  data: DiscoverPlace[]
+  total: number
+  more: boolean
+  signedOut?: boolean
+}
+
+export function usePlaces(account?: string | null, report = false): UsePlaces {
   const [places, setPlaces] = useState<DiscoverPlace[]>([])
+  const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [signedOut, setSignedOut] = useState(false)
   const [search, updateSearch] = useState('')
   // 'all' = no category filter; 'featured' = the curated set (only_highlighted).
   const [category, updateCategory] = useState('all')
@@ -54,6 +67,7 @@ export function usePlaces(account?: string | null): UsePlaces {
   // render that changes the query (the fetch starts in an effect after it).
   const [resultKey, setResultKey] = useState<string | null>(null)
   const rowsKey = useRef(key)
+  const reported = useRef({ search, category, sort: effectiveSort, section })
   const [hasMore, setHasMore] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const setSearch = useCallback((value: string) => updateSearch(value.trim()), [])
@@ -73,7 +87,7 @@ export function usePlaces(account?: string | null): UsePlaces {
     const categories = category === 'all' || category === 'featured' ? undefined : [category]
 
     // /destinations only orders by activity; the other sorts read the older per-type endpoints.
-    const legacySort = async (): Promise<{ data: DiscoverPlace[]; more: boolean }> => {
+    const legacySort = async (): Promise<Page> => {
       const args = { limit: BROWSE_ARGS.limit, offset, order_by: effectiveSort as PlacesOrderBy, order: 'desc' as const, search: q || undefined }
       if (q) {
         // Each source on its own: one that is down leaves the other's results, as an empty page. Both
@@ -82,16 +96,17 @@ export function usePlaces(account?: string | null): UsePlaces {
         if (ps.status === 'rejected' && ws.status === 'rejected') throw ps.reason
         const orEmpty = (r: PromiseSettledResult<PlacesResponse>): PlacesResponse => (r.status === 'fulfilled' ? r.value : { ok: false, data: [], total: 0 })
         const [p, w] = [orEmpty(ps), orEmpty(ws)]
-        return { data: [...p.data, ...w.data], more: offset + p.data.length < p.total || offset + w.data.length < w.total }
+        return { data: [...p.data, ...w.data], total: p.total + w.total, more: offset + p.data.length < p.total || offset + w.data.length < w.total }
       }
       const response = await fetchPlaces({ ...args, only_pois: category === 'featured' ? true : undefined, categories })
-      return { data: response.data, more: offset + response.data.length < response.total }
+      return { data: response.data, total: response.total, more: offset + response.data.length < response.total }
     }
 
-    const destinations = async (): Promise<{ data: DiscoverPlace[]; more: boolean }> => {
+    const destinations = async (): Promise<Page> => {
       const login = section === 'all' ? null : await getLogin()
+      // A guest has no favourites or places to read: an empty section that asks to sign in, not an error to retry.
       if (section !== 'all' && (!login || login.guest || (personalAccount != null && login.address.toLowerCase() !== personalAccount))) {
-        throw new Error(`Sign in to see ${section === 'my' ? 'your places' : 'your favourites'}.`)
+        return { data: [], total: 0, more: false, signedOut: true }
       }
       const response = await fetchDestinations({
         ...BROWSE_ARGS,
@@ -102,14 +117,28 @@ export function usePlaces(account?: string | null): UsePlaces {
         only_favorites: section === 'favourites' || undefined,
         owner: section === 'my' ? login?.address : undefined
       }, login ?? undefined)
-      return { data: response.data, more: offset + response.data.length < response.total }
+      return { data: response.data, total: response.total, more: offset + response.data.length < response.total }
     }
 
     const run = effectiveSort !== 'most_active' ? legacySort() : destinations()
 
     run
-      .then(({ data, more }) => {
+      .then(({ data, total, more, signedOut: needsSignIn = false }) => {
         if (cancelled) return
+        if (report && offset === 0 && !needsSignIn) {
+          const previous = reported.current
+          reported.current = { search: q, category, sort: effectiveSort, section }
+          if (q && previous.search !== q) track('places_searched', { results_count: total })
+          if (previous.category !== category || previous.sort !== effectiveSort || previous.section !== section) {
+            track('places_filtered', {
+              section: section === 'favourites' ? 'favorites' : section === 'my' ? 'myplaces' : effectiveSort === 'created_at' ? 'recent' : 'browse',
+              category,
+              sortBy: effectiveSort === 'most_active' ? 'mostactive' : effectiveSort === 'like_score_best' ? 'bestrated' : effectiveSort
+            })
+          }
+        }
+        setSignedOut(needsSignIn)
+        setTotal(total)
         const append = offset > 0 && rowsKey.current === key
         rowsKey.current = key
         setPlaces((previous) => append ? [...new Map([...previous, ...data].map((place) => [place.id, place])).values()] : data)
@@ -120,8 +149,10 @@ export function usePlaces(account?: string | null): UsePlaces {
       .catch((e: unknown) => {
         if (cancelled) return
         setError(e instanceof Error ? e.message : 'Failed to load places')
+        setSignedOut(false)
         if (offset === 0) {
           setPlaces([])
+          setTotal(0)
           setResultKey(key)
           setHasMore(false)
         }
@@ -131,12 +162,12 @@ export function usePlaces(account?: string | null): UsePlaces {
     return () => {
       cancelled = true
     }
-  }, [search, category, effectiveSort, section, key, offset, attempt, personalAccount])
+  }, [search, category, effectiveSort, section, key, offset, attempt, personalAccount, report])
 
   const current = resultKey === key
   const loadingMore = current && loading && offset > 0
   const loadMore = (): void => {
     if (!loading && hasMore) setPage({ key, offset: offset + BROWSE_ARGS.limit })
   }
-  return { places: current ? places : [], loading: !current || (loading && !loadingMore), loadingMore, hasMore: current && hasMore, loadMore, retry: () => setAttempt((previous) => previous + 1), error, search, setSearch, category, setCategory, sort, setSort, section, setSection }
+  return { places: current ? places : [], total: current ? total : 0, loading: !current || (loading && !loadingMore), loadingMore, hasMore: current && hasMore, loadMore, retry: () => setAttempt((previous) => previous + 1), error, signedOut: current && signedOut, search, setSearch, category, setCategory, sort, setSort, section, setSection }
 }

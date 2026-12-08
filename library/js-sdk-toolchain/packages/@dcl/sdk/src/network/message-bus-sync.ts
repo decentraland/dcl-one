@@ -31,6 +31,12 @@ const isTestEnvironment = (): boolean => {
   }
 }
 
+/**
+ * The engine is to be one built for scenes with an authoritative server, as the SDK's `engine`
+ * is (`Engine(undefined, { authoritativePuts: true })`). A plain `Engine()` passes over the
+ * server's authoritative puts, so its corrections would never be applied, and maps peers'
+ * network messages itself, which this code does outside the engine.
+ */
 export function addSyncTransport(
   engine: IEngine,
   sendBinary: (msg: SendBinaryRequest) => Promise<SendBinaryResponse>,

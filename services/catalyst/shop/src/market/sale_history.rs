@@ -20,7 +20,36 @@ pub const REPAIR_FAILURES: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterF
     Some(dcl_metrics::Unit::Count),
     &["indexer", "network"],
 );
-pub const FAMILIES: &[dcl_metrics::Descriptor] = &[REPAIR_FAILURES.descriptor];
+pub(super) const FULL_REPLAYS: dcl_metrics::CounterFamily<2> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_sales_full_replays_total",
+    "Committed sales accounting replays from the network start, by cause.",
+    Some(dcl_metrics::Unit::Count),
+    &["network", "reason"],
+);
+pub const FAMILIES: &[dcl_metrics::Descriptor] =
+    &[REPAIR_FAILURES.descriptor, FULL_REPLAYS.descriptor];
+
+/// The caller still holds the cursor in the transaction that changed its
+/// version. Compose only consecutive changes to the unacknowledged history.
+pub(super) async fn record_change(
+    conn: &mut sqlx::PgConnection,
+    indexer: &str,
+    net: ChainNet,
+    prior_epoch: Option<uuid::Uuid>,
+    through: i64,
+    hash: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(include_str!("sale_input_change.sql"))
+        .bind(indexer)
+        .bind(net.db_name())
+        .bind(prior_epoch)
+        .bind(through)
+        .bind(hash)
+        .bind(&INPUTS[..])
+        .execute(conn)
+        .await?;
+    Ok(())
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("sales history repair starting at block {from} after {requests} requests")]
@@ -30,9 +59,11 @@ pub struct RepairAttempt {
 }
 
 pub const VERSION: i32 = 1;
+// Positions in the persisted sales publication's epoch and revision arrays.
+pub(super) const INPUTS: [&str; 3] = [INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS];
 
 pub fn required(indexer: &str) -> bool {
-    matches!(indexer, INDEXER_NFT | INDEXER_SALES | INDEXER_TRADE_EVENTS)
+    INPUTS.contains(&indexer)
 }
 
 /// Reject an incomplete economic event before its block can extend verified coverage.
@@ -230,10 +261,13 @@ fn trim_for_times(window: &mut chain_walk::Window, from: u64, requests: usize) -
         .collect();
     let capacity = requests.saturating_mul(crate::chain_index::rpc::HEADER_BATCH);
     if let Some(&block) = missing.iter().nth(capacity) {
-        if block as u64 == from {
+        let Ok(block_u) = u64::try_from(block) else {
+            return false;
+        };
+        if block_u == from {
             return false;
         }
-        window.reached = block as u64 - 1;
+        window.reached = block_u - 1;
         window
             .logs
             .retain(|l| chain_walk::log_position(l).0 < block);
@@ -269,19 +303,42 @@ pub async fn repair(
     )
     .await
     {
-        let failed_requests = match error.downcast_ref::<RpcError>() {
-            Some(RpcError::Counted { requests, .. } | RpcError::Budget { requests, .. }) => {
-                *requests
-            }
-            Some(_) => 1, // A single header request.
-            None => 0,
-        };
+        let failed_requests = error.downcast_ref::<RpcError>().map_or(0, error_requests);
         return Err(error.context(RepairAttempt {
             from,
             requests: used.requests + failed_requests,
         }));
     }
     Ok(used)
+}
+
+fn error_requests(error: &RpcError) -> usize {
+    match error {
+        RpcError::Counted { requests, .. } | RpcError::Budget { requests, .. } => *requests,
+        _ => 1,
+    }
+}
+
+/// A provider may retain current chain history but lack the header before
+/// the first changed block. The ordinary replay path needs no such witness.
+pub(super) async fn read_predecessor(
+    source: &dyn LogSource,
+    owner: &Owner,
+    height: u64,
+) -> Result<(Option<String>, usize), RpcError> {
+    match source.header(height).await {
+        Ok(header) => Ok((Some(header.value.hash), header.requests)),
+        Err(RpcError::BlockUnavailable(_)) => {
+            tracing::debug!(
+                network = owner.net.db_name(),
+                indexer = owner.indexer,
+                block = height,
+                "sales input predecessor unavailable"
+            );
+            Ok((None, 1))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn repair_window(
@@ -293,7 +350,7 @@ async fn repair_window(
     (budget, chunk): (usize, &mut usize),
     used: &mut Spent,
 ) -> anyhow::Result<()> {
-    let next = from as i64;
+    let next = i64::try_from(from)?;
     let groups = groups(owner);
     let store = owner.indexer == INDEXER_SALES && owner.net == ChainNet::Matic;
     let log_cost = chain_walk::requests_for(&groups, *chunk);
@@ -306,16 +363,26 @@ async fn repair_window(
     if width == 0 {
         return Ok(());
     }
-    let upper: Option<i64> = sqlx::query_scalar(
-        "SELECT sale_repair_upper FROM shop.chain_cursor WHERE indexer=$1 AND network=$2",
+    let (upper, needs_anchor): (Option<i64>, bool) = sqlx::query_as(
+        "SELECT sale_repair_upper, EXISTS (SELECT FROM shop.sale_publication m WHERE m.network=c.network)
+            AND NOT EXISTS (SELECT FROM shop.sale_input_change p JOIN shop.sale_publication m USING(network)
+                WHERE p.network=c.network AND p.indexer=c.indexer AND p.through_block <= $3
+                AND p.through_hash IS NOT NULL AND p.end_epoch=c.sale_input_epoch AND p.end_revision=c.sale_history_revision
+                AND p.base_epoch=m.input_epochs[array_position($4::text[],c.indexer)]
+                AND p.base_revision=m.input_revisions[array_position($4::text[],c.indexer)])
+         FROM shop.chain_cursor c WHERE indexer=$1 AND network=$2",
     )
     .bind(owner.indexer)
     .bind(owner.net.db_name())
+    .bind(next - 1)
+    .bind(&INPUTS[..])
     .fetch_one(pool)
     .await?;
-    let to = anchor
-        .min(from.saturating_add(width as u64 - 1))
-        .min(upper.filter(|u| *u >= next).map_or(anchor, |u| u as u64));
+    let to = anchor.min(from.saturating_add(width as u64 - 1)).min(
+        upper
+            .filter(|u| *u >= next)
+            .map_or(anchor, |u| u64::try_from(u).unwrap_or(anchor)),
+    );
     ensure!(from <= to, "sales repair moved beyond its cursor");
     let before = source.header(anchor).await?;
     used.read(before.requests);
@@ -356,7 +423,7 @@ async fn repair_window(
             let times = source.block_times(&window.logs).await?;
             used.read(times.requests);
             block_times = times.value;
-            by_block.retain(|b, _| *b <= window.reached as i64);
+            by_block.retain(|b, _| u64::try_from(*b).map_or(true, |b| b <= window.reached));
         }
         // Keep whole blocks. A hot window can name more issuers than fit in
         // the remaining address chunks. Its suffix belongs to the next pass.
@@ -373,10 +440,11 @@ async fn repair_window(
             });
             let extra = names.iter().filter(|a| !addresses.contains(*a)).count();
             if addresses.len() + extra > max_addresses {
-                if block as u64 == from {
+                let block_u = u64::try_from(block)?;
+                if block_u == from {
                     return Ok(());
                 }
-                window.reached = block as u64 - 1;
+                window.reached = block_u - 1;
                 window
                     .logs
                     .retain(|l| chain_walk::log_position(l).0 < block);
@@ -410,9 +478,9 @@ async fn repair_window(
             };
             used.window(&issues);
             window.reached = issues.reached;
-            window
-                .logs
-                .retain(|log| chain_walk::log_position(log).0 <= issues.reached as i64);
+            window.logs.retain(|log| {
+                u64::try_from(chain_walk::log_position(log).0).map_or(true, |b| b <= issues.reached)
+            });
             window.logs.extend(issues.logs);
             window.logs.sort_by_key(chain_walk::log_position);
         }
@@ -427,6 +495,16 @@ async fn repair_window(
     }
     let times = source.block_times(&window.logs).await?;
     used.read(times.requests);
+    // Spend only spare RPC budget. The immutable block before the repaired
+    // range is bracketed by the same anchor checks as the logs. On a tight
+    // budget an earlier pending proof can still cover this later window.
+    let predecessor = if needs_anchor && from > 0 && budget.saturating_sub(used.charge) > 1 {
+        let (hash, requests) = read_predecessor(source, owner, from - 1).await?;
+        used.read(requests);
+        hash
+    } else {
+        None
+    };
     let after = source.header(anchor).await?;
     used.read(after.requests);
     ensure!(
@@ -444,6 +522,12 @@ async fn repair_window(
     }
     validate_window(ix, &window.logs, &times.value)?;
     let mut tx = pool.begin().await?;
+    // Book repair and folding share the cursor-first order. Trade-events
+    // recovery locks its event rows before the cursor.
+    let cursor_first = chain_walk::locks_cursor_before_projection_write(owner.indexer);
+    if cursor_first {
+        owner.check(&mut tx).await?;
+    }
     if owner.indexer == INDEXER_NFT {
         // An NFT write also commits its pending collection discoveries. A
         // repair of legacy orders only ever enriches the named order rows.
@@ -495,10 +579,21 @@ async fn repair_window(
           sale_covered_rewinds = reorg_rewinds, sale_dirty_from = least(sale_dirty_from,$7), sale_history_revision = sale_history_revision + 1
          WHERE indexer = $1 AND network = $2 AND last_block = $5 AND last_block_hash = $6
            AND $7 <= CASE WHEN sale_input_version = $3 AND sale_covered_rewinds = reorg_rewinds THEN coalesce(sale_verified_through + 1,start_block) ELSE start_block END")
-        .bind(owner.indexer).bind(owner.net.db_name()).bind(VERSION).bind(window.reached as i64)
-        .bind(anchor as i64).bind(hash).bind(next).execute(&mut *tx).await?.rows_affected();
+        .bind(owner.indexer).bind(owner.net.db_name()).bind(VERSION).bind(i64::try_from(window.reached)?)
+        .bind(i64::try_from(anchor)?).bind(hash).bind(next).execute(&mut *tx).await?.rows_affected();
     ensure!(count == 1, "sales repair coverage changed");
-    owner.check(&mut tx).await?;
+    record_change(
+        &mut tx,
+        owner.indexer,
+        owner.net,
+        None,
+        next - 1,
+        predecessor.as_deref(),
+    )
+    .await?;
+    if !cursor_first {
+        owner.check(&mut tx).await?;
+    }
     tx.commit().await?;
     Ok(())
 }

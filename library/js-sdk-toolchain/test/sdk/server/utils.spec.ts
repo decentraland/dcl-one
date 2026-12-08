@@ -155,7 +155,12 @@ describe('wrapSignedFetch 404 handling', () => {
 
   it('returns the status tuple for a 404 without logging an error', async () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
-    mockSignedFetch.mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found', body: '{"error":"Not Found"}' })
+    mockSignedFetch.mockResolvedValue({
+      ok: false,
+      status: 404,
+      statusText: 'Not Found',
+      body: '{"error":"Not Found"}'
+    })
 
     const [error, data, status] = await wrapSignedFetch({ url: 'https://storage.test/values/missing-key' })
 

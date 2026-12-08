@@ -1,3 +1,11 @@
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -111,6 +119,8 @@ async fn fake_transak() -> (String, Shared) {
                     "transactionHash": "0xabc",
                     "walletAddress": wallet,
                     "isNFTOrder": false,
+                    "cryptoAmount": 512.5,
+                    "network": "polygon",
                     "fiatAmount": 25,
                     "email": "jane.doe@example.com",
                     "paymentOptionId": "credit_debit_card",
@@ -414,6 +424,8 @@ async fn the_order_read_answers_its_wallet_the_fields_clients_read() {
                 "walletAddress": address().to_uppercase().replacen("0X", "0x", 1),
                 "errorMessage": null,
                 "isNFTOrder": false,
+                "cryptoAmount": 512.5,
+                "network": "polygon",
             },
         }}),
         "projected: no payment or personal field"

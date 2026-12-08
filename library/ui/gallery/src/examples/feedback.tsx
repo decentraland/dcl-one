@@ -1,11 +1,15 @@
-import { useRef, useState } from 'react'
+import { useContext, useRef, useState } from 'react'
 import {
+  GeneralEthereum,
   Button,
   ConnectionStatus,
   CountBadge,
+  EventEntry,
+  eventEntryBadge,
   ItemLabel,
   Modal,
   ModalActions,
+  ModalBackdrop,
   ModalCard,
   ModalShell,
   ModalTitle,
@@ -26,8 +30,12 @@ import {
   VoiceBars,
   DclLogo,
   MaskIcon,
-  ScrollThumb
+  ScrollThumb,
+  type ScrollThumbProps,
+  StarWalletIcon,
+  textClasses
 } from '@dcl/one-ui'
+import { EmbeddedCanvas } from '../embedded'
 import type { GalleryEntry } from '../registry'
 import { covers, people } from './data'
 import layout from './layout.module.css'
@@ -55,9 +63,11 @@ type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions'> & {
   actions?: readonly string[]
 }
 
-// A dialog is rendered only while it is open; the trigger opens it again after it closes.
+// A dialog is rendered only while it is open; the trigger opens it again after it closes. Inside the Showcase it
+// starts closed: opening on load would take the reviewer's focus partway down the page.
 function ModalDemo({ open: initiallyOpen = false, trigger, actions, ...props }: ModalDemoProps) {
-  const [open, setOpen] = useState(initiallyOpen)
+  const embedded = useContext(EmbeddedCanvas)
+  const [open, setOpen] = useState(initiallyOpen && !embedded)
   const close = () => setOpen(false)
   return (
     <>
@@ -81,6 +91,68 @@ function ModalDemo({ open: initiallyOpen = false, trigger, actions, ...props }: 
         />
       ) : null}
     </>
+  )
+}
+
+// A detail cover draws its own visible title; the dialog's hidden title names it.
+function DetailCover({ title, src }: { title: string; src: string }) {
+  return (
+    <div style={{ position: 'relative', aspectRatio: '880 / 449' }}>
+      <img
+        src={src}
+        alt=""
+        style={{
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover'
+        }}
+      />
+      <p
+        aria-hidden="true"
+        className={textClasses.heading3}
+        style={{ position: 'absolute', left: 32, bottom: 24, margin: 0 }}
+      >
+        {title}
+      </p>
+    </div>
+  )
+}
+
+function DetailBody() {
+  return (
+    <p className={textClasses.bodyMd} style={{ margin: 0, padding: 32 }}>
+      What to expect: music, games and friends until the sun goes down.
+    </p>
+  )
+}
+
+// The backdrop is fixed over its host's screen: here a box stands in for the screen (it contains fixed content), so
+// the example is drawn in place. The HUD's popup layer owns the focus, Escape and what a press on the scrim does.
+function ModalBackdropDemo({ tone }: { tone?: 'dim' | 'deep' }) {
+  return (
+    <div className={layout.screen}>
+      <ModalBackdrop tone={tone}>
+        <div className={layout.hudHost}>
+          <ModalShell
+            title="Report submitted"
+            ariaLabel="Report submitted"
+            modal={false}
+            width={320}
+            onClose={() => {}}
+            actionsAlign="end"
+            actions={
+              <Button appearance="hud" size="sm">
+                OK
+              </Button>
+            }
+          >
+            Thanks for helping keep Decentraland safe.
+          </ModalShell>
+        </div>
+      </ModalBackdrop>
+    </div>
   )
 }
 
@@ -112,11 +184,64 @@ function ToastDemo({ variant }: { variant: ToastVariant }) {
 
 export const feedbackEntries: GalleryEntry[] = [
   {
+    name: 'EventEntry',
+    group: 'Feedback',
+    components: ['EventEntry'],
+    summary:
+      'An event notification with Web panel, Explorer panel and floating Explorer appearances.',
+    examples: [
+      {
+        id: 'web',
+        title: 'Unread Web notification',
+        render: () => (
+          <EventEntry
+            variant="web"
+            title="The Art Bazaar is live!"
+            description="The community event has started."
+            time="Now"
+            unread
+            badge={eventEntryBadge('events_started')}
+          />
+        )
+      },
+      {
+        id: 'explorer',
+        title: 'Read Explorer notification',
+        render: () => (
+          <EventEntry
+            variant="explorer"
+            title="The Art Bazaar is live!"
+            description="The community event has started."
+            time="Now"
+            unread={false}
+            badge={eventEntryBadge('events_started')}
+          />
+        )
+      },
+      {
+        id: 'floating',
+        title: 'Floating Explorer notification',
+        render: () => (
+          <EventEntry
+            variant="floating"
+            title="The Art Bazaar is live!"
+            description="The community event has started."
+            time="Now"
+            badge={eventEntryBadge('events_started')}
+            openLabel="The Art Bazaar is live!. The community event has started."
+            onOpen={() => undefined}
+            onDismiss={() => undefined}
+          />
+        )
+      }
+    ]
+  },
+  {
     name: 'ModalCard',
     group: 'Feedback',
     summary:
-      "The Explorer HUD's dialog card and its parts: a title, a body and a row of actions. Its host owns the backdrop and the focus.",
-    components: ['ModalCard', 'ModalTitle', 'ModalActions', 'ModalShell'],
+      "The Explorer HUD's dialog card and its parts: a title, a body and a row of actions, and the backdrop a host opens it on. Its host owns the focus and Escape.",
+    components: ['ModalCard', 'ModalTitle', 'ModalActions', 'ModalShell', 'ModalBackdrop'],
     examples: [
       {
         id: 'shell',
@@ -188,6 +313,17 @@ export const feedbackEntries: GalleryEntry[] = [
             </ModalCard>
           </div>
         )
+      },
+      {
+        id: 'backdrop',
+        title:
+          'ModalBackdrop: the blurred scrim over a screen, with the card centred and scaled in',
+        render: () => <ModalBackdropDemo />
+      },
+      {
+        id: 'backdrop-deep',
+        title: 'ModalBackdrop, deep: darker and not blurred',
+        render: () => <ModalBackdropDemo tone="deep" />
       }
     ]
   },
@@ -226,6 +362,99 @@ export const feedbackEntries: GalleryEntry[] = [
             titleHidden
             image={<img src={covers.festival} alt="Festival stage" />}
           />
+        )
+      },
+      {
+        id: 'drawer',
+        title: 'Drawer layout: a side panel at the right edge',
+        render: () => (
+          <ModalDemo
+            trigger="Open drawer"
+            layout="drawer"
+            title="Filters"
+            closeLabel="Close filters"
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              Category
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'titled',
+        title: 'Titled layout: the web modal with its title bar (Figma web-modal)',
+        render: () => (
+          <ModalDemo
+            trigger="Open titled dialog"
+            layout="titled"
+            title="Buy MANA"
+            actions={['Close', 'Continue']}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              MANA is Decentraland&apos;s cryptocurrency, used to purchase LAND, NAMEs and other
+              items in the Shop.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'titled-subtitle',
+        title: 'Titled layout with a subtitle line in the bar (the balance)',
+        render: () => (
+          <ModalDemo
+            trigger="Open titled dialog with a subtitle"
+            layout="titled"
+            title="Buy pepeargento.dcl.eth"
+            subtitle="My Credits Balance: 9 Credits"
+            actions={['Cancel', 'Continue']}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              Please confirm your NAME.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'detail',
+        title: 'Detail layout: an 880px card under an edge-to-edge cover',
+        render: () => (
+          <ModalDemo
+            trigger="Open detail dialog"
+            layout="detail"
+            title="Sunset party"
+            image={<DetailCover title="Sunset party" src={covers.festival} />}
+          >
+            <DetailBody />
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'scene',
+        title: 'Scene layout: the place card on the scene gradient',
+        render: () => (
+          <ModalDemo
+            trigger="Open scene dialog"
+            layout="scene"
+            title="Genesis Plaza"
+            image={<DetailCover title="Genesis Plaza" src={covers.plaza} />}
+          >
+            <DetailBody />
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'scene-page',
+        title: "Scene layout as a page's own content: in the page flow below 600px",
+        render: () => (
+          <ModalDemo
+            trigger="Open page card"
+            layout="scene"
+            pageContent
+            title="Genesis Plaza"
+            image={<DetailCover title="Genesis Plaza" src={covers.plaza} />}
+          >
+            <DetailBody />
+          </ModalDemo>
         )
       },
       {
@@ -320,6 +549,32 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'dark-bold',
+        title: 'Dark bold surface with a rounded pointer, kept on the anchor near the window edge',
+        render: () => (
+          <div className={`${layout.row} ${layout.tooltipRoom}`}>
+            {(['top', 'right', 'bottom', 'left'] as const).map((side) => (
+              <Tooltip key={side} portal label={`On the ${side}`} side={side} surface="dark-bold">
+                <Button size="md" variant="secondary">
+                  {side}
+                </Button>
+              </Tooltip>
+            ))}
+            <Tooltip
+              keepInViewport
+              side="top"
+              maxWidth={240}
+              surface="dark-bold"
+              label="Shifted inside the window, its pointer stays on the anchor."
+            >
+              <Button size="md" variant="secondary">
+                edge
+              </Button>
+            </Tooltip>
+          </div>
+        )
+      },
+      {
         id: 'rich',
         title: 'Rich content in a portal',
         render: () => (
@@ -384,6 +639,11 @@ export const feedbackEntries: GalleryEntry[] = [
     components: ['Spinner'],
     examples: [
       { id: 'light', title: 'Light (dark surface)', render: () => <Spinner variant="light" /> },
+      {
+        id: 'light-64',
+        title: 'Light, 64px (a processing modal)',
+        render: () => <Spinner variant="light" size={64} />
+      },
       {
         id: 'thin',
         title: 'Thin, sized (Explorer HUD)',
@@ -455,6 +715,20 @@ export const feedbackEntries: GalleryEntry[] = [
       'A centred icon, title and subtitle with optional actions, for an empty or failed surface.',
     components: ['EmptyState'],
     examples: [
+      {
+        id: 'large',
+        title: "The design system's large empty state: a 96px icon wash and a 48px action",
+        render: () => (
+          <EmptyState
+            size="lg"
+            iconWash
+            icon={<span aria-hidden="true">♡</span>}
+            title="Nothing saved yet"
+            subtitle="Tap the heart on any item to save it here and find it later."
+            actions={[{ label: 'EXPLORE THE SHOP', onClick: () => {} }]}
+          />
+        )
+      },
       {
         id: 'variants',
         title: 'Inline, an error with an action, and a card with two actions',
@@ -586,6 +860,27 @@ export const feedbackEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'StarWalletIcon',
+    group: 'Feedback',
+    summary:
+      'The outlined wallet with a star shown when a page needs a connected wallet. It takes the text colour.',
+    components: ['StarWalletIcon'],
+    examples: [
+      {
+        id: 'colours',
+        title: 'In the default and the brand text colour',
+        render: () => (
+          <div className={layout.row}>
+            <StarWalletIcon />
+            <span style={{ color: 'var(--dcl-brand-ruby)', display: 'inline-flex' }}>
+              <StarWalletIcon />
+            </span>
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'ScrollThumb',
     group: 'Feedback',
     summary: 'A pill that follows a scroller whose own scrollbar is hidden.',
@@ -593,12 +888,13 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'tones',
-        title: 'Outline, dark and solid, beside a list that scrolls',
+        title: 'Outline, dark, solid and web, beside a list that scrolls',
         render: () => (
           <div className={layout.row}>
             <ScrollThumbExample tone="outline" />
             <ScrollThumbExample tone="dark" />
             <ScrollThumbExample tone="solid" />
+            <ScrollThumbExample tone="web" />
           </div>
         )
       }
@@ -610,6 +906,21 @@ export const feedbackEntries: GalleryEntry[] = [
     summary: 'A short status or attribute label; some variants take a count.',
     components: ['Tag'],
     examples: [
+      {
+        id: 'label',
+        title: 'Label: the generic tag on the light, dark and no surface',
+        render: () => (
+          <div className={layout.row}>
+            <Tag variant="label">Processing</Tag>
+            <Tag variant="label" container="dark">
+              Processing
+            </Tag>
+            <Tag variant="label" container="none" emphasis="secondary">
+              Pending
+            </Tag>
+          </div>
+        )
+      },
       {
         id: 'defaults',
         title: 'Variants with their default text',
@@ -632,10 +943,47 @@ export const feedbackEntries: GalleryEntry[] = [
               main
             </Tag>
             <Tag variant="location">Genesis Plaza</Tag>
+            <Tag variant="location" appearance="overlay">
+              134, -95
+            </Tag>
+            <Tag variant="item" icon={<GeneralEthereum />}>
+              Ethereum
+            </Tag>
             <Tag variant="role">Member</Tag>
             <Tag variant="role" appearance="emphasized">
               Owner
             </Tag>
+          </div>
+        )
+      },
+      {
+        id: 'category',
+        title: 'Category pills: the category colours, and the large pill on brand colours',
+        note: 'The medium pill is 24px high, 26px from 1024px wide.',
+        render: () => (
+          <div className={layout.stack}>
+            <div className={layout.row}>
+              <Tag variant="category" tone="updates">
+                Announcements
+              </Tag>
+              <Tag variant="category" tone="communities">
+                Community Highlights
+              </Tag>
+              <Tag variant="category" tone="about">
+                About Decentraland
+              </Tag>
+            </div>
+            <div className={layout.row}>
+              <Tag variant="category" size="lg" tone="ruby">
+                Announcements
+              </Tag>
+              <Tag variant="category" size="lg" tone="violet">
+                Platform
+              </Tag>
+              <Tag variant="category" size="lg" tone="orange">
+                Community
+              </Tag>
+            </div>
           </div>
         )
       }
@@ -784,6 +1132,26 @@ export const feedbackEntries: GalleryEntry[] = [
             <ProfilePic name={people.grace.name} size={32} status="away" />
           </div>
         )
+      },
+      {
+        id: 'gradient',
+        title: 'Without the ring at 56px, and the brand gradient fallback',
+        note: 'Initials show on the gradient from 48px up; the smaller discs stay blank beside a visible name.',
+        render: () => (
+          <div className={layout.row}>
+            <ProfilePic
+              name="Ada"
+              alt=""
+              src={people.ada.picture}
+              size={56}
+              ring={false}
+              fallback="gradient"
+            />
+            <ProfilePic name={people.grace.name} size={56} ring={false} fallback="gradient" />
+            <ProfilePic name={people.grace.name} alt="" size={28} fallback="gradient" />
+            <ProfilePic name="Ada" alt="" src={people.ada.picture} size={28} fallback="gradient" />
+          </div>
+        )
       }
     ]
   }
@@ -793,7 +1161,7 @@ export const feedbackEntries: GalleryEntry[] = [
 const MASK_EXAMPLE =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23fff' d='M12 2l3 7 7 .6-5.3 4.6 1.6 7L12 17.5 5.7 21.2l1.6-7L2 9.6l7-.6z'/%3E%3C/svg%3E"
 
-function ScrollThumbExample({ tone }: { tone: 'outline' | 'dark' | 'solid' }) {
+function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone']> }) {
   const scroller = useRef<HTMLDivElement>(null)
   return (
     <div style={{ position: 'relative', width: 140, height: 120 }}>

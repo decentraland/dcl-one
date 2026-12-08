@@ -83,8 +83,9 @@ again with a fresh generation, without limit. A stack started before this policy
 - `mirror` (default) mirrors catalogues hourly and reads content and worlds through on a miss; places, worlds and events answer 503 until their first pass.
 - `WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS` trusts the upstream's deployer list; it is not verification.
 - Deployments answer 503 except profiles (`SERVE_UNSYNCED_DEPLOY_TYPES=profile`); nothing is written upstream.
-- `offline` (`FOUNDATION_DEV_PROFILE=offline`) starts empty for local deployments.
-- `testnet` (`FOUNDATION_DEV_PROFILE=testnet`) mirrors the Shop's catalogue and order book from Decentraland's testnet (.zone, Amoy and Sepolia) and settles on Amoy, for [`tooling/shop-trade-journey`](../tooling/shop-trade-journey/README.md). Start it in its own worktree: a stack holding data of another profile refuses to switch to it, and a testnet stack refuses `trades-snapshot`. Credits settle through dcl-one's own CreditsManager on Amoy with mock card top-ups (the Shop refuses the shared upstream one); the stack signs them only when `.cache/dev/credits-signer.key` holds a key with that contract's signer role. Without `.cache/dev/relayer.key` the relay forwards to the .zone transactions API and refuses that manager itself (the published contract list doesn't carry it), so a credits purchase is a transaction the wallet pays gas for and in-app wallets can't buy with Credits on this profile. With a testnet-only key there, funded with Amoy POL, the relay admits the bundled list's `amoy` entry, which carries the manager, and the stack signs and pays every relayed transaction itself, on Amoy only (capped at 200 gwei per gas, and at 100 free calls a day: approvals, cancels, anything that is no sale or credits spend, except `createOrder` on the legacy Marketplace contracts, which it refuses). Elsewhere the key does little on Amoy, where the node knows no Decentraland MANA or store contracts: `/v1/payments/config` names it as `payTo` but answers disabled, the broker buy refuses the chain, and the escrow release and reclaim also need an admin token and `LANDILER_ESCROW_ADDRESS`, which this profile doesn't set. Sales and credits purchases are bounded only per address, so a testnet stack refuses to start with a relayer key behind `FOUNDATION_DEV_PUBLIC_ORIGIN`: return it to loopback (`foundation-dev origin local`) or remove the key.
+- `offline` (`FOUNDATION_DEV_PROFILE=offline`) starts empty for local deployments. It runs no collections mirror, so the `/create` builder's draft routes answer 503 on it; `mirror` and `testnet` serve them once the first Polygon collections pass completes.
+- On `mirror` and `testnet`, `/create`'s builder reads its network's Polygon RPC (`BUILDER_POLYGON_RPC_URL`), and once the stack is up `foundation-dev` asks the node for the base avatar wearables, which read-through copies from `SYNC_SOURCE` within a few minutes; until then `/create`'s base wearable pickers are empty. Browse at `127.0.0.1` or `localhost` alike: the page takes the token metadata base from the node's `/about`.
+- `testnet` (`FOUNDATION_DEV_PROFILE=testnet`) mirrors the Shop's catalogue and order book from Decentraland's testnet (.zone, Amoy and Sepolia) and settles on Amoy, for [`tooling/shop-trade-journey`](../tooling/shop-trade-journey/README.md). Start it in its own worktree: a stack holding data of another profile refuses to switch to it, and a testnet stack refuses `trades-snapshot`. Credits settle through dcl-one's own CreditsManager on Amoy with mock card top-ups (the Shop refuses the shared upstream one); the stack signs them only when `.cache/dev/credits-signer.key` holds a key with that contract's signer role. Without `.cache/dev/relayer.key` the relay forwards to the .zone transactions API and refuses that manager itself (the published contract list doesn't carry it), so a credits purchase is a transaction the wallet pays gas for and in-app wallets can't buy with Credits on this profile. With a testnet-only key there, funded with Amoy POL, the relay admits the bundled list's `amoy` entry, which carries the manager, and the stack signs and pays every relayed transaction itself, on Amoy only (capped at 200 gwei per gas, and at 100 free calls a day: approvals, cancels, anything that is no sale or credits spend, except `createOrder` on the legacy Marketplace contracts, which it refuses). Elsewhere the key does little on Amoy, where the node knows no Decentraland MANA or store contracts: `/v1/payments/config` names it as `payTo` but answers disabled. Sales and credits purchases are bounded only per address, so a testnet stack refuses to start with a relayer key behind `FOUNDATION_DEV_PUBLIC_ORIGIN`: return it to loopback (`foundation-dev origin local`) or remove the key.
 - Never delete `.cache/dev` to fix a migration failure.
 - Keep `settings.json` with the database; without it startup refuses to create credentials.
 - Use Linux for exact `en_US.utf8` collation comparisons.
@@ -94,8 +95,8 @@ again with a fresh generation, without limit. A stack started before this policy
 dcl-one still reads these Decentraland-operated services. Each row is temporary until its exit criteria are met. Hosts are `*.decentraland.org` unless a row says otherwise, and the repo records no upstream owner for any of them.
 
 How the host is chosen:
-- **Catalyst:** `NODE_POSTURE=mirror` expands every row of `services/catalyst/config/src/posture.rs` (`ROWS`) to its Decentraland host. `island` and `journey` leave them empty. The repo does not record which posture each deployment runs, so a "mirror" row is production traffic only where a deployment runs that posture. The `mirror` dev profile sets the same values through `tooling/dev.py` (`runtime_env()`). The `offline` profile (used by CI's `dev-smoke.sh`) sets none.
-- **Sites and ui3:** they reach the node through `CATALYST_URL` or the page origin, and the gateway serves the node's prefixes (`infra/gateway/routes.nix`, `root-aliases.nix`). Only the rows below leave that path.
+- **Catalyst:** `NODE_POSTURE=mirror` expands every row of `services/catalyst/config/src/posture.rs` (`ROWS`) to its Decentraland host. `island` and `journey` leave them empty. The repo does not record which posture each deployment runs, so a "mirror" row is production traffic only where a deployment runs that posture. The `mirror` dev profile sets its own values through `tooling/dev.py` (`runtime_env()`). On mainnet it keeps the collections mirrors and all three subgraph URLs on, unlike the posture's defaults. The `offline` profile (used by CI's `dev-smoke.sh`) sets none.
+- **Sites and the `/play` web host:** they reach the node through `CATALYST_URL` or the page origin, and the gateway serves the node's prefixes (`infra/gateway/routes.nix`, `root-aliases.nix`). Only the rows below leave that path.
 
 Status values:
 - **production:** deployed code calls the host by default;
@@ -108,10 +109,9 @@ Status values:
 | Content peers `peer`, `peer-eu1` (`/content`: `/snapshots`, `/pointer-changes`, `/entities/active`, `/contents/{hash}`). `SYNC_SOURCE` (`DCL_PEERS` in `posture.rs`), `READ_THROUGH_ENABLED`, `SYNC_FROM_DAO`. Status: mirror | `services/catalyst/content/src/sync/`, `content/src/read_through.rs` | `@decentraland/apis` | No target yet: this is how the local content area is filled |
 | Chain RPC `rpc` (`/mainnet`, `/sepolia`, `/polygon`, `/amoy`, JSON-RPC). `ETH_RPC_URL`, `RPC_ENDPOINT_POLYGON`. When unset, defaults to `rpc.decentraland.org/<chain>?project=dcl-one` (`config/src/config.rs`, `default_rpc_urls`) under mirror or no posture. Status: production | `content/src/sync/worker.rs`, `content/src/validator/`, `land-authz/src/`, `shop/src/{evm,mana,market,coupons}/`, `builder/src/handlers/publication.rs`, `src/index.rs` | `@decentraland/apis` | No target yet |
 | RPC relay upstreams `rpc` (`RPC_UPSTREAM_{MAINNET,ETHEREUM,SEPOLIA,POLYGON,MATIC,AMOY}`); the OpenSea resolver's RPC legs reuse them. Status: mirror | `src/ops/rpc/routes.rs`, `explore/src/opensea.rs` | `@decentraland/apis` | No target yet |
-| Shop checkout RPC `rpc` (`/polygon`, `/mainnet`, `/amoy`, `/sepolia`). `DEFAULT_RPC`, overridden by `VITE_SHOP_RPC_*` (no deployment sets it), or in tests and local builds only by `window.__SHOP_CHAIN__.rpc` (`apps/ui3/src/shop/pageOverride.ts`). The market reader uses `rpc/amoy` only on Amoy. Status: production (browser) | `apps/ui3/src/shop/checkout/chain/config.ts`, `chain/rpc.ts`, `checkout/lib/authorizations.ts`; `apps/ui3/src/shop/market/lib/rpc.ts` | `@decentraland/web-applications` | Reads go through the node's relay (`${catalystBase()}/rpc/<network>`, as `apps/ui3/src/shop/land/evm.ts` already does), served by `services/catalyst/src/ops/rpc/` |
+| Shop checkout RPC `rpc` (`/polygon`, `/mainnet`, `/amoy`, `/sepolia`). `DEFAULT_RPC`, overridden by `VITE_SHOP_RPC_*` (no deployment sets it), or in tests and local builds only by `window.__SHOP_CHAIN__.rpc` (`pageOverride` in `library/web-core/shop-chain-env.ts`). The market reader uses `rpc/amoy` only on Amoy. Status: production (browser) | `library/ui/apps/shop/checkout/chain/config.ts`, `chain/rpc.ts`, `checkout/lib/authorizations.ts`; `apps/sites/src/features/shop/market/lib/rpc.ts` | `@decentraland/web-applications` | Reads go through the node's relay (`${catalystBase()}/rpc/<network>`, as `library/ui/apps/shop/land/evm.ts` already does), served by `services/catalyst/src/ops/rpc/` |
 | Feature flags `feature-flags` (`/dapps.json`, and `/builder.json` for the creators pages, Referer `FEATURE_FLAGS_ORIGIN`), read for the browser through `/internal/feature-flags`. Sites: `FEATURE_FLAGS_URL`, default `https://feature-flags.decentraland.org`. Shop browser fallback: `FLAGS_SERVICE`. Catalyst: `FF_URL`, `SHOP_FEATURE_FLAGS_URL` (mirror). Status: production | `apps/sites/src/data/lib/feature-flags.server.ts`, `auth/sign-in-flags.server.ts`; `library/shop/discovery/lib/rolloutFlags.ts`; `services/catalyst/social/src/communities/features.rs`, `shop/src/market/features.rs` | `@decentraland/web-applications`, `@decentraland/apis` | Sites and Shop read the node's `GET /feature-flags/<app>.json` (`services/catalyst/explore/src/api/feature_flags.rs`), which mirrors the document and applies local overrides |
 | Explorer download counts (the `explorer-alpha-downloads.json` shape). Read only when the deployment sets `DOWNLOAD_COUNTS_URL`; a 2 s deadline, then the last total; with no total the home page shows "+400K". Status: production | `apps/sites/src/data/lib/download/counts.server.ts` | `@decentraland/web-applications` | No target yet |
-| Editor-scene realm `peer` (`/content`, `/lambdas`, `/bff`). The static realm JSON advertises them as `publicUrl`. Status: production (`/editor-scene/about`) | `apps/sites/src/data/editor-scene/editor-scene-realm.json`, `apps/sites/src/routes/routes/editor-scene.EditorScene.about.ts` | `@decentraland/web-applications` | No target yet. The node serves `/content` and `/lambdas` itself |
 | Places `places` (`/api/places`, `/api/worlds`). `PLACES_UPSTREAM_URL`, `WORLDS_UPSTREAM_URL`. Status: mirror | `services/catalyst/explore/src/places/mirror.rs` | `@decentraland/apis` | No target yet |
 | Events `events` (`/api/events`, `/api/events/{id}`). `EVENTS_UPSTREAM_URL`. Status: mirror | `explore/src/events/mirror.rs` | `@decentraland/apis` | `EVENTS_MIRROR_ADOPT` adopts the mirrored rows as local once the old service stops ([explore API parity ADR](adr/2026-11-05-explore-api-parity-contract.md)) |
 | Event posters `events-assets-099ac00` (`/poster/{file}`, `/poster-vertical/{file}`). `EVENTS_POSTER_UPSTREAM_URL`. Status: mirror | `explore/src/api/posters.rs` | `@decentraland/apis` | With a rewrite domain, event records use the node's `/events-assets-099ac00/poster/{file}` and `/events-assets-099ac00/poster-vertical/{file}` paths. A cache miss reads the poster from the upstream bucket. |
@@ -124,25 +124,26 @@ Status values:
 | Asset-bundle CDN `ab-cdn` (`/{key}`). `ABGEN_UPSTREAM_AB_CDN`. Status: mirror | `explore/src/api/ab_cdn.rs` | `@decentraland/apis` | Empty: every object comes from this node's cache and abgen (`config/src/explore.rs`) |
 | Imposter CDN `bevy-imposters.dclregenesislabs.xyz` (`/imposters/realms/{realm}/{level}/{x},{y}.{crc}.zip`). `BVIMPOSTERS_UPSTREAM_URL`, `BVIMPOSTERS_UPSTREAM_REALM`. Status: mirror | `explore/src/imposters/mod.rs` | `@decentraland/apis` | Temporary. Removed once bake-on-miss (`BVIMPOSTERS_BAKE_ENABLED`) runs with the `impost` renderer shipped in the node (#1711) |
 | Marketplace trades `marketplace-api` (`/v1/trades`, `/v1/trades/{id}`). `TRADES_SYNC_UPSTREAM_URL`. Status: mirror | `services/catalyst/shop/src/market/trades.rs` | `@decentraland/apis` | The node becomes the system of record for trades and `TRADES_SYNC_UPSTREAM_URL` is blanked ([trades and relay cutover](#trades-and-relay-cutover)) |
+| Creator coupons `marketplace-api` (`/v3/catalog/unified?discounted=true&listingType=primary`: the coupons its discounted listings carry). `COUPONS_SYNC_UPSTREAM_URL`, the API's base (the path is appended), e.g. `https://marketplace-api.decentraland.org`; the import also needs `DATA_WRITES_ENABLED` and a `TRADE_RPC_URLS` entry for the coupon's chain. Each coupon is verified as `POST /v1/coupons` verifies one before it is stored, and only what its signature covers is stored. Status: opt-in, no posture or dev profile sets it | `services/catalyst/shop/src/coupons/sync.rs` | `@decentraland/apis` | Creators sign their coupons on this node and `COUPONS_SYNC_UPSTREAM_URL` is blanked |
 | Meta-transaction relay forward `transactions-api` (`/v1/transactions`), used when the relay has no signer of its own. `TRANSACTIONS_UPSTREAM_URL`; a Polygon mainnet relay (`COLLECTIONS_CHAIN_ID=137`) refuses to start with it. The `testnet` dev profile sets it. Status: testnet only | `services/catalyst/shop/src/evm/` | `@decentraland/apis` | Mainnet relays sign with their own relayer ([trades and relay cutover](#trades-and-relay-cutover)); the testnet profile forwards until the testnet API retires |
-| Subgraphs `subgraph` (`collections-ethereum-mainnet`, `collections-matic-mainnet`, `marketplace`). `ETH_COLLECTIONS_SUBGRAPH_URL`, `MATIC_COLLECTIONS_SUBGRAPH_URL`, `MARKETPLACE_SUBGRAPH_URL` (not set in dev). Status: mirror | `chain-index/src/graph.rs`, `builder/src/onchain.rs` | `@decentraland/apis` | LAND permissions read the land-authz index alone (no land-manager subgraph); LAND listings read the marketplace indexes once they are published (`config/src/shop.rs`); DCL NAMEs read the nft index on a node that walks it (`chain-index/src/names.rs`); collections still use the subgraphs |
-| Third Party Registry (Polygon mainnet). `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` is on under the mirror posture. | `shop/src/market/third_party_registry.rs`, `shop/src/market/third_party.rs` | `@decentraland/apis`, `/create` | The local index supplies approved providers and on-chain slot counts. When indexed reads are unavailable, the existing provider routes can use `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL`. Testnet mirrors supply the Polygon registry subgraph by default. Builder still accounts for pending item reservations. |
+| Subgraphs `subgraph` (`collections-ethereum-mainnet`, `collections-matic-mainnet`, `marketplace`, `tpr-matic-mainnet`). `ETH_COLLECTIONS_SUBGRAPH_URL`, `MATIC_COLLECTIONS_SUBGRAPH_URL`, `MARKETPLACE_SUBGRAPH_URL`, `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` (not set in dev). The mainnet mirror posture leaves `MARKETPLACE_SUBGRAPH_URL` unset and keeps the two collections subgraphs for the lambdas catalogue's fallback; testnets keep all of them; each stays a settable fallback. Status: mirror | `chain-index/src/graph.rs` | `@decentraland/apis` | LAND permissions read the land-authz index alone (no land-manager subgraph); LAND listings read the marketplace indexes once they are published (`config/src/shop.rs`); DCL NAMEs read the nft index on a node that walks it (`chain-index/src/names.rs`); the catalogue reads the collections index on the node's Polygon chain (mainnet or Amoy) and on Ethereum mainnet, the curation committee and queue read the node's committee and collections indexes (`builder/src/committee.rs`, `builder/src/onchain.rs`; `MARKETPLACE_COMMITTEE_INDEX_ENABLED` is on unless turned off, and off under the `island` and `journey` postures), and the Builder reads no subgraph: the third-party registry comes from the node's registry index on every chain (`builder/src/third_parties.rs`) and the rarities from the rarities-with-oracle contract (`builder/src/rarities.rs`) |
+| Third Party Registry (the node's Polygon chain). `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` is on under the mirror posture. | `shop/src/market/third_party_registry.rs`, `shop/src/market/third_party.rs` | `@decentraland/apis`, `/create` | The local index supplies approved providers and on-chain slot counts to every provider route, to the third-party wearables of a holder and to the Builder, on whichever Polygon chain the node indexes; they read no registry subgraph and answer 503 while the index has no current publication. Builder still accounts for pending item reservations. |
 | NFT worker `nfts` (`/wallets/{owner}/networks/{network}/nfts`). `NFT_WORKER_BASE_URL`; mirror refuses to start without it. Status: mirror | `shop/src/market/third_party.rs` | `@decentraland/apis` | No target yet. When it is unset, holdings are read over JSON-RPC |
 | OpenSea fallback `opensea` (`/api/v2/chain/{chain}/contract/{contract}/nfts/{id}`). `OPENSEA_FALLBACK_URL`. Status: mirror | `explore/src/opensea.rs` | `@decentraland/apis` | No target yet |
-| Profile images `profile-images` (`/entities/{entity}/{face,body}.png`). `PROFILE_IMAGES_ORIGIN_URL`, the last resort behind the local renderer. Status: mirror | `social/src/profile_images/origin.rs` | `@decentraland/apis` | No target yet |
+| Profile images `profile-images` (`/entities/{entity}/{face,body}.png`). `PROFILE_IMAGES_ORIGIN_URL`, asked before the `catalyst profile-images` worker draws. Status: mirror | `social/src/profile_images/origin.rs` | `@decentraland/apis` | No target yet |
 | Media convert remote sources: mirrored place and event images on the peers' `/content/contents/...`. `MEDIA_CONVERT_REMOTE_SOURCES`. Status: mirror | `social/src/media/` | `@decentraland/apis` | No target yet |
-| Foundation Builder `builder-api` (`/v1/collections`, `/v1/items`, `/v1/itemCurations`, `/v1/thirdParties`, publication writes). Catalyst verify: `BUILDER_FOUNDATION_URL` (mirror). Status: mirror | `services/catalyst/builder/src/linked_publication_review.rs` | `@decentraland/apis` | No target yet. The node's `/builder-api` does not replace Foundation curation |
-| Builder storage `builder-api` (`/v1/storage/contents/{hash}`) and `builder-items` (`/{hash}`). `BUILDER_ASSET_PACKS_BUCKET_URL`, `BUILDER_CONTENT_BUCKET_URL`. Status: dev-only | `services/catalyst/builder/src/catalog.rs`, `tooling/dev.py` | `@decentraland/apis` | No target yet |
-| Creators builder-api (browser) `builder-api` (`/v1/collections`, `/v1/items`, `/v1/curations`, `/v1/thirdParties`, `/v1/committee`, `/v1/rarities`, `/v1/storage/contents/{hash}`), signed with the visitor's identity. `BUILDER_SERVER_URL` in the creators environment files. Status: production (browser) | `apps/sites/src/data/lib/creators/builder/`, `config/env/` | `@decentraland/web-applications` | Each creators flow moves to the node's builder service (`services/catalyst/builder`) once it implements that flow's endpoints |
+| Creators builder-api (browser) `builder-api` (`/v1/collections`, `/v1/items`, `/v1/curations`, `/v1/thirdParties`, `/v1/committee`, `/v1/rarities`, `/v1/storage/contents/{hash}`), signed with the visitor's identity. The node serving the page (`/builder-api/v1` on the page's node base: on localhost the dev server's proxy to the local node); on a Decentraland host, `BUILDER_SERVER_URL` in the creators environment files. The node's credits (`/credits`) are read from the page's own origin on every host, and a publication fee is offered in credits only where that origin's node also serves the builder: on a Decentraland host the drafts live in the environment's builder, which the node cannot co-sign a call for, so the fee is paid in MANA there. The `wearable-preview` iframe reads a published item's stored files itself; Chrome's Local Network Access blocks it from reaching a builder on this machine or a private address unless the page delegates the permission, so the iframe is given `local-network-access` (and `local-network`, `loopback-network`) only when the builder's host is local. Status: production (browser) | `apps/sites/src/data/lib/creators/builder/`, `config/env/` | `@decentraland/web-applications` | Each creators flow moves to the node's builder service (`services/catalyst/builder`) once it implements that flow's endpoints |
 | Creators chain and relayer: `rpc` (`/polygon`, `/amoy`, `/mainnet`, `/sepolia`) and `transactions-api` (`/v1/transactions`, gasless writes for a wallet off Polygon and for email and social accounts). `RPC_URL`, `MATIC_RPC_URL`, `TRANSACTIONS_API_URL`. Status: production (browser) | `apps/sites/src/data/lib/creators/auth/`, `chain/` | `@decentraland/web-applications` | No target yet |
-| Creators sales and credits: `marketplace-api` (`/v1/trades`, `/v1/items`, `/v1/coupons`, `/v3/catalog/unified`) and `credits` (`/users/{address}/credits`, `/credits/orders`, publication authorization, `/status` for the server clock). `MARKETPLACE_SERVER_URL`, `CREDITS_SERVER_URL`. Status: production (browser) | `apps/sites/src/data/lib/creators/` (`trades.ts`, `listings.ts`, `coupons.ts`, `credits.ts`, `creditPacks.ts`, `auth/serverClock.ts`) | `@decentraland/web-applications` | No target yet |
+| Creators sales: `marketplace-api` (`/v1/trades`, `/v1/items`, `/v1/coupons`, `/v3/catalog/unified`). `MARKETPLACE_SERVER_URL`. Status: production (browser) | `apps/sites/src/data/lib/creators/` (`trades.ts`, `listings.ts`, `coupons.ts`) | `@decentraland/web-applications` | No target yet |
+| Creators credits and the signing clock: the node's `/credits` (`/users/{address}/credits`, `/credits/packs`, `/credits/orders`, `/credits/authorize-publication`) and, for its clock, `/lambdas/status`: the node's own on its hosts, the environment peer's on a Decentraland host, since that is who checks the signature there. The fee's CreditsManager is the one the Shop settles through: the registry deployment of the network the creators environment names (`MATIC_CHAIN_ID`: Polygon on production and staging, Amoy on development), replaced by `VITE_SHOP_CREDITS_MANAGER` where the build names its own for the chain in `VITE_SHOP_CHAIN_ID` (`image-sites-polygon-credits`). A node whose `CREDITS_MANAGER_CONTRACT` is another one answers 503 and the fee is paid in MANA. A publication fee is offered in credits only off Decentraland's hosts, where the same node holds the draft. Status: served by the node | `apps/sites/src/data/lib/creators/` (`credits.ts`, `creditPacks.ts`, `auth/serverClock.ts`), `services/catalyst/shop/src/credits/` | `@decentraland/web-applications` | Done: `CREDITS_SERVER_URL` is gone; credits pay a publication once the node serving the page also serves its builder |
 | Creators content, previews and friends: `peer` (`/lambdas/profiles`, `/lambdas/collections/wearables`, `POST /content/entities` for approved items), `wearable-preview` (the item preview iframe), `rpc-social-service-ea` (friends, WebSocket) and `cms-api` (the campaign tag hint). `PEER_URL`, `WEARABLE_PREVIEW_URL`, `SOCIAL_RPC_URL`, `CMS_API_URL`. Status: production (browser) | `apps/sites/src/data/lib/creators/` (`catalyst.ts`, `friends.ts`, `campaign.ts`), `features/creators/components/WearablePreview/` | `@decentraland/web-applications` | No target yet |
 | Testnet upstreams: `contracts` (`/addresses.json`), `transactions-api.decentraland.zone` (`/v1/transactions`), and the `.zone` peer, marketplace and subgraphs of the `testnet` profile. Status: dev-only | `tooling/dev.py` (`testnet_env()`); `shop/src/evm/mod.rs`, `shop/src/evm/upstream.rs` | `@decentraland/infra`, `@decentraland/apis` | No target yet |
-| Shop CMS images `cms-images`. Active only when `VITE_SHOP_CMS_URL`, `_SPACE_ID`, `_ENVIRONMENT` and `_ADMIN_ENTRY` (or `__SHOP_CMS__`) are all set; nothing sets them. Status: inactive by default | `apps/ui3/src/shop/discovery/lib/contentful.ts` | `@decentraland/web-applications` | No target yet |
-| `/play` HUD services (realm provider, peer, places, events, map, marketplace, social, notifications and the rest). The HUD defaults to this deployment's gateway (`GATEWAY_PREFIXES`). It reaches `.org` or `.zone` only on a Decentraland origin, with the trusted `?baseDomain=`, or without `__DCL_PUBLIC__` (standalone). Status: inactive by default | `apps/ui3/src/play/lib/baseDomain.ts` | `@decentraland/web-applications` | Already served by the gateway prefixes; the exit is removing the `.org`/`.zone` fallback |
-| Scene editor host: `worlds-content-server`, comms gatekeeper, storage and multiplayer on `.org` or `.zone`, and `creators-data` (`/v2`). Offered only on loopback, or on Decentraland hosts with `editor-features=experimental`. Status: dev-only on dcl-one deployments | `apps/ui3/src/play/features/editorHost/source.ts`, `editorHost/config.ts` | `@decentraland/web-applications` | No target yet. The node has `/worlds-content-server`, `/comms-gatekeeper` and `/world-storage`, but no document moves the editor host to them |
-| `@dcl/sdk-commands`: `peer` and `peer.decentraland.zone` (`/lambdas/contracts/servers`, `/content/entities/active`, `POST /content/entities`), `quests`, `feature-flags.decentraland.zone`, `rpc/mainnet`. `DCL_CATALYST` (default `https://peer.decentraland.org`), others hardcoded. Status: production (creator CLI) | `library/js-sdk-toolchain/packages/@dcl/sdk-commands/src/` | `@decentraland/infra` | `apps/dcl-scene-cli` replaces the package; no per-endpoint target |
+| Shop CMS images `cms-images`. Active only when `VITE_SHOP_CMS_URL`, `_SPACE_ID`, `_ENVIRONMENT` and `_ADMIN_ENTRY` (or `__SHOP_CMS__`) are all set; nothing sets them. Status: inactive by default | `library/web-core/shop-campaign.ts` | `@decentraland/web-applications` | No target yet |
+| `/play` HUD services (realm provider, peer, places, events, map, marketplace, social, notifications and the rest). The HUD defaults to this deployment's gateway (`GATEWAY_PREFIXES`). It reaches `.org` or `.zone` only on a Decentraland origin, with the trusted `?baseDomain=`, or without `__DCL_PUBLIC__` (standalone). Status: inactive by default | `apps/bevy-explorer/src/play/lib/baseDomain.ts` | `@decentraland/web-applications` | Already served by the gateway prefixes; the exit is removing the `.org`/`.zone` fallback |
+| Scene editor host: `worlds-content-server`, comms gatekeeper, storage and multiplayer on `.org` or `.zone`, and `creators-data` (`/v2`). Offered only on loopback, or on Decentraland hosts with `editor-features=experimental`. Status: dev-only on dcl-one deployments | `library/explorer-core/features/editorHost/source.ts`, `editorHost/config.ts` | `@decentraland/web-applications` | No target yet. The node has `/worlds-content-server`, `/comms-gatekeeper` and `/world-storage`, but no document moves the editor host to them |
+| `@dcl/sdk-commands`: `peer` and `peer.decentraland.zone` (`/lambdas/contracts/servers`, `/content/entities/active`, `POST /content/entities`), `feature-flags.decentraland.zone`, `rpc/mainnet`. `DCL_CATALYST` (default `https://peer.decentraland.org`), others hardcoded. Status: production (creator CLI) | `library/js-sdk-toolchain/packages/@dcl/sdk-commands/src/` | `@decentraland/infra` | `apps/dcl-scene-cli` replaces the package; no per-endpoint target |
 | Bevy Explorer E2E against `decentraland.zone` and `peer.decentraland.zone`. `vars.DCL_E2E_BASE_DOMAIN`, `vars.DCL_E2E_REALM`. Runs on the `ci:e2e` label, nightly or by hand. Status: CI-only | `.github/workflows/bevy-explorer-e2e.yml`, `apps/bevy-explorer/e2e/driver/target.ts` | `@decentraland/client` | No target yet |
+| Bevy Explorer loading-time check against the live web client: `decentraland.org` (`/play`) and `realm-provider-ea.decentraland.org` (`/main`). `DCL_E2E_WEB_URL`, `DCL_E2E_BASE_DOMAIN`, `DCL_E2E_REALM`. Runs three times a day or by hand while the `BEVY_EXPLORER_LOADING_TIME` repository variable is `true`, off by default. Status: CI-only | `.github/workflows/bevy-explorer-loading-time.yml`, `apps/bevy-explorer/e2e/scripts/loading-time.ts` | `@decentraland/client` | No target yet |
 | Shop parity and trade journey harnesses: they record live traffic to the Shop's services and use `rpc` (`/mainnet`, `/amoy`, `/sepolia`). Run by hand; CI runs only their offline tests. Status: dev-only | `tooling/shop-parity/lib/services.mts`, `lib/session.mts`, `tooling/shop-trade-journey/lib/wallet.mts` | `@decentraland/web-applications` | No target yet |
 
 Not listed: human links, canonical and sitemap URLs, URLs written into responses that the node does not fetch, mocks and fixtures, and third-party services (CoinGecko, publicnode, thirdweb, Segment and others).
@@ -160,14 +161,57 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    The check runs at every start, whether or not the relay is used: a build that carries it refuses to start the
    whole node while the variable is set. From here on, the node pays the relayed gas. Set `RELAYER_MAX_FEE_PER_GAS_WEI`
    and `MAX_GAS_PRICE_ALLOWED_IN_WEI`, without which the direct signer is uncapped, and alert on the relayer
-   account's balance.
+   account's balance. The relay first uses the enabled `dapps-max-gas-price-allowed` variant's wei
+   payload (a decimal string) from Shop's live `SHOP_FEATURE_FLAGS_*` snapshot. When the
+   flag is off or absent, the variant is not enabled, or the variant has no payload value, it uses
+   `MAX_GAS_PRICE_ALLOWED_IN_WEI`. A present payload value that is not a wei amount refuses relay requests
+   with 503. The snapshot's existing refresh, local override and stale-answer rules apply. The network-gas
+   ceiling is separate from the direct signer's signed fee cap.
+
+   Creator setup calls pass the network-gas ceiling: `createCollection` on the chain's CollectionManager
+   naming its CollectionFactoryV3, MANA `approve` of that CollectionManager, and `setMinters` granting or revoking
+   the CollectionStore minter permission on a catalogued collection running recorded collection code. Calls
+   are recognized from the signed inner call on Polygon and Amoy; anything else keeps the ceiling. Signature
+   verification, the contract allowlist, the wallet quota, simulation and the direct signer's fee cap
+   (`RELAYER_MAX_FEE_PER_GAS_WEI`) still apply to them.
+
+   Simulation uses the broadcaster captured for dispatch: the direct signer's address or the configured
+   OZ relayer's address (`GET /api/v1/relayers/{id}`). The OZ address is cached for five minutes and
+   concurrent requests share one read. A failed read reuses the last address read and is not repeated
+   for five seconds; with no address ever read the request is refused before quota. Testnet upstream
+   forwarding leaves broadcaster simulation to that server.
+
+   Both relay mounts share one process-local limit of `RATE_LIMIT_MAX_REQUESTS` (30) requests per client in
+   a fixed `RATE_LIMIT_WINDOW_MS` (60000) window; both must be positive integers. A refused request gets
+   `Retry-After` in whole seconds, rounded up. IPv6 clients are grouped by /64. A client is a public socket
+   peer, or the public `X-Real-IP` of a peer in `HTTP_TRUSTED_PROXY_CIDRS`. A request from an unlisted
+   private or loopback peer, or one whose trusted proxy forwards no address or a private one, names no
+   client and is not burst-limited; the first request without a distinct public client address logs one
+   warning naming `HTTP_TRUSTED_PROXY_CIDRS`. Windows start when the relay state is created; replicas have
+   independent limits. This is separate from the atomic per-wallet daily quota. Exhausted authenticated
+   wallets are refused before gas reads and simulation, with the reservation still enforcing the quota
+   under concurrency.
+
+   A signature matching the preceding or following nonce is still refused with `code=invalid_transaction`
+   and `reason=stale_meta_transaction_nonce`, plus decimal `expectedNonce` and `signedNonce`. Other invalid
+   signatures receive no nonce-race reason. `not_sent=true` remains the retry-safety signal; a throttled
+   named approval request omits it because that request's earlier relay outcome has not been read.
+   See [relay metrics](../services/catalyst/docs/metrics/relay.md) for operational signals.
+
+
+   Collection admission reads the dynamic `shop.collections` catalogue in Catalyst's PostgreSQL
+   (`DATABASE_URL`). The collections index folds chain events into that catalogue; where the mirror owns
+   it, the mirror refreshes it from the configured collections subgraph. Publication means the index has
+   exposed a consistent processed snapshot, tracked in `shop.collection_projection` and `shop.chain_cursor`,
+   not that the catalogue is a file or frozen. The relay checks this readiness, membership and recognized
+   collection code; a new collection becomes eligible once the owning source has processed it. The separate
+   configured contract-address list (`CONTRACT_ADDRESSES_URL` or the bundled JSON) is another admission path.
 2. Deploy a build that stores each V3 trade's digest (`shop.trades.trade_digest`) and run `catalyst schema migrate`.
    Every route that lists, prices or reports trade status waits for the trade-events index to be current on both
    networks (`MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED`).
 3. Open local writes (`DATA_WRITES_ENABLED=true`). This is the node's data-plane write switch, not a trades switch.
-   Besides the trades and coupons signed into the node, it opens the relay (`POST /v1/transactions`), broker, escrow
-   and checkout, rentals listings, the presence archive, lists and picks, cancellations, moderation, outfits and
-   subscriptions. The trades mirror keeps copying marketplace-server's trades meanwhile, and a trade signed into
+   Besides the trades and coupons signed into the node, it opens the relay (`POST /v1/transactions`), NAME custody,
+   rentals listings, the presence archive, lists and picks, cancellations, moderation, outfits and subscriptions. The trades mirror keeps copying marketplace-server's trades meanwhile, and a trade signed into
    either side is served.
 4. Freeze marketplace-server's trade writes and record the moment as T (UTC). Point every client's `POST /v1/trades`
    at the node and stop marketplace-server from accepting new trades.
@@ -202,12 +246,47 @@ Rollback:
 
 ```sh
 gh auth login   # import CI artifacts, or build locally:
-make bevy-web && python3 tooling/fetch-play.py --from-build apps/bevy-explorer/dist/web
+nix develop .#wasm --command make bevy-web && python3 tooling/fetch-play.py --from-build apps/bevy-explorer/dist/web
 gh workflow run bevy-explorer-ci.yml --ref main   # no matching or expired artifact
 ```
 
 See [production rules](../infra/containers/README.md#sites-explorer-build-input).
+`/play` runs the movement scene the imported build carries (`/play/movement-scene/`), with no
+fallback to the world: if the imported build has no `movement-scene/`, that path answers 404 and
+the player cannot move. Import a current build again with either command above.
 `/play/app.html?mock=1` runs the HUD without the WebGPU engine.
+
+### A scene as its owner
+
+Preview refuses the signed requests of the admin tools (Cast, Stream, admins and bans). To try them,
+publish the scene to the stack as the personal world of a throwaway owner and enter it in `/play`:
+
+1. Start the stack with `FOUNDATION_DEV_PROFILE=offline`, set `"personal_worlds": 5` in
+   `.cache/dev/settings.json`, then `foundation-dev down` and `up`.
+2. Import a web build of this checkout, as above, so `/play` runs the engine under test.
+3. Build the scene (`npm install`, `npx sdk-commands build`, or a flag below) and publish it:
+
+```sh
+pnpm --dir apps/sites drive:scene-world --scene <scene folder> [--checkout-sdk | --checkout-builder] [--drive < commands.txt]
+```
+
+Without a flag the command publishes the bundle already in the scene folder.
+`--checkout-sdk` builds a copy under `.cache/dev/scene-world/` with `library/js-sdk-toolchain`'s
+packages (`make install build` there first) and the scene's own `npx sdk-commands build`.
+`--checkout-builder` builds that copy with this checkout's `dcl-scene-cli` instead (`cargo build
+--release --locked -p dcl-scene-cli` in `services/catalyst`, then `init --node-modules-only` when the
+copy's vendored packages are missing or out of date, and `build --built-in`), and prints which binary
+built it; use it to try a change to `apps/dcl-scene-cli`, `library/dcl-scene-build` or
+`library/dcl-scene-authoring` in the game. `DCL_SCENE_CLI` names another binary, which may predate
+the checkout; a `dcl-scene-cli` on the PATH is never used. A scene without `@dcl/sdk-commands` or
+`@dcl/hashing` in its `node_modules` is then published with the checkout's, built by `make install
+build` in `library/js-sdk-toolchain`. The two flags exclude each other. The owner's key stays in
+`.cache/dev/scene-owner.json` for a week. The command waits until the gatekeeper names the owner an admin and prints the world and
+its `/play` URL. A page opened before a new deploy keeps the old scene id, which the admin check
+refuses, so open a new one. `--drive` opens that URL in Chrome through
+`local-harness/web-driver`, signs in as the owner with `/hud_login` and runs the commands on stdin:
+console commands (`/click_at`, `/media_state`), `sleep <seconds>`, `screenshot <file>` and `log`, one
+JSON line each. A scene's video host must be in its `scene.json` `allowedMediaHostnames`.
 
 ## Serving over HTTPS
 
@@ -233,10 +312,10 @@ own). Without them it presents its self-signed certificate for the host, and
 client) dial ENet on UDP 7777 of `pulse-server.<base domain>`, so Pulse also
 listens there on every interface; point that name at the machine. `pulse_enet_port`
 in the settings moves it for a second stack on the machine. `foundation-dev env` adds
-`FOUNDATION_DEV_PUBLIC_URL`. The API trusts the forwarded client address from
-the front, its loopback peer (`HTTP_TRUSTED_PROXY_CIDRS`, see
-[the gateway](../infra/gateway/README.md)), so the `/contents` rate limit and the
-deploy and referral quotas count per client; a front that drops
+`FOUNDATION_DEV_PUBLIC_URL`. The API trusts the forwarded client address and
+`x-original-path` from the front, its loopback peer (`HTTP_TRUSTED_PROXY_CIDRS`, see
+[the gateway](../infra/gateway/README.md)), so the `/contents` rate limit, the
+transaction relay's burst limit and the deploy and referral quotas count per client; a front that drops
 `X-Forwarded-For` leaves every client sharing one bucket.
 
 ## Validation
@@ -249,6 +328,17 @@ nix develop --command bash tooling/dev-test.sh [rust|e2e]   # rust: PostgreSQL o
 Run both in a fresh checkout. `python3 tooling/ci-local.py run [REV]` checks a commit
 (default `HEAD`) locally, with the checks its changes since `origin/main` select (images
 need Linux or `CI_LOCAL_IMAGES=1`).
+
+`python3 tooling/ci-local.py install` makes ci-local's pre-commit and pre-push checks the
+git hooks of every worktree. Each run uses the `tooling/ci-local.py` its worktree has checked
+out, so a commit or push on another branch, a fork's included, runs that branch's version.
+pre-push also builds and runs the code of each commit it pushes, refs you never checked out
+included, so review a fork's commits before you push them, or push with `CI_LOCAL_SKIP=1`.
+`CI_LOCAL_SKIP=1` skips the checks; a push then still uploads its Git LFS objects, which
+`--no-verify` skips too. Afterwards `git lfs install` stops at the existing pre-push, so the
+README's `git lfs install --local && git lfs pull` never pulls: run `git lfs pull` on its
+own, and avoid `git lfs update --force`, which puts back the plain LFS hook. To uninstall,
+delete `.git/hooks/pre-commit` and `.git/hooks/pre-push`, then run `git lfs update`.
 
 CI runs the Rust suites in `nix develop .#ci`: the toolchain, the services the tests
 start and the build tools, without the web and media tools.
@@ -321,10 +411,11 @@ the API and gives each unchanged file the time it had in that build
 (`tooling/cargo-mtimes.py`), so Cargo compiles only the crates that a changed
 file reaches.
 
-Linux jobs run on `ubuntu-26.04` unless they compile the explorer or uuav natively or
-test what they compiled. Those run on `ubuntu-24.04`, the image the uuav binaries lock
-records. The headless server package for Linux and the headless smoke test build on
-`ubuntu-22.04`, so that package needs glibc 2.35 or newer. macOS jobs run on `macos-15`,
+Linux jobs run on `ubuntu-26.04` unless they compile the explorer natively or test what
+they compiled. Those run on `ubuntu-24.04`. The uuav runtime set is a Nix build, so its
+libraries do not come from the runner image; its macOS leg runs on `macos-26`. The headless
+server packages for Linux and the headless smoke test build on
+`ubuntu-22.04` (ARM64 on `ubuntu-22.04-arm`), so those packages need glibc 2.35 or newer. macOS jobs run on `macos-15`,
 Windows jobs on `windows-2025`; `xlarge` and `16core` where the explorer's test suite and
 headless packages need them. The Creator Hub jobs that hold a write permission or a secret
 keep `ubuntu-latest`, `macos-latest` and `windows-latest`. Its other Linux jobs run on
@@ -363,8 +454,9 @@ below the limit that the step names: the delete takes one to two minutes.
 
 `BEVY_E2E_WINDOWS_RUNNER` stays the separate switch for the GPU scenarios job, the one
 privileged job on a variable because GitHub hosts no such machine; its runner must serve no
-`RUNNER_*` label. The benchmark legs keep their laptop labels from
-`tooling/benchmark-inputs.py`. The job that holds the UI library's Figma file key (`key-scan`
+`RUNNER_*` label. Benchmark laptop registration and job scheduling belong to
+`decentraland/performance-testing`. When remote benchmarking is enabled, dcl-one automatically submits eligible builds of PRs labelled `performance-suite` (a temporary limit, until the laptops can take every Explorer PR) through the
+[GitHub App dispatcher](../.github/workflows/bevy-explorer-benchmark-dispatch.yml). The job that holds the UI library's Figma file key (`key-scan`
 in `ui-library-key-scan.yml`) follows the same rule under its own check, the key reader
 policy (`library/ui/figma/test/workflows.test.ts`).
 
@@ -372,19 +464,20 @@ policy (`library/ui/figma/test/workflows.test.ts`).
 | --- | --- | ---: | --- |
 | `RUNNER_LINUX_X86_UBUNTU_22_04` | `ubuntu-22.04` | 1 | bevy-explorer-headless-build |
 | `RUNNER_LINUX_X86_UBUNTU_22_04_16CORE` | `ubuntu-22.04-16core` | 1 | bevy-explorer-ci |
-| `RUNNER_LINUX_X86_UBUNTU_24_04` | `ubuntu-24.04` | 5 | bevy-explorer-ci, bevy-explorer-scenes, creator-hub-e2e, uuav-native, uuav-verify |
+| `RUNNER_LINUX_X86_UBUNTU_24_04` | `ubuntu-24.04` | 4 | bevy-explorer-ci (2), bevy-explorer-scenes, creator-hub-e2e |
 | `RUNNER_LINUX_X86_UBUNTU_24_04_16CORE` | `ubuntu-24.04-16core` | 3 | bevy-explorer-ci (3) |
-| `RUNNER_LINUX_X86` | `ubuntu-26.04` | 49 | apis-sites-compile (2), apis-sites-images (4), bevy-explorer-benchmark (2), bevy-explorer-ci (4), bevy-explorer-ci-status (3), bevy-explorer-e2e, bevy-explorer-headless, bevy-explorer-images (2), bevy-explorer-scenes, creator-hub-asset-packs (2), creator-hub-build, creator-hub-ci (2), creator-hub-inspector, creator-hub-lint, creator-hub-tests, creator-hub-typechecking, development (6), gateway-images, protocol, sdk (2), sdk-release (1), social-captures, social-voice-release, structure (2), ui-library (2), uuav-native (2), uuav-verify |
-| `RUNNER_LINUX_ARM` | `ubuntu-26.04-arm` | 4 | apis-sites-compile, apis-sites-images, bevy-explorer-images, gateway-images |
-| `RUNNER_WINDOWS` | `windows-2025` | 3 | bevy-explorer-e2e, uuav-native, uuav-verify |
+| `RUNNER_LINUX_X86` | `ubuntu-26.04` | 57 | apis-sites-compile (2), apis-sites-images (4), bevy-explorer-ci (6), bevy-explorer-ci-status (3), bevy-explorer-e2e, bevy-explorer-headless, bevy-explorer-images (2), bevy-explorer-scenes, cast-presenter, creator-hub-asset-packs (2), creator-hub-build, creator-hub-ci, creator-hub-inspector, creator-hub-lint, creator-hub-tests, creator-hub-typechecking, development (7), gateway-images, message-router, multiplayer-images (2), protocol, rust-deps, scene-insights-images (2), scene-supervisor-images, sdk (3), sdk-release, social-captures, social-voice-release, structure (2), ui-library (3), uuav |
+| `RUNNER_LINUX_ARM_UBUNTU_22_04` | `ubuntu-22.04-arm` | 1 | bevy-explorer-headless-build |
+| `RUNNER_LINUX_ARM` | `ubuntu-26.04-arm` | 7 | apis-sites-compile, apis-sites-images, bevy-explorer-images, gateway-images, multiplayer-images, scene-insights-images, scene-supervisor-images |
+| `RUNNER_WINDOWS` | `windows-2025` | 2 | bevy-explorer-e2e, uuav |
 | `RUNNER_WINDOWS_16CORE` | `windows-2025-16core` | 2 | bevy-explorer-ci, bevy-explorer-headless-build |
-| `RUNNER_MACOS` | `macos-15` | 5 | development (3), uuav-native, uuav-verify |
+| `RUNNER_MACOS` | `macos-15` | 3 | development (3) |
 | `RUNNER_MACOS_XLARGE` | `macos-15-xlarge` | 2 | bevy-explorer-ci, bevy-explorer-headless-build |
 
 A runner named by a variable with an Ubuntu version in its name must run that version: the
-explorer and uuav binaries built there need at least the glibc of the build host, so a newer
-host raises the floor above 2.35 for the Linux headless package and above 2.39 for the
-binaries built on Ubuntu 24.04.
+explorer binaries built there need at least the glibc of the build host, so a newer host
+raises the floor above 2.35 for the Linux headless package and above 2.39 for the binaries
+built on Ubuntu 24.04.
 
 ```bash
 gh variable set RUNNER_LINUX_X86 --body my-linux-runner

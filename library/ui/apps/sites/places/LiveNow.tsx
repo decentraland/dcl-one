@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
-import { Button } from '../shared/Button/Button'
-import { LiveEventCardSlot } from './cards/LiveEventCardSlot'
+import { Button } from '../../../components/Button/Button'
+import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
+import { PlaceCardSlot } from './cards/PlaceCardSlot'
 import type { PlaceCardData, PlaceCardHandlers, PlaceCardLabels } from './cards/types'
 import styles from './LiveNow.module.css'
 
@@ -111,7 +112,15 @@ function useRailEdges(count: number) {
  * it overflows) and one card per swipe on phones (dots); it moves to the design system's
  * multi-item carousel once there is one.
  */
-function LiveNow({ title, cards, labels, cardLabels, onOpen, onJumpIn }: LiveNowProps) {
+function LiveNow({
+  title,
+  cards,
+  labels,
+  cardLabels,
+  onOpen,
+  onJumpIn,
+  renderActions
+}: LiveNowProps) {
   const titleId = useId()
   const { rail, edges, active } = useRailEdges(cards.length)
 
@@ -153,6 +162,7 @@ function LiveNow({ title, cards, labels, cardLabels, onOpen, onJumpIn }: LiveNow
           <>
             <div className={`${styles.arrow} ${styles.arrowStart}`}>
               <Button
+                size="lg"
                 variant="quaternary"
                 aria-label={labels.previous}
                 disabled={!edges.left}
@@ -163,6 +173,7 @@ function LiveNow({ title, cards, labels, cardLabels, onOpen, onJumpIn }: LiveNow
             </div>
             <div className={`${styles.arrow} ${styles.arrowEnd}`}>
               <Button
+                size="lg"
                 variant="quaternary"
                 aria-label={labels.next}
                 disabled={!edges.right}
@@ -175,31 +186,26 @@ function LiveNow({ title, cards, labels, cardLabels, onOpen, onJumpIn }: LiveNow
         ) : null}
         <ul ref={rail} className={styles.rail}>
           {cards.map((card) => (
-            <li key={card.id} className={styles.slide}>
-              <LiveEventCardSlot
-                card={card}
-                labels={cardLabels}
-                onOpen={onOpen}
-                onJumpIn={onJumpIn}
-              />
-            </li>
+            <PlaceCardSlot
+              key={card.id}
+              listItemClassName={styles.slide}
+              card={card}
+              labels={cardLabels}
+              onOpen={onOpen}
+              onJumpIn={onJumpIn}
+              renderActions={renderActions}
+            />
           ))}
         </ul>
       </div>
-      {cards.length > 1 ? (
-        <div className={styles.dots}>
-          {cards.map((card, index) => (
-            <button
-              key={card.id}
-              type="button"
-              className={index === active ? `${styles.dot} ${styles.dotActive}` : styles.dot}
-              aria-label={labels.goTo(index + 1, card.title)}
-              aria-current={index === active ? 'true' : undefined}
-              onClick={() => goTo(index)}
-            />
-          ))}
-        </div>
-      ) : null}
+      <PaginationDots
+        appearance="lobby"
+        className={styles.dots}
+        count={cards.length}
+        current={active}
+        onSelect={goTo}
+        pageLabel={(page) => labels.goTo(page, cards[page - 1]?.title ?? '')}
+      />
     </section>
   )
 }

@@ -240,13 +240,27 @@ impl ContractsComponent {
             .fetch_one(&self.pool)
             .await?;
         let state = NetworkState::from_row(&row)?;
-        match state.owned_verdict(self.chain_id as i64, Purpose::Authorize, Utc::now()) {
+        match state.owned_verdict(
+            crate::types::chain_id_column(self.chain_id)?,
+            Purpose::Authorize,
+            Utc::now(),
+        ) {
             Some(Err(why)) => return Ok(Catalogued::IndexRefused(why)),
             Some(Ok(_)) => {}
             None if state.collections_pass.is_none() => return Ok(Catalogued::MirrorUnready),
             None => {}
         }
         Ok(Catalogued::Known(row.get("found")))
+    }
+
+    /// Whether `address` is a catalogued collection running recorded
+    /// Decentraland code; an address only on the allowlist is not.
+    pub async fn is_collection(&self, address: &str) -> Result<bool, ApiError> {
+        let addr = address.trim().to_lowercase();
+        Ok(matches!(
+            self.mirror_membership(&addr).await?,
+            Catalogued::Known(true)
+        ) && self.runs_collection_code(&addr).await?)
     }
 
     /// Whether a mirrored collection is a factory proxy over recorded
@@ -282,6 +296,7 @@ impl ContractsComponent {
             anchor = %anchor.map(|a| format!("{a:#x}")).unwrap_or_else(|| "not a proxy".into()),
             "economy: the collections mirror lists an address that does not run Decentraland collection code"
         );
+        super::metrics::validation("untrusted_collection_code");
         Ok(false)
     }
 
@@ -299,6 +314,12 @@ impl ContractsComponent {
     }
 
     async fn fetch_whitelist(&self) -> Result<Arc<Vec<String>>, ApiError> {
+        let result = self.read_whitelist().await;
+        super::metrics::refresh("address_list", result.is_ok());
+        result
+    }
+
+    async fn read_whitelist(&self) -> Result<Arc<Vec<String>>, ApiError> {
         let Some(url) = self.addresses_url.as_deref() else {
             let json: Value = serde_json::from_slice(ADDRESSES_JSON)
                 .map_err(|e| ApiError::Internal(format!("addresses.json: {e}")))?;
@@ -353,6 +374,12 @@ pub async fn addresses_document() -> impl axum::response::IntoResponse {
     )
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "test support"
+)]
 #[cfg(test)]
 mod tests {
     use super::*;

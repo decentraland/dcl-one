@@ -9,8 +9,6 @@ use std::{
 
 use alloy_core::primitives::Address;
 use bevy::{
-    color::palettes,
-    math::DVec3,
     pbr::CascadeShadowConfig,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -373,6 +371,10 @@ pub fn avatar_tilt_quat(pitch_deg: f32, roll_deg: f32) -> bevy::math::Quat {
     )
 }
 
+/// A triggered emote's crossfade: the full-body one when nothing asks for another (and for a
+/// scene's one that no `Duration` holds), and the upper-body one, in and out.
+pub const EMOTE_TRANSITION_SECONDS: f32 = 0.2;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SceneDrivenAnimationRequest {
     // scene-relative path (e.g. "assets/walk.glb") — used for feedback to the controlling
@@ -399,6 +401,37 @@ pub struct SceneDrivenAnimationRequest {
     // The scene is a startup portable, as the movement scene is, so the clip's file name says the
     // avatar's motion (`ClipMotion::of_clip`). False for remote requests.
     pub movement_scene: bool,
+}
+
+/// The request as this client plays it, wherever it came from (a scene, another player), and as
+/// it goes out to other players.
+impl SceneDrivenAnimationRequest {
+    /// The full-body transition time as a `Duration` holds it: a negative one cuts, and NaN, an
+    /// infinite one or one too long to hold take the default; the rest is kept.
+    pub fn usable_transition_seconds(&self) -> f32 {
+        let seconds = self.transition_seconds;
+        if seconds < 0.0 {
+            0.0
+        } else if std::time::Duration::try_from_secs_f32(seconds).is_ok() {
+            seconds
+        } else {
+            EMOTE_TRANSITION_SECONDS
+        }
+    }
+
+    /// The speed: NaN or an infinite one plays at 1, as a clip with no speed does.
+    pub fn usable_speed(&self) -> f32 {
+        if self.speed.is_finite() {
+            self.speed
+        } else {
+            1.0
+        }
+    }
+
+    /// The seek, in seconds: a NaN or negative one is the top.
+    pub fn usable_seek(&self) -> Option<f32> {
+        self.seek.map(|seek| if seek >= 0.0 { seek } else { 0.0 })
+    }
 }
 
 // Current scene-driven animation playback state, written by `play_current_emote` in
@@ -470,11 +503,30 @@ pub struct SceneDrivenAnimationFeedbackState {
 /// `PBVirtualCamera.fov` default, per the proto definition.
 pub const PLAYER_CAMERA_FOV: f32 = std::f32::consts::PI / 3.0;
 
+/// The player camera's zoom level. The wheel steps between the three; there is no zoom within one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraZoomLevel {
+    FirstPerson,
+    #[default]
+    ThirdPerson,
+    Drone,
+}
+
+/// Which shoulder the third-person and drone cameras look over while the cursor is locked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraShoulder {
+    #[default]
+    Right,
+    Left,
+}
+
 // main camera entity
 #[derive(Component)]
 pub struct PrimaryCamera {
     // settings
-    pub distance: f32,
+    /// The player's own zoom level; a scene's override wins while it is set.
+    pub level: CameraZoomLevel,
+    pub shoulder: CameraShoulder,
     pub sensitivity: f32,
     // impl details (todo: move to separate private struct)
     pub initialized: bool,
@@ -496,20 +548,22 @@ pub enum CameraView {
 }
 
 impl PrimaryCamera {
-    /// The camera is in first person when it is this close behind the player.
-    pub const FIRST_PERSON_DISTANCE: f32 = 0.05;
+    /// The zoom level in effect: a scene's override wins over the player's own. None while a
+    /// scene's cinematic camera has the view.
+    pub fn level_in_effect(&self) -> Option<CameraZoomLevel> {
+        match self.scene_override {
+            Some(CameraOverride::Cinematic(_)) => None,
+            Some(CameraOverride::Level(level)) => Some(level),
+            None => Some(self.level),
+        }
+    }
 
-    /// The view in effect: a scene's override wins over the player's own zoom.
+    /// The view in effect, as scenes are told it: the drone level is third person to them.
     pub fn view(&self) -> CameraView {
-        let distance = match self.scene_override {
-            Some(CameraOverride::Cinematic(_)) => return CameraView::Cinematic,
-            Some(CameraOverride::Distance(distance)) => distance,
-            None => self.distance,
-        };
-        if distance <= Self::FIRST_PERSON_DISTANCE {
-            CameraView::FirstPerson
-        } else {
-            CameraView::ThirdPerson
+        match self.level_in_effect() {
+            None => CameraView::Cinematic,
+            Some(CameraZoomLevel::FirstPerson) => CameraView::FirstPerson,
+            Some(CameraZoomLevel::ThirdPerson | CameraZoomLevel::Drone) => CameraView::ThirdPerson,
         }
     }
 }
@@ -536,14 +590,14 @@ pub enum AvatarControl {
 
 #[derive(Clone, Debug)]
 pub enum CameraOverride {
-    Distance(f32),
+    Level(CameraZoomLevel),
     Cinematic(CinematicSettings),
 }
 
 impl CameraOverride {
     pub fn effectively_equals(&self, other: &CameraOverride) -> bool {
         match (self, other) {
-            (CameraOverride::Distance(x), CameraOverride::Distance(y)) => x == y,
+            (CameraOverride::Level(x), CameraOverride::Level(y)) => x == y,
             (CameraOverride::Cinematic(c0), CameraOverride::Cinematic(c1)) => {
                 c0.origin == c1.origin
             }
@@ -560,7 +614,8 @@ impl Default for PrimaryCamera {
             yaw: Default::default(),
             pitch: Default::default(),
             roll: Default::default(),
-            distance: 1.0,
+            level: Default::default(),
+            shoulder: Default::default(),
             scene_override: None,
             scene_override_owner: None,
         }
@@ -650,11 +705,75 @@ pub fn home_account(address: &Address) -> String {
 }
 
 /// The values the "Live Scene Ring" setting takes, in parcel rings.
-pub const LIVE_SCENE_RINGS: RangeInclusive<u16> = 0..=3;
+pub const LIVE_SCENE_RINGS: RangeInclusive<u16> = 0..=4;
 /// The values the "Near LOD Ring" setting takes, in parcel rings.
 pub const NEAR_LOD_RINGS: RangeInclusive<u16> = 1..=8;
 /// The values the "Far LOD Ring" setting takes, in parcel rings.
-pub const FAR_LOD_RINGS: RangeInclusive<u16> = 5..=40;
+pub const FAR_LOD_RINGS: RangeInclusive<u16> = 5..=30;
+/// The largest imposter tile level (tiles of 2^level parcels a side) a far LOD may sit in. The
+/// imposters split any tile with a stand-in's parcel in it down to single parcels; keeping far
+/// LODs out of larger tiles keeps that split to the small tiles near the player, so the edge
+/// between far LODs and imposters falls on a tile boundary. At the default imposter distances
+/// tiles of level 2 (4 parcels a side) start 200 m away, so far LODs end between about 200 m and
+/// 290 m, depending on how the tiles align. The edge has no hysteresis: holding a far LOD past it
+/// would split a level-2 tile, so a far LOD goes, and its tile is drawn, as soon as the focus
+/// parcel moves its tile out of level 1.
+/// The stand-ins keep to it (`scene_runner::scene_lod`), and the far LOD count follows the edge
+/// it gives ([`AppConfig::far_lods_cap`]).
+pub const FAR_LOD_MAX_TILE_LEVEL: usize = 1;
+
+/// The values the "Imposter Ring" setting takes, in parcel rings. The last one is no limit.
+pub const IMPOSTER_RINGS: RangeInclusive<u16> = 20..=150;
+
+/// The streaming bands, in Chebyshev parcel rings of the player's parcel
+/// (`Partition::parcel_distance`; one ring is 16 m), from the "Live Scene Ring", "Near LOD Ring"
+/// and "Far LOD Ring" settings ([`AppConfig::rings`]). Each keep ring is one past its start ring,
+/// so a player walking along an edge does not start and drop a scene or stand-in every few
+/// steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rings {
+    /// a scene with a parcel within this ring goes live whatever the load distance
+    pub live: u16,
+    /// a live scene is kept until it is past this ring (and past the load distance and margin)
+    pub live_keep: u16,
+    /// a scene that is not live starts a near LOD within this ring; at or inside the live ring
+    /// that leaves near LODs only to live scenes still loading
+    pub near_start: u16,
+    /// a near LOD is kept until its scene is past this ring
+    pub near_keep: u16,
+    /// a far LOD, the pipeline's one mesh for the scene, starts from this ring: past the near
+    /// keep ring, and past the live keep ring when the live ring reaches further
+    pub far_start: u16,
+    /// the far LOD's outer bound; the imposter tiles may end it sooner
+    /// ([`FAR_LOD_MAX_TILE_LEVEL`]). Beyond either only the imposters remain
+    pub far: u16,
+}
+
+impl Rings {
+    /// The ring the stand-ins' parcel scan covers: both LOD bands.
+    pub fn scan(&self) -> u16 {
+        self.far.max(self.near_keep)
+    }
+}
+
+/// A ring within its setting's range, so a hand-edited config cannot reach past it.
+fn ring_within(value: u16, range: RangeInclusive<u16>) -> u16 {
+    value.clamp(*range.start(), *range.end())
+}
+
+/// One of the four scene loading bands, nearest first: each has one ring setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SceneRing {
+    Live,
+    Near,
+    Far,
+    Imposter,
+}
+
+/// The imposter tile distances of Distant Scene Rendering's Normal and Ultra, before the
+/// Imposter Ring ends them.
+pub const IMPOSTER_DISTANCES_NORMAL: [f32; 6] = [100.0, 200.0, 400.0, 800.0, 1600.0, 99999.0];
+pub const IMPOSTER_DISTANCES_ULTRA: [f32; 5] = [200.0, 400.0, 800.0, 1600.0, 99999.0];
 
 // app configuration
 #[derive(Serialize, Deserialize, Resource, Clone)]
@@ -685,15 +804,10 @@ pub struct AppConfig {
     pub audio: AudioSettings,
     pub cache_bytes: u64,
     pub scene_threads: usize,
+    /// Scenes within this many metres go live, with those of the live ring. No setting changes
+    /// it: preview mode, the server and `/scene_distance` set their own.
     pub scene_load_distance: f32,
     pub scene_unload_extra_distance: f32,
-    /// How many loading scenes may draw a near LOD (their own models) at once, in view and
-    /// behind the camera together: the nearest in view start first, and with none free one
-    /// behind the camera makes way for one in view. A near LOD's colliders take no place.
-    pub max_near_lods: usize,
-    /// How many scenes may load or show a far LOD (the asset pipeline's simplified mesh) at once,
-    /// in view and behind the camera together, as `max_near_lods` counts near LODs.
-    pub max_far_lods: usize,
     /// Scenes within this Chebyshev parcel ring of the player's parcel go live whatever the load
     /// distance, and are kept one ring further. Within [`LIVE_SCENE_RINGS`].
     pub live_scene_ring: u16,
@@ -703,6 +817,10 @@ pub struct AppConfig {
     /// The outer bound of far LODs; the imposter tiles may end them sooner. Within
     /// [`FAR_LOD_RINGS`].
     pub far_lod_ring: u16,
+    /// The ring the imposter tiles end at; the last of [`IMPOSTER_RINGS`] is no limit. The
+    /// "Imposter Ring" and "Distant Scene Rendering" settings write `scene_imposter_distances`
+    /// from it ([`Self::set_imposters`]).
+    pub imposter_ring: u16,
     pub scene_imposter_distances: Vec<f32>,
     pub scene_imposter_multisample: bool,
     pub scene_imposter_multisample_amount: f32,
@@ -717,6 +835,8 @@ pub struct AppConfig {
     /// goes off again.
     pub max_avatars_unlimited: bool,
     pub constrain_scene_ui: bool,
+    /// Holding the pointer button and dragging turns the camera.
+    pub left_drag_camera: bool,
     /// "Allow overriding scene controls": the player may change what the scene they stand in
     /// controls, today the time of day.
     pub allow_scene_control_override: bool,
@@ -730,6 +850,8 @@ pub struct AppConfig {
     pub inputs: InputMapSerialized,
     pub point_at_marker_visibility: PointAtMarkerVisibility,
     pub chat_bubble_visibility: ChatBubbleVisibility,
+    /// Whether situational reactions are also shown on screen, by the HUD.
+    pub chat_reactions: bool,
     /// Who may DM the local user. Owned by the social service, so never persisted here: the
     /// slot mirrors the server value and the social crate upserts user changes to it. `None`
     /// until either the user or the server has set it.
@@ -739,8 +861,8 @@ pub struct AppConfig {
     /// The language the player chose (BCP-47); `None` follows the system language.
     pub language: Option<String>,
     /// Base url of an abgen Bevy variants service (prototype), when `--bevy-variants-url` /
-    /// `?bevyVariants=` is absent; `None` = the asset-bundle generator's CDN for the base
-    /// domain, `off` = off.
+    /// `?bevyVariants=` and an `abgen_cdn` override are absent and the endpoint feature flag
+    /// names none; `None` = the asset-bundle generator's CDN for the base domain, `off` = off.
     pub bevy_variants_url: Option<String>,
     // field-level default (0) so configs saved before this field existed read as outdated,
     // rather than taking the current generation from the container-level default
@@ -752,15 +874,177 @@ pub struct AppConfig {
     /// keep it. never serialized; the field-level default keeps loaded configs false
     #[serde(skip, default)]
     pub is_fresh_user_id: bool,
+    /// The values this run uses in place of the player's, from launch flags, console commands and
+    /// the host. Never serialized: [`Self::save`] writes the player's values in their place.
+    #[serde(skip, default)]
+    pub overrides: RunOverrides,
+}
+
+/// A config value a launch flag, a console command or a host sets for one run. Serialized as
+/// the value alone, for `/run_overrides`.
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigValue {
+    FpsTarget(usize),
+    /// From a host, down to [`MIN_HOST_RENDER_SCALE`].
+    RenderScale(f32),
+    ParcelGrass(ParcelGrassSetting),
+    /// From the preview's `/avatar_demo cap`, past the setting's range ([`NO_AVATAR_CAP`] for
+    /// none), with Unlimited Avatars off.
+    MaxAvatars {
+        #[serde(serialize_with = "serialize_avatar_cap")]
+        count: usize,
+        unlimited: bool,
+    },
+    Vsync(bool),
+    Fog(FogSetting),
+    SceneThreads(usize),
+    ImposterDistances(Vec<f32>),
+    ImposterMultisample {
+        on: bool,
+        amount: f32,
+    },
+    ImposterBake(SceneImposterBake),
+    SysinfoVisible(bool),
+    SceneLogToConsole(bool),
+    SpringBones(bool),
+}
+
+impl ConfigValue {
+    fn write(&self, config: &mut AppConfig) {
+        match self {
+            Self::FpsTarget(fps) => config.graphics.fps_target = *fps,
+            Self::RenderScale(scale) => config.graphics.render_scale = *scale,
+            Self::ParcelGrass(grass) => config.parcel_grass_setting = *grass,
+            Self::MaxAvatars { count, unlimited } => {
+                config.max_avatars = *count;
+                config.max_avatars_unlimited = *unlimited;
+            }
+            Self::Vsync(on) => config.graphics.vsync = *on,
+            Self::Fog(fog) => config.graphics.fog = *fog,
+            Self::SceneThreads(threads) => config.scene_threads = *threads,
+            Self::ImposterDistances(distances) => {
+                config.scene_imposter_distances = distances.clone()
+            }
+            Self::ImposterMultisample { on, amount } => {
+                config.scene_imposter_multisample = *on;
+                config.scene_imposter_multisample_amount = *amount;
+            }
+            Self::ImposterBake(bake) => config.scene_imposter_bake = *bake,
+            Self::SysinfoVisible(on) => config.sysinfo_visible = *on,
+            Self::SceneLogToConsole(on) => config.scene_log_to_console = *on,
+            Self::SpringBones(on) => config.graphics.spring_bones = *on,
+        }
+    }
+
+    /// The value `config` holds in the field this one sets.
+    fn read(&self, config: &AppConfig) -> Self {
+        match self {
+            Self::FpsTarget(_) => Self::FpsTarget(config.graphics.fps_target),
+            Self::RenderScale(_) => Self::RenderScale(config.graphics.render_scale),
+            Self::ParcelGrass(_) => Self::ParcelGrass(config.parcel_grass_setting),
+            Self::MaxAvatars { .. } => Self::MaxAvatars {
+                count: config.max_avatars,
+                unlimited: config.max_avatars_unlimited,
+            },
+            Self::Vsync(_) => Self::Vsync(config.graphics.vsync),
+            Self::Fog(_) => Self::Fog(config.graphics.fog),
+            Self::SceneThreads(_) => Self::SceneThreads(config.scene_threads),
+            Self::ImposterDistances(_) => {
+                Self::ImposterDistances(config.scene_imposter_distances.clone())
+            }
+            Self::ImposterMultisample { .. } => Self::ImposterMultisample {
+                on: config.scene_imposter_multisample,
+                amount: config.scene_imposter_multisample_amount,
+            },
+            Self::ImposterBake(_) => Self::ImposterBake(config.scene_imposter_bake),
+            Self::SysinfoVisible(_) => Self::SysinfoVisible(config.sysinfo_visible),
+            Self::SceneLogToConsole(_) => Self::SceneLogToConsole(config.scene_log_to_console),
+            Self::SpringBones(_) => Self::SpringBones(config.graphics.spring_bones),
+        }
+    }
+
+    /// The field this value sets.
+    pub fn field(&self) -> ConfigField {
+        match self {
+            Self::FpsTarget(_) => ConfigField::Fps,
+            Self::RenderScale(_) => ConfigField::RenderScale,
+            Self::ParcelGrass(_) => ConfigField::Grass,
+            Self::MaxAvatars { .. } => ConfigField::MaxAvatars,
+            Self::Vsync(_) => ConfigField::Vsync,
+            Self::Fog(_) => ConfigField::Fog,
+            Self::SceneThreads(_) => ConfigField::SceneThreads,
+            Self::ImposterDistances(_) => ConfigField::ImposterDistances,
+            Self::ImposterMultisample { .. } => ConfigField::ImposterMultisample,
+            Self::ImposterBake(_) => ConfigField::ImposterBake,
+            Self::SysinfoVisible(_) => ConfigField::SysinfoVisible,
+            Self::SceneLogToConsole(_) => ConfigField::SceneLogToConsole,
+            Self::SpringBones(_) => ConfigField::SpringBones,
+        }
+    }
+}
+
+/// A field a run can override, named as `/session_graphics` and `/run_overrides` name it.
+#[derive(
+    Clone, Copy, PartialEq, Eq, Debug, strum_macros::EnumString, strum_macros::IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
+pub enum ConfigField {
+    Fps,
+    RenderScale,
+    Grass,
+    MaxAvatars,
+    Vsync,
+    Fog,
+    SceneThreads,
+    ImposterDistances,
+    ImposterMultisample,
+    ImposterBake,
+    SysinfoVisible,
+    SceneLogToConsole,
+    SpringBones,
+}
+
+impl ConfigField {
+    pub fn name(self) -> &'static str {
+        self.into()
+    }
+}
+
+/// [`NO_AVATAR_CAP`] as `"all"`, as `/avatar_demo` reports it, since JSON rounds it.
+fn serialize_avatar_cap<S: serde::Serializer>(count: &usize, s: S) -> Result<S::Ok, S::Error> {
+    match *count {
+        NO_AVATAR_CAP => s.serialize_str("all"),
+        count => s.serialize_u64(count as u64),
+    }
+}
+
+/// This run's overrides, changed only through [`AppConfig`]'s methods.
+#[derive(Clone, Default)]
+pub struct RunOverrides(Vec<ConfigOverride>);
+
+/// A value for this run, and the player's value it stands in for.
+#[derive(Clone, PartialEq)]
+struct ConfigOverride {
+    value: ConfigValue,
+    player: ConfigValue,
+}
+
+impl ConfigOverride {
+    /// The field still holds the run's value. Once something else writes the field directly, that
+    /// value is the player's, and is saved.
+    fn holds(&self, config: &AppConfig) -> bool {
+        self.value.read(config) == self.value
+    }
 }
 
 /// bump to run one-time migrations of the preset-managed settings in existing configs
 /// (see [`AppConfig::reset_outdated_settings`])
-pub const SETTINGS_GENERATION: u32 = 6;
+pub const SETTINGS_GENERATION: u32 = 7;
 
 /// bump to run one-time migrations of saved input binding tables
 /// (see [`AppConfig::migrate_inputs`])
-pub const INPUTS_GENERATION: u32 = 2;
+pub const INPUTS_GENERATION: u32 = 3;
 
 /// bump when the terms of use change, so every install accepts them again
 pub const TERMS_VERSION: u32 = 1;
@@ -781,12 +1065,11 @@ impl Default for AppConfig {
             scene_threads: 4,
             scene_load_distance: 10.0,
             scene_unload_extra_distance: 10.0,
-            max_near_lods: 12,
-            max_far_lods: 200,
             live_scene_ring: 1,
             near_lod_ring: 3,
             far_lod_ring: 20,
-            scene_imposter_distances: vec![100.0, 200.0, 400.0, 800.0, 1600.0, 99999.0],
+            imposter_ring: *IMPOSTER_RINGS.end(),
+            scene_imposter_distances: IMPOSTER_DISTANCES_NORMAL.to_vec(),
             scene_imposter_multisample: false,
             scene_imposter_multisample_amount: 0.0,
             scene_imposter_bake: SceneImposterBake::Off,
@@ -797,6 +1080,7 @@ impl Default for AppConfig {
             max_avatars: 20,
             max_avatars_unlimited: false,
             constrain_scene_ui: false,
+            left_drag_camera: false,
             allow_scene_control_override: false,
             player_settings: Default::default(),
             max_videos: 1,
@@ -808,6 +1092,7 @@ impl Default for AppConfig {
             inputs: Default::default(),
             point_at_marker_visibility: Default::default(),
             chat_bubble_visibility: Default::default(),
+            chat_reactions: false,
             dm_privacy: None,
             camera_smoothing: Default::default(),
             language: None,
@@ -815,11 +1100,278 @@ impl Default for AppConfig {
             settings_generation: SETTINGS_GENERATION,
             inputs_generation: INPUTS_GENERATION,
             is_fresh_user_id: true,
+            overrides: Default::default(),
         }
     }
 }
 
 impl AppConfig {
+    /// True while Distant Scene Rendering is off: no imposter distances, and so no far LODs.
+    pub fn distant_scenes_off(&self) -> bool {
+        self.scene_imposter_distances.is_empty()
+    }
+
+    /// The streaming bands the ring settings give, each ring clamped to its setting's range:
+    /// the one place the keep and start rings are worked out.
+    pub fn rings(&self) -> Rings {
+        let live = ring_within(self.live_scene_ring, LIVE_SCENE_RINGS);
+        let near_start = ring_within(self.near_lod_ring, NEAR_LOD_RINGS);
+        Rings {
+            live,
+            live_keep: live + 1,
+            near_start,
+            near_keep: near_start + 1,
+            far_start: near_start.max(live) + 2,
+            far: ring_within(self.far_lod_ring, FAR_LOD_RINGS),
+        }
+    }
+
+    /// How many loading scenes may draw a near LOD (their own models) at once, in view and
+    /// behind the camera together: the nearest in view start first, and with none free one
+    /// behind the camera makes way for one in view, then one in view at least two rings farther
+    /// than the newcomer, the farthest first. A near LOD's colliders take no place. The
+    /// near ring gives it, so a wider ring draws more: 6, 12 and 20 at rings 2, 3 and 4, and
+    /// never more than 40.
+    pub fn near_lods_cap(&self) -> usize {
+        let ring = usize::from(self.rings().near_start);
+        (ring * (ring + 1)).min(40)
+    }
+
+    /// The ring far LODs end at: the far ring, or nearer where the imposter tiles end them. A
+    /// far LOD keeps to imposter tiles of at most 2 parcels a side, and tiles of 4 start at the
+    /// second imposter distance and are in use within one tile's diagonal past it: about 18
+    /// parcels out on Normal and 30 on Ultra. With no tile that large, the far ring alone ends
+    /// them.
+    fn far_lod_edge(&self) -> u16 {
+        let ring = self.rings().far;
+        // the first tiles too large for a far LOD start at this distance, if the list has any
+        let too_large = FAR_LOD_MAX_TILE_LEVEL + 1;
+        if self.scene_imposter_distances.len() <= too_large {
+            return ring;
+        }
+        let tile = 16.0 * (1 << too_large) as f32;
+        let tiles_end = (self.scene_imposter_distances[FAR_LOD_MAX_TILE_LEVEL]
+            + tile * std::f32::consts::SQRT_2)
+            / 16.0;
+        ring.min(tiles_end as u16)
+    }
+
+    /// How many scenes may load or show a far LOD (the asset pipeline's simplified mesh) at once,
+    /// in view and behind the camera together, as [`Self::near_lods_cap`] counts near LODs: none
+    /// while Distant Scene Rendering is off. Where far LODs end (`far_lod_edge`) gives
+    /// it, not the far ring alone, so a ring past the edge adds none: 100, 200 and 400 at 12,
+    /// 18 and 30 parcels, linear between.
+    pub fn far_lods_cap(&self) -> usize {
+        if self.distant_scenes_off() {
+            return 0;
+        }
+        let edge = self.far_lod_edge() as usize;
+        if edge <= 18 {
+            ((50 * edge).saturating_sub(300) / 3).max(12)
+        } else {
+            200 + 50 * (edge - 18) / 3
+        }
+    }
+
+    /// Set one band's ring, within its range, and move the others along where they would cross
+    /// it, so the bands stay in order: near LODs reach past the live ring, far LODs at least two
+    /// rings past the near ring, and imposters at least as far as far LODs. A ring further out
+    /// than the one set is pushed out, one further in is pulled in.
+    pub fn set_scene_ring(&mut self, ring: SceneRing, value: u16) {
+        let imposter_was = self.imposter_ring;
+        // a list given by hand or by `--impost`, not one a setting wrote, is left as it is
+        let from_settings = self.imposters_from_settings();
+        match ring {
+            SceneRing::Live => self.live_scene_ring = value,
+            SceneRing::Near => self.near_lod_ring = value,
+            SceneRing::Far => self.far_lod_ring = value,
+            SceneRing::Imposter => self.imposter_ring = value,
+        }
+        self.live_scene_ring = ring_within(self.live_scene_ring, LIVE_SCENE_RINGS);
+        self.near_lod_ring = ring_within(self.near_lod_ring, NEAR_LOD_RINGS);
+        self.far_lod_ring = ring_within(self.far_lod_ring, FAR_LOD_RINGS);
+        self.imposter_ring = ring_within(self.imposter_ring, IMPOSTER_RINGS);
+
+        // inwards from the ring set: every range reaches low enough for the one outside it
+        if ring >= SceneRing::Imposter {
+            self.far_lod_ring = self.far_lod_ring.min(self.imposter_ring);
+        }
+        if ring >= SceneRing::Far {
+            self.near_lod_ring = self.near_lod_ring.min(self.far_lod_ring - 2);
+        }
+        if ring >= SceneRing::Near {
+            self.live_scene_ring = self.live_scene_ring.min(self.near_lod_ring - 1);
+        }
+        // outwards: every range reaches high enough for the one inside it
+        if ring <= SceneRing::Live {
+            self.near_lod_ring = self.near_lod_ring.max(self.live_scene_ring + 1);
+        }
+        if ring <= SceneRing::Near {
+            self.far_lod_ring = self.far_lod_ring.max(self.near_lod_ring + 2);
+        }
+        if ring <= SceneRing::Far {
+            self.imposter_ring = self.imposter_ring.max(self.far_lod_ring);
+        }
+
+        if self.imposter_ring != imposter_was && from_settings {
+            self.set_imposters(self.imposter_level());
+        }
+    }
+
+    /// Whether the imposter distances are the ones the settings write: the level's list ended at
+    /// the imposter ring. A list given by hand, `--impost` or `/impost` is not, and the
+    /// imposter ring leaves it alone until Distant Scene Rendering is set again.
+    pub fn imposters_from_settings(&self) -> bool {
+        self.scene_imposter_distances
+            == Self::imposters_within(self.imposter_level(), self.imposter_ring)
+    }
+
+    /// The imposter distances of Distant Scene Rendering's level, or none while it is off.
+    pub fn imposter_level(&self) -> &'static [f32] {
+        match self.scene_imposter_distances.first() {
+            None => &[],
+            Some(200.0) => &IMPOSTER_DISTANCES_ULTRA,
+            _ => &IMPOSTER_DISTANCES_NORMAL,
+        }
+    }
+
+    /// Write the imposter tile distances: `base` (one of the Distant Scene Rendering levels, or
+    /// none for off), ended at the imposter ring. The first distance is kept whatever the ring,
+    /// since it tells Normal from Ultra.
+    pub fn set_imposters(&mut self, base: &[f32]) {
+        self.scene_imposter_distances = Self::imposters_within(base, self.imposter_ring);
+    }
+
+    /// `base` ended at the imposter ring `ring`.
+    fn imposters_within(base: &[f32], ring: u16) -> Vec<f32> {
+        let ring = ring_within(ring, IMPOSTER_RINGS);
+        if ring == *IMPOSTER_RINGS.end() {
+            return base.to_vec();
+        }
+        let edge = f32::from(ring) * 16.0;
+        let mut distances: Vec<f32> = base
+            .iter()
+            .enumerate()
+            .filter(|(ix, distance)| *ix == 0 || **distance < edge)
+            .map(|(_, distance)| *distance)
+            .collect();
+        if distances.last().is_some_and(|last| *last < edge) {
+            distances.push(edge);
+        }
+        distances
+    }
+
+    /// How far the rings need scenes resolved, in metres: to the far corner of the outermost
+    /// parcel of the widest ring in use. That is the live keep ring and, in an app with
+    /// stand-ins, the near keep ring and the far ring while there are far LODs.
+    pub fn ring_range(&self, stand_ins: bool) -> f32 {
+        let rings = self.rings();
+        let mut ring = rings.live_keep;
+        if stand_ins {
+            ring = ring.max(if self.far_lods_cap() > 0 {
+                rings.scan()
+            } else {
+                rings.near_keep
+            });
+        }
+        (f32::from(ring) + 1.0) * 16.0 * std::f32::consts::SQRT_2
+    }
+
+    /// How far imposters are needed, in metres: the last tile distance and the diagonal of the
+    /// largest tile, or 0 with no imposters.
+    pub fn imposter_range(&self) -> f32 {
+        self.scene_imposter_distances.last().map_or(0.0, |last| {
+            let tile = (1 << (self.scene_imposter_distances.len() - 1)) as f32 * 16.0;
+            last + (2.0 * tile * tile).sqrt()
+        })
+    }
+
+    /// Use `value` for this run only: its setting is disabled while it holds, and
+    /// [`Self::save`] writes the player's value instead. A field has one override: a second
+    /// value replaces the first, and ending it gives the player's value back, not the first's.
+    pub fn override_for_run(&mut self, value: ConfigValue) {
+        self.forget_ended_overrides();
+        let earlier = self
+            .overrides
+            .0
+            .iter()
+            .position(|o| o.value.field() == value.field())
+            .map(|ix| self.overrides.0.remove(ix));
+        // a second value for a field stands in for the same player value, not for the first
+        let player = match earlier {
+            Some(earlier) => earlier.player,
+            None => value.read(self),
+        };
+        value.write(self);
+        self.overrides.0.push(ConfigOverride { value, player });
+    }
+
+    /// End the override of `field`: it takes the player's value again.
+    pub fn end_override(&mut self, field: ConfigField) {
+        self.forget_ended_overrides();
+        if let Some(ix) = self
+            .overrides
+            .0
+            .iter()
+            .position(|o| o.value.field() == field)
+        {
+            self.overrides.0.remove(ix).player.write(self);
+        }
+    }
+
+    /// This run overrides `field`.
+    pub fn is_overridden(&self, field: ConfigField) -> bool {
+        self.overrides
+            .0
+            .iter()
+            .any(|o| o.value.field() == field && o.holds(self))
+    }
+
+    /// Drop the overrides something else has since written over, so none can hold again later.
+    fn forget_ended_overrides(&mut self) {
+        let overrides = std::mem::take(&mut self.overrides.0);
+        self.overrides.0 = overrides.into_iter().filter(|o| o.holds(self)).collect();
+    }
+
+    /// Apply a change the player made (a setting, a preset): it goes to the player's values, and
+    /// an override still in force keeps its value for the run, its setting still disabled.
+    pub fn change_players<R>(&mut self, change: impl FnOnce(&mut AppConfig) -> R) -> R {
+        self.forget_ended_overrides();
+        let mut players = self.saved();
+        let result = change(&mut players);
+        let mut overrides = std::mem::take(&mut self.overrides.0);
+        for o in overrides.iter_mut() {
+            o.player = o.value.read(&players);
+            o.value.write(&mut players);
+        }
+        players.overrides.0 = overrides;
+        *self = players;
+        result
+    }
+
+    /// The overrides in force: this run's value and the player's it stands in for.
+    pub fn run_overrides(&self) -> impl Iterator<Item = (&ConfigValue, &ConfigValue)> {
+        self.overrides
+            .0
+            .iter()
+            .filter(|o| o.holds(self))
+            .map(|o| (&o.value, &o.player))
+    }
+
+    /// This config as the config file holds it: the player's values, without this run's.
+    pub fn saved(&self) -> Self {
+        let mut saved = self.clone();
+        for o in self.overrides.0.iter().filter(|o| o.holds(self)) {
+            o.player.write(&mut saved);
+        }
+        saved
+    }
+
+    /// Write [`Self::saved`] to the config file.
+    pub fn save(&self) {
+        platform::write_config_file(&self.saved());
+    }
+
     pub fn terms_accepted(&self) -> bool {
         self.accepted_terms.is_some_and(|v| v >= TERMS_VERSION)
     }
@@ -912,6 +1464,9 @@ impl AppConfig {
     /// nearest step.
     /// gen 6: new defaults for the player speeds and jump heights, which now measure a jump
     /// released at once. A value still on its old default moves to the new default.
+    /// gen 7: the load and unload distance settings are gone; a raised load distance becomes
+    /// the widest live ring whose reach along the axes fits inside it, at most 3, and both
+    /// distances go back to their defaults.
     pub fn reset_outdated_settings(&mut self) {
         if self.settings_generation >= SETTINGS_GENERATION {
             return;
@@ -944,6 +1499,25 @@ impl AppConfig {
                 }
             }
         }
+        if self.settings_generation < 7 {
+            // the load distance settings are gone: a raised one becomes the widest live ring
+            // whose reach along the axes fits inside the distance
+            let covering = (self.scene_load_distance / 16.0).floor() as u16;
+            let mut ring = self.live_scene_ring;
+            // only a value the removed slider could hold (10 to 150 m), and no further than
+            // ring 3: an older build also saved `--distance`, so the value may be a launch flag's,
+            // and the widest ring is left to an explicit choice
+            if self.scene_load_distance > default.scene_load_distance
+                && self.scene_load_distance <= 150.0
+            {
+                ring = ring.max(covering.min(3));
+            }
+            // set even when unchanged: a saved config with its rings out of order is put in
+            // order here, the rings past the live ring pushed out
+            self.set_scene_ring(SceneRing::Live, ring);
+            self.scene_load_distance = default.scene_load_distance;
+            self.scene_unload_extra_distance = default.scene_unload_extra_distance;
+        }
         self.settings_generation = SETTINGS_GENERATION;
     }
 
@@ -964,8 +1538,6 @@ impl AppConfig {
         self.graphics.spring_bones = default.graphics.spring_bones;
         self.scene_load_distance = default.scene_load_distance;
         self.scene_unload_extra_distance = default.scene_unload_extra_distance;
-        self.max_near_lods = default.max_near_lods;
-        self.max_far_lods = default.max_far_lods;
         self.scene_imposter_distances = default.scene_imposter_distances.clone();
         self.scene_imposter_multisample = default.scene_imposter_multisample;
         self.scene_imposter_multisample_amount = default.scene_imposter_multisample_amount;
@@ -977,7 +1549,8 @@ impl AppConfig {
     /// migrate saved input tables: replace bindings still on changed old defaults
     /// (generation 1: RollLeft/RollRight KeyT/KeyG freed for ChatPanel/Gallery, quick emotes
     /// moved off the Action 3-6 digits onto the numpad; generation 2: the microphone moved
-    /// from KeyV to KeyT and ChatPanel lost KeyT), and add
+    /// from KeyV to KeyT and ChatPanel lost KeyT; generation 3: Gallery moved from KeyG to
+    /// KeyK), and add
     /// defaults for any actions the saved table doesn't mention
     pub fn migrate_inputs(&mut self) {
         if self.inputs_generation < 1 {
@@ -1057,6 +1630,25 @@ impl AppConfig {
                         bindings.clear();
                     } else if is(action, SystemAction::Microphone) {
                         *bindings = vec![t];
+                    }
+                }
+            }
+        }
+        if self.inputs_generation < 3 {
+            let g = InputIdentifier::Key(KeyCode::KeyG);
+            let k = InputIdentifier::Key(KeyCode::KeyK);
+            let gallery = Action::System(SystemAction::Gallery);
+            // the gallery takes K only when no other action holds it; otherwise one press
+            // would fire both
+            let k_taken = self
+                .inputs
+                .0
+                .iter()
+                .any(|(action, bindings)| *action != gallery && bindings.contains(&k));
+            if !k_taken {
+                for (action, bindings) in self.inputs.0.iter_mut() {
+                    if *action == gallery && *bindings == [g] {
+                        *bindings = vec![k];
                     }
                 }
             }
@@ -1142,7 +1734,9 @@ impl AppConfig {
             | PermissionType::SetLocomotion
             | PermissionType::HideAvatarsNametags
             | PermissionType::DisableVoice
-            | PermissionType::OpenExplorerUi => PermissionValue::Allow,
+            | PermissionType::OpenExplorerUi
+            | PermissionType::Fetch
+            | PermissionType::Websocket => PermissionValue::Allow,
             _ => PermissionValue::Ask,
         }
     }
@@ -1195,7 +1789,7 @@ impl GraphicsSettings {
     /// Render Resolution steps in a render scale of 1: one step is 10%.
     pub const RENDER_SCALE_STEPS: i32 = 10;
     /// The lowest Render Resolution a player can choose, in steps (50%). Hosts may go lower for
-    /// the session ([`SessionGraphics::MIN_RENDER_SCALE`]).
+    /// the run ([`MIN_HOST_RENDER_SCALE`]).
     pub const MIN_PLAYER_RENDER_SCALE_STEPS: i32 = 5;
 
     /// The saved render scale at its nearest Render Resolution step within the player's range.
@@ -1270,56 +1864,34 @@ impl GraphicsSettings {
     }
 }
 
-/// Graphics a host page sets for this session only, such as the scene editor's viewport: never
-/// saved, and each one that is set wins over the player's own setting.
-#[derive(Resource, Default, Debug, Clone, PartialEq)]
-pub struct SessionGraphics {
-    pub fps_target: Option<usize>,
-    pub parcel_grass: Option<ParcelGrassSetting>,
-    pub render_scale: Option<f32>,
-    /// Set by the preview's `/avatar_demo cap`, which takes values past the setting's range and
-    /// wins over the player's setting, Unlimited Avatars included.
-    pub max_avatars: Option<usize>,
-}
+/// The lowest render scale a host can set for a run ([`ConfigValue::RenderScale`]). It is below
+/// the player's Render Resolution floor (50%) on purpose: a player needs the world sharp enough
+/// to play in, while a host such as the editor on a weak machine may trade more sharpness for
+/// frame rate.
+pub const MIN_HOST_RENDER_SCALE: f32 = 0.25;
 
-impl SessionGraphics {
-    /// The lowest render scale a host can set. It is below the player's Render Resolution floor
-    /// (50%) on purpose: a player needs the world sharp enough to play in, while a host such as
-    /// the editor on a weak machine may trade more sharpness for frame rate.
-    pub const MIN_RENDER_SCALE: f32 = 0.25;
+/// The value of "no cap" in a Max Avatars count.
+pub const NO_AVATAR_CAP: usize = usize::MAX;
 
-    pub fn fps_target(&self, config: &AppConfig) -> usize {
-        self.fps_target.unwrap_or(config.graphics.fps_target)
-    }
-
-    /// The value of "no cap" in a Max Avatars count.
-    pub const NO_AVATAR_CAP: usize = usize::MAX;
-
-    /// The session's cap if it set one, else no cap when the player turned Max Avatars off, else
-    /// the player's count.
-    pub fn max_avatars(&self, config: &AppConfig) -> usize {
-        self.max_avatars.unwrap_or(if config.max_avatars_unlimited {
-            Self::NO_AVATAR_CAP
+impl AppConfig {
+    /// No cap when Unlimited Avatars is on, else the Max Avatars count.
+    pub fn avatar_cap(&self) -> usize {
+        if self.max_avatars_unlimited {
+            NO_AVATAR_CAP
         } else {
-            config.max_avatars
-        })
+            self.max_avatars
+        }
     }
 
-    /// The frame rate the explorer paces to: the session's target, else the player's, and with
-    /// VSync on no faster than the monitor. VSync only removes tearing, so a lower target still
-    /// applies, and Max ([`UNCAPPED_FPS`]) means the monitor's rate. `refresh_hz`, when known, is
-    /// the monitor's rate rounded up past it (60 Hz gives 61), so at the monitor's rate VSync, not
-    /// the pacer's sleep, sets the frame time.
-    pub fn paced_fps(
-        session: Option<&Self>,
-        config: &AppConfig,
-        refresh_hz: Option<usize>,
-    ) -> usize {
-        let target = session.map_or(config.graphics.fps_target, |session| {
-            session.fps_target(config)
-        });
+    /// The frame rate the explorer paces to: the target, and with VSync on no faster than the
+    /// monitor. VSync only removes tearing, so a lower target still applies, and Max
+    /// ([`UNCAPPED_FPS`]) means the monitor's rate. `refresh_hz`, when known, is the monitor's
+    /// rate rounded up past it (60 Hz gives 61), so at the monitor's rate VSync, not the pacer's
+    /// sleep, sets the frame time.
+    pub fn paced_fps(&self, refresh_hz: Option<usize>) -> usize {
+        let target = self.graphics.fps_target;
         match refresh_hz {
-            Some(refresh) if config.graphics.vsync && (target == 0 || refresh <= target + 1) => {
+            Some(refresh) if self.graphics.vsync && (target == 0 || refresh <= target + 1) => {
                 refresh
             }
             _ => target,
@@ -1328,25 +1900,13 @@ impl SessionGraphics {
 
     /// [`Self::paced_fps`] as the debug panel shows it: when VSync sets the rate, the monitor's
     /// rate (60 for a 60 Hz monitor, not the pacer's 61).
-    pub fn shown_fps(
-        session: Option<&Self>,
-        config: &AppConfig,
-        refresh_hz: Option<usize>,
-    ) -> usize {
-        let fps = Self::paced_fps(session, config, refresh_hz);
-        if config.graphics.vsync && refresh_hz == Some(fps) {
+    pub fn shown_fps(&self, refresh_hz: Option<usize>) -> usize {
+        let fps = self.paced_fps(refresh_hz);
+        if self.graphics.vsync && refresh_hz == Some(fps) {
             fps.saturating_sub(1)
         } else {
             fps
         }
-    }
-
-    pub fn parcel_grass(&self, config: &AppConfig) -> ParcelGrassSetting {
-        self.parcel_grass.unwrap_or(config.parcel_grass_setting)
-    }
-
-    pub fn render_scale(&self, config: &AppConfig) -> f32 {
-        self.render_scale.unwrap_or(config.graphics.render_scale)
     }
 }
 
@@ -1367,11 +1927,19 @@ pub struct AudioSettings {
     pub voice: i32,
     /// private calls and community voice streams
     pub voice_chat: i32,
+    /// scenes' music and sound effects
     pub scene: i32,
+    /// scenes' video players, audio streams and livestreams
+    pub streaming: i32,
     pub system: i32,
     pub avatar: i32,
     /// Whether [`Self::microphone_focus`] passes the client window's focus through.
     pub mute_mic_in_background: bool,
+    /// "Hear others": off is nearby voice off by the player's choice. Nobody nearby is heard and
+    /// the nearby mic stays closed. Calls are unaffected.
+    pub hear_nearby_voice: bool,
+    /// The chosen audio input's device id; `None` uses the system default.
+    pub microphone: Option<String>,
 }
 
 impl Default for AudioSettings {
@@ -1381,9 +1949,12 @@ impl Default for AudioSettings {
             voice: 100,
             voice_chat: 100,
             scene: 100,
+            streaming: 100,
             system: 100,
             avatar: 100,
             mute_mic_in_background: true,
+            hear_nearby_voice: true,
+            microphone: None,
         }
     }
 }
@@ -1398,6 +1969,9 @@ impl AudioSettings {
         }
     }
     pub fn voice(&self) -> f32 {
+        if !self.hear_nearby_voice {
+            return 0.0;
+        }
         (self.voice * self.master) as f32 / 10_000.0
     }
     pub fn voice_chat(&self) -> f32 {
@@ -1405,6 +1979,9 @@ impl AudioSettings {
     }
     pub fn scene(&self) -> f32 {
         (self.scene * self.master) as f32 / 10_000.0
+    }
+    pub fn streaming(&self) -> f32 {
+        (self.streaming * self.master) as f32 / 10_000.0
     }
     pub fn system(&self) -> f32 {
         (self.system * self.master) as f32 / 10_000.0
@@ -1559,13 +2136,40 @@ pub enum AudioDecoderError {
 
 #[derive(Resource)]
 pub struct SceneLoadDistance {
+    /// Negative in an app that loads nothing by player position.
     pub load: f32,
     pub unload: f32, // additional
     pub load_imposter: f32,
+    /// How far the rings need scenes resolved ([`AppConfig::ring_range`]); 0 in an app that
+    /// loads nothing by ring.
+    pub ring: f32,
+    /// Whether this app runs the stand-ins, whose rings the radius then covers too: set once
+    /// where the app is built.
+    pub stand_ins: bool,
 }
 
-/// The landscape distance in metres: how far the hills are displaced and the cliffs are drawn.
-/// Set from the config's `landscape_distance` at startup ([`LandscapeDistance::from_config`]).
+impl SceneLoadDistance {
+    /// Write the two distances the scene loading settings give: every ring setting and
+    /// Distant Scene Rendering call it when they change.
+    pub fn set_setting_ranges(&mut self, config: &AppConfig) {
+        self.load_imposter = config.imposter_range();
+        self.set_ring(config);
+    }
+
+    /// Write the ring radius: what the rings of this app need, or 0 while a negative load
+    /// distance (`--distance -1`, `/scene_distance -1`) turns loading by position off.
+    pub fn set_ring(&mut self, config: &AppConfig) {
+        self.ring = if self.load < 0.0 {
+            0.0
+        } else {
+            config.ring_range(self.stand_ins)
+        };
+    }
+}
+
+/// The landscape distance in metres: how far the hills are displaced and the cliffs and the sea
+/// are drawn, and, up to 180 m, how far grass grows. Set from the config's `landscape_distance`
+/// at startup ([`LandscapeDistance::from_config`]).
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct LandscapeDistance(pub f32);
 
@@ -1949,23 +2553,41 @@ impl DialogPermit {
 }
 
 #[derive(Event, Clone)]
-pub struct SystemAudio(pub String);
+pub struct SystemAudio {
+    pub path: String,
+    /// Scales the System volume for this sound; 1 plays it as the setting has it.
+    pub volume: f32,
+}
+
+impl SystemAudio {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            volume: 1.0,
+        }
+    }
+
+    pub fn with_volume(mut self, volume: f32) -> Self {
+        self.volume = volume;
+        self
+    }
+}
 
 impl From<&str> for SystemAudio {
     fn from(value: &str) -> Self {
-        Self(value.to_owned())
+        Self::new(value)
     }
 }
 
 impl From<String> for SystemAudio {
     fn from(value: String) -> Self {
-        Self(value)
+        Self::new(value)
     }
 }
 
 impl From<&String> for SystemAudio {
     fn from(value: &String) -> Self {
-        Self(value.to_owned())
+        Self::new(value)
     }
 }
 
@@ -2004,12 +2626,25 @@ impl SceneImposterBake {
 #[derive(Resource, Default)]
 pub struct CursorLocks(pub HashSet<&'static str>);
 
+/// Present on a window whose display server is Wayland.
+/// Wayland compositors refuse unlocked cursor warps and exclusive fullscreen modes.
+#[derive(Component, Default, Debug)]
+pub struct WaylandWindow;
+
+/// The `CursorLocks` entry held while the pointer turns the camera.
+pub const CAMERA_CURSOR_LOCK: &str = "camera";
+
 /// Controls engine-level overrides to avatar movement, independent of scene-driven movement.
 #[derive(Resource, Default)]
 pub struct EngineMovementControl {
     /// Non-empty means collision/clipping is disabled (e.g. "noclip" from /idnoclip)
     pub suppress_clipping: HashSet<&'static str>,
-    /// Non-empty means avatar physics movement systems are suppressed (e.g. "move_player_to" during interpolation)
+    /// Non-empty means avatar physics movement systems are suppressed (e.g. "player_move" during a
+    /// timed `movePlayerTo`). The controller scene's velocity and orientation are then ignored:
+    /// whoever holds the suppression moves the avatar, writes its `AvatarDynamicState::velocity`
+    /// and sets that velocity to zero when it lets go. The scene's animation still plays: the
+    /// holder tells the scene the velocity it applies (`AvatarMovementInfo`'s `actual_velocity`,
+    /// with no `requested_velocity`), and the scene animates the move from it.
     pub suppress_avatar_physics: HashSet<&'static str>,
     /// Scene-driven `AvatarMovement` is ignored (physics suppressed) until a tick
     /// initiated strictly after this time (engine dispatch clock, `last_sent` secs)
@@ -2017,16 +2652,13 @@ pub struct EngineMovementControl {
     /// orientation survives until the controller scene reads the new transform and
     /// echoes it back, rather than being clobbered by an in-flight stale tick.
     pub accept_movement_after: f64,
-    /// Set by `movePlayerTo` (teleport or interpolation end): the scene deliberately
-    /// placed the player here, possibly inside a collider (sit-on-chair emotes).
-    /// While set, depenetration is not applied in x/z and the sweep ignores colliders
-    /// the player starts inside; movement is only clamped to not go deeper. Cleared
-    /// by `resolve_collisions` once no correction is required.
-    pub deliberate_penetration: bool,
-    /// While `deliberate_penetration` is set: the per-axis depenetration bounds
-    /// (min, max) relative to the current transform, refreshed each frame by
-    /// `resolve_collisions`. `min.axis > 0` means the eject direction is +axis.
-    pub penetration_bounds: (DVec3, DVec3),
+}
+
+impl EngineMovementControl {
+    /// Whether anything holds `suppress_avatar_physics`: the engine is moving the avatar itself.
+    pub fn avatar_physics_suppressed(&self) -> bool {
+        !self.suppress_avatar_physics.is_empty()
+    }
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -2139,6 +2771,14 @@ pub struct OutOfWorld {
     pub spawn_point: Option<String>,
 }
 
+/// How many times the player has come into the world (its `OutOfWorld` removed). Every realm
+/// change and parcel teleport takes it out of world first, so a driver reads this before one and
+/// waits for it to grow: `inWorld` alone is still true for a frame or two after the request. It
+/// also catches a period out of world that began and ended between two samples, which leaves no
+/// trace in a query. Counted in `PreUpdate` by `scene_runner`'s `ArrivalsPlugin`.
+#[derive(Resource, Default, Debug)]
+pub struct Arrivals(pub u64);
+
 /// The primary camera is the camera reel's free photo camera: the player camera systems leave its
 /// transform and projection alone until it is removed.
 #[derive(Component)]
@@ -2146,7 +2786,7 @@ pub struct PhotoMode;
 
 /// The player is let back into the world (`OutOfWorld` removed), and why: the parcel scene is
 /// ready (or there is none), or it never will be and they go in regardless.
-#[derive(Event, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReturnedToWorld {
     SceneReady,
     /// the parcel scene hung past the not-responding timeout, errored or was unreachable
@@ -2169,6 +2809,9 @@ pub struct StartupScene {
     pub hash: Option<String>,
     /// the source didn't resolve: the scene is never coming
     pub failed: bool,
+    /// the global portables flag added it: it is left out of the page's `portables`, so a reload
+    /// follows the flag again
+    pub flagged: bool,
 }
 
 #[derive(Resource)]
@@ -2243,6 +2886,8 @@ pub struct AudioEmitter {
     pub global: bool,
     pub seek_time: Option<f32>,
     pub ty: AudioType,
+    /// How the sound fades with its distance to the listener, unless `global`.
+    pub rolloff: Rolloff,
 }
 
 impl Default for AudioEmitter {
@@ -2256,7 +2901,70 @@ impl Default for AudioEmitter {
             global: false,
             seek_time: None,
             ty: AudioType::System,
+            rolloff: Rolloff::default(),
         }
+    }
+}
+
+impl AudioEmitter {
+    /// The sound's gain before its distance falloff and panning: its bus's slider times its own
+    /// volume (voices take the slider alone). A scene's sound plays only while the player is in
+    /// that scene.
+    pub fn source_volume(&self, settings: &AudioSettings, in_player_scene: bool) -> f32 {
+        match self.ty {
+            AudioType::Voice => settings.voice(),
+            AudioType::System => self.volume * settings.system(),
+            AudioType::Avatar => self.volume * settings.avatar(),
+            AudioType::Scene if in_player_scene => self.volume * settings.scene(),
+            AudioType::Scene => 0.0,
+        }
+    }
+}
+
+/// How a positioned sound's gain falls with its distance (metres) to the listener.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rolloff {
+    /// `(1 - d / 75)²`, silent from 75 m: scene sounds, emote sounds, voices and streams.
+    #[default]
+    Quadratic,
+    /// An avatar's movement sounds: full volume within 1 m, `1 / d` beyond it to 32 m, then a
+    /// smooth fade to silence at 50 m.
+    InverseDistance,
+}
+
+impl Rolloff {
+    /// Metres within which [`Rolloff::InverseDistance`] plays at full volume.
+    const MIN_DISTANCE: f32 = 1.0;
+    /// Metres from which [`Rolloff::InverseDistance`] fades from `1 / d` to silence.
+    const FADE_DISTANCE: f32 = 32.0;
+    /// Metres from which [`Rolloff::InverseDistance`] is silent.
+    const MAX_DISTANCE: f32 = 50.0;
+
+    pub(crate) fn gain(self, distance: f32) -> f32 {
+        match self {
+            Rolloff::Quadratic => (1. - distance / 75.0).clamp(0., 1.).powi(2),
+            Rolloff::InverseDistance if distance >= Self::MAX_DISTANCE => 0.0,
+            Rolloff::InverseDistance if distance > Self::FADE_DISTANCE => Self::fade(distance),
+            Rolloff::InverseDistance => Self::MIN_DISTANCE / distance.max(Self::MIN_DISTANCE),
+        }
+    }
+
+    /// The fade from `1 / d` to silence: a cubic Hermite from `1 / 32` at 32 m to 0 at 50 m, its
+    /// slopes in gain per unit of `d / 50`. `START_SLOPE` is the slope of `1 / d` at 32 m
+    /// (`-50 / 32²`), so the fade joins `1 / d` without a kink. `END_SLOPE` is the tangent of the
+    /// curve's end at 50 m in the same units (about -0.002 gain per metre): the gain reaches zero
+    /// at 50 m still falling, so the sound ends there instead of lingering just above silence.
+    fn fade(distance: f32) -> f32 {
+        const START_SLOPE: f32 = -Rolloff::MIN_DISTANCE * Rolloff::MAX_DISTANCE
+            / (Rolloff::FADE_DISTANCE * Rolloff::FADE_DISTANCE);
+        const END_SLOPE: f32 = -0.098_127_85;
+        let span = Self::MAX_DISTANCE - Self::FADE_DISTANCE;
+        let tangent_scale = span / Self::MAX_DISTANCE;
+        let s = (distance - Self::FADE_DISTANCE) / span;
+        let (s2, s3) = (s * s, s * s * s);
+        (2. * s3 - 3. * s2 + 1.) * (Self::MIN_DISTANCE / Self::FADE_DISTANCE)
+            + (s3 - 2. * s2 + s) * tangent_scale * START_SLOPE
+            + (s3 - s2) * tangent_scale * END_SLOPE
     }
 }
 
@@ -2340,6 +3048,82 @@ impl ClientWindowFocus {
 #[derive(Event, Debug, Clone, Copy)]
 pub struct RequestClientWindowFocus;
 
+/// An audio input the host offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MicrophoneInput {
+    pub id: String,
+    pub label: String,
+}
+
+/// An input reported during this session, kept after it is unplugged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KnownMicrophone {
+    input: MicrophoneInput,
+    present: bool,
+}
+
+/// Every audio input the host reported this session, in first-report order. An input keeps its
+/// place once seen, so a choice index read from an older list still names the same input.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct MicrophoneDevices {
+    known: Vec<KnownMicrophone>,
+}
+
+impl MicrophoneDevices {
+    /// Whether the host's latest report listed `id`.
+    pub fn offers(&self, id: &str) -> bool {
+        self.known
+            .iter()
+            .any(|known| known.present && known.input.id == id)
+    }
+
+    /// How many inputs the host's latest report listed.
+    pub fn offered(&self) -> usize {
+        self.known.iter().filter(|known| known.present).count()
+    }
+
+    /// Every known input's id, in choice order.
+    pub fn ids(&self) -> Vec<String> {
+        self.known
+            .iter()
+            .map(|known| known.input.id.clone())
+            .collect()
+    }
+
+    /// Every known input's name, in choice order.
+    pub fn labels(&self) -> Vec<String> {
+        self.known.iter().map(Self::shown).collect()
+    }
+
+    fn shown(known: &KnownMicrophone) -> String {
+        if known.present {
+            known.input.label.clone()
+        } else {
+            format!("{} (unplugged)", known.input.label)
+        }
+    }
+
+    /// Takes the host's current inputs.
+    pub fn replace(&mut self, reported: Vec<MicrophoneInput>) {
+        for known in self.known.iter_mut() {
+            known.present = reported.iter().any(|input| input.id == known.input.id);
+        }
+        for input in reported {
+            match self
+                .known
+                .iter_mut()
+                .find(|known| known.input.id == input.id)
+            {
+                Some(known) => known.input.label = input.label,
+                None => self.known.push(KnownMicrophone {
+                    input,
+                    present: true,
+                }),
+            }
+        }
+    }
+}
+
 #[derive(Resource, Default, Serialize, Deserialize, Clone)]
 pub struct MicState {
     pub available: bool,
@@ -2359,6 +3143,12 @@ pub struct MicState {
     /// Counts the mic opens the scene refused.
     #[serde(default)]
     pub refusals: u32,
+    /// The mic key opened the nearby mic, this time or the last; false when the HUD did.
+    #[serde(skip)]
+    opened_by_key: bool,
+    /// A press of the mic key is holding the nearby mic open.
+    #[serde(default)]
+    key_held: bool,
 }
 
 impl MicState {
@@ -2406,12 +3196,39 @@ impl MicState {
         self.refusals = self.refusals.wrapping_add(1);
     }
 
+    pub const fn opened_by_key(&self) -> bool {
+        self.opened_by_key
+    }
+
+    pub const fn key_held(&self) -> bool {
+        self.key_held
+    }
+
+    /// The mic key went down outside a call: it opens the nearby mic and holds it open until
+    /// [`MicState::key_up`].
+    pub fn key_down(&mut self) {
+        if !self.enabled {
+            self.opened_by_key = true;
+        }
+        self.enabled = true;
+        self.key_held = true;
+    }
+
+    pub fn key_up(&mut self) {
+        self.enabled = false;
+        self.key_held = false;
+    }
+
     /// Closing the mic is never refused.
     pub fn request_enabled(&mut self, enabled: bool) {
         if enabled && self.available && self.scene_blocked {
             self.refuse();
         }
-        self.enabled = self.available && !self.scene_blocked && enabled;
+        let open = self.available && !self.scene_blocked && enabled;
+        if open && !self.enabled {
+            self.opened_by_key = false;
+        }
+        self.enabled = open;
     }
 }
 
@@ -2504,61 +3321,24 @@ impl Deref for ParcelGrassSetting {
 
     fn deref(&self) -> &Self::Target {
         match self {
-            Self::Off => &ParcelGrassConfig {
-                layers: 0,
-                subdivisions: 32,
-                y_displacement: 0.04,
-                root_color: Color::Srgba(ParcelGrassConfig::ROOT_COLOR),
-                tip_color: Color::Srgba(ParcelGrassConfig::TIP_COLOR),
-            },
-            Self::Low => &ParcelGrassConfig {
-                layers: 8,
-                subdivisions: 32,
-                y_displacement: 0.02,
-                root_color: Color::Srgba(ParcelGrassConfig::ROOT_COLOR),
-                tip_color: Color::Srgba(ParcelGrassConfig::TIP_COLOR),
-            },
-            Self::Mid => &ParcelGrassConfig {
-                layers: 16,
-                subdivisions: 32,
-                y_displacement: 0.02,
-                root_color: Color::Srgba(ParcelGrassConfig::ROOT_COLOR),
-                tip_color: Color::Srgba(ParcelGrassConfig::TIP_COLOR),
-            },
-            Self::High => &ParcelGrassConfig {
-                layers: 32,
-                subdivisions: 32,
-                y_displacement: 0.01,
-                root_color: Color::Srgba(ParcelGrassConfig::ROOT_COLOR),
-                tip_color: Color::Srgba(ParcelGrassConfig::TIP_COLOR),
-            },
+            Self::Off => &ParcelGrassConfig { per_parcel: 0 },
+            Self::Low => &ParcelGrassConfig { per_parcel: 64 },
+            Self::Mid => &ParcelGrassConfig { per_parcel: 128 },
+            Self::High => &ParcelGrassConfig { per_parcel: 256 },
         }
     }
 }
 
-#[derive(Clone, Copy, Resource, Serialize, Deserialize)]
+/// How densely grass, flowers and reeds grow on empty parcels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Resource, Serialize, Deserialize)]
 pub struct ParcelGrassConfig {
-    pub layers: u32,
-    pub subdivisions: u32,
-    pub y_displacement: f32,
-    pub root_color: Color,
-    pub tip_color: Color,
-}
-
-impl ParcelGrassConfig {
-    pub const ROOT_COLOR: Srgba = palettes::tailwind::LIME_800;
-    pub const TIP_COLOR: Srgba = palettes::tailwind::LIME_600;
+    /// Grass tufts per parcel, up to 256; flowers and reeds scale with them.
+    pub per_parcel: u32,
 }
 
 impl Default for ParcelGrassConfig {
     fn default() -> Self {
-        Self {
-            layers: 32,
-            subdivisions: 32,
-            y_displacement: 0.01,
-            root_color: Self::ROOT_COLOR.into(),
-            tip_color: Self::TIP_COLOR.into(),
-        }
+        *ParcelGrassSetting::default()
     }
 }
 
@@ -2735,6 +3515,34 @@ pub struct DmPrivacyOf {
 #[derive(Asset, Debug, Clone, TypePath)]
 pub struct SceneJsFile(pub Arc<String>);
 
+impl SceneJsFile {
+    // Scene code travels as a `String` through the asset, the sidecar pipe and the web relay,
+    // so a wasm scene rides along as this marker plus base64.
+    const WASM_MARKER: &'static str = "\0asm:";
+
+    /// A scene's main file as loaded: javascript source, or a wasm module.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, std::string::FromUtf8Error> {
+        use base64::Engine;
+        if bytes.starts_with(b"\0asm") {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            return Ok(Self(Arc::new(format!("{}{encoded}", Self::WASM_MARKER))));
+        }
+        Ok(Self(Arc::new(String::from_utf8(bytes)?)))
+    }
+
+    /// The wasm module, when the scene is one.
+    pub fn wasm_module(&self) -> Option<Vec<u8>> {
+        use base64::Engine;
+        let encoded = self.0.strip_prefix(Self::WASM_MARKER)?;
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()
+    }
+}
+
+/// Starts the `localStorage` root of a system scene (`scene_runner::initialize_scene::storage_root`).
+pub const SYSTEM_SCENE_STORAGE_PREFIX: &str = "system-scene.";
+
 /// A world password the HUD must ask for (see `ipfs::world_access`); answered with the password,
 /// or `None` when the player gives up. Dropped unanswered when the realm change no longer needs it.
 pub struct WorldPasswordPrompt {
@@ -2753,6 +3561,78 @@ pub struct WorldPasswordPrompter(pub tokio::sync::mpsc::UnboundedSender<WorldPas
 mod tests {
     use super::*;
     use crate::inputs::CommonInputAction;
+
+    /// An avatar sound at the default volume keeps its level: the Avatar slider alone.
+    #[test]
+    fn an_avatar_sound_at_the_default_volume_plays_at_the_slider() {
+        let settings = AudioSettings {
+            avatar: 50,
+            ..Default::default()
+        };
+        let emitter = AudioEmitter {
+            ty: AudioType::Avatar,
+            ..Default::default()
+        };
+        assert_eq!(emitter.source_volume(&settings, false), 0.5);
+    }
+
+    #[test]
+    fn scene_sounds_keep_the_quadratic_rolloff() {
+        assert_eq!(AudioEmitter::default().rolloff, Rolloff::Quadratic);
+        for (distance, expected) in [(0.0, 1.0), (5.27, 0.864_404), (37.5, 0.25), (75.0, 0.0)] {
+            let gain = Rolloff::Quadratic.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-5,
+                "{distance} m: {gain}, expected {expected}"
+            );
+        }
+    }
+
+    /// A movement sound plays at full volume within 1 m, fades as 1/d to 32 m, then smoothly to
+    /// silence at 50 m; 5.27 m is the default third-person camera's distance to the avatar's feet.
+    #[test]
+    fn a_movement_sound_fades_as_one_over_distance_to_silence_at_50_m() {
+        for (distance, expected) in [
+            (5.27, 1.0 / 5.27),
+            (0.5, 1.0),
+            (1.0, 1.0),
+            (25.0, 0.04),
+            (32.0, 0.031_25),
+            (40.0, 0.019_683_8),
+            (48.0, 0.003_980_1),
+            (50.0, 0.0),
+            (60.0, 0.0),
+        ] {
+            let gain = Rolloff::InverseDistance.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "{distance} m: gain {gain}, expected {expected}"
+            );
+        }
+    }
+
+    /// The movement curve's fade leaves `1 / d` at 32 m on the same slope, `-1 / 32²` per metre.
+    /// The fade is a cubic in distance, so four samples 6 m apart fix it, and its slope at 32 m
+    /// is `(-11 f(32) + 18 f(38) - 9 f(44) + 2 f(50)) / 36`.
+    #[test]
+    fn the_movement_fade_leaves_one_over_distance_on_its_slope() {
+        let [at32, at38, at44, at50] = [32.0, 38.0, 44.0, 50.0].map(Rolloff::fade);
+        let slope = (-11. * at32 + 18. * at38 - 9. * at44 + 2. * at50) / 36.;
+        let expected = -Rolloff::MIN_DISTANCE / (32. * 32.);
+        assert!(
+            ((slope - expected) / expected).abs() < 5e-5,
+            "slope {slope} per metre at 32 m, expected {expected}"
+        );
+    }
+
+    /// `--autopilot-walk-to` fails the run on these instead of standing still
+    #[test]
+    fn a_parcel_argument_needs_two_integers() {
+        assert_eq!(IVec2Arg::from_str("-3,5").unwrap().0, IVec2::new(-3, 5));
+        for bad in ["3", "3,", "a,", "a,5", ""] {
+            assert!(IVec2Arg::from_str(bad).is_err(), "{bad}");
+        }
+    }
 
     /// the removed `cel_shading` field in a saved config must not stop it loading
     #[test]
@@ -2937,9 +3817,12 @@ mod tests {
                 voice: 40,
                 voice_chat: 100,
                 scene: 30,
+                streaming: 100,
                 system: 20,
                 avatar: 10,
                 mute_mic_in_background: true,
+                hear_nearby_voice: true,
+                microphone: None,
             }
         );
     }
@@ -3014,6 +3897,38 @@ mod tests {
         mic.request_enabled(true);
         assert!(mic.enabled);
         assert_eq!(mic.refusals, 1);
+    }
+
+    #[test]
+    fn hearing_off_silences_nearby_voice_at_any_volume() {
+        let mut audio = AudioSettings::default();
+        assert_eq!(audio.voice(), 1.0);
+        audio.hear_nearby_voice = false;
+        assert_eq!(audio.voice(), 0.0);
+        assert_eq!(audio.voice_chat(), 1.0, "calls are unaffected");
+    }
+
+    #[test]
+    fn the_mic_remembers_whether_the_key_opened_it() {
+        let mut mic = MicState {
+            available: true,
+            ..Default::default()
+        };
+        mic.key_down();
+        assert!(mic.enabled && mic.key_held && mic.opened_by_key);
+        mic.key_up();
+        assert!(!mic.enabled && !mic.key_held);
+        assert!(mic.opened_by_key, "the closing chime still follows the key");
+
+        mic.request_enabled(true);
+        assert!(mic.enabled && !mic.opened_by_key);
+        mic.key_down();
+        assert!(
+            mic.key_held && !mic.opened_by_key,
+            "a press with the mic open did not open it"
+        );
+        mic.key_up();
+        assert!(!mic.enabled && !mic.opened_by_key);
     }
 
     #[test]
@@ -3156,32 +4071,25 @@ mod tests {
     #[test]
     fn vsync_caps_the_target_at_the_refresh_rate() {
         let mut config = AppConfig::default();
-        let paced = |config: &AppConfig, session: Option<&SessionGraphics>, refresh| {
-            SessionGraphics::paced_fps(session, config, refresh)
-        };
-        let thirty = SessionGraphics {
-            fps_target: Some(30),
-            ..Default::default()
-        };
         config.graphics.vsync = true;
         config.graphics.fps_target = 60;
-        assert_eq!(paced(&config, None, Some(144)), 60);
-        assert_eq!(paced(&config, None, Some(50)), 50);
+        assert_eq!(config.paced_fps(Some(144)), 60);
+        assert_eq!(config.paced_fps(Some(50)), 50);
         // a 60 Hz monitor reads as 61: VSync sets the rate
-        assert_eq!(paced(&config, None, Some(61)), 61);
-        assert_eq!(paced(&config, Some(&thirty), Some(144)), 30);
-        assert_eq!(paced(&config, None, None), 60);
+        assert_eq!(config.paced_fps(Some(61)), 61);
+        assert_eq!(config.paced_fps(None), 60);
         config.graphics.fps_target = UNCAPPED_FPS;
-        assert_eq!(paced(&config, None, Some(144)), 144);
+        assert_eq!(config.paced_fps(Some(144)), 144);
         config.graphics.vsync = false;
-        assert_eq!(paced(&config, None, Some(144)), UNCAPPED_FPS);
-        assert_eq!(paced(&config, Some(&thirty), Some(144)), 30);
+        assert_eq!(config.paced_fps(Some(144)), UNCAPPED_FPS);
+        config.graphics.fps_target = 30;
+        assert_eq!(config.paced_fps(Some(144)), 30);
     }
 
     #[test]
     fn the_shown_rate_is_the_monitors_when_vsync_sets_it() {
         let mut config = AppConfig::default();
-        let shown = |config: &AppConfig, refresh| SessionGraphics::shown_fps(None, config, refresh);
+        let shown = |config: &AppConfig, refresh| config.shown_fps(refresh);
         config.graphics.vsync = true;
         config.graphics.fps_target = UNCAPPED_FPS;
         assert_eq!(shown(&config, Some(61)), 60);
@@ -3195,15 +4103,130 @@ mod tests {
     }
 
     #[test]
-    fn unlimited_avatars_lifts_the_cap_but_keeps_the_count_and_yields_to_the_session() {
+    fn a_run_override_is_used_and_disables_its_setting_but_saves_the_players_value() {
         let mut config = AppConfig::default();
-        let mut session = SessionGraphics::default();
-        assert_eq!(session.max_avatars(&config), 20);
+        config.graphics.fps_target = 60;
+        config.override_for_run(ConfigValue::FpsTarget(1000));
+
+        assert_eq!(config.graphics.fps_target, 1000);
+        assert!(config.is_overridden(ConfigField::Fps));
+        assert!(!config.is_overridden(ConfigField::Vsync));
+        let saved = config.saved();
+        assert_eq!(saved.graphics.fps_target, 60);
+    }
+
+    #[test]
+    fn a_later_change_to_an_overridden_field_is_the_players_and_is_saved() {
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = 60;
+        config.override_for_run(ConfigValue::FpsTarget(1000));
+        // written directly, not as an override or the player's change
+        config.graphics.fps_target = 30;
+
+        assert!(!config.is_overridden(ConfigField::Fps));
+        assert_eq!(config.saved().graphics.fps_target, 30);
+    }
+
+    #[test]
+    fn the_players_change_to_an_overridden_field_is_saved_and_the_run_keeps_its_value() {
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = 60;
+        config.override_for_run(ConfigValue::FpsTarget(1000));
+        // a preset picked during the run
+        config.change_players(|players| {
+            players.graphics.fps_target = 30;
+            players.graphics.vsync = false;
+        });
+
+        assert_eq!(config.graphics.fps_target, 1000);
+        assert!(!config.graphics.vsync);
+        assert!(config.is_overridden(ConfigField::Fps));
+        assert_eq!(config.saved().graphics.fps_target, 30);
+        let listed = config
+            .run_overrides()
+            .map(|(run, player)| (run.field(), serde_json::json!([run, player])))
+            .collect::<Vec<_>>();
+        assert_eq!(listed, [(ConfigField::Fps, serde_json::json!([1000, 30]))]);
+        config.end_override(ConfigField::Fps);
+        assert_eq!(config.graphics.fps_target, 30);
+    }
+
+    #[test]
+    fn unlimited_avatars_lifts_the_cap_but_keeps_the_count_and_yields_to_the_run() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.avatar_cap(), 20);
         config.max_avatars_unlimited = true;
-        assert_eq!(session.max_avatars(&config), SessionGraphics::NO_AVATAR_CAP);
+        assert_eq!(config.avatar_cap(), NO_AVATAR_CAP);
         assert_eq!(config.max_avatars, 20);
-        session.max_avatars = Some(5);
-        assert_eq!(session.max_avatars(&config), 5);
+        config.override_for_run(ConfigValue::MaxAvatars {
+            count: 5,
+            unlimited: false,
+        });
+        assert_eq!(config.avatar_cap(), 5);
+        let saved = config.saved();
+        assert!(saved.max_avatars_unlimited && saved.max_avatars == 20);
+    }
+
+    #[test]
+    fn one_override_per_field_ending_a_second_value_gives_the_players_back_not_the_first() {
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = 60;
+        // `--fps 1000`, then the host's `/session_graphics fps 30`
+        config.override_for_run(ConfigValue::FpsTarget(1000));
+        config.override_for_run(ConfigValue::FpsTarget(30));
+
+        assert_eq!(config.graphics.fps_target, 30);
+        assert_eq!(config.saved().graphics.fps_target, 60);
+        config.end_override(ConfigField::Fps);
+        assert_eq!(config.graphics.fps_target, 60);
+        assert!(!config.is_overridden(ConfigField::Fps));
+    }
+
+    #[test]
+    fn a_run_value_equal_to_the_players_still_holds_for_the_run() {
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = 30;
+        // the perf panel's 30 FPS limit, for a player already at 30
+        config.override_for_run(ConfigValue::FpsTarget(30));
+        assert!(config.is_overridden(ConfigField::Fps));
+        // a preset that lands on the run's value keeps it, and the player's next change is saved
+        config.change_players(|players| players.graphics.fps_target = 30);
+        config.change_players(|players| players.graphics.fps_target = 60);
+
+        assert_eq!(config.graphics.fps_target, 30);
+        assert!(config.is_overridden(ConfigField::Fps));
+        assert_eq!(config.saved().graphics.fps_target, 60);
+    }
+
+    #[test]
+    fn an_override_written_over_does_not_hold_again() {
+        let mut config = AppConfig::default();
+        config.graphics.spring_bones = true;
+        config.override_for_run(ConfigValue::SpringBones(false));
+        // written directly, then the player picks a preset that turns it off
+        config.graphics.spring_bones = true;
+        config.change_players(|players| players.graphics.spring_bones = false);
+
+        assert!(!config.is_overridden(ConfigField::SpringBones));
+        assert!(!config.saved().graphics.spring_bones);
+    }
+
+    #[test]
+    fn no_avatar_cap_lists_as_all() {
+        let mut config = AppConfig::default();
+        config.override_for_run(ConfigValue::MaxAvatars {
+            count: NO_AVATAR_CAP,
+            unlimited: false,
+        });
+        let (run, player) = config.run_overrides().next().unwrap();
+        assert_eq!(
+            serde_json::to_value(run).unwrap(),
+            serde_json::json!({ "count": "all", "unlimited": false })
+        );
+        assert_eq!(
+            serde_json::to_value(player).unwrap(),
+            serde_json::json!({ "count": 20, "unlimited": false })
+        );
     }
 
     #[test]
@@ -3217,6 +4240,233 @@ mod tests {
         let write = |setting| serde_json::to_string(&setting).unwrap();
         assert_eq!(write(BloomSetting::On), r#""High""#);
         assert_eq!(write(BloomSetting::Off), r#""Off""#);
+    }
+
+    #[test]
+    fn distant_scene_rendering_off_turns_far_lods_off() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.far_lods_cap(), 200);
+        config.scene_imposter_distances.clear();
+        assert_eq!(config.far_lods_cap(), 0);
+    }
+
+    #[test]
+    fn the_rings_give_the_lod_counts() {
+        let caps = |near_lod_ring, far_lod_ring, ultra: bool| {
+            let mut config = AppConfig {
+                near_lod_ring,
+                far_lod_ring,
+                ..Default::default()
+            };
+            if ultra {
+                config.set_imposters(&IMPOSTER_DISTANCES_ULTRA);
+            }
+            (config.near_lods_cap(), config.far_lods_cap())
+        };
+        // the Low, Medium and High presets
+        assert_eq!(caps(2, 12, false), (6, 100));
+        assert_eq!(caps(3, 20, false), (12, 200));
+        assert_eq!(caps(4, 30, true), (20, 400));
+        // the ends of both ranges, and values past them
+        assert_eq!(caps(1, 5, false), (2, 12));
+        assert_eq!(caps(8, 30, true), (40, 400));
+        assert_eq!(caps(0, 0, false), (2, 12));
+        assert_eq!(caps(u16::MAX, u16::MAX, true), (40, 400));
+        // a wider ring never draws fewer
+        for ring in 1..30 {
+            for ultra in [false, true] {
+                let ((near, far), (wider_near, wider_far)) =
+                    (caps(ring, ring, ultra), caps(ring + 1, ring + 1, ultra));
+                assert!(wider_near >= near && wider_far >= far);
+            }
+        }
+    }
+
+    #[test]
+    fn the_ring_range_covers_the_widest_ring_in_use() {
+        let range = |ring: f32| (ring + 1.0) * 16.0 * std::f32::consts::SQRT_2;
+        let mut config = AppConfig::default();
+        // the far ring; without stand-ins the live keep ring alone
+        assert_eq!(config.ring_range(true), range(20.0));
+        assert_eq!(config.ring_range(false), range(2.0));
+        // Distant Scene Rendering off: the near keep ring
+        config.set_imposters(&[]);
+        assert_eq!(config.ring_range(true), range(4.0));
+        config.set_scene_ring(SceneRing::Live, 4);
+        assert_eq!(config.ring_range(true), range(6.0));
+        assert_eq!(config.ring_range(false), range(5.0));
+    }
+
+    #[test]
+    fn far_lods_end_at_the_imposter_tiles_or_the_far_ring() {
+        let edge = |far_lod_ring, imposter_ring, base: &[f32]| {
+            let mut config = AppConfig {
+                far_lod_ring,
+                imposter_ring,
+                ..Default::default()
+            };
+            config.set_imposters(base);
+            (config.far_lod_edge(), config.far_lods_cap())
+        };
+        // Normal: tiles of 4 parcels are in use by 18 parcels out, so a wider ring adds nothing
+        assert_eq!(edge(12, 150, &IMPOSTER_DISTANCES_NORMAL), (12, 100));
+        assert_eq!(edge(20, 150, &IMPOSTER_DISTANCES_NORMAL), (18, 200));
+        assert_eq!(edge(30, 150, &IMPOSTER_DISTANCES_NORMAL), (18, 200));
+        // Ultra: by 30
+        assert_eq!(edge(20, 150, &IMPOSTER_DISTANCES_ULTRA), (20, 233));
+        assert_eq!(edge(30, 150, &IMPOSTER_DISTANCES_ULTRA), (30, 400));
+        // an imposter ring that leaves Ultra no tile of 4 parcels: the far ring alone
+        assert_eq!(edge(20, 20, &IMPOSTER_DISTANCES_ULTRA), (20, 233));
+        // Normal still has them from 200 m to that ring, so the tiles end far LODs
+        assert_eq!(edge(20, 20, &IMPOSTER_DISTANCES_NORMAL), (18, 200));
+        // off: the ring is kept, and no far LOD shows
+        assert_eq!(edge(20, 150, &[]), (20, 0));
+    }
+
+    #[test]
+    fn the_imposter_ring_ends_the_tile_distances() {
+        let mut config = AppConfig::default();
+        config.set_imposters(&IMPOSTER_DISTANCES_NORMAL);
+        assert_eq!(config.scene_imposter_distances, IMPOSTER_DISTANCES_NORMAL);
+
+        config.imposter_ring = 50;
+        config.set_imposters(&IMPOSTER_DISTANCES_NORMAL);
+        assert_eq!(
+            config.scene_imposter_distances,
+            [100.0, 200.0, 400.0, 800.0]
+        );
+        config.set_imposters(&IMPOSTER_DISTANCES_ULTRA);
+        assert_eq!(config.scene_imposter_distances, [200.0, 400.0, 800.0]);
+
+        // the narrowest ring, and one below it: the first distance stays
+        config.imposter_ring = 0;
+        config.set_imposters(&IMPOSTER_DISTANCES_ULTRA);
+        assert_eq!(config.scene_imposter_distances, [200.0, 320.0]);
+        config.set_imposters(&IMPOSTER_DISTANCES_NORMAL);
+        assert_eq!(config.scene_imposter_distances, [100.0, 200.0, 320.0]);
+
+        config.set_imposters(&[]);
+        assert!(config.distant_scenes_off());
+        assert_eq!(config.imposter_range(), 0.0);
+
+        // a list no setting wrote is kept when a ring moves the imposter ring
+        let mut config = AppConfig {
+            scene_imposter_distances: vec![150.0, 300.0, 5000.0],
+            ..Default::default()
+        };
+        assert!(!config.imposters_from_settings());
+        config.set_scene_ring(SceneRing::Imposter, 40);
+        assert_eq!(config.imposter_ring, 40);
+        assert_eq!(config.scene_imposter_distances, [150.0, 300.0, 5000.0]);
+        // setting the level again puts the settings back in charge
+        config.set_imposters(&IMPOSTER_DISTANCES_NORMAL);
+        assert!(config.imposters_from_settings());
+    }
+
+    #[test]
+    fn a_ring_moves_the_others_along_to_keep_the_bands_in_order() {
+        let rings = |config: &AppConfig| {
+            (
+                config.live_scene_ring,
+                config.near_lod_ring,
+                config.far_lod_ring,
+                config.imposter_ring,
+            )
+        };
+        let mut config = AppConfig::default();
+        assert_eq!(rings(&config), (1, 3, 20, 150));
+
+        // nothing crosses: only the ring set moves
+        config.set_scene_ring(SceneRing::Far, 12);
+        assert_eq!(rings(&config), (1, 3, 12, 150));
+        assert_eq!(config.scene_imposter_distances, IMPOSTER_DISTANCES_NORMAL);
+
+        // pulled in: imposters drag the far ring, the far ring drags near and live
+        config.set_scene_ring(SceneRing::Imposter, 20);
+        config.set_scene_ring(SceneRing::Far, 30);
+        assert_eq!(rings(&config), (1, 3, 30, 30));
+        assert_eq!(config.scene_imposter_distances.last(), Some(&480.0));
+        config.set_scene_ring(SceneRing::Imposter, 25);
+        assert_eq!(rings(&config), (1, 3, 25, 25));
+        config.set_scene_ring(SceneRing::Near, 8);
+        config.set_scene_ring(SceneRing::Live, 4);
+        config.set_scene_ring(SceneRing::Far, 5);
+        assert_eq!(rings(&config), (2, 3, 5, 25));
+        config.set_scene_ring(SceneRing::Near, 1);
+        assert_eq!(rings(&config), (0, 1, 5, 25));
+
+        // pushed out: live drags near, near drags far, far drags imposters
+        config.set_scene_ring(SceneRing::Live, 4);
+        assert_eq!(rings(&config), (4, 5, 7, 25));
+        config.set_scene_ring(SceneRing::Near, 8);
+        assert_eq!(rings(&config), (4, 8, 10, 25));
+        config.set_scene_ring(SceneRing::Far, 30);
+        assert_eq!(rings(&config), (4, 8, 30, 30));
+
+        // values past a range are clamped first, and while Distant Scene Rendering is off the
+        // imposter ring moves without bringing tiles back
+        config.set_imposters(&[]);
+        config.set_scene_ring(SceneRing::Far, u16::MAX);
+        assert_eq!(rings(&config), (4, 8, 30, 30));
+        config.set_scene_ring(SceneRing::Imposter, 20);
+        assert_eq!(rings(&config), (4, 8, 20, 20));
+        assert!(config.distant_scenes_off());
+
+        // every preset is in order, so applying one ring at a time lands on it
+        for preset in [(1, 2, 12, 50), (1, 3, 20, 150), (2, 4, 30, 150)] {
+            config.set_scene_ring(SceneRing::Live, preset.0);
+            config.set_scene_ring(SceneRing::Near, preset.1);
+            config.set_scene_ring(SceneRing::Far, preset.2);
+            config.set_scene_ring(SceneRing::Imposter, preset.3);
+            assert_eq!(rings(&config), preset);
+        }
+    }
+
+    #[test]
+    fn generation_7_turns_a_raised_load_distance_into_the_live_ring() {
+        let migrated = |scene_load_distance: f32, live_scene_ring: u16| {
+            let mut config = AppConfig {
+                settings_generation: 6,
+                scene_load_distance,
+                scene_unload_extra_distance: 40.0,
+                live_scene_ring,
+                ..Default::default()
+            };
+            config.reset_outdated_settings();
+            assert_eq!(config.settings_generation, SETTINGS_GENERATION);
+            assert_eq!(config.scene_unload_extra_distance, 10.0);
+            (config.scene_load_distance, config.live_scene_ring)
+        };
+        // the default distance, and one below it, keep the ring
+        assert_eq!(migrated(10.0, 1), (10.0, 1));
+        assert_eq!(migrated(0.0, 0), (10.0, 0));
+        // 48 m is 3 parcels; 150 m stops at ring 3; 17 m and 47 m round down; 300 m is
+        // more than the slider allowed, so it was no setting
+        assert_eq!(migrated(300.0, 1), (10.0, 1));
+        assert_eq!(migrated(48.0, 1), (10.0, 3));
+        assert_eq!(migrated(17.0, 1), (10.0, 1));
+        assert_eq!(migrated(47.0, 1), (10.0, 2));
+        assert_eq!(migrated(150.0, 1), (10.0, 3));
+        // a ring already wider stays
+        assert_eq!(migrated(20.0, 3), (10.0, 3));
+
+        // rings saved out of order are put in order, pushed out from the live ring
+        let mut config = AppConfig {
+            settings_generation: 6,
+            live_scene_ring: 3,
+            near_lod_ring: 2,
+            far_lod_ring: 5,
+            ..Default::default()
+        };
+        config.reset_outdated_settings();
+        assert_eq!(
+            (
+                config.live_scene_ring,
+                config.near_lod_ring,
+                config.far_lod_ring
+            ),
+            (3, 4, 6)
+        );
     }
 
     #[test]
@@ -3241,9 +4491,14 @@ mod tests {
             serde_json::to_value(&config.graphics).unwrap(),
             serde_json::to_value(&medium).unwrap()
         );
+        // generation 7 takes the load distance into the live ring
         assert_eq!(
-            (config.scene_load_distance, config.max_avatars),
-            (100.0, 50)
+            (
+                config.scene_load_distance,
+                config.live_scene_ring,
+                config.max_avatars
+            ),
+            (10.0, 3, 50)
         );
         assert_eq!(config.settings_generation, SETTINGS_GENERATION);
     }
@@ -3363,95 +4618,155 @@ mod tests {
         );
     }
 
+    /// a saved table at `generation` holding only `rows`; `None` is a row with no binding
+    fn input_table(generation: u32, rows: &[(SystemAction, Option<KeyCode>)]) -> AppConfig {
+        AppConfig {
+            inputs: InputMapSerialized(
+                rows.iter()
+                    .map(|(action, key)| {
+                        (
+                            Action::System(*action),
+                            key.map(InputIdentifier::Key).into_iter().collect(),
+                        )
+                    })
+                    .collect(),
+                Default::default(),
+            ),
+            inputs_generation: generation,
+            ..Default::default()
+        }
+    }
+
+    fn bindings_of(config: &AppConfig, action: SystemAction) -> Vec<InputIdentifier> {
+        config
+            .inputs
+            .0
+            .iter()
+            .find(|(a, _)| *a == Action::System(action))
+            .map(|(_, bindings)| bindings.clone())
+            .unwrap()
+    }
+
     #[test]
     fn migrate_inputs_moves_the_microphone_to_t() {
-        fn table(rows: &[(SystemAction, Option<KeyCode>)]) -> AppConfig {
-            AppConfig {
-                inputs: InputMapSerialized(
-                    rows.iter()
-                        .map(|(action, key)| {
-                            (
-                                Action::System(*action),
-                                key.map(InputIdentifier::Key).into_iter().collect(),
-                            )
-                        })
-                        .collect(),
-                    Default::default(),
-                ),
-                inputs_generation: 1,
-                ..Default::default()
-            }
-        }
-        fn get(config: &AppConfig, action: SystemAction) -> Vec<InputIdentifier> {
-            config
-                .inputs
-                .0
-                .iter()
-                .find(|(a, _)| *a == Action::System(action))
-                .map(|(_, bindings)| bindings.clone())
-                .unwrap()
-        }
         let t = InputIdentifier::Key(KeyCode::KeyT);
         let v = InputIdentifier::Key(KeyCode::KeyV);
 
         // both on the old defaults: the microphone takes T, ChatPanel is left unbound
-        let mut config = table(&[
-            (SystemAction::Microphone, Some(KeyCode::KeyV)),
-            (SystemAction::ChatPanel, Some(KeyCode::KeyT)),
-        ]);
+        let mut config = input_table(
+            1,
+            &[
+                (SystemAction::Microphone, Some(KeyCode::KeyV)),
+                (SystemAction::ChatPanel, Some(KeyCode::KeyT)),
+            ],
+        );
         config.migrate_inputs();
-        assert_eq!(get(&config, SystemAction::Microphone), vec![t]);
-        assert_eq!(get(&config, SystemAction::ChatPanel), vec![]);
+        assert_eq!(bindings_of(&config, SystemAction::Microphone), vec![t]);
+        assert_eq!(bindings_of(&config, SystemAction::ChatPanel), vec![]);
         assert_eq!(config.inputs_generation, INPUTS_GENERATION);
 
         // rebinds are kept
-        let mut config = table(&[
-            (SystemAction::Microphone, Some(KeyCode::KeyB)),
-            (SystemAction::ChatPanel, Some(KeyCode::KeyY)),
-        ]);
+        let mut config = input_table(
+            1,
+            &[
+                (SystemAction::Microphone, Some(KeyCode::KeyB)),
+                (SystemAction::ChatPanel, Some(KeyCode::KeyY)),
+            ],
+        );
         config.migrate_inputs();
         assert_eq!(
-            get(&config, SystemAction::Microphone),
+            bindings_of(&config, SystemAction::Microphone),
             vec![InputIdentifier::Key(KeyCode::KeyB)]
         );
         assert_eq!(
-            get(&config, SystemAction::ChatPanel),
+            bindings_of(&config, SystemAction::ChatPanel),
             vec![InputIdentifier::Key(KeyCode::KeyY)]
         );
 
         // the microphone moved elsewhere by the player: the chat panel keeps T
-        let mut config = table(&[
-            (SystemAction::Microphone, Some(KeyCode::KeyB)),
-            (SystemAction::ChatPanel, Some(KeyCode::KeyT)),
-        ]);
+        let mut config = input_table(
+            1,
+            &[
+                (SystemAction::Microphone, Some(KeyCode::KeyB)),
+                (SystemAction::ChatPanel, Some(KeyCode::KeyT)),
+            ],
+        );
         config.migrate_inputs();
         assert_eq!(
-            get(&config, SystemAction::Microphone),
+            bindings_of(&config, SystemAction::Microphone),
             vec![InputIdentifier::Key(KeyCode::KeyB)]
         );
-        assert_eq!(get(&config, SystemAction::ChatPanel), vec![t]);
+        assert_eq!(bindings_of(&config, SystemAction::ChatPanel), vec![t]);
 
         // no microphone row yet: the chat panel gives up T and the default merges in on T
-        let mut config = table(&[(SystemAction::ChatPanel, Some(KeyCode::KeyT))]);
+        let mut config = input_table(1, &[(SystemAction::ChatPanel, Some(KeyCode::KeyT))]);
         config.migrate_inputs();
-        assert_eq!(get(&config, SystemAction::Microphone), vec![t]);
-        assert_eq!(get(&config, SystemAction::ChatPanel), vec![]);
+        assert_eq!(bindings_of(&config, SystemAction::Microphone), vec![t]);
+        assert_eq!(bindings_of(&config, SystemAction::ChatPanel), vec![]);
 
         // T given to another action: the microphone stays on V, the chat panel keeps T
-        let mut config = table(&[
-            (SystemAction::Microphone, Some(KeyCode::KeyV)),
-            (SystemAction::ChatPanel, Some(KeyCode::KeyY)),
-            (SystemAction::RollLeft, Some(KeyCode::KeyT)),
-        ]);
+        let mut config = input_table(
+            1,
+            &[
+                (SystemAction::Microphone, Some(KeyCode::KeyV)),
+                (SystemAction::ChatPanel, Some(KeyCode::KeyY)),
+                (SystemAction::RollLeft, Some(KeyCode::KeyT)),
+            ],
+        );
         config.migrate_inputs();
-        assert_eq!(get(&config, SystemAction::Microphone), vec![v]);
-        assert_eq!(get(&config, SystemAction::RollLeft), vec![t]);
+        assert_eq!(bindings_of(&config, SystemAction::Microphone), vec![v]);
+        assert_eq!(bindings_of(&config, SystemAction::RollLeft), vec![t]);
 
         // a deliberate rebind of the microphone back to V after the migration stays
-        let mut config = table(&[(SystemAction::Microphone, Some(KeyCode::KeyV))]);
+        let mut config = input_table(1, &[(SystemAction::Microphone, Some(KeyCode::KeyV))]);
         config.inputs_generation = INPUTS_GENERATION;
         config.migrate_inputs();
-        assert_eq!(get(&config, SystemAction::Microphone), vec![v]);
+        assert_eq!(bindings_of(&config, SystemAction::Microphone), vec![v]);
+    }
+
+    #[test]
+    fn migrate_inputs_moves_the_gallery_to_k() {
+        let g = InputIdentifier::Key(KeyCode::KeyG);
+        let k = InputIdentifier::Key(KeyCode::KeyK);
+
+        for (action, bindings) in InputMapSerialized::default().0 {
+            let is_gallery = action == Action::System(SystemAction::Gallery);
+            assert_eq!(bindings.contains(&k), is_gallery, "{action:?}");
+        }
+
+        let mut config = input_table(2, &[(SystemAction::Gallery, Some(KeyCode::KeyG))]);
+        config.migrate_inputs();
+        assert_eq!(bindings_of(&config, SystemAction::Gallery), vec![k]);
+        assert_eq!(config.inputs_generation, INPUTS_GENERATION);
+
+        let mut config = input_table(2, &[(SystemAction::Gallery, Some(KeyCode::KeyY))]);
+        config.migrate_inputs();
+        assert_eq!(
+            bindings_of(&config, SystemAction::Gallery),
+            vec![InputIdentifier::Key(KeyCode::KeyY)]
+        );
+
+        let mut config = input_table(
+            2,
+            &[
+                (SystemAction::Gallery, Some(KeyCode::KeyG)),
+                (SystemAction::RollRight, Some(KeyCode::KeyK)),
+            ],
+        );
+        config.migrate_inputs();
+        assert_eq!(bindings_of(&config, SystemAction::Gallery), vec![g]);
+        assert_eq!(bindings_of(&config, SystemAction::RollRight), vec![k]);
+
+        // no gallery row yet: the default merges in on K
+        let mut config = input_table(2, &[(SystemAction::Places, Some(KeyCode::KeyZ))]);
+        config.migrate_inputs();
+        assert_eq!(bindings_of(&config, SystemAction::Gallery), vec![k]);
+
+        // a rebind back to G after the migration stays
+        let mut config = input_table(2, &[(SystemAction::Gallery, Some(KeyCode::KeyG))]);
+        config.inputs_generation = INPUTS_GENERATION;
+        config.migrate_inputs();
+        assert_eq!(bindings_of(&config, SystemAction::Gallery), vec![g]);
     }
 
     #[test]

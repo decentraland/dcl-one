@@ -21,7 +21,8 @@ import type {
 export type CollectionItemPreview = {
   id: string
   name: string
-  thumbnailUrl: string
+  thumbnailHash: string
+  isPublished: boolean
   rarity?: string
 }
 
@@ -37,7 +38,7 @@ export async function fetchCollections(address: string, params: FetchCollections
   return { ...remote, results: remote.results.map(fromRemoteCollection) }
 }
 
-/** A single collection: GET /collections/{id}. 401/404 when the signer can't see it. */
+/** A single collection: GET /collections/{id}. 403/404 when the signer can't see it. */
 export async function fetchCollection(address: string, collectionId: string): Promise<Collection> {
   const remote = await request<RemoteCollection>(address, 'GET', `/collections/${collectionId}`)
   return fromRemoteCollection(remote)
@@ -115,18 +116,14 @@ export async function lockCollection(address: string, collectionId: string): Pro
 
 /**
  * Stores the collection's on-chain owner: POST /collections/{id}/owner/sync. The answer carries the owner
- * builder-server read from the subgraph, which is still the previous one until the transfer is indexed.
+ * builder read from its chain copy, which is still the previous one until the transfer is indexed.
  */
 export async function syncCollectionOwner(address: string, collectionId: string): Promise<Collection> {
   const remote = await request<RemoteCollection>(address, 'POST', `/collections/${collectionId}/owner/sync`)
   return fromRemoteCollection(remote)
 }
 
-/**
- * Consolidates a published collection with the chain: POST /collections/{id}/publish. builder-server
- * reads the collection from the subgraph and assigns every item its on-chain id; it answers 401
- * while the graph hasn't indexed the transaction yet, so callers retry on that status.
- */
+/** Consolidates a published collection with the chain: POST /collections/{id}/publish, which gives every item its on-chain id. */
 export async function publishCollectionItems(
   address: string,
   collectionId: string

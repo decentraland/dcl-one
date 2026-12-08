@@ -1,0 +1,107 @@
+/* The design's shop-results-bar (New Shop 2026): the count in body/sm text/secondary, the active filters as
+   filter-chips space/8 apart, "Clear all" in body/sm-strong System/Blue Light 1, then the 240px search (show-search)
+   and Sort by (dropdown-secondary), space/12 apart, space/16 over the grid. */
+@layer dcl.components {
+  .root {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--dcl-space-12);
+    margin-bottom: var(--dcl-space-16);
+  }
+  .count {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    order: 1;
+    margin: 0;
+    color: var(--dcl-text-secondary);
+    line-height: 20px;
+    white-space: nowrap;
+  }
+  .shimmer {
+    display: inline-block;
+    width: 72px;
+    height: 14px;
+    border-radius: 6px;
+    vertical-align: middle;
+  }
+  .chips {
+    order: 2;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--dcl-space-8);
+  }
+  .clear:focus-visible {
+    outline: 2px solid var(--dcl-system-blue-light-1);
+    outline-offset: 2px;
+  }
+  /* space/12 after the last chip: the chips' space/8 and 4px more. */
+  .clear {
+    composes: text626f64792f736d2d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
+    margin-inline-start: var(--dcl-space-4);
+    padding: 0;
+    border: 0;
+    border-radius: 2px;
+    background: none;
+    color: var(--dcl-system-blue-light-1);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .clear:hover {
+    text-decoration: underline;
+  }
+  .right {
+    order: 4;
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-12);
+    margin-left: auto;
+  }
+
+  /* Sort by (dropdown-secondary) hugs its label and value. */
+  .sort {
+    flex: none;
+    max-width: 100%;
+  }
+  .mobileFilter:not([data-inline]) {
+    align-self: flex-end;
+    margin-bottom: 20px;
+  }
+  .search {
+    flex: 0 0 240px;
+    min-width: 0;
+  }
+
+  @media (max-width: 900px) {
+    .count {
+      flex: 0 0 auto;
+      font-size: 12px;
+      line-height: 1;
+    }
+    .chips {
+      order: 4;
+      flex-basis: 100%;
+      gap: 4px;
+    }
+    .right {
+      order: 2;
+      flex: 1 1 auto;
+      min-width: 0;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
+    .search {
+      flex: 1 1 auto;
+      min-width: 130px;
+      margin-right: 0;
+    }
+    .mobileFilter {
+      display: block;
+    }
+  }
+  @media (min-width: 901px) {
+    .mobileFilter {
+      display: none;
+    }
+  }
+}

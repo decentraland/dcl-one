@@ -20,6 +20,11 @@ pub use crate::{
 /// One 300 s poll, CoinGecko's ~90 s `source_updated_at` lag and one missed
 /// poll (`Config::price_staleness_warning`).
 pub const DEFAULT_MANA_PRICE_MAX_STALENESS_SECS: i64 = 900;
+
+/// Default burst and number of tokens refilled per minute for a Wert signer.
+pub const DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE: std::num::NonZeroU32 =
+    std::num::NonZeroU32::new(10).unwrap();
+
 /// The one fulfilment source the payment rule admits: credits pay for
 /// CollectionStore mints (SHOP.md, "Purchase experience and payment rules").
 /// The legacy `secondary`/`auto` values fulfilled a credits debit from resale
@@ -164,6 +169,16 @@ impl Config {
         }
     }
 
+    /// The chains the indexes walk, as [`index_chain_ids`] resolves them from
+    /// this node's `ETH_NETWORK` and chain-id settings.
+    pub fn index_chain_ids(&self) -> (i64, i64) {
+        index_chain_ids(
+            &self.node.eth_network,
+            self.marketplace.marketplace_index_chain_id_ethereum,
+            self.marketplace.marketplace_index_chain_id_matic,
+        )
+    }
+
     /// A mirror's `TRADE_RPC_URLS` is this node's own two endpoints,
     /// `1=<ETH_RPC_URL>,137=<RPC_ENDPOINT_POLYGON>`, derived once the secret
     /// files are read so an endpoint held in `RPC_ENDPOINT_POLYGON_FILE` still
@@ -200,7 +215,7 @@ impl Config {
     /// bearers, service tokens, the console's session key): a short one is
     /// guessable or brute-forced offline, so startup refuses it. Bearers this
     /// node sends elsewhere keep their issuer's length.
-    pub const OPERATOR_SECRETS: [&'static str; 27] = [
+    pub const OPERATOR_SECRETS: [&'static str; 28] = [
         "SESSION_SECRET",
         "CATALYRST_CONTENT_ADMIN_TOKEN",
         "COMMUNITIES_ADMIN_TOKEN",
@@ -209,6 +224,7 @@ impl Config {
         "CATALYRST_BADGES_ADMIN_TOKEN",
         "CATALYRST_EVENTS_ADMIN_TOKEN",
         "CATALYRST_BUILDER_ADMIN_TOKEN",
+        "WEARABLE_VALIDATOR_CALLBACK_SECRET",
         "CATALYRST_CAMERA_REEL_ADMIN_TOKEN",
         "CATALYRST_WORLDS_ADMIN_TOKEN",
         "SCENE_HOST_ADMIN_TOKEN",
@@ -283,7 +299,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 90] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 96] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
@@ -329,6 +345,10 @@ impl Config {
             (
                 "PLACES_MODERATION_WEBHOOK",
                 &mut self.explore.places_moderation_webhook,
+            ),
+            (
+                "PLACES_INGESTION_WEBHOOK",
+                &mut self.explore.places_ingestion_webhook,
             ),
             (
                 "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_5",
@@ -387,12 +407,19 @@ impl Config {
                 &mut self.explore.events_feature_flags_user_id,
             ),
             (
+                "NEWSLETTER_SERVICE_API_KEY",
+                &mut self.create.newsletter_service_api_key,
+            ),
+            (
                 "CATALYRST_BUILDER_ADMIN_TOKEN",
                 &mut self.create.catalyrst_builder_admin_token,
             ),
+            ("WAREHOUSE_URL", &mut self.create.warehouse_url),
+            ("WAREHOUSE_TOKEN", &mut self.create.warehouse_token),
+            ("FORUM_API_KEY", &mut self.create.forum_api_key),
             (
-                "NEWSLETTER_SERVICE_API_KEY",
-                &mut self.create.newsletter_service_api_key,
+                "WEARABLE_VALIDATOR_CALLBACK_SECRET",
+                &mut self.create.wearable_validator_callback_secret,
             ),
             (
                 "BUILDER_POLYGON_RPC_URL",
@@ -493,6 +520,10 @@ impl Config {
             ),
             ("CREDITS_SIGNER_KEY", &mut self.shop.credits_signer_key),
             ("CREDITS_REVOKER_KEY", &mut self.shop.credits_revoker_key),
+            (
+                "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
+                &mut self.shop.credits_external_call_signer_key,
+            ),
             ("CREDITS_TRIAL_BUYERS", &mut self.shop.credits_trial_buyers),
             (
                 "CATALYRST_RPC_ADMIN_TOKEN",
@@ -544,14 +575,16 @@ impl Config {
     }
 
     /// The signing keys: each signs value on this node's behalf (treasury
-    /// credit claims, relayed transactions, Wert card purchases), so each is
+    /// credit claims, the calls a credit pays for, relayed transactions, Wert
+    /// card purchases), so each is
     /// read from `<NAME>_FILE` alone (a `LoadCredential` or agenix file). A
     /// plain environment variable would sit in `/proc/<pid>/environ`,
     /// `systemctl show` and, set through a unit's `environment`, the unit
     /// file in the world-readable nix store.
-    pub const FILE_ONLY_SECRETS: [&'static str; 5] = [
+    pub const FILE_ONLY_SECRETS: [&'static str; 6] = [
         "CREDITS_SIGNER_KEY",
         "CREDITS_REVOKER_KEY",
+        "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
         "RELAYER_PRIVATE_KEY",
         "WERT_PRIVATE_KEY",
         "WERT_PUBLICATION_FEES_PRIVATE_KEY",
@@ -603,26 +636,14 @@ impl Config {
     /// the snapshot's age reaches one poll interval plus the upstream's own
     /// lag (`PRICE_UPSTREAM_LAG_SECS`) before the next poll lands.
     pub fn price_staleness_warning(&self) -> Option<String> {
-        let floor = self.price.price_poll_interval_secs as i64 + Self::PRICE_UPSTREAM_LAG_SECS;
+        let floor = catalyst_shared::casts::saturating_i64(self.price.price_poll_interval_secs)
+            .saturating_add(Self::PRICE_UPSTREAM_LAG_SECS);
         (self.shop.mana_price_max_staleness_secs < floor).then(|| {
             format!(
                 "MANA_PRICE_MAX_STALENESS_SECS={} is below PRICE_POLL_INTERVAL_SECS={} plus the upstream's {} s lag: credits price reads will answer 503 \"oracle is stale\" for part of every poll cycle; raise it to at least {floor}",
                 self.shop.mana_price_max_staleness_secs,
                 self.price.price_poll_interval_secs,
                 Self::PRICE_UPSTREAM_LAG_SECS
-            )
-        })
-    }
-
-    /// The warning for escrow-lease opt-ins set apart: a node that accepts
-    /// a deploy wearing a leased item without listing that item in the
-    /// explorer backpack (or the reverse) shows its user two answers.
-    pub fn escrow_lease_flags_warning(&self) -> Option<String> {
-        let ownership = self.validator.content_escrow_lease_ownership_enabled;
-        let backpack = self.market_upstreams.explorer_escrow_grants_enabled;
-        (ownership != backpack).then(|| {
-            format!(
-                "CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED={ownership} but EXPLORER_ESCROW_GRANTS_ENABLED={backpack}: set both, or neither, so that leased items are both wearable and listed in the explorer backpack"
             )
         })
     }
@@ -666,6 +687,25 @@ impl Config {
             .or_else(|| option_env!("CATALYST_COMMIT_HASH").map(str::to_string))
     }
 
+    /// A single Serve process may use local messaging if its configured roles allow it.
+    pub fn validate_serve_messaging(&self) -> anyhow::Result<()> {
+        if Self::non_empty(&self.worlds.nats_url).is_none() {
+            anyhow::ensure!(
+                Self::non_empty(&self.worlds.archipelago_control_v4_audience).is_none(),
+                "ARCHIPELAGO_CONTROL_V4_AUDIENCE requires NATS_URL"
+            );
+            anyhow::ensure!(
+                !self.node.comms_cleanup_standby,
+                "COMMS_CLEANUP_STANDBY requires NATS_URL"
+            );
+            anyhow::ensure!(
+                self.worlds.serve_standalone,
+                "catalyst serve requires NATS_URL. For a single brokerless process, set SERVE_STANDALONE=true"
+            );
+        }
+        Ok(())
+    }
+
     /// An optional secret or token as the old binaries read them: blank is unset.
     pub fn non_empty(value: &Option<String>) -> Option<String> {
         value
@@ -705,6 +745,15 @@ impl Config {
     pub fn parse_env_for_tests<K: Into<String>, V: Into<String>>(
         vars: impl IntoIterator<Item = (K, V)>,
     ) -> Result<Self, clap::Error> {
+        Self::parse_env_with_flags_for_tests(vars, &[])
+    }
+
+    /// As above, with explicit `--name=value` flags taking precedence.
+    pub(crate) fn parse_env_with_flags_for_tests<K: Into<String>, V: Into<String>>(
+        vars: impl IntoIterator<Item = (K, V)>,
+        flags: &[&str],
+    ) -> Result<Self, clap::Error> {
+        let flags: Vec<String> = flags.iter().map(|flag| flag.to_string()).collect();
         let vars: Vec<(String, String)> = vars
             .into_iter()
             .map(|(k, v)| (k.into(), v.into()))
@@ -718,6 +767,13 @@ impl Config {
                     .find(|a| a.get_env().is_some_and(|e| e == key.as_str()))
                     .unwrap_or_else(|| panic!("{key} is not a serve variable"));
                 let long = arg.get_long().expect("every Config arg has a long flag");
+                if flags.iter().any(|flag| {
+                    flag.strip_prefix("--")
+                        .and_then(|flag| flag.split_once('='))
+                        .is_some_and(|(name, _)| name == long)
+                }) {
+                    continue;
+                }
                 if matches!(arg.get_action(), clap::ArgAction::SetTrue) {
                     if value == "true" {
                         argv.push(format!("--{long}"));
@@ -726,6 +782,7 @@ impl Config {
                     argv.push(format!("--{long}={value}"));
                 }
             }
+            argv.extend(flags);
             argv
         });
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -781,6 +838,21 @@ impl Config {
     }
 }
 
+/// The chains the indexes walk, Ethereum then Polygon: the explicit
+/// `MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM` and `MARKETPLACE_INDEX_CHAIN_ID_MATIC`,
+/// each falling back to the pair `eth_network` names (mainnet's for a network
+/// it does not name). Every reader of those settings, the server and the
+/// operator commands alike, resolves them here.
+pub fn index_chain_ids(eth_network: &str, ethereum: Option<i64>, matic: Option<i64>) -> (i64, i64) {
+    let (default_ethereum, default_matic) = ChainPair::from_eth_network(eth_network)
+        .unwrap_or(ChainPair::Mainnet)
+        .chain_ids();
+    (
+        ethereum.unwrap_or(default_ethereum),
+        matic.unwrap_or(default_matic),
+    )
+}
+
 fn on_a_wide_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
         .stack_size(64 << 20)
@@ -796,6 +868,85 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn standalone_requires_an_explicit_boolean_or_the_bare_flag() {
+        let database = ("DATABASE_URL", "postgres:///catalyst");
+        let with_env = |value| Config::parse_env_for_tests([database, ("SERVE_STANDALONE", value)]);
+        assert!(
+            !Config::parse_env_for_tests([database])
+                .unwrap()
+                .worlds
+                .serve_standalone
+        );
+        assert!(with_env("true").unwrap().worlds.serve_standalone);
+        assert!(!with_env("false").unwrap().worlds.serve_standalone);
+        for invalid in ["", "1", "TRUE", "typo"] {
+            assert!(with_env(invalid).is_err(), "{invalid:?}");
+        }
+        assert!(
+            parse(&[
+                "x",
+                "--database-url=postgres:///catalyst",
+                "--serve-standalone"
+            ])
+            .unwrap()
+            .worlds
+            .serve_standalone
+        );
+    }
+
+    #[test]
+    fn wert_sign_requests_per_minute_defaults_to_ten_and_must_be_positive() {
+        let vars = [("DATABASE_URL", "postgres:///catalyst")];
+        let default = Config::parse_env_for_tests(vars).unwrap();
+        assert_eq!(default.marketplace.wert_sign_requests_per_minute.get(), 10);
+        let with_limit = |limit| {
+            Config::parse_env_for_tests([vars[0], ("WERT_SIGN_REQUESTS_PER_MINUTE", limit)])
+        };
+        let configured = with_limit("3").unwrap();
+        assert_eq!(
+            configured.marketplace.wert_sign_requests_per_minute.get(),
+            3
+        );
+        for bad in ["0", "-1", "invalid", "4294967296"] {
+            assert!(with_limit(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn relay_rate_limit_defaults_to_thirty_a_minute_and_must_be_positive() {
+        let vars = [("DATABASE_URL", "postgres:///catalyst")];
+        let default = Config::parse_env_for_tests(vars).unwrap();
+        assert_eq!(
+            (
+                default.economy.rate_limit_max_requests.get(),
+                default.economy.rate_limit_window_ms.get()
+            ),
+            (30, 60_000)
+        );
+        let configured = Config::parse_env_for_tests([
+            vars[0],
+            ("RATE_LIMIT_MAX_REQUESTS", "5"),
+            ("RATE_LIMIT_WINDOW_MS", "1500"),
+        ])
+        .unwrap();
+        assert_eq!(
+            (
+                configured.economy.rate_limit_max_requests.get(),
+                configured.economy.rate_limit_window_ms.get()
+            ),
+            (5, 1_500)
+        );
+        for name in ["RATE_LIMIT_MAX_REQUESTS", "RATE_LIMIT_WINDOW_MS"] {
+            for bad in ["0", "-1", "invalid", "1.5"] {
+                assert!(
+                    Config::parse_env_for_tests([vars[0], (name, bad)]).is_err(),
+                    "{name}={bad}"
+                );
+            }
+        }
     }
 
     /// `--help` prints the value of an env-backed arg unless it hides it, so
@@ -824,10 +975,11 @@ mod tests {
     /// Secret slots that are not this node's own inbound operator secrets: credentials it
     /// sends elsewhere, keys and URLs whose shape another party sets.
     const OTHER_SECRETS: &[&str] = &[
-        // Inbound HMAC key, but Segment issues it: its length is Segment's.
         "SEGMENT_SIGNING_KEY",
         "ETH_RPC_URL",
-        // Outbound flag targeting id the flags service defines.
+        "WAREHOUSE_URL",
+        "WAREHOUSE_TOKEN",
+        "FORUM_API_KEY",
         "EVENTS_FEATURE_FLAGS_USER_ID",
         "LIVEKIT_API_KEY",
         "LIVEKIT_API_SECRET",
@@ -836,10 +988,10 @@ mod tests {
         "OPEN_AI_API_KEY",
         "SENDGRID_API_KEY",
         "MAGIC_SECRET_KEY",
-        // Signs and checks unsubscribe links: rotating a short key breaks links already sent.
         "SIGNING_KEY",
         "SLACK_WEBHOOK",
         "PLACES_MODERATION_WEBHOOK",
+        "PLACES_INGESTION_WEBHOOK",
         "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_5",
         "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_10",
         "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_20",
@@ -876,6 +1028,7 @@ mod tests {
         "STRIPE_WEBHOOK_SECRET",
         "CREDITS_SIGNER_KEY",
         "CREDITS_REVOKER_KEY",
+        "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
         "CREDITS_TRIAL_BUYERS",
         "RPC_UPSTREAM_MAINNET",
         "RPC_UPSTREAM_ETHEREUM",
@@ -1029,31 +1182,6 @@ mod tests {
             .price_staleness_warning()
             .expect("300 s is one poll interval");
         assert!(warning.contains("at least 420"), "{warning}");
-    }
-
-    #[test]
-    fn escrow_lease_opt_ins_set_apart_warn() {
-        let with = |flags: &[&str]| {
-            let mut args = vec!["catalyst", "--database-url", "postgres://x/y"];
-            args.extend_from_slice(flags);
-            parse(&args).unwrap().escrow_lease_flags_warning()
-        };
-        assert!(with(&[]).is_none());
-        let both = [
-            "--content-escrow-lease-ownership-enabled",
-            "true",
-            "--explorer-escrow-grants-enabled",
-            "true",
-        ];
-        assert!(with(&both).is_none());
-        for one in [&both[..2], &both[2..]] {
-            let warning = with(one).expect("one opt-in without the other");
-            assert!(
-                warning.contains("CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED")
-                    && warning.contains("EXPLORER_ESCROW_GRANTS_ENABLED"),
-                "{warning}"
-            );
-        }
     }
 
     #[test]
@@ -1286,6 +1414,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        unsafe_code,
+        reason = "the test writes <NAME>_FILE into the process environment"
+    )]
     fn secrets_are_hidden_from_help_and_read_from_files() {
         let help = match parse(&["x", "--help"]) {
             Err(e) => e.to_string(),
@@ -1319,6 +1451,7 @@ mod tests {
             "--rpc-upstream-mainnet",
             "--session-secret",
             "--ab-registry-admin-token",
+            "--wearable-validator-callback-secret",
         ] {
             assert!(help.contains(flag), "{flag} missing from --help");
         }
@@ -1358,11 +1491,13 @@ mod tests {
             "STRIPE_SECRET_KEY",
             "STRIPE_WEBHOOK_SECRET",
             "CREDITS_SIGNER_KEY",
+            "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
             "CATALYRST_RPC_ADMIN_TOKEN",
             "RPC_UPSTREAM_MAINNET",
             "RPC_UPSTREAM_POLYGON",
             "SESSION_SECRET",
             "AB_REGISTRY_ADMIN_TOKEN",
+            "WEARABLE_VALIDATOR_CALLBACK_SECRET",
         ] {
             assert!(
                 !help.contains(&format!("[env: {var}=")),
@@ -1383,6 +1518,7 @@ mod tests {
             "CATALYST_TEST_SECRET_{}",
             uuid::Uuid::new_v4().simple().to_string().to_uppercase()
         );
+        // SAFETY: the name is unique to this test, and this crate reads the environment only through std, which locks it.
         unsafe { std::env::set_var(format!("{name}_FILE"), &file) };
         Config::read_secret_file(&name, &mut slot).unwrap();
         assert_eq!(slot.as_deref(), Some("s3cr3t"));
@@ -1393,6 +1529,7 @@ mod tests {
             .to_string();
         assert!(err.contains("both set"), "{err}");
 
+        // SAFETY: as above.
         unsafe { std::env::set_var(format!("{name}_FILE"), dir.join("missing")) };
         let mut missing = None;
         let err = Config::read_secret_file(&name, &mut missing)
@@ -1402,6 +1539,7 @@ mod tests {
             err.contains(&format!("{name}_FILE")) && !err.contains("s3cr3t"),
             "{err}"
         );
+        // SAFETY: as above.
         unsafe { std::env::remove_var(format!("{name}_FILE")) };
         let _ = std::fs::remove_dir_all(&dir);
     }

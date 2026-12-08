@@ -33,7 +33,7 @@ required-features = ["avatar_render"]
 # - wasm-pack build --target web --out-dir ./deploy/web/engine/pkg --no-default-features --features="livekit,social" (then serve via react-web; see react-web/README.md)
 
 [features]
-default = ["livekit", "ffmpeg", "inspect", "social", "react-hud-cef", "remote"]
+default = ["livekit", "ffmpeg", "social", "react-hud-cef", "remote"]
 # default = ["wasm"]
 console = []
 dcl-assert = ["common/dcl-assert"]
@@ -46,7 +46,7 @@ gen-tests = []
 # --performance-profiler` or `WASM_FEATURES=livekit,social,performance-profiler just wasm` on the web.
 performance-profiler = ["bevy/trace"]
 tracy = ["performance-profiler", "bevy/trace_tracy"]
-inspect = ["dcl_deno/inspect", "system_ui/inspect"]
+inspect = ["system_ui/inspect"]
 hot_reload = ["bevy/file_watcher", "bevy/embedded_watcher", "ipfs/hot_reload"]
 livekit = ["comms/livekit", "system_ui/livekit", "ban_block/livekit"]
 ffmpeg = ["av/ffmpeg"]
@@ -140,6 +140,7 @@ dcl_js = { path = "crates/dcl_js" }
 dcl_types = { path = "crates/dcl_types" }
 dcl_deno = { path = "crates/dcl_deno" }
 dcl_deno_ipc = { path = "crates/dcl_deno_ipc" }
+dcl_wasmtime = { path = "crates/dcl_wasmtime" }
 dcl_wasm = { path = "crates/dcl_wasm" }
 dcl_component = { path = "crates/dcl_component" }
 restricted_actions = { path = "crates/restricted_actions" }
@@ -162,7 +163,13 @@ particle_system = { path = "crates/particle_system" }
 livestream_manager = { path = "crates/livestream_manager" }
 media = { path = "crates/media" }
 perf_output = { path = "crates/perf_output" }
+intl_host = { path = "crates/intl_host" }
+# the rewrite of a deployed scene onto the interpreter guest's native core, which is also built
+# as a module of its own for the web
+scene_rewrite = { path = "../scene-runtime/scene_rewrite" }
 pipeline_test = { path = "crates/pipeline_test" }
+scene_host_sandbox = { path = "crates/scene_host_sandbox" }
+test_logging = { path = "crates/test_logging" }
 
 bevy = { version = "0.16.1", default-features = false, features = [
   "animation",
@@ -208,6 +215,9 @@ bevy_platform = { version = "0.16.1", default-features = false, features = [
 ] }
 disqualified = "1.0"
 nonmax = "0.5"
+winit = { version = "0.30", default-features = false }
+# winit's Wayland client library, to try the session before winit does (src/main.rs).
+wayland-client = "0.31"
 wgpu = "24"
 # Match wgpu-hal's ash/windows versions: the GPU memory queries use its native handles.
 ash = { version = "0.38", default-features = false }
@@ -249,6 +259,8 @@ alloy-rpc-client = { version = "2.4.2", default-features = false }
 
 itertools = "0.14"
 libc = "0.2"
+landlock = "0.4.7"
+seccompiler = "0.5.0"
 tokio = { version = "1.44", features = ["sync", "macros", "rt"] }
 tokio-util = "*"
 bytes = "1"
@@ -260,6 +272,8 @@ hyper = { version = "1", default-features = false, features = [
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 anyhow = "1.0.70"
 thiserror = "2.0"
+# the layout engine bevy_ui runs scene UI on; a test drives it directly (patched below)
+taffy = "0.7"
 url = "2"
 livekit-signaling = "0.1.7"
 http = "1.4"
@@ -272,6 +286,7 @@ bimap = "0.6.3"
 bitflags = "2"
 emojis = "0.8"
 prost = "0.11.8"
+prost-build = "0.11.8"
 prost-reflect = "0.11"
 clap = "4.6"
 half = "2.4"
@@ -316,6 +331,21 @@ bevy_kira_audio = { version = "=0.23.0", features = [
 bevy_simple_text_input = { version = "=0.11.1", features = ["clipboard"] }
 directories = "6"
 sys-locale = "0.3"
+# `Intl` for a scene in the interpreter guest, native only (crates/intl_host): ICU4X for the
+# locale data, on the 2.2 line, the last with a formatter for every unit, and jiff for time zones
+icu = { version = "~2.2", features = ["unstable"] }
+icu_provider = "2.2"
+fixed_decimal = "0.7"
+writeable = "0.6"
+jiff = "0.2"
+# what runs a scene's wasm on native (crates/dcl_wasmtime)
+wasmtime = { version = "50.0.4", default-features = false, features = [
+  "runtime",
+  "cranelift",
+  "std",
+  "anyhow",
+  "profiling",
+] }
 sysinfo = { version = "0.34.2", default-features = false, features = [
   "system",
 ] }
@@ -501,7 +531,6 @@ bevy_simple_text_input = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 sysinfo = { workspace = true }
-dcl_deno = { workspace = true }
 dcl_deno_ipc = { workspace = true }
 mimalloc = { workspace = true }
 opener = { workspace = true }
@@ -512,6 +541,15 @@ cef_offscreen = { workspace = true, optional = true }
 # `apple-app-store`, which removes the process memory reading `src/memory.rs` samples.
 bevy = { workspace = true, features = ["sysinfo_plugin"] }
 ash = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The window's Wayland backend, in this package only: the dcl_deno_ipc sidecar is built alone and
+# holds none of it. bevy's `wayland` by itself links libwayland-client; winit's `wayland-dlopen`
+# loads it at run time instead, so each binary of this package starts where the library is absent.
+bevy = { workspace = true, features = ["wayland"] }
+winit = { workspace = true, features = ["wayland-dlopen", "rwh_06"] }
+copypwasmta = { workspace = true }
+wayland-client = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true }
@@ -542,7 +580,7 @@ web-fs = { workspace = true }
 async-std = { workspace = true }
 
 [build-dependencies]
-prost-build = "0.11.8"
+prost-build = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = { workspace = true }
@@ -565,6 +603,10 @@ livekit-signaling = { git = "https://github.com/decentraland/dcl-one", rev = "b2
 # carried on a fork branch off the 0.17.1 tag. not an upstream backport —
 # naga_oil main is 0.22; revisit only if bevy's pinned naga_oil moves.
 naga_oil = { git = "https://github.com/decentraland/dcl-one", rev = "b90aa836dcd1f0226779473c5550e9e04b37f224" }
+# taffy 0.7.7 plus upstream DioxusLabs/taffy#1152: a flex row sized by its content counts a
+# non-shrinking child's negative main-axis margin as a negative length. Drop the patch when bevy
+# moves to taffy >= 0.14.
+taffy = { git = "https://github.com/decentraland/dcl-one", rev = "51faa58a6162f96cbd773cfcf5c4bb29dd3d38d5" }
 # rANS refill never refills on 32-bit targets (wasm32), corrupting every stream
 # whose encoder chose the branchless refill strategy. fix PR'd upstream as
 # reearth/draco-oxide#34; drop these patches when it lands in a release.
@@ -577,12 +619,12 @@ draco-oxide-core = { git = "https://github.com/decentraland/dcl-one", rev = "ffb
 # patch series there (rendering/bevy-explorer/docs/guidelines/bevy-fork.md). The workspace and the
 # ecosystem crates name these six crates by crates.io version; the other subcrates follow from
 # the same checkout as Bevy's path dependencies.
-bevy = { git = "https://github.com/decentraland/dcl-one", rev = "2264d9493b5d9ca09ade28dd3ce774932c8c5b2a" }
-bevy_ecs = { git = "https://github.com/decentraland/dcl-one", rev = "2264d9493b5d9ca09ade28dd3ce774932c8c5b2a" }
-bevy_math = { git = "https://github.com/decentraland/dcl-one", rev = "2264d9493b5d9ca09ade28dd3ce774932c8c5b2a" }
-bevy_color = { git = "https://github.com/decentraland/dcl-one", rev = "2264d9493b5d9ca09ade28dd3ce774932c8c5b2a" }
-bevy_transform = { git = "https://github.com/decentraland/dcl-one", rev = "2264d9493b5d9ca09ade28dd3ce774932c8c5b2a" }
-bevy_platform = { git = "https://github.com/decentraland/dcl-one", rev = "2264d9493b5d9ca09ade28dd3ce774932c8c5b2a" }
+bevy = { git = "https://github.com/decentraland/dcl-one", rev = "75d9cd7ec4f817df918185e498b7c27ac74aa1ca" }
+bevy_ecs = { git = "https://github.com/decentraland/dcl-one", rev = "75d9cd7ec4f817df918185e498b7c27ac74aa1ca" }
+bevy_math = { git = "https://github.com/decentraland/dcl-one", rev = "75d9cd7ec4f817df918185e498b7c27ac74aa1ca" }
+bevy_color = { git = "https://github.com/decentraland/dcl-one", rev = "75d9cd7ec4f817df918185e498b7c27ac74aa1ca" }
+bevy_transform = { git = "https://github.com/decentraland/dcl-one", rev = "75d9cd7ec4f817df918185e498b7c27ac74aa1ca" }
+bevy_platform = { git = "https://github.com/decentraland/dcl-one", rev = "75d9cd7ec4f817df918185e498b7c27ac74aa1ca" }
 
 ffmpeg-next = { git = "https://github.com/decentraland/dcl-one", rev = "0a8f3cf998262fc4749fb7c86eea93b48f0b8254" }
 parry3d-f64 = { git = "https://github.com/decentraland/dcl-one", rev = "2943100ea8674045ee96e67e3805578aea31fed4" }
@@ -608,17 +650,17 @@ bevy_console = { git = "https://github.com/decentraland/dcl-one", rev = "62b94f3
 bevy_ecss = { git = "https://github.com/decentraland/dcl-one", rev = "da37b8fbfd7d2561257254f4ae9370ca33a71acb" }
 bevy_kira_audio = { git = "https://github.com/decentraland/dcl-one", rev = "343c72eb0e0e4b232aea96a4f5210209d06e113b" }
 bevy_simple_text_input = { git = "https://github.com/decentraland/dcl-one", rev = "0cc0431d0a0e851ca5297033bb992aae70053a9b" }
-copypwasmta = { git = "https://github.com/decentraland/dcl-one", rev = "b56757323a5f73eb4a373fef69c4e840f76f98f2" }
+copypwasmta = { git = "https://github.com/decentraland/dcl-one", rev = "b12a199f1848ee22054d4e0aa7b5dd33a3c60cf7" }
 opener = { git = "https://github.com/decentraland/dcl-one", rev = "9fec930b69093f45e4a75e21d8a51d864639dc62" }
 
 # The manifests of bevy_dui, bevy_ecss, bevy_simple_text_input and boimp name three former forks
 # by git. These entries point them at the same commits. With Cargo.lock present Cargo does not
 # read those repositories; a resolve without Cargo.lock reads each branch once.
 [patch."https://github.com/robtfm/bevy"]
-bevy = { git = "https://github.com/decentraland/dcl-one", rev = "2264d9493b5d9ca09ade28dd3ce774932c8c5b2a" }
+bevy = { git = "https://github.com/decentraland/dcl-one", rev = "75d9cd7ec4f817df918185e498b7c27ac74aa1ca" }
 
 [patch."https://github.com/robtfm/bevy_ecss"]
 bevy_ecss = { git = "https://github.com/decentraland/dcl-one", rev = "da37b8fbfd7d2561257254f4ae9370ca33a71acb" }
 
 [patch."https://github.com/robtfm/copypwasmta"]
-copypwasmta = { git = "https://github.com/decentraland/dcl-one", rev = "b56757323a5f73eb4a373fef69c4e840f76f98f2" }
+copypwasmta = { git = "https://github.com/decentraland/dcl-one", rev = "b12a199f1848ee22054d4e0aa7b5dd33a3c60cf7" }

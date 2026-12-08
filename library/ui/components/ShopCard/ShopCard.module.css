@@ -2,7 +2,8 @@
    it (decentraland/dcl-one#346): a dark card at radius/lg with the ItemCard thumbnail and the info
    below it. The info is 113px high, so a 203px card is the design's 316px in every state; the card
    takes its grid cell's width. --shop-card-rarity and --shop-card-rarity-light come from data-rarity
-   (the foundations' Rarities; `base` is Neutrals/Gray). The ring sits 4px off the card, 4px wide.
+   (the foundations' Rarities; `base` is Neutrals/Gray). The ring sits 4px off the card, 4px wide; the
+   web catalogue card's sits on its edge (below).
    The flap's 45px corner, the shine's conic stops, the 2.5px shine and the 1.429px face border keep
    the design's sizes; they have no tokens. */
 @layer dcl.components {
@@ -86,6 +87,10 @@
     opacity: 1;
   }
 
+  .card[data-disabled] {
+    opacity: 0.5;
+  }
+
   /* The whole card opens or selects for the pointer; the name (the keyboard's and assistive
      technology's control), the badges and the actions sit above it. */
   .hit {
@@ -131,9 +136,18 @@
     content: '';
     position: absolute;
     z-index: 2;
-    inset: 0;
-    padding: 2.5px;
-    border-radius: inherit;
+    /* Drawn at twice its size and scaled by half: Chrome snaps a box's edges to whole CSS pixels, so a 2.5px
+       ring at a fractional width came out 3px on the top and left and 2px on the right and bottom. At 5px every
+       edge is whole, and the scale gives the design's even 2.5px. */
+    top: 0;
+    left: 0;
+    box-sizing: border-box;
+    width: 200%;
+    height: 200%;
+    border: 5px solid transparent;
+    border-radius: calc(var(--dcl-radius-lg) * 2);
+    transform: scale(0.5);
+    transform-origin: 0 0;
     background: conic-gradient(
       from 220.7deg at 52.74% 52.49%,
       var(--shop-card-rarity-light) 0deg,
@@ -143,9 +157,10 @@
       color-mix(in srgb, var(--shop-card-rarity-light) 50%, transparent) 218.62deg,
       color-mix(in srgb, var(--shop-card-rarity-light) 50%, transparent) 308.73deg,
       var(--shop-card-rarity-light) 360deg
-    );
+    )
+      border-box;
     mask:
-      linear-gradient(var(--dcl-neutrals-black) 0 0) content-box,
+      linear-gradient(var(--dcl-neutrals-black) 0 0) padding-box,
       linear-gradient(var(--dcl-neutrals-black) 0 0);
     mask-composite: exclude;
     pointer-events: none;
@@ -200,17 +215,49 @@
     height: 16px;
   }
 
-  .discount {
+  /* The design system's discount-badge: a flame and the cut in label/tag, Feedback/Error on its
+     subtle fill with a hairline of the brand's ruby, 18px high. The 0.5px hairline has no token. Its
+     line is one em, and the flame a box of its own, so the emoji font's tall ascent and descent can't
+     push the flame off the badge's middle. */
+  .discountBadge {
     composes: text6c6162656c2f746167 from '../../foundations/typography/text-styles.module.css';
 
+    display: inline-flex;
+    box-sizing: border-box;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    height: 18px;
+    padding: 0 var(--dcl-space-4);
+    border: 0.5px solid var(--dcl-brand-ruby);
+    border-radius: var(--dcl-radius-xs);
+    background: var(--dcl-feedback-error-subtle);
+    color: var(--dcl-feedback-error);
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .discountFlame {
+    display: block;
+    font-size: var(--dcl-font-size-caption);
+    line-height: 1;
+  }
+
+  .discountBadge[data-size='lg'] {
+    height: 32px;
+    padding: 0 var(--dcl-space-8);
+    font-size: var(--dcl-font-size-label-sm-caps);
+  }
+
+  .discountBadge[data-size='lg'] .discountFlame {
+    font-size: var(--dcl-font-size-button-sm);
+  }
+
+  /* On the card: 6px over the thumbnail's bottom left. */
+  .discount {
     position: absolute;
     z-index: 3;
     bottom: 6px;
     left: 6px;
-    padding: 2px 6px;
-    border-radius: var(--dcl-radius-sm);
-    background: var(--dcl-feedback-error-subtle);
-    color: var(--dcl-brand-ruby);
   }
 
   /* It fills a card stretched to its grid row, so a row of cards ends level. */
@@ -297,6 +344,27 @@
     gap: var(--dcl-space-8);
   }
 
+  /* A price too long to share the row with the tags (a sale's, its struck price beside it) wraps under them,
+     right-aligned, in either variant. */
+  .meta {
+    flex-wrap: wrap;
+    row-gap: var(--dcl-space-4);
+  }
+
+  .meta > .price {
+    margin-left: auto;
+  }
+
+  /* The price leads the row (the NAMEs card has no tags before it). */
+  .meta[data-price-align='start'] {
+    justify-content: flex-start;
+  }
+
+  .meta[data-price-align='start'] > .price {
+    order: -1;
+    margin-left: 0;
+  }
+
   .tags {
     display: flex;
     align-items: center;
@@ -333,6 +401,11 @@
     align-items: center;
     max-width: 100%;
     font-variant-numeric: tabular-nums;
+  }
+
+  .unavailablePrice {
+    color: var(--dcl-neutrals-gray);
+    font-weight: 400;
   }
 
   .price > span {
@@ -372,41 +445,104 @@
     pointer-events: auto;
   }
 
-  /* The catalogue variant (web grids): a price too long to share the row wraps under the label, and a
-     touch screen, which has no hover, always shows the actions under the info. */
-  .catalogue .meta {
-    flex-wrap: wrap;
-    row-gap: var(--dcl-space-4);
+  /* The catalogue variant (web grids): a touch screen, which has no hover, always shows the actions under the
+     info. */
+
+  /* NOT FOR SALE is no price: right of the tags when it fits, else on its own line from the left, as the meta
+     row's space-between wraps it (shop-card type=not-for-sale). */
+  .catalogue .meta > .price:has(> [data-kind='not-for-sale']) {
+    margin-left: 0;
   }
 
-  .catalogue .price {
-    margin-left: auto;
-  }
-
-  /* The catalogue card's motion, as the web profile's card moved (decentraland-ui2 CatalogCard): on
-     hover or keyboard focus it lifts 4px (200ms), its ring comes out from behind its edge to 4px off
-     it (300ms), the actions slide up from the bottom of the info as the creator and price rows fade
-     (300ms and 200ms), all ease-in-out. The info clips the actions while they slide. */
+  /* The web shop-card is responsive from the design's 220px to 420px wide: the grids keep their columns at 220px at
+     least, and the card stops at 420px in a wider one. */
   .catalogue {
-    transition: transform 200ms ease-in-out;
+    --shop-card-thumb-height: 188px;
+
+    max-width: 420px;
   }
 
+  /* The web shop-card: the thumbnail fills the card's width at the design's fixed 188px height, the item image
+     centred in it, so a card is the same height in every grid and a wide column does not make it taller. */
+  .catalogue > .thumb {
+    height: var(--shop-card-thumb-height);
+    aspect-ratio: auto;
+  }
+
+  /* The web shop-card's item-card draws its shadow: a 7px bar of Pale Black, 12px in from each side at the thumbnail's
+     bottom, blurred, so a haze shows under the thumbnail. The design's export is its background, stretched to the box
+     it gives the blurred bar (7px around it, 7.29% past each side); the thumbnail is drawn over its top half. */
+  .thumbShadow {
+    position: absolute;
+    top: calc(var(--shop-card-thumb-height) - 14px);
+    left: calc(var(--dcl-space-12) - (100% - 24px) * 0.0729);
+    width: calc((100% - 24px) * 1.1458);
+    height: 21px;
+    background-size: 100% 100%;
+    /* The card clips it at its sides, as the design's card does (6.36% of this box less 12px is what passes them). */
+    clip-path: inset(0 calc(6.36% - 12px));
+    pointer-events: none;
+  }
+
+  /* The web card's flap glyph fills its box, whichever size the flap is (the in-world card sizes its own glyphs). */
+  .catalogue .flapIcon > * {
+    width: 100%;
+    height: 100%;
+  }
+
+  /* The web shop-card's category flap is the design's size=large one on desktop: about 74px, its glyph 26px at
+     6.7px from the corner. Up to 720px wide it keeps the regular 45px flap with a 16px glyph, as the thumbnails
+     shrink (the in-world card always does). */
+  @media (min-width: 721px) {
+    .catalogue .flap {
+      width: 74.47px;
+      height: 74.2px;
+      padding: 6.7px 0 0 6.7px;
+    }
+
+    .catalogue .flapIcon {
+      width: 26px;
+      height: 26px;
+    }
+  }
+
+
+  /* The web shop-card's info (type=item): 16px by 12px insets; the creator in body/xs at its 1.5 line; the tags
+     4px apart, the rarity tag (rarity-tag, semi-transparent) 26px high in label/sm-caps, its rarity at 40%
+     behind its Light. (The hover actions are inset as the info is, in their own block below.) */
+  .catalogue .info {
+    padding: var(--dcl-space-16) var(--dcl-space-12);
+  }
+
+  .catalogue .creatorName {
+    line-height: 1.5;
+  }
+
+  .catalogue .tags {
+    gap: var(--dcl-space-4);
+  }
+
+  .catalogue .rarity {
+    display: inline-flex;
+    box-sizing: border-box;
+    align-items: center;
+    height: 26px;
+    padding: 0 var(--dcl-space-8);
+    border-radius: var(--dcl-radius-sm);
+    background: color-mix(in srgb, var(--shop-card-rarity) 40%, transparent);
+    color: var(--shop-card-rarity-light);
+    font-size: var(--dcl-font-size-label-xs-caps);
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
+  /* The web shop-card's hover (the design system's state=hover): its ruby to lavender stroke, 4px wide,
+     outside the card and on its edge, shown at once; the card stays in place. The actions rise from the
+     bottom of the info as the creator and price rows fade (150ms); the info clips them while they slide. */
   .catalogue::after {
-    inset: 0;
-    transition:
-      opacity 300ms ease-in-out,
-      inset 300ms ease-in-out;
-  }
-
-  .catalogue:hover,
-  .catalogue:has(:focus-visible) {
-    transform: translateY(-4px);
-  }
-
-  .catalogue:hover::after,
-  .catalogue:has(:focus-visible)::after,
-  .catalogue.selected::after {
-    inset: -8px;
+    inset: -4px;
+    border-radius: calc(var(--dcl-radius-lg) + 4px);
+    transition: none;
   }
 
   .catalogue .info {
@@ -414,10 +550,12 @@
   }
 
   .catalogue .actions {
+    right: var(--dcl-space-12);
+    left: var(--dcl-space-12);
     transform: translateY(100%);
     transition:
-      opacity 300ms ease-in-out,
-      transform 300ms ease-in-out;
+      opacity 150ms ease-out,
+      transform 150ms ease-out;
   }
 
   .catalogue.hasActions:hover .actions,
@@ -427,7 +565,58 @@
 
   .catalogue .creator,
   .catalogue .meta {
-    transition: opacity 200ms ease-in-out;
+    transition: opacity 150ms ease-out;
+  }
+
+  .compactAction {
+    display: none;
+  }
+
+  @media (max-width: 720px) {
+    /* One row each, except the price and the round action, which share the last one while both fit. A longer
+       price (a sale's pair) keeps its own line and the action drops under it, at the row's end, rather than the
+       two overlapping. */
+    .catalogue[data-compact] .info {
+      display: flex;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      align-content: start;
+      column-gap: var(--dcl-space-8);
+    }
+
+    .catalogue[data-compact] .info > * {
+      flex: 0 0 100%;
+      min-width: 0;
+    }
+
+    .catalogue[data-compact] .creator {
+      opacity: 1;
+    }
+
+    .catalogue[data-compact] .meta {
+      flex: 1 1 auto;
+      opacity: 1;
+    }
+
+    .catalogue[data-compact] .price {
+      margin: 0;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .catalogue[data-compact] .tags,
+    .catalogue[data-compact] .actions {
+      display: none;
+    }
+
+    .catalogue[data-compact] .compactAction {
+      position: relative;
+      z-index: 2;
+      display: inline-flex;
+      flex: none;
+      margin-left: auto;
+    }
   }
 
   @media (hover: none) {
@@ -448,13 +637,8 @@
       opacity: 1;
     }
 
-    /* A tap leaves :hover on the card: it neither lifts nor rings unless it is focused or selected. */
-    .catalogue:hover:not(:has(:focus-visible)) {
-      transform: none;
-    }
-
+    /* A tap leaves :hover on the card: it does not ring unless it is focused or selected. */
     .catalogue:hover:not(.selected, :has(:focus-visible))::after {
-      inset: 0;
       opacity: 0;
     }
   }
@@ -528,6 +712,33 @@
     height: 14px;
   }
 
+  /* A web catalogue card's place: the card's fixed 188px thumbnail over its info, whatever the column's width. */
+  .skeletonCatalogue .skeletonTile {
+    height: 188px;
+    aspect-ratio: auto;
+  }
+
+  .skeletonCatalogue .skeletonInfo {
+    flex: 0 0 112px;
+    min-height: 0;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .skeletonCatalogue .skeletonBar:not(.skeletonBarShort) {
+    width: 100%;
+  }
+
+  .skeletonCatalogue .skeletonBarShort {
+    max-width: 75%;
+  }
+
+  @media (max-width: 720px) {
+    .skeletonCatalogue .skeletonInfo {
+      flex-basis: 114px;
+    }
+  }
+
   @keyframes shop-card-sweep {
     from {
       background-position-x: 100%;
@@ -545,17 +756,83 @@
     }
 
     .card::after,
-    .catalogue,
     .catalogue .actions,
     .catalogue .creator,
     .catalogue .meta {
       transition: none;
     }
 
-    .catalogue:hover,
-    .catalogue:has(:focus-visible),
     .catalogue .actions {
       transform: none;
     }
+  }
+
+  .favoriteSlot {
+    position: absolute;
+    top: 4.75px;
+    right: 4.75px;
+    z-index: 4;
+  }
+  .favorite {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--dcl-neutrals-white) 85%, transparent);
+    color: var(--dcl-neutrals-onix);
+    font-family: inherit;
+    cursor: pointer;
+    transition:
+      opacity 140ms ease,
+      transform 140ms ease,
+      background 140ms ease;
+  }
+  .favorite[data-count] {
+    padding: 0 7px 0 5px;
+  }
+  .favorite[data-on] svg {
+    color: var(--dcl-brand-ruby);
+  }
+  .favorite svg {
+    margin-top: 2px;
+  }
+  .favorite::after {
+    content: '';
+    position: absolute;
+    inset: -4.75px -4.75px -10px -10px;
+    border-radius: 50%;
+  }
+  .favoriteCount {
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--dcl-neutrals-onix);
+    font-variant-numeric: tabular-nums;
+  }
+  @media (hover: hover) {
+    .favorite:not([data-on]) {
+      opacity: 0;
+    }
+    .card:hover .favorite,
+    .card:has(:focus-visible) .favorite,
+    .favorite:focus-visible {
+      opacity: 1;
+    }
+    .favorite:hover {
+      background: var(--dcl-neutrals-white);
+      transform: scale(1.12);
+    }
+    .favorite:hover svg {
+      color: var(--dcl-brand-ruby);
+    }
+  }
+  .favorite:active {
+    transform: scale(0.94);
   }
 }

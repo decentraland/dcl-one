@@ -13,6 +13,7 @@ pub mod control_v4;
 pub mod enforcement;
 pub mod feed;
 pub mod handlers;
+pub mod logins;
 pub mod metrics;
 pub mod observations;
 mod reconciliation;
@@ -49,15 +50,26 @@ pub fn hash_dynamic(bytes: &[u8]) -> [u8; 32] {
 /// with the rest. A test hands in a gatekeeper over an in-process bus and drives the feed
 /// through it. The gatekeeper's island subscriber starts afterwards, with the returned state
 /// as its sockets (`CommsState::start_island_feed`).
+/// `logins` is credited for every wallet that completes the challenge handshake.
 pub async fn build_state(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
+    logins: Arc<dyn crate::interfaces::LoginRecorder>,
     jobs: &Jobs,
 ) -> Result<AppState> {
     let pool = gatekeeper.pool.clone();
     let http = gatekeeper.http.clone();
     let ban_checker = BanChecker::new(gatekeeper.policy.clone(), gatekeeper.bans.clone());
-    let deny_list = DenyList::new(settings.auth.deny_list_url.clone(), http.clone());
+    // One cell for the process: the connector and the gatekeeper read the same
+    // `DENY_LIST_URL`, and a cell each fetched the list twice per refresh.
+    let deny_list = if gatekeeper
+        .deny_list
+        .reads(settings.auth.deny_list_url.as_deref())
+    {
+        Arc::clone(&gatekeeper.deny_list)
+    } else {
+        DenyList::new(settings.auth.deny_list_url.clone(), http.clone())
+    };
     if !deny_list.is_armed() {
         tracing::warn!(
             "DENY_LIST_URL is unset \u{2014} the wallet denylist is DISARMED and no address \
@@ -135,6 +147,7 @@ pub async fn build_state(
         replica_id,
         ban_checker,
         deny_list,
+        logins: logins::LoginCredits::start(logins, jobs),
     });
     feed::start(&state, jobs);
     Ok(state)
@@ -225,9 +238,14 @@ pub(crate) mod test_support {
         let gatekeeper = Arc::new(comms_state(pool).with_bus(bus).with_ban_status(Arc::new(
             crate::gatekeeper::moderation::test_support::StubBanStatus::default(),
         )));
-        build_state(settings, gatekeeper, jobs)
-            .await
-            .expect("state")
+        build_state(
+            settings,
+            gatekeeper,
+            std::sync::Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
+            jobs,
+        )
+        .await
+        .expect("state")
     }
 
     /// `settings` over `bus` with the gatekeeper's island subscriber running on `jobs` and
@@ -343,7 +361,7 @@ mod tests {
         let ids = [format!("allowed-{tag}"), format!("denied-{tag}")];
         // Synthetic binder rows isolate selected-source policy and metadata rendering.
         for (i, id) in ids.iter().enumerate() {
-            let pointer = format!("{},0", coordinate + i as i32);
+            let pointer = format!("{},0", coordinate + i32::try_from(i).unwrap());
             let metadata = format!(
                 r#"{{"v":{{"scene":{{"base":"{pointer}","parcels":["{pointer}"]}},"display":{{"title":{{"z":1,"a":2}}}}}}}}"#
             );
@@ -354,9 +372,14 @@ mod tests {
         let jobs = crate::jobs::Jobs::new();
         let gatekeeper =
             Arc::new(super::test_support::comms_state(pool.clone()).with_bus(bus.clone()));
-        let state = super::build_state(Settings::for_tests(), gatekeeper, &jobs)
-            .await
-            .unwrap();
+        let state = super::build_state(
+            Settings::for_tests(),
+            gatekeeper,
+            std::sync::Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
+            &jobs,
+        )
+        .await
+        .unwrap();
         let snapshot = Snapshot {
             peers: (0..2)
                 .map(|i| Peer {

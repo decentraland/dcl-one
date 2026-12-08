@@ -1,8 +1,8 @@
 // The card's place lacks the player's own votes and favourite: a signed read on opening adds them
 // (`usePlaceActions`, which also holds the votes, favourite, home, share and JUMP IN).
 
-import { useMemo, useState, useSyncExternalStore, type CSSProperties } from 'react'
-import { openPopup } from '../../design'
+import { useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { Avatar, openPopup } from '../../design'
 import closeIcon from '../../assets/events/close-icn-thin.png'
 import defaultPlace from '../../assets/map/panel/default-place.png'
 import navigationIcon from '../../assets/map/panel/navigation.png'
@@ -24,9 +24,9 @@ import { openPassport } from '../profile/Passport'
 import { useSession } from '../session/SessionContext'
 import { useProfile } from '../session/profileStore'
 import { compactNumber, creatorFallback, isWorldPlace, likeRateText, updatedText } from './placeDetailFormat'
-import { PlaceActionButtons, PlaceJumpIn, usePlaceActions, type DetailPlace } from './PlaceActions'
+import { canJumpToPlace, PlaceActionButtons, PlaceJumpIn, usePlaceActions, type DetailPlace } from './PlaceActions'
 import styles from './PlaceDetail.module.css'
-import { Button, MaskIcon } from '@dcl/one-ui'
+import { Button, JumpInCTA, MaskIcon, ScrollThumb, Tooltip } from '@dcl/one-ui'
 
 export type { DetailPlace }
 
@@ -59,7 +59,7 @@ function Creator({ place, signed }: { place: DetailPlace; signed: SignedPlace | 
       <span>created by</span>
       {profile?.picture != null && (
         <button type="button" className={styles.creatorPicture} style={{ '--creator-color': color } as CSSProperties} aria-label={`Open ${name}'s passport`} onClick={() => openPassport(profile.address)}>
-          <img src={profile.picture} alt="" draggable={false} />
+          <Avatar src={profile.picture} name={name} alt="" aria-hidden="true" color={color} size={24} className={styles.creatorAvatar} />
         </button>
       )}
       <b style={{ color }}>{name}</b>
@@ -72,6 +72,7 @@ const ACCESS_TEXT: Partial<Record<WorldAccess, string>> = { denied: 'INVITE ONLY
 function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClose: () => void }): React.JSX.Element {
   const session = useSession()
   const actions = usePlaceActions(place)
+  const scroller = useRef<HTMLDivElement>(null)
   const { signed, counts, access } = actions
   const world = isWorldPlace(place)
   const [thumbFailed, setThumbFailed] = useState(false)
@@ -109,14 +110,11 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
         <img src={thumbFailed || place.image === '' ? defaultPlace : place.image} alt="" draggable={false} onError={() => setThumbFailed(true)} />
         <span className={styles.badges}>
           {place.live === true && (
-            <span className={styles.live} tabIndex={liveEvent != null ? 0 : undefined} aria-label={liveEvent != null ? `Live: ${liveEvent.name}` : 'Live'}>
-              LIVE
-              {liveEvent != null && (
-                <span className={styles.tooltip} role="tooltip">
-                  {liveEvent.name}
-                </span>
-              )}
-            </span>
+            <Tooltip surface="dark-bold" side="bottom" label={liveEvent?.name} keepInViewport maxWidth={256} tipClassName={styles.liveTip}>
+              <span className={styles.live} tabIndex={liveEvent != null ? 0 : undefined} aria-label={liveEvent != null ? `Live: ${liveEvent.name}` : 'Live'}>
+                LIVE
+              </span>
+            </Tooltip>
           )}
           {online > 0 && (
             <span className={styles.online} aria-label={`${online} online`}>
@@ -148,7 +146,7 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
         <div className={styles.row}>
           <PlaceActionButtons actions={actions} toggle={styles.toggle} share={styles.share} />
         </div>
-        <div className={styles.row}>
+        <div className={`${styles.row} ${styles.travel}`}>
           {routable &&
             (navigating ? (
               <Button appearance="hud" size="bare" radius="md" variant="navigateExit" className={`${styles.wide} ${styles.navigation}`} onClick={navigation.stop}>
@@ -160,11 +158,20 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
                 start navigation
               </Button>
             ))}
-          <PlaceJumpIn actions={actions} className={styles.wide} onJumpIn={jumpIn} />
+          {canJumpToPlace(access) && (
+            <JumpInCTA
+              size="xl"
+              label="JUMP IN"
+              aria-label={`Jump in to ${place.title}`}
+              disabled={actions.signingIn}
+              onClick={jumpIn}
+            />
+          )}
+          {access === 'password' && <PlaceJumpIn actions={actions} className={styles.wide} onJumpIn={jumpIn} />}
         </div>
       </div>
 
-      <div className={styles.body}>
+      <div ref={scroller} className={styles.body} tabIndex={0}>
         <section className={styles.section}>
           <h3 className={styles.label}>DESCRIPTION</h3>
           <p className={styles.description}>{description}</p>
@@ -211,6 +218,7 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
         </div>
       </div>
 
+      <ScrollThumb target={scroller} tone="dark" className={styles.detailThumb} />
       <Button appearance="hud" size="bare" radius="md" variant="shade" className={styles.close} aria-label="Close place detail" onClick={onClose}>
         <MaskIcon src={closeIcon} size={14} />
       </Button>

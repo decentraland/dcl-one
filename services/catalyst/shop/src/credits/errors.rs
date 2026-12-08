@@ -30,6 +30,16 @@ impl AuthChainErrorBody {
 
 #[derive(Debug, Error)]
 pub enum ApiError {
+    #[error("The card provider refused this purchase; start a new checkout")]
+    CardProviderRejected,
+    #[error(
+        "New-account card limit reached ({daily} cents per day, {weekly} cents per week; {remaining} cents remaining)"
+    )]
+    NewAccountCardLimit {
+        daily: i64,
+        weekly: i64,
+        remaining: i64,
+    },
     #[error("Claim would exceed a mana cap (weekly: {weekly})")]
     ClaimCap { weekly: bool },
     #[error("{message}")]
@@ -49,6 +59,10 @@ pub enum ApiError {
     NotFound(String),
     #[error("{0}")]
     Conflict(String),
+    /// The subject is held by work already under way: a collection this node
+    /// is publishing.
+    #[error("{0}")]
+    Locked(String),
     #[error("{0}")]
     PaymentRequired(String),
     #[error("{0}")]
@@ -96,6 +110,9 @@ impl ApiError {
     pub fn conflict(msg: impl Into<String>) -> Self {
         Self::Conflict(msg.into())
     }
+    pub fn locked(msg: impl Into<String>) -> Self {
+        Self::Locked(msg.into())
+    }
     pub fn payment_required(msg: impl Into<String>) -> Self {
         Self::PaymentRequired(msg.into())
     }
@@ -130,12 +147,13 @@ impl ApiError {
             }
             Self::Unauthorized(_) | Self::ClaimBlocked { .. } => StatusCode::UNAUTHORIZED,
             Self::PaymentRequired(_) => StatusCode::PAYMENT_REQUIRED,
-            Self::Forbidden(_) => StatusCode::FORBIDDEN,
+            Self::Forbidden(_) | Self::NewAccountCardLimit { .. } => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::Locked(_) => StatusCode::LOCKED,
             Self::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
-            Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
+            Self::BadGateway(_) | Self::CardProviderRejected => StatusCode::BAD_GATEWAY,
             Self::ServiceUnavailable(_) | Self::SourceUnavailable { .. } => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -175,6 +193,23 @@ impl From<crate::shared::signed_fetch::SignedFetchError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let Self::NewAccountCardLimit {
+            daily,
+            weekly,
+            remaining,
+        } = &self
+        {
+            let message = self.to_string();
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "ok": false, "error": message, "message": message,
+                    "code": "NEW_ACCOUNT_CARD_LIMIT", "dailyLimitUsdCents": daily,
+                    "weeklyLimitUsdCents": weekly, "remainingUsdCents": remaining
+                })),
+            )
+                .into_response();
+        }
         if let Self::ClaimBlocked { message, reason } = self {
             let mut body = json!({"ok":false,"message":message,"isBlockedForClaiming":true});
             if let Some(reason) = reason {

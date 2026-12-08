@@ -18,6 +18,7 @@ import {
   useSiteLayout,
   decentralandPublicNavSections,
   NavBar,
+  NavManaBalance,
   GeneralMarketplace,
   GeneralPlayers,
   MenusLeave,
@@ -25,15 +26,17 @@ import {
   GeneralSecondaryBarSettingsOutline,
   GeneralSecondaryBarWearables,
   type NavBarLinkProps,
+  WebSelect,
 } from "@dcl/one-ui";
 import { chainLabel } from "@shop/model/chain";
 import { browserProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
 import { shopChainEnvironment } from "@web-core/shop-chain-env";
-import { manaWeiToNumber } from "@ui/shop/checkout/lib/mana-format";
-import { useManaBalance } from "@ui/shop/credits/hooks";
-import { useWalletAccount } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useWalletChain } from "@ui/shop/wallet/context";
+import { manaWeiToNumber } from "@shop/checkout/lib/mana-format";
+import { useQuery } from "@tanstack/react-query";
+import { manaBalanceKey, readManaBalanceWei } from "@shop/credits/mana-balance-query";
+import { shopChainReader, type ChainReader } from "@/data/lib/shop/checkout/chain/rpc";
+import { useWalletAccount, useWalletChain } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import {
   categoryForType,
@@ -45,6 +48,7 @@ import {
   unreadCount,
 } from "@web-core/notifications/notificationsView";
 import { useMarketplaceHere } from "@/data/lib/shop/marketplace-access";
+import { sitesNavigationLabel } from "./sites-navigation-copy";
 import { navProfileCopy } from "./nav-profile-copy";
 import { useChromeNotifications } from "./useChromeNotifications";
 import styles from "./SitesTopBar.module.css";
@@ -101,9 +105,8 @@ function ProfileNetwork({ provider, label, ethereum, polygon }: { provider: Eip1
   const { chainId, pendingChainId, switchTo } = useWalletChain(provider);
   if (chainId === null) return null;
   return (
-    <select
+    <WebSelect
       aria-label={label}
-      className={styles.profileNetwork}
       value={pendingChainId ?? chainId}
       disabled={pendingChainId !== null}
       onChange={(event) => void switchTo(Number(event.currentTarget.value))}
@@ -113,8 +116,20 @@ function ProfileNetwork({ provider, label, ethereum, polygon }: { provider: Eip1
       ) : null}
       <option value={ethereum}>{chainLabel(ethereum)}</option>
       <option value={polygon}>{chainLabel(polygon)}</option>
-    </select>
+    </WebSelect>
   );
+}
+
+function manaBalanceQuery(account: string | null, chainId: number, reader: Pick<ChainReader, "call">) {
+  return {
+    queryKey: manaBalanceKey(account, chainId),
+    enabled: account !== null,
+    // The header reads it on every page, so a read stays fresh for five minutes, a focus included. A Shop purchase, a
+    // creator publish and an accepted bid invalidate the key at once; MANA that moves anywhere else (a NAME claim, a
+    // rental, a transfer from outside the app) shows on the first focus after those five minutes.
+    staleTime: 5 * 60_000,
+    queryFn: () => readManaBalanceWei(account!, chainId, reader),
+  };
 }
 
 /** The Sites host adapts real chrome state; the shared component owns navigation UI. */
@@ -131,7 +146,8 @@ export default function SitesTopBar({
   accountControl,
   balances,
   onNavigate,
-}: ChromeTopBarProps) {
+  manaReader = shopChainReader(),
+}: ChromeTopBarProps & { manaReader?: Pick<ChainReader, "call"> }) {
   const NavigationLink = useMemo(
     () =>
       function NavigationLink(props: NavBarLinkProps) {
@@ -144,7 +160,7 @@ export default function SitesTopBar({
   const { pathname, search } = useLocation();
   const landing = pathname === "/";
   const locale = useContext(SitesLocaleContext)?.locale ?? "en";
-  const { labels, actions: actionLabels, walletNetwork } = navProfileCopy[locale];
+  const { labels, actions: actionLabels, walletNetwork, manaTips } = navProfileCopy[locale];
   const [profileOpen, setProfileOpen] = useState(false);
   const isIn = signedIn ?? auth.signedIn;
   const address = account ?? auth.account;
@@ -179,12 +195,43 @@ export default function SitesTopBar({
   );
   const rows = notifications.data;
   const profileManaEligible = profileWalletAvailable && matchingWallet;
-  const manaAccount = profileOpen && profileManaEligible ? identity : null;
+  // The header shows both MANA balances whenever the connected wallet is the signed-in one; the profile panel reuses
+  // the same reads while it is open.
+  const headerManaAccount = profileManaEligible ? identity : null;
+  const manaAccount = profileOpen ? headerManaAccount : null;
   const chainEnvironment = shopChainEnvironment();
   const ethereum = selectEthereumChain(chainEnvironment);
   const polygon = selectSettlementChain(chainEnvironment);
-  const { data: mana, isPending: manaPending } = useManaBalance(manaAccount, ethereum);
-  const { data: polygonMana, isPending: polygonManaPending } = useManaBalance(manaAccount, polygon);
+  const { data: mana, isPending: manaPending } = useQuery(manaBalanceQuery(headerManaAccount, ethereum, manaReader));
+  const { data: polygonMana, isPending: polygonManaPending } = useQuery(manaBalanceQuery(headerManaAccount, polygon, manaReader));
+  const manaFormat = useMemo(() => {
+    try {
+      return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
+    } catch {
+      return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+    }
+  }, [locale]);
+  const headerMana = headerManaAccount
+    ? ([
+        ["ethereum", mana, manaTips.ethereum],
+        ["polygon", polygonMana, manaTips.polygon],
+      ] as const).map(([network, wei, tip]) => {
+        if (wei === undefined) return null;
+        const shown = manaFormat.format(manaWeiToNumber(wei));
+        return (
+          <NavManaBalance
+            key={network}
+            as={NavigationLink}
+            href="/account/wallets"
+            network={network}
+            label={shown}
+            tooltip={tip}
+            aria-label={`${shown} ${tip}`}
+            data-testid={`navbar-mana-${network}`}
+          />
+        );
+      })
+    : null;
   const menuBalances = manaAccount
     ? {
         mana: mana === undefined ? undefined : manaWeiToNumber(mana),
@@ -246,16 +293,21 @@ export default function SitesTopBar({
             ? "error"
             : "ready"
       }
-      rows={(rows ?? []).slice(0, 10).map((row) => ({
-        id: row.id,
-        title: notificationTitle(row),
-        description: notificationBody(row),
-        category: categoryForType(row.type),
-        ...notificationMedia(row.type, row.metadata, notificationImage(row)),
-        href: notificationLink(row) ?? undefined,
-        time: relativeTime(row.timestamp, Date.now()),
-        unread: !row.read,
-      }))}
+      rows={(rows ?? []).slice(0, 10).map((row) => {
+        const image = notificationImage(row);
+        return {
+          id: row.id,
+          type: row.type,
+          title: notificationTitle(row),
+          description: notificationBody(row),
+          category: categoryForType(row.type),
+          ...notificationMedia(row.type, row.metadata, image),
+          eventImage: image && /^https:\/\//i.test(image) ? image : undefined,
+          href: notificationLink(row) ?? undefined,
+          time: relativeTime(row.timestamp, Date.now()),
+          unread: !row.read,
+        };
+      })}
       Link={NavigationLink}
     />
   ) : null;
@@ -267,7 +319,11 @@ export default function SitesTopBar({
   const bare = landing && !isIn;
   const { desktop, mobile } = bare
     ? { desktop: [], mobile: [] }
-    : decentralandPublicNavSections(active, pathname, { search, marketplaceEligible });
+    : decentralandPublicNavSections(active, pathname, {
+        search,
+        marketplaceEligible,
+        translateLabel: (label) => sitesNavigationLabel(locale, label),
+      });
   const avatarColor = profileMatches ? auth.avatarColor : undefined;
   return (
     <>
@@ -313,7 +369,14 @@ export default function SitesTopBar({
                 },
               }
             : { signIn: signIn ? { onSelect: signIn } : { href: signInHref } })}
-          balanceAction={isIn ? balances : undefined}
+          balanceAction={
+            isIn ? (
+              <div className={styles.balances}>
+                {balances}
+                {headerMana?.some(Boolean) ? <div className={styles.mana}>{headerMana}</div> : null}
+              </div>
+            ) : undefined
+          }
           accountControl={accountControl}
           accountActions={actions}
           accountMenuAppearance="profile"

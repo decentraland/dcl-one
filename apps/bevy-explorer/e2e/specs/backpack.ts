@@ -1,7 +1,7 @@
 // Shared by the Backpack specs (wearables, emotes, outfits, visibility): open the Backpack on a
 // view, find the item cards and the emote and outfit slots by their accessible names, equip, and
 // take the look to the engine. Names are the HUD's (library/ui/apps/hud/features/backpack/BackpackPage.tsx,
-// design/WearableCard.tsx, design/Pager.tsx).
+// design/Pager.tsx) and the shared card's (library/ui/components/WearableCard/WearableCard.tsx).
 //
 // Two facts about the HUD shape every equip check:
 // - A card's EQUIP and UNEQUIP buttons are nested in the card and exist (non-empty box) only while
@@ -339,9 +339,9 @@ export function renderedUrn(avatar: AvatarReport, category: string): string | un
 
 export type BackpackView = 'wearables' | 'emotes' | 'outfits'
 
-/** Type a search (it persists across closes), check the typing left it so, and wait for the grid to
- *  answer it: the wearables grid queries the catalyst once the box's debounce runs out, the emotes
- *  filter at once. */
+/** Type a search (it lasts until the Backpack closes or its tab changes), check the typing left it
+ *  so, and wait for the grid to answer it: the wearables grid queries the catalyst once the box's
+ *  debounce runs out, the emotes filter at once. */
 export async function searchFor(explorer: Explorer, text: string): Promise<void> {
   const field = await explorer.hud.fill(SEARCH, text)
   if (field.value !== text) throw new Error(`the search field holds "${field.value ?? ''}" after typing "${text}"`)
@@ -352,7 +352,7 @@ export async function pagerVisible(explorer: Explorer): Promise<boolean> {
   return explorer.hud.isVisible(PAGER)
 }
 
-/** Back to the first page when the pager is up (the page persists across closes). */
+/** Back to the first page when the pager is up (the page lasts until the Backpack closes). */
 async function firstPage(explorer: Explorer): Promise<void> {
   if (await pagerVisible(explorer)) await explorer.hud.click({ name: '1', role: 'button' })
   await catalogReady(explorer)
@@ -381,7 +381,8 @@ export async function waitForOutfitSlots(explorer: Explorer, timeoutMs = 20_000)
 }
 
 /** The Wearables categories with no category filter, no search and the first page, loaded. The
- *  Backpack keeps its filter, search and page across closes, so every spec starts from here. */
+ *  Backpack opens this way, and keeps its filter, search and page while it is open, so a spec that
+ *  changed them starts again from here. */
 export async function showWearableGrid(explorer: Explorer): Promise<void> {
   const { hud } = explorer
   await hud.click({ name: 'Wearables', role: 'tab' })
@@ -539,8 +540,8 @@ export async function equipCard(explorer: Explorer, card: Card): Promise<Control
 
 /** Put the hair back as `pickHair` found it: the picked card off, the worn one on, the look
  *  committed. A look that already is the original (the equip never committed) changes nothing.
- *  Each card is looked for by name over the Hair pages: the sort can differ once the Backpack
- *  reopens. */
+ *  Each card is looked for by name over the Hair pages: the Backpack reopens with its
+ *  first sort, which can differ from the one the hair was picked under. */
 export async function restoreHair(explorer: Explorer, pick: HairPick): Promise<void> {
   await closePage(explorer, 'backpack')
   await openBackpack(explorer, 'wearables')

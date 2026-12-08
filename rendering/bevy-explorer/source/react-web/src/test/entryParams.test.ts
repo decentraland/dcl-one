@@ -18,6 +18,7 @@ describe('acceptedEntryParams', () => {
     expect(names).toContain('guest')
     expect(names).toContain('fps')
     expect(names).toContain('pulseCertificateHash')
+    expect(names).toContain('sceneJs')
     // host-forced and debug switches are known, not advertised
     for (const internal of ['native', 'hud', 'mock', 'gate', 'simerror']) expect(names).not.toContain(internal)
   })
@@ -48,6 +49,12 @@ describe('unrecognisedEntryParams', () => {
     const stream = new URLSearchParams('?perfStream=/__perf/change_build&perfCsv')
     expect(unrecognisedEntryParams(stream, BENCHMARK_PARAMS)).toEqual([])
     expect(unrecognisedEntryParams(stream)).toEqual(['perfStream', 'perfCsv'])
+  })
+
+  it("calls out `bundled`: dev runs the scenes' live previews and a build their exports, with no switch", () => {
+    expect(unrecognisedEntryParams(new URLSearchParams('?bundled=1&realm=x'))).toEqual(['bundled'])
+    // the dev server's own: the ports a gate run moves the previews to (lib/systemScene.ts, lib/engineLaunch.ts)
+    expect(unrecognisedEntryParams(new URLSearchParams('?bridgePort=8110&movementPort=8111'))).toEqual([])
   })
 
   it('names each unknown key once, including the host-only editor flag', () => {

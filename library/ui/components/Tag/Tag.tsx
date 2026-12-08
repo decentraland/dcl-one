@@ -13,7 +13,9 @@ import styles from './Tag.module.css'
 /**
  * Status: `live`, `online`, `streaming`, `listening`, `voiceStream`, `featured`. Location:
  * `location` (coordinates or a World's name). Community: `public`, `private` and `role` (owner,
- * moderator). `realm`. Age rating: `teen`, `adult`, `restricted`.
+ * moderator). `realm`. Age rating: `teen`, `adult`, `restricted`. `category`: a post's category as a
+ * coloured pill. `item`: Figma's item-category-tag, a 26px translucent pill in capitals with the caller's 16px `icon`
+ * (a LAND's kind and network).
  */
 export type TagVariant =
   | 'live'
@@ -30,14 +32,27 @@ export type TagVariant =
   | 'teen'
   | 'adult'
   | 'restricted'
+  | 'category'
+  | 'label'
+  | 'item'
 
-export type TagProps = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & {
-  variant: TagVariant
-  appearance?: 'emphasized'
+/**
+ * A `category` pill's colour. `updates`, `communities` and `about` are Figma's `category-tag` colours; `ruby`,
+ * `violet` and `orange` are brand colours under the primary text.
+ */
+export type TagTone = 'updates' | 'communities' | 'about' | 'ruby' | 'violet' | 'orange'
+
+type TagCommon = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & {
+  /**
+   * `emphasized` is the brand fill in capitals. `overlay` is a 32px pill of 40% black under white body/sm text, for a
+   * tag set over a map or a picture (the LAND preview's coordinates).
+   */
+  appearance?: 'emphasized' | 'overlay'
   /**
    * The text. `live`, `listening`, `voiceStream`, `featured`, `public`, `private` and the age
-   * ratings have an English default; pass the localized word. `location`, `role` and `realm` show
-   * what the caller gives; `online` and `streaming` show their status text when the count is absent.
+   * ratings have an English default; pass the localized word. `location`, `role`, `realm` and
+   * `category` show what the caller gives; `online` and `streaming` show their status text when the
+   * count is absent.
    */
   children?: ReactNode
   /** The number after the players mark of `online`, `streaming`, `voiceStream` and `realm`. */
@@ -45,6 +60,51 @@ export type TagProps = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & {
   /** What the count means, for assistive technology: "24 players". Without it the number is read alone. */
   countLabel?: string
 }
+
+export type TagProps = TagCommon &
+  (
+    | {
+        variant: 'category'
+        /** The pill's colour. `about` by default. */
+        tone?: TagTone
+        /**
+         * The pill's size. `md` (default) is Figma's `category-tag`: 24px high, 26px from 1024px, 12px capitals.
+         * `lg` is not in Figma: 31px high, 16px bold capitals.
+         */
+        size?: 'md' | 'lg'
+        container?: never
+        emphasis?: never
+        icon?: never
+      }
+    | {
+        /** Figma's generic `tag` (3742:28456): a short status or value, such as a purchase's "Processing". */
+        variant: 'label'
+        /** The surface: `light` (white at 10%, the default), `dark` (black at 40%) or `none`. */
+        container?: 'none' | 'light' | 'dark'
+        /** `primary` (the default): semibold primary text. `secondary`: regular secondary text. */
+        emphasis?: 'primary' | 'secondary'
+        tone?: never
+        size?: never
+        icon?: never
+      }
+    | {
+        variant: 'item'
+        /** The 16px mark before the text, decorative. */
+        icon?: ReactNode
+        tone?: never
+        size?: never
+        container?: never
+        emphasis?: never
+      }
+    | {
+        variant: Exclude<TagVariant, 'category' | 'label' | 'item'>
+        tone?: never
+        size?: never
+        container?: never
+        emphasis?: never
+        icon?: never
+      }
+  )
 
 const DEFAULT_TEXT: Partial<Record<TagVariant, string>> = {
   live: 'Live',
@@ -136,7 +196,20 @@ function mark(variant: TagVariant): ReactNode {
  * a count after it. It is text, not a control. Every mark is decorative, so the text, the count
  * label or the age rating's word carries the meaning; colour is never the only sign.
  */
-export function Tag({ variant, appearance, children, count, countLabel, className, ...rest }: TagProps) {
+export function Tag({
+  variant,
+  appearance,
+  children,
+  count,
+  countLabel,
+  tone,
+  size,
+  container,
+  emphasis,
+  icon,
+  className,
+  ...rest
+}: TagProps) {
   const text = TEXTLESS.has(variant) && count != null ? null : (children ?? DEFAULT_TEXT[variant])
   const ratingName = RATING_NAMES[variant]
   // The one letter of an age rating is read as its word, unless the caller names the tag.
@@ -151,8 +224,10 @@ export function Tag({ variant, appearance, children, count, countLabel, classNam
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-variant={variant}
       data-appearance={appearance}
+      {...(variant === 'category' ? { 'data-tone': tone ?? 'about', 'data-size': size ?? 'md' } : null)}
+      {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary' } : null)}
     >
-      {mark(variant)}
+      {variant === 'item' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant)}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}
       {WITH_COUNT.has(variant) && count != null ? (
         <span className={styles.count}>

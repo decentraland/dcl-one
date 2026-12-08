@@ -10,6 +10,7 @@
 //! through [`entity_type`] first. Recording only touches the process recorder, a no-op
 //! without one, so it never fails or blocks a request or a job.
 
+use crate::shared::casts::ApproxF64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -79,9 +80,9 @@ pub(crate) const BLOCK_FETCH_RETRIES: CounterFamily<1> = counter(
     "Total retried block RPC reads during on-chain validation (per network)",
     &["network"],
 );
-pub(crate) const BLOOM_FILTER_CHECKS: CounterFamily<1> = counter(
+pub(crate) const DEPLOYED_ENTITY_CHECKS: CounterFamily<1> = counter(
     "dcl_deployed_entities_bloom_filter_checks_total",
-    "Total number of deployments existence checks to the deployment list filter",
+    "Already-deployed probes of synced entities against the deployments table (the name is upstream's, from a filter of deployed ids no longer used)",
     &["hit"],
 );
 pub(crate) const GC_RUNS: CounterFamily<1> = counter(
@@ -229,7 +230,7 @@ pub const FAMILIES: &[Descriptor] = &[
     RATE_LIMITER_KEYS.descriptor,
     RATE_LIMITER_MAX_SIZE.descriptor,
     BLOCK_FETCH_RETRIES.descriptor,
-    BLOOM_FILTER_CHECKS.descriptor,
+    DEPLOYED_ENTITY_CHECKS.descriptor,
     GC_RUNS.descriptor,
     PARTIAL_STAGING.descriptor,
     PARTIAL_THROTTLED.descriptor,
@@ -327,13 +328,13 @@ pub fn rate_limited(entity_type: &str, reason: &'static str) {
 pub fn rate_limiter_keys(entity_type: &str, cache_type: &'static str, keys: usize) {
     RATE_LIMITER_KEYS
         .handle([self::entity_type(entity_type), cache_type])
-        .set(keys as f64);
+        .set(keys.approx_f64());
 }
 
 pub fn rate_limiter_max_size(entity_type: &str, max_size: usize) {
     RATE_LIMITER_MAX_SIZE
         .handle([self::entity_type(entity_type)])
-        .set(max_size as f64);
+        .set(max_size.approx_f64());
 }
 
 /// A block read asked again; `network` is `mainnet`, `sepolia`, `polygon` or `amoy`.
@@ -341,10 +342,11 @@ pub fn block_fetch_retried(network: &'static str) {
     BLOCK_FETCH_RETRIES.handle([network]).increment(1);
 }
 
-/// `checks` "already deployed" probes that went through the bloom filter: `hit` when the entity
-/// is deployed, a miss for a filter miss and for a false positive the database refuted.
-pub fn bloom_filter_checked(deployed: bool, checks: usize) {
-    BLOOM_FILTER_CHECKS
+/// `checks` "already deployed" probes of synced records against `content.deployments`, one per
+/// record in scope: `hit` when the table holds the entity at its timestamp or later. The series
+/// keeps the legacy name, from the filter that used to answer misses without the table.
+pub fn deployed_entity_checked(deployed: bool, checks: usize) {
+    DEPLOYED_ENTITY_CHECKS
         .handle([if deployed { "true" } else { "false" }])
         .increment(checks as u64);
 }
@@ -374,10 +376,10 @@ pub fn partial_completed(created_at_ms: i64, batches: i64) {
     let elapsed_ms = chrono::Utc::now().timestamp_millis() - created_at_ms;
     PARTIAL_DURATION
         .handle([])
-        .record(elapsed_ms.max(0) as f64 / 1000.0);
+        .record(elapsed_ms.max(0).approx_f64() / 1000.0);
     PARTIAL_BATCHES_PER_UPLOAD
         .handle([])
-        .record(batches.max(0) as f64);
+        .record(batches.max(0).approx_f64());
 }
 
 /// One timed stage of a partial upload batch.
@@ -421,19 +423,23 @@ pub fn partial_batch(complete: bool) {
 }
 
 pub fn partial_capacity(bytes: i64) {
-    PARTIAL_CAPACITY.handle([]).set(bytes as f64);
+    PARTIAL_CAPACITY.handle([]).set(bytes.approx_f64());
 }
 
 pub fn partial_reserved(bytes: i64) {
-    PARTIAL_RESERVED.handle([]).set(bytes as f64);
+    PARTIAL_RESERVED.handle([]).set(bytes.approx_f64());
 }
 
 /// What `content.pending_deployments` holds at the end of a cleanup run.
 pub fn partial_totals(reserved: i64, expired_bytes: i64, live: i64, expired: i64) {
     partial_reserved(reserved);
-    PARTIAL_CLEANUP_BACKLOG.handle([]).set(expired_bytes as f64);
-    PARTIAL_PENDING.handle(["live"]).set(live as f64);
-    PARTIAL_PENDING.handle(["expired"]).set(expired as f64);
+    PARTIAL_CLEANUP_BACKLOG
+        .handle([])
+        .set(expired_bytes.approx_f64());
+    PARTIAL_PENDING.handle(["live"]).set(live.approx_f64());
+    PARTIAL_PENDING
+        .handle(["expired"])
+        .set(expired.approx_f64());
 }
 
 /// A cleanup run ended: `success`, `deferred` or `error`, `removed` uploads reclaimed.
@@ -465,7 +471,9 @@ pub struct UploadBudgetSeries {
 impl UploadBudgetSeries {
     /// The series of `budget` (`memory` or `disk`), its capacity set and nothing reserved.
     pub fn new(budget: &'static str, capacity: u64) -> Self {
-        UPLOAD_BUDGET_CAPACITY.handle([budget]).set(capacity as f64);
+        UPLOAD_BUDGET_CAPACITY
+            .handle([budget])
+            .set(capacity.approx_f64());
         let series = Self {
             reserved: UPLOAD_BUDGET_RESERVED.handle([budget]),
             active: UPLOAD_BUDGET_ACTIVE.handle([budget]),
@@ -477,8 +485,8 @@ impl UploadBudgetSeries {
 
     /// The bytes reserved and the uploads holding some of them.
     pub fn usage(&self, reserved: u64, active: u64) {
-        self.reserved.set(reserved as f64);
-        self.active.set(active as f64);
+        self.reserved.set(reserved.approx_f64());
+        self.active.set(active.approx_f64());
     }
 
     pub fn rejected(&self) {

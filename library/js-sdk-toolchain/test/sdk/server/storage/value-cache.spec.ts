@@ -1,9 +1,6 @@
 import { createStorageConfig, DEFAULT_STORAGE_CONFIG } from '../../../../packages/@dcl/sdk/src/server/storage/constants'
-import {
-  CacheWatcher,
-  createValueCache,
-  ValueCache
-} from '../../../../packages/@dcl/sdk/src/server/storage/value-cache'
+import type { CacheWatcher, ValueCache } from '../../../../packages/@dcl/sdk/src/server/storage/value-cache'
+import { createValueCache } from '../../../../packages/@dcl/sdk/src/server/storage/value-cache'
 
 describe('createValueCache', () => {
   it('roundtrips set/get and delete removes entries', () => {

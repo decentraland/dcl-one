@@ -2,6 +2,7 @@ import type { ISchema } from '../schemas'
 import { ReadWriteByteBuffer } from '../serialization/ByteBuffer'
 import type { AppendValueMessageBody } from '../serialization/crdt'
 import { AppendValueOperation, CrdtMessageType, ProcessMessageResultType } from '../serialization/crdt'
+import type { NativeCore, NativeInput } from '../systems/crdt/types'
 import type { GrowOnlyValueSetComponentDefinition, ValidateCallback } from './component'
 import { ComponentType } from './component'
 import { __DEV__ } from '../runtime/invariant'
@@ -55,6 +56,11 @@ export function createValueSetComponentDefinitionFromSchema<T>(
   const onChangeCallbacks = new Map<Entity, ((data: T | undefined) => void)[]>()
   const validateCallbacks = new Map<Entity, ValidateCallback<T>>()
 
+  // A host's native core counts the pointer results as they arrive (`NativeInput`): it is told
+  // of each value appended and each entity that goes. It neither keeps nor sends the values.
+  let core: NativeCore | undefined
+  let input: NativeInput | undefined
+
   // only sort the array if the latest (N) element has a timestamp <= N-1
   function shouldSort(row: InternalDatastructure) {
     const len = row.raw.length
@@ -97,6 +103,7 @@ export function createValueSetComponentDefinitionFromSchema<T>(
       Object.freeze(usedValue)
     }
     row.raw.push({ value: usedValue, timestamp })
+    input?.result(entity, usedValue)
     return { set: gotUpdated(entity), value: usedValue }
   }
 
@@ -115,11 +122,9 @@ export function createValueSetComponentDefinitionFromSchema<T>(
     has(entity: Entity): boolean {
       return data.has(entity)
     },
-    entityDeleted(entity: Entity, markAsDirty: boolean): void {
+    entityDeleted(entity: Entity): void {
       data.delete(entity)
-      if (markAsDirty) {
-        // For grow-only sets, we don't need to mark as dirty since deletion doesn't generate CRDT messages
-      }
+      input?.deleted(entity)
     },
     get(entity: Entity): DeepReadonlySet<T> {
       const values = data.get(entity)
@@ -228,6 +233,22 @@ export function createValueSetComponentDefinitionFromSchema<T>(
       // GrowOnlySet doesn't support authoritative corrections in the same way as LWW
       // since it uses APPEND_VALUE messages instead of PUT_COMPONENT messages
       return [null, undefined]
+    },
+    __useNativeCore(offered) {
+      const description = schema.jsonSchema as { protocolBuffer?: string }
+      if (!input && offered.input && description.protocolBuffer === 'PBPointerEventsResult') {
+        core = offered
+        input = offered.input
+        // whatever arrived before the core did
+        for (const [entity, row] of data) {
+          for (const it of row.raw) input.result(entity, it.value)
+        }
+      }
+      // the values are still this component's to send
+      return false
+    },
+    __nativeCore() {
+      return core
     }
   }
 

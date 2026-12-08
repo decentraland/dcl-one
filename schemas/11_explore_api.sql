@@ -112,6 +112,36 @@ CREATE TABLE explore_api.auth_requests (
 
 CREATE INDEX auth_requests_expiration_idx ON explore_api.auth_requests (expiration);
 
+-- The one relayed call of an approval request whose call goes through the
+-- node's transactions relay: of the posts for one request, from any device,
+-- only the one that takes this row is ever submitted. The relay writes it
+-- through catalyst-shared's auth_relays; the auth API reads it. It goes with
+-- its request, which the auth API's sweep and eviction keep while it has this
+-- row, until an hour past the later of its expiry and in_flight_until
+-- (DATABASE.md, "Auth API relay state workload").
+CREATE TABLE explore_api.auth_request_relays (
+    request_id text PRIMARY KEY
+        REFERENCES explore_api.auth_requests (request_id) ON DELETE CASCADE,
+    -- keccak256 of the signed call: its sender, contract and calldata.
+    call_hash text NOT NULL,
+    -- keccak256 of the call the request reviewed (its contract and inner
+    -- call): a later post is answered only for the same call.
+    reviewed_call text NOT NULL,
+    -- What the relay verified the call's signature against (its own
+    -- encoding), to authenticate a later post without the chain's state.
+    verified_as text NOT NULL,
+    -- The relay session that took it: only that session settles it.
+    token text NOT NULL,
+    state text NOT NULL CHECK (state IN ('in_flight', 'sent', 'unknown')),
+    tx_hash text,
+    -- When the claim was taken, for diagnosis: nothing reads it.
+    claimed_at timestamp without time zone NOT NULL,
+    -- Past it, a claim still in flight reads as unknown: the session that
+    -- took it can no longer be sending.
+    in_flight_until timestamp without time zone NOT NULL,
+    CHECK ((state = 'sent') = (tx_hash IS NOT NULL))
+);
+
 -- A signed identity parked for one pickup within an hour; the pickup deletes
 -- the row. It holds an ephemeral private key, never logged: like every row it
 -- reaches the WAL, the replicas and the backups (DATABASE.md, "Auth API relay
@@ -199,3 +229,55 @@ CREATE TABLE explore_api.pair_sessions (
     completed_signature text,
     CHECK ((completed_signer IS NULL) = (completed_signature IS NULL))
 );
+
+CREATE TRIGGER feature_flags_projection_insert
+    AFTER INSERT ON explore_api.feature_flags REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,document');
+CREATE TRIGGER feature_flags_projection_update
+    AFTER UPDATE ON explore_api.feature_flags REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,document');
+CREATE TRIGGER feature_flags_projection_delete
+    AFTER DELETE ON explore_api.feature_flags REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,document');
+CREATE TRIGGER feature_flags_projection_truncate
+    AFTER TRUNCATE ON explore_api.feature_flags
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,document');
+
+CREATE TRIGGER feature_flags_local_projection_insert
+    AFTER INSERT ON explore_api.feature_flags_local REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,name,value');
+CREATE TRIGGER feature_flags_local_projection_update
+    AFTER UPDATE ON explore_api.feature_flags_local REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,name,value');
+CREATE TRIGGER feature_flags_local_projection_delete
+    AFTER DELETE ON explore_api.feature_flags_local REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,name,value');
+CREATE TRIGGER feature_flags_local_projection_truncate
+    AFTER TRUNCATE ON explore_api.feature_flags_local
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,name,value');
+
+CREATE TRIGGER denylist_users_projection_insert
+    AFTER INSERT ON explore_api.denylist_users REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,wallet_raw');
+CREATE TRIGGER denylist_users_projection_update
+    AFTER UPDATE ON explore_api.denylist_users REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,wallet_raw');
+CREATE TRIGGER denylist_users_projection_delete
+    AFTER DELETE ON explore_api.denylist_users REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,wallet_raw');
+CREATE TRIGGER denylist_users_projection_truncate
+    AFTER TRUNCATE ON explore_api.denylist_users
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,wallet_raw');
+
+CREATE TRIGGER denylist_users_local_projection_insert
+    AFTER INSERT ON explore_api.denylist_users_local REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,present');
+CREATE TRIGGER denylist_users_local_projection_update
+    AFTER UPDATE ON explore_api.denylist_users_local REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,present');
+CREATE TRIGGER denylist_users_local_projection_delete
+    AFTER DELETE ON explore_api.denylist_users_local REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,present');
+CREATE TRIGGER denylist_users_local_projection_truncate
+    AFTER TRUNCATE ON explore_api.denylist_users_local
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,present');

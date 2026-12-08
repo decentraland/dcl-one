@@ -82,6 +82,21 @@ module.exports.setSetting = async function(name, value) {
     await op_set_setting(name, value);
 }
 
+// the settings list (as getSettings): the list now, then again whenever a value or choice changes
+module.exports.getSettingsStream = async function() {
+  const rid = await Deno.core.ops.op_get_settings_stream();
+
+  async function* streamGenerator() {
+    while (true) {
+      const next = await Deno.core.ops.op_read_settings_stream(rid);
+      if (next === null) break;
+      yield next;
+    }
+  }
+
+  return streamGenerator();
+}
+
 module.exports.kernelFetch = async function (body) { 
     const headers = await Deno.core.ops.op_kernel_fetch_headers(body.url, body.init?.method, body.meta);
 
@@ -289,6 +304,14 @@ module.exports.getOfficialWallets = async function() {
     return await Deno.core.ops.op_get_official_wallets()
 }
 
+// [{ name: string, on: boolean, variant: { name: string, enabled: boolean,
+//    payload: { type: string, value: string } | null } | null }]: the named feature flags, in
+// the order asked, after the `ff` overrides. A name the client doesn't read is off with no
+// variant. Resolves once the engine has read its feature flags.
+module.exports.getFeatureFlags = async function(names) {
+    return await Deno.core.ops.op_get_feature_flags(names)
+}
+
 // {
 //   terms: boolean, // the terms aren't accepted on this install; the world is held until they are
 //   newProfile: boolean, // the account has no profile; its new one deploys with the next setAvatar
@@ -382,6 +405,17 @@ module.exports.setChatBubbleText = function(messageId, message) {
     Deno.core.ops.op_set_chat_bubble_text(messageId, message)
 }
 
+// put the engine's nametag on one of this scene's avatars (an AvatarShape entity), or take it away (null)
+// type AvatarShapeNametag = {
+//   name: string,
+//   claimed: boolean,          // the verified badge and no `#` suffix
+//   color?: { r: number, g: number, b: number }, // absent: the engine's colour for the name
+//   scale: number,             // the tag's size on screen, 1 being a player's tag
+// }
+module.exports.setAvatarShapeNametag = function(entity, nametag) {
+    Deno.core.ops.op_set_avatar_shape_nametag(entity, nametag ?? null)
+}
+
 // get reactions to chat messages (the local user's included) as a stream
 // type ChatReaction = {
 //   channel: string, // "Nearby" or the DM partner's wallet
@@ -405,11 +439,13 @@ module.exports.getChatReactionStream = async function() {
 }
 
 // add or remove the local user's reaction to a chat message
-module.exports.sendChatReaction = function(channel, messageId, emoji, remove) {
-  Deno.core.ops.op_send_chat_reaction(channel, messageId, emoji, remove ?? false)
+module.exports.sendChatReaction = function(channel, messageId, emoji, remove, participated) {
+  const participation = participated === true ? 1 : participated === false ? -1 : 0
+  Deno.core.ops.op_send_chat_reaction(channel, messageId, emoji, remove ?? false, participation)
 }
 
-// get situational reactions as they play (the local user's included) as a stream
+// get situational reactions as they play (the local user's included) as a stream; nothing
+// arrives while the "Chat Reactions" setting is off
 // type Reaction = {
 //   from: string,
 //   emoji: string,
@@ -521,6 +557,26 @@ module.exports.setItemPurchaseState = function(body) {
     Deno.core.ops.op_set_item_purchase_state(body.id, body.state);
 }
 
+// stream of scene requests to open the Shop on a section: { id, section: 'overview' | 'names' }
+module.exports.getShopRequestStream = async function() {
+  const rid = await Deno.core.ops.op_get_shop_request_stream();
+
+  async function* streamGenerator() {
+    while (true) {
+      const next = await Deno.core.ops.op_read_shop_request_stream(rid);
+      if (next === null) break;
+      yield next;
+    }
+  }
+
+  return streamGenerator();
+}
+
+// reason: 'unavailable' | 'busy'
+module.exports.setShopRequestRefused = function(body) {
+    Deno.core.ops.op_set_shop_request_refused(body.id, body.reason);
+}
+
 module.exports.setSinglePermission = function(body) {
     Deno.core.ops.op_set_single_permission(body.id, body.allow);
 }
@@ -534,7 +590,7 @@ module.exports.getPermanentPermissions = async function(body) {
 }
 
 module.exports.getPermissionTypes = function() {
-    return Deno.core.ops.getPermissionTypes();
+    return Deno.core.ops.op_get_permission_types();
 }
 
 module.exports.setInteractableArea = function(body) {
@@ -644,6 +700,27 @@ module.exports.getPlatformBanStream = async function() {
   async function* streamGenerator() {
     while (true) {
       const next = await Deno.core.ops.op_read_platform_ban_stream(rid);
+      if (next === null) break;
+      yield next;
+    }
+  }
+
+  return streamGenerator();
+}
+
+// checks the platform ban now; resolves with what is known once that check ends
+module.exports.checkPlatformBan = async function() {
+  return await Deno.core.ops.op_check_platform_ban();
+}
+
+// the local user's scene or world ban for the current scene: now, then again on every change
+// type SceneBanNotice = { scope: "scene" | "world" | null }
+module.exports.getSceneBanStream = async function() {
+  const rid = await Deno.core.ops.op_get_scene_ban_stream();
+
+  async function* streamGenerator() {
+    while (true) {
+      const next = await Deno.core.ops.op_read_scene_ban_stream(rid);
       if (next === null) break;
       yield next;
     }

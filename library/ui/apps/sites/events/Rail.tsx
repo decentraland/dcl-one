@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
+import { NavArrow } from '../../../components/NavArrow/NavArrow'
+import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
 import { useEventsCopy } from './locale'
 import styles from './Rail.module.css'
 
@@ -14,7 +15,10 @@ function measure(el: HTMLElement): Paging {
   if (clientWidth <= 0) return { pages: 1, active: 0 }
   // Each page scrolls one viewport; gaps and rounding leave a sliver past the last page that is not one.
   const pages = Math.max(1, Math.ceil((scrollWidth - clientWidth) / clientWidth - 0.25) + 1)
-  const active = Math.min(pages - 1, Math.max(0, Math.round(scrollLeft / clientWidth)))
+  const atEnd = scrollLeft >= scrollWidth - clientWidth - 1
+  const active = atEnd
+    ? pages - 1
+    : Math.min(pages - 1, Math.max(0, Math.round(scrollLeft / clientWidth)))
   return { pages, active }
 }
 
@@ -49,8 +53,8 @@ function useScrollPages<T extends HTMLElement = HTMLDivElement>(count: number) {
   return { ref, ...paging, sync, goTo }
 }
 
-/** One dot per page; the current one is marked for assistive technology. */
-function PageDots({
+/** One dot per page, named for the rail's section; the current one is marked for assistive technology. */
+function RailDots({
   pages,
   active,
   label,
@@ -62,24 +66,16 @@ function PageDots({
   onSelect: (page: number) => void
 }) {
   const { text } = useEventsCopy()
-  if (pages <= 1) return null
   return (
-    <div
+    <PaginationDots
       className={styles.dots}
-      role="group"
-      aria-label={text('{section} pages', { section: label })}
-    >
-      {Array.from({ length: pages }, (_, page) => (
-        <button
-          key={page}
-          type="button"
-          className={styles.dot}
-          aria-label={text('Page {page} of {pages}', { page: page + 1, pages })}
-          aria-current={page === active ? 'true' : undefined}
-          onClick={() => onSelect(page)}
-        />
-      ))}
-    </div>
+      appearance="lobby"
+      count={pages}
+      current={active}
+      onSelect={onSelect}
+      label={text('{section} pages', { section: label })}
+      pageLabel={(page, count) => text('Page {page} of {pages}', { page, pages: count })}
+    />
   )
 }
 
@@ -106,32 +102,26 @@ function Rail({
     <div className={className}>
       <div className={styles.layer}>
         {active > 0 ? (
-          <button
-            type="button"
-            className={`${styles.chevron} ${styles.previous}`}
-            aria-label={previousLabel}
-            onClick={() => goTo(active - 1)}
-          >
-            <GeneralLeftArrow size={24} aria-hidden="true" />
-          </button>
+          <div className={`${styles.chevron} ${styles.previous}`}>
+            <NavArrow
+              direction="left"
+              aria-label={previousLabel}
+              onClick={() => goTo(active - 1)}
+            />
+          </div>
         ) : null}
         <div ref={ref} className={`${styles.track} ${trackClassName ?? ''}`} onScroll={sync}>
           {children}
         </div>
         {active < pages - 1 ? (
-          <button
-            type="button"
-            className={`${styles.chevron} ${styles.next}`}
-            aria-label={nextLabel}
-            onClick={() => goTo(active + 1)}
-          >
-            <GeneralRightArrow size={24} aria-hidden="true" />
-          </button>
+          <div className={`${styles.chevron} ${styles.next}`}>
+            <NavArrow direction="right" aria-label={nextLabel} onClick={() => goTo(active + 1)} />
+          </div>
         ) : null}
       </div>
-      <PageDots pages={pages} active={active} label={label} onSelect={goTo} />
+      <RailDots pages={pages} active={active} label={label} onSelect={goTo} />
     </div>
   )
 }
 
-export { PageDots, Rail, useScrollPages }
+export { Rail, RailDots, useScrollPages }

@@ -9,9 +9,10 @@ export type ChipProps = {
   selected?: boolean
   /**
    * `light` is an off-white box, 42px high, for a breadcrumb of filters. `dark` is a translucent
-   * 40px pill for a row of categories over a dark page.
+   * 40px pill for a row of categories over a dark page. `filter` is Figma's filter-chip: an active
+   * filter in a web results bar, a small translucent pill in sentence case, removed whole.
    */
-  variant?: 'light' | 'dark'
+  variant?: 'light' | 'dark' | 'filter'
   onClick?: () => void
   /** Adds a clear button after the label. Its outline and glyph are drawn for a `selected` chip. */
   onClear?: () => void
@@ -19,6 +20,8 @@ export type ChipProps = {
   clearLabel?: string
   /** The clear button's glyph, 10px. A cross by default. */
   clearIcon?: ReactNode
+  /** The whole chip is one removal action, without a separate category toggle. */
+  clearOnly?: boolean
 }
 
 const cross = (
@@ -39,11 +42,21 @@ export function Chip({
   onClick,
   onClear,
   clearLabel = 'Clear',
+  clearOnly = false,
   clearIcon = cross
 }: ChipProps) {
-  const classes = [styles.root, variant === 'dark' && styles.dark, selected && styles.selected]
+  const classes = [styles.root, variant === 'dark' && styles.dark, variant === 'filter' && styles.filter, selected && styles.selected]
     .filter(Boolean)
     .join(' ')
+  if (clearOnly) {
+    return (
+      <button type="button" className={`${classes} ${styles.clearOnly}`} onClick={onClear} aria-label={clearLabel}>
+        {icon}
+        <span className={styles.label}>{label}</span>
+        {clearIcon}
+      </button>
+    )
+  }
   return (
     <span className={classes}>
       <button type="button" className={styles.main} aria-pressed={selected} onClick={onClick}>
