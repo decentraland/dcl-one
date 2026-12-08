@@ -243,6 +243,22 @@
   position: relative;
   z-index: 40;
 }
+
+/* The holiday campaign's night field (theme "holidays"): moonlight banked up from the bottom edge as off a field of
+   snow, and a faint warm glow at the top where the lights hang. Keyed to the lights being mounted, so it goes with
+   them. */
+html [data-site-layout]:has([data-holiday-lights]) {
+  --site-layout-background:
+    radial-gradient(60% 40% at 50% 106%, rgba(186, 220, 255, 0.3) 0%, rgba(140, 186, 255, 0.1) 48%, rgba(140, 186, 255, 0) 78%) fixed,
+    radial-gradient(70% 26% at 50% -4%, rgba(255, 196, 120, 0.14) 0%, rgba(255, 196, 120, 0) 70%) fixed,
+    radial-gradient(61.64% 109.58% at 50% 54.49%, #2c3577 0%, #222a64 25%, #19204f 50%, #10153a 75%, #080b22 100%) fixed;
+}
+
+/* The lights hang about 35px under the bar, deeper than a page's top padding, so they would sit on its first line
+   (the filters, the item count). A page under the campaign's banner keeps its own: there they hang over the art. */
+.shop-chrome:has([data-holiday-lights]) .shop-page:not(.shop-campaign ~ .shop-page) {
+  padding-top: 52px;
+}
 .shop-chrome > .cs__body {
   container-type: inline-size;
   overflow-x: hidden;
