@@ -9600,6 +9600,10 @@
           "kind": "directory"
         },
         {
+          "name": "ButtonFrame",
+          "kind": "directory"
+        },
+        {
           "name": "CardActionButton",
           "kind": "directory"
         },
@@ -10145,6 +10149,15 @@
         },
         {
           "name": "ButtonDownload.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ButtonFrame",
+      "entries": [
+        {
+          "name": "ButtonFrame.module.css",
           "kind": "regular"
         }
       ]
@@ -20340,11 +20353,15 @@
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
-      "sha256": "5ae744263c982fc1c730ff0bc41f9c522dbfc40bc6e4681dcb16f078ab4129b5"
+      "sha256": "732179de3e29474e9f5542bf13ebc02f7cf83264f1fe1618dd6fd7d63fae279c"
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
       "sha256": "7aec8665873189bb9214acbfd3176e0334822b0457a386f80f9bf82ed88baeec"
+    },
+    {
+      "path": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "sha256": "7ce53b9ea5181158e77cced021b7a24f76985b42b00b18264ff4dae037dc9021"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
@@ -20480,7 +20497,7 @@
     },
     {
       "path": "library/ui/components/CtaButton/CtaButton.module.css",
-      "sha256": "763b0ecfd49f6a7a5e580fa160f36c4fa9e30d61325216a8282fd4373b11e328"
+      "sha256": "8633cb65078555465e6538f34ea4efb2c53627f88592d156d3bdf3897779b0bb"
     },
     {
       "path": "library/ui/components/DateField/DateField.module.css",
@@ -76878,6 +76895,21 @@
       "from": "library/ui/components/Button/Button.tsx",
       "to": "library/ui/link.helpers.ts",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "test:composes"
     },
     {
       "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",

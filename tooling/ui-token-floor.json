@@ -623,6 +623,10 @@
     "primitives": 0,
     "tokens": 129
   },
+  "library/ui/components/ButtonDownload/ButtonDownload.module.css": {
+    "primitives": 0,
+    "tokens": 10
+  },
   "library/ui/components/CardActionButton/CardActionButton.module.css": {
     "primitives": 0,
     "tokens": 6
@@ -675,6 +679,10 @@
     "primitives": 0,
     "tokens": 3
   },
+  "library/ui/components/CtaButton/CtaButton.module.css": {
+    "primitives": 0,
+    "tokens": 15
+  },
   "library/ui/components/Dropdown/Dropdown.module.css": {
     "primitives": 2,
     "tokens": 86
@@ -717,7 +725,7 @@
   },
   "library/ui/components/JumpInCTA/JumpInCTA.module.css": {
     "primitives": 0,
-    "tokens": 29
+    "tokens": 12
   },
   "library/ui/components/MenuPanel/MenuPanel.module.css": {
     "primitives": 0,

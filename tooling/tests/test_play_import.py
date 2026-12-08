@@ -2007,6 +2007,9 @@ class HudSharedSourcesTests(unittest.TestCase):
         # A composed stylesheet is an input of the stylesheet that composes it.
         composed = {(edge['from'], edge['to']) for edge in manifest['edges'] if edge['kind'].endswith(':composes')}
         self.assertIn(('library/ui/components/JumpInCTA/JumpInCTA.module.css',
+                       'library/ui/components/CtaButton/CtaButton.module.css'), composed)
+        # And so is what that stylesheet composes in turn.
+        self.assertIn(('library/ui/components/CtaButton/CtaButton.module.css',
                        'library/ui/foundations/typography/text-styles.module.css'), composed)
         self.assertFalse(any(p.startswith('library/ui/figma/') for p in paths))
 
