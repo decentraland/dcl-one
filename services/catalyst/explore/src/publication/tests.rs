@@ -761,54 +761,56 @@ async fn the_postgres_ledger_keeps_the_generation_contract() {
     generation_contract(&dir.0.join("pub"), &ledger).await;
 }
 
-/// A ledger that carries the withdrawn tombstone column, its check and a row
-/// left without a digest: once the checks step has run, a publication of
-/// that key places its bytes and a retirement removes the row.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_key_left_a_tombstone_row_by_the_withdrawn_step_is_published_again() {
-    use crate::db::{MIGRATIONS_SQL, SCHEMA_SQL, schema_migrate};
-    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+/// A pod-local store a shared root replaced counts as left behind only while it
+/// holds something.
+#[test]
+fn a_store_is_left_behind_only_while_it_holds_files() {
+    let dir = tempdir("publication-left-behind");
+    let store = dir.0.join("store");
+    assert!(!crate::publication::left_behind(&store), "absent");
+    std::fs::create_dir_all(&store).unwrap();
+    assert!(!crate::publication::left_behind(&store), "empty");
+    std::fs::write(store.join("bundle"), b"x").unwrap();
+    assert!(crate::publication::left_behind(&store));
+}
+
+/// The fresh table's digest check refuses a digest without a size and a size
+/// without a digest; both or neither pass.
+#[tokio::test]
+async fn the_ledger_refuses_a_digest_or_a_size_alone() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         crate::publication::no_test_database();
         return;
     };
+    for statement in [
+        "INSERT INTO ops.file_publications (namespace, key, sha256) \
+         VALUES ('asset-bundles', 'v1/mix', decode(repeat('ef', 32), 'hex'))",
+        "INSERT INTO ops.file_publications (namespace, key, size) \
+         VALUES ('asset-bundles', 'v1/mix', 1)",
+    ] {
+        let refused = sqlx::query(statement).execute(&pool).await.unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("file_publications_digest_check"),
+            "{statement}: {refused}"
+        );
+    }
     sqlx::raw_sql(
-        "ALTER TABLE ops.file_publications \
-             ADD COLUMN retired_at timestamp without time zone, \
-             ADD CONSTRAINT file_publications_retired_check \
-                 CHECK (retired_at IS NULL OR sha256 IS NULL); \
-         CREATE INDEX file_publications_retired_at_idx \
-             ON ops.file_publications (namespace, retired_at) WHERE retired_at IS NOT NULL; \
-         INSERT INTO ops.file_publications (namespace, key, generation, retired_at) \
-             VALUES ('asset-bundles', 'v1/retired', \
-                     nextval('ops.file_publication_generation'), now()); \
-         DELETE FROM meta.schema_steps WHERE step = '0131_file_publication_checks';",
+        "INSERT INTO ops.file_publications (namespace, key) VALUES ('asset-bundles', 'v1/none'); \
+         INSERT INTO ops.file_publications (namespace, key, sha256, size) \
+         VALUES ('asset-bundles', 'v1/both', decode(repeat('ef', 32), 'hex'), 1)",
     )
     .execute(&pool)
     .await
     .unwrap();
-    let done = schema_migrate::migrate(&pool, SCHEMA_SQL, MIGRATIONS_SQL)
-        .await
-        .unwrap();
-    assert_eq!(done.steps, ["0131_file_publication_checks"]);
-
-    let dir = tempdir("publication-upgraded-tombstone");
-    let ledger: Arc<dyn Ledger> = Arc::new(PgLedger::new(pool.clone()));
-    let store = store_on(&dir.0.join("pub"), &ledger);
-    assert_eq!(
-        store.publish("v1/retired", bytes(b"again")).await.unwrap(),
-        Outcome::Placed
-    );
-    assert_eq!(
-        recorded(&ledger, "v1/retired").await,
-        Some(Record::of(b"again"))
-    );
-    assert_eq!(store.read("v1/retired").await.unwrap().unwrap(), b"again");
-    assert!(store.retire("v1/retired").await.unwrap());
-    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM ops.file_publications")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(rows, 0, "the retirement deletes the row, column or not");
+    let validated: bool = sqlx::query_scalar(
+        "SELECT convalidated FROM pg_constraint WHERE conname = 'file_publications_digest_check'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(validated);
 }
 
 /// A rename that reports failure after it took effect leaves the offered

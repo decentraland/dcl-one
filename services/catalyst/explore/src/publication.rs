@@ -729,6 +729,25 @@ pub fn overlapping(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether `dir` holds anything: a pod-local store a shared root replaced
+/// and left behind.
+pub fn left_behind(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Logs a pod-local store (`setting`, at `dir`) that the shared root
+/// `shared` replaced and that still holds files: the node no longer reads,
+/// sweeps or evicts it, and removing it is the operator's.
+pub fn warn_left_behind(setting: &str, dir: &Path, shared: &str) {
+    if left_behind(dir) {
+        tracing::warn!(
+            dir = %dir.display(),
+            "{setting} is no longer used since {shared} is set, and still holds files; \
+             nothing reads or removes them: delete the directory once the shared root serves"
+        );
+    }
+}
+
 /// A key's path is taken by something no key's file can lie under or at: a
 /// file where a directory belongs, or a directory where the file belongs.
 /// The key provably has no file; a link there proves nothing.

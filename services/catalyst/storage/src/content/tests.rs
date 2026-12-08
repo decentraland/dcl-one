@@ -1143,7 +1143,8 @@ async fn moderation_preserves_a_borrowed_transactions_shorter_statement_budget()
     let denylist = crate::Denylist::default();
     denylist.bind_authority(reader.clone());
     let mut tx = reader.begin().await.unwrap();
-    sqlx::query("SET LOCAL statement_timeout='100ms'")
+    // Shorter than moderation's own 2 s, and long enough for a loaded runner's empty read.
+    sqlx::query("SET LOCAL statement_timeout='1500ms'")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -1157,7 +1158,7 @@ async fn moderation_preserves_a_borrowed_transactions_shorter_statement_budget()
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    assert_eq!(timeout, "100ms");
+    assert_eq!(timeout, "1500ms");
     tx.rollback().await.unwrap();
     let mut lock = writer.begin().await.unwrap();
     sqlx::query("LOCK TABLE camera_reel.withheld_blobs IN ACCESS EXCLUSIVE MODE")

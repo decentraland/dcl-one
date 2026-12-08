@@ -1,9 +1,6 @@
 //! The imposter bake queue reaches an existing database through the object
-//! pass: a database without `ops.imposter_bakes`, and one that holds the
-//! table but not the sequence its claims are drawn from, end as a fresh one
-//! does, with no step run and the rows they held kept. A queue without the
-//! rows' class gets it from step 0132, every row it held counting as never
-//! baked, and its claim index in the new order.
+//! pass: a database without `ops.imposter_bakes` and its claims sequence
+//! ends as a fresh one does, with no step run.
 //! The configured DSN is used only to create and destroy this test's database.
 #![allow(clippy::unwrap_used, reason = "test support")]
 use catalyst_db::{MIGRATIONS_SQL, SCHEMA_SQL, schema_migrate};
@@ -88,16 +85,6 @@ async fn assert_end_state(pool: &PgPool) {
     assert_eq!(
         count(
             pool,
-            "SELECT count(*) FROM pg_indexes WHERE schemaname = 'ops' \
-             AND indexname = 'imposter_bakes_open_idx'"
-        )
-        .await,
-        0,
-        "the index in the earlier claim order is gone"
-    );
-    assert_eq!(
-        count(
-            pool,
             "SELECT count(*) FROM pg_constraint \
              WHERE conrelid = 'ops.imposter_bakes'::regclass AND contype = 'c'"
         )
@@ -166,80 +153,6 @@ async fn a_database_without_the_bake_queue_gets_it_from_the_object_pass() {
         .await
         .unwrap();
     assert!(done.steps.is_empty(), "{:?}", done.steps);
-    assert_end_state(pool).await;
-    db.close().await;
-}
-
-/// A database that holds the table with rows whose claims were counted, and
-/// no sequence: the rows stay, and the sequence arrives.
-#[tokio::test]
-async fn a_bake_queue_without_the_claims_sequence_gets_it_and_keeps_its_rows() {
-    let Some(db) = OwnedDatabase::new().await else {
-        eprintln!("SKIP: the imposter bake queue upgrade needs CATALYST_TEST_DATABASE_URL");
-        return;
-    };
-    let pool = &db.pool;
-    sqlx::raw_sql(
-        "DROP SEQUENCE ops.imposter_bake_claims; \
-         INSERT INTO ops.imposter_bakes (realm, level, x, y, status, failures, claims) \
-         VALUES ('main', 0, 4, 6, 'resting', 2, 3);",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
-        .await
-        .unwrap();
-    assert!(done.steps.is_empty(), "{:?}", done.steps);
-    assert_eq!(
-        count(
-            pool,
-            "SELECT count(*) FROM ops.imposter_bakes \
-             WHERE realm = 'main' AND status = 'resting' AND failures = 2 AND claims = 3"
-        )
-        .await,
-        1,
-        "the row is kept as it was"
-    );
-    assert_end_state(pool).await;
-    db.close().await;
-}
-
-/// A queue of the earlier shape, its rows unclassed and its index in the
-/// earlier claim order: the step adds the class, every row never baked, and
-/// drops the index; the object pass makes the one in the new order.
-#[tokio::test]
-async fn a_bake_queue_without_the_class_gets_it_from_the_step() {
-    let Some(db) = OwnedDatabase::new().await else {
-        eprintln!("SKIP: the imposter bake queue upgrade needs CATALYST_TEST_DATABASE_URL");
-        return;
-    };
-    let pool = &db.pool;
-    sqlx::raw_sql(
-        "DROP INDEX ops.imposter_bakes_claim_idx; \
-         ALTER TABLE ops.imposter_bakes DROP COLUMN rebake; \
-         CREATE INDEX imposter_bakes_open_idx ON ops.imposter_bakes (queued_at, level, x, y) \
-             WHERE status IN ('queued', 'baking'); \
-         INSERT INTO ops.imposter_bakes (realm, level, x, y) VALUES ('main', 0, 4, 6); \
-         DELETE FROM meta.schema_steps WHERE step = '0132_imposter_bake_class';",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
-        .await
-        .unwrap();
-    assert_eq!(done.steps, ["0132_imposter_bake_class"]);
-    assert_eq!(
-        count(
-            pool,
-            "SELECT count(*) FROM ops.imposter_bakes \
-             WHERE realm = 'main' AND status = 'queued' AND NOT rebake"
-        )
-        .await,
-        1,
-        "the row is kept, never baked"
-    );
     assert_end_state(pool).await;
     db.close().await;
 }

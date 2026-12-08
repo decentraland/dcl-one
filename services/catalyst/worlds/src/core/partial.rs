@@ -1685,7 +1685,9 @@ fn is_aged(modified: Option<SystemTime>, floor: Duration) -> bool {
 }
 
 /// A batch of expired uploads under one store lock: `(reclaimed, failed)`, an upload failing
-/// when a file it stored could not be unlinked (left to the collector).
+/// when a file it stored could not be unlinked (left to the collector). The hold ends as a
+/// collector hold does ([`catalyst_storage::gc::hold_spent`]); an upload with a file it did not
+/// reach keeps its row for the next run.
 async fn reclaim(
     state: &CoreState,
     limits: &PartialUploadLimits,
@@ -1720,17 +1722,25 @@ async fn reclaim(
         Err(catalyst_storage::gc::GcError::LockTimeout) => return Err(ReclaimError::Deferred),
         Err(e) => return Err(failed(&e)),
     };
+    let started = Instant::now();
+    let delete = |ids: Vec<String>| {
+        sqlx::query_scalar::<_, String>(
+            "DELETE FROM worlds.pending_scenes WHERE entity_id = ANY($1::text[]) \
+               AND created_at <= timezone('UTC', now()) - make_interval(secs => $2::float8 / 1000) \
+             RETURNING entity_id",
+        )
+        .bind(ids)
+        .bind(limits.pending_deployment_ttl_ms.approx_f64())
+    };
+    sqlx::query("SAVEPOINT reclaim")
+        .execute(&mut *lock)
+        .await
+        .map_err(|e| failed(&e))?;
     // Deleted first, in the lock's transaction, so the reference check below no longer counts them.
-    let gone: Vec<String> = sqlx::query_scalar(
-        "DELETE FROM worlds.pending_scenes WHERE entity_id = ANY($1::text[]) \
-           AND created_at <= timezone('UTC', now()) - make_interval(secs => $2::float8 / 1000) \
-         RETURNING entity_id",
-    )
-    .bind(entity_ids)
-    .bind(limits.pending_deployment_ttl_ms.approx_f64())
-    .fetch_all(&mut *lock)
-    .await
-    .map_err(|e| failed(&e))?;
+    let gone: Vec<String> = delete(entity_ids.to_vec())
+        .fetch_all(&mut *lock)
+        .await
+        .map_err(|e| failed(&e))?;
     let gone: HashSet<String> = gone.into_iter().collect();
     candidates.retain(|(entity_id, _)| gone.contains(entity_id));
     let mut keys: Vec<String> = candidates.iter().map(|(_, k)| k.clone()).collect();
@@ -1743,7 +1753,13 @@ async fn reclaim(
             .map_err(|e| failed(&e))?;
     let mut unlinked: HashMap<String, bool> = HashMap::new();
     let mut broken: HashSet<String> = HashSet::new();
+    let mut unreached: HashSet<String> = HashSet::new();
     for (entity_id, key) in &candidates {
+        if !unlinked.contains_key(key) && catalyst_storage::gc::hold_spent(started, unlinked.len())
+        {
+            unreached.insert(entity_id.clone());
+            continue;
+        }
         if referenced.contains(key) {
             continue;
         }
@@ -1774,9 +1790,28 @@ async fn reclaim(
             broken.insert(entity_id.clone());
         }
     }
+    unreached.retain(|id| !broken.contains(id));
+    if !unreached.is_empty() {
+        sqlx::query("ROLLBACK TO SAVEPOINT reclaim")
+            .execute(&mut *lock)
+            .await
+            .map_err(|e| failed(&e))?;
+        let reached: Vec<String> = gone
+            .iter()
+            .filter(|id| !unreached.contains(*id))
+            .cloned()
+            .collect();
+        delete(reached)
+            .fetch_all(&mut *lock)
+            .await
+            .map_err(|e| failed(&e))?;
+    }
     lock.commit().await.map_err(|e| failed(&e))?;
     let failed_count = broken.len() as u64;
-    Ok((gone.len() as u64 - failed_count, failed_count))
+    Ok((
+        gone.len() as u64 - failed_count - unreached.len() as u64,
+        failed_count,
+    ))
 }
 
 /// Prunes completion receipts and rate windows and refreshes the staging gauges.

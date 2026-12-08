@@ -35,7 +35,7 @@
 //! cannot hold store keys the collector does not know about.
 
 use std::collections::HashSet;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -1196,35 +1196,62 @@ pub async fn scan_scenes(pool: &PgPool, keys: &[String]) -> Result<SceneScan, Gc
     Ok(SceneScan { fence, referenced })
 }
 
+/// Whether a hold of the exclusive store lock begun at `started` that has settled `settled`
+/// files is spent: it has settled at least one, and [`UNLINK_BATCH`] files or [`UNLINK_HOLD`].
+pub fn hold_spent(started: Instant, settled: usize) -> bool {
+    settled > 0 && (settled >= UNLINK_BATCH || started.elapsed() >= UNLINK_HOLD)
+}
+
+/// [`unlink_orphans_on`]'s answer.
+#[derive(Debug, Default)]
+pub struct Unlinked {
+    /// Keys whose unlink failed.
+    pub failed: HashSet<String>,
+    /// Keys the hold did not reach: neither checked nor unlinked. The caller keeps whatever
+    /// names them and settles them in another hold.
+    pub unsettled: Vec<String>,
+}
+
 /// Unlinks from `pins.storage`'s tree those of `keys` its catalog does not name, on `lock` (a
 /// [`lock_store_exclusive`] transaction): for a writer reclaiming the blobs it staged, with no
 /// age floor. `scan` is [`scan_scenes`] over the same keys; under the lock only the indexed
 /// sources, the fixed references and the scenes written since its fence are read, as the
 /// collector does; scenes and pins count for the content tree only. The
 /// exclusive lock orders it against the writers that take the shared side and re-check the files
-/// they name (see [`lock_store_shared`]); other writers are not ordered. Answers the keys that
-/// could not be unlinked.
+/// they name (see [`lock_store_shared`]); other writers are not ordered. Like a collector hold it
+/// stops once [`hold_spent`] (counted from this call), leaving the rest unsettled.
 pub async fn unlink_orphans_on(
     lock: &mut sqlx::PgConnection,
     pins: Pins<'_>,
     keys: &[String],
     scan: &SceneScan,
-) -> Result<HashSet<String>, GcError> {
+) -> Result<Unlinked, GcError> {
+    let started = Instant::now();
     let scenes = catalog(pins.storage.namespace())?.scenes;
     let rest: Vec<String> = keys
         .iter()
         .filter(|k| !(scenes && scan.referenced.contains(*k)))
         .cloned()
         .collect();
-    let referenced = referenced_since(&mut *lock, pins, &rest, scan.fence).await?;
-    let mut failed = HashSet::new();
-    for key in rest.iter().filter(|k| !referenced.contains(*k)) {
+    let (held, beyond) = rest.split_at(rest.len().min(UNLINK_BATCH));
+    let referenced = referenced_since(&mut *lock, pins, held, scan.fence).await?;
+    let mut unlinked = Unlinked::default();
+    let mut settled = 0;
+    for key in held {
+        if hold_spent(started, settled) {
+            break;
+        }
+        settled += 1;
+        if referenced.contains(key) {
+            continue;
+        }
         if let Err(error) = pins.storage.delete_strict(key).await {
             tracing::warn!(key, %error, "could not unlink a reclaimed staged blob");
-            failed.insert(key.clone());
+            unlinked.failed.insert(key.clone());
         }
     }
-    Ok(failed)
+    unlinked.unsettled = held[settled..].iter().chain(beyond).cloned().collect();
+    Ok(unlinked)
 }
 
 /// One collection pass: each registered CID tree ([`Storage::cid_trees`]) is walked in chunks
@@ -2041,7 +2068,7 @@ mod tests {
             let failed = unlink_orphans_on(&mut lock, Pins::new(tree, &[]), &keys, &scan)
                 .await
                 .unwrap();
-            assert!(failed.is_empty());
+            assert!(failed.failed.is_empty() && failed.unsettled.is_empty());
             lock.commit().await.unwrap();
         }
         assert!(!storage.exist(&uploaded).await.unwrap());
