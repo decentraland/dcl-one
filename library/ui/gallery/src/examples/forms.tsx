@@ -14,6 +14,8 @@ import {
   DateRangeTrigger,
   NotificationsPanel,
   SpecialNotification,
+  QuantityButton,
+  QuantityStepper,
   Radio,
   RadioLabel,
   SearchBar,
@@ -37,6 +39,17 @@ import {
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
 import layout from './layout.module.css'
+
+function QuantityExamples({ size }: { size: 'md' | 'sm' }) {
+  const [value, setValue] = useState(2)
+  const labels = { label: 'Quantity', decreaseLabel: 'Fewer items', increaseLabel: 'More items' }
+  return (
+    <div className={layout.row}>
+      <QuantityStepper {...labels} size={size} value={value} max={5} onChange={setValue} />
+      <QuantityStepper {...labels} size={size} value={2} onChange={() => {}} disabled />
+    </div>
+  )
+}
 
 function SearchBarDemo({ initial }: { initial: string }) {
   const [value, setValue] = useState(initial)
@@ -391,6 +404,53 @@ export const formEntries: GalleryEntry[] = [
         )
       }
     ]
+  },
+  {
+    name: 'QuantityButton',
+    group: 'Forms',
+    summary: 'An increment or decrement button for a quantity.',
+    components: ['QuantityButton'],
+    examples: (['md', 'sm'] as const).map((size) => ({
+      id: size,
+      title: size === 'md' ? 'Medium' : 'Small',
+      render: () => (
+        <div className={layout.row}>
+          <QuantityButton size={size} direction="increase" label="Increase" onClick={() => {}} />
+          <QuantityButton
+            size={size}
+            direction="increase"
+            label="Increase, hover"
+            forceState="hover"
+            onClick={() => {}}
+          />
+          <QuantityButton
+            size={size}
+            direction="increase"
+            label="Increase, pressed"
+            forceState="pressed"
+            onClick={() => {}}
+          />
+          <QuantityButton
+            size={size}
+            direction="increase"
+            label="Increase, disabled"
+            disabled
+            onClick={() => {}}
+          />
+        </div>
+      )
+    }))
+  },
+  {
+    name: 'QuantityStepper',
+    group: 'Forms',
+    summary: 'Changes a controlled quantity within bounds.',
+    components: ['QuantityStepper'],
+    examples: (['md', 'sm'] as const).map((size) => ({
+      id: size,
+      title: size === 'md' ? 'Medium' : 'Small',
+      render: () => <QuantityExamples size={size} />
+    }))
   },
   {
     name: 'Stepper',
