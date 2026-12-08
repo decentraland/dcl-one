@@ -1,7 +1,7 @@
 /**
- * Tests for the typed storage operations: they call `~system/SceneStorage` when
- * the engine offers it, and fall back to a signed fetch to the storage server
- * URL when it does not.
+ * Tests for the storage operations: they call `~system/SceneStorage`'s typed
+ * operation when the engine offers it, else its `request` when the engine offers
+ * that, else a signed fetch to the storage server URL.
  */
 import type { FetchResult } from '../../../packages/@dcl/sdk/src/server/utils'
 import type { GetValuesResult } from '../../../packages/@dcl/sdk/src/server/storage/constants'
@@ -50,6 +50,17 @@ function withoutSceneStorage(message = "Cannot find module '~system/SceneStorage
 
 async function loadOperations(): Promise<Operations> {
   return import('../../../packages/@dcl/sdk/src/server/storage-request')
+}
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+function engineResponse(status: number, body?: string): { status: number; body?: Uint8Array } {
+  return { status, body: body === undefined ? undefined : encoder.encode(body) }
+}
+
+function sentBody(mock: jest.Mock): string {
+  return decoder.decode(mock.mock.calls[0][0].body)
 }
 
 function engineMocks(): jest.Mock[] {
@@ -569,22 +580,372 @@ describe('when the V8 runtime rejects the module request', () => {
   })
 })
 
-describe('when the module has only the HTTP-shaped request function', () => {
+describe('when the engine offers only SceneStorage.request', () => {
+  let operations: Operations
   let mockRequest: jest.Mock
 
   beforeEach(async () => {
     mockRequest = jest.fn()
     jest.doMock('~system/SceneStorage', () => ({ request: mockRequest }), { virtual: true })
-    const operations = await loadOperations()
-    await operations.getValue('k')
+    operations = await loadOperations()
   })
 
-  it('should fall back to a signed fetch', () => {
-    expect(mockSignedFetch).toHaveBeenCalledWith({ url: `${STORAGE_URL}/values/k` })
+  describe('and getValue reads a player key', () => {
+    let result: FetchResult<{ value: unknown }>
+
+    beforeEach(async () => {
+      mockRequest.mockResolvedValueOnce(engineResponse(200, '{"value":"stored"}'))
+      result = await operations.getValue('a/b', { player: PLAYER })
+    })
+
+    it('should send a GET to the encoded path with no query, body or content type', () => {
+      expect(mockRequest).toHaveBeenCalledWith({
+        method: 'GET',
+        path: `/players/${PLAYER}/values/a%2Fb`,
+        query: undefined,
+        body: undefined,
+        contentType: undefined
+      })
+    })
+
+    it('should resolve with the parsed body and the status', () => {
+      expect(result).toEqual([null, { value: 'stored' }, 200])
+    })
+
+    it('should not use signedFetch', () => {
+      expect(mockSignedFetch).not.toHaveBeenCalled()
+    })
   })
 
-  it('should not call the request function', () => {
-    expect(mockRequest).not.toHaveBeenCalled()
+  describe('and setValue stores a value', () => {
+    let result: FetchResult<unknown>
+
+    beforeEach(async () => {
+      mockRequest.mockResolvedValueOnce(engineResponse(204))
+      result = await operations.setValue('k', '{"value":"ñ"}')
+    })
+
+    it('should send a PUT with the JSON content type', () => {
+      expect(mockRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ method: 'PUT', path: '/values/k', contentType: 'application/json' })
+      )
+    })
+
+    it('should send the { value } envelope as UTF-8 bytes', () => {
+      expect(sentBody(mockRequest)).toBe('{"value":"ñ"}')
+    })
+
+    it('should resolve with an empty object for an empty 2xx body', () => {
+      expect(result).toEqual([null, {}, 204])
+    })
+  })
+
+  describe('and deleteValue gets a 404', () => {
+    let result: FetchResult<unknown>
+
+    beforeEach(async () => {
+      mockRequest.mockResolvedValueOnce(engineResponse(404, '{"error":"not found"}'))
+      result = await operations.deleteValue('k')
+    })
+
+    it('should send a DELETE with no body', () => {
+      expect(mockRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ method: 'DELETE', path: '/values/k', body: undefined })
+      )
+    })
+
+    it('should resolve with the 404 error a failed signed fetch gives', () => {
+      expect(result).toEqual(['404 Not Found', null, 404])
+    })
+  })
+
+  describe('and listValues is given a prefix, limit and offset', () => {
+    beforeEach(async () => {
+      mockRequest.mockResolvedValueOnce(engineResponse(200, '{"data":[]}'))
+      await operations.listValues({ prefix: 'p 1', limit: 5, offset: 10 })
+    })
+
+    it('should send the query as the URL would carry it', () => {
+      expect(mockRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ method: 'GET', path: '/values', query: 'prefix=p%201&limit=5&offset=10' })
+      )
+    })
+  })
+
+  describe('and listValues is given no options', () => {
+    beforeEach(async () => {
+      mockRequest.mockResolvedValueOnce(engineResponse(200, '{"data":[]}'))
+      await operations.listValues()
+    })
+
+    it('should leave the query out', () => {
+      expect(mockRequest.mock.calls[0][0].query).toBeUndefined()
+    })
+  })
+
+  describe('and getEnv reads a variable', () => {
+    let result: FetchResult<{ value: string }>
+
+    beforeEach(async () => {
+      mockRequest.mockResolvedValueOnce(engineResponse(200, '{"value":"v"}'))
+      result = await operations.getEnv('API KEY')
+    })
+
+    it('should send a GET to the encoded /env path', () => {
+      expect(mockRequest).toHaveBeenCalledWith(expect.objectContaining({ method: 'GET', path: '/env/API%20KEY' }))
+    })
+
+    it('should resolve with the variable', () => {
+      expect(result).toEqual([null, { value: 'v' }, 200])
+    })
+  })
+
+  describe.each([
+    ['as a number', { error: 0 }],
+    ['by name', { error: 'SSE_UNAVAILABLE' }]
+  ])('and the engine answers SSE_UNAVAILABLE %s', (_, response) => {
+    let result: FetchResult<{ value: unknown }>
+
+    beforeEach(async () => {
+      mockRequest.mockResolvedValue(response)
+      await operations.getValue('k')
+      result = await operations.getValue('k')
+    })
+
+    it('should fall back to a signed fetch to the storage server URL', () => {
+      expect(mockSignedFetch).toHaveBeenLastCalledWith({ url: `${STORAGE_URL}/values/k` })
+    })
+
+    it('should resolve with the signed fetch response', () => {
+      expect(result).toEqual([null, { value: 'from-url' }, 200])
+    })
+
+    it('should ask the engine again on the next call', () => {
+      expect(mockRequest).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe.each([
+    [1, 'storage request rejected by the engine as invalid'],
+    [2, 'too many storage requests'],
+    [3, 'storage service could not be reached']
+  ])('and the engine answers error %s', (error, message) => {
+    let result: FetchResult<unknown>
+
+    beforeEach(async () => {
+      mockRequest.mockResolvedValueOnce({ error })
+      result = await operations.getValue('k')
+    })
+
+    it('should resolve with the error and no status', () => {
+      expect(result).toEqual([message, null, undefined])
+    })
+
+    it('should not fall back to a signed fetch', () => {
+      expect(mockSignedFetch).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('and the engine answers no status', () => {
+    let result: FetchResult<unknown>
+
+    beforeEach(async () => {
+      mockRequest.mockResolvedValueOnce({})
+      result = await operations.getValue('k')
+    })
+
+    it('should resolve with an error and no status', () => {
+      expect(result).toEqual(['SceneStorage returned no status', null, undefined])
+    })
+  })
+
+  describe('and the call rejects with "not implemented by this host"', () => {
+    let result: FetchResult<{ value: unknown }>
+
+    beforeEach(async () => {
+      mockRequest.mockRejectedValue(new Error('SceneStorage/Request is not implemented by this host'))
+      await operations.getValue('k')
+      result = await operations.getValue('k')
+    })
+
+    it('should fall back to a signed fetch', () => {
+      expect(result).toEqual([null, { value: 'from-url' }, 200])
+    })
+
+    it('should not ask the engine again', () => {
+      expect(mockRequest).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('and the call rejects for another reason', () => {
+    let first: FetchResult<unknown>
+    let second: FetchResult<{ value: unknown }>
+
+    beforeEach(async () => {
+      mockRequest
+        .mockRejectedValueOnce(new Error('channel closed'))
+        .mockResolvedValueOnce(engineResponse(200, '{"value":"stored"}'))
+      first = await operations.getValue('k')
+      second = await operations.getValue('k')
+    })
+
+    it('should resolve the failed call with the error and no status', () => {
+      expect(first).toEqual(['channel closed', null, undefined])
+    })
+
+    it('should use the engine again for the next call', () => {
+      expect(second).toEqual([null, { value: 'stored' }, 200])
+    })
+
+    it('should not fall back to a signed fetch', () => {
+      expect(mockSignedFetch).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('and the scene runs in preview', () => {
+    beforeEach(async () => {
+      mockGetRealm.mockResolvedValue({ realmInfo: { isPreview: true, baseUrl: 'http://localhost:8000' } })
+      await operations.getValue('k')
+    })
+
+    it('should not call the engine', () => {
+      expect(mockRequest).not.toHaveBeenCalled()
+    })
+
+    it('should fetch from the local preview server', () => {
+      expect(mockSignedFetch).toHaveBeenCalledWith({ url: 'http://localhost:8000/values/k' })
+    })
+  })
+})
+
+describe('when the engine offers the typed operations and SceneStorage.request', () => {
+  let operations: Operations
+  let mockRequest: jest.Mock
+
+  beforeEach(async () => {
+    mockRequest = jest.fn()
+    jest.doMock(
+      '~system/SceneStorage',
+      () => ({
+        request: (req: unknown) => mockRequest(req),
+        getValue: (req: unknown) => mockGetValue(req),
+        getEnv: (req: unknown) => mockGetEnv(req)
+      }),
+      { virtual: true }
+    )
+    operations = await loadOperations()
+  })
+
+  describe('and getValue finds a value', () => {
+    let result: FetchResult<{ value: unknown }>
+
+    beforeEach(async () => {
+      mockGetValue.mockResolvedValueOnce({ valueJson: '1' })
+      result = await operations.getValue('k')
+    })
+
+    it('should use the typed operation', () => {
+      expect(result).toEqual([null, { value: 1 }, 200])
+    })
+
+    it('should not call request', () => {
+      expect(mockRequest).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('and the typed operation answers SSE_UNAVAILABLE', () => {
+    beforeEach(async () => {
+      mockGetValue.mockResolvedValueOnce({ failure: { error: 0 } })
+      await operations.getValue('k')
+    })
+
+    it('should not call request', () => {
+      expect(mockRequest).not.toHaveBeenCalled()
+    })
+
+    it('should fall back to a signed fetch', () => {
+      expect(mockSignedFetch).toHaveBeenCalledWith({ url: `${STORAGE_URL}/values/k` })
+    })
+  })
+
+  describe('and the typed operation rejects with "not implemented by this host"', () => {
+    let result: FetchResult<{ value: string }>
+
+    beforeEach(async () => {
+      mockGetEnv.mockRejectedValue(new Error('SceneStorage/GetEnv is not implemented by this host'))
+      mockRequest.mockResolvedValue(engineResponse(200, '{"value":"v"}'))
+      await operations.getEnv('KEY')
+      result = await operations.getEnv('KEY')
+    })
+
+    it('should send the operation through request', () => {
+      expect(result).toEqual([null, { value: 'v' }, 200])
+    })
+
+    it('should not ask for the typed operation again', () => {
+      expect(mockGetEnv).toHaveBeenCalledTimes(1)
+    })
+
+    it('should call request for each call', () => {
+      expect(mockRequest).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('and the typed operation and request both reject with "not implemented by this host"', () => {
+    let result: FetchResult<{ value: string }>
+
+    beforeEach(async () => {
+      mockGetEnv.mockRejectedValue(new Error('SceneStorage/GetEnv is not implemented by this host'))
+      mockRequest.mockRejectedValue(new Error('SceneStorage/Request is not implemented by this host'))
+      await operations.getEnv('KEY')
+      result = await operations.getEnv('KEY')
+    })
+
+    it('should resolve with the signed fetch response', () => {
+      expect(result).toEqual([null, { value: 'from-url' }, 200])
+    })
+
+    it('should not ask for the typed operation again', () => {
+      expect(mockGetEnv).toHaveBeenCalledTimes(1)
+    })
+
+    it('should not ask for request again', () => {
+      expect(mockRequest).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('and the typed operation is not implemented and request answers SSE_UNAVAILABLE', () => {
+    let result: FetchResult<{ value: string }>
+
+    beforeEach(async () => {
+      mockGetEnv.mockRejectedValue(new Error('SceneStorage/GetEnv is not implemented by this host'))
+      mockRequest.mockResolvedValue({ error: 0 })
+      await operations.getEnv('KEY')
+      result = await operations.getEnv('KEY')
+    })
+
+    it('should resolve with the signed fetch response', () => {
+      expect(result).toEqual([null, { value: 'from-url' }, 200])
+    })
+
+    it('should ask request again on the next call', () => {
+      expect(mockRequest).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('and the module lacks the typed operation', () => {
+    beforeEach(async () => {
+      mockRequest.mockResolvedValueOnce(engineResponse(204))
+      await operations.deleteValue('k')
+    })
+
+    it('should send the operation through request', () => {
+      expect(mockRequest).toHaveBeenCalledWith(expect.objectContaining({ method: 'DELETE', path: '/values/k' }))
+    })
+
+    it('should not use signedFetch', () => {
+      expect(mockSignedFetch).not.toHaveBeenCalled()
+    })
   })
 })
 
