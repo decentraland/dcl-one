@@ -838,6 +838,23 @@ pub struct RealmChangeIds {
     was_banned: bool,
 }
 
+/// A launch's `--content-server` that waits with its realm. The launch's realm waits for the
+/// player's word (`DecentralandArguments::realm_awaits_consent`), so the engine booted on another
+/// one and the override, which is that realm's, was left out of the boot. The first change to
+/// `realm` that lands takes it, as the boot would have; until one lands it stays, so a change that
+/// fails is retried with it.
+#[derive(Resource, Clone, Debug, PartialEq)]
+pub struct HeldRealmContentServer {
+    pub realm: String,
+    pub content_server: String,
+}
+
+impl HeldRealmContentServer {
+    fn is_for(&self, realm: &str) -> bool {
+        map_realm_name(realm) == map_realm_name(&self.realm)
+    }
+}
+
 /// A realm change being attempted, see [`change_realm`].
 pub struct InFlightRealmChange {
     id: u64,
@@ -877,15 +894,17 @@ pub fn change_realm(
     prompter: Option<Res<WorldPasswordPrompter>>,
     mut world_secret: ResMut<WorldCommsSecret>,
     platform_ban: Option<Res<PlatformBanStatus>>,
-    (mut commands, players, mut loading): (
+    (mut commands, players, mut loading, held_content_server): (
         Commands,
         Query<(Entity, &Transform), With<PrimaryUser>>,
         EventWriter<LoadingEvent>,
+        Option<Res<HeldRealmContentServer>>,
     ),
 ) {
     // Polled before the realm watch: a change's result is sent after its realm config, so a
     // success seen here is applied below in this same run.
     let mut released = false;
+    let mut held_realm_entered = false;
     let latest = ids.latest_request;
     in_flight.retain_mut(|change| {
         let result = match change.result.poll_once() {
@@ -917,6 +936,10 @@ pub fn change_realm(
             });
         }
         released |= result.is_ok();
+        held_realm_entered |= result.is_ok()
+            && held_content_server
+                .as_deref()
+                .is_some_and(|held| held.is_for(&change.realm));
         if change.report {
             print.write(PrintConsoleLine::new(match result {
                 Ok(_) => format!("Realm set to `{}`", change.realm),
@@ -976,6 +999,11 @@ pub fn change_realm(
     if released && world_hold.is_some() {
         commands.remove_resource::<WorldHold>();
     }
+    // the launch's content server has reached its realm: a later change there carries its own
+    let held_content_server = held_content_server.filter(|_| !held_realm_entered);
+    if held_realm_entered {
+        commands.remove_resource::<HeldRealmContentServer>();
+    }
 
     let platform_ban = platform_ban.filter(|status| status.ban().is_some());
     let newly_banned = platform_ban.is_some() && !ids.was_banned;
@@ -1013,7 +1041,12 @@ pub fn change_realm(
 
             let ipfs = ipfs.clone();
             let new_realm = map_realm_name(&request.new_realm);
-            let content_server_override = request.content_server_override.to_owned();
+            let content_server_override = request.content_server_override.clone().or_else(|| {
+                held_content_server
+                    .as_deref()
+                    .filter(|held| held.is_for(&request.new_realm))
+                    .map(|held| held.content_server.clone())
+            });
             let response = request.response.clone();
             let (sx, rx) = RpcResultSender::channel();
             ids.issued += 1;
@@ -2878,6 +2911,90 @@ mod tests {
             assert!(!app.world().contains_resource::<WorldHold>());
         }
         server.join().unwrap();
+    }
+
+    /// Sends a change to `realm` and runs the app until it is answered and resolved.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn change_realm_and_wait(app: &mut bevy::prelude::App, realm: &str) -> Result<(), String> {
+        use super::*;
+
+        let (response, mut result) = RpcResultSender::channel();
+        app.world_mut().send_event(ChangeRealmEvent {
+            new_realm: realm.to_owned(),
+            content_server_override: None,
+            response,
+            report: false,
+        });
+        let start = std::time::Instant::now();
+        let mut resolved = false;
+        let mut reply = None;
+        while !(resolved && reply.is_some()) {
+            app.update();
+            resolved |= app
+                .world_mut()
+                .resource_mut::<Events<LoadingEvent>>()
+                .drain()
+                .any(|event| matches!(event, LoadingEvent::RealmResolved { .. }));
+            if reply.is_none() {
+                reply = result.poll_once().expect("realm reply channel");
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        reply.unwrap()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_held_launchs_content_server_goes_to_its_realm_once_a_change_there_lands() {
+        use super::*;
+
+        const ABOUT: &str = r#"{"configurations":{"map":{"sizes":[]}},"content":{"healthy":true,"publicUrl":"https://realm.example/content/"}}"#;
+        const NOT_FOUND: &str =
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        const UNAVAILABLE: &str =
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        // a landed change asks for the realm's about, then its scenes; a failed one stops at the
+        // about. The held realm: a change that fails, one that lands, and one after it.
+        let (realm, server) = scene_list_server(5, |i, _| match i {
+            0 => UNAVAILABLE.to_owned(),
+            1 | 3 => ok_with_tag(ABOUT),
+            _ => NOT_FOUND.to_owned(),
+        });
+        let (elsewhere, elsewhere_server) = scene_list_server(2, |i, _| match i {
+            0 => ok_with_tag(ABOUT),
+            _ => NOT_FOUND.to_owned(),
+        });
+        let held = HeldRealmContentServer {
+            realm: realm.clone(),
+            content_server: "http://127.0.0.1:5000".to_owned(),
+        };
+        let content_url = |app: &App| app.world().resource::<CurrentRealm>().public_url.clone();
+
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(held.clone());
+        // another realm does not take it
+        change_realm_and_wait(&mut app, &elsewhere).expect("the other realm");
+        assert_eq!(content_url(&app), "https://realm.example/content");
+        assert_eq!(
+            app.world().get_resource::<HeldRealmContentServer>(),
+            Some(&held)
+        );
+        // a change to the held realm that fails leaves it for the next one
+        change_realm_and_wait(&mut app, &realm).expect_err("the held realm answers 503");
+        assert_eq!(
+            app.world().get_resource::<HeldRealmContentServer>(),
+            Some(&held)
+        );
+        // the one that lands takes it
+        change_realm_and_wait(&mut app, &realm).expect("the held realm");
+        assert_eq!(content_url(&app), "http://127.0.0.1:5000/content");
+        assert!(!app.world().contains_resource::<HeldRealmContentServer>());
+        // and a later change there is a realm change like any other
+        change_realm_and_wait(&mut app, &realm).expect("the held realm again");
+        assert_eq!(content_url(&app), "https://realm.example/content");
+        server.join().unwrap();
+        elsewhere_server.join().unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

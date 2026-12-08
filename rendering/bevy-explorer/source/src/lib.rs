@@ -232,6 +232,28 @@ impl DecentralandAppConfig {
         }
     }
 
+    /// The `--content-server` override for [`Self::starting_realm`]. None while the launch's realm
+    /// waits for consent: the override is that realm's, not the home realm's the engine starts on
+    /// ([`Self::held_content_server`]).
+    pub fn boot_content_server(&self) -> Option<String> {
+        if self.realm_awaits_consent() {
+            return None;
+        }
+        self.arguments.launch.content_server.clone()
+    }
+
+    /// The `--content-server` override of a launch whose realm waits for consent, with that
+    /// realm: the change that takes the player there applies it.
+    pub fn held_content_server(&self) -> Option<ipfs::HeldRealmContentServer> {
+        if !self.realm_awaits_consent() {
+            return None;
+        }
+        Some(ipfs::HeldRealmContentServer {
+            realm: self.boot_server(),
+            content_server: self.arguments.launch.content_server.clone()?,
+        })
+    }
+
     /// The parcel the player spawns at: an explicit --position, else the home parcel.
     /// Same contract as [`Self::boot_server`].
     pub fn boot_location(&self) -> IVec2 {
@@ -392,12 +414,12 @@ impl DecentralandArguments {
     /// an explicit realm (`--realm`, or a
     /// `--deep-link`'s, which is how a link reaches a launch) that `trusted` does not vouch for.
     /// The home realm is the player's own pin and is never asked about. Exempt, as local scene
-    /// development is there: `--preview`, `--editor` and `--content-server`, whose override is
-    /// handed to the realm the engine boots on and would otherwise go to the home realm the world
-    /// is held on, and never reach the one the player continues to. Exempt because nobody could
-    /// answer and the realm comes from the same command line as the flag: `--autopilot`, test
-    /// mode and a launch without the react HUD (`--system-scene`). No link can set any of these
-    /// (`platform::deeplink::parse_place_link`).
+    /// development is there: `--preview` and `--editor`. Exempt because nobody could answer and
+    /// the realm comes from the same command line as the flag: `--autopilot`, test mode and a
+    /// launch without the react HUD (`--system-scene`). No link can set any of these
+    /// (`platform::deeplink::parse_place_link`). `--content-server` exempts nothing: it repoints
+    /// the realm's scene and asset fetches and says nothing about the realm, so the realm is held
+    /// like any other and the override waits with it (`ipfs::HeldRealmContentServer`).
     pub fn realm_awaits_consent(&self, trusted: impl Fn(&str) -> bool) -> bool {
         let Some(realm) = self.launch.realm.as_deref() else {
             return false;
@@ -405,7 +427,6 @@ impl DecentralandArguments {
         self.hud
             && !self.test_mode()
             && !self.launch.preview
-            && self.launch.content_server.is_none()
             && !self.client.editor
             && !self.client.autopilot
             && !trusted(realm)
@@ -501,6 +522,10 @@ impl DecentralandApp {
             let realm_held = decentraland_app_config.realm_awaits_consent();
             if (server.is_none() || welcome || realm_held) && !launch.preview {
                 app.insert_resource(common::structs::WorldHold);
+            }
+            // its --content-server waits with it, for the change that takes the player there
+            if let Some(held) = decentraland_app_config.held_content_server() {
+                app.insert_resource(held);
             }
             app.add_plugins(react_hud_cef::ReactHudCefPlugin {
                 server,
@@ -1136,11 +1161,7 @@ fn desktop_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> P
         .add_before::<bevy::asset::AssetPlugin>(IpfsIoPlugin {
             preview: decentraland_app_config.arguments.launch.preview,
             starting_realm: Some(map_realm_name(&decentraland_app_config.starting_realm())),
-            content_server_override: decentraland_app_config
-                .arguments
-                .launch
-                .content_server
-                .clone(),
+            content_server_override: decentraland_app_config.boot_content_server(),
             num_slots: decentraland_app_config.app_config.max_concurrent_remotes,
         })
         .add_before::<IpfsIoPlugin>(NftReaderPlugin)
@@ -1201,11 +1222,7 @@ fn wasm_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> Plug
         .add_before::<AssetPlugin>(IpfsIoPlugin {
             preview: decentraland_app_config.arguments.launch.preview,
             starting_realm: Some(map_realm_name(&decentraland_app_config.starting_realm())),
-            content_server_override: decentraland_app_config
-                .arguments
-                .launch
-                .content_server
-                .clone(),
+            content_server_override: decentraland_app_config.boot_content_server(),
             num_slots: decentraland_app_config.app_config.max_concurrent_remotes,
         })
         .add_before::<IpfsIoPlugin>(NftReaderPlugin)
@@ -1310,21 +1327,34 @@ mod tests {
     }
 
     #[test]
+    fn a_content_server_override_does_not_let_the_realm_skip_the_question() {
+        let trusted = |realm: &str| realm != "https://realm.example";
+        let untrusted = hud_launch(&[
+            "--realm",
+            "https://realm.example",
+            "--content-server",
+            "http://127.0.0.1:5000",
+        ]);
+        assert!(untrusted.realm_awaits_consent(trusted));
+        // and it holds nothing by itself
+        let named = hud_launch(&[
+            "--realm",
+            "boedo.dcl.eth",
+            "--content-server",
+            "http://127.0.0.1:5000",
+        ]);
+        assert!(!named.realm_awaits_consent(trusted));
+        let home = hud_launch(&["--content-server", "http://127.0.0.1:5000"]);
+        assert!(!home.realm_awaits_consent(|_| false));
+    }
+
+    #[test]
     fn local_development_and_runs_with_nobody_to_ask_are_not_held() {
         let never = |_: &str| false;
         for flag in ["--preview", "--editor", "--autopilot", "--testing"] {
             let arguments = hud_launch(&["--realm", "https://realm.example", flag]);
             assert!(!arguments.realm_awaits_consent(never), "{flag}");
         }
-        // the content server override goes to the realm the engine boots on: held, it would go
-        // to the home realm and never reach this one
-        let overridden = hud_launch(&[
-            "--realm",
-            "https://realm.example",
-            "--content-server",
-            "http://127.0.0.1:5000/content",
-        ]);
-        assert!(!overridden.realm_awaits_consent(never));
         // no react HUD (an explicit --system-scene): nothing could show the question
         let mut no_hud = hud_launch(&["--realm", "https://realm.example"]);
         no_hud.hud = false;
