@@ -285,18 +285,21 @@ pub fn encode_batch(msgs: &[CrdtMessage]) -> Vec<u8> {
     out
 }
 
-/// Decode a batch received from client `index` and keep only the messages the
-/// client is allowed to write.
-/// Maximum generation jump a client may make ahead of the next live generation
-/// for an entity number. Allows local create/delete cycles within a batch while
-/// preventing a single client from jumping straight to `u16::MAX - 1` and
-/// exhausting a recycled slot's generation space.
+/// Largest generation a client message may carry past the next live
+/// generation of its entity number, enforced by
+/// [`CrdtEngine::filter_client_generations`]. The bound applies per message:
+/// the next live generation is one past the highest removal recorded so far,
+/// and deletes earlier in the same batch or in earlier batches move it forward.
+/// It slows a client walking a number up to `u16::MAX - 1` (about 255 deletes
+/// per number) but does not stop one. Real clients are never affected:
+/// `@dcl/ecs` reuses a freed number at `version + 1`.
 pub const MAX_CLIENT_GENERATION_LEAD: u16 = 256;
 
-/// Decode a CRDT batch sent by a client whose assigned entity range is
-/// `[start, start + size)`, discarding any message whose entity number is
-/// outside that range or whose generation is `u16::MAX` (which would
-/// permanently brick the entity number once tombstoned).
+/// Decode a batch received from the client whose assigned entity range is
+/// `[start, start + size)` and keep only the messages the client is allowed to
+/// write: drop any message whose entity number is outside that range or whose
+/// generation is `u16::MAX` (which would permanently brick the entity number
+/// once tombstoned).
 ///
 /// `start`/`size` describe a range of entity **NUMBERS** (see the module docs),
 /// so the filter compares `entity_number(id)`, not the packed id. Comparing the
@@ -452,9 +455,13 @@ impl CrdtEngine {
         self.deleted.get(&number).copied()
     }
 
-    /// Drop client messages that attempt to use `u16::MAX` or jump far ahead of
-    /// the next live generation for an entity number, preventing a single client
-    /// from exhausting a recycled slot's generation space.
+    /// Drop client messages at generation `u16::MAX` or more than
+    /// [`MAX_CLIENT_GENERATION_LEAD`] past the next live generation of their
+    /// entity number. The next live generation starts one past this engine's
+    /// recorded removal and moves forward with each delete kept earlier in
+    /// `msgs`, so a batch may climb in steps within the lead. The bound is per
+    /// message: it slows a client walking a number towards `u16::MAX - 1` but
+    /// does not stop one.
     pub fn filter_client_generations(&self, msgs: Vec<CrdtMessage>) -> Vec<CrdtMessage> {
         let mut seen_deleted: BTreeMap<u16, u16> = BTreeMap::new();
         let mut out = Vec::with_capacity(msgs.len());
@@ -1306,5 +1313,42 @@ mod tests {
         assert_eq!(e.apply(&append(3, 2, &[1])), ApplyResult::Applied);
         assert_eq!(e.appended(3, 2), vec![vec![1]]);
         assert_eq!(e.payload_bytes(), 7);
+    }
+
+    #[test]
+    fn a_batch_climbs_generations_only_in_steps_within_the_lead() {
+        let e = CrdtEngine::new();
+        let n = 1100u16;
+        let chain = vec![
+            CrdtMessage::DeleteEntity {
+                entity: pack_entity(n, 200),
+            },
+            CrdtMessage::DeleteEntity {
+                entity: pack_entity(n, 400),
+            },
+            // 700 > 401 + 256: past the lead of the delete before it.
+            CrdtMessage::DeleteEntity {
+                entity: pack_entity(n, 700),
+            },
+        ];
+        assert_eq!(
+            e.filter_client_generations(chain.clone()),
+            chain[..2].to_vec()
+        );
+    }
+
+    #[test]
+    fn the_generation_lead_counts_from_the_recorded_removal() {
+        let mut e = CrdtEngine::new();
+        let n = 1100u16;
+        e.apply(&CrdtMessage::DeleteEntity {
+            entity: pack_entity(n, 10),
+        });
+        let edge = put(pack_entity(n, 11 + MAX_CLIENT_GENERATION_LEAD), 1, 1, b"a");
+        let past = put(pack_entity(n, 12 + MAX_CLIENT_GENERATION_LEAD), 1, 1, b"b");
+        assert_eq!(
+            e.filter_client_generations(vec![edge.clone(), past]),
+            vec![edge]
+        );
     }
 }
