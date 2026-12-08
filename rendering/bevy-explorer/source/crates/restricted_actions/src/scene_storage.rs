@@ -147,6 +147,19 @@ pub(crate) fn hardcoded_storage_route(uri: &str) -> Option<(String, Option<Strin
     exact.then(|| (url.path().to_owned(), url.query().map(str::to_owned)))
 }
 
+/// Whether this process sends its scenes' storage requests: a server holding storage delegations.
+pub(crate) fn serves(delegations: Option<&StorageDelegations>) -> bool {
+    delegations.is_some() && server_mode()
+}
+
+/// Whether the engine sends a scene's signed fetch itself instead of signing it: only where it
+/// serves storage (`server`, from [`serves`]), and only one to a hardcoded storage host. The one
+/// rule for both the system that signs and the one that sends, so each signed fetch is answered
+/// exactly once.
+pub(crate) fn diverts(request: &SignedFetchRequest, server: bool) -> bool {
+    server && hardcoded_storage_route(&request.uri).is_some()
+}
+
 /// A scene's signed fetch the engine sends itself: one to a hardcoded storage host. Its body
 /// crosses only from a server's scenes, and a signed body that did not cross is refused.
 pub(crate) fn diverted_signed_fetch(
@@ -168,7 +181,7 @@ pub(crate) fn diverted_signed_fetch(
 /// The storage service a server sends its scenes' storage requests to: an https URL with a host
 /// and no credentials, query or fragment; its path, if any, prefixes every request's. Why not,
 /// otherwise.
-pub fn storage_base(storage: &str) -> Result<url::Url, &'static str> {
+pub(crate) fn storage_base(storage: &str) -> Result<url::Url, &'static str> {
     let url = url::Url::parse(storage).map_err(|_| "the storage service is not a url")?;
     if url.scheme() != "https" || url.host_str().is_none() {
         return Err("the storage service must be an https url");
@@ -276,37 +289,6 @@ pub(crate) mod remote {
 
     /// As much as a scene server lets a scene's own fetch receive.
     pub(crate) const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
-    /// As long as a scene server lets a scene's own fetch take.
-    const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-
-    /// The client for the storage service: no redirects, since a redirect would carry the signed
-    /// headers wherever it points, and [`REQUEST_TIMEOUT`]. None if it cannot be built.
-    pub(crate) fn http_client() -> Option<&'static reqwest::Client> {
-        static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-        CLIENT
-            .get_or_init(|| {
-                platform::http_client_builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(REQUEST_TIMEOUT)
-                    .build()
-                    .map_err(|error| error!("scene storage: cannot build the HTTP client: {error}"))
-                    .ok()
-            })
-            .as_ref()
-    }
-
-    /// The response body, or None past [`MAX_RESPONSE_BYTES`].
-    async fn capped_body(mut response: reqwest::Response) -> Option<Vec<u8>> {
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
-            if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return None;
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Some(body)
-    }
-
     /// Sign `call` for `url`'s path with the delegation, send it, and answer the response.
     pub(crate) async fn send(
         url: url::Url,
@@ -316,7 +298,7 @@ pub(crate) mod remote {
         use sha2::{Digest, Sha256};
 
         let network = || SceneStorageAnswer::refused(SceneStorageError::Network);
-        let Some(client) = http_client() else {
+        let Some(client) = crate::signed_service::http_client() else {
             return network();
         };
         let Ok(method) = reqwest::Method::from_bytes(call.method.as_bytes()) else {
@@ -368,7 +350,7 @@ pub(crate) mod remote {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        match capped_body(response).await {
+        match crate::signed_service::capped_body(response, MAX_RESPONSE_BYTES).await {
             Some(body) => SceneStorageAnswer::answered(status, body, content_type),
             None => network(),
         }
@@ -415,7 +397,7 @@ pub(crate) fn storage_request(
                 request.content_type.clone(),
             ),
         )),
-        RpcCall::SignedFetch(request) if server => Some((
+        RpcCall::SignedFetch(request) if diverts(request, server) => Some((
             Reply::SignedFetch(request.response.clone()),
             diverted_signed_fetch(request)?,
         )),
@@ -438,8 +420,7 @@ pub(crate) fn handle_scene_storage(
     let storage = common::base_domain::service(common::base_domain::Service::Storage);
 
     for ev in events.read() {
-        let Some((reply, call)) = storage_request(&ev.call, delegations.is_some() && server_mode())
-        else {
+        let Some((reply, call)) = storage_request(&ev.call, serves(delegations.as_deref())) else {
             continue;
         };
         if reply.is_cancelled() {

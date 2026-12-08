@@ -227,8 +227,11 @@ with the SHA-256 of the bytes it receives before it processes the request.
 `/players...` or `/env...`), a query and a body, and no host. Only a server holding the scene's
 storage delegation answers it (`restricted_actions::scene_storage`): it sends the request to its
 configured storage service, prefixed by that service's base path, signed with the delegation over
-the exact path sent, with its own client. That client follows no redirects, stops after 15
-seconds and accepts at most 10 MiB of response. A storage request, and a scene's `signedFetch`
+the exact path sent, with the client it also sends Credits requests with
+(`restricted_actions::signed_service`): the scene client's base (user agent, TLS, connect
+timeout, public-only resolver) with no redirects and a 15 second timeout. A storage response
+is at most 10 MiB. A storage service that is not an https URL is refused per request, with a
+warning and `SSE_UNAVAILABLE`. A storage request, and a scene's `signedFetch`
 while the engine signs or sends it, holds one of the scene's five request slots, shared with its
 fetches, from before the engine gets it until the answer; more wait for a slot. The engine also
 refuses a scene's storage requests past 16 in flight.
