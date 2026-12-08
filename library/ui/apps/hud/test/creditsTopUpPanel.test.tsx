@@ -19,14 +19,37 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe('the Buy Credits panel', () => {
-  it('lists each pack with its Credits, its price and BUY, marks the best value, and shows the balance', () => {
+  it('lists each pack with its Credits and its price on the button that buys it, marks the recommended one, and shows the balance', () => {
     show({ step: 'packs', packs: [SMALL, BIG], balance: 12 })
     const dialog = within(screen.getByRole('dialog', { name: 'Choose your Credits Pack' }))
     expect(dialog.getByText('My credits balance:').textContent).toBe('My credits balance:12')
     const packs = dialog.getAllByRole('listitem')
-    expect(packs.map((p) => p.textContent)).toEqual(['40CREDITS$5.99BUY', 'BEST VALUE100CREDITS$10BUY'])
-    expect(within(packs[1]!).getByRole('button', { name: 'Buy 100 Credits for $10' })).toBeTruthy()
-    expect(packs[1]!.querySelector('img')?.getAttribute('src')).toBe('https://img.test/pack10.webp')
+    expect(packs.map((p) => p.textContent)).toEqual(['40CREDITS$5.99', 'Recommended100CREDITS$10'])
+    expect(within(packs[1]!).getByRole('button', { name: 'Buy 100 Credits for $10' }).textContent).toBe('$10')
+    // The catalogue's own picture wins; its pack art is the last image of the card (the first is the Credits mark).
+    expect([...packs[1]!.querySelectorAll('img')].at(-1)?.getAttribute('src')).toBe('https://img.test/pack10.webp')
+  })
+
+  it.each([
+    [[40, 100], ['stack3', 'chest']],
+    [[40, 100, 260], ['stack2', 'stack3', 'chest']]
+  ])('gives the largest of %j packs the chest, and the others the pictures before it', (sizes, art) => {
+    show({ step: 'packs', packs: sizes.map((credits, i) => ({ id: `p${i}`, usd: i + 1, credits })), balance: 0 })
+    const drawn = screen.getAllByRole('listitem').map((li) => [...li.querySelectorAll('img')].at(-1)?.getAttribute('src')?.match(/pack-(stack\d|chest)/)?.[1])
+    expect(drawn).toEqual(art)
+  })
+
+  it('draws a pack the catalogue has no picture for by its place among the packs by size, the chest for the largest', () => {
+    const packs: TopUpPack[] = [
+      { id: 'c', usd: 25, credits: 260 },
+      { id: 'a', usd: 5, credits: 40 },
+      { id: 'd', usd: 50, credits: 540 },
+      { id: 'b', usd: 10, credits: 100 },
+      { id: 'e', usd: 99, credits: 1100 }
+    ]
+    show({ step: 'packs', packs, balance: 0 })
+    const art = screen.getAllByRole('listitem').map((li) => [...li.querySelectorAll('img')].at(-1)?.getAttribute('src') ?? '')
+    expect(art.map((src) => src.match(/pack-(stack\d|chest)/)?.[1])).toEqual(['stack3', 'stack1', 'chest', 'stack2', 'chest'])
   })
 
   it('leaves the balance out when it could not be read', () => {
@@ -42,6 +65,19 @@ describe('the Buy Credits panel', () => {
     act(() => vi.advanceTimersByTime(ARM_MS))
     act(() => buy.click())
     expect(handlers.onBuy).toHaveBeenCalledExactlyOnceWith('pack_10')
+  })
+
+  it('buys a pack pressed anywhere on its card, also only once the packs have been up a moment', () => {
+    const handlers = show({ step: 'packs', packs: [SMALL, BIG], balance: 12 })
+    const card = screen.getAllByRole('listitem')[0]!
+    const art = [...card.querySelectorAll('img')].at(-1)!
+    act(() => art.click())
+    expect(handlers.onBuy).not.toHaveBeenCalled()
+    expect(within(card).getByRole('button', { name: 'Buy 40 Credits for $5.99' }).getAttribute('aria-disabled')).toBe('true')
+    act(() => vi.advanceTimersByTime(ARM_MS))
+    expect(within(card).getByRole('button', { name: 'Buy 40 Credits for $5.99' }).hasAttribute('aria-disabled')).toBe(false)
+    act(() => art.click())
+    expect(handlers.onBuy).toHaveBeenCalledExactlyOnceWith('pack_5')
   })
 
   it('offers RETRY when the packs could not be loaded', () => {

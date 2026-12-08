@@ -9,6 +9,7 @@ import { afterAll, beforeAll } from 'vitest'
 import { releaseHarness } from './release-harness'
 import { HOST_PACKAGES, hudAliases, noHostPackages } from '../gallery/hudBuild'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
+import { HARNESS_START_TIMEOUT } from './harness-timeout'
 
 type FixtureHooks = {
   beforeAll: (setup: () => Promise<void>, timeout: number) => void
@@ -36,7 +37,7 @@ export function productionBrowser(entry: string, hooks: FixtureHooks = { beforeA
   hooks.beforeAll(() => {
     preparation ??= prepareHarness()
     return preparation
-  }, 30_000)
+  }, HARNESS_START_TIMEOUT)
   async function prepareHarness() {
     controller.signal.throwIfAborted()
     const root = path.resolve(import.meta.dirname, '..')

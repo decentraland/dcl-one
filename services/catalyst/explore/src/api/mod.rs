@@ -31,6 +31,7 @@ pub mod map;
 pub mod mirror;
 pub mod onboarding;
 pub mod posters;
+mod projection_reload;
 pub mod realm_provider;
 pub mod registry;
 pub mod runtime_config;
@@ -682,55 +683,13 @@ impl State {
     /// grid reload (`explorer-map-grid-reload`, every 10 s) run on every
     /// process.
     fn spawn_projection_reload(self: &Arc<Self>, jobs: &Jobs, every: Duration) {
-        for projection in ["flags", "satellite", "manifest"] {
-            let state = self.clone();
-            let name = match projection {
-                "flags" => "explorer-flags-reload",
-                "satellite" => "explorer-satellite-reload",
-                _ => "explorer-manifest-reload",
-            };
-            jobs.spawn_periodic(
-                name,
-                PeriodicCfg::every(every).after_first_interval(),
-                move |_ctx| {
-                    let state = state.clone();
-                    async move {
-                        tokio::time::timeout(Duration::from_secs(5), async {
-                            match projection {
-                                "flags" => feature_flags::reload(
-                                    &state.flags,
-                                    &state.pool,
-                                    &state.settings.feature_flags_app,
-                                )
-                                .await
-                                .map_err(anyhow::Error::from),
-                                "satellite" => state.satellite.load(&state.pool).await,
-                                _ => {
-                                    state
-                                        .world_manifest
-                                        .load(&state.pool, &state.content.storage)
-                                        .await
-                                }
-                            }
-                        })
-                        .await
-                        .context("Explorer projection reload timed out")?
-                    }
-                },
-            );
-        }
+        projection_reload::spawn(self, jobs, every, projection_reload::RELOAD_TIMEOUT);
     }
 
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         auth_api::spawn_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
-        denylist::spawn_reload(
-            self,
-            jobs,
-            denylist::RELOAD_INTERVAL,
-            denylist::RELOAD_TIMEOUT,
-        );
-        self.spawn_projection_reload(jobs, Duration::from_secs(5));
+        self.spawn_projection_reload(jobs, projection_reload::RELOAD_INTERVAL);
         let pool = self.pool.clone();
         jobs.spawn_periodic_leased(
             "opensea-cache-expiry",

@@ -13,6 +13,7 @@ import {
   type ExperienceCardProps,
   type JumpIn,
   type LiveEventCardProps,
+  type LivePlaceCardProps,
   type UpcomingEventCardProps,
   useEventsCopy,
 } from "@dcl/one-ui";
@@ -20,6 +21,7 @@ import {
 import { useAuth } from "@/data/lib/auth/context";
 import { siteUrl } from "@/data/lib/catalyst/bases";
 import type { JumpPlaceRecord } from "@/data/lib/catalyst/jump/jump";
+import { eventOccurrence } from "@/data/lib/catalyst/places/events";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import {
   calendarQuery,
@@ -42,6 +44,7 @@ import { useCreatorProfiles } from "./useCreatorProfiles";
 import { REMIND_FAILED, useEventReminders } from "./useEventReminders";
 import { myEventCards, myEventsQuery } from "./my-events";
 import type { CreatorProfiles } from "@/data/lib/catalyst/social/creator-profiles";
+import { formatHomeStarted } from "../home/locale";
 import { formatTime, type Zone } from "../components/event-schedule";
 import {
   bucketByDay,
@@ -67,6 +70,7 @@ import {
   placeShareUrl,
   placeTarget,
   readDayOffset,
+  GENESIS_PLAZA,
   relativeStart,
   TAB_PARAM,
   usersLabel,
@@ -91,32 +95,39 @@ export type EventsViewProps = {
   initial: { now: number; unavailable: boolean } | null;
 };
 
-/** Day columns: five on wide screens (source's 1536px), four from 1024px, two from 768px, a list below. */
-export function columnsFor(width: number): number {
-  if (width >= 1536) return 5;
-  if (width >= 1024) return 4;
-  if (width >= 768) return 2;
-  return 1;
+/** Keep the day pager and its grid in sync when the calendar sits in a narrow host. */
+export function columnsFor(viewport: number, available = viewport): number {
+  const maximum = viewport >= 1536 ? 5 : viewport >= 1024 ? 4 : viewport >= 768 ? 2 : 1;
+  // Narrow EventCards shrink their side padding to 8px. Three 48px controls, two 12px gaps,
+  // 16px of card padding and a 20px column inset need 204px. Keep 4px of extra room.
+  const columnWidth = 208;
+  const gap = 16;
+  return Math.max(1, Math.min(maximum, Math.floor((available + gap) / (columnWidth + gap))));
 }
 
 /** The server renders UTC at its own clock and a width guess; the page moves to the viewer's after hydration. */
 function useViewer(initialNow: number, platform: DetectedPlatform) {
+  const calendarRef = useRef<HTMLElement>(null);
   const [zone, setZone] = useState<Zone>("UTC");
   const [now, setNow] = useState(initialNow);
   const [columns, setColumns] = useState(platform.kind === "mobile" ? 1 : 4);
   useEffect(() => {
     setZone(undefined);
     setNow(Date.now());
-    const update = () => setColumns(columnsFor(window.innerWidth));
+    const section = calendarRef.current;
+    const update = () => setColumns(columnsFor(window.innerWidth, section?.clientWidth || window.innerWidth));
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    if (section) observer?.observe(section);
     update();
     window.addEventListener("resize", update);
     const tick = setInterval(() => setNow(Date.now()), 60_000);
     return () => {
+      observer?.disconnect();
       window.removeEventListener("resize", update);
       clearInterval(tick);
     };
   }, []);
-  return { zone, now, columns };
+  return { zone, now, columns, calendarRef };
 }
 
 export function EventsView({ sid, platform, origin, pageOrigin, initial }: EventsViewProps) {
@@ -125,7 +136,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   const navigate = useNavigate();
   const search = params.toString();
   const { identity } = useAuth();
-  const { zone, now, columns } = useViewer(initial?.now ?? Date.now(), platform);
+  const { zone, now, columns, calendarRef } = useViewer(initial?.now ?? Date.now(), platform);
 
   const live = useQuery({ ...liveNowQuery(), refetchInterval: LIVE_NOW_REFRESH_MS });
   const upcoming = useQuery(upcomingQuery());
@@ -195,50 +206,51 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   // One batched profile read per section, each asking only for wallets an earlier section did not.
   const creatorGroups = useMemo(
     () => [
-      creatorWallets(liveItems.map((item) => (item.kind === "event" ? item.event : item.place))),
-      creatorWallets(upcomingEvents),
-      creatorWallets(buckets.flat().map((occurrence) => occurrence.event)),
+      creatorWallets(liveItems.map(({ event }) => event)),
       creatorWallets(detail.data ? [detail.data] : place.data ? [place.data] : []),
-      creatorWallets(mine.events ?? []),
     ],
-    [liveItems, upcomingEvents, buckets, detail.data, place.data, mine.events],
+    [liveItems, detail.data, place.data],
   );
   const profiles = useCreatorProfiles(creatorGroups);
-  // Counted once both reads settled, so a client navigation never reports the empty first render.
-  // Genesis Plaza shown because nothing is live is not a live item.
-  const liveCount = liveItems.filter((item) => !(item.kind === "place" && item.fallback)).length;
-  useViewedOnce(sid, !live.isPending && !upcoming.isPending, liveCount, upcomingEvents.length, offset);
-  const liveCards: LiveEventCardProps[] = liveItems.map((item): LiveEventCardProps => {
-    if (item.kind === "event") {
-      const href = eventHref(item.event.id, search);
-      return {
-        id: item.event.id,
-        title: item.event.name ?? text("Untitled event"),
-        image: eventImage(item.event.image, pageOrigin),
-        href,
-        onOpen: open(href, item.event.id),
-        users: item.users,
-        usersLabel: item.users === undefined ? undefined : usersLabel(item.users, locale),
-        creator: eventCreator(item.event, profiles, locale),
-        live: true,
-        jumpIn: jumpIn(eventTarget(item.event)),
-      };
-    }
-    const target = placeTarget(item.place);
-    const href = placeHref(target, search);
+  // Count once both reads settle, so a client navigation never reports the empty first render.
+  useViewedOnce(sid, !live.isPending && !upcoming.isPending, liveItems.length, upcomingEvents.length, offset);
+  const liveCards: LiveEventCardProps[] = liveItems.map(({ event, users }) => {
+    const href = eventHref(event.id, search);
+    const { start } = eventOccurrence(event);
+    const startTime = start ? Date.parse(start) : NaN;
     return {
-      id: item.place.id,
-      title: item.place.title ?? text("Untitled place"),
-      image: item.place.image,
+      id: event.id,
+      title: event.name ?? text("Untitled event"),
+      image: eventImage(event.image, pageOrigin),
       href,
-      onOpen: open(href),
-      users: item.users,
-      usersLabel: usersLabel(item.users, locale),
-      creator: placeCreator(item.place, profiles, locale),
-      live: false,
-      jumpIn: jumpIn(target),
+      onOpen: open(href, event.id),
+      users,
+      usersLabel: users === undefined ? undefined : usersLabel(users, locale),
+      creator: eventCreator(event, profiles, locale),
+      time:
+        start && startTime <= now
+          ? { label: formatHomeStarted(locale, Math.floor((now - startTime) / 60_000)), dateTime: start }
+          : undefined,
+      jumpIn: jumpIn(eventTarget(event)),
     };
   });
+
+  // Genesis Plaza takes the rail whenever the settled live read shows nothing: no qualifying event, or the
+  // read failed. It waits for the first read to settle, so it never flashes before live events; it is not a live item.
+  const plazaTarget = placeTarget(GENESIS_PLAZA);
+  const plazaHref = placeHref(plazaTarget, search);
+  const fallbackCard: LivePlaceCardProps | undefined =
+    !live.isPending && !liveItems.length
+      ? {
+          id: GENESIS_PLAZA.id,
+          title: GENESIS_PLAZA.title ?? text("Untitled place"),
+          image: GENESIS_PLAZA.image,
+          href: plazaHref,
+          onOpen: open(plazaHref),
+          creator: placeCreator(GENESIS_PLAZA, profiles, locale),
+          jumpIn: jumpIn(plazaTarget),
+        }
+      : undefined;
 
   const upcomingCards: UpcomingEventCardProps[] = upcomingEvents.map((event) => {
     const href = eventHref(event.id, search);
@@ -269,7 +281,11 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         creator: eventCreator(event, profiles, locale),
         live: occurrence.live,
         time: {
-          label: columns === 1 ? relativeStart(occurrence.start, now, zone, locale) : formatTime(occurrence.start, zone, locale),
+          label: occurrence.live
+            ? formatHomeStarted(locale, Math.max(0, Math.floor((now - Date.parse(occurrence.start)) / 60_000)))
+            : columns === 1
+              ? relativeStart(occurrence.start, now, zone, locale)
+              : formatTime(occurrence.start, zone, locale),
           dateTime: occurrence.start,
         },
         remind: occurrence.live ? undefined : remindControl(reminders.get(event.id)),
@@ -330,9 +346,10 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         </>
       }
     >
-      <LiveNow cards={liveCards} />
+      <LiveNow cards={liveCards} fallback={fallbackCard} />
       <Upcoming cards={upcomingCards} />
       <AllEvents
+        sectionRef={calendarRef}
         id={ALL_EVENTS_ID}
         days={allDays}
         layout={columns === 1 ? "list" : "columns"}

@@ -6,7 +6,8 @@ import { MetaTransactionError } from "@/data/lib/creators/chain/metaTransaction"
 
 import { MANA_ABI } from "./auth-relay-abis";
 import { POLYGON, type RpcCall } from "./auth-relay-contracts";
-import { exactNonceWord, relayReviewedCall } from "./auth-request-relay";
+import { AUTH_REQUEST_ID_HEADER, awaitRelaySettled, exactNonceWord, relayReviewedCall } from "./auth-request-relay";
+import type { LoadResult } from "./auth-request-recovery";
 import { isAlreadyAnswered } from "./auth-api-client";
 import { inAppRequestProvider, magicRequestProvider } from "./auth-request-signer";
 import { routeTransaction } from "./auth-request-route";
@@ -28,11 +29,11 @@ async function tipRoute() {
 }
 
 function relayer(answer: unknown = { ok: true, txHash: TX_HASH }, status = 200) {
-  const posted: Array<{ url: string; body: unknown }> = [];
+  const posted: Array<{ url: string; body: unknown; headers: Headers }> = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
-      posted.push({ url, body: JSON.parse(String(init?.body)) });
+      posted.push({ url, body: JSON.parse(String(init?.body)), headers: new Headers(init?.headers) });
       return new Response(typeof answer === "string" ? answer : JSON.stringify(answer), { status });
     }),
   );
@@ -492,5 +493,153 @@ describe("each kind of account produces a meta-transaction the relayer accepts",
     await expect(relayReviewedCall(await tipRoute(), ACCOUNT, { provider: forged, rpc, beforeSign: () => {} })).rejects.toThrow(
       "Invalid signature",
     );
+  });
+});
+
+describe("naming the approval request to the node's relay", () => {
+  const REQUEST_ID = "123e4567-e89b-42d3-a456-426614174000";
+
+  it("sends the request's id with the signed call, so the relay claims the request before it sends", async () => {
+    const posted = relayer();
+    const provider = { request: vi.fn(async () => SIGNATURE) };
+    await relayReviewedCall(await tipRoute(), SENDER, { provider, rpc: chain(), beforeSign: () => {}, requestId: REQUEST_ID });
+    expect(posted[0].headers.get(AUTH_REQUEST_ID_HEADER)).toBe(REQUEST_ID);
+    expect(posted[0].headers.get("content-type")).toBe("application/json");
+  });
+
+  it("names none when there is no request to name", async () => {
+    const posted = relayer();
+    const provider = { request: vi.fn(async () => SIGNATURE) };
+    await relayReviewedCall(await tipRoute(), SENDER, { provider, rpc: chain(), beforeSign: () => {} });
+    expect(posted[0].headers.has(AUTH_REQUEST_ID_HEADER)).toBe(false);
+  });
+});
+
+describe("awaitRelaySettled", () => {
+  const ID = "123e4567-e89b-42d3-a456-426614174000";
+  const ok = (relay?: unknown): LoadResult =>
+    ({
+      kind: "ok",
+      request: { expiration: "2999-01-01T00:00:00Z", code: 1, method: "eth_sendTransaction", ...(relay ? { relay } : {}) },
+    }) as LoadResult;
+  const fulfilled = (relay?: unknown): LoadResult => ({ kind: "fulfilled", ...(relay ? { relay } : {}) }) as LoadResult;
+  /** A node that answers `answers` in turn, the last one from then on; with no time spent waiting. */
+  function node(...answers: LoadResult[]) {
+    let clock = 0;
+    const load = vi.fn(async (_id: string, _signal?: AbortSignal) => answers[Math.min(load.mock.calls.length - 1, answers.length - 1)]);
+    const options = {
+      intervalMs: 2_000,
+      timeoutMs: 10_000,
+      now: () => clock,
+      sleep: async (ms: number) => {
+        clock += ms;
+        return true;
+      },
+    };
+    return { load, options, advance: (ms: number) => (clock += ms) };
+  }
+
+  it("follows a call in flight until the node has its hash", async () => {
+    const { load, options } = node(ok({ state: "in_flight" }), ok({ state: "in_flight" }), ok({ state: "sent", txHash: TX_HASH }));
+    expect(await awaitRelaySettled(ID, load, options)).toEqual({ kind: "sent", txHash: TX_HASH });
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it("ends as unknown when the node says so, or no longer has the request", async () => {
+    for (const end of [ok({ state: "unknown" }), { kind: "not_found" } as LoadResult, { kind: "expired" } as LoadResult]) {
+      const { load, options } = node(ok({ state: "in_flight" }), end);
+      expect(await awaitRelaySettled(ID, load, options)).toEqual({ kind: "unknown" });
+    }
+  });
+
+  it("tells a call that let go of the request (nothing sent) from one the app already read", async () => {
+    const released = node(ok({ state: "in_flight" }), ok());
+    expect(await awaitRelaySettled(ID, released.load, released.options)).toEqual({ kind: "released" });
+    const read = node(fulfilled());
+    expect(await awaitRelaySettled(ID, read.load, read.options)).toEqual({ kind: "fulfilled" });
+  });
+
+  it("keeps the hash a request the app already read still shows, and follows a call still in flight there", async () => {
+    const { load, options } = node(ok({ state: "in_flight" }), fulfilled({ state: "in_flight" }), fulfilled({ state: "sent", txHash: TX_HASH }));
+    expect(await awaitRelaySettled(ID, load, options)).toEqual({ kind: "sent", txHash: TX_HASH });
+    const unknown = node(fulfilled({ state: "unknown" }));
+    expect(await awaitRelaySettled(ID, unknown.load, unknown.options)).toEqual({ kind: "unknown" });
+  });
+
+  it("asks again after a failed lookup, and gives up as pending at its deadline", async () => {
+    const { load, options } = node({ kind: "error", message: "down" }, ok({ state: "in_flight" }));
+    expect(await awaitRelaySettled(ID, load, options)).toEqual({ kind: "pending" });
+    // Asked at 0, 2, 4, 6 and 8 seconds: the wait after the last one reaches the deadline.
+    expect(load).toHaveBeenCalledTimes(5);
+  });
+
+  it("asks nothing more when a wait resumes past its deadline", async () => {
+    const { load, options, advance } = node(ok({ state: "in_flight" }));
+    const late = {
+      ...options,
+      // A throttled timer: the wait comes back long after it was due.
+      sleep: async () => {
+        advance(60_000);
+        return true;
+      },
+    };
+    expect(await awaitRelaySettled(ID, load, late)).toEqual({ kind: "pending" });
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds a lookup that never answers by what is left of its time, and aborts it", async () => {
+    const signals: AbortSignal[] = [];
+    const stalled = vi.fn((_id: string, signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      return new Promise<LoadResult>(() => {});
+    });
+    expect(await awaitRelaySettled(ID, stalled, { timeoutMs: 30, intervalMs: 10 })).toEqual({ kind: "pending" });
+    expect(stalled).toHaveBeenCalledTimes(1);
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it("asks again when one lookup outlives its own bound while time is left", async () => {
+    const signals: AbortSignal[] = [];
+    const load = vi.fn((_id: string, signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      // The first lookup stalls; the next one finds the hash.
+      return load.mock.calls.length === 1
+        ? new Promise<LoadResult>(() => {})
+        : Promise.resolve(ok({ state: "sent", txHash: TX_HASH }));
+    });
+    expect(await awaitRelaySettled(ID, load, { timeoutMs: 2_000, intervalMs: 10, lookupMs: 20 })).toEqual({
+      kind: "sent",
+      txHash: TX_HASH,
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it("reads nothing a lookup brings back past the deadline", async () => {
+    const { load: answer, options, advance } = node(ok());
+    // The lookup answers that the call let go of the request, but only once the follow's time is up.
+    const load = vi.fn(async (id: string, signal?: AbortSignal) => {
+      advance(10_001);
+      return answer(id, signal);
+    });
+    expect(await awaitRelaySettled(ID, load, options)).toEqual({ kind: "pending" });
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops following when the page left, the lookup in flight included", async () => {
+    const page = new AbortController();
+    const signals: AbortSignal[] = [];
+    const load = vi.fn((_id: string, signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      return new Promise<LoadResult>(() => {});
+    });
+    const following = awaitRelaySettled(ID, load, { signal: page.signal });
+    page.abort();
+    expect(await following).toEqual({ kind: "pending" });
+    expect(signals[0]?.aborted).toBe(true);
+    const left = new AbortController();
+    left.abort();
+    expect(await awaitRelaySettled(ID, load, { signal: left.signal })).toEqual({ kind: "pending" });
+    expect(load).toHaveBeenCalledTimes(1);
   });
 });
