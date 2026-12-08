@@ -318,12 +318,14 @@ pub(super) async fn collect_within(
     tx.commit().await?;
     let (mut removed, mut failed) = (0i64, 0i64);
     let mut deferred = false;
+    // Rows a hold takes: at most twice what the last hold settled, as the collector's holds.
+    let mut size = GC_CHUNK.min(crate::casts::len_i64(gc::UNLINK_BATCH));
     loop {
         let candidates: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT cid FROM social.community_contents WHERE content_hash IN ({COLLECTABLE})"
         )))
         .bind(floor)
-        .bind(GC_CHUNK)
+        .bind(size)
         .fetch_all(&state.pool)
         .await?;
         if candidates.is_empty() {
@@ -341,25 +343,42 @@ pub(super) async fn collect_within(
             }
             Err(e) => return Err(e.into()),
         }
-        let dropped: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "DELETE FROM social.community_contents \
-             WHERE content_hash IN ({COLLECTABLE}) AND cid = ANY($3) RETURNING cid"
-        )))
-        .bind(floor)
-        .bind(GC_CHUNK)
-        .bind(&candidates)
-        .fetch_all(&mut *tx)
-        .await?;
+        let drop_rows = |cids: Vec<String>| {
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "DELETE FROM social.community_contents \
+                 WHERE content_hash IN ({COLLECTABLE}) AND cid = ANY($3) RETURNING cid"
+            )))
+            .bind(floor)
+            .bind(size)
+            .bind(cids)
+        };
+        sqlx::query("SAVEPOINT collect").execute(&mut *tx).await?;
+        let dropped: Vec<String> = drop_rows(candidates).fetch_all(&mut *tx).await?;
         if dropped.is_empty() {
             break;
         }
-        removed += crate::casts::len_i64(dropped.len());
         // Re-reads every reference (the rows left in this table included) and the pins.
-        let kept =
+        let unlinked =
             gc::unlink_orphans_on(&mut tx, gc::Pins::new(&state.storage, &[]), &dropped, &scan)
                 .await?;
-        failed += crate::casts::len_i64(kept.len());
+        let settled: Vec<String> = dropped
+            .iter()
+            .filter(|cid| !unlinked.unsettled.contains(cid))
+            .cloned()
+            .collect();
+        if settled.len() < dropped.len() {
+            // The rows of blobs the hold did not reach stay for the next hold.
+            sqlx::query("ROLLBACK TO SAVEPOINT collect")
+                .execute(&mut *tx)
+                .await?;
+            drop_rows(settled.clone()).fetch_all(&mut *tx).await?;
+        }
+        removed += crate::casts::len_i64(settled.len());
+        failed += crate::casts::len_i64(unlinked.failed.len());
         tx.commit().await?;
+        size = GC_CHUNK.min(crate::casts::len_i64(
+            (settled.len().max(1) * 2).min(gc::UNLINK_BATCH),
+        ));
     }
     Ok(
         json!({ "ok": true, "scanned": scanned, "kept": scanned - removed, "removed": removed, "referenced": referenced, "deferred": deferred, "unlinkFailed": failed }),

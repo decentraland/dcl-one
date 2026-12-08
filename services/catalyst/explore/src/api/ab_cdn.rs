@@ -125,6 +125,7 @@ impl Cache {
         }
         let (supply, store, published) = match published {
             Some(root) => {
+                crate::publication::warn_left_behind("AB_CDN_CACHE_DIR", &dir, "ASSET_BUNDLES_DIR");
                 let published = PublishedStore::open(root.clone(), ASSET_BUNDLES, ledger.clone())
                     .with_context(|| {
                     format!(

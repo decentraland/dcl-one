@@ -197,14 +197,7 @@ manifests, which their producer rewrites in place, are mutable files on the
 mount that the ledger does not record ([Manifests](#manifests)). The
 statements, indexes and workloads are in [DATABASE.md](../../DATABASE.md),
 "File publication ledger workload" and "Imposter bake queue workload". The
-tables and their sequences arrive through the additive object pass; steps
-`0130_file_publication_generation` and `0131_file_publication_checks` bring
-a database that already has `ops.file_publications` to the same columns and
-checks. Step `0131_file_publication_checks` adds its digest check `NOT
-VALID`, so a row edited by hand cannot fail it; an operator validates it
-afterwards (DATABASE.md, "Validating the check"). Step
-`0132_imposter_bake_class` adds the bake queue's `rebake` to a table that
-already exists.
+tables and their sequences arrive through the additive object pass.
 [Ledger and store](../../services/catalyst/explore/src/publication.rs) ·
 [Asset-bundle route](../../services/catalyst/explore/src/api/ab_cdn.rs) ·
 [Imposter routes](../../services/catalyst/explore/src/imposters/mod.rs) ·
@@ -494,7 +487,7 @@ touches `ops.imposter_bakes`.
 | Stream pin: row life, renewal interval, life a renewal requires; renewal cut by the server after, retried after | 5 minutes, 60 s, 30 s; 10 s, 15 s | `STREAM_LIFETIME`, `STREAM_RENEW_INTERVAL`, `STREAM_RENEW_MARGIN`, `StreamTiming` |
 | Handoff pin window: fixed part, assumed slowest transfer, cap | 60 s, 64 KiB/s, 1 hour (a file of about 221 MiB); the row lives twice its window | `HANDOFF_WINDOW`, `HANDOFF_MIN_RATE`, `HANDOFF_MAX_WINDOW` |
 | Wait for a pin: a body over the inline limit, a smaller file | 5 s, 1 s with the lock tried once | `BODY_PIN_WAIT`, `PIN_WAIT` |
-| Pins one process takes at once; one hold of the exclusive store lock: files at most, time spent | 8; 200, 250 ms from the lock's grant | `PIN_CONCURRENCY`, `UNLINK_BATCH`, `UNLINK_HOLD` |
+| Pins one process takes at once; one hold of the exclusive store lock by any taker that unlinks: files at most, time spent | 8; 200, 250 ms from the lock's grant | `PIN_CONCURRENCY`, `UNLINK_BATCH`, `UNLINK_HOLD` |
 | Expired-pin sweep: interval, rows a batch, batches a pass; index on `expires_at` | 10 minutes, 5,000, 20; none | `SWEEP_INTERVAL`, `SWEEP_BATCH`, `MAX_BATCHES` |
 | Pin table fillfactor | 70 | `ops.blob_handoff_pins` in `schemas/60_ops.sql`; an existing table by the operator's `ALTER TABLE` (`DATABASE.md` "Blob handoff pins workload") |
 | `Retry-After` of a store whose kept blob's age could not be restarted | 5 s | `REFRESH_RETRY_AFTER_SECS` |
@@ -631,7 +624,8 @@ under `GITHUB_ACTIONS`. Sub-rules that no test asserts are listed under
 | A cancel interrupts only the render; a started harvest records its outcome | `a_bake_cancelled_during_its_render_goes_back_to_the_queue`, `a_bake_cancelled_during_its_harvest_ends_and_records_its_outcome` |
 | A refusal outlives a change of lease holder | `a_refused_tile_stays_refused_after_a_lease_takeover` |
 | Bake row sweep: deletes rows past their use, requeues an abandoned `baking` row | `the_sweep_deletes_only_rows_past_their_use`, `the_memory_sweep_queues_an_abandoned_bake_again` |
-| Schema steps and the object pass reach one layout | `the_generation_step_upgrades_the_first_shape_with_rows`, `a_ledger_that_ran_the_withdrawn_tombstone_step_upgrades_and_starts`, `a_key_left_a_tombstone_row_by_the_withdrawn_step_is_published_again`, `rows_that_violate_the_tightened_checks_do_not_block_the_step`, `a_fresh_database_already_has_the_end_state`, `a_database_without_the_bake_queue_gets_it_from_the_object_pass`, `a_bake_queue_without_the_claims_sequence_gets_it_and_keeps_its_rows`, `a_bake_queue_without_the_class_gets_it_from_the_step`, `a_fresh_database_already_has_the_bake_queue` |
+| The ledger refuses a digest without a size and a size without a digest | `the_ledger_refuses_a_digest_or_a_size_alone` |
+| The bake queue arrives through the object pass | `a_database_without_the_bake_queue_gets_it_from_the_object_pass`, `a_fresh_database_already_has_the_bake_queue` |
 | A miss on a replica without a baker is baked by the lease holder | `a_replica_miss_is_baked_by_the_leased_baker`, `a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by_both`, `a_tile_one_process_bakes_another_serves` |
 | The harvest follows no link and refuses special and oversized files without blocking; the valid siblings are published | `a_harvest_refuses_links_special_files_and_oversized_archives` |
 | Strict confinement keeps the renderer's writes in its job | `a_confined_bake_writes_only_inside_its_job` (runs only with `GENERATOR_WORK_TEST_PROTECTED_DIR` set), `strict_bake_refuses_implicit_work_or_display_wrapper` |
@@ -639,7 +633,7 @@ under `GITHUB_ACTIONS`. Sub-rules that no test asserts are listed under
 | A dead reader's pin expires; a renewal extends only a row with its margin left; a lapse is counted once and not for a failed pass, and its row is written again by every pass that reaches the database until a write succeeds, after an outage too | `a_dead_readers_pin_expires`, `a_renewal_extends_only_a_row_with_its_margin_left`, `a_lapse_is_counted_once_and_written_until_a_write_counts`, `a_key_lapsed_in_an_outage_is_written_again_by_the_next_good_pass`, `a_failed_rewrite_of_a_lapsed_key_is_tried_again` |
 | A handoff pin follows the file's size | `a_handoff_window_grows_with_the_file_up_to_its_cap`, `a_large_handoff_is_pinned_for_its_transfer`, `a_redirected_file_outlives_a_collection_until_its_pin_expires`, `a_handoff_pin_on_one_process_holds_off_collection_on_the_other` |
 | No pin, no stream: a small body is read whole, a larger one answers 503, a file gone answers 404 | `without_a_pin_only_a_body_read_whole_is_served` (storage and content), `a_body_whose_file_is_gone_is_a_miss`, `a_blob_gone_by_its_handoff_pin_is_a_miss`, `a_stream_pin_waits_behind_an_unlink_batch` |
-| A pass over more than one batch unlinks every orphan hold by hold; an exclusive taker that is only trying holds no pin back, and every hold re-reads the pins and keeps the pinned blob; on a slow disk a hold ends after its time bound | `a_pass_over_more_than_one_batch_unlinks_them_all_hold_by_hold`, `a_stream_pin_is_not_held_up_by_an_exclusive_taker_waiting_on_a_writer`, `a_stream_pin_is_not_queued_behind_a_pass_and_holds_its_blob_against_it`, `a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold` |
+| A pass over more than one batch unlinks every orphan hold by hold; an exclusive taker that is only trying holds no pin back, and every hold re-reads the pins and keeps the pinned blob; on a slow disk a hold, the collector's or a writer's reclaim, ends after its time bound | `a_pass_over_more_than_one_batch_unlinks_them_all_hold_by_hold`, `a_stream_pin_is_not_held_up_by_an_exclusive_taker_waiting_on_a_writer`, `a_stream_pin_is_not_queued_behind_a_pass_and_holds_its_blob_against_it`, `a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold`, `a_reclaim_on_a_slow_disk_settles_in_short_holds_and_a_pin_gets_in` |
 | The server ends a renewal past its cut and a pin given up, so neither keeps a lock; a queued pin past its wait is a lock timeout | `a_renewal_held_past_its_cut_ends_in_the_server`, `a_pin_given_up_holds_no_store_lock`, `a_queued_pin_past_its_lock_wait_is_a_lock_timeout` |
 | A store, a re-key and a put-back never replace an intact blob: a failed time refresh fails the store, a copy published meanwhile is kept with links and without, only a corrupt file is replaced; a tree another uid owns opens with a warning | `a_kept_blob_whose_age_cannot_be_restarted_fails_the_store_and_stays`, `a_copy_published_meanwhile_is_kept_unless_corrupt`, `a_publication_replaces_only_when_told_or_without_links`, `a_rekey_keeps_an_intact_file_under_the_new_key`, `a_tree_of_another_uid_is_reported` |
 | A store whose kept blob's age cannot be restarted answers 503 with `Retry-After` on every route that stores, and peer sync retries it | `a_store_that_could_not_keep_its_blob_is_retried_later` (content, builder, worlds), `an_upload_whose_stored_image_cannot_be_kept_is_retried_later` (camera reel), `evidence_whose_stored_copy_cannot_be_kept_is_retried_later`, `a_retry_later_answers_its_own_wait` (player reports), `a_stored_blob_that_could_not_be_kept_is_retried` (peer sync) |
@@ -702,11 +696,6 @@ Open:
   collector keeps the file, not that a read on another pod succeeds. Behind an
   unlink hold a pin waits about the hold's 250 ms bound plus one file
   (measured locally at 270 ms with 20 ms unlinks).
-- **A ledger that ran the withdrawn tombstone step.** Such a database keeps an
-  unused nullable `retired_at` column on `ops.file_publications` and rows
-  with no digest for the keys that step retired: a step drops no column and
-  deletes no row. No statement lists those rows; the next publication of such
-  a key fills its row and a retirement deletes it.
 - **A world's imposters with `IMPOSTERS_DIR`.** The realm table names only
   configured realms and the node's own main realm, so a request whose realm
   is a world (`<origin>/worlds-content-server/world/<name>/about`, or any
@@ -725,10 +714,6 @@ Open:
   endings in a row refuse a healthy tile for the quarantine time. The reclaim
   reads the row alone and cannot tell (DATABASE.md, "A dead baker is a
   counted failure").
-- **Validating the tightened check.** Step `0131_file_publication_checks`
-  leaves the digest check unvalidated on a database it ran on; validating
-  it, and clearing a hand-edited row first, is an operator's step
-  (DATABASE.md, "Validating the check").
 - **Unread realm directories.** A `realms/*` directory no table entry reads
   is reported at startup and otherwise left: its archives are not served and
   its tiles are baked again.
@@ -889,12 +874,20 @@ cleanup in the new layout.
 5. The pod-local caches are not migrated. The change that mounts the new
    paths replaces the API pod, which deletes its `/data` volume, including
    the asset-bundle cache and the imposter store. The shared bundle and
-   imposter mounts start empty and fill from the upstream CDNs and bakes. The cutover sets `ASSET_BUNDLES_DIR`, `IMPOSTERS_DIR` and
+   imposter mounts start empty and fill from the upstream CDNs and bakes.
+   The cutover sets `ASSET_BUNDLES_DIR`, `IMPOSTERS_DIR` and
    `IMPOSTER_BAKES_DIR`, with `BVIMPOSTERS_REALMS` and, on a fleet that
    bakes, `BVIMPOSTERS_BAKE_REALM` the same on every replica, and removes
    `AB_CDN_CACHE_DIR` and `BVIMPOSTERS_STORE_ROOT`. With `IMPOSTERS_DIR` the
    bake queue and bake failures are rows of `ops.imposter_bakes`; the old
-   markers are lost with the volume.
+   markers are lost with the volume. With `BVIMPOSTERS_BAKE_ENABLED` and
+   `IMPOSTERS_DIR` the node refuses to start without `IMPOSTER_BAKES_DIR`, a
+   setting a node without the shared mount accepted. Every request is a miss
+   at cutover: the first reads go to the upstreams and bakes. Where a node
+   keeps its old volume, the node no longer opens, sweeps or evicts the
+   replaced store (`AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT`) and logs a
+   warning at startup while it still holds files; the operator deletes it
+   once the shared root serves. Nothing removes it automatically.
 6. Pulse moves to `comms-pulse-state` in a change of its own. Its current
    journal is on an `emptyDir` and is lost when the comms pod is replaced.
    The first start on the new claim creates the journal and its marker and
