@@ -444,3 +444,35 @@ test('a fall that starts with the slide leading plays the slide from the start: 
     assert.ok(hits.length >= 4 - first + 8, `at ${blend}: ${hits.length} sounds in 2 s`)
   }
 })
+
+test('a fall state that restarts the playing slide counts its marks from the restart: silent until the next one', () => {
+  // Long Fall slides; the fall slows below Long Fall's speed and Down starts the slide again from its start, over the
+  // engine's report of the slide Long Fall played. Long Fall slides for a part of a loop that varies with `slideTicks`.
+  for (const slideTicks of [20, 25, 30]) {
+    const scene = new Scene()
+    for (let i = 0; i < 30; i++) scene.tick(model())
+    for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: -10 }))
+    for (let i = 0; i < slideTicks; i++) scene.tick(sliding(-10))
+    assert.equal(scene.animator.state, 'Long Fall')
+    scene.heard = []
+    for (let i = 0; i < 40; i++) scene.tick(sliding(-4))
+    const [entry, next] = scene.heard
+    assert.equal(entry.state, 'Down')
+    assert.ok(scene.heard.every((h) => h.state === 'Down' && h.clip === SLIDE), `after ${slideTicks}: Down slides`)
+    const start = entry.start
+    assert.ok(entry.played?.src === SLIDE && start !== undefined && start < entry.played.playbackTime,
+      `after ${slideTicks}: Down restarts the slide at ${start}, over its report at ${entry.played?.playbackTime}`)
+    assert.ok(next.played!.playbackTime < entry.played.playbackTime, 'the next report is of the restarted slide')
+    assert.deepEqual([entry, next].map(scrapes), [[], []], `after ${slideTicks}: silent as Down restarts the slide`)
+    // the first mark after the restart, then each in turn. The slide restarts at 0, so a report the summed ticks leave a
+    // hair short of a mark hears it a tick later: each sound is heard within two ticks past the latest mark it reached.
+    const heard = scene.heard.filter((h) => scrapes(h).length > 0)
+    const hits = heard.map((h) => SLIDE_MARKS.filter((m) => m <= h.played!.playbackTime + 1e-6).length - 1)
+    const first = SLIDE_MARKS.findIndex((m) => m > start)
+    assert.deepEqual(hits, Array.from({ length: hits.length }, (_, k) => (first + k) % 4),
+      `after ${slideTicks}: marks ${hits} from the restart at ${start.toFixed(3)} s`)
+    assert.ok(heard.every((h, k) => h.played!.playbackTime < SLIDE_MARKS[hits[k]] + 2 * DT),
+      `after ${slideTicks}: heard at ${heard.map((h) => h.played!.playbackTime.toFixed(3))} s of the slide`)
+    assert.ok(hits.length >= 3, `after ${slideTicks}: ${hits.length} sounds`)
+  }
+})
