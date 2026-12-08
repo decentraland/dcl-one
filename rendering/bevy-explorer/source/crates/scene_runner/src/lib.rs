@@ -541,7 +541,9 @@ fn run_scene_loop(world: &mut World) {
         .ok()
         .and_then(|window_ent| winit_windows.and_then(|ww| ww.get_window(window_ent)))
         .and_then(|window| window.current_monitor())
-        .and_then(|monitor| monitor.refresh_rate_millihertz());
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        // a Wayland output can report 0 for "not known"
+        .filter(|rr| *rr > 0);
     // TODO this should use video mode if we add fullscreen video modes
     let refresh_hz = refresh_rate.map(|rr| ((rr as f64 + 999.0) / 1000.0).ceil() as usize);
     let fps = world.resource::<AppConfig>().paced_fps(refresh_hz) as f64;
@@ -2139,7 +2141,11 @@ fn receive_scene_updates(
                 }
                 SceneResponse::CompareSnapshot(compare) => {
                     debug!("[{scene_id:?}] requested snapshot");
-                    if let Ok(context) = scenes.get(scene_id.0) {
+                    if let Some(context) = scenes
+                        .get(scene_id.0)
+                        .ok()
+                        .filter(|context| !context.broken())
+                    {
                         rpc_call_events.write(RpcCallEvent {
                             origin: RpcOrigin::Scene {
                                 entity: scene_id.0,
@@ -2247,7 +2253,11 @@ fn receive_scene_updates(
                 }
                 SceneResponse::ImmediateRpcCall(call) => {
                     debug!("[{scene_id:?}] immediate rpc: {call:?}");
-                    if let Ok(context) = scenes.get(scene_id.0) {
+                    if let Some(context) = scenes
+                        .get(scene_id.0)
+                        .ok()
+                        .filter(|context| !context.broken())
+                    {
                         rpc_call_events.write(RpcCallEvent {
                             origin: RpcOrigin::Scene {
                                 entity: scene_id.0,

@@ -245,6 +245,18 @@ impl Registry {
         builder: PrometheusBuilder,
         bind: SocketAddr,
     ) -> anyhow::Result<PrometheusHandle> {
+        self.listen_with(builder, bind, axum::Router::new())
+    }
+
+    /// [`Registry::listen`] with the process's own routes beside `/health`
+    /// and `/metrics`: its readiness and liveness probes, for a process that
+    /// serves no other HTTP.
+    pub fn listen_with(
+        &self,
+        builder: PrometheusBuilder,
+        bind: SocketAddr,
+        routes: axum::Router,
+    ) -> anyhow::Result<PrometheusHandle> {
         let runtime = tokio::runtime::Handle::try_current()?;
         let listener = std::net::TcpListener::bind(bind)
             .with_context(|| format!("binding metrics listener on {bind}"))?;
@@ -265,7 +277,8 @@ impl Registry {
             .route(
                 "/metrics",
                 axum::routing::get(move || render(scrape_handle.clone())),
-            );
+            )
+            .merge(routes);
         runtime.spawn(upkeep(handle.clone()));
         runtime.spawn(supervise_listener(bound_addr, move || {
             let socket = first.take().map(Ok).unwrap_or_else(&open_socket);

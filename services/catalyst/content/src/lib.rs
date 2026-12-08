@@ -63,7 +63,6 @@ pub mod wire_types;
 // The write path peer sync drives: remote entity fetch + hash proof, auth-chain
 // verification, batched persist, failure records; and the local deploy function.
 pub mod batch_deployer;
-pub mod bloom_filter;
 pub mod deploy_remote_entity;
 pub mod sync_deployer;
 pub mod write_deployer;
