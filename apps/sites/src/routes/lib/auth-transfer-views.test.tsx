@@ -23,13 +23,14 @@ const TIP: TransferReview = {
 afterEach(cleanup);
 
 describe("a tip whose recipient has one place", () => {
-  it("says the place names the account as its creator or was deployed by it, never that the account deployed it", () => {
+  it("says the place is listed with the account as its owner or creator, never that the account deployed or made it", () => {
     render(<TransferOutcome review={TIP} outcome="sent" />);
     const details = screen.getByTestId("place-details").textContent ?? "";
     expect(screen.getByTestId("place-location").textContent).toBe("Genesis City 7,7");
-    expect(details).toContain("The place shown above names this account as its creator, or was deployed by it.");
-    expect(details).not.toContain("This account deployed the place");
-    // A named creator is the deployer's claim, so the warning to check the location stays.
+    expect(details).toContain("The place shown above is listed with this account as its owner or creator.");
+    expect(details).toContain("That listing doesn't prove who made it");
+    expect(details).not.toMatch(/deployed/i);
+    // The served creator is a deployer's claim or an upstream owner, so the warning to check the location stays.
     expect(details).toContain("check the location against where you are");
   });
 });

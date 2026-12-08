@@ -69,9 +69,11 @@ Mirrored and imported places, and Worlds, are unchanged: they carry no
   signer. The owner filter, the creator filter, `only_served_creator` and the
   text search find such a place under its signer. This difference is
   accepted.
-- The content check of the destinations feed asks for an owner or a named
-  contact. Every derived place with a signer on record has an owner, so a
-  node lists a place whose scene names neither, which Places leaves out.
+- Pending: this consequence awaits the repository owner's confirmation; the
+  rest of this record is accepted. The content check of the destinations
+  feed asks for an owner or a named contact. Every derived place with a
+  signer on record has an owner, so a node lists a place whose scene names
+  neither, which Places leaves out.
 - A scene can name any wallet. The tip screen of `apps/sites` shows the one
   place that serves a wallet as its `creator_address`
   (`only_served_creator`), so for a derived place the card a wallet's tip
