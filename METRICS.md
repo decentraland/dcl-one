@@ -639,7 +639,59 @@ index had moved past the trade cursors, so the signer arrays were empty.
 | 3,000 | 7,637 ms | 8.0–8.4 s |
 
 - About 2.7 ms a signer on this table. The trade events hold no signer index bump on either network, in all history, so the list has been empty.
-- Past 16 signers on either network (`LISTED_SIGNER_CAP`: at that rate, about 43 ms more), the page reads exactly instead, counted with reason `signers`.
+- Past 16 signers on either network (`LISTED_SIGNER_LOOKUP`: at that rate, about 43 ms more), the page joins the signers instead (below).
+
+**Past 16 signers (2026-12-08).** The same method on 75,799 rows (3,585 pages), PostgreSQL 18.6, `random_page_cost` 4,
+`work_mem` 4 MB. Each cell is one `EXPLAIN (ANALYZE, BUFFERS)`'s execution time, then three client-timed runs. First, at
+about 11:20Z, three shapes: the lookup, a binary search, and a hash join of the table's rows with
+`unnest(callers, bits)` below the `OFFSET 0` fence:
+
+| Signers per network | Lookup: `array_position` | Binary search: `width_bucket` | Joined below the fence |
+| ---: | ---: | ---: | ---: |
+| 0 | 134 ms (205–209) | 143 ms (208–228) | 170 ms (230–356) |
+| 16 | 182 ms (253–281) | 162 ms (225–227) | 174 ms (230–231) |
+| 100 | 407 ms (466–487) | 204 ms (288–290) | 166 ms (237–238) |
+| 1,000 | 2,631 ms (2.80–3.11 s) | 692 ms (873–889) | 318 ms (407–456) |
+| 3,000 | 7,637 ms (2026-12-07) | 1,775 ms (2.15–2.19 s) | 266 ms (653–656) |
+| 10,000 | not run | 5,418 ms (6.7–7.1 s) | 384 ms (1.39–1.49 s) |
+
+- `width_bucket` is still linear. `bytea[]` elements have variable length, so PostgreSQL walks the array element by
+  element to each midpoint, and so do the subscripts.
+- The joined shape is flat. Below the fence it cost 25–35 ms more than the lookup with no signer.
+
+The shipped joined shape joins the rows that pass the fence, above it. It was measured at 14:19Z under both plan
+cache modes: the runtime's prepared statements may turn generic after five executions, and a generic plan estimates an
+`unnest` of a parameter at 10 rows whatever its length.
+
+| Signers per network | Statement | Plan cache mode | Execution | Client-timed |
+| ---: | --- | --- | ---: | --- |
+| 0 | lookup | custom | 147 ms | 202–203 ms |
+| 16 | lookup | custom | 190 ms | 244–249 ms |
+| 17 | joined | custom | 155 ms | 206–210 ms |
+| 17 | joined | generic | 164 ms | 210–211 ms |
+| 1,000 | joined | custom | 234 ms | 410–538 ms |
+| 1,000 | joined | generic | 164 ms | 336–350 ms |
+| 10,000 | joined | custom | 296 ms | 1.56–1.76 s |
+| 10,000 | joined | generic | 178 ms | 1.41–1.51 s |
+
+- **Plans.** Every plan reads the table by its sequential scan. The generic ones hash both lists (hash left joins).
+  The custom ones hash both lists at 17, hash the fenced rows at 1,000 (hash right joins), and at 10,000 merge on
+  the seller, after a sort of the 73,672 fenced rows that goes to disk (8.9 MB). None joins a list by a nested loop.
+- **Parity.** 144 real sellers with rows on sale by v3 only, plus 1,000 synthetic signers, sorted together, every
+  venue bit set. The lookup and the joined shape, under each plan cache mode, gave byte-identical rows on the windows
+  24/0 and 100/900 and the same total, 70,777. With no bit set the total is 73,672 on both shapes, so the bumps do
+  change the answer. No seller value was printed: the rows were compared by checksum.
+- **What the tables cover.** The page statement alone, fed synthetic arrays as text literals. The client-timed runs
+  grow past the execution with the arrays: psql sends about 1 MB of text at 10,000, which the server parses, where
+  the runtime binds them binary. They leave out the scalars statement, whose grouped read of the bumps grows with the
+  trade events. Through the code path (the scalars, then the page, bound binary), on a local PostgreSQL 17.6 with
+  the plan test's 30,000 rows and that many signer events per network, eight calls each: 12–21 ms with no signer,
+  14–19 ms at 17, 22–34 ms at 1,000 (the scalars alone 7.9 ms) and 96–150 ms at 10,000 (the scalars alone 76 ms).
+- **So** the page statement stays under 1 s client-timed up to 1,000 signers per network. At 10,000 it took 1.4–1.8 s
+  through psql: past the 1 s goal, and far under the 10 s bound at which the exact reader answers 503.
+- **Shapes.** The larger network's count picks one. Up to 16 (`LISTED_SIGNER_LOOKUP`), the lookup: the common case,
+  none, keeps its statement and plan. Up to 10,000 (`LISTED_SIGNER_CAP`, the largest measured), the joined shape for
+  both networks. Past that, the exact reader, counted with reason `signers`.
 
 **Known limits.** These shapes still take the exact reader:
 - `first=0`, and any window with `first + skip` past 1,000. `first=24&skip=1000` took 5.6–6.7 s warm (24.3 s cold), and `skip=5000` 5.8–6.5 s. Ordering those pages like the projection (the chain and kind after the token) cost the same within noise.
@@ -740,10 +792,13 @@ creation time.
 
 **The reshape.** 73 pages of up to 1,024 keys, measured with `pg_stat_statements` over the window that held it:
 - the page statements took 123 ms each, 9.0 s in all;
-- the window's 89 commit phases took 134.1 s. About 73 of them are the reshape's, one per page; the rest are the
-  indexer's. So each page's commit phase recomputed its keys in 1.5–1.8 s (134.1 s over 89 calls, or over 73);
-- about 2.0–2.4 minutes in all, estimated: from 9.0 s plus 73 × 1.5 s, up to 9.0 s plus the whole 134.1 s. The
-  catalogue read the legacy book until it ended.
+- the window's 89 commit phases took 134.1 s. 73 of them are the reshape's, one per page, plus one for any commit
+  retried after a serialization failure; the rest are the indexer's. Each page's commit phase recomputed its keys in
+  1.5 s or more (134.1 s over 89 calls) if the indexer's took no longer on average than the reshape's, which was not
+  measured (a busy indexer commit phase is not cheap: see the trigger table above). It took at most 1.8 s (134.1 s
+  over 73), with the whole time the reshape's;
+- about 2.0–2.4 minutes in all, estimated: from 9.0 s plus 73 × 1.5 s (under the same assumption), up to 9.0 s plus
+  the whole 134.1 s. The catalogue read the legacy book until it ended.
 
 **Sizes.** "Before" is 2026-12-07, after the Account rows existed and before the legacy price. "After" is 2026-12-08,
 after the reshape and an autovacuum.
@@ -764,12 +819,17 @@ every index:
 - `pg_stat_user_tables` counts from the table's creation: its 78,429 inserts less its 2,630 deletes are exactly its
   75,799 live rows. In all it counts 227,313 updates and 6,961 HOT updates.
 - On 2026-12-07 at 18:09Z, before the columns existed, the table had 75,819 live rows (`n_live_tup`). So at most
-  2,610 rows were inserted after that.
+  2,610 rows were inserted after that. `n_live_tup` is an estimate that VACUUM and ANALYZE overwrite, so this bound,
+  and the 70,258 and 90% below, are as exact as it was at 18:09Z. They also assume the statistics were never reset:
+  the exact match above supports both, without proving them.
 - All 72,868 legacy rows now have a legacy price. The columns were added without a default, so a row older than them
   got its price only from an update. At least 70,258 of them existed before the columns did, so each was updated at
   least once since. At most 6,961 of those updates were HOT: at least 63,297, 90%, were not.
 - After the autovacuum, 127 rows were dead.
 - Later writes reuse the free space, but the files keep their size.
+
+**Rows on sale.** 73,672: the every-seller page statement's total with no signer bump, run by hand as a prepared
+statement at 11:19Z and again at 14:19Z (see "Past 16 signers" above), the same both times.
 
 **The reads, measured again.** `pg_stat_statements` times are server-side, with the pages in shared buffers. End-to-end
 times are from a client outside the cluster.
@@ -803,7 +863,8 @@ the statement once (twice for recently listed).
 | Shared buffers | 8,620 | 9,311–9,313, 0 reads, no temp |
 
 End to end, the six shapes took 0.31–0.57 s on the first call and 0.15–0.44 s on the repeat. The methods differ, so
-only the buffers compare: 691 more, about the table's 673 new pages.
+only the buffers compare, if `EXPLAIN (ANALYZE, BUFFERS)` and `pg_stat_statements` count this statement's shared
+buffers the same way (the stand-in columns aside): 691–693 more, about the table's 673 new pages.
 
 **Fallbacks.** The serving process scraped was up from 08:30Z to 10:23Z on 2026-12-08, about 7 hours after the
 reshape ended. It answered 13 catalogue and 29 `/v1/nfts` requests, and `catalyst_account_listing_exact_reads_total`

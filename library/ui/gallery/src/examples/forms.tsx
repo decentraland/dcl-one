@@ -14,6 +14,8 @@ import {
   DateRangeTrigger,
   NotificationsPanel,
   SpecialNotification,
+  QuantityButton,
+  QuantityStepper,
   Radio,
   RadioLabel,
   SearchBar,
@@ -38,19 +40,22 @@ import {
 import type { GalleryEntry } from '../registry'
 import layout from './layout.module.css'
 
-function SearchBarDemo({
-  initial,
-  semiTransparent = false
-}: {
-  initial: string
-  semiTransparent?: boolean
-}) {
+function QuantityExamples({ size }: { size: 'md' | 'sm' }) {
+  const [value, setValue] = useState(2)
+  const labels = { label: 'Quantity', decreaseLabel: 'Fewer items', increaseLabel: 'More items' }
+  return (
+    <div className={layout.row}>
+      <QuantityStepper {...labels} size={size} value={value} max={5} onChange={setValue} />
+      <QuantityStepper {...labels} size={size} value={2} onChange={() => {}} disabled />
+    </div>
+  )
+}
+
+function SearchBarDemo({ initial }: { initial: string }) {
   const [value, setValue] = useState(initial)
   return (
     <div className={layout.field}>
       <SearchBar
-        appearance={semiTransparent ? 'semiTransparent' : undefined}
-        leading={semiTransparent ? <GeneralSearch size={30} aria-hidden="true" /> : undefined}
         label="Search places"
         placeholder="Search places"
         value={value}
@@ -59,6 +64,30 @@ function SearchBarDemo({
         clearLabel="Clear search"
       />
     </div>
+  )
+}
+
+/** Figma's searchbar-semi-transparent in one of its sizes. */
+function SemiTransparentSearchBarDemo({
+  initial,
+  fieldSize
+}: {
+  initial: string
+  fieldSize?: 'lg' | 'md' | 'sm' | 'xs'
+}) {
+  const [value, setValue] = useState(initial)
+  return (
+    <SearchBar
+      appearance="semiTransparent"
+      fieldSize={fieldSize}
+      role="searchbox"
+      label="Search places"
+      placeholder="Search places"
+      value={value}
+      onValueChange={setValue}
+      onClear={() => setValue('')}
+      leading={<GeneralSearch />}
+    />
   )
 }
 
@@ -375,6 +404,53 @@ export const formEntries: GalleryEntry[] = [
         )
       }
     ]
+  },
+  {
+    name: 'QuantityButton',
+    group: 'Forms',
+    summary: 'An increment or decrement button for a quantity.',
+    components: ['QuantityButton'],
+    examples: (['md', 'sm'] as const).map((size) => ({
+      id: size,
+      title: size === 'md' ? 'Medium' : 'Small',
+      render: () => (
+        <div className={layout.row}>
+          <QuantityButton size={size} direction="increase" label="Increase" onClick={() => {}} />
+          <QuantityButton
+            size={size}
+            direction="increase"
+            label="Increase, hover"
+            forceState="hover"
+            onClick={() => {}}
+          />
+          <QuantityButton
+            size={size}
+            direction="increase"
+            label="Increase, pressed"
+            forceState="pressed"
+            onClick={() => {}}
+          />
+          <QuantityButton
+            size={size}
+            direction="increase"
+            label="Increase, disabled"
+            disabled
+            onClick={() => {}}
+          />
+        </div>
+      )
+    }))
+  },
+  {
+    name: 'QuantityStepper',
+    group: 'Forms',
+    summary: 'Changes a controlled quantity within bounds.',
+    components: ['QuantityStepper'],
+    examples: (['md', 'sm'] as const).map((size) => ({
+      id: size,
+      title: size === 'md' ? 'Medium' : 'Small',
+      render: () => <QuantityExamples size={size} />
+    }))
   },
   {
     name: 'Stepper',
@@ -830,8 +906,17 @@ export const formEntries: GalleryEntry[] = [
       },
       {
         id: 'semi-transparent',
-        title: 'Semi-transparent (the Shop results bar)',
-        render: () => <SearchBarDemo initial="" semiTransparent />
+        title:
+          'Semi-transparent (Figma searchbar-semi-transparent): lg empty and with a value, then md/mobile, sm and xs with a value',
+        render: () => (
+          <div className={`${layout.stack} ${layout.field}`}>
+            <SemiTransparentSearchBarDemo initial="" />
+            <SemiTransparentSearchBarDemo initial="Genesis" />
+            <SemiTransparentSearchBarDemo initial="Genesis" fieldSize="md" />
+            <SemiTransparentSearchBarDemo initial="Genesis" fieldSize="sm" />
+            <SemiTransparentSearchBarDemo initial="Genesis" fieldSize="xs" />
+          </div>
+        )
       },
       {
         id: 'hud',
