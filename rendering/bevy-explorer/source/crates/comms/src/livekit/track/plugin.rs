@@ -451,16 +451,15 @@ fn subscribe_to_audio_track(
         snatcher_sender
     };
 
+    let held = track.track().is_some();
     let task = livekit_runtime.spawn(async move {
         track.set_subscribed(true);
     });
-    commands.entity(entity).try_insert((
-        Subscribing { task },
-        #[cfg(not(target_arch = "wasm32"))]
-        OpenAudioSender {
-            sender: snatcher_sender,
-        },
-    ));
+    #[cfg(not(target_arch = "wasm32"))]
+    commands.entity(entity).try_insert(OpenAudioSender {
+        sender: snatcher_sender,
+    });
+    request_subscription(&mut commands.entity(entity), true, held, task);
 }
 
 fn subscribe_to_track(
@@ -504,10 +503,11 @@ fn subscribe_to_track(
     } else {
         debug!("Subscribing to {kind} track {}", track.sid());
     }
+    let held = track.track().is_some();
     let task = livekit_runtime.spawn(async move {
         track.set_subscribed(true);
     });
-    commands.entity(entity).try_insert(Subscribing { task });
+    request_subscription(&mut commands.entity(entity), true, held, task);
 }
 
 fn unsubscribe_to_track(
@@ -538,10 +538,26 @@ fn unsubscribe_to_track(
     } else {
         debug!("Unsubscribing to track {}", track.sid());
     }
+    let held = track.track().is_some();
     let task = livekit_runtime.spawn(async move {
         track.set_subscribed(false);
     });
-    commands.entity(entity).try_insert(Unsubscribing { task });
+    request_subscription(&mut commands.entity(entity), false, held, task);
+}
+
+/// LiveKit sends no event for a request that matches what it already holds, so that state is taken at once.
+fn request_subscription(
+    entity: &mut EntityCommands,
+    wanted: bool,
+    held: bool,
+    task: tokio::task::JoinHandle<()>,
+) {
+    match (wanted, held) {
+        (true, true) => entity.try_insert(Subscribed),
+        (false, false) => entity.try_insert(Unsubscribed),
+        (true, false) => entity.try_insert(Subscribing { task }),
+        (false, true) => entity.try_insert(Unsubscribing { task }),
+    };
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1331,5 +1347,42 @@ mod selected_video_tests {
         assert!(app.world().get::<VideoFrameReceiver>(track).is_some());
         app.world_mut().entity_mut(track).remove::<Subscribed>();
         assert!(app.world().get::<VideoFrameReceiver>(track).is_none());
+    }
+
+    fn request(app: &mut App, track: Entity, wanted: bool, held: bool) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let task = runtime.spawn(async {});
+        request_subscription(
+            &mut app.world_mut().commands().entity(track),
+            wanted,
+            held,
+            task,
+        );
+        app.world_mut().flush();
+    }
+
+    #[test]
+    fn a_request_livekit_already_meets_settles_without_an_event() {
+        let mut app = App::new();
+        let track = app.world_mut().spawn((Video, Subscribed)).id();
+
+        // hidden and shown again before the unsubscription left: the track is still held
+        request(&mut app, track, false, true);
+        assert!(app.world().get::<Unsubscribing>(track).is_some());
+        request(&mut app, track, true, true);
+        assert!(app.world().get::<Subscribed>(track).is_some());
+        assert!(app.world().get::<Subscribing>(track).is_none());
+        assert!(app.world().get::<Unsubscribing>(track).is_none());
+
+        // demanded and released before the subscription arrived: no track is held
+        let track = app.world_mut().spawn((Video, Unsubscribed)).id();
+        request(&mut app, track, true, false);
+        assert!(app.world().get::<Subscribing>(track).is_some());
+        request(&mut app, track, false, false);
+        assert!(app.world().get::<Unsubscribed>(track).is_some());
+        assert!(app.world().get::<Subscribing>(track).is_none());
+        assert!(app.world().get::<Unsubscribing>(track).is_none());
     }
 }

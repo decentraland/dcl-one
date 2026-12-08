@@ -143,6 +143,8 @@ pub fn adopt_video_element(id: MediaId, element: HtmlVideoElement) {
         id,
         HostMedia::from_element(id, element, None, true, events, render_worker),
     );
+    // The browser holds a muted `autoplay` element that is not on the page until a user gesture; `play()` starts it.
+    dispatch(id, MediaSourceMsg::ScenePlayRequested);
 }
 
 /// Adds `media` to [`MEDIA`] and carries out its first command.
