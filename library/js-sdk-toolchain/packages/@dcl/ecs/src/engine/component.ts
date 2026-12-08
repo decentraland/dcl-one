@@ -313,6 +313,24 @@ export interface LastWriteWinElementSetComponentDefinition<T> extends BaseCompon
    * @param val - The initial value if it doesn't exist
    */
   getOrCreateMutable(entity: Entity, initialValue?: T): T
+  // The SDK for scenes with an authoritative server makes these on every component it defines,
+  // and a scene calls them: required here, where `BaseComponent` has them optional for a
+  // component made by hand.
+
+  /**
+   * Keep a callback that says whether a change to the component is to be let through: for one
+   * entity, or with the callback alone for every entity. The server checks it for changes from
+   * peers.
+   */
+  validateBeforeChange(entity: Entity, cb: ValidateCallback<T>): void
+  validateBeforeChange(cb: ValidateCallback<T>): void
+
+  /**
+   * Get the CRDT state for an entity (serialized data and timestamp)
+   * @param entity - Entity to get the CRDT state for
+   * @returns Object with serialized data and timestamp, or null if entity doesn't have the component
+   */
+  getCrdtState(entity: Entity): { data: Uint8Array; timestamp: number } | null
 }
 /**
  * @public
@@ -343,6 +361,24 @@ export interface GrowOnlyValueSetComponentDefinition<T> extends BaseComponent<T>
    * @returns
    */
   get(entity: Entity): DeepReadonlySet<T>
+  // The SDK for scenes with an authoritative server makes these on every component it defines,
+  // and a scene calls them: required here, where `BaseComponent` has them optional for a
+  // component made by hand.
+
+  /**
+   * Keep a callback that says whether a change to the component is to be let through: for one
+   * entity, or with the callback alone for every entity. The server checks it for changes from
+   * peers.
+   */
+  validateBeforeChange(entity: Entity, cb: ValidateCallback<T>): void
+  validateBeforeChange(cb: ValidateCallback<T>): void
+
+  /**
+   * Get the CRDT state for an entity (serialized data and timestamp)
+   * @param entity - Entity to get the CRDT state for
+   * @returns Object with serialized data and timestamp, or null if entity doesn't have the component
+   */
+  getCrdtState(entity: Entity): { data: Uint8Array; timestamp: number } | null
 }
 
 /**

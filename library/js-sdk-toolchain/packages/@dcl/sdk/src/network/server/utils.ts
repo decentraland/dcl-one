@@ -76,13 +76,7 @@ export function readMessages(data: Uint8Array): (NetworkMessage | RegularMessage
   return messages
 }
 
-export function isNetworkMessage(message: ReceiveMessage): message is ReceiveNetworkMessage {
-  return [
-    CrdtMessageType.DELETE_COMPONENT_NETWORK,
-    CrdtMessageType.DELETE_ENTITY_NETWORK,
-    CrdtMessageType.PUT_COMPONENT_NETWORK
-  ].includes(message.type)
-}
+export { isNetworkMessage } from '@dcl/ecs/dist/serialization/crdt/network/utils'
 
 export function networkMessageToLocal(
   message: ReceiveNetworkMessage,

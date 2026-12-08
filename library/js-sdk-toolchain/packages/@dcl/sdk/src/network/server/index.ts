@@ -10,8 +10,7 @@ import { type BinaryMessageBus } from '../binary-message-bus'
 import type {
   LastWriteWinElementSetComponentDefinition,
   GrowOnlyValueSetComponentDefinition,
-  ComponentDefinition,
-  InternalBaseComponent
+  ComponentDefinition
 } from '@dcl/ecs/dist/engine/component'
 
 export const LIVEKIT_MAX_SIZE = 12
@@ -21,6 +20,12 @@ export interface ServerValidationConfig {
   binaryMessageBus: ReturnType<typeof BinaryMessageBus>
 }
 
+/**
+ * The engine is to be one built for scenes with an authoritative server, as the SDK's `engine`
+ * is (`Engine(undefined, { authoritativePuts: true })`). A plain `Engine()` passes over the
+ * server's authoritative puts, so its corrections would never be applied, and maps peers'
+ * network messages itself, which this code does outside the engine.
+ */
 export function createServerValidator(config: ServerValidationConfig) {
   const { engine, binaryMessageBus } = config
 
@@ -131,8 +136,10 @@ export function createServerValidator(config: ServerValidationConfig) {
     }
 
     if (message.type === CrdtMessageType.PUT_COMPONENT || message.type === CrdtMessageType.DELETE_COMPONENT) {
-      const component = engine.getComponentOrNull(message.componentId) as InternalBaseComponent<unknown> | null
-      if (!component) return false
+      const component = engine.getComponentOrNull(message.componentId)
+      // A component made by hand may not have the checks: a change to it can't be checked, so
+      // it is not taken.
+      if (!component?.__dry_run_updateFromCrdt || !component.__run_validateBeforeChange) return false
 
       let value: unknown = null
       if ('data' in message) {

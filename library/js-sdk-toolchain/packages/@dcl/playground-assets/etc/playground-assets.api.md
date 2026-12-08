@@ -1600,6 +1600,13 @@ export interface GrowOnlyValueSetComponentDefinition<T> extends BaseComponent<T>
     // (undocumented)
     readonly componentType: ComponentType.GrowOnlyValueSet;
     get(entity: Entity): DeepReadonlySet<T>;
+    getCrdtState(entity: Entity): {
+        data: Uint8Array;
+        timestamp: number;
+    } | null;
+    validateBeforeChange(entity: Entity, cb: ValidateCallback<T>): void;
+    // (undocumented)
+    validateBeforeChange(cb: ValidateCallback<T>): void;
 }
 
 // Warning: (ae-missing-release-tag) "GSetComponentGetter" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
@@ -1993,10 +2000,17 @@ export interface LastWriteWinElementSetComponentDefinition<T> extends BaseCompon
     createOrReplace(entity: Entity, val?: T): T;
     deleteFrom(entity: Entity): T | null;
     get(entity: Entity): DeepReadonly<T>;
+    getCrdtState(entity: Entity): {
+        data: Uint8Array;
+        timestamp: number;
+    } | null;
     getMutable(entity: Entity): T;
     getMutableOrNull(entity: Entity): T | null;
     getOrCreateMutable(entity: Entity, initialValue?: T): T;
     getOrNull(entity: Entity): DeepReadonly<T> | null;
+    validateBeforeChange(entity: Entity, cb: ValidateCallback<T>): void;
+    // (undocumented)
+    validateBeforeChange(cb: ValidateCallback<T>): void;
 }
 
 // Warning: (ae-missing-release-tag) "LightSource" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
