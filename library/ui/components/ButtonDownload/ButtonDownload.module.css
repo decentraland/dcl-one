@@ -1,21 +1,17 @@
-/* Buttons / button-download: the shared CTA frame (4px, white ring inside on hover and press) around the
-   shared CTA face (../CtaButton), at Figma's metrics, which taller faces below 768px. A consumer sets only layout
+/* Buttons / button-download: the shared CTA face (../CtaButton) at Figma's metrics, with taller faces below 768px,
+   inside the shared 4px frame (../ButtonFrame) ringed white on hover and press. A consumer sets only layout
    (width, placement) on top. */
 @layer dcl.reset, dcl.foundations, dcl.components;
 
 @layer dcl.components {
   .root {
-    composes: frame from '../CtaButton/CtaButton.module.css';
+    composes: frame from '../ButtonFrame/ButtonFrame.module.css';
+    --frame-ring: var(--dcl-neutrals-white);
+    --frame-radius: var(--cta-radius);
     --download-background: var(--dcl-primary-primary);
     --download-hover: var(--dcl-primary-primary-light-1);
     --download-pressed: var(--dcl-primary-primary-dark-1);
-    margin: 0;
-    border: none;
-    background: transparent;
     color: var(--dcl-neutrals-white);
-    text-decoration: none;
-    cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
 
     &:hover:not(:disabled, [data-disabled], [data-loading]) .face {
       background-color: var(--download-hover);
@@ -23,21 +19,6 @@
 
     &:active:not(:disabled, [data-disabled], [data-loading]) .face {
       background-color: var(--download-pressed);
-    }
-
-    &:focus-visible {
-      outline: 2px solid var(--dcl-neutrals-white);
-      outline-offset: 2px;
-    }
-
-    &:disabled,
-    &[data-disabled] {
-      opacity: 0.4;
-      cursor: not-allowed;
-    }
-
-    &[data-loading] {
-      cursor: progress;
     }
   }
 
@@ -50,6 +31,7 @@
 
   .face {
     composes: face from '../CtaButton/CtaButton.module.css';
+    composes: face from '../ButtonFrame/ButtonFrame.module.css';
     background-color: var(--download-background);
   }
 

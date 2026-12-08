@@ -9588,6 +9588,10 @@
           "kind": "directory"
         },
         {
+          "name": "ButtonFrame",
+          "kind": "directory"
+        },
+        {
           "name": "CardActionButton",
           "kind": "directory"
         },
@@ -10133,6 +10137,15 @@
         },
         {
           "name": "ButtonDownload.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ButtonFrame",
+      "entries": [
+        {
+          "name": "ButtonFrame.module.css",
           "kind": "regular"
         }
       ]
@@ -13316,7 +13329,7 @@
     },
     {
       "path": "library/explorer-core/features/auth/sso.ts",
-      "sha256": "5171624de93ccfc33cc4fc8d38d22d5e4d30d7ab37436cf5a859981d512807a9"
+      "sha256": "d345ee144031df33135400d24807aaca01b501fc8bc7d2e5eb151a04389e7608"
     },
     {
       "path": "library/explorer-core/features/auth/thirdweb.ts",
@@ -13780,7 +13793,7 @@
     },
     {
       "path": "library/explorer-core/test/analytics.test.ts",
-      "sha256": "d5220274b9b7c01c6045104cc1e904b5bc6efc76fa7897bb76fe4e23b2a56e65"
+      "sha256": "af766b61c1dcf70daef8b96543a4c26ca4969c5b3a3b757a3fd1706c41b1ec63"
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",
@@ -19804,7 +19817,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.module.css",
-      "sha256": "d182d4909432c4e54d645b00c13a8edda65dd0518efd2032680da53824ade48d"
+      "sha256": "4b7f2c7381bca3b48fc26f81928302e7fdca1f7d6b40a69fe0f97d6b3a1fa274"
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.tsx",
@@ -20316,11 +20329,15 @@
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
-      "sha256": "5ae744263c982fc1c730ff0bc41f9c522dbfc40bc6e4681dcb16f078ab4129b5"
+      "sha256": "732179de3e29474e9f5542bf13ebc02f7cf83264f1fe1618dd6fd7d63fae279c"
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
       "sha256": "7aec8665873189bb9214acbfd3176e0334822b0457a386f80f9bf82ed88baeec"
+    },
+    {
+      "path": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "sha256": "7ce53b9ea5181158e77cced021b7a24f76985b42b00b18264ff4dae037dc9021"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
@@ -20456,7 +20473,7 @@
     },
     {
       "path": "library/ui/components/CtaButton/CtaButton.module.css",
-      "sha256": "763b0ecfd49f6a7a5e580fa160f36c4fa9e30d61325216a8282fd4373b11e328"
+      "sha256": "8633cb65078555465e6538f34ea4efb2c53627f88592d156d3bdf3897779b0bb"
     },
     {
       "path": "library/ui/components/DateField/DateField.module.css",
@@ -76809,6 +76826,21 @@
       "from": "library/ui/components/Button/Button.tsx",
       "to": "library/ui/link.helpers.ts",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "test:composes"
     },
     {
       "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
