@@ -694,8 +694,14 @@ fn video_track_is_now_subscribed(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn video_track_is_now_subscribed(trigger: Trigger<OnAdd, Subscribed>, mut commands: Commands) {
-    commands.entity(trigger.target()).trigger(StartVideoOutputs);
+fn video_track_is_now_subscribed(
+    trigger: Trigger<OnAdd, Subscribed>,
+    mut commands: Commands,
+    video_tracks: Query<(), With<Video>>,
+) {
+    if video_tracks.contains(trigger.target()) {
+        commands.entity(trigger.target()).trigger(StartVideoOutputs);
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -747,15 +753,17 @@ fn start_video_outputs(
             image: output.image.clone(),
         }
     };
-    if let Some(output) = automatic.filter(|_| shown && !has_automatic) {
+    let attach_automatic = automatic.filter(|_| shown && !has_automatic);
+    let attach_selected = selected.filter(|_| !has_selected);
+    if let Some(output) = attach_automatic {
         commands.entity(entity).try_insert(adopt(output));
     }
-    if let Some(output) = selected.filter(|_| !has_selected) {
+    if let Some(output) = attach_selected {
         commands
             .entity(entity)
             .try_insert(SelectedHtmlMediaEntity(adopt(&output.0)));
     }
-    if !(automatic.is_some() && shown && !has_automatic) && !(selected.is_some() && !has_selected) {
+    if attach_automatic.is_none() && attach_selected.is_none() {
         info!(
             "cast-switch: nothing to attach for track {} ({entity}): active={} shown={shown} has_automatic={has_automatic} selected={} has_selected={has_selected}",
             track.sid(),
@@ -825,7 +833,7 @@ fn video_output_demanded<T: Component>(
     tracks: Query<Has<Subscribed>>,
 ) {
     let subscribed = tracks.get(trigger.target()).unwrap_or(false);
-    info!(
+    debug!(
         "cast-switch: {} demands video output of {} (subscribed={subscribed})",
         std::any::type_name::<T>()
             .rsplit("::")
@@ -886,7 +894,7 @@ fn automatic_video_hidden(
     tracks: Query<Has<SelectedVideoTransmitter>>,
 ) {
     let entity = trigger.target();
-    info!("cast-switch: automatic video of {entity} hidden");
+    debug!("cast-switch: automatic video of {entity} hidden");
     #[cfg(target_arch = "wasm32")]
     commands.entity(entity).try_remove::<HtmlMediaEntity>();
     if !tracks.get(entity).unwrap_or(false) {

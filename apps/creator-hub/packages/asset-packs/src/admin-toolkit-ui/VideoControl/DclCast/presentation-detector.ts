@@ -59,6 +59,9 @@ let detectionStarted = false;
 let presentationActive = false;
 let presentationEnded = false;
 let startingSystem = false;
+// Whether this presentation already logged an unconfirmed presenter role, so a
+// promotion that keeps failing logs once and not on every poll tick.
+let presenterRetryLogged = false;
 let presentationSystem: ((dt: number) => void) | null = null;
 let polling = false;
 let consuming = false;
@@ -94,7 +97,10 @@ async function startPresentationSystem(
     // with no retry. The next poll tick re-attempts the whole setup.
     const address = getPlayerAddress();
     if (!address || !(await ensurePresenterRole(address))) {
-      console.log('[DclCast] cast-switch: presenter role not confirmed, will retry');
+      if (!presenterRetryLogged) {
+        presenterRetryLogged = true;
+        console.log('[DclCast] cast-switch: presenter role not confirmed, will retry');
+      }
       return;
     }
 
@@ -137,6 +143,7 @@ async function startPresentationSystem(
     };
 
     presentationSystem = setInterval(engine, consume, CONSUME_INTERVAL_MS);
+    presenterRetryLogged = false;
     console.log('[DclCast] cast-switch: presentation system started');
   } catch (error) {
     // Setup failed (e.g. a network call rejected). Leave presentationSystem null
@@ -199,6 +206,7 @@ export function startPresentationDetection(
           console.log('[DclCast] cast-switch: presentation track detected');
           presentationActive = true;
           presentationEnded = false;
+          presenterRetryLogged = false;
           onPresentationStarted();
         }
         // Ensure the consume system is running. Retries a previously failed setup

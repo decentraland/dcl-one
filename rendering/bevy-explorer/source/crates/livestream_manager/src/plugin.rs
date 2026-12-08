@@ -354,7 +354,7 @@ fn receiver_off(
         .entity(entity)
         .try_remove::<(ReceiverImage, ReceiverVolume)>();
     if receivers.iter().len() == 1 {
-        info!("cast-switch: last receiver {entity} removed, receivers are now Off");
+        debug!("cast-switch: last receiver {entity} removed, receivers are now Off");
         next_state.set(Receiver::Off);
     }
 }
@@ -637,7 +637,7 @@ fn clear_hidden_automatic_output(
     mut resized: EventWriter<TransmissionImageResized>,
 ) {
     if transmitters.contains(trigger.target()) {
-        info!(
+        debug!(
             "cast-switch: automatic output cleared as {} stopped being shown",
             trigger.target()
         );
