@@ -940,6 +940,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
    * (its `src` points at a project file the engine must be able to resolve). */
   async function forwardSet(entity: Entity, engineName: string, current: unknown): Promise<void> {
     let payload = current;
+    let servable = true;
+    let gltfSrc: string | undefined;
     if (engineName === 'GltfContainer') {
       // #1373: in the EDITOR, force all visible meshes to be pointer-pickable so a
       // model without an authored pointer collider can still be clicked to select
@@ -953,7 +955,8 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         ...g,
         visibleMeshesCollisionMask: (g.visibleMeshesCollisionMask ?? 0) | CL_POINTER,
       };
-      await refreshContentForGltf(entity, g.src);
+      servable = await refreshContentForGltf(entity, g.src);
+      gltfSrc = g.src;
     } else if (engineName === 'MeshCollider') {
       // Same idea for an authored MeshCollider: OR CL_POINTER into its mask so the
       // primitive is clickable in the editor even if it was authored without pointer
@@ -967,11 +970,61 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       payload = { id: '', wearables: [], emotes: [], forceRender: [], ...(current ?? {}) };
     }
     const setArgs = [String(entity), engineName, JSON.stringify(toEngineJson(payload))];
+    if (engineName === 'GltfContainer') sentGltf.set(entity, setArgs);
     try {
       await send('set_component', setArgs);
     } catch (error) {
       onError(`set_component ${entity} ${engineName}`, error);
     }
+    if (!servable && gltfSrc) reloadWhenServable(entity, gltfSrc, setArgs);
+  }
+
+  /** The last GltfContainer set sent per entity, so a late reload re-sends only what is current. */
+  const sentGltf = new Map<Entity, string[]>();
+  const LATE_FILE_POLL_MS = 500;
+  const LATE_FILE_GIVE_UP_MS = 30_000;
+  /** Long enough for the engine to drop its handle on the failed load before the set. */
+  const RELOAD_GAP_MS = 150;
+
+  /**
+   * A model set before the dev server listed its file fails in the engine, which keeps that
+   * failure for the path: setting the same src again changes nothing. So keep watching the
+   * content map, and once the file is there, take the model off the entity and set it again,
+   * which loads the path afresh. Editor tools write files and set models in quick succession,
+   * and an undo writes a file back together with the model that names it.
+   */
+  function reloadWhenServable(entity: Entity, src: string, setArgs: string[]): void {
+    const started = Date.now();
+    const target = src.toLowerCase();
+    const poll = async () => {
+      if (disposed || sentGltf.get(entity) !== setArgs) return;
+      let files: unknown;
+      try {
+        files = JSON.parse(await send('scene_content', []));
+      } catch {
+        files = null;
+      }
+      if (disposed || sentGltf.get(entity) !== setArgs) return;
+      const listed =
+        Array.isArray(files) &&
+        files.some(f => typeof f === 'string' && f.toLowerCase() === target);
+      if (!listed) {
+        if (Date.now() - started < LATE_FILE_GIVE_UP_MS) setTimeout(poll, LATE_FILE_POLL_MS);
+        return;
+      }
+      enqueue(entity, async () => {
+        if (sentGltf.get(entity) !== setArgs) return;
+        try {
+          await send('delete_component', [String(entity), 'GltfContainer']);
+          await new Promise(resolve => setTimeout(resolve, RELOAD_GAP_MS));
+          if (disposed || sentGltf.get(entity) !== setArgs) return;
+          await send('set_component', setArgs);
+        } catch (error) {
+          onError(`set_component ${entity} GltfContainer (late file)`, error);
+        }
+      });
+    };
+    setTimeout(poll, LATE_FILE_POLL_MS);
   }
 
   /**
@@ -984,10 +1037,11 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
    * reload. Waiting for the src to appear closes that race; on a fast FS (Mac) it's
    * already present on the first pass, so this returns immediately. Bounded — a src
    * that's genuinely absent (or unparseable reply) falls through and sets anyway.
+   * Resolves false only when the src never showed up in the content map.
    */
-  async function refreshContentForGltf(entity: Entity, src?: string): Promise<void> {
+  async function refreshContentForGltf(entity: Entity, src?: string): Promise<boolean> {
     const target = src?.toLowerCase();
-    const MAX_ATTEMPTS = 8;
+    const MAX_ATTEMPTS = 25;
     const RETRY_DELAY_MS = 120;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       let reply: string;
@@ -995,26 +1049,27 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         reply = await send('scene_content', []);
       } catch (error) {
         onError(`scene_content (before ${entity} GltfContainer)`, error);
-        return;
+        return true;
       }
       // No src to resolve, or the reply isn't the expected file-list JSON → the
       // refresh alone is all we can do; proceed to set_component.
-      if (!target) return;
+      if (!target) return true;
       let files: unknown;
       try {
         files = JSON.parse(reply);
       } catch {
-        return;
+        return true;
       }
-      if (!Array.isArray(files)) return;
+      if (!Array.isArray(files)) return true;
       // `/scene_content` returns content-map keys already lowercased.
-      if (files.some(f => typeof f === 'string' && f.toLowerCase() === target)) return;
+      if (files.some(f => typeof f === 'string' && f.toLowerCase() === target)) return true;
       if (attempt < MAX_ATTEMPTS - 1) {
         await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
-        if (disposed) return;
+        if (disposed) return true;
       }
     }
-    // Timed out waiting for the file — set anyway; a later refresh/preview picks it up.
+    // Timed out waiting for the file: set anyway, and reload once it is listed.
+    return false;
   }
 
   // Freeze/resume time-based playback with the scene freeze. Freezing stops the SDK7

@@ -13,6 +13,7 @@ import {
   assertComponentAllowed,
   assertFileAllowed,
   assertFileReadable,
+  isFileAllowed,
   isFileReadable,
   normalizeScenePath,
   ToolPermissionError,
@@ -32,12 +33,18 @@ export type ToolDataLayer = {
   removeFiles(req: { filePaths: string[] }): Promise<unknown>;
   /** Deletes files no undo step knows (written with `saveFile`), on every host. */
   discardFiles(req: { filePaths: string[] }): Promise<unknown>;
+  /**
+   * Deletes files inside the pending undo step, which keeps their bytes so an undo writes them
+   * back. Resolves false, deleting nothing, on a host that cannot.
+   */
+  removeTracked(req: { filePaths: string[] }): Promise<boolean>;
   saveFile(req: { path: string; content: Uint8Array }): Promise<unknown>;
 };
 
 type AnyComponent = LastWriteWinElementSetComponentDefinition<any>;
 
 const TRANSFORM = TransformEngine.componentName;
+const GLTF_CONTAINER = 'core::GltfContainer';
 
 /** Editor components are versioned (`inspector::Lock` may live as `inspector::Lock-v1`). */
 function resolveComponentName(name: string): string {
@@ -98,6 +105,18 @@ export function createToolContext(options: {
       if (c.has(entity) && !own.has(c.componentName)) return false;
     }
     return true;
+  };
+
+  /** The model files every entity points to now. */
+  const modelPaths = () => {
+    const Gltf = engine.getComponentOrNull(GLTF_CONTAINER) as AnyComponent | null;
+    const paths = new Set<string>();
+    if (!Gltf) return paths;
+    for (const [, value] of engine.getEntitiesWith(Gltf)) {
+      const src = normalizeScenePath((value as { src?: string }).src ?? '');
+      if (src) paths.add(src);
+    }
+    return paths;
   };
 
   const validate = (commit: ToolCommit) => {
@@ -258,6 +277,7 @@ export function createToolContext(options: {
     },
     async commit(commit) {
       validate(commit);
+      const before = modelPaths();
       const files = Object.entries(commit.files ?? {});
       // A file saved here is in the undo history from now on.
       for (const [path] of files) writtenUntracked.delete(assertFileAllowed(manifest, path));
@@ -272,6 +292,14 @@ export function createToolContext(options: {
       }
       if (commit.ecs && commit.ecs.length > 0) {
         applyEcs(commit.ecs);
+        // A model file of the tool's that the commit stopped using goes in the same undo step,
+        // which keeps its bytes: undo writes it back, redo deletes it again. Without this, every
+        // edit would leave its old models behind for as long as an undo step might need them.
+        const after = modelPaths();
+        const dropped = [...before].filter(
+          path => !after.has(path) && isFileAllowed(manifest, path),
+        );
+        if (dropped.length > 0) await dataLayer.removeTracked({ filePaths: dropped });
         await operations.dispatch();
       }
     },

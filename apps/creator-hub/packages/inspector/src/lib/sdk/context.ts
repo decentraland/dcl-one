@@ -24,6 +24,7 @@ import { store } from '../../redux/store';
 import { setFeatureFlags } from '../../redux/feature-flags';
 import { addEngines } from '../../redux/sdk';
 import { createOperations } from './operations';
+import { repairNodesRootOnLoad } from './repair-nodes';
 import { createInspectorEngine } from './inspector-engine';
 import type { EditorComponents, SdkComponents } from './components';
 import type { EnumEntity } from './enum-entity';
@@ -77,6 +78,7 @@ export async function createSdkContext(
   // components.
   const operations = createOperations(engine);
   const enumEntity = createEnumEntityId(engine);
+  repairNodesRootOnLoad(engine, () => void operations.dispatch());
 
   // Build the renderer chosen for this session through the open plugin registry.
   // The choice comes from the `renderer` config param (a host app like creator-hub

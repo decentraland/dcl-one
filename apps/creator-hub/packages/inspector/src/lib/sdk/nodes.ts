@@ -62,11 +62,23 @@ export function pushChild(engine: IEngine, parent: Entity, child: Entity): Node[
   return pushChildToNodes(getNodes(engine), parent, child);
 }
 
+/**
+ * The nodes with an entry for the scene's root, made when it is missing: its children are the
+ * entities no other node lists, in their order. Without that entry nothing new joins the tree.
+ */
+export function withRootNode(nodes: readonly ReadonlyNode[]): readonly ReadonlyNode[] {
+  if (nodes.some($ => $.entity === ROOT)) return nodes;
+  const listed = new Set(nodes.flatMap($ => [...$.children]));
+  const children = nodes.map($ => $.entity).filter($ => !isRoot($) && !listed.has($));
+  return [{ entity: ROOT, open: true, children }, ...nodes];
+}
+
 export function pushChildToNodes(
-  nodes: readonly ReadonlyNode[],
+  nodesIn: readonly ReadonlyNode[],
   parent: Entity,
   child: Entity,
 ): Node[] {
+  const nodes = parent === ROOT ? withRootNode(nodesIn) : nodesIn;
   const newValue: Node[] = [];
   let alreadyInNodes = false;
 

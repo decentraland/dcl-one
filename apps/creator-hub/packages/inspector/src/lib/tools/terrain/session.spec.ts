@@ -131,6 +131,10 @@ describe('the terrain session with model previews', () => {
       }),
       removeFiles: vi.fn(async req => remove(req)),
       discardFiles: vi.fn(async req => remove(req)),
+      removeTracked: vi.fn(async ({ filePaths }) => {
+        remove({ filePaths });
+        return true;
+      }),
       saveFile: vi.fn(async ({ path, content }) => write(path, content)),
     } as any;
     surface = {
@@ -244,7 +248,7 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
-  it('should keep chunk files that were on disk before, which undo may need', async () => {
+  it('should delete a replaced chunk only inside the undo step, which can write it back', async () => {
     const session = await start();
     const before = chunkFiles();
     pointer('move', 8, 8);
@@ -255,7 +259,15 @@ describe('the terrain session with model previews', () => {
       () => surface.setPreviewModel.mock.calls.at(-1)?.[1] === null && !session.getState().saving,
     );
 
-    for (const path of before) expect(files.has(path)).toBe(true);
+    const gone = before.filter(path => !files.has(path));
+    expect(gone.length).toBeGreaterThan(0);
+    const tracked = dataLayer.removeTracked.mock.calls.flatMap(([req]: any) => req.filePaths);
+    for (const path of gone) expect(tracked).toContain(path);
+    const untracked = [
+      ...dataLayer.removeFiles.mock.calls,
+      ...dataLayer.discardFiles.mock.calls,
+    ].flatMap(([req]: any) => req.filePaths);
+    for (const path of before) expect(untracked).not.toContain(path);
     session.dispose();
   });
 
@@ -437,6 +449,19 @@ describe('the terrain session with model previews', () => {
     pointer('down', 8, 8);
     expect(session.getState().hint).toMatch(/run off/);
     expect(session.getState().water).toEqual([]);
+    session.dispose();
+  });
+
+  it('should keep a hint through the panel syncing and drop it at the next action', async () => {
+    const session = await start();
+    await session.perform({ type: 'setMode', mode: 'water' });
+    pointer('move', 8, 8);
+    pointer('down', 8, 8);
+    expect(session.getState().hint).toMatch(/run off/);
+    await session.perform({ type: 'sync' });
+    expect(session.getState().hint).toMatch(/run off/);
+    await session.perform({ type: 'setBrush', brush: { radius: 3 } });
+    expect(session.getState().hint).toBeNull();
     session.dispose();
   });
 

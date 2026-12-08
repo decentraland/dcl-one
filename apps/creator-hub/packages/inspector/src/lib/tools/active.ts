@@ -64,10 +64,35 @@ export function dataLayerFor(): ToolDataLayer {
     importAsset: req => dataLayer.importAsset(req),
     saveFile: req => dataLayer.saveFile(req),
     // A WS host keeps its undo history across editor reloads, so an "orphan" there may
-    // still be what an undo step points back to.
-    removeFiles: async req => (onWsHost ? undefined : dataLayer.removeFiles(req)),
+    // still be what an undo step points back to; only while it has none is one safe to delete.
+    removeFiles: async req => {
+      if (onWsHost && !(await undoHistoryIsEmpty(dataLayer))) return undefined;
+      return dataLayer.removeFiles(req);
+    },
     discardFiles: req => dataLayer.removeFiles(req),
+    removeTracked: async ({ filePaths }) => {
+      try {
+        await dataLayer.removeAssets({ paths: filePaths });
+        return true;
+      } catch (error) {
+        // An older host without the batch removal: removing the files one by one there could
+        // end the pending undo step early, so leave them to the next load's cleanup.
+        console.warn('Could not remove replaced tool files in the undo step', error);
+        return false;
+      }
+    },
   };
+}
+
+async function undoHistoryIsEmpty(
+  dataLayer: NonNullable<ReturnType<typeof getDataLayerInterface>>,
+): Promise<boolean> {
+  try {
+    const { canUndo, canRedo } = await dataLayer.getUndoRedoState({});
+    return !canUndo && !canRedo;
+  } catch {
+    return false;
+  }
 }
 
 export async function activateTool(tool: EditorTool, sdk: SdkContextValue): Promise<void> {

@@ -84,6 +84,8 @@ export type GrassSettings = {
   budget: number;
   /** Linear RGB of the blades. */
   color: [number, number, number];
+  /** Grow none under the water bodies. */
+  avoidWater: boolean;
 };
 
 /** A creator's stamp image, kept with the source files. */
@@ -114,7 +116,17 @@ export type ScatterModel = {
   lean: boolean;
   /** How often the brush picks this model among the ones it mixes. */
   weight: number;
+  /** Where the copies may stand around the water bodies; others are placed and shown nowhere. */
+  water: ScatterWater;
 };
+
+/**
+ * Where a scatter model's copies go around water: `dry` ground only, `anywhere`, `shallow`
+ * water only (on its bed), the `shore` (the waterline and the dry strip beside it), or
+ * `floating` on the surface.
+ */
+export const SCATTER_WATER = ['dry', 'anywhere', 'shallow', 'shore', 'floating'] as const;
+export type ScatterWater = (typeof SCATTER_WATER)[number];
 
 export const WATER_STYLES = ['lake', 'tropical', 'swamp'] as const;
 export type WaterStyle = (typeof WATER_STYLES)[number];
@@ -147,6 +159,8 @@ export type TerrainSettings = {
   variation: ColorVariation;
   /** Steep faces take their texture from the side instead of from above, so it doesn't stretch. */
   cliffProjection: boolean;
+  /** Large patches turn and shift their texture, so its repeats don't line up. */
+  breakUpRepeats: boolean;
   /** Metres the walls around holes reach down; 0 for none. */
   holeWall: number;
   grass: GrassSettings;
@@ -164,6 +178,8 @@ export const MAX_LAYER_EDGE = 2;
 export const DEFAULT_LAYER_EDGE = 0.75;
 
 export const DEFAULT_VARIATION: ColorVariation = { strength: 0, size: 24 };
+/** A new terrain's colour variation: on, so the textures' repeats don't show from the start. */
+export const NEW_TERRAIN_VARIATION: ColorVariation = { strength: 0.4, size: 24 };
 export const DEFAULT_HOLE_WALL = 1;
 export const MAX_HOLE_WALL = 4;
 export const DEFAULT_GRASS: GrassSettings = {
@@ -171,6 +187,7 @@ export const DEFAULT_GRASS: GrassSettings = {
   height: 0.45,
   budget: 1000,
   color: [0.32, 0.5, 0.16],
+  avoidWater: true,
 };
 export const MAX_GRASS_BUDGET = 5000;
 
@@ -187,8 +204,9 @@ export const DEFAULT_SETTINGS: TerrainSettings = {
   })),
   scatter: [],
   water: [],
-  variation: DEFAULT_VARIATION,
+  variation: NEW_TERRAIN_VARIATION,
   cliffProjection: true,
+  breakUpRepeats: true,
   holeWall: DEFAULT_HOLE_WALL,
   grass: DEFAULT_GRASS,
   stamps: [],
@@ -591,6 +609,8 @@ export function decodeSettings(bytes: Uint8Array | null): TerrainSettings {
         size: finite(raw?.variation?.size, DEFAULT_VARIATION.size, 4, 128),
       },
       cliffProjection: current ? raw?.cliffProjection !== false : raw?.cliffProjection === true,
+      // Terrain saved before the option keeps its look until the creator turns it on.
+      breakUpRepeats: raw?.breakUpRepeats === true,
       holeWall: finite(raw?.holeWall, DEFAULT_HOLE_WALL, 0, MAX_HOLE_WALL),
       grass: decodeGrass(raw?.grass, layers),
       stamps: decodeStamps(raw?.stamps),
@@ -684,6 +704,12 @@ function decodeScatterModels(raw: unknown): ScatterModel[] {
       tiltMax: finite(m.tiltMax, 0, 0, MAX_SCATTER_TILT),
       lean: m.lean === true,
       weight: finite(m.weight, 1, 0.05, 10),
+      // Before the water choice, a model avoided water unless told not to.
+      water: (SCATTER_WATER as readonly unknown[]).includes(m.water)
+        ? (m.water as ScatterWater)
+        : m.avoidWater === false
+          ? 'anywhere'
+          : 'dry',
     });
   }
   return models;
@@ -729,6 +755,7 @@ function decodeGrass(raw: unknown, layers: PaintLayer[]): GrassSettings {
     height: finite(g.height, DEFAULT_GRASS.height, 0.1, 2),
     budget: Math.round(finite(g.budget, DEFAULT_GRASS.budget, 0, MAX_GRASS_BUDGET)),
     color: rgb(g.color) ?? DEFAULT_GRASS.color,
+    avoidWater: g.avoidWater !== false,
   };
 }
 

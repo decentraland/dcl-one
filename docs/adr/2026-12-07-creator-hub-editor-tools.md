@@ -46,7 +46,9 @@ terrain is its first tool.
    editing needs another viewport.
 6. **One edit is one undo step.** `ToolContext.commit` writes every file in one `importAsset`
    and then applies the component edits in one dispatch, inside the host's window that merges a
-   file entry with the following CRDT changes.
+   file entry with the following CRDT changes. A model file that no entity uses after the
+   commit is removed in the same step through the host's undoable asset removal, so an undo
+   writes it back and a redo removes it again.
 7. **A tool can give the editor ground to place items on** (`EditorTool.ground`): its height at
    a point and where a ray meets it, from the tool's own data, in scene coordinates. Dropping an
    item from the asset panel puts it on the nearest ground under the pointer, and the free move
@@ -98,8 +100,17 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   painted by hand takes the last layer whose rule it matches, else its stored layer, so rock
   follows cliffs as they are sculpted. The Auto swatch hands painted cells back to the rules.
 - **Tint and variation:** a tint brush stores a colour per height sample; colour variation is
-  low-frequency noise over the whole terrain. Both multiply the ground's vertex colours, so they
-  cost no texture. Vertices where the tint changes are kept like paint borders.
+  low-frequency noise over the whole terrain, on for new terrain (strength 0.4, 24 m patches)
+  and darker on steep ground, up to 2.2 times as strong on cliffs. Both multiply the ground's
+  vertex colours, so they cost no texture. Vertices where the tint changes are kept like paint
+  borders.
+- **Breaking up repeats:** the ground is split into large noise patches (about 14 m), and each
+  patch turns and shifts its texture coordinates by one of three fixed amounts, so a texture's
+  repeat does not line up across a slope. Only the vertices on a patch edge are copied, which
+  adds about 1% to a chunk file; it adds no texture or material. The edge between two patches
+  is sharp and follows the mesh's triangles, because a baked opaque model cannot blend two
+  textures without a see-through material; the colour variation hides most of it. New terrain
+  has it on; terrain made before keeps it off until the creator turns it on.
 - **Layer material:** each layer has a colour multiplier and a roughness. "Make wet copy" adds a
   layer with the same texture, darker and shinier. A layer used in a chunk is one material.
 - **Cover:** a layer may lift the ground it covers by up to 0.5 m, thinning out above a slope,
@@ -107,13 +118,22 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   grass and water use the lifted ground. Snow and Sand presets add such a layer.
 - **Cliff texturing:** with it on, each face takes its texture from above or from the side
   that faces it most, so cliffs do not stretch it. New terrain has it on; terrain made before
-  keeps it off until the creator turns it on.
-- **Holes:** a paint mode cuts cells out of the ground and its collider; parcel seams still
-  meet. Optional walls (0 to 4 m) hang from a hole's border in the cell's layer, in both meshes.
-  Holes get no scatter, grass or water.
+  keeps it off until the creator turns it on. Cliff faces tile their texture every 8 m, turned
+  a little against each axis, and shade it with large-scale noise, so the repeat does not show.
+- **Holes:** a paint mode marks cells as holes, and the ground and its collider are cut along
+  a smooth outline traced over those cells (marching squares): a lone hole cell is a diamond, a
+  diagonal row of them a straight slanted edge, and two holes that touch only at a corner keep
+  the ground between them. The cut runs at the cell's full resolution near a hole in both
+  meshes; parcel seams still meet. Optional walls (0 to 4 m) hang from that outline in the
+  cell's layer, in both meshes. Holes get no scatter, grass or water. The visible mesh closes
+  each hole from below with a black floor cut to the same outline, at least 1 m under the rim
+  and kept under the foot of the walls on a slope, with black sides from the walls down to it,
+  so a hole reads as dark in every client instead of showing the engine's floor; the collider
+  has neither.
 - **Masks:** sculpt, paint and scatter can be limited to a slope range taken at the stroke's
   start, and scatter to some layers. Cells painted as locked keep their heights, paint and
-  copies; their border is drawn in the viewport. Masks are editor-only.
+  copies; their border is drawn in the viewport. Masks are editor-only. Erasing scattered
+  copies follows only the lock, so it removes every unlocked copy under the brush.
 - **Sculpt additions:** Flatten takes a typed height; an axis lock (X or Z) keeps a stroke on
   one line through its start. Stamp (key `6`) presses a greyscale shape, built in or the
   creator's own image kept in `assets/terrain/src/stamps/`, to raise, lower or raise to a height,
@@ -160,7 +180,9 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   wade through it. Its origin is the body's centre, so clients sort it against other
   see-through models. Bodies are rebaked whenever the ground under them changes. A body's colour
   and see-through amount go from a shallow to a deep colour over a depth the creator sets, on a
-  1 m grid along the shore and large rectangles where it is deep.
+  1 m grid along the shore and large rectangles where it is deep. The Babylon viewport dims the
+  sky that the water materials reflect to a quarter, because its sky is far brighter than
+  Explorer's and would wash the water out to white.
 - **Scatter:** one model per parcel and scattered model,
   `assets/terrain/chunks/scatter/<x>_<y>-<model>.<hash>.glb`, repeating the source model's node
   tree once per copy while storing its meshes, materials and images once, so each copy costs only
@@ -172,14 +194,25 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   Models come from the scene or from the asset packs' Nature category, which the tool imports
   through the `catalog` manifest permission (`ToolContext.catalog`).
   The brush picks among the ticked models by weight; each copy stores its tilt, and the scatter
-  file keeps 28 bytes per copy (version 1 files still load).
+  file keeps 28 bytes per copy (version 1 files still load). Each model has a water setting:
+  avoid water (the default), anywhere, only in shallow water (up to 0.8 m deep, on the bed),
+  only at the shore (water up to 0.3 m deep and dry ground up to 1.5 m from it), or floating on
+  the surface of any water. The brush places no copy where the setting does not fit, and the
+  bake leaves out stored copies where it no longer fits, so adding, raising or removing water
+  rebakes the scatter and grass of the parcels it touches. Models saved with the older avoid
+  water switch read as avoid water or anywhere. The Nature category has reeds, lily pads,
+  rocks and logs for these settings.
 - **Grass:** a brush paints grass density on the layers grass grows on. Each parcel with grass
   bakes to `assets/terrain/chunks/grass/<x>_<y>.<hash>.glb`: crossed-quad tufts, four triangles
   each, with one alpha-masked material on `chunks/grass/grass-card.png`, no collider, and the
   ground's tint at their base. A per-parcel triangle budget (default 1,000, up to 5,000) thins
-  the tufts evenly instead of dropping some areas.
+  the tufts evenly instead of dropping some areas. Grass avoids water as scatter does, on by
+  default.
 - **Entities:** a locked `Terrain` entity with locked children holding the chunks, scatter and
-  water models, found by their file paths. Scatter and water models do not collide.
+  water models, found by their file paths. Scatter and water models do not collide. The entity
+  tree reads the root's children from the editor's `Nodes` component; when the saved component
+  has no entry for the root, the editor adds one on load, holding every entity no other entry
+  lists, and saves it.
 - **Panel:** tabs for Sculpt, Paint, Scatter, Water and Generate; a settings menu for edge
   lock, mesh detail, grid size and removal; and a meter of the terrain's triangles against
   10,000 per parcel, ground and scatter shown apart. Nothing is blocked past the budget. A
@@ -199,8 +232,8 @@ toggle is shown and honoured only in non-production builds. A change reloads the
 - **Limits:** heights stay between 0 and the scene's height limit, `log2(parcels + 1) × 20` m.
   With the edge lock on, the scene's outer border stays at 0 so the terrain meets its
   neighbours; borders between the scene's own parcels are free.
-- Chunk files that no component points to are deleted once per editor load, except on a WS
-  host, whose undo history outlives the editor.
+- Chunk files that no component points to are deleted once per editor load. A WS host's undo
+  history outlives the editor, so there this runs only while that history is empty.
 - **Preview in Bevy:** during a stroke the tool bakes each changed parcel at most every 150 ms,
   with heights rounded as for saving, writes the chunk and shows it on that parcel's entity.
   When the stroke is saved, the entities show their saved chunks again and the tool deletes the
@@ -216,9 +249,10 @@ toggle is shown and honoured only in non-production builds. A change reloads the
 - In Bevy, the editor keeps an entity it tore down by deleting its components alive and empty,
   because the engine refuses to create an id again and an undo brings the entity back at the
   same id. A scene reload drops those empty entities.
-- In Bevy, scattered copies can stay invisible after an undo in a long editing session until
-  the scene reloads, although their models load and the data is right. It was seen once and
-  did not happen again on a fresh terrain.
+- Bevy remembers a model path it failed to load. When the editor sets a model before Bevy's
+  content map lists its new file (about 3 s of waiting), it watches the map for up to 30 s and,
+  once the file is listed, removes and sets the model again, unless the entity has changed model
+  since.
 - Flat ground costs a handful of triangles per parcel; detailed ground up to 2,048 at 0.5 m and
   8,192 at 0.25 m on Exact. Scattered copies add their own triangles, and their models and
   images count towards the scene's size.
@@ -228,9 +262,22 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   parcels are edited again.
 - In Bevy, a stroke writes up to one chunk file per changed parcel every 150 ms, and the
   preview lags the brush by the engine's model load. If the editor closes mid-stroke on a WS
-  host, that stroke's preview files stay in the scene folder, because the load-time cleanup
-  skips that host.
+  host, that stroke's preview files stay in the scene folder until a load with an empty undo
+  history.
+- After an undo, the files the undone edit wrote stay in the scene folder for a redo, until a
+  later load's cleanup.
 - While Generate previews, scattered copies and water are hidden.
+- Water is a still, see-through model: its surface does not move. Bevy can move a texture
+  continuously with a `Tween` on a `Material`, but only on the entity that carries the
+  `Material`; a `GltfContainer`'s nodes cannot take a tween. Moving water needs the water as a
+  `MeshRenderer` with a `Material` and a texture-move `Tween`. A plain plane cannot replace it:
+  bodies at different levels overlap one another's rectangles, a plane would cross unowned
+  parcels, and it loses the depth colours. The mesh would come from the water model through
+  `MeshRenderer`'s glTF mesh option, which the inspector's `@dcl/ecs` (7.29) lacks; the
+  editor also forwards no `Tween` to Bevy, and the Babylon viewport draws only primitive
+  meshes.
+- A texture already copied into a scene stays as it was when a starter texture changes; the
+  creator picks the new file for the layer to use it.
 
 ## Follow-ups
 
@@ -240,3 +287,9 @@ toggle is shown and honoured only in non-production builds. A change reloads the
    store or from a file marked unverified, with the manifest's permissions shown first; the
    tools a project's data comes from recorded in `.editor/project.json`; older `apiVersion`s
    kept working within a major version.
+3. Moving water: bump the inspector's `@dcl/ecs` to a version with `MeshRenderer`'s glTF mesh
+   option (7.35 has it), bake each body as a `MeshRenderer` of its water model with a
+   `Material` and a continuous texture-move `Tween`, forward `Tween` to Bevy, and draw the glTF
+   mesh option in the Babylon viewport.
+4. A larger CC0 rock texture (1024 px or more, with less contrast) to replace the calmed
+   Rock 06 starter.

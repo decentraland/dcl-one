@@ -5,6 +5,7 @@ import { CHUNK_DIR, grassChunkPath } from './codec';
 import type { GlbMaterial } from './glb';
 import { contentHash, writeGlb } from './glb';
 import { VISIBLE_LIFT, chunkOrigin, srgbToLinear } from './mesh';
+import { isUnderWater, waterLevels } from './water';
 import grassCard from './textures/grass-card.png';
 
 /**
@@ -58,6 +59,10 @@ function grassCells(field: TerrainField, parcel: Coords, settings: TerrainSettin
   const corner = chunkOrigin(field, parcel);
   const col0 = Math.round((corner.x - field.xOf(0)) / field.cellSize);
   const row0 = Math.round((corner.z - field.zOf(0)) / field.cellSize);
+  const levels =
+    settings.grass.avoidWater && settings.water.length > 0
+      ? waterLevels(field, settings.water)
+      : null;
   const cells: Array<{ col: number; row: number; tufts: number }> = [];
   for (let r = 0; r < span; r++) {
     for (let c = 0; c < span; c++) {
@@ -68,6 +73,16 @@ function grassCells(field: TerrainField, parcel: Coords, settings: TerrainSettin
       const density = field.grass[cell];
       if (density === 0 || field.flags[cell] & CELL_HOLE) continue;
       if (!growsOn.has(field.paint[cell])) continue;
+      if (
+        levels &&
+        isUnderWater(
+          field,
+          levels,
+          field.xOf(col) + field.cellSize / 2,
+          field.zOf(row) + field.cellSize / 2,
+        )
+      )
+        continue;
       cells.push({ col, row, tufts: (density / 255) * perCell });
     }
   }

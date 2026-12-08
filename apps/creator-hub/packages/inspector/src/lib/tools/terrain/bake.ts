@@ -2,7 +2,7 @@ import type { Coords, TerrainField } from './field';
 import type { PaintLayer, TerrainSettings } from './codec';
 import { chunkPath, textureUri } from './codec';
 import type { ChunkGeometry, ChunkMesh } from './mesh';
-import { buildChunkGeometry, visibleTriangles } from './mesh';
+import { HOLE_BACKING_LAYER, buildChunkGeometry, visibleTriangles } from './mesh';
 import type { GlbMaterial, GlbNode } from './glb';
 import { contentHash, writeGlb } from './glb';
 import { effectiveField } from './effective';
@@ -19,6 +19,15 @@ const texture = (path: string) => ({
   uri: textureUri(path),
   mimeType: path.endsWith('.png') ? ('image/png' as const) : ('image/jpeg' as const),
 });
+
+/** The black that closes holes from below, seen from either side. */
+export const HOLE_BACKING_MATERIAL: GlbMaterial = {
+  name: 'terrain_hole',
+  baseColor: [0, 0, 0, 1],
+  roughness: 1,
+  metallic: 0,
+  doubleSided: true,
+};
 
 /** A layer's material: its texture, times its colour, as rough as it says (wet is glossier). */
 export const layerMaterial = (layer: PaintLayer): GlbMaterial => ({
@@ -48,6 +57,7 @@ export function chunkGeometry(
     layerEdges: settings.layers.map(layer => layer.edge),
     holeWall: settings.holeWall,
     projection: settings.cliffProjection,
+    breakUp: settings.breakUpRepeats,
     variation: settings.variation,
   });
 }
@@ -74,7 +84,10 @@ export function bakeChunk(
       mesh: geometry.ground,
       parts: geometry.parts.map(part => ({
         indices: part.indices,
-        material: layerMaterial(settings.layers[part.layer]),
+        material:
+          part.layer === HOLE_BACKING_LAYER
+            ? HOLE_BACKING_MATERIAL
+            : layerMaterial(settings.layers[part.layer]),
       })),
     },
     { name: 'terrain_collider', mesh: geometry.collider },

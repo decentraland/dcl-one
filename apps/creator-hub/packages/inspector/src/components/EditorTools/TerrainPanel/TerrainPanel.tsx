@@ -90,6 +90,15 @@ const Settings: React.FC<Props & { busy: boolean }> = ({ state, perform, busy })
     <p className={styles.hint}>
       Steep faces take their texture from the side instead of stretching it from above.
     </p>
+    <CheckboxField
+      label="Break up texture repeats"
+      checked={state.breakUpRepeats}
+      disabled={busy}
+      onChange={e => void perform({ type: 'setLook', patch: { breakUpRepeats: e.target.checked } })}
+    />
+    <p className={styles.hint}>
+      Turns and shifts the texture in large patches so the same tile doesn't line up across a slope.
+    </p>
     <p className={styles.hint}>
       Highest point allowed: {state.maxHeight.toFixed(1)} m. Changing the grid resamples the ground
       (one undo step).

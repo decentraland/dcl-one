@@ -349,6 +349,21 @@ export function loadBundledGltf(
   });
 }
 
+/** Names of the terrain tool's water materials (`water_lake`, `water_swamp`, ...). */
+const TERRAIN_WATER_MATERIAL = /^water_(lake|tropical|swamp)$/;
+/** How much of the sky the terrain tool's water reflects here. */
+export const TERRAIN_WATER_ENVIRONMENT = 0.25;
+
+/**
+ * This editor's sky is far brighter than Explorer's, so at full strength its
+ * reflection washes the terrain tool's water out to white (a swamp most of all).
+ * Dimming it here keeps the water the colour Explorer shows.
+ */
+export function dimTerrainWater(material: BABYLON.Material) {
+  if (material instanceof BABYLON.PBRMaterial && TERRAIN_WATER_MATERIAL.test(material.name))
+    material.environmentIntensity = TERRAIN_WATER_ENVIRONMENT;
+}
+
 export function processGLTFAssetContainer(assetContainer: BABYLON.AssetContainer) {
   assetContainer.meshes.forEach(mesh => {
     if (mesh instanceof BABYLON.Mesh) {
@@ -400,6 +415,7 @@ export function processGLTFAssetContainer(assetContainer: BABYLON.AssetContainer
         }
       }
     }
+    dimTerrainWater(material);
   });
 
   for (const ag of assetContainer.animationGroups) {

@@ -4,12 +4,34 @@ import { TbTrash } from 'react-icons/tb';
 import { Button } from '../../Button';
 import { Accordion, CheckboxField, ColorPicker, Dropdown } from '../../ui';
 import { MAX_GRASS_BUDGET, MAX_SCATTER_TILT } from '../../../lib/tools/terrain/codec';
+import type { ScatterWater } from '../../../lib/tools/terrain/codec';
 import { MasksBlock, hexOfLinear, linearOfHex } from './advanced';
 import { BrushBlock, CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
 import type { TerrainAction } from '../../../lib/tools/terrain/session';
 
 import styles from './TerrainPanel.module.css';
+
+/** Where a model's copies may stand around water, as the scatter tab offers it. */
+const WATER_PLACES: { value: ScatterWater; label: string; hint: string }[] = [
+  { value: 'dry', label: 'Avoid water', hint: 'No copies under water; ones already there hide.' },
+  { value: 'anywhere', label: 'Anywhere', hint: 'Copies stand on the ground, wet or dry.' },
+  {
+    value: 'shallow',
+    label: 'Only in shallow water',
+    hint: 'On the bed of water up to 0.8 m deep: reeds, stones, sunken logs.',
+  },
+  {
+    value: 'shore',
+    label: 'Only at the shore',
+    hint: 'At the waterline and on the bank up to 1.5 m from it.',
+  },
+  {
+    value: 'floating',
+    label: 'Floating on the water',
+    hint: 'On the surface of any water: lily pads, leaves.',
+  },
+];
 
 /** Pick a model to scatter: one of the scene's, or an asset pack's nature model. */
 const AddModel: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
@@ -169,6 +191,16 @@ const ModelSettings: React.FC<Props & { busy: boolean; index: number }> = ({
           ]}
           onChange={value => set({ lean: value === 'lean' })}
         />
+        <Dropdown
+          label="Water"
+          disabled={busy}
+          options={WATER_PLACES}
+          value={model.water}
+          onChange={e => set({ water: e.target.value as ScatterWater })}
+        />
+        <p className={styles.hint}>
+          {WATER_PLACES.find(place => place.value === model.water)?.hint}
+        </p>
         <Button
           variant="outline"
           size="sm"
@@ -236,6 +268,15 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
             value={grass.height}
             disabled={busy}
             onCommit={height => void perform({ type: 'setGrass', patch: { height } })}
+          />
+          <CheckboxField
+            label="Avoid water"
+            checked={grass.avoidWater}
+            disabled={busy}
+            title="Grows no grass under water"
+            onChange={e =>
+              void perform({ type: 'setGrass', patch: { avoidWater: e.target.checked } })
+            }
           />
           <ColorPicker
             label="Colour"

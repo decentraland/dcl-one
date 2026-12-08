@@ -7,6 +7,8 @@ import type { ScatterCopy, ScatterModel } from './codec';
 import { CHUNK_DIR, scatterChunkPath } from './codec';
 import { contentHash } from './glb';
 import { VISIBLE_LIFT, chunkOrigin } from './mesh';
+import type { WaterProbe } from './water';
+import { fitsWater, noWater, standingHeight } from './water';
 
 /** Where scattered models and the images they share live. */
 export const SCATTER_DIR = `${CHUNK_DIR}/scatter`;
@@ -204,7 +206,7 @@ export function scatterDab(
   strength: number,
   mix: ScatterPick[],
   random: () => number,
-  allowed: (x: number, z: number) => boolean = () => true,
+  allowed: (x: number, z: number, model: number) => boolean = () => true,
 ): Coords[] {
   if (mix.length === 0) return [];
   const totalWeight = mix.reduce((n, p) => n + p.model.weight, 0);
@@ -234,7 +236,7 @@ export function scatterDab(
     const scale = model.scaleMin + random() * (model.scaleMax - model.scaleMin);
     if (!fitsInScene(field, x, z, reach * scale)) continue;
     if (nearby.some(p => Math.hypot(p.x - x, p.z - z) < spacing)) continue;
-    if (!allowed(x, z)) continue;
+    if (!allowed(x, z, index)) continue;
     const cell = {
       col: Math.min(field.cellColumns - 1, Math.floor((x - field.xOf(0)) / field.cellSize)),
       row: Math.min(field.cellRows - 1, Math.floor((z - field.zOf(0)) / field.cellSize)),
@@ -400,12 +402,19 @@ export async function bakeScatter(
   model: ScatterModel,
   source: ScatterSource,
   copies: ScatterCopy[],
+  water: WaterProbe = noWater,
 ): Promise<BakedScatter | null> {
   const corner = chunkOrigin(field, parcel);
-  // A copy over a hole would hang in the air; it stays in the source and returns if filled.
-  const mine = copies.filter(
-    c => c.model === index && !field.hasFlagAt(corner.x + c.x, corner.z + c.z, CELL_HOLE),
-  );
+  // A copy over a hole would hang in the air, and one where its water setting doesn't fit
+  // (a tree in the lake, a reed far from it) would look wrong; each stays in the source
+  // and returns once that changes.
+  const mine = copies.filter(c => {
+    if (c.model !== index) return false;
+    const x = corner.x + c.x;
+    const z = corner.z + c.z;
+    if (field.hasFlagAt(x, z, CELL_HOLE)) return false;
+    return fitsWater(water, model.water, x, z);
+  });
   if (mine.length === 0) return null;
   const document = await new WebIO().readJSON({
     json: structuredClone(source.json),
@@ -421,13 +430,14 @@ export async function bakeScatter(
   mine.forEach((copy, i) => {
     const x = origin.x + copy.x;
     const z = origin.z + copy.z;
-    const y = field.sample(x, z) + VISIBLE_LIFT - SINK;
+    const floats = model.water === 'floating';
+    const y = standingHeight(field, water, model.water, x, z) + VISIBLE_LIFT - (floats ? 0 : SINK);
     // Clients mirror x when they load a glTF model, so positions and turns go out mirrored.
     const yaw: Quat = [0, Math.sin(-copy.turn / 2), 0, Math.cos(-copy.turn / 2)];
     let rotation = yaw;
     if (model.lean) {
       const n = groundNormal(field, x, z);
-      rotation = multiply(upTo([-n[0], n[1], n[2]]), yaw);
+      if (!floats) rotation = multiply(upTo([-n[0], n[1], n[2]]), yaw);
     }
     if (copy.tilt > 0) {
       // A lean toward `tiltDir` turns about the level axis across it, mirrored like the rest.

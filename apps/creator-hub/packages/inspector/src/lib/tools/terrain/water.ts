@@ -1,6 +1,6 @@
-import type { TerrainField } from './field';
-import { CELL_HOLE } from './field';
-import type { WaterBody, WaterStyle } from './codec';
+import type { Coords, TerrainField } from './field';
+import { CELL_HOLE, parcelKey } from './field';
+import type { ScatterWater, WaterBody, WaterStyle } from './codec';
 import { TEXTURE_DIR, textureUri, waterPath } from './codec';
 import type { GlbMaterial } from './glb';
 import { contentHash, writeGlb } from './glb';
@@ -481,4 +481,140 @@ class MinHeap {
     }
     return top;
   }
+}
+
+/** Per vertex, the level of the highest body over it; -Infinity where no water is. */
+export type WaterLevels = Float32Array;
+
+const levelsCache = new WeakMap<TerrainField, { key: string; levels: WaterLevels }>();
+
+/** Where the bodies fill, as the level over each vertex of `field`; kept per field. */
+export function waterLevels(field: TerrainField, bodies: readonly WaterBody[]): WaterLevels {
+  const key = JSON.stringify(bodies.map(b => [b.x, b.z, b.level]));
+  const cached = levelsCache.get(field);
+  if (cached && cached.key === key) return cached.levels;
+  const levels = new Float32Array(field.heights.length).fill(-Infinity);
+  for (const body of bodies) {
+    const region = floodRegion(field, body);
+    for (let i = 0; i < region.length; i++) {
+      if (region[i] && body.level > levels[i]) levels[i] = body.level;
+    }
+  }
+  levelsCache.set(field, { key, levels });
+  return levels;
+}
+
+/** Metres of water over a scene point, and its level; depth is -Infinity where no body is. */
+export type WaterHere = { depth: number; level: number };
+
+/**
+ * The water at a scene point: the highest level of a body that fills one of the corners of
+ * its cell, and how far that lies above the ground (0 or less on the dry rim of the cell).
+ */
+export function waterAt(field: TerrainField, levels: WaterLevels, x: number, z: number): WaterHere {
+  const none = { depth: -Infinity, level: -Infinity };
+  const fx = (x - field.xOf(0)) / field.cellSize;
+  const fz = (z - field.zOf(0)) / field.cellSize;
+  const col = Math.min(field.columns - 2, Math.max(0, Math.floor(fx)));
+  const row = Math.min(field.rows - 2, Math.max(0, Math.floor(fz)));
+  if (fx < 0 || fz < 0 || fx > field.columns - 1 || fz > field.rows - 1) return none;
+  let level = -Infinity;
+  for (const [c, r] of [
+    [col, row],
+    [col + 1, row],
+    [col, row + 1],
+    [col + 1, row + 1],
+  ]) {
+    level = Math.max(level, levels[field.index(c, r)]);
+  }
+  return level > -Infinity ? { depth: level - field.sample(x, z), level } : none;
+}
+
+/** Whether the ground at a scene point lies under water. */
+export function isUnderWater(
+  field: TerrainField,
+  levels: WaterLevels,
+  x: number,
+  z: number,
+): boolean {
+  return waterAt(field, levels, x, z).depth > 0;
+}
+
+/** Deepest water, in metres, that counts as shallow. */
+export const SHALLOW_DEPTH = 0.8;
+/** How far up the bank, in metres, the shore reaches from the waterline. */
+export const SHORE_REACH = 1.5;
+/** Deepest water, in metres, that still counts as the shore. */
+export const SHORE_DEPTH = 0.3;
+
+/** The water at any scene point of a terrain; `none` for one without water. */
+export type WaterProbe = (x: number, z: number) => WaterHere;
+export const noWater: WaterProbe = () => ({ depth: -Infinity, level: -Infinity });
+
+export function waterProbe(field: TerrainField, bodies: readonly WaterBody[]): WaterProbe {
+  if (bodies.length === 0) return noWater;
+  const levels = waterLevels(field, bodies);
+  return (x, z) => waterAt(field, levels, x, z);
+}
+
+const SHORE_DIRECTIONS = Array.from({ length: 8 }, (_, i) => [
+  Math.cos((i * Math.PI) / 4),
+  Math.sin((i * Math.PI) / 4),
+]);
+
+/** Whether a scatter model set to `place` may stand at a scene point. */
+export function fitsWater(probe: WaterProbe, place: ScatterWater, x: number, z: number): boolean {
+  if (place === 'anywhere') return true;
+  const { depth } = probe(x, z);
+  switch (place) {
+    case 'dry':
+      return !(depth > 0);
+    case 'shallow':
+      return depth > 0 && depth <= SHALLOW_DEPTH;
+    case 'floating':
+      return depth > 0;
+    case 'shore':
+      if (depth > SHORE_DEPTH) return false;
+      if (depth > 0) return true;
+      for (const reach of [SHORE_REACH / 3, (2 * SHORE_REACH) / 3, SHORE_REACH]) {
+        for (const [dx, dz] of SHORE_DIRECTIONS) {
+          if (probe(x + dx * reach, z + dz * reach).depth > 0) return true;
+        }
+      }
+      return false;
+  }
+}
+
+/** Height a copy stands at: on the ground, or on the water's surface when it floats. */
+export function standingHeight(
+  field: TerrainField,
+  probe: WaterProbe,
+  place: ScatterWater,
+  x: number,
+  z: number,
+): number {
+  const ground = field.sample(x, z);
+  if (place !== 'floating') return ground;
+  const { level } = probe(x, z);
+  return Math.max(ground, level + FLOAT_LIFT);
+}
+
+/** Metres a floating copy sits above the water surface, so the surface doesn't cut it. */
+const FLOAT_LIFT = 0.02;
+
+/** The parcels any of the bodies fill. */
+export function wetParcels(field: TerrainField, bodies: readonly WaterBody[]): Coords[] {
+  const found = new Map<string, Coords>();
+  for (const body of bodies) {
+    const region = floodRegion(field, body);
+    for (let i = 0; i < region.length; i++) {
+      if (!region[i]) continue;
+      const col = i % field.columns;
+      const row = Math.floor(i / field.columns);
+      for (const p of field.parcelsOfVertex(col, row)) {
+        if (field.isOwned(p)) found.set(parcelKey(p), p);
+      }
+    }
+  }
+  return [...found.values()];
 }

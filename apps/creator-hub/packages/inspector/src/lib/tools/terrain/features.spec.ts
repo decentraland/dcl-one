@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { CELL_HAND, CELL_HOLE, CELL_LOCK, TerrainField } from './field';
 import { applyBrush, applyCellFlag, applyGrass, applyPaint, applyTint } from './brush';
-import type { PaintLayer, TerrainSettings } from './codec';
+import type { PaintLayer, ScatterWater, TerrainSettings } from './codec';
 import {
   DEFAULT_SETTINGS as NEW_TERRAIN_SETTINGS,
   decodeParcelInto,
@@ -11,7 +11,15 @@ import {
   encodeSettings,
 } from './codec';
 import { effectiveField } from './effective';
-import { bakeField, chunkGeometry } from './bake';
+import { bakeChunk, bakeField, chunkGeometry } from './bake';
+import {
+  HOLE_BACKING_DEPTH,
+  HOLE_BACKING_LAYER,
+  VISIBLE_LIFT,
+  cliffUv,
+  steepBoost,
+  variationAt,
+} from './mesh';
 import { bakeGrass, TUFT_TRIANGLES } from './grass';
 import { strokeMask, lockOutline } from './masks';
 import { applyStamp, presetStamp } from './stamps';
@@ -20,7 +28,15 @@ import { decodePngGrey } from './heightmap';
 import { generate } from './generate';
 import { scatterDab, randomSource } from './scatter';
 import type { ScatterCopies } from './scatter';
-import { bakeWater } from './water';
+import {
+  bakeWater,
+  fitsWater,
+  isUnderWater,
+  standingHeight,
+  waterLevels,
+  waterProbe,
+  wetParcels,
+} from './water';
 import { analysisMesh } from './analysis';
 
 const one = { base: { x: 0, y: 0 }, parcels: [{ x: 0, y: 0 }] };
@@ -83,7 +99,13 @@ describe('parcel file version 3', () => {
     const s = settings({
       variation: { strength: 0.5, size: 16 },
       holeWall: 2,
-      grass: { layers: ['grass'], height: 0.6, budget: 2000, color: [0.3, 0.5, 0.2] },
+      grass: {
+        layers: ['grass'],
+        height: 0.6,
+        budget: 2000,
+        color: [0.3, 0.5, 0.2],
+        avoidWater: false,
+      },
       stamps: [{ id: 'rocky', name: 'Rocky', src: 'assets/terrain/src/stamps/rocky.png' }],
       layers: NEW_TERRAIN_SETTINGS.layers.map((l, i) =>
         i === 2
@@ -140,8 +162,17 @@ describe('holes', () => {
     const cut = chunkGeometry(field, pair.parcels[0], s);
     const holeCount = field.flags.filter(f => f & CELL_HOLE).length;
     expect(holeCount).toBeGreaterThan(0);
-    // No triangle's middle lies over a hole, in the ground or the collider.
-    for (const mesh of [cut.ground, cut.collider]) {
+    // No triangle's middle lies in the part of a hole cell the outline always cuts (the
+    // diamond between its sides' midpoints), in the ground or the collider; only the black
+    // backing closes it from below.
+    const litOf = (g: typeof cut) => ({
+      positions: g.ground.positions,
+      indices: Uint32Array.from(
+        g.parts.filter(p => p.layer !== HOLE_BACKING_LAYER).flatMap(p => [...p.indices]),
+      ),
+    });
+    const lit = litOf(cut);
+    for (const mesh of [lit, cut.collider]) {
       for (let t = 0; t < mesh.indices.length; t += 3) {
         let x = 0;
         let z = 0;
@@ -149,7 +180,10 @@ describe('holes', () => {
           x += mesh.positions[mesh.indices[t + k] * 3] / 3;
           z += mesh.positions[mesh.indices[t + k] * 3 + 2] / 3;
         }
-        expect(field.hasFlagAt(x, z, CELL_HOLE)).toBe(false);
+        const cx = (Math.floor(x / 0.5) + 0.5) * 0.5;
+        const cz = (Math.floor(z / 0.5) + 0.5) * 0.5;
+        const core = Math.abs(x - cx) + Math.abs(z - cz) < 0.25 - 1e-6;
+        expect(core && field.hasFlagAt(x, z, CELL_HOLE)).toBe(false);
       }
     }
     expect(cut.collider.indices.length).not.toBe(whole.collider.indices.length);
@@ -167,18 +201,115 @@ describe('holes', () => {
       }
       return [...new Set(out)].sort();
     };
-    // Where both sides have ground the vertices match; the right side alone keeps the ones
-    // along the hole's edge, which the left side cut away.
+    // Where both sides have ground the vertices match; a vertex only one side keeps is where
+    // that side's ground meets the hole.
     const left = seam(cut.collider, 16);
     const rightSeam = seam(right.collider, 0);
-    expect(left.every(v => rightSeam.includes(v))).toBe(true);
-    for (const v of rightSeam.filter(v => !left.includes(v))) {
+    const nearHole = (v: string) => {
       const z = Number(v.split(':')[0]);
-      expect(
-        field.hasFlagAt(15.9, z - 0.1, CELL_HOLE) || field.hasFlagAt(15.9, z + 0.1, CELL_HOLE),
-      ).toBe(true);
+      return [15.9, 16.1].some(x =>
+        [-0.3, 0, 0.3].some(dz => field.hasFlagAt(x, z + dz, CELL_HOLE)),
+      );
+    };
+    for (const v of left.filter(v => !rightSeam.includes(v))) expect(nearHole(v)).toBe(true);
+    for (const v of rightSeam.filter(v => !left.includes(v))) expect(nearHole(v)).toBe(true);
+    const litLeft = seam(lit, 16);
+    const litRight = seam(litOf(right), 0);
+    for (const v of litLeft.filter(v => !litRight.includes(v))) expect(nearHole(v)).toBe(true);
+  });
+
+  it('follows a smooth outline with its walls, in the ground and the collider', () => {
+    const field = new TerrainField(one, noEdges, 0.5);
+    field.heights.fill(2);
+    applyCellFlag(field, { x: 8, z: 8 }, 1.5, CELL_HOLE, true);
+    const cut = chunkGeometry(field, one.parcels[0], settings({ holeWall: 2 }));
+    const slanted = (mesh: { normals: Float32Array }) => {
+      let count = 0;
+      for (let v = 0; v < mesh.normals.length / 3; v++) {
+        const [x, y, z] = [mesh.normals[v * 3], mesh.normals[v * 3 + 1], mesh.normals[v * 3 + 2]];
+        if (Math.abs(y) < 1e-6 && Math.abs(x) > 0.1 && Math.abs(z) > 0.1) count++;
+      }
+      return count;
+    };
+    // A round hole's staircase of cells gives walls facing diagonally, not only along x and z.
+    expect(slanted(cut.ground)).toBeGreaterThan(0);
+    expect(slanted(cut.collider)).toBeGreaterThan(0);
+  });
+
+  it('closes a hole from below with a black backing the collider lacks', () => {
+    const field = new TerrainField(one, noEdges, 0.5);
+    field.heights.fill(2);
+    applyCellFlag(field, { x: 8, z: 8 }, 1.5, CELL_HOLE, true);
+    const holes = field.flags.filter(f => f & CELL_HOLE).length;
+    for (const holeWall of [0, 3]) {
+      const cut = chunkGeometry(field, one.parcels[0], settings({ holeWall }));
+      const backing = cut.parts.find(p => p.layer === HOLE_BACKING_LAYER)!;
+      expect(backing).toBeDefined();
+      // A floor of two triangles per hole cell, plus black sides where the walls stop short.
+      expect(backing.indices.length / 3).toBeGreaterThanOrEqual(holes * 2);
+      let lowest = Infinity;
+      for (const i of backing.indices) {
+        lowest = Math.min(lowest, cut.ground.positions[i * 3 + 1]);
+        expect(cut.ground.colors![i * 4]).toBe(0);
+      }
+      expect(lowest).toBeCloseTo(2 + VISIBLE_LIFT - Math.max(holeWall, HOLE_BACKING_DEPTH), 3);
+      for (let v = 1; v < cut.collider.positions.length; v += 3) {
+        expect(cut.collider.positions[v]).toBeGreaterThanOrEqual(2 - holeWall - 1e-4);
+      }
     }
-    expect(seam(cut.ground, 16).every(v => seam(right.ground, 0).includes(v))).toBe(true);
+    const baked = bakeChunk(field, one.parcels[0], settings({ holeWall: 0 }));
+    expect(baked.bytes.length).toBeGreaterThan(0);
+  });
+
+  it('floors exactly the hole: ground and floor together cover the parcel once', () => {
+    const field = new TerrainField(one, noEdges, 0.5);
+    field.heights.fill(2);
+    applyCellFlag(field, { x: 8, z: 8 }, 1.5, CELL_HOLE, true);
+    const cut = chunkGeometry(field, one.parcels[0], settings({ holeWall: 3 }));
+    const { positions, normals } = cut.ground;
+    const flatArea = (indices: ArrayLike<number>) => {
+      let sum = 0;
+      for (let t = 0; t < indices.length; t += 3) {
+        const [a, b, c] = [indices[t], indices[t + 1], indices[t + 2]];
+        if (normals[a * 3 + 1] < 0.99) continue; // walls and sides
+        const ux = positions[b * 3] - positions[a * 3];
+        const uz = positions[b * 3 + 2] - positions[a * 3 + 2];
+        const vx = positions[c * 3] - positions[a * 3];
+        const vz = positions[c * 3 + 2] - positions[a * 3 + 2];
+        sum += Math.abs(ux * vz - uz * vx) / 2;
+      }
+      return sum;
+    };
+    const floor = flatArea(cut.parts.find(p => p.layer === HOLE_BACKING_LAYER)!.indices);
+    const ground = cut.parts
+      .filter(p => p.layer !== HOLE_BACKING_LAYER)
+      .reduce((sum, p) => sum + flatArea(p.indices), 0);
+    expect(floor).toBeGreaterThan(0);
+    expect(ground + floor).toBeCloseTo(16 * 16, 3);
+  });
+
+  it('keeps the floor of a hole on a slope under the foot of its walls', () => {
+    const field = new TerrainField(one, noEdges, 0.5);
+    for (let row = 0; row < field.rows; row++) {
+      for (let col = 0; col < field.columns; col++) {
+        field.heights[field.index(col, row)] = field.xOf(col);
+      }
+    }
+    applyCellFlag(field, { x: 8, z: 8 }, 1.5, CELL_HOLE, true);
+    const cut = chunkGeometry(field, one.parcels[0], settings({ holeWall: 3 }));
+    const backing = cut.parts.find(p => p.layer === HOLE_BACKING_LAYER)!;
+    const { positions, normals } = cut.ground;
+    let floors = 0;
+    for (const i of backing.indices) {
+      if (normals[i * 3 + 1] < 0.99) continue;
+      floors++;
+      // The ground rises 1 m per metre, so the lowest corner around is half a metre down.
+      const x = positions[i * 3];
+      expect(positions[i * 3 + 1]).toBeLessThanOrEqual(x + VISIBLE_LIFT - 3 - 0.5 + 1e-3);
+    }
+    expect(floors).toBeGreaterThan(0);
+    // Black sides close the gap between the walls' foot and the lowered floor.
+    expect(backing.indices.some(i => Math.abs(normals[i * 3 + 1]) < 0.01)).toBe(true);
   });
 
   it('adds walls under a hole when asked', () => {
@@ -187,7 +318,9 @@ describe('holes', () => {
     applyCellFlag(field, { x: 8, z: 8 }, 1.5, CELL_HOLE, true);
     const flat = chunkGeometry(field, one.parcels[0], settings({ holeWall: 0 }));
     const walled = chunkGeometry(field, one.parcels[0], settings({ holeWall: 1 }));
-    expect(walled.ground.indices.length).toBeGreaterThan(flat.ground.indices.length);
+    const lit = (g: typeof flat) =>
+      g.parts.filter(p => p.layer !== HOLE_BACKING_LAYER).reduce((n, p) => n + p.indices.length, 0);
+    expect(lit(walled)).toBeGreaterThan(lit(flat));
     let lowest = Infinity;
     for (let v = 1; v < walled.collider.positions.length; v += 3) {
       lowest = Math.min(lowest, walled.collider.positions[v]);
@@ -200,17 +333,91 @@ describe('cliff texturing', () => {
   it('textures steep faces from the side', () => {
     const field = new TerrainField(one, noEdges, 0.5);
     cliff(field);
-    const top = chunkGeometry(field, one.parcels[0], settings({ cliffProjection: false }));
-    const side = chunkGeometry(field, one.parcels[0], settings({ cliffProjection: true }));
+    const flat = { breakUpRepeats: false };
+    const top = chunkGeometry(field, one.parcels[0], settings({ ...flat, cliffProjection: false }));
+    const side = chunkGeometry(field, one.parcels[0], settings({ ...flat, cliffProjection: true }));
     // Vertices split where a face's projection changes; v follows height on the cliff.
     expect(side.ground.positions.length).toBeGreaterThan(top.ground.positions.length);
+    // On the cliff the texture is twice as large and turned, so its repeats don't line up.
     const uvs = side.ground.uvs!;
+    const p = side.ground.positions;
     let found = false;
-    for (let v = 0; v < side.ground.positions.length / 3; v++) {
-      const y = side.ground.positions[v * 3 + 1];
-      if (y > 2 && Math.abs(uvs[v * 2 + 1] - y / 4) < 0.02) found = true;
+    for (let v = 0; v < p.length / 3; v++) {
+      const y = p[v * 3 + 1];
+      const [u, w] = cliffUv(p[v * 3 + 2], y, 1);
+      if (y > 2 && Math.abs(uvs[v * 2] - u) < 1e-4 && Math.abs(uvs[v * 2 + 1] - w) < 1e-4) {
+        found = true;
+      }
     }
     expect(found).toBe(true);
+    expect(cliffUv(8, 0, 1)[0]).not.toBeCloseTo(8 / 4);
+    // The cliff is mottled: its vertex colours vary more than the flat ground's.
+    const colours = side.ground.colors!;
+    const shades = new Set<number>();
+    for (let v = 0; v < p.length / 3; v++) {
+      if (p[v * 3 + 1] > 2) shades.add(Math.round(colours[v * 4] * 100));
+    }
+    expect(shades.size).toBeGreaterThan(3);
+  });
+});
+
+describe('breaking up texture repeats', () => {
+  /** Rolling ground big enough to hold several patches. */
+  const rolling = () => {
+    const field = new TerrainField(one, noEdges, 0.5);
+    for (let row = 0; row < field.rows; row++) {
+      for (let col = 0; col < field.columns; col++) {
+        field.heights[field.index(col, row)] = Math.sin(field.xOf(col) / 3) + field.zOf(row) / 8;
+      }
+    }
+    return field;
+  };
+
+  it('turns and shifts the texture in patches without moving the ground', () => {
+    const field = rolling();
+    const plain = chunkGeometry(field, one.parcels[0], settings({ breakUpRepeats: false }));
+    const broken = chunkGeometry(field, one.parcels[0], settings({ breakUpRepeats: true }));
+    const p = broken.ground.positions;
+    const q = plain.ground.positions;
+    // Same triangles, some with copied vertices whose texture coordinates differ.
+    expect(broken.ground.indices.length).toBe(plain.ground.indices.length);
+    expect(p.length).toBeGreaterThan(q.length);
+    let moved = 0;
+    for (let t = 0; t < broken.ground.indices.length; t++) {
+      const a = broken.ground.indices[t];
+      const b = plain.ground.indices[t];
+      for (let k = 0; k < 3; k++) expect(p[a * 3 + k]).toBeCloseTo(q[b * 3 + k], 5);
+      const du = broken.ground.uvs![a * 2] - plain.ground.uvs![b * 2];
+      const dv = broken.ground.uvs![a * 2 + 1] - plain.ground.uvs![b * 2 + 1];
+      if (Math.hypot(du, dv) > 1e-3) moved++;
+    }
+    expect(moved).toBeGreaterThan(0);
+    // The collider is untouched.
+    expect(broken.collider.positions.length).toBe(plain.collider.positions.length);
+  });
+
+  it('is off for terrain saved before it existed, and on for new terrain', () => {
+    const { breakUpRepeats: _, ...old } = settings();
+    const bytes = new TextEncoder().encode(JSON.stringify(old));
+    expect(decodeSettings(bytes).breakUpRepeats).toBe(false);
+    expect(NEW_TERRAIN_SETTINGS.breakUpRepeats).toBe(true);
+    expect(NEW_TERRAIN_SETTINGS.variation.strength).toBeGreaterThan(0);
+    const s = settings({ breakUpRepeats: false });
+    expect(decodeSettings(encodeSettings(s))).toEqual(s);
+  });
+
+  it('varies the colour more on steep ground than on the flat', () => {
+    expect(steepBoost(1)).toBe(1);
+    expect(steepBoost(0.3)).toBeGreaterThan(2);
+    const flat: number[] = [];
+    const steep: number[] = [];
+    const variation = { strength: 0.4, size: 24 };
+    for (let i = 0; i < 200; i++) {
+      flat.push(variationAt(i * 1.7, i * 0.9, variation)[0]);
+      steep.push(variationAt(i * 1.7, i * 0.9, variation, steepBoost(0.3))[0]);
+    }
+    const spread = (xs: number[]) => Math.max(...xs) - Math.min(...xs);
+    expect(spread(steep)).toBeGreaterThan(spread(flat));
   });
 });
 
@@ -219,7 +426,7 @@ describe('grass', () => {
     const field = new TerrainField(one, noEdges, 0.5);
     field.grass.fill(255);
     const s = settings({
-      grass: { layers: ['grass'], height: 0.4, budget: 400, color: [1, 1, 1] },
+      grass: { layers: ['grass'], height: 0.4, budget: 400, color: [1, 1, 1], avoidWater: true },
     });
     const grown = bakeGrass(field, one.parcels[0], s)!;
     expect(grown.triangles).toBeLessThanOrEqual(400);
@@ -232,6 +439,118 @@ describe('grass', () => {
     field.flags.fill(CELL_HOLE);
     expect(bakeGrass(field, one.parcels[0], s)).toBeNull();
     expect(TUFT_TRIANGLES).toBe(4);
+  });
+});
+
+describe('placing scatter around water', () => {
+  /** A round bowl whose sides rise 0.25 m per metre, filled to 1 m: water out to 4 m. */
+  const bowl = () => {
+    const field = new TerrainField(one, noEdges, 0.25);
+    for (let row = 0; row < field.rows; row++) {
+      for (let col = 0; col < field.columns; col++) {
+        field.heights[field.index(col, row)] =
+          0.25 * Math.hypot(field.xOf(col) - 8, field.zOf(row) - 8);
+      }
+    }
+    return field;
+  };
+  const pond = { id: 'pond', x: 8, z: 8, level: 1, style: 'lake' as const };
+
+  it('tells deep, shallow, shore and dry ground apart', () => {
+    const field = bowl();
+    const probe = waterProbe(field, [pond]);
+    const fits = (place: ScatterWater, x: number) => fitsWater(probe, place, x, 8);
+    // 1 m deep in the middle, 0.5 m at 2 m out, the waterline at 4 m.
+    expect([fits('dry', 8), fits('dry', 15)]).toEqual([false, true]);
+    expect([fits('shallow', 8), fits('shallow', 10), fits('shallow', 15)]).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect([fits('shore', 8), fits('shore', 11.8), fits('shore', 13), fits('shore', 15.5)]).toEqual(
+      [false, true, true, false],
+    );
+    expect([fits('floating', 8), fits('floating', 15)]).toEqual([true, false]);
+    expect(fits('anywhere', 8)).toBe(true);
+    expect(waterProbe(field, [])(8, 8).depth).toBe(-Infinity);
+  });
+
+  it('floats a copy on the surface and stands the rest on the ground', () => {
+    const field = bowl();
+    const probe = waterProbe(field, [pond]);
+    expect(standingHeight(field, probe, 'floating', 8, 8)).toBeCloseTo(1.02, 2);
+    expect(standingHeight(field, probe, 'shallow', 8, 8)).toBeCloseTo(0, 2);
+  });
+
+  it('reads old models: avoiding water or not', () => {
+    const model = {
+      id: 'reed',
+      name: 'Reed',
+      src: 'assets/models/reed.glb',
+      triangles: 0,
+      density: 2,
+      scaleMin: 1,
+      scaleMax: 1,
+      turnMax: 360,
+      tiltMax: 0,
+      lean: false,
+      weight: 1,
+    };
+    const read = (extra: object) =>
+      decodeSettings(
+        new TextEncoder().encode(
+          JSON.stringify({ ...settings(), scatter: [{ ...model, ...extra }] }),
+        ),
+      ).scatter[0].water;
+    expect(read({ avoidWater: false })).toBe('anywhere');
+    expect(read({ avoidWater: true })).toBe('dry');
+    expect(read({})).toBe('dry');
+    expect(read({ water: 'shore' })).toBe('shore');
+  });
+});
+
+describe('avoiding water', () => {
+  /** A basin 2 m deep in the middle of the parcel, with a pond in it. */
+  const basin = () => {
+    const field = new TerrainField(one, noEdges, 0.5);
+    field.heights.fill(2);
+    for (let row = 0; row < field.rows; row++) {
+      for (let col = 0; col < field.columns; col++) {
+        const x = field.xOf(col);
+        const z = field.zOf(row);
+        if (Math.hypot(x - 8, z - 8) < 4) field.heights[field.index(col, row)] = 0;
+      }
+    }
+    return field;
+  };
+  const pond = { id: 'pond', x: 8, z: 8, level: 1, style: 'lake' as const };
+
+  it('tells points under a body from dry ones', () => {
+    const field = basin();
+    const levels = waterLevels(field, [pond]);
+    expect(isUnderWater(field, levels, 8, 8)).toBe(true);
+    expect(isUnderWater(field, levels, 1, 1)).toBe(false);
+    expect(isUnderWater(field, waterLevels(field, []), 8, 8)).toBe(false);
+    expect(wetParcels(field, [pond])).toEqual([{ x: 0, y: 0 }]);
+  });
+
+  it('grows no grass under water unless told to', () => {
+    const field = basin();
+    field.grass.fill(255);
+    const grass = {
+      layers: ['grass'],
+      height: 0.4,
+      budget: 5000,
+      color: [1, 1, 1] as [number, number, number],
+      avoidWater: true,
+    };
+    const dry = bakeGrass(field, one.parcels[0], settings({ grass, water: [pond] }))!;
+    const wet = bakeGrass(
+      field,
+      one.parcels[0],
+      settings({ grass: { ...grass, avoidWater: false }, water: [pond] }),
+    )!;
+    expect(dry.triangles).toBeLessThan(wet.triangles);
   });
 });
 

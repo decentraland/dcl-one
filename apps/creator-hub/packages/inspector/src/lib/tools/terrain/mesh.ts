@@ -5,6 +5,8 @@ import { TEXTURE_TILE_METRES } from './layers';
 import { fbm } from './noise';
 import type { Side } from './rtin';
 import { OPPOSITE, edgeVertices, rtinErrors, rtinTriangles, sideIndex } from './rtin';
+import type { ClipMesh, HalfPlane, HoleOutline } from './hole-outline';
+import { cellDiagonals, clipTriangles, holeOutline } from './hole-outline';
 
 /**
  * Geometry in a chunk's local space: scene axes (x east, y up, z north), origin at the
@@ -39,6 +41,8 @@ export type ChunkOptions = {
   holeWall?: number;
   /** Steep faces take their texture coordinates from the side. */
   projection?: boolean;
+  /** Large patches of ground turn and shift their texture, so its repeats don't line up. */
+  breakUp?: boolean;
   variation?: ColorVariation;
 };
 
@@ -69,6 +73,13 @@ const VARIATION_SPAN = 4;
 const SIDE_PROJECTION_Y = 0.6;
 /** Walls around holes are a little darker than the ground above them. */
 const WALL_SHADE = 0.8;
+/**
+ * The part of a chunk that closes holes from below: black, so a hole reads as a dark pit
+ * instead of showing whatever a viewport draws under the scene. Not a paint layer.
+ */
+export const HOLE_BACKING_LAYER = 255;
+/** Least depth, in metres, of the black floor under a hole when its walls are shallower. */
+export const HOLE_BACKING_DEPTH = 1;
 
 /** Shade of the deepest hollow; flat ground and ridges stay at 1. */
 const MIN_HOLLOW_SHADE = 0.85;
@@ -103,30 +114,48 @@ export function buildChunkGeometry(
     1,
     p => paintWindow(field, p, options).forcedVertex,
   );
-  const colliderSpan = Math.max(1, Math.round(COLLIDER_MIN_SPAN / field.cellSize));
-  const colliderTriangles = withoutHoles(
-    seamlessTriangles(field, parcel, COLLIDER_TOLERANCE, colliderSpan, p => holeVertices(field, p)),
-    paint.hole,
-    field.verticesPerParcel,
+  const nearHoles = holeVertices(field, parcel).includes(1);
+  // Near a hole the collider follows the cut outline, which needs its finest cells there.
+  const colliderSpan = nearHoles ? 1 : Math.max(1, Math.round(COLLIDER_MIN_SPAN / field.cellSize));
+  const colliderTriangles = seamlessTriangles(field, parcel, COLLIDER_TOLERANCE, colliderSpan, p =>
+    holeVertices(field, p),
   );
 
   let { ground, parts } = paintedGround(field, parcel, groundTriangles, paint, options);
   let collider = meshFromGrid(field, parcel, colliderTriangles, 0, false);
-  const wall = options.holeWall ?? 0;
-  if (wall > 0 && paint.hole.includes(1)) {
-    ({ mesh: ground, parts } = withWalls(
+  if (nearHoles) {
+    const side = field.verticesPerParcel;
+    const groundOutline = outlineOf(
       field,
       parcel,
-      ground,
-      parts,
-      paint,
-      wall,
+      cellDiagonals(groundTriangles, side),
       VISIBLE_LIFT,
-      options,
-    ));
-    collider = withWalls(field, parcel, collider, [], paint, wall, 0, options).mesh;
+    );
+    const colliderOutline = outlineOf(field, parcel, cellDiagonals(colliderTriangles, side), 0);
+    ({ mesh: ground, parts } = clipToOutline(field, ground, parts, groundOutline));
+    collider = clipToOutline(field, collider, [], colliderOutline).mesh;
+    const wall = options.holeWall ?? 0;
+    if (wall > 0) {
+      ({ mesh: ground, parts } = withWalls(
+        field,
+        parcel,
+        ground,
+        parts,
+        groundOutline,
+        wall,
+        paint,
+        options,
+      ));
+      collider = withWalls(field, parcel, collider, [], colliderOutline, wall, paint, options).mesh;
+    }
+    ({ mesh: ground, parts } = withHoleBacking(field, parcel, ground, parts, groundOutline, wall));
   }
-  if (options.projection) ({ mesh: ground, parts } = projectFaces(ground, parts));
+  if (options.projection) {
+    ({ mesh: ground, parts } = projectFaces(ground, parts, chunkOrigin(field, parcel)));
+  }
+  if (options.breakUp) {
+    ({ mesh: ground, parts } = breakUpRepeats(ground, parts, chunkOrigin(field, parcel)));
+  }
   return { ground, parts, collider };
 }
 
@@ -232,17 +261,6 @@ function holeVertices(field: TerrainField, parcel: Coords): Uint8Array {
     }
   }
   return forced;
-}
-
-/** The triangles that don't lie over a hole cell. */
-function withoutHoles(triangles: Uint32Array, hole: Uint8Array, side: number): Uint32Array {
-  if (!hole.includes(1)) return triangles;
-  const kept: number[] = [];
-  for (let t = 0; t < triangles.length; t += 3) {
-    if (hole[cellOfTriangle(triangles, t, side)] === 1) continue;
-    kept.push(triangles[t], triangles[t + 1], triangles[t + 2]);
-  }
-  return Uint32Array.from(kept);
 }
 
 /** The paint around a parcel: each cell's layer, the borders and which vertices stay. */
@@ -527,7 +545,7 @@ function writeVertex(
   if (colors) {
     const shade = hollowShade(field, col, row);
     const t = field.index(col, row) * 3;
-    const varied = variationAt(field.xOf(col), field.zOf(row), variation);
+    const varied = variationAt(field.xOf(col), field.zOf(row), variation, steepBoost(n.y));
     colors.set(
       [
         shade * srgbToLinear(field.tint[t]) * varied[0],
@@ -543,21 +561,32 @@ function writeVertex(
 const LINEAR = Array.from({ length: 256 }, (_, i) => Math.pow(i / 255, 2.2));
 export const srgbToLinear = (byte: number) => LINEAR[byte];
 
+/** How much more the variation shows on steep ground, where rock is, at its steepest. */
+const STEEP_VARIATION = 1.2;
+
+/** The variation's boost for a surface whose normal points up by `ny`: 1 on the flat. */
+export function steepBoost(ny: number): number {
+  const steep = Math.min(1, Math.max(0, (0.95 - ny) / 0.35));
+  return 1 + STEEP_VARIATION * steep;
+}
+
 /**
  * The colour multiplier of large-scale variation at a scene position: soft patches up to a
- * third darker, slightly warmer or cooler, so a texture's repeats break up. 1s when off.
+ * third darker (more on steep ground, by `boost`), slightly warmer or cooler, so a texture's
+ * repeats break up. 1s when off.
  */
 export function variationAt(
   x: number,
   z: number,
   variation: ColorVariation | undefined,
+  boost = 1,
 ): [number, number, number] {
   const strength = variation?.strength ?? 0;
   if (strength <= 0) return [1, 1, 1];
   const size = variation!.size;
   const dark = fbm(x, z, 4111, size, 3);
   const warm = fbm(x, z, 6007, size * 0.7, 2);
-  const lum = 1 - strength * 0.35 * dark;
+  const lum = Math.max(0.25, 1 - strength * 0.35 * boost * dark);
   return [lum * (1 - strength * 0.12 * (1 - warm)), lum, lum * (1 - strength * 0.12 * warm)];
 }
 
@@ -659,7 +688,6 @@ function paintedGround(
   for (let t = 0; t < triangles.length; t += 3) {
     const corners = [triangles[t], triangles[t + 1], triangles[t + 2]];
     const cell = cellOfTriangle(triangles, t, side);
-    if (paint.hole[cell] === 1) continue;
     const cellLayer = paint.layerOf[cell];
     const band = wanders && corners.every(c => paint.forcedVertex[c] === 1);
     if (!band) {
@@ -812,70 +840,385 @@ function append(
   };
 }
 
+/** The hole outline of a parcel over a mesh's own cells, heights lifted as the mesh is. */
+function outlineOf(
+  field: TerrainField,
+  parcel: Coords,
+  diagonals: Uint8Array,
+  lift: number,
+): HoleOutline {
+  const { col: col0, row: row0 } = field.parcelOrigin(parcel);
+  return holeOutline({
+    cells: field.cellsPerParcel,
+    cellSize: field.cellSize,
+    isHole: (i, j) => isHole(field, col0 + i, row0 + j),
+    heightAt: (i, j) => field.heightAt(col0 + i, row0 + j) + lift,
+    diagonals,
+  });
+}
+
+/** A mesh cut to the ground its cells keep along the outline, each part clipped on its own. */
+function clipToOutline(
+  field: TerrainField,
+  mesh: ChunkMesh,
+  parts: ChunkPart[],
+  outline: HoleOutline,
+): { mesh: ChunkMesh; parts: ChunkPart[] } {
+  if (outline.cuts.size === 0) return { mesh, parts };
+  const cells = field.cellsPerParcel;
+  const s = field.cellSize;
+  const cellOf = (x: number, z: number) =>
+    Math.min(cells - 1, Math.max(0, Math.floor(z / s))) * cells +
+    Math.min(cells - 1, Math.max(0, Math.floor(x / s)));
+  const work: ClipMesh = {
+    positions: Array.from(mesh.positions),
+    normals: Array.from(mesh.normals),
+    ...(mesh.uvs ? { uvs: Array.from(mesh.uvs) } : {}),
+    ...(mesh.colors ? { colors: Array.from(mesh.colors) } : {}),
+  };
+  const groups =
+    parts.length > 0
+      ? parts.map(part => ({ layer: part.layer, indices: part.indices as ArrayLike<number> }))
+      : [{ layer: -1, indices: mesh.indices as ArrayLike<number> }];
+  const clipped = groups.map(group => ({
+    layer: group.layer,
+    indices: Uint32Array.from(clipTriangles(work, group.indices, outline.cuts, cellOf)),
+  }));
+  return {
+    mesh: {
+      positions: Float32Array.from(work.positions),
+      normals: Float32Array.from(work.normals),
+      indices: Uint32Array.from(clipped.flatMap(group => Array.from(group.indices))),
+      ...(work.uvs ? { uvs: Float32Array.from(work.uvs) } : {}),
+      ...(work.colors ? { colors: Float32Array.from(work.colors) } : {}),
+    },
+    parts: parts.length > 0 ? clipped.filter(group => group.indices.length > 0) : [],
+  };
+}
+
+/** Whether the mesh's front faces wind counterclockwise seen from the side their normal points. */
+function frontIsCounterclockwise(mesh: ChunkMesh): boolean {
+  const { positions, indices, normals } = mesh;
+  for (let t = 0; t < indices.length; t += 3) {
+    const [a, b, c] = [indices[t], indices[t + 1], indices[t + 2]];
+    const ab = [0, 1, 2].map(k => positions[b * 3 + k] - positions[a * 3 + k]);
+    const ac = [0, 1, 2].map(k => positions[c * 3 + k] - positions[a * 3 + k]);
+    const y = ab[2] * ac[0] - ab[0] * ac[2];
+    if (Math.abs(y) < 1e-9) continue;
+    return y > 0 === normals[a * 3 + 1] > 0;
+  }
+  return true;
+}
+
 /**
- * Walls down from the border of every hole, `depth` metres, facing into the hole: each is
- * drawn with the layer of the ground beside it and textured from the side. The collider
- * gets them too, so the hole has sides to stand against. Their top edges are the border
- * vertices the ground keeps, so wall and ground meet with no gap.
+ * Walls down from the hole outline, `depth` metres, facing into the hole: each is drawn with
+ * the layer of the ground beside it and textured from the side. The collider gets them too,
+ * so the hole has sides to stand against. Their top edges are the points the ground is cut
+ * at, so wall and ground meet with no gap.
  */
 function withWalls(
   field: TerrainField,
   parcel: Coords,
   mesh: ChunkMesh,
   parts: ChunkPart[],
-  paint: PaintWindow,
+  outline: HoleOutline,
   depth: number,
-  lift: number,
+  paint: PaintWindow,
   options: ChunkOptions,
 ): { mesh: ChunkMesh; parts: ChunkPart[] } {
-  const cells = field.cellsPerParcel;
   const { col: col0, row: row0 } = field.parcelOrigin(parcel);
+  const origin = chunkOrigin(field, parcel);
   const extra: Extra = { positions: [], normals: [], uvs: [], colors: [], groups: new Map() };
   const visible = !!mesh.uvs;
-  // Each side as the cell's two corners (i, j offsets) and the way it faces.
-  const sides = [
-    { dc: -1, dr: 0, a: [0, 0], b: [0, 1], n: [-1, 0] },
-    { dc: 1, dr: 0, a: [1, 0], b: [1, 1], n: [1, 0] },
-    { dc: 0, dr: -1, a: [0, 0], b: [1, 0], n: [0, -1] },
-    { dc: 0, dr: 1, a: [0, 1], b: [1, 1], n: [0, 1] },
-  ];
-  for (let j = 0; j < cells; j++) {
-    for (let i = 0; i < cells; i++) {
-      if (paint.hole[j * cells + i] === 1) continue;
-      for (const side of sides) {
-        if (!isHole(field, col0 + i + side.dc, row0 + j + side.dr)) continue;
-        const layer = paint.layerOf[j * cells + i];
-        const start = extra.positions.length / 3;
-        for (const [ci, cj] of [side.a, side.b]) {
-          const col = col0 + i + ci;
-          const row = row0 + j + cj;
-          const x = (i + ci) * field.cellSize;
-          const z = (j + cj) * field.cellSize;
-          const top = field.heightAt(col, row) + lift;
-          const t = field.index(col, row) * 3;
-          const varied = variationAt(field.xOf(col), field.zOf(row), options.variation);
-          const colour = [0, 1, 2].map(
-            k => WALL_SHADE * srgbToLinear(field.tint[t + k]) * varied[k],
-          );
-          for (const y of [top, top - depth]) {
-            extra.positions.push(x, y, z);
-            extra.normals.push(side.n[0], 0, side.n[1]);
-            if (visible) {
-              const along = side.n[0] !== 0 ? z : x;
-              extra.uvs.push(along / TEXTURE_TILE_METRES, y / TEXTURE_TILE_METRES);
-              extra.colors.push(colour[0], colour[1], colour[2], 1);
-            }
-          }
+  const ccw = frontIsCounterclockwise(mesh);
+  const tint = (x: number, z: number) => {
+    const col = Math.min(field.columns - 1, col0 + Math.round(x / field.cellSize));
+    const row = Math.min(field.rows - 1, row0 + Math.round(z / field.cellSize));
+    const t = field.index(col, row) * 3;
+    const varied = variationAt(origin.x + x, origin.z + z, options.variation, steepBoost(0));
+    return [0, 1, 2].map(k => WALL_SHADE * srgbToLinear(field.tint[t + k]) * varied[k]);
+  };
+  for (const segment of outline.segments) {
+    const layer = paint.layerOf[segment.cell];
+    const [nx, nz] = segment.normal;
+    // Along the wall, with the hole on the left when ccw faces look at it.
+    const ax = -nz;
+    const az = nx;
+    const start = extra.positions.length / 3;
+    for (const p of segment.points) {
+      const colour = tint(p.x, p.z);
+      for (const y of [p.y, p.y - depth]) {
+        extra.positions.push(p.x, y, p.z);
+        extra.normals.push(nx, 0, nz);
+        if (visible) {
+          const along = ax * (origin.x + p.x) + az * (origin.z + p.z);
+          extra.uvs.push(along / TEXTURE_TILE_METRES, y / TEXTURE_TILE_METRES);
+          extra.colors.push(colour[0], colour[1], colour[2], 1);
         }
-        // Corners: 0 top a, 1 bottom a, 2 top b, 3 bottom b.
-        const group = extra.groups.get(layer) ?? [];
-        group.push(start, start + 1, start + 2, start + 2, start + 1, start + 3);
-        extra.groups.set(layer, group);
       }
     }
+    const group = extra.groups.get(layer) ?? [];
+    for (let k = 0; k + 1 < segment.points.length; k++) {
+      pushQuad(group, start + k * 2, start + (k + 1) * 2, segmentFlip(segment, ccw));
+    }
+    extra.groups.set(layer, group);
   }
   if (extra.positions.length === 0) return { mesh, parts };
   return append(mesh, parts, extra);
+}
+
+/** Whether a wall along the segment's points must be wound the other way to face its normal. */
+function segmentFlip(segment: HoleOutlineSegment, ccw: boolean): boolean {
+  const [a, b] = [segment.points[0], segment.points[segment.points.length - 1]];
+  // Triangle (top a, bottom a, top b) faces (−(b−a).z, 0, (b−a).x) when wound counterclockwise.
+  const facing = -(b.z - a.z) * segment.normal[0] + (b.x - a.x) * segment.normal[1];
+  return facing > 0 !== ccw;
+}
+
+type HoleOutlineSegment = HoleOutline['segments'][number];
+
+/** Two triangles between the top and bottom vertices of two outline points. */
+function pushQuad(group: number[], a: number, b: number, flip: boolean) {
+  // a, a+1: top and bottom of the first point; b, b+1 of the second.
+  if (flip) group.push(a, b, a + 1, b, b + 1, a + 1);
+  else group.push(a, a + 1, b, b, a + 1, b + 1);
+}
+
+/**
+ * A black floor under every cell the outline cuts, `HOLE_BACKING_DEPTH` below the ground or
+ * at the walls' foot if they reach deeper, and black sides along the outline from the walls'
+ * foot (or the ground's edge) down to it, so no light gets through a hole. Visible ground
+ * only: the collider keeps its opening. Where the floor runs under ground that stays, the
+ * sides hide it.
+ */
+function withHoleBacking(
+  field: TerrainField,
+  parcel: Coords,
+  mesh: ChunkMesh,
+  parts: ChunkPart[],
+  outline: HoleOutline,
+  wall: number,
+): { mesh: ChunkMesh; parts: ChunkPart[] } {
+  const cells = field.cellsPerParcel;
+  const { col: col0, row: row0 } = field.parcelOrigin(parcel);
+  const depth = Math.max(wall, HOLE_BACKING_DEPTH);
+  const extra: Extra = { positions: [], normals: [], uvs: [], colors: [], groups: new Map() };
+  const indices: number[] = [];
+  const ccw = frontIsCounterclockwise(mesh);
+  const vertex = (x: number, y: number, z: number, normal: [number, number, number]) => {
+    extra.positions.push(x, y, z);
+    extra.normals.push(...normal);
+    if (mesh.uvs) extra.uvs.push(0, 0);
+    if (mesh.colors) extra.colors.push(0, 0, 0, 1);
+  };
+  // On a slope a floor corner outside the outline could rise above the wall's foot and
+  // show its square steps through the hole, so each corner sits at the lowest ground
+  // around it: then the floor stays under every wall the cells beside it carry.
+  const floorAt = (ci: number, cj: number) => {
+    let low = Infinity;
+    for (let dj = -1; dj <= 1; dj++) {
+      for (let di = -1; di <= 1; di++) {
+        const c = Math.min(cells, Math.max(0, ci + di));
+        const r = Math.min(cells, Math.max(0, cj + dj));
+        low = Math.min(low, field.heightAt(col0 + c, row0 + r));
+      }
+    }
+    return low + VISIBLE_LIFT - depth;
+  };
+  /** The floor's height at a point of a cell, on the floor quad's own two triangles. */
+  const floorIn = (cell: number, x: number, z: number) => {
+    const i = cell % cells;
+    const j = Math.floor(cell / cells);
+    const u = Math.min(1, Math.max(0, x / field.cellSize - i));
+    const v = Math.min(1, Math.max(0, z / field.cellSize - j));
+    const h00 = floorAt(i, j);
+    const h10 = floorAt(i + 1, j);
+    const h01 = floorAt(i, j + 1);
+    const h11 = floorAt(i + 1, j + 1);
+    return u + v <= 1
+      ? h00 + u * (h10 - h00) + v * (h01 - h00)
+      : h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
+  };
+  // The floor covers only the hole itself: each cut cell's square, clipped to the part of
+  // the cell its ground gives up, so its edge follows the outline as the walls do.
+  const floor: ClipMesh = { positions: [], normals: [] };
+  const floorIndices: number[] = [];
+  const floorCuts = new Map<number, HalfPlane[][]>();
+  const away = (plane: HalfPlane): HalfPlane => ({ nx: -plane.nx, nz: -plane.nz, d: -plane.d });
+  for (const [cell, kept] of outline.cuts) {
+    const i = cell % cells;
+    const j = Math.floor(cell / cells);
+    const start = floor.positions.length / 3;
+    for (const [ci, cj] of [
+      [0, 0],
+      [1, 0],
+      [0, 1],
+      [1, 1],
+    ]) {
+      floor.positions.push(
+        (i + ci) * field.cellSize,
+        floorAt(i + ci, j + cj),
+        (j + cj) * field.cellSize,
+      );
+      floor.normals.push(0, 1, 0);
+    }
+    if (ccw) floorIndices.push(start, start + 2, start + 1, start + 1, start + 2, start + 3);
+    else floorIndices.push(start, start + 1, start + 2, start + 2, start + 1, start + 3);
+    // A hole cell keeps corner pieces of ground, so its hole lies beyond all of them; a
+    // ground cell keeps one piece inside its chamfers, so its hole lies beyond any one.
+    if (isHole(field, col0 + i, row0 + j)) {
+      if (kept.length > 0) floorCuts.set(cell, [kept.map(piece => away(piece[0]))]);
+    } else {
+      floorCuts.set(
+        cell,
+        kept[0].map(plane => [away(plane)]),
+      );
+    }
+  }
+  const s = field.cellSize;
+  const floorCell = (x: number, z: number) =>
+    Math.min(cells - 1, Math.max(0, Math.floor(z / s))) * cells +
+    Math.min(cells - 1, Math.max(0, Math.floor(x / s)));
+  const clippedFloor = clipTriangles(floor, floorIndices, floorCuts, floorCell);
+  const base = extra.positions.length / 3;
+  for (let v = 0; v < floor.positions.length / 3; v++) {
+    vertex(
+      floor.positions[v * 3],
+      floor.positions[v * 3 + 1],
+      floor.positions[v * 3 + 2],
+      [0, 1, 0],
+    );
+  }
+  for (const v of clippedFloor) indices.push(base + v);
+  // Black sides from the foot of each wall down to the floor.
+  for (const segment of outline.segments) {
+    const bottoms = segment.points.map(p => floorIn(segment.cell, p.x, p.z));
+    if (segment.points.every((p, k) => bottoms[k] >= p.y - wall - 1e-4)) continue;
+    const start = extra.positions.length / 3;
+    const normal: [number, number, number] = [segment.normal[0], 0, segment.normal[1]];
+    segment.points.forEach((p, k) => {
+      vertex(p.x, p.y - wall, p.z, normal);
+      vertex(p.x, Math.min(p.y - wall, bottoms[k]), p.z, normal);
+    });
+    for (let k = 0; k + 1 < segment.points.length; k++) {
+      pushQuad(indices, start + k * 2, start + (k + 1) * 2, segmentFlip(segment, ccw));
+    }
+  }
+  if (indices.length === 0) return { mesh, parts };
+  extra.groups.set(HOLE_BACKING_LAYER, indices);
+  return append(mesh, parts, extra);
+}
+
+/** Metres across one patch whose texture turns and shifts. */
+const BREAK_UP_SIZE = 14;
+/** Each patch kind's turn (radians) and shift (tiles); the first leaves the texture as it is. */
+const BREAK_UP_VARIANTS: { turn: number; shift: [number, number] }[] = [
+  { turn: 0, shift: [0, 0] },
+  { turn: 1.93, shift: [0.37, 0.71] },
+  { turn: 4.12, shift: [0.83, 0.29] },
+];
+
+/**
+ * Split the ground into large noise patches, each turning and shifting its texture by its
+ * own amount, so a texture's repeat doesn't line up across the terrain. A vertex on a
+ * patch's edge is copied, one per patch kind that uses it; the texture changes along that edge, which the
+ * colour variation softens. No material or image is added.
+ */
+function breakUpRepeats(
+  mesh: ChunkMesh,
+  parts: ChunkPart[],
+  origin: { x: number; z: number },
+): { mesh: ChunkMesh; parts: ChunkPart[] } {
+  if (!mesh.uvs) return { mesh, parts };
+  const { positions } = mesh;
+  const work: ClipMesh = {
+    positions: Array.from(positions),
+    normals: Array.from(mesh.normals),
+    uvs: Array.from(mesh.uvs),
+    ...(mesh.colors ? { colors: Array.from(mesh.colors) } : {}),
+  };
+  const kindAt = (x: number, z: number) =>
+    Math.min(
+      BREAK_UP_VARIANTS.length - 1,
+      Math.floor(
+        fbm(origin.x + x, origin.z + z, 9203, BREAK_UP_SIZE, 2) * BREAK_UP_VARIANTS.length,
+      ),
+    );
+  const turned = (u: number, w: number, kind: number): [number, number] => {
+    const { turn, shift } = BREAK_UP_VARIANTS[kind];
+    return [
+      u * Math.cos(turn) - w * Math.sin(turn) + shift[0],
+      u * Math.sin(turn) + w * Math.cos(turn) + shift[1],
+    ];
+  };
+  // Each vertex takes its own patch's turn in place; only a vertex a triangle of another
+  // patch uses is copied, so the cost stays near the patch edges.
+  const vertexCount = positions.length / 3;
+  const home = new Uint8Array(vertexCount);
+  for (let v = 0; v < vertexCount; v++) {
+    home[v] = kindAt(positions[v * 3], positions[v * 3 + 2]);
+    [work.uvs![v * 2], work.uvs![v * 2 + 1]] = turned(
+      mesh.uvs[v * 2],
+      mesh.uvs[v * 2 + 1],
+      home[v],
+    );
+  }
+  const copies = new Map<number, number>();
+  const copyOf = (v: number, kind: number) => {
+    if (home[v] === kind) return v;
+    const key = v * BREAK_UP_VARIANTS.length + kind;
+    const known = copies.get(key);
+    if (known !== undefined) return known;
+    const index = work.positions.length / 3;
+    work.positions.push(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]);
+    work.normals.push(mesh.normals[v * 3], mesh.normals[v * 3 + 1], mesh.normals[v * 3 + 2]);
+    work.uvs!.push(...turned(mesh.uvs![v * 2], mesh.uvs![v * 2 + 1], kind));
+    if (mesh.colors) for (let k = 0; k < 4; k++) work.colors!.push(mesh.colors[v * 4 + k]);
+    copies.set(key, index);
+    return index;
+  };
+  const nextParts = parts.map(part => {
+    const indices = Array.from(part.indices);
+    // The hole backing is untextured black: it keeps the first patch's coordinates.
+    const fixed = part.layer === HOLE_BACKING_LAYER;
+    for (let t = 0; t < indices.length; t += 3) {
+      let x = 0;
+      let z = 0;
+      for (let k = 0; k < 3; k++) {
+        x += positions[indices[t + k] * 3] / 3;
+        z += positions[indices[t + k] * 3 + 2] / 3;
+      }
+      const kind = fixed ? 0 : kindAt(x, z);
+      for (let k = 0; k < 3; k++) indices[t + k] = copyOf(indices[t + k], kind);
+    }
+    return { layer: part.layer, indices: Uint32Array.from(indices) };
+  });
+  return {
+    mesh: {
+      positions: Float32Array.from(work.positions),
+      normals: Float32Array.from(work.normals),
+      uvs: Float32Array.from(work.uvs!),
+      ...(work.colors ? { colors: Float32Array.from(work.colors) } : {}),
+      indices: Uint32Array.from(nextParts.flatMap(part => Array.from(part.indices))),
+    },
+    parts: nextParts,
+  };
+}
+
+/** Metres one repeat of the texture covers on a cliff: larger than on the flat, so it repeats less. */
+const CLIFF_TILE_METRES = 2 * TEXTURE_TILE_METRES;
+/** Turn of the texture on cliffs facing x and facing z, so neither lines up with the grid. */
+const CLIFF_TURN = [0, 0.41, -0.53];
+/** How much darker the mottling on cliffs gets at most, and the size of its patches. */
+const CLIFF_MOTTLE = 0.22;
+const CLIFF_MOTTLE_SIZE = 5;
+
+/** Texture coordinates of a cliff point, `along` its face and `y` up, turned per axis. */
+export function cliffUv(along: number, y: number, axis: number): [number, number] {
+  const turn = CLIFF_TURN[axis];
+  const u = along / CLIFF_TILE_METRES;
+  const v = y / CLIFF_TILE_METRES;
+  return [u * Math.cos(turn) - v * Math.sin(turn), u * Math.sin(turn) + v * Math.cos(turn)];
 }
 
 /**
@@ -886,6 +1229,7 @@ function withWalls(
 function projectFaces(
   mesh: ChunkMesh,
   parts: ChunkPart[],
+  origin: { x: number; z: number },
 ): { mesh: ChunkMesh; parts: ChunkPart[] } {
   if (!mesh.uvs) return { mesh, parts };
   const { positions } = mesh;
@@ -935,9 +1279,18 @@ function projectFaces(
     out.normals.set(mesh.normals.subarray(v * 3, v * 3 + 3), k * 3);
     if (mesh.colors) out.colors!.set(mesh.colors.subarray(v * 4, v * 4 + 4), k * 4);
     const [x, y, z] = [positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]];
-    if (axis === 0) out.uvs!.set(mesh.uvs!.subarray(v * 2, v * 2 + 2), k * 2);
-    else if (axis === 1) out.uvs!.set([z / TEXTURE_TILE_METRES, y / TEXTURE_TILE_METRES], k * 2);
-    else out.uvs!.set([x / TEXTURE_TILE_METRES, y / TEXTURE_TILE_METRES], k * 2);
+    if (axis === 0) {
+      out.uvs!.set(mesh.uvs!.subarray(v * 2, v * 2 + 2), k * 2);
+      return;
+    }
+    // Scene coordinates, so the pattern runs on across chunk borders.
+    const along = axis === 1 ? origin.z + z : origin.x + x;
+    out.uvs!.set(cliffUv(along, y, axis), k * 2);
+    if (mesh.colors) {
+      const shade =
+        1 - CLIFF_MOTTLE * fbm(along, y, axis === 1 ? 7121 : 9157, CLIFF_MOTTLE_SIZE, 2);
+      for (let c = 0; c < 3; c++) out.colors![k * 4 + c] *= shade;
+    }
   });
   return { mesh: out, parts: nextParts };
 }

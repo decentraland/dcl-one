@@ -6,8 +6,10 @@ The terrain tool's starter paint layers. Each is the colour map of a Poly Haven 
 | ----------- | ------------------------------------------------------ | ------------------ |
 | `grass.jpg` | "Grass 001", https://ambientcg.com/a/Grass001          | ambientCG          |
 | `dirt.jpg`  | "Dirt", https://polyhaven.com/a/dirt                   | Charlotte Baglioni |
-| `rock.jpg`  | "Rock 06", https://polyhaven.com/a/rock_06             | Rob Tuytel         |
+| `rock.jpg`  | "Rock 06", https://polyhaven.com/a/rock_06 (calmed)    | Rob Tuytel         |
 | `sand.jpg`  | "Coast Sand 02", https://polyhaven.com/a/coast_sand_02 | Rob Tuytel         |
+
+`rock.jpg` is calmed for the tool: its large dark patches are evened out and its contrast is lowered, so its repeat shows less on big slopes. The result keeps the same CC0 1.0 terms.
 
 `water-normal.png` is the water's tangent-space normal map: a tiling pattern of sine waves the tool's authors generated for it, released under the same CC0 1.0 terms.
 

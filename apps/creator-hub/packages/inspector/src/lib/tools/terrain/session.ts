@@ -69,14 +69,19 @@ import { generate, heightPicture } from './generate';
 import {
   WATER_NORMAL_PATH,
   bakeWater,
+  fitsWater,
   floodRegion,
   levelFromSpill,
   spillLevel,
   spillMap,
   vertexAt,
+  noWater,
   waterNormalBytes,
   waterOutline,
+  waterProbe,
+  wetParcels,
 } from './water';
+import type { WaterProbe } from './water';
 import type { ScatterCopies, ScatterSource } from './scatter';
 import {
   bakeScatter,
@@ -296,6 +301,7 @@ export type TerrainState = {
   readout: { height: number; slope: number; layer: string } | null;
   variation: ColorVariation;
   cliffProjection: boolean;
+  breakUpRepeats: boolean;
   holeWall: number;
   grass: GrassSettings;
   stamps: TerrainStampView[];
@@ -352,12 +358,22 @@ export type TerrainAction =
   | { type: 'addCoverLayer'; preset: string }
   | {
       type: 'setLook';
-      patch: Partial<Pick<TerrainSettings, 'variation' | 'cliffProjection' | 'holeWall'>>;
+      patch: Partial<
+        Pick<TerrainSettings, 'variation' | 'cliffProjection' | 'breakUpRepeats' | 'holeWall'>
+      >;
     }
   | { type: 'setGrass'; patch: Partial<GrassSettings> }
   | { type: 'addStamp'; name: string; bytes: Uint8Array }
   | { type: 'removeStamp'; id: string }
   | { type: 'exportHeightmap' };
+
+/** Actions the panel sends on its own (loading lists, syncing), which leave a hint showing. */
+const PASSIVE_ACTIONS = new Set<TerrainAction['type']>([
+  'sync',
+  'listModels',
+  'listImages',
+  'reload',
+]);
 
 type ScatterPatchKey =
   | 'density'
@@ -366,7 +382,8 @@ type ScatterPatchKey =
   | 'turnMax'
   | 'tiltMax'
   | 'weight'
-  | 'lean';
+  | 'lean'
+  | 'water';
 
 /** A new texture for a layer: one of the scene's images, or a file the creator picked. */
 export type LayerImage = { path: string } | { name: string; bytes: Uint8Array };
@@ -517,8 +534,9 @@ export async function startTerrainSession(
     readout: null,
     variation: { strength: 0, size: 24 },
     cliffProjection: true,
+    breakUpRepeats: true,
     holeWall: 1,
-    grass: { layers: [], height: 0.45, budget: 1000, color: [1, 1, 1] },
+    grass: { layers: [], height: 0.45, budget: 1000, color: [1, 1, 1], avoidWater: true },
     stamps: [],
   };
   const setState = (patch: Partial<TerrainState>) => {
@@ -589,6 +607,13 @@ export async function startTerrainSession(
   let strokeStart: { x: number; y: number; z: number } | null = null;
   /** The masks of the stroke under way, worked out when it starts. */
   let strokeMasks: StrokeMask | null = null;
+  /** Where water lies as the stroke found it, for models that avoid it; worked out on demand. */
+  let strokeWet: WaterProbe | null = null;
+  const strokeWater = (): WaterProbe => {
+    if (strokeWet) return strokeWet;
+    if (!field || settings.water.length === 0) return (strokeWet = noWater);
+    return (strokeWet = waterProbe(bakeField(field, settings), settings.water));
+  };
   /** Where the stroke last pressed its stamp, and the height under its start. */
   let lastStamp: { x: number; z: number } | null = null;
   let stampBase = 0;
@@ -782,6 +807,7 @@ export async function startTerrainSession(
     setState({
       variation: settings.variation,
       cliffProjection: settings.cliffProjection,
+      breakUpRepeats: settings.breakUpRepeats,
       holeWall: settings.holeWall,
       grass: settings.grass,
       stamps: [
@@ -1080,6 +1106,7 @@ export async function startTerrainSession(
       scatterDirty.delete(key);
     }
     const origin = chunkOrigin(field, parcel);
+    const water = waterProbe(ground, settings.water);
     for (const [index, model] of settings.scatter.entries()) {
       const entityKey = scatterKey(parcel, model.id);
       const existing = scatterEntities.get(entityKey);
@@ -1093,6 +1120,7 @@ export async function startTerrainSession(
             model,
             await scatterSource(model),
             copies,
+            water,
           );
         } catch {
           continue; // the panel shows the model's problem; its copies stay as they are
@@ -1287,6 +1315,27 @@ export async function startTerrainSession(
     if (what.water ?? ground) await saveWater(settings.water, root, files, ecs, bakedField);
     countUse(bakedField);
     return { files, ecs };
+  };
+
+  /**
+   * Rebake the scatter and grass of the parcels the given bodies fill (as they were and as
+   * they are), so copies and grass that avoid water follow a body as it comes, rises or goes.
+   */
+  const saveAroundWater = async (
+    bodies: WaterBody[],
+    files: Record<string, Uint8Array>,
+    ecs: EcsEdit[],
+  ) => {
+    if (!field || root === null) return;
+    const ground = bakeField(field, settings);
+    const parcels = new Map<string, Coords>();
+    for (const parcel of wetParcels(ground, bodies)) parcels.set(parcelKey(parcel), parcel);
+    for (const parcel of parcels.values()) {
+      if (!chunks.has(parcelKey(parcel))) continue;
+      await saveScatter(parcel, root, files, ecs, ground);
+      await saveGrass(parcel, ground, root, files, ecs);
+    }
+    if (parcels.size > 0) countUse(ground);
   };
 
   const handOver = (parcels: Coords[]) => {
@@ -1699,8 +1748,13 @@ export async function startTerrainSession(
       } else if (strokeMode === 'scatter') {
         const indices = brushModels();
         if (modifiers.shift || state.brush.erase) {
-          changed = eraseCopies(field, scatterCopies, hit, radius, new Set(indices), mask.point);
+          // Erasing takes every copy of the ticked models under the brush, whatever the
+          // masks for placing say (a lake bed outside the layer mask, say), except where
+          // the ground is locked.
+          const unlocked = (x: number, z: number) => !field!.hasFlagAt(x, z, CELL_LOCK);
+          changed = eraseCopies(field, scatterCopies, hit, radius, new Set(indices), unlocked);
         } else {
+          const wet = strokeWater();
           const mix = indices.map(index => {
             const model = settings.scatter[index];
             return { index, model, reach: reachOfModel(model) };
@@ -1713,7 +1767,9 @@ export async function startTerrainSession(
             strength,
             mix,
             random,
-            mask.point,
+            (x, z, index) =>
+              mask.point(x, z) &&
+              fitsWater(wet, settings.scatter[index]?.water ?? 'anywhere', x, z),
           );
         }
         for (const parcel of changed) scatterDirty.set(parcelKey(parcel), parcel);
@@ -1911,6 +1967,7 @@ export async function startTerrainSession(
       const files: Record<string, Uint8Array> = { [SETTINGS_PATH]: encodeSettings(settings) };
       const ecs: EcsEdit[] = [];
       await saveWater([body], root, files, ecs);
+      await saveAroundWater([body], files, ecs);
       await commit({ files, ecs });
       showLists();
     });
@@ -1978,6 +2035,7 @@ export async function startTerrainSession(
         mask,
         mask.layers ? bakeField(field, settings).paint : field.paint,
       );
+      strokeWet = null;
       flattenTarget = state.flattenHeight ?? point.y;
       lastFrame = performance.now();
       frame = requestAnimationFrame(step);
@@ -2485,11 +2543,13 @@ export async function startTerrainSession(
       const files: Record<string, Uint8Array> = { [SETTINGS_PATH]: encodeSettings(settings) };
       const ecs: EcsEdit[] = [];
       await saveWater([next], root, files, ecs);
+      if (next.level !== body.level) await saveAroundWater([body, next], files, ecs);
       await commit({ files, ecs });
       showLists();
     },
     async removeWater(id: string) {
-      if (!settings.water.some(w => w.id === id)) return;
+      const body = settings.water.find(w => w.id === id);
+      if (!body) return;
       settings = { ...settings, water: settings.water.filter(w => w.id !== id) };
       const ecs: EcsEdit[] = [];
       const existing = waterEntities.get(id);
@@ -2497,7 +2557,9 @@ export async function startTerrainSession(
         ecs.push({ op: 'removeEntity', entity: existing.entity });
         waterEntities.delete(id);
       }
-      await commit({ files: { [SETTINGS_PATH]: encodeSettings(settings) }, ecs });
+      const files: Record<string, Uint8Array> = { [SETTINGS_PATH]: encodeSettings(settings) };
+      await saveAroundWater([body], files, ecs);
+      await commit({ files, ecs });
       showLists();
     },
     async listModels() {
@@ -2552,6 +2614,7 @@ export async function startTerrainSession(
         tiltMax: 0,
         weight: 1,
         lean: false,
+        water: 'dry',
       };
       settings = { ...settings, scatter: [...settings.scatter, model] };
       await commit({ files: { [SETTINGS_PATH]: encodeSettings(settings) } });
@@ -2569,8 +2632,12 @@ export async function startTerrainSession(
       settings = { ...settings, scatter: settings.scatter.map((m, i) => (i === index ? next : m)) };
       const files: Record<string, Uint8Array> = { [SETTINGS_PATH]: encodeSettings(settings) };
       const ecs: EcsEdit[] = [];
-      // Leaning changes how the placed copies stand; density and scale only the next ones.
-      if (patch.lean !== undefined && patch.lean !== model.lean && field && root !== null) {
+      // Leaning changes how the placed copies stand, avoiding water which of them show;
+      // density and scale change only the next ones.
+      const restands =
+        (patch.lean !== undefined && patch.lean !== model.lean) ||
+        (patch.water !== undefined && patch.water !== model.water);
+      if (restands && field && root !== null) {
         for (const parcel of field.layout.parcels) {
           if (scatterCopies.get(parcelKey(parcel))?.some(c => c.model === index)) {
             await saveScatter(parcel, root, files, ecs);
@@ -2694,7 +2761,9 @@ export async function startTerrainSession(
       await actions.rebakeAll(settings);
     },
     async setLook(
-      patch: Partial<Pick<TerrainSettings, 'variation' | 'cliffProjection' | 'holeWall'>>,
+      patch: Partial<
+        Pick<TerrainSettings, 'variation' | 'cliffProjection' | 'breakUpRepeats' | 'holeWall'>
+      >,
     ) {
       const next = { ...settings, ...patch };
       next.holeWall = Math.round(Math.min(MAX_HOLE_WALL, Math.max(0, next.holeWall)) * 10) / 10;
@@ -2705,6 +2774,7 @@ export async function startTerrainSession(
       if (
         next.holeWall === settings.holeWall &&
         next.cliffProjection === settings.cliffProjection &&
+        next.breakUpRepeats === settings.breakUpRepeats &&
         next.variation.strength === settings.variation.strength &&
         next.variation.size === settings.variation.size
       )
@@ -2801,6 +2871,9 @@ export async function startTerrainSession(
       return () => listeners.delete(cb);
     },
     async perform(action) {
+      // A hint answers the action before; the creator's next one makes it stale. An action
+      // that has something to say sets its own hint after this.
+      if (state.hint && !PASSIVE_ACTIONS.has(action.type)) setState({ hint: null });
       switch (action.type) {
         case 'setBrush':
           setState({

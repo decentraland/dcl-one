@@ -31,6 +31,7 @@ const bush: ScatterModel = {
   tiltMax: 0,
   weight: 1,
   lean: false,
+  water: 'dry',
 };
 
 /** A one-quad model as a GLB. */
@@ -187,6 +188,60 @@ describe('scatter', () => {
       (await readBaked(bytes)).getRoot().getDefaultScene()!.listChildren()[0].getTranslation()[1];
     expect((await y(high.bytes)) - (await y(low.bytes))).toBeCloseTo(3);
     expect(high.path).not.toBe(low.path);
+  });
+
+  describe('when copies stand under water', () => {
+    const copies = [
+      { model: 0, x: 4, z: 4, turn: 0, tilt: 0, tiltDir: 0, scale: 1 },
+      { model: 0, x: 12, z: 12, turn: 0, tilt: 0, tiltDir: 0, scale: 1 },
+    ];
+    const wet = (x: number, z: number) => x < 8 && z < 8;
+    const probe = (x: number, z: number) =>
+      wet(x, z) ? { depth: 0.5, level: 0.5 } : { depth: -Infinity, level: -Infinity };
+
+    it('should leave them out of the bake for a model that avoids water', async () => {
+      const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
+      const baked = (await bakeScatter(field, parcel, 0, bush, await source(), copies, probe))!;
+      const holders = (await readBaked(baked.bytes)).getRoot().getDefaultScene()!.listChildren();
+      expect(holders).toHaveLength(1);
+      expect(holders[0].getTranslation()[0]).toBeCloseTo(-12);
+    });
+
+    it('should keep them for a model that may stand in water', async () => {
+      const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
+      const reed = { ...bush, water: 'anywhere' as const };
+      const baked = (await bakeScatter(field, parcel, 0, reed, await source(), copies, probe))!;
+      const holders = (await readBaked(baked.bytes)).getRoot().getDefaultScene()!.listChildren();
+      expect(holders).toHaveLength(2);
+    });
+
+    it('should keep only the wet ones, on the surface, for a model that floats', async () => {
+      const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
+      const lily = { ...bush, water: 'floating' as const };
+      const baked = (await bakeScatter(field, parcel, 0, lily, await source(), copies, probe))!;
+      const holders = (await readBaked(baked.bytes)).getRoot().getDefaultScene()!.listChildren();
+      expect(holders).toHaveLength(1);
+      expect(holders[0].getTranslation()[0]).toBeCloseTo(-4);
+      expect(holders[0].getTranslation()[1]).toBeGreaterThan(0.5);
+    });
+
+    it('should place no new copies there when the brush says so', () => {
+      const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
+      const placed: ScatterCopies = new Map();
+      scatterDab(
+        field,
+        placed,
+        { x: 8, z: 8 },
+        8,
+        1,
+        [{ index: 0, model: bush, reach: 0 }],
+        randomSource(3),
+        (x, z) => !wet(x, z),
+      );
+      const list = placed.get('0,0') ?? [];
+      expect(list.length).toBeGreaterThan(0);
+      expect(list.some(c => wet(c.x, c.z))).toBe(false);
+    });
   });
 
   it('refuses an animated model', async () => {
