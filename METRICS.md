@@ -2663,6 +2663,19 @@ Both indexes cover `updated_block` and `updated_log`, which a fold write changes
 
 A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the dev deployment (2026-12-06), the orders past a position, as an open range, took the primary key and 813 buffers whatever they returned (0, 1 or 6 orders): `updated_block`'s statistics include Polygon's higher block numbers, so the range past an Ethereum block was estimated as most of the table. Closed at the newest order's block, the same read is one range of `nft_order_position_idx` per registry and took 6 buffers when empty, 10 for a month (4) and 21 for a year (15) as custom plans, and 7 for a day back (1 order) as a custom or a generic plan. The names, closed the same way, took 21 buffers for a day's 3 and 2,165 for a year's 507, mostly the log probe per name. Trades and rentals are read whole; on the dev deployment the trades read took 74,508 buffers for 141 trades, read live as the digest is.
 
+### The rights' time (step 0130)
+
+A process's first map pass reads every LAND right with its time. On the dev deployment (PostgreSQL 18.6, 2026-12-08) `LANDS_SQL` took 375,937 buffers: 370,392 of them were 92,598 primary-key probes of `land_authz.authz_event`, about 4 per LAND, for one `block_time` each. The plan puts a Memoize under the nested loop and gets no hit. It took 546 ms warm and 7.1 s at a deploy. Without the probes the same read took 5,530 buffers and 108 ms. The event join over all 99,133 rights, read alone, took 401,410 buffers and 5.0 s cold, 14,788 of them disk reads; warm, 507 ms.
+
+Step 0130 stores each right's time with its position. The land-authz pass fills the rows written before it in batches. A PostgreSQL 17.6 copy shaped like the dev deployment's `token_right` (99,133 rows on 4,861 pages, 2,218 of them empty) measured the following, with the Account listing's capture on and shared buffers emptied first:
+
+| Walk | Statements | Per batch | All |
+| --- | ---: | --- | --- |
+| every row to fill | 100: 99 of 1,000 keys, one of 133 | 87 ms p50, 136 ms p95, 161 ms max | 9.1 s of statements; Ethereum stayed clean |
+| nothing to fill | 100 | 2.8 ms p50, 11 ms max | 0.34 s |
+
+The capture then captured every update, one `token` key a row, so each batch's 1,000 stayed under the 4,096 bound. With the listing's value guard, a row whose read columns are unchanged captures nothing. After the fill the heap was 4,830 pages. On the dev deployment each batch also reads its events cold, up to 1,000 random reads, so the fill takes a few passes of 10 s at the 120 s interval.
+
 ### The trades on the LAND offers (2026-12-06)
 
 Before, on the dev deployment (PostgreSQL 18.6, `pg_stat_statements` at 11:40Z, `TRADE_LISTING_LEGS_READS` unset, no trades floor): the poll averaged 74,512 buffers and 195 ms over 6,883 calls, and the pass's live trades read 73,545 buffers and 202 ms over 3. The poll's statement without its trade digest read 32 buffers in 0.36 ms there.

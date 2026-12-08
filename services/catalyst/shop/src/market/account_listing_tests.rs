@@ -1322,6 +1322,55 @@ async fn a_transaction_past_the_capture_bound_marks_its_network_dirty() {
     db.drop().await;
 }
 
+/// The LAND rights time fill writes at most
+/// [`crate::land_authz::indexer::TOKEN_TIME_FILL_BATCH`] rights a statement,
+/// each statement its own transaction, and changes no column the listing
+/// reads. With the capture on, 5,000 rights filled in batches leave Ethereum
+/// clean, with no overflow.
+#[tokio::test]
+async fn the_land_rights_time_fill_stays_within_the_capture_bound() {
+    let Some(db) = OwnDb::create("account_land_time_fill").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    // 5,000 rights and their mints, written before the build installs the
+    // capture, as step 0130 leaves them.
+    let land = crate::land_authz::LAND_REGISTRY_MAINNET;
+    exec(
+        pool,
+        &format!(
+            "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+             SELECT 100 + g, 0, 1700000000 + g, '{land}', 'transfer', g, '{SELLER}' FROM generate_series(1, 5000) g;
+             INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             SELECT '{land}', g, '{SELLER}', 100 + g, 0 FROM generate_series(1, 5000) g"
+        ),
+    )
+    .await;
+    let epoch = build(pool).await.unwrap();
+    activate(pool, epoch).await.unwrap();
+    let before = networks(pool).await;
+    let overflows = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT overflow_captures FROM shop.account_listing_network WHERE network = 'ethereum'",
+        )
+        .fetch_one(pool)
+    };
+    let state = crate::land_authz::LandAuthzState::new(
+        pool.clone(),
+        crate::http::Outbound::for_tests(),
+        crate::land_authz::Settings::for_tests(),
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+    let pass = crate::land_authz::indexer::fill_token_times(&state, deadline)
+        .await
+        .unwrap();
+    assert_eq!((pass.batches, pass.filled, pass.done), (6, 5_000, true));
+    assert_eq!(networks(pool).await, before, "Ethereum stays clean");
+    assert_eq!(overflows().await.unwrap(), 0);
+    db.drop().await;
+}
+
 /// A transaction whose identities span more collections than the bound
 /// overflows too, and marks every network it named: here a Polygon token of
 /// each of 257 collections and an Ethereum NAME change hands together. The

@@ -4026,6 +4026,147 @@ async fn a_continued_map_land_read_is_a_whole_read() {
     db.teardown().await;
 }
 
+/// A LAND or estate right's time is the one stored with its position only
+/// while that position is the row's own and the time is positive. Every
+/// other row reads its event, as each did before the time was stored, with 0
+/// read as unknown. A right folded while its event had no time reads the time
+/// the block-time repair later sets on the event, with no write to the right.
+#[tokio::test]
+async fn a_land_right_reads_its_stored_time_only_at_its_own_position() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let settings = crate::land_authz::Settings::for_tests();
+    let (land, estate) = (
+        settings.land_registry.to_ascii_lowercase(),
+        settings.estate_registry.to_ascii_lowercase(),
+    );
+    let owner = format!("0x{}", "a".repeat(40));
+    let parcel = |x: i32| map::meta::encode_land_token_id(x, 0);
+    // The events: parcels 1 and 2 in block 61 (logs 0 and 1), parcels 3, 4
+    // and 6 in blocks 62, 63 and 65 (6 without a time), none for parcel 5,
+    // and the estates' in blocks 70 and 71.
+    for (block, registry, token, time) in [
+        (61, &land, parcel(1), 610),
+        (61, &land, parcel(2), 615),
+        (62, &land, parcel(3), 620),
+        (63, &land, parcel(4), 630),
+        (65, &land, parcel(6), 0),
+        (70, &estate, "7".to_owned(), 700),
+        (71, &estate, "8".to_owned(), 710),
+    ] {
+        let log = if token == parcel(2) { 1 } else { 0 };
+        sqlx::query(
+            "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
+             VALUES ($1, $2, $3, $4, 'transfer', $5::numeric, $6)",
+        )
+        .bind(block)
+        .bind(log)
+        .bind(time)
+        .bind(registry)
+        .bind(&token)
+        .bind(&owner)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    // registry, token, x, position (block, log), stored (time, block).
+    type Right<'a> = (
+        &'a str,
+        String,
+        Option<i32>,
+        (i64, i32),
+        (Option<i64>, Option<i64>),
+    );
+    let rights: [Right<'_>; 8] = [
+        (&land, parcel(1), Some(1), (61, 0), (Some(1), Some(61))),
+        (&land, parcel(2), Some(2), (61, 1), (Some(1), Some(59))),
+        (&land, parcel(3), Some(3), (62, 0), (Some(0), Some(62))),
+        (&land, parcel(4), Some(4), (63, 0), (None, None)),
+        (&land, parcel(5), Some(5), (64, 0), (None, None)),
+        (&land, parcel(6), Some(6), (65, 0), (Some(0), Some(65))),
+        (&estate, "7".to_owned(), None, (70, 0), (Some(2), Some(70))),
+        (&estate, "8".to_owned(), None, (71, 0), (None, None)),
+    ];
+    for (registry, token, x, (block, log), (time, time_block)) in &rights {
+        sqlx::query(
+            "INSERT INTO land_authz.token_right (token_address, token_id, x, y, owner, updated_block, updated_log, updated_time, updated_time_block) \
+             VALUES ($1, $2::numeric, $3, CASE WHEN $3 IS NULL THEN NULL ELSE 0 END, $4, $5, $6, $7, $8)",
+        )
+        .bind(*registry)
+        .bind(token)
+        .bind(*x)
+        .bind(&owner)
+        .bind(*block)
+        .bind(*log)
+        .bind(*time)
+        .bind(*time_block)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO land_authz.estate_land (land_token_id, estate_token_id, updated_block, updated_log) \
+         VALUES ($1::numeric, 7, 70, 0), ($2::numeric, 8, 71, 0)",
+    )
+    .bind(parcel(1))
+    .bind(parcel(2))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let read = || async {
+        let mut conn = db.pool.acquire().await.unwrap();
+        let snap = map::build::read_land(&mut conn, &land, &estate, 100)
+            .await
+            .unwrap();
+        let mut lands: Vec<(i32, Option<i64>)> =
+            snap.lands.iter().map(|r| (r.x, r.updated_at)).collect();
+        lands.sort();
+        let mut estates: Vec<(String, Option<i64>)> = snap
+            .estates
+            .iter()
+            .map(|(id, e)| (id.clone(), e.updated_at))
+            .collect();
+        estates.sort();
+        (lands, estates)
+    };
+    let (lands, estates) = read().await;
+    assert_eq!(
+        lands,
+        [
+            (1, Some(1)),
+            (2, Some(615)),
+            (3, Some(620)),
+            (4, Some(630)),
+            (5, None),
+            (6, None),
+        ],
+        "own position, moved, stored 0, unfilled, no event, event without a time"
+    );
+    assert_eq!(
+        estates,
+        [("7".to_owned(), Some(2)), ("8".to_owned(), Some(710))]
+    );
+
+    // The block-time repair sets the event's time: the right reads it, and
+    // is not written.
+    sqlx::query("UPDATE land_authz.authz_event SET block_time = 650 WHERE block_number = 65")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (lands, _) = read().await;
+    assert_eq!(lands[5], (6, Some(650)));
+    let stored: (Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT updated_time, updated_time_block FROM land_authz.token_right WHERE token_id = $1::numeric",
+    )
+    .bind(parcel(6))
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (Some(0), Some(65)));
+    db.teardown().await;
+}
+
 /// A process's passes continue from its last pass's inputs and publish the
 /// body a process with none builds from a whole read: after a LAND transfer
 /// and an estate document folded and published past the last pass's block,

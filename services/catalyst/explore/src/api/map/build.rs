@@ -694,21 +694,33 @@ pub fn canonical_body(tiles: &HashMap<String, Tile>) -> Vec<u8> {
 }
 
 /// Every LAND token of registry `$1` with coordinates, its estate and the
-/// time of its last rights event.
+/// time of its last rights event. The time stored with the row is taken while
+/// it is its position's (`updated_time_block = updated_block`) and positive.
+/// Otherwise the event at the position is read by primary key
+/// (`land_authz.authz_event`), as it was for every row before the time was
+/// stored: a row written before step 0130 and not filled yet, one an older
+/// binary folded, and one whose event had no time when it was folded (the
+/// block-time repair sets it on the event later). Either way the value is
+/// the event's time, 0 read as unknown.
 const LANDS_SQL: &str = "\
 SELECT p.token_id::text AS token_id, p.x, p.y, p.owner, el.estate_token_id::text AS estate_id,
-       NULLIF(pe.block_time, 0) AS updated_at
+       CASE WHEN p.updated_time_block = p.updated_block AND p.updated_time > 0 THEN p.updated_time
+            ELSE (SELECT NULLIF(pe.block_time, 0) FROM land_authz.authz_event pe
+                  WHERE pe.block_number = p.updated_block AND pe.log_index = p.updated_log) END AS updated_at
 FROM land_authz.token_right p
 LEFT JOIN land_authz.estate_land el ON el.land_token_id = p.token_id
-LEFT JOIN land_authz.authz_event pe ON pe.block_number = p.updated_block AND pe.log_index = p.updated_log
 WHERE p.token_address = $1 AND p.x IS NOT NULL AND p.y IS NOT NULL";
 
 /// Every estate of registry `$1` holding a LAND, with the time of its last
-/// rights event and the name of its newest document at or before block `$2`.
+/// rights event, read as [`LANDS_SQL`] reads it, and the name of its newest
+/// document at or before block `$2`.
 const ESTATES_SQL: &str = "\
-SELECT e.token_id::text AS token_id, e.owner, NULLIF(ee.block_time, 0) AS updated_at, d.name
+SELECT e.token_id::text AS token_id, e.owner,
+       CASE WHEN e.updated_time_block = e.updated_block AND e.updated_time > 0 THEN e.updated_time
+            ELSE (SELECT NULLIF(ee.block_time, 0) FROM land_authz.authz_event ee
+                  WHERE ee.block_number = e.updated_block AND ee.log_index = e.updated_log) END AS updated_at,
+       d.name
 FROM land_authz.token_right e
-LEFT JOIN land_authz.authz_event ee ON ee.block_number = e.updated_block AND ee.log_index = e.updated_log
 LEFT JOIN LATERAL (
     SELECT dd.name FROM land_authz.estate_data_event dd
     WHERE dd.token_address = e.token_address AND dd.estate_id = e.token_id AND dd.block_number <= $2
