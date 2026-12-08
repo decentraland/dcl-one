@@ -76,7 +76,7 @@
   color: var(--dcl-primary-primary-light-2);
 }
 
-.page a:focus-visible {
+.page a:not([data-mode='navigation']):focus-visible {
   outline: 2px solid var(--dcl-neutrals-snow);
   outline-offset: 4px;
 }
@@ -163,16 +163,6 @@
   flex-wrap: wrap;
   gap: var(--dcl-space-32);
   padding-block: var(--dcl-space-24);
-}
-
-.sectionNav a {
-  color: var(--dcl-text-primary);
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.sectionNav a:hover {
-  color: var(--dcl-primary-primary-light-2);
 }
 
 .content-grid {

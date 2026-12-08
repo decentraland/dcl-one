@@ -1,4 +1,5 @@
 import { Button } from '../../../components/Button/Button'
+import { Tabs } from '../../../components/Tabs/Tabs'
 import { Tag } from '../../../components/Tag/Tag'
 import { GeneralDecentraland } from '../../../foundations/icons'
 import styles from './BountyPage.module.css'
@@ -83,15 +84,9 @@ export function BountyPage() {
       </header>
       <nav className={styles.sectionNav} aria-label="Program sections">
         <div className={styles.container}>
-          <a className={styles.link} href="#information">
-            Information
-          </a>
-          <a className={styles.link} href="#scope">
-            Scope
-          </a>
-          <a className={styles.link} href="#resources">
-            Resources
-          </a>
+          <Tabs mode="navigation" href="#information" label="Information" />
+          <Tabs mode="navigation" href="#scope" label="Scope" />
+          <Tabs mode="navigation" href="#resources" label="Resources" />
         </div>
       </nav>
       <div className={[styles['container'], styles['content-grid']].join(' ')} id="information">
