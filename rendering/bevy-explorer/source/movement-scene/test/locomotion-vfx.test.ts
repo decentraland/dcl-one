@@ -12,7 +12,7 @@ import {
   RING_SIDES, ringSheet, RUN_DUST, slotsFor, STEP_LEAD, StepGait, StepsAhead, Wind, WIND_PARTICLES,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { AIR_JUMP_SOUND, Foot, Footstep, SoundTick, STEPS } from '../src/sounds'
+import { AIR_JUMP_SOUND, Foot, Footstep, SoundTick, STEP_MARKS, STEPS } from '../src/sounds'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { noSlope, Slope } from '../src/slope'
@@ -827,6 +827,43 @@ test("a step taken on a clip the sounds leave unheard holds back no step of the 
   const heard = step(jog, 'right')
   assert.deepEqual(steps.update(soundTick(time, jog, jog, at % CHARACTER_ANIMATOR.clips[jog].length), heard, time - (at - rightMark)),
     [heard], 'the sounds hear it: it puffs with them')
+})
+
+// The walk's left foot is taken ahead and its clip changes to the jog before that foot lands. The sounds then hear the
+// jog's right foot land within half the jog's least time of the left step taken: that step is the other foot's, not the
+// one heard, so the right foot puffs with its sound.
+test("a step the sounds hear is not the other foot's step taken ahead, however near the two land", () => {
+  const steps = new StepsAhead()
+  const { idle, walk, jog } = LOCOMOTION
+  const leftMark = STEP_MARKS[walk][1]
+  steps.update(soundTick(0, walk, idle, 0, 0), undefined)
+  let time = 0
+  const taken: Footstep[] = []
+  while (!taken.some((s) => s.foot === 'left')) {
+    time += DT
+    taken.push(...steps.update(soundTick(time, walk, walk, time), undefined))
+  }
+  assert.deepEqual(taken, [step(walk, 'right'), step(walk, 'left')], "the walk's right foot, then its left, taken ahead")
+  const takenAt = time
+  // the jog starts part way on the next tick, before the walk reaches its left foot's mark, its right foot's mark 0.147 s on
+  time += DT
+  assert.ok(time < leftMark)
+  const length = CHARACTER_ANIMATOR.clips[jog].length
+  const rightMark = length + STEP_MARKS[jog][0]
+  let at = rightMark - 0.147
+  assert.deepEqual(steps.update(soundTick(time, jog, walk, time, at), undefined), [])
+  while (at + DT < rightMark) {
+    time += DT
+    at += DT
+    assert.deepEqual(steps.update(soundTick(time, jog, jog, at % length), undefined), [], "the jog's least time holds its right foot back")
+  }
+  time += DT
+  at += DT
+  const heard = step(jog, 'right')
+  const heardTime = time - (at - rightMark)
+  const near = STEPS.jog.interval / 2
+  assert.ok(Math.abs(heardTime - leftMark) < near && time - takenAt >= near, 'the left step taken lands near the one heard')
+  assert.deepEqual(steps.update(soundTick(time, jog, jog, at % length), heard, heardTime), [heard], 'the right foot puffs with its sound')
 })
 
 // A run at 60 Hz, then a report a MAX_TICK_TIME frame on: the clip passed the right foot's mark, which the sounds hear,
