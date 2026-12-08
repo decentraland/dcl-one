@@ -1,8 +1,9 @@
 //! `/own_emote`: have the local player own any emote, for checking how emotes look in the
 //! Backpack, in its preview and on the emote wheel. The HUD lists these emotes with the player's
 //! own and keeps their wheel slots to this client, so the profile never names them. Playing one
-//! is not announced to other players (`animate::broadcast_emote`), nor to a scene's
-//! `playerExpression` subscription. A preview-mode command, registered with the other avatar
+//! sends no emote start or stop to other players (`animate::broadcast_emote`) and no event to a
+//! scene's `playerExpression` subscription; the movement packet still says the player is
+//! emoting, without naming the emote. A preview-mode command, registered with the other avatar
 //! debug tools (`debug_avatars`).
 
 use bevy::prelude::*;
@@ -18,8 +19,7 @@ pub(super) struct DebugOwnEmotePlugin;
 
 impl Plugin for DebugOwnEmotePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DebugOwnedEmotes>()
-            .add_preview_console_command::<OwnEmoteCommand, _>(own_emote_command)
+        app.add_preview_console_command::<OwnEmoteCommand, _>(own_emote_command)
             .add_debug_section(DebugSection {
                 title: "Own any emote",
                 query: "/own_emote",
@@ -44,8 +44,9 @@ struct OwnEmoteCommand {
     urns: Vec<String>,
 }
 
-/// The emotes `/own_emote` gave the local player, newest first. They play on this client only.
-#[derive(Resource, Default, Debug)]
+/// The emotes `/own_emote` gave the local player, newest first, kept on the player. Their starts
+/// and stops are sent to nobody.
+#[derive(Component, Default, Debug)]
 pub(crate) struct DebugOwnedEmotes(Vec<EmoteUrn>);
 
 impl DebugOwnedEmotes {
@@ -87,36 +88,46 @@ fn parse_urns(urns: Vec<String>) -> Result<Vec<EmoteUrn>, Vec<String>> {
 
 fn own_emote_command(
     mut cmd: ConsoleCommand<OwnEmoteCommand>,
-    mut owned: ResMut<DebugOwnedEmotes>,
-    players: Query<&AvatarShape, With<PrimaryUser>>,
+    mut commands: Commands,
+    mut players: Query<(Entity, &AvatarShape, Option<&mut DebugOwnedEmotes>), With<PrimaryUser>>,
     mut emotes: CollectibleManager<Emote>,
 ) {
     let Some(Ok(args)) = cmd.take() else { return };
+    let Ok((entity, shape, mut owned)) = players.single_mut() else {
+        cmd.reply_failed("local player unavailable");
+        return;
+    };
+    let mut current = owned
+        .as_ref()
+        .map(|owned| owned.0.clone())
+        .unwrap_or_default();
     if args.urns.len() == 1 && args.urns[0] == "clear" {
-        owned.0.clear();
+        if owned.is_some() {
+            commands.entity(entity).remove::<DebugOwnedEmotes>();
+        }
+        current.clear();
     } else if !args.urns.is_empty() {
-        match parse_urns(args.urns) {
-            Ok(urns) => own(&mut owned.0, &urns),
+        let urns = match parse_urns(args.urns) {
+            Ok(urns) => urns,
             Err(invalid) => {
                 cmd.reply_failed(format!("not emote urns: {}", invalid.join(", ")));
                 return;
             }
+        };
+        own(&mut current, &urns);
+        match owned.as_mut() {
+            Some(owned) => owned.0.clone_from(&current),
+            None => {
+                commands
+                    .entity(entity)
+                    .insert(DebugOwnedEmotes(current.clone()));
+            }
         }
     }
-    let body = players
-        .single()
-        .ok()
-        .map(|shape| crate::requested_body(&shape.0));
-    let states: Vec<_> = owned
-        .0
+    let body = crate::requested_body(&shape.0);
+    let states: Vec<_> = current
         .iter()
-        .map(|urn| {
-            let state = match &body {
-                Some(body) => emote_state(&mut emotes, urn, body.as_str()),
-                None => "local player unavailable",
-            };
-            (urn.as_str(), state)
-        })
+        .map(|urn| (urn.as_str(), emote_state(&mut emotes, urn, body.as_str())))
         .collect();
     let status = states
         .iter()

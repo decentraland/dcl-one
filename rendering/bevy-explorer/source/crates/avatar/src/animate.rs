@@ -536,7 +536,14 @@ fn handle_trigger_emotes(
 // one-shots end on the receiver's own timer (and the Pulse server's), so they need no stop.
 #[cfg(feature = "explorer")]
 fn broadcast_emote(
-    q: Query<(&ActiveEmote, &MaskedEmote), With<PrimaryUser>>,
+    q: Query<
+        (
+            &ActiveEmote,
+            &MaskedEmote,
+            Option<&crate::debug_own_emote::DebugOwnedEmotes>,
+        ),
+        With<PrimaryUser>,
+    >,
     emotes: CollectibleManager<Emote>,
     transports: Query<&Transport>,
     // the emote we last announced a start for
@@ -545,7 +552,6 @@ fn broadcast_emote(
     time: Res<Time>,
     mut senders: Local<Vec<RpcEventSender>>,
     mut subscribe_events: EventReader<RpcCallEvent>,
-    local_only: Option<Res<crate::debug_own_emote::DebugOwnedEmotes>>,
 ) {
     // gather any event receivers
     for sender in subscribe_events.read().filter_map(|ev| match &ev.call {
@@ -562,16 +568,12 @@ fn broadcast_emote(
     // clip loads, which is also where `repeat` gets `default_repeat` folded in). Gating on it means
     // we never announce a start with a stale `repeat`/`duration` — an emote that never resolves is
     // simply never sent. A finished one-shot has ended.
-    let current = q.single().ok().and_then(|(active, masked)| {
+    let current = q.single().ok().and_then(|(active, masked, local_only)| {
         playing(active, masked)
             .filter(|playback| !playback.finished && playback.duration_ms.is_some())
-            // an emote owned through `/own_emote` plays on this client only: to the wire nothing
-            // is playing, so it gets no start or stop and a loop it replaces is stopped
-            .filter(|playback| {
-                !local_only
-                    .as_ref()
-                    .is_some_and(|owned| owned.contains(&playback.urn))
-            })
+            // an emote owned through `/own_emote` is announced to nobody: here nothing is
+            // playing, so it gets no start or stop and a loop it replaces is stopped
+            .filter(|playback| !local_only.is_some_and(|owned| owned.contains(&playback.urn)))
             .cloned()
     });
 
