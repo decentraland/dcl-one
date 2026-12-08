@@ -37,7 +37,14 @@ export default function LandManaNotice({ className }: { className?: string }) {
       >
         Buy MANA
       </Button>
-      {buying && account ? <BuyManaModal account={account} network="ethereum" onClose={() => setBuying(false)} /> : null}
+      {buying && account ? (
+        <BuyManaModal
+          account={account}
+          network="ethereum"
+          onClose={() => setBuying(false)}
+          onViewBalance={() => navigate(BUY_MANA_HREF)}
+        />
+      ) : null}
     </div>
   );
 }
