@@ -49,6 +49,7 @@ export { default as StCastNotFound } from './cast/StCastNotFound'
 export { default as StCastStreamer } from './cast/StCastStreamer'
 export { default as StCastWatcher } from './cast/StCastWatcher'
 export { type FooterCopy, default as SitesFooter } from './chrome/SitesFooter'
+export { NavManaBalance, type NavManaBalanceProps } from './chrome/NavManaBalance'
 export {
   default as SitesNotificationsDialog,
   notificationMedia

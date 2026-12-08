@@ -887,7 +887,7 @@ fn a_sepolia_mirror_keeps_its_amoy_registry_subgraph_during_index_catch_up() {
 /// only at keys the binary reads.
 #[test]
 fn the_retired_escrow_and_cart_variables_are_ignored_at_startup() {
-    let leftover = [
+    assert_retired(&[
         ("EXPLORER_ESCROW_GRANTS_ENABLED", "true"),
         ("CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED", "true"),
         (
@@ -898,9 +898,21 @@ fn the_retired_escrow_and_cart_variables_are_ignored_at_startup() {
         ("CHECKOUT_MAX_ATTEMPTS", "5"),
         ("CREDITS_MOCK_FULFILLMENT", "true"),
         ("CREDITS_REQUIRE_PURCHASE_INTENT", "true"),
-    ];
+    ]);
+}
+
+/// The sync no longer keeps a filter of the deployed entity ids in front of
+/// its "already deployed" probe, so nothing reads its capacity.
+#[test]
+fn the_retired_deployed_entity_filter_capacity_is_ignored_at_startup() {
+    assert_retired(&[("BLOOM_FILTER_EXPECTED_ELEMENTS", "10000000")]);
+}
+
+/// No posture sets `leftover`, the binary reads none of it, and an environment
+/// that still sets it passes every posture's check.
+fn assert_retired(leftover: &[(&str, &str)]) {
     let read = Config::env_names_for_tests();
-    for (key, _) in leftover {
+    for &(key, _) in leftover {
         assert!(!read.contains(key), "{key} is read by the binary");
         assert!(keys().all(|k| k != key), "{key} is in the posture table");
     }
@@ -909,7 +921,7 @@ fn the_retired_escrow_and_cart_variables_are_ignored_at_startup() {
         pairs.extend(posture.map(|p| (ENV, p)));
         let config = parsed(&pairs);
         let mut environment = env(&pairs);
-        environment.extend(env(&leftover));
+        environment.extend(env(leftover));
         check(&config, &lookup(&environment)).unwrap_or_else(|e| panic!("{posture:?}: {e}"));
     }
 }
