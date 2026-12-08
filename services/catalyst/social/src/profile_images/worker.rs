@@ -231,6 +231,9 @@ enum Verdict {
     /// The sync sources could not say whether they hold it: given back as
     /// after a failed download.
     Unsure(String),
+    /// Not asked before the claim's wait for the sources ran out: given back
+    /// uncounted, to be asked with the next claim.
+    NotAsked,
     /// The pictures were taken from another entity and the job is closed.
     Kept,
     Draw {
@@ -547,6 +550,17 @@ impl Worker {
                         finished("unsure");
                     }
                 }
+                Ok(Verdict::NotAsked) => {
+                    finished("unsure");
+                    self.give_back(
+                        std::slice::from_ref(&job.entity_id),
+                        claim,
+                        false,
+                        Duration::ZERO,
+                        "the sync sources were not asked before the claim's wait ran out",
+                    )
+                    .await;
+                }
                 Ok(Verdict::Kept) => finished(Closed::Reused.label()),
                 Ok(Verdict::Draw { avatar, hash }) => {
                     hashes.insert(job.entity_id.clone(), hash);
@@ -758,7 +772,7 @@ impl Worker {
     /// each asking every source at once, so a backfill sends the sources a
     /// bounded load; and for [`PEER_WAIT`] at most, so sources that do not
     /// answer cannot spend the lease's margin before the renderer starts. A
-    /// profile not answered by then goes back as unsure.
+    /// profile not asked by then goes back uncounted.
     async fn ask_peers(
         &self,
         claimed: &[Claimed],
@@ -854,11 +868,9 @@ impl Worker {
                         "asking the sync sources failed: {e}"
                     )));
                 }
-                None => {
-                    return Ok(Verdict::Unsure(
-                        "the sync sources gave no answer in time".to_string(),
-                    ));
-                }
+                // Jobs past their attempts are failed before `judge`, so
+                // this is one the claim's wait left out.
+                None => return Ok(Verdict::NotAsked),
             }
         }
         let hash = avatar_hash(avatar);

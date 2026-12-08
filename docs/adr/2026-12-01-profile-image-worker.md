@@ -83,7 +83,8 @@ event bus and no separate service for social events.
   the job goes back uncounted, as after a failed download. Without an origin, or on a node that
   takes no profile from `SYNC_SOURCE` (neither sync nor the read-through on, or no peer named),
   every profile is drawn. A claim asks about four profiles at a time, each of every source at
-  once, and waits 20 s at most, inside its lease; a profile with no answer by then goes back.
+  once, and waits 20 s at most, inside its lease; a profile not asked by then goes back
+  uncounted, to the next claim.
 - **A failure costs the avatar, not the batch.** The renderer writes nothing for a run that
   holds an avatar it refuses, and nothing when it crashes. Each entry of such a shared run
   runs again alone, uncounted. Alone, a job is retried after 60 s, then 120 s, and ends

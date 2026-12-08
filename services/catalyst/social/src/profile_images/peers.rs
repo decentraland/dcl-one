@@ -137,6 +137,10 @@ impl Peers {
     /// Whether a source holds `entity`, a deployment's id. `Err` names a
     /// source that could not answer, when no source answered at all.
     pub async fn hold(&self, entity: &str) -> Result<bool, String> {
+        // No peer holds what is not an entity id, and it goes into a URL.
+        if !is_canonical_cid(entity) {
+            return Ok(false);
+        }
         let generation = {
             let held = self.held.lock();
             if held.entities.contains(entity) {
@@ -327,12 +331,13 @@ mod tests {
     #[tokio::test]
     async fn a_source_that_does_not_answer_holds_nothing_back_while_another_does() {
         let (silent, empty) = (silent().await, empty().await);
-        let alone = peers(vec![silent.clone()]).hold("bafkreientity").await;
+        let entity = crate::auth::hash_bytes_v1(b"{\"type\":\"profile\"}");
+        let alone = peers(vec![silent.clone()]).hold(&entity).await;
         assert!(alone.unwrap_err().contains("no answer in 1000 ms"));
         // Settled by the 404 and its grace, not by the silent source's limit.
         let both = peers(vec![silent, empty]);
         let started = std::time::Instant::now();
-        assert_eq!(both.hold("bafkreientity").await, Ok(false));
+        assert_eq!(both.hold(&entity).await, Ok(false));
         assert!(started.elapsed() < TIMEOUT, "{:?}", started.elapsed());
     }
 
@@ -392,6 +397,7 @@ mod tests {
         let peers = peers(vec![source.clone()]);
         assert_eq!(peers.hold(&large_id).await, Ok(true));
         assert_eq!(peers.hold(&old_id).await, Ok(true));
+        assert_eq!(peers.hold("../not-an-entity").await, Ok(false));
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
         // Remembered: a reader's reopened job asks no source again.
         assert_eq!(peers.hold(&large_id).await, Ok(true));
