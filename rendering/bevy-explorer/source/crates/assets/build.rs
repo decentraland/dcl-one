@@ -4,23 +4,32 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
+#[allow(dead_code)]
+#[path = "src/policy.rs"]
+mod policy;
+
 // The directory to scan for files.
 const SOURCE_DIR: &str = "src/assets";
 const LFS_POINTER_PREFIX: &[u8] = b"version https://git-lfs";
 
-fn visit_dirs(writer: &mut BufWriter<File>, dir: &Path, base_dir: &Path) -> std::io::Result<()> {
+fn visit_dirs(
+    writer: &mut BufWriter<File>,
+    dir: &Path,
+    base_dir: &Path,
+    is_wasm32: bool,
+    avatar_preview: bool,
+) -> std::io::Result<()> {
     if dir.is_dir() {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
+        let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
             let path = entry.path();
             if path.is_dir() {
-                visit_dirs(writer, &path, base_dir)?;
+                visit_dirs(writer, &path, base_dir, is_wasm32, avatar_preview)?;
             } else if path.is_file() {
                 let relative_path = path.strip_prefix(base_dir).unwrap();
                 let relative_path = relative_path.to_string_lossy().replace('\\', "/");
-                if env::var_os("CARGO_FEATURE_AVATAR_PREVIEW").is_some()
-                    && !preview_asset(&relative_path)
-                {
+                if !policy::embed_in_binary(&relative_path, is_wasm32, avatar_preview) {
                     continue;
                 }
                 // An LFS pointer would compile and be silently wrong at runtime.
@@ -43,21 +52,17 @@ fn visit_dirs(writer: &mut BufWriter<File>, dir: &Path, base_dir: &Path) -> std:
     Ok(())
 }
 
-/// The embedded files an avatar-only build (feature `avatar-preview`) keeps.
-fn preview_asset(relative_path: &str) -> bool {
-    relative_path.starts_with("shaders/")
-        || relative_path.starts_with("avatars/")
-        || relative_path == "animations/idle.glb"
-}
-
 fn main() -> std::io::Result<()> {
     let source_path = Path::new(SOURCE_DIR);
+    let is_wasm32 = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
+    let avatar_preview = env::var_os("CARGO_FEATURE_AVATAR_PREVIEW").is_some();
 
     let out_dir = env::var_os("OUT_DIR").unwrap();
     let dest_path = Path::new(&out_dir).join("generated_asset_embedding.rs");
     let mut writer = BufWriter::new(File::create(dest_path).unwrap());
 
     println!("cargo:rerun-if-changed={SOURCE_DIR}");
+    println!("cargo:rerun-if-changed=src/policy.rs");
 
     writeln!(&mut writer, "use std::path::{{Path, PathBuf}};")?;
     writeln!(
@@ -65,7 +70,7 @@ fn main() -> std::io::Result<()> {
         "pub fn embed_assets(embedded: &mut bevy::asset::io::embedded::EmbeddedAssetRegistry) {{"
     )?;
 
-    visit_dirs(&mut writer, source_path, source_path)?;
+    visit_dirs(&mut writer, source_path, source_path, is_wasm32, avatar_preview)?;
 
     writeln!(&mut writer, "}}")?;
 
