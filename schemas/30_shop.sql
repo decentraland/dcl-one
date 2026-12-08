@@ -1353,7 +1353,10 @@ CREATE TRIGGER legacy_order_build_apply_delete AFTER DELETE ON shop.legacy_order
 REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.capture_legacy_order_apply_change();
 
 -- A token's orders: the fold's and the rewind's per-token rewrite, and
--- /v1/orders?contractAddress=&tokenId= (which names no network).
+-- /v1/orders?contractAddress=&tokenId= (which names no network). Also an
+-- item's orders (/v1/orders?itemId=). On Polygon they are one token_id range
+-- of the contract, from item ID * 2^216 up to, and not including,
+-- (item ID + 1) * 2^216. On Ethereum the read takes the contract's orders.
 CREATE INDEX legacy_order_token_idx ON shop.legacy_order (contract_address, token_id);
 -- An owner's orders, newest first (/v1/orders?owner=, the activity orders leg).
 CREATE INDEX legacy_order_seller_idx ON shop.legacy_order (seller, created_at DESC);
