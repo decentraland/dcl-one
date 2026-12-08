@@ -12,7 +12,7 @@ import {
   GeneralFavorites,
   GeneralMapPin,
   GeneralPublic,
-  GeneralVerified
+  GeneralVerifiedOutline
 } from '../../../foundations/icons'
 
 import styles from './ProfilePlaces.module.css'
@@ -61,7 +61,7 @@ export function PlacesOwnerEmpty({
       title={OWNER_EMPTY_TITLE}
       subtitle="My Places shows the spaces you own or manage in Decentraland. The easiest way to start is with a NAME, which unlocks your own World."
       actions={
-        <Button href={getNameHref} size="lg" leadingIcon={<GeneralVerified size={20} />}>
+        <Button href={getNameHref} size="lg" leadingIcon={<GeneralVerifiedOutline size={20} />}>
           Get a name
         </Button>
       }
@@ -145,7 +145,7 @@ export function ProfilePlaces({
       <div {...panel}>
         <StatusLine state={state} />
         {state.kind === 'error' ? <div className={styles.errorAction}>{state.action}</div> : null}
-        {state.kind === 'empty' ? state.children : null}
+        {state.kind === 'empty' ? <div className={styles.empty}>{state.children}</div> : null}
         {state.kind === 'list' ? (
           <ul className={styles.grid}>
             {state.cards.map(({ id, ...card }) => (

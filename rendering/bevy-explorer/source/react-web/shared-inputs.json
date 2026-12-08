@@ -9313,6 +9313,10 @@
           "kind": "regular"
         },
         {
+          "name": "profileEmpty.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "reveal-tab.test.ts",
           "kind": "regular"
         },
@@ -19706,11 +19710,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
-      "sha256": "8dc9de1dad39820ab9e508aef214abc183df18e2943797f20e9b2e19839878dd"
+      "sha256": "dfcd585109e5910c95edcf9aa1f1f09a7748d4d4eb818a6173965fca37567ec6"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
-      "sha256": "405c342f0bb3e017cbe45e09626fb44fa27de0b314ff353538c6586e96801503"
+      "sha256": "173b6e3e07f02f4edb1a0754548a9663660049ef47e0991db78e79e6db1b81a7"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileReferrals.module.css",
@@ -19722,11 +19726,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "823fde7218ec30972bf3d32ecfb88536f72521450cc037373207c8a6c337ad95"
+      "sha256": "1d5b9ecebc7a01c2b91151b84cf43b24204865dd14aea54012ca6780db1186f1"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "7c0ccb035b4b77c19ce9fed187f5395b2b6cf571384d48c63a51e8744bafc150"
+      "sha256": "94c889f7181fb561e5029602bbef423aebd798eb735d94fafed2ddaa73300c54"
     },
     {
       "path": "library/ui/apps/sites/profile/reveal-tab.ts",
