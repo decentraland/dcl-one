@@ -16673,7 +16673,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "d847cfb87e3c442185468f50962515caac7ccbddc1b2a1c6f7933e6a89cdc8c4"
+      "sha256": "10c9308a4c7d2bb339d2b341660fc185125259227f3867f981fc2be2409eca8a"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -16785,7 +16785,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sound/uiSounds.ts",
-      "sha256": "f23d1f3e1c6858746d98ef6303d6e04068b710a4445cd1394abdab7847ab0b73"
+      "sha256": "9f4ee47c5904a47360b44b84eba17c0ed33b29ea92f50517b07e8d015166c8db"
     },
     {
       "path": "library/ui/apps/hud/features/sound/usePanelSounds.test.tsx",
@@ -17625,7 +17625,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
-      "sha256": "b9e9ebb215635700fd76235c38ced7608bead07bb045e3a1a0913a2c5ed261dd"
+      "sha256": "f93a8f73968bac7e9dd40623728dcd395ae980ba3f58385329cb1805ece0dc21"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/voiceChat.test.tsx",

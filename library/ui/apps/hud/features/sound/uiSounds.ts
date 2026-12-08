@@ -90,16 +90,28 @@ export function changeSound(target: EventTarget | null): UiSound | null {
 export function uiSoundHandlers(play: (sound: UiSound) => void): {
   onClickCapture: (e: React.MouseEvent) => void
   onPointerOverCapture: (e: React.PointerEvent) => void
+  onPointerOutCapture: (e: React.PointerEvent) => void
   onChangeCapture: (e: React.FormEvent) => void
 } {
   const sound = (s: UiSound | null): void => {
     if (s != null) play(s)
   }
+  // The control the pointer is on. What a control shows may change under a still pointer (a tab
+  // that swaps its icon once selected), and the browser then reports the pointer over the new
+  // content: that is not coming onto the control again.
+  let over: Element | null = null
   return {
     onClickCapture: (e) => sound(clickSound(e.target)),
-    // a touch has no hover: its press is the only sound
     onPointerOverCapture: (e) => {
-      if (e.pointerType !== 'touch') sound(hoverSound(e.target, e.relatedTarget))
+      const control = e.target instanceof Element ? e.target.closest(CONTROLS) : null
+      const stayed = control === over
+      over = control
+      // a touch has no hover: its press is the only sound
+      if (!stayed && e.pointerType !== 'touch') sound(hoverSound(e.target, e.relatedTarget))
+    },
+    // out of the page altogether: coming back onto the same control is coming onto it
+    onPointerOutCapture: (e) => {
+      if (e.relatedTarget == null) over = null
     },
     onChangeCapture: (e) => sound(changeSound(e.target))
   }

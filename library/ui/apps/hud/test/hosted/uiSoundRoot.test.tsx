@@ -82,6 +82,31 @@ describe('HUD sound root', () => {
     expect(played()).toEqual(['buttonPress'])
   })
 
+  it('what a control shows changing under a still pointer is not coming onto it again', () => {
+    const played = sounding(
+      <>
+        <button type="button" aria-label="Map">
+          <span data-testid="icon" />
+        </button>
+        <p>World</p>
+      </>
+    )
+    const button = screen.getByRole('button')
+    fireEvent.pointerOver(screen.getByTestId('icon'))
+    expect(played()).toEqual(['buttonHover'])
+    // the browser reports the pointer over the content that replaced the icon, coming from nowhere
+    fireEvent.pointerOver(button, { relatedTarget: null })
+    expect(played()).toEqual([])
+    // off the button and back is coming onto it
+    fireEvent.pointerOver(screen.getByText('World'))
+    fireEvent.pointerOver(button)
+    expect(played()).toEqual(['buttonHover'])
+    // and so is out of the page and back
+    fireEvent.pointerOut(button, { relatedTarget: null })
+    fireEvent.pointerOver(button)
+    expect(played()).toEqual(['buttonHover'])
+  })
+
   it('a silenced subtree stays silent', async () => {
     const played = sounding(
       <div data-ui-sound="off">
@@ -111,19 +136,20 @@ describe('HUD sounds reaching the engine', () => {
     expect(sounds(driver)).toEqual(['buttonPress'])
   })
 
-  it('a highlight and a slider step repeat no faster than they can be heard; a press always sounds', () => {
+  it('a slider step repeats no faster than it can be heard; a highlight and a press always sound', () => {
     let now = 1_000
     vi.spyOn(Date, 'now').mockImplementation(() => now)
     const h = renderSession()
-    for (let i = 0; i < 5; i++) {
+    // a drag's steps, and the pointer crossing a row of buttons, 10 ms apart
+    for (let i = 0; i < 3; i++) {
       now += 10
-      act(() => h.session().playSound('buttonHover'))
       act(() => h.session().playSound('sliderStep'))
+      act(() => h.session().playSound('buttonHover'))
       act(() => h.session().playSound('buttonPress'))
     }
-    expect(sounds(h.driver)).toEqual(['buttonHover', 'sliderStep', 'buttonPress', 'buttonPress', 'buttonPress', 'buttonPress', 'buttonPress'])
+    expect(sounds(h.driver)).toEqual(['sliderStep', 'buttonHover', 'buttonPress', 'buttonHover', 'buttonPress', 'buttonHover', 'buttonPress'])
     now += 100
-    act(() => h.session().playSound('buttonHover'))
-    expect(sounds(h.driver).filter((s) => s === 'buttonHover')).toHaveLength(2)
+    act(() => h.session().playSound('sliderStep'))
+    expect(sounds(h.driver).filter((s) => s === 'sliderStep')).toHaveLength(2)
   })
 })

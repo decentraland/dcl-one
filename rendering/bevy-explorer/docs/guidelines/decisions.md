@@ -1082,8 +1082,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - One press clip serves the generic press and the tab's: unity-explorer's two are the same
     sound in two sample formats. The tab's has no pitch variation, as there.
   - An emote slot highlights with the buttons' pitch range (0.05); unity-explorer gives it 0.069.
-  - A highlight and a slider step repeat at most every 100 ms, so a list scrolling under the
-    pointer or a fast drag does not restart the clip; unity-explorer has no floor.
+  - A slider step repeats at most every 100 ms, so a fast drag does not restart the clip on
+    every value; unity-explorer has no floor.
   - A menu's toggle row or a dropdown option taken from the keyboard is silent: no click reaches
     the rule. A button pressed from the keyboard sounds.
   - The sign-in screens are silent until the bridge scene, which plays the clips, is running.

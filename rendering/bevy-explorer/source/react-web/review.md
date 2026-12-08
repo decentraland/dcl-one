@@ -806,7 +806,9 @@ The HUD's controls and surfaces sound through one place each, and the page only 
   `emoteWheelClose`, the friends panel `friendsOpen` and `friendsClose`. They follow the
   session's state, so a key sounds as the button does.
 - **The session** (`playUiSound` in `useEngineSession.ts`) drops a sound from before the bridge
-  scene answers, and lets `buttonHover`, `sliderStep` and `chatInput` repeat at most every 100 ms.
+  scene answers, and lets `sliderStep` and `chatInput` repeat at most every 100 ms. A highlight
+  has no such floor: the pointer crossing the rail sounds every button. What a control shows
+  changing under a still pointer (a selected page's icon) is not a second highlight.
 - Not sounded: a toggle row or a dropdown option taken from the keyboard (no click reaches the
   page's root), links, and the mock bridge (`?mock=1` drops `playUiSound`), so hearing a sound
   needs the engine.
