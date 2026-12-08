@@ -61,6 +61,7 @@ export function SearchField({
       label={label}
       role={role}
       placeholder={placeholder}
+      data-ui-sound="typing"
       autoComplete={undefined}
       value={v}
       onValueChange={setValue}

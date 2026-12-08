@@ -196,3 +196,47 @@ describe('backpack page clicks', () => {
     expect(screen.queryByRole('button', { name: 'Cool Hat' })).not.toBeInTheDocument()
   })
 })
+
+// The EQUIP and UNEQUIP buttons sound by their names, under the HUD's sound root (uiSoundRoot.test).
+describe('backpack sounds', () => {
+  function renderSounding(initialTab: 'wearables' | 'emotes'): () => string[] {
+    const session = fakeSession()
+    const backpack: BackpackState = {
+      ...session.backpack,
+      open: true,
+      list: [wearable(), wearable({ urn: 'urn:worn', name: 'Worn Hat', equipped: true })],
+      equip: vi.fn(),
+      preview: vi.fn()
+    }
+    const emotes = { ...session.emotes, list: [WAVE, { urn: 'urn:clap', name: 'Clap' }] }
+    render(
+      <SessionProvider value={session}>
+        <BackpackPage backpack={backpack} emotes={emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} initialTab={initialTab} />
+      </SessionProvider>
+    )
+    return () => {
+      const sounds = vi.mocked(session.playSound).mock.calls.map((c) => c[0] as string)
+      vi.mocked(session.playSound).mockClear()
+      return sounds
+    }
+  }
+
+  it('a double click that puts a wearable on sounds it; one on a worn item does not', async () => {
+    const played = renderSounding('wearables')
+    await userEvent.dblClick(screen.getByRole('button', { name: 'Cool Hat' }))
+    expect(played()).toEqual(['backpackEquip'])
+    await userEvent.dblClick(screen.getByRole('button', { name: 'Worn Hat' }))
+    expect(played()).toEqual([])
+  })
+
+  it('an emote put in a slot by a double click or by its key sounds; one already in a slot does not on a double click', async () => {
+    const played = renderSounding('emotes')
+    await userEvent.dblClick(screen.getByRole('button', { name: 'Clap' }))
+    expect(played()).toEqual(['backpackEquip'])
+    await userEvent.dblClick(screen.getByRole('button', { name: 'Wave' }))
+    expect(played()).toEqual([])
+    await userEvent.hover(screen.getByRole('button', { name: 'Clap' }))
+    await userEvent.keyboard('3')
+    expect(played()).toEqual(['backpackEquip'])
+  })
+})

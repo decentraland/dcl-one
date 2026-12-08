@@ -1071,7 +1071,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   each TRY AGAIN the player confirms. Closing on the confirm step reports nothing, since no
   transfer started; closing before the wallet signed reports `canceled_gift`. The shell cannot
   reach analytics, so it tells the HUD how each transfer went and the HUD reports it. The sent and
-  received popups play unity-explorer's gift sound; its sound for the gift toast is not ported.
+  received popups play unity-explorer's gift sound, and the gift toast its own.
 - **The HUD's controls sound by what they are, not one by one.** A rule on the HUD's root
   (`library/ui/apps/hud/features/sound/uiSounds.ts`) gives every button a highlight and a press,
   a button named "Close…" or "Dismiss…" the softer press, a tab its own press, a switch its on
@@ -1090,8 +1090,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The full-screen pages share one opening and one closing sound, from the first page opening
     to the last closing; going between pages is the page list's tab press alone.
   - The debug panel's controls and the scene editor's are silent.
-  - Not ported: the backpack's equip and unequip sounds, the map's hover, click and zoom sounds,
-    the notification toasts' sounds and the search fields' typing sound.
+  - A button named "Equip" or "Unequip…" sounds the item going on or coming off, wherever it
+    is; unity-explorer assigns those clips to the backpack's buttons. A double click that puts
+    an item on presses the card twice before the item sounds; unity-explorer's second click
+    plays the equip clip alone. Selecting an emote slot presses as a button; unity-explorer
+    plays the equip clip there.
+  - The map's click sounds on a marker and on a click that picks a parcel; unity-explorer plays
+    it on every click on the map. The zoom buttons highlight as buttons.
+  - A search field sounds as its text changes, at most every 100 ms. unity-explorer plays the
+    same clip as the field takes the focus, on Enter and on its clear button; here the first
+    two are silent and the clear button presses as a button.
+  - A notification's toast sounds as it shows, a friend request, an accepted one, a badge, a
+    completed Credits goal and a gift each with unity-explorer's clip. Friends coming online
+    within 100 ms of each other sound once.
+  - Not ported: the backpack's own highlight and press clips for its items and slots (they
+    sound as buttons), and its outfit save and delete clips.
 - **The gift tile's corner glyph is the generic one.** The shell's "Preparing Gift for" tile shows
   the marketplace index's item category (wearable or emote), not the item's own.
 - **The Credits balance shows on `/play` only, and not for a guest.** The lobby's top bar and the

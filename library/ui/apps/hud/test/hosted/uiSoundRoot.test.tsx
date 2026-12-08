@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { UiSoundRoot } from '../../features/sound/UiSoundRoot'
+import { SearchField, WearableCard } from '../../design'
 import { PopupHost, resetPopups, showConfirm } from '../../design/popups'
 import { FakeDriver, renderSession } from '../harness'
 
@@ -74,6 +75,27 @@ describe('HUD sound root', () => {
     expect(played()).toEqual(['sliderStep'])
   })
 
+  it('a search field sounds as its text changes, and its clear button presses', async () => {
+    const played = sounding(<SearchField placeholder="Search item" clearable />)
+    await userEvent.type(screen.getByRole('textbox', { name: 'Search item' }), 'hat')
+    expect(played()).toEqual(['searchInput', 'searchInput', 'searchInput'])
+    await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    expect(played()).toEqual(['buttonHover', 'buttonPress'])
+  })
+
+  it("an item card presses, and its EQUIP and UNEQUIP sound the item going on and coming off", async () => {
+    const card = (equipped: boolean): React.JSX.Element => <WearableCard name="Cool Hat" rarity="rare" equipped={equipped} onEquip={() => undefined} />
+    const played = sounding(card(false))
+    fireEvent.click(screen.getByRole('button', { name: 'Cool Hat' }))
+    expect(played()).toEqual(['buttonPress'])
+    fireEvent.click(screen.getByRole('button', { name: 'EQUIP' }))
+    expect(played()).toEqual(['backpackEquip'])
+    cleanup()
+    const playedOn = sounding(card(true))
+    fireEvent.click(screen.getByRole('button', { name: 'UNEQUIP' }))
+    expect(playedOn()).toEqual(['backpackUnequip'])
+  })
+
   it('a touch presses without a highlight', () => {
     const played = sounding(<button type="button">Jump in</button>)
     const button = screen.getByRole('button')
@@ -134,6 +156,32 @@ describe('HUD sounds reaching the engine', () => {
     ready = true
     act(() => h.session().playSound('buttonPress'))
     expect(sounds(driver)).toEqual(['buttonPress'])
+  })
+
+  it('a friend coming online sounds with their toast, once for several arriving together', () => {
+    let now = 1_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const h = renderSession()
+    act(() => h.driver.emit({ kind: 'friendOnline', address: '0x' + '1'.repeat(40) }))
+    act(() => h.driver.emit({ kind: 'friendOnline', address: '0x' + '2'.repeat(40) }))
+    expect(sounds(h.driver)).toEqual(['toastFriendOnline'])
+    now += 100
+    act(() => h.driver.emit({ kind: 'friendOnline', address: '0x' + '3'.repeat(40) }))
+    expect(sounds(h.driver)).toEqual(['toastFriendOnline', 'toastFriendOnline'])
+  })
+
+  it('typing in a search field repeats no faster than it can be heard', () => {
+    let now = 1_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const h = renderSession()
+    for (let i = 0; i < 3; i++) {
+      now += 10
+      act(() => h.session().playSound('searchInput'))
+    }
+    expect(sounds(h.driver)).toEqual(['searchInput'])
+    now += 100
+    act(() => h.session().playSound('searchInput'))
+    expect(sounds(h.driver)).toEqual(['searchInput', 'searchInput'])
   })
 
   it('a slider step repeats no faster than it can be heard; a highlight and a press always sound', () => {

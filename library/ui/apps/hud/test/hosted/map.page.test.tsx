@@ -15,6 +15,8 @@ import { MapPage } from '../../features/map/MapPage'
 import { MARKER_ART } from '../../features/map/mapArt'
 import chromeStyles from '../../features/map/MapChrome.module.css'
 import type { MapState, TravelOutcome } from '../../features/session/useEngineSession'
+import { SessionProvider } from '../../features/session/SessionContext'
+import { UiSoundRoot } from '../../features/sound/UiSoundRoot'
 import { fakeProfileState, fakeSession } from '../harness'
 
 const host = vi.hoisted(() => ({
@@ -855,5 +857,79 @@ describe('map panel', () => {
     expect(screen.getByRole('button', { name: 'Expand panel' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Expand panel' }))
     expect(screen.getByRole('button', { name: 'Collapse panel' })).toBeInTheDocument()
+  })
+})
+
+describe('map sounds', () => {
+  /** The map under the HUD's sound root, as the HUD mounts it; returns the sounds played since last asked. */
+  function renderSounding(): () => string[] {
+    const session = fakeSession()
+    const map: MapState = { ...session.map, open: true }
+    render(
+      <SessionProvider value={session}>
+        <UiSoundRoot play={session.playSound}>
+          <MapPage map={map} minimap={session.minimap} profile={fakeProfileState()} gallery={session.gallery} onNavigate={vi.fn()} />
+        </UiSoundRoot>
+      </SessionProvider>
+    )
+    return () => {
+      const sounds = vi.mocked(session.playSound).mock.calls.map((c) => c[0] as string)
+      vi.mocked(session.playSound).mockClear()
+      return sounds
+    }
+  }
+
+  it('a zoom step sounds in or out, from its button or the wheel, and a zoom that does not happen is silent', async () => {
+    serve()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const played = renderSounding()
+    const settle = async (): Promise<void> => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400)
+      })
+    }
+    const zoomIn = screen.getByRole('button', { name: 'Zoom in' })
+    await userEvent.hover(zoomIn)
+    expect(played()).toEqual(['buttonHover'])
+    fireEvent.click(zoomIn)
+    expect(played()).toEqual(['mapZoomIn'])
+    // the step is still running: this press zooms nothing
+    fireEvent.click(zoomIn)
+    expect(played()).toEqual([])
+    await settle()
+    fireEvent.wheel(view(), { deltaY: 100 })
+    expect(played()).toEqual(['mapZoomOut'])
+    await settle()
+    for (let i = 0; i < 3; i++) {
+      fireEvent.wheel(view(), { deltaY: -100 })
+      await settle()
+    }
+    played()
+    // at the closest view the wheel zooms no further
+    expect(zoomIn).toBeDisabled()
+    fireEvent.wheel(view(), { deltaY: -100 })
+    expect(played()).toEqual([])
+    vi.useRealTimers()
+  })
+
+  it("a marker highlights and clicks with the map's sounds, and so does a click on a parcel", async () => {
+    fixMapPublicReads({ pois: [{ x: 0, y: 0 }], peers: [] })
+    serve({ places: [PLAZA] })
+    const played = renderSounding()
+    const plaza = await within(view()).findByRole('button', { name: 'Genesis Plaza' })
+    played()
+    await userEvent.hover(plaza)
+    expect(played()).toEqual(['mapHover'])
+    fireEvent.click(plaza)
+    expect(played()).toEqual(['mapClick'])
+    fireEvent.click(view(), { clientX: 960 + 9.5 * 7.372, clientY: 505 + 5.5 * 7.372 })
+    expect(played()).toEqual(['mapClick'])
+  })
+
+  it('typing in the search field sounds', async () => {
+    serve()
+    const played = renderSounding()
+    await userEvent.type(screen.getByRole('textbox', { name: 'Search' }), 'pl')
+    expect(played().filter((s) => s === 'searchInput')).toHaveLength(2)
   })
 })

@@ -823,30 +823,54 @@ The HUD's controls and surfaces sound through one place each, and the page only 
   (`buttonClose`); a tab plays `tabSelect`, and nothing while it is the selected one; a switch or
   checkbox plays `toggleOn` or `toggleOff` and has no highlight; a button with
   `aria-haspopup="menu"` plays `contextMenuOpen`; a dropdown's field and options press without a
-  highlight; a slider plays `sliderStep` as it moves. A disabled control is silent.
+  highlight; a slider plays `sliderStep` as it moves. A button named "Equip" plays `backpackEquip`
+  and one named "Unequip…" `backpackUnequip` (the backpack's item cards, slots and outfits). A
+  disabled control is silent.
 - **A control that needs another sound** says so with `data-ui-sound`: `soft`, `press` (no
   highlight, for a dense grid), `tab` (a button that selects a page, as the menu's page list),
-  `menu` (a button that opens a menu and has no `aria-haspopup`), or `off`, which silences it and
-  everything under it (the debug panel's controls, the scene editor's home, an empty emote slot).
-  A new control needs nothing unless one of these applies; a new close button needs an accessible
-  name that begins with "Close" or "Dismiss", or `soft`.
+  `menu` (a button that opens a menu and has no `aria-haspopup`), `map` (the map's markers and the
+  minimap: `mapHover` and `mapClick`), `hover` (a highlight alone, where the feature plays the
+  press: the map's zoom buttons), or `off`, which silences it and everything under it (the debug
+  panel's controls, the scene editor's home, an empty emote slot). A new control needs nothing
+  unless one of these applies; a new close button needs an accessible name that begins with
+  "Close" or "Dismiss", or `soft`.
+- **Search fields** carry `data-ui-sound="typing"` (`design/SearchField.tsx` and the map's search
+  bar) and play `searchInput` as their text changes. A new search field built on `SearchField`
+  has it already.
+- **The backpack** (`features/backpack/BackpackPage.tsx`) plays `backpackEquip` itself where no
+  button does: a double click on an item or an emote that puts it on, and an emote put in a slot
+  by its number key.
+- **The map** plays `mapClick` for a click that picks a parcel (`features/map/MapCanvas.tsx`) and
+  `mapZoomIn` or `mapZoomOut` as a zoom step starts (`useMapCamera`'s `onZoom`), from the buttons
+  or the wheel; a zoom refused at either end, or while a step runs, is silent.
+- **Toasts**: a notification's toast plays its sound once as it shows
+  (`toastSound` in `features/notifications/NotificationToast.tsx`): a friend request
+  `toastFriendRequest`, an accepted one `toastFriendAccepted`, a badge or a completed Credits goal
+  `toastReward`, a gift `toastGift`; the others are silent. A friend coming online plays
+  `toastFriendOnline` with their toast.
 - **Surfaces** (`features/sound/usePanelSounds.ts`): the full-screen pages play `menuOpen` as the
   first opens and `menuClose` as the last closes, the emotes wheel `emoteWheelOpen` and
   `emoteWheelClose`, the friends panel `friendsOpen` and `friendsClose`. They follow the
   session's state, so a key sounds as the button does.
 - **The session** (`playUiSound` in `useEngineSession.ts`) drops a sound from before the bridge
-  scene answers, and lets `sliderStep` and `chatInput` repeat at most every 100 ms. A highlight
+  scene answers, and lets `sliderStep`, `chatInput`, `searchInput` and `toastFriendOnline` repeat
+  at most every 100 ms. A highlight
   has no such floor: the pointer crossing the rail sounds every button. What a control shows
   changing under a still pointer (a selected page's icon) is not a second highlight.
 - Not sounded: a toggle row or a dropdown option taken from the keyboard (no click reaches the
   page's root), links, and the mock bridge (`?mock=1` drops `playUiSound`), so hearing a sound
   needs the engine.
 - Tests: `library/ui/apps/hud/features/sound/*.test.ts*`,
-  `library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx`, `chat.clicks.test.tsx`;
+  `library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx`, `chat.clicks.test.tsx`,
+  `backpack.clicks.test.tsx`, `map.page.test.tsx`, `notifications.toast.test.tsx`;
   `src/test/bridgeUiSound.test.ts` (every sound has its clip in the scene's content).
 - By ear, with the engine: cross and click the rail's buttons, open a page and change page from
   its list, close it, switch a tab and a toggle in Settings, drag a volume slider, open the emotes
-  wheel and the friends panel, open a friend's ⋮ menu, close a popup. Each sounds once.
+  wheel and the friends panel, open a friend's ⋮ menu, close a popup. In the backpack equip and
+  unequip an item from its card, by a double click and from its slot, and type in the search
+  field. On the map cross and click a marker, click a parcel, zoom with the buttons and the wheel
+  to both ends. Receive a friend request, a gift and a badge, and have a friend come online. Each
+  sounds once.
 
 ## Credits
 

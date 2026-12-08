@@ -65,8 +65,10 @@ export function MapPage({
   onNavigate: (page: string) => void
 }): React.JSX.Element | null {
   const open = map.open || compact != null
-  const camera = useMapCamera()
-  const fetchSatelliteTile = useOptionalSession()?.fetchSatelliteTile
+  const session = useOptionalSession()
+  const playSound = session?.playSound
+  const camera = useMapCamera((zoomIn) => playSound?.(zoomIn ? 'mapZoomIn' : 'mapZoomOut'))
+  const fetchSatelliteTile = session?.fetchSatelliteTile
   const layers = useSyncExternalStore(mapLayers.subscribe, mapLayers.getSnapshot)
   const nav = useMemo(() => new Navmap(), [])
   const snap = useSyncExternalStore(nav.subscribe, nav.getSnapshot)

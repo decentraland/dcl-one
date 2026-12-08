@@ -7,6 +7,7 @@
 import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, Tooltip } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
+import { useOptionalSession } from '../session/SessionContext'
 import { Chip, ColorPicker, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirm, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
 import allIcon from '../../assets/category-icons/all.png'
 import arrowLeftIcon from '../../assets/backpack/icon-arrow-left.webp'
@@ -366,6 +367,9 @@ export function BackpackPage({
     emotes.equip(slot, urn)
     playOnPreview(urn)
   }, [emotes.equip, playOnPreview])
+  // The EQUIP and UNEQUIP buttons sound by their names (../sound/uiSounds). An item put on by a
+  // double click or a key has no button to sound it.
+  const playSound = useOptionalSession()?.playSound
   // Filter & sort (client-side, on the loaded catalog).
   const [showFilter, setShowFilter] = useState(false)
   const [sortKey, setSortKey] = useState<SortKey>('newest')
@@ -397,10 +401,11 @@ export function BackpackPage({
       if (!/^[0-9]$/.test(e.key) || isEditableTarget(e.target)) return
       e.preventDefault()
       equipEmote(Number(e.key), hoveredEmote)
+      playSound?.('backpackEquip')
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [backpack.open, tab, hoveredEmote, equipEmote])
+  }, [backpack.open, tab, hoveredEmote, equipEmote, playSound])
 
   // The detail panel's art for every rarity, fetched ahead so a picked item's panel shows with its text.
   useEffect(() => {
@@ -790,7 +795,11 @@ export function BackpackPage({
                           unequippable={!REQUIRED_CATEGORIES.has(w.category)}
                           categoryIcon={<CategoryIcon category={w.category} size={16} />}
                           onClick={() => select(w)}
-                          onDoubleClick={() => { if (!w.equipped && isCompatible(w, backpack.bodyShape)) toggleEquip(w) }}
+                          onDoubleClick={() => {
+                            if (w.equipped || !isCompatible(w, backpack.bodyShape)) return
+                            toggleEquip(w)
+                            playSound?.('backpackEquip')
+                          }}
                           onEquip={() => toggleEquip(w)}
                         />
                       ))}
@@ -858,7 +867,11 @@ export function BackpackPage({
                           selected={selected != null && 'urn' in selected && selected.urn === e.urn}
                           categoryIcon={<MaskIcon src={emotesIcon} size={16} />}
                           onClick={() => selectEmote(e)}
-                          onDoubleClick={() => { if (e.slot == null) equipEmote(emoteSlot, e.urn) }}
+                          onDoubleClick={() => {
+                            if (e.slot != null) return
+                            equipEmote(emoteSlot, e.urn)
+                            playSound?.('backpackEquip')
+                          }}
                           onEquip={() => (e.slot != null ? emotes.equip(e.slot, '') : equipEmote(emoteSlot, e.urn))}
                           onHoverChange={(on) => setHoveredEmote((h) => (on ? e.urn : h === e.urn ? null : h))}
                         />

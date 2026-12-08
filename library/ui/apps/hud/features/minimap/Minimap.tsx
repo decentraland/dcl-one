@@ -465,6 +465,7 @@ export const Minimap = memo(function Minimap({
             className={cameraStyle ? `${styles.map} ${cameraReady ? styles.cutout : styles.covered}` : styles.map}
             onClick={map.toggle}
             aria-label="Open map"
+            data-ui-sound="map"
           >
             <div className={styles.rotor}>
               <div className={styles.layer}>
