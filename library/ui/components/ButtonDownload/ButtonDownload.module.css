@@ -77,6 +77,11 @@
     --download-gap: var(--dcl-space-12);
     --download-padding: var(--dcl-space-48);
     --download-radius: var(--dcl-radius-lg);
+    --download-mark: 32px;
+  }
+
+  /* Figma draws the Epic Games mark at 24px in xl; every other size matches the primary marks. */
+  .root[data-variant='secondary'].xl {
     --download-mark: 24px;
   }
 
