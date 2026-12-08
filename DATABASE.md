@@ -61,6 +61,13 @@ the data and its operations.
    row touched) to what the table's `WITH (…)` declares; any other storage
    parameter is refused. `catalyst schema status` does not compare storage
    parameters, the upgrade test does.
+   A step that only adds columns (`ALTER TABLE [IF EXISTS] t ADD COLUMN IF
+   NOT EXISTS …`, one action or several) takes no lock when every column is
+   already there, or when its table is absent under `IF EXISTS`. Otherwise
+   it waits at most 5 s for its table's lock, as a `SET UNLOGGED` step does,
+   and then puts back the session's own `lock_timeout`. Past that wait
+   `migrate` fails with lock_not_available (55P03) and records nothing, so
+   running it again applies the step.
    A changed body of a hash-named function (`content.deploy_entity_<hash>`,
    `content.unpublish_scene_<hash>`, `social.world_authorization_started_<hash>`,
    `social.world_secret_refund_<hash>`, the `explore.*_<hash>` functions the
@@ -90,7 +97,8 @@ the data and its operations.
      is held for the commit alone.
    - each attempt waits at most 5 s for the lock (`lock_timeout`, rolled back
      to a savepoint), 6 attempts 5 s apart. The log names the sessions
-     holding the table.
+     holding the table. The statements after the trigger wait with the
+     session's own `lock_timeout` again.
    - a run that never gets the lock fails and applies nothing, and the next
      run tries again. A write waits one attempt at most, never the whole of a
      long writer (an anti-wraparound vacuum, a bulk load).
@@ -1899,6 +1907,15 @@ It does not depend on statistics for `content.local_entities`, which autovacuum
 never analyzes at its size. Each scan of the pointer index also reads that
 index's pending list, which is bounded by `gin_pending_list_limit` (4 MB by
 default). Measurements are in METRICS.md, "Snapshot outdated probe".
+
+The generator's schedule is kept in `content.system_properties`, key
+`snapshot_pass_completed_at`: epoch ms on the database clock, raised with
+`GREATEST` at the end of each pass that saw windows and never lowered. A process
+that has run no pass reads it once, by primary key. When it is under one interval
+old and every saved window's file is in the store (one stat per window), that
+process's first pass waits out the rest of the interval. During a rolling deploy
+an older binary ignores the key and passes at its start, as before; it never
+writes the key. Measurements are in METRICS.md, "Snapshot pass at a restart".
 
 **Migration 0024 does not support a rolling deployment from a pre-0024 binary,
 even when both binaries require schema version 3.** A pre-0024 binary treats any
@@ -5136,6 +5153,15 @@ its expiry, because its credit can still be spent on chain until then. Two
 first requests for one draft therefore reserve once, and a request whose own
 row was bound to a later call is answered from that pledge rather than
 refused.
+
+A publication pledge's `expires_at` is `CREDITS_PUBLICATION_TTL_SECONDS`
+(1800 by default) past its creation, not the purchase credits'
+`CREDITS_TTL_SECONDS`, and the call it co-signs expires no later. The app
+signs its call for 15 minutes, so every retry less than 15 minutes after the
+first finds the pledge expiring after its new call and takes it: one row, one
+hold. An abandoned attempt keeps its charge in the hold until the sweep reads
+its expiry, up to 30 minutes by default
+([ADR](docs/adr/2026-12-07-publication-credit-window.md)).
 
 The relay reads the row by primary key before it relays a `useCredits` whose
 call is `createCollection` (`publication::guard_relayed`): one `EXISTS` over
@@ -8887,6 +8913,57 @@ respectively. The item rank and count use that evidence with the existing
 mint rules. Ethereum uses its full legacy order leg. The selected page
 gets complete listing fields in the same snapshot.
 
+**V1 legacy listings from the Account listing rows.** On mainnet, while the
+Account listing rows serve and have this binary's shape (`rows_version`; see
+the Account on-sale rows under
+[Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)),
+a v1 read takes its legacy listings from `shop.account_listing_token`
+instead of `shop.legacy_order`. The price prefix, the listing rank and the
+full book do not run then.
+- **The source.** A row stands for its seller's latest legacy order on the
+  token (`shop.nft_order`), as on `/v1/nfts`: its expiry, price and creation
+  time. The book holds every live order. So a token with live orders on two
+  marketplaces counts twice from the book and once from the rows. On the dev
+  database each side matches the other: every live open `nft_order` row is
+  an open `legacy_order` row with the same token, price, seller, expiry and
+  creation time, and the reverse (1,226 Ethereum and 71,650 Polygon orders).
+  No token there had two live orders.
+- **Mode changes.** The same request can count such a token once while the
+  rows serve and twice while the book answers: before a build, during a
+  rebuild, while a network is recomputed, or while older rows are reshaped.
+- **Liveness.** A row counts as the book's ownership proof counts its order:
+  - the seller owns the token (`owner_match`);
+  - its transfer block and its latest transfer event are at or below the
+    published fold;
+  - its contract owes no refold and waits on no backfill;
+  - its expiry is past the request clock.
+
+  Items resolve as from the book: the key's item ID on Polygon, and the
+  collection URN with the key's wearable ID on Ethereum v1.
+- **A page that sorts or filters on listings** runs one probe:
+  - one sequential scan of the table, aggregated per catalogue key and
+    joined to the items;
+  - the contracts that owe a refold or wait on a backfill come from one list
+    per statement, the one the Account pages read, not from a lookup per
+    key;
+  - Polygon's keys (about 2,000 collections on the dev database) join their
+    collections in one hash join. A fence (`OFFSET 0`) keeps the planner from
+    probing them one by one, which read 3 buffers a key. Ethereum's few keys
+    probe their collection by its key and resolve the item by URN;
+  - ranked by the book page's own `WHERE` and `ORDER BY`, cut to the window;
+  - with the total of the ranked items, also for a window past the last one.
+
+  The probe keeps only the columns the ranking reads, so the ranked set stays
+  in memory. The page statement then binds the window's keys and their
+  listing values, and reads items and collections for those rows only. Both
+  statements run on the catalogue's REPEATABLE READ snapshot.
+- **An item-ordered page** (no listing sort and no listing filter) reads its
+  items' rows only: Polygon's through `account_listing_token_item`, and
+  Ethereum's by contract through `account_listing_token_key`.
+- **Otherwise** the read takes the book and counts
+  `catalyst_account_listing_exact_reads_total{page="catalog"}` with the
+  reason.
+
 V2 combines the legacy counts and prices with backed v3 resales. A v3
 resale needs published NFT ownership even when the legacy book is withheld.
 Polygon mainnet uses the folded item ID without the collection publication.
@@ -11701,7 +11778,7 @@ a static-live v3 offer leg on a token. It holds:
 - whether the seller owns the page row;
 - the mint time and the catalogue key;
 - the facts of the v3 backing proof: the transfer blocks of the sent asset's NFT row, or of its LAND right on a LAND or Estate registry;
-- the legacy order's expiry;
+- the legacy order's expiry, and its price and creation time (seconds), from the same `shop.nft_order` row;
 - the latest v3 expiry, exact;
 - upper bounds over the offers' start time, verdict block, excluding-event block, mirror flag and venues.
 
@@ -11709,6 +11786,22 @@ An offer row is one received leg of a public NFT order with a numeric token,
 an open uncancelled verdict on a watched venue, its expiry, start time,
 verdict block and newest excluding event. No row holds a clock, a cursor or a
 global flag.
+
+**Row shape.** `shop.account_listing_state.rows_version` is the shape of the
+built epoch's token rows. `ROWS_VERSION` is the shape this binary reads.
+- **Shape 1** adds the legacy order's price and creation time
+  (`legacy_price`, `legacy_created_at`). The row trigger
+  `account_listing_token_legacy_order` sets them on every write of
+  `legacy_expires_ms`, from the same `shop.nft_order` row on the same
+  snapshot. Only the refresh writes that column, and it names it on every
+  insert and update.
+- The transaction that finishes a build records the binary's shape.
+- The catalogue reads the rows only at its shape (fallback reason
+  `rows_version`). The Account pages read none of these columns, and keep
+  serving at any shape. A test lists the readers of these columns.
+- **Any change to what the refresh writes in a token row bumps
+  `ROWS_VERSION`.** The build job then reshapes the older rows (Operations,
+  step 4) instead of rebuilding them.
 
 **The reader**, on the request snapshot:
 1. A first statement reads the cursors, the index bumps, the flagged contracts and the catalogue keys the catalogue lacks.
@@ -11747,7 +11840,13 @@ of a cold call is about 0.33 s: the scalars, the hydration of the keys, the
 handler's other reads and the response. That is what a cold Account call
 took with its page statement at 1 ms. So the request reaches 1 s cold at
 about 5,000 pages (40 MB), 1.7 times today's size. Watch the table's
-`relpages` and the cold first call of `/v1/nfts?isOnSale=true`. Past that,
+`relpages` and the cold first call of `/v1/nfts?isOnSale=true`. The
+catalogue's legacy-listing probe (V1 legacy listings, under
+[Collections index](#collections-index)) scans the same table, so the same
+trigger covers it; its signal is the cold first call of the emote catalogue
+sorted by cheapest. The legacy price and creation time
+widen each row by about 8%, so once the older rows are reshaped the table
+holds about 3,050–3,150 pages, not 2,904. Past that,
 an index in page order over the owned rows would let the page stop at its
 window, but the total would still count every row on sale. As with any new
 index, plan every reader of the table with and without it first.
@@ -11833,10 +11932,16 @@ measured window, its parts and the exact reader's latency during it are in
 - `catalyst_account_listing_overflows{network,reason}`: cumulative overflows by `captures` or `collections`.
 - Both are gauges, read from the database by whichever replica holds the recompute job's lease, before and after each run's passes, also when a pass fails: a network whose passes keep failing shows its age rising.
 - A replica that loses the lease keeps its last values until it restarts, so alert on `max by (network)`, or together with `dcl_job_last_success_timestamp_seconds{worker="account-listings-recompute"}`.
-- `catalyst_account_listing_exact_reads_total{reason,page}` counts the pages that the exact reader answered, by reason: `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`. The `page` label is `account` (an owner's) or `listed` (every seller's). Each is also logged at debug level, with its latency.
+- `catalyst_account_listing_exact_reads_total{reason,page}` counts the reads that the exact reader answered, by reason:
+  - `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`, on every page;
+  - `signers`, on every seller's page only: more signers with an index bump than `LISTED_SIGNER_CAP`;
+  - `rows_version`, on the catalogue only: the built rows are of an older shape.
+
+  The `page` label is `account` (an owner's), `listed` (every seller's) or `catalog` (a v1 catalogue read of the legacy listings). Each is also logged at debug level, with its latency.
 - Info logs cover:
   - a pass's start (network, d), a settle that waits more than five seconds, its end (keys, pages, settle and enumeration time, elapsed), and a superseded pass;
   - a build's start, enumeration, pages and end;
+  - a reshape's enumeration (keys, from and to shape) and end (pages, elapsed), and a reshape that a running build skipped;
   - parity, serving and stops.
 
 **Operations.** The index role runs it on a mainnet catalogue. Every ten minutes a leased job, under `ACCOUNT_LISTINGS`, does the following:
@@ -11853,6 +11958,13 @@ measured window, its parts and the exact reader's latency during it are in
    - `off` stops capture and serving (`shop.account_listing_stop()`), and installs nothing.
 
    A rebuild stops serving first. Rows not yet served are compared before they are served: for the three sellers with the most listed tokens, and up to six sellers picked at random from the open legacy orders and v3 NFT orders, the first page, its total and its v3 orders are read by both readers on one repeatable-read snapshot. Any difference is logged, and the rows stay unserved; the next pass compares again. It is a smoke check: nine sellers catch a systematic difference, not a single stale key, and do not prove the rows exact.
+
+4. **Reshapes** the built rows when their `rows_version` is below the binary's, after the serve step, whether they are served or not:
+   - under the build lock (a running build makes it skip, for a later run), a settle, then one enumeration of the keys of the older rows (a legacy expiry without its price) into `shop.account_listing_todo` under scope `reshape`;
+   - pages at a build's cadence that recompute those keys in their commit phase, as bounded maintenance under the writers' identities, like a pass;
+   - a finish that records the shape only while the epoch is still the built one, its list is empty and no older row is left. Otherwise, as after an interruption, the next run enumerates again.
+
+   The Account pages keep serving throughout. Only the catalogue reads the book until the finish.
 
 The operator commands do the same steps by hand, without the comparison:
 - `catalyst shop account-listings-build` prints the epoch.

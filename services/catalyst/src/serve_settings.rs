@@ -96,6 +96,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         usage_replay_from_block: config.shop.credits_usage_replay_from_block,
         usage_stop_block: config.shop.credits_usage_stop_block,
         credit_ttl_seconds: config.shop.credits_ttl_seconds,
+        credit_publication_ttl_seconds: config.shop.credits_publication_ttl_seconds,
         credit_cap_headroom_pct: config.shop.credits_cap_headroom_pct,
         credit_buffer_bps: config.shop.credits_oracle_buffer_bps,
         credits_revoker_key: non_empty(&config.shop.credits_revoker_key),

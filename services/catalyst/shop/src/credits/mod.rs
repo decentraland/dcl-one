@@ -273,6 +273,8 @@ pub struct RawSettings {
     pub usage_stop_block: Option<u64>,
     /// `CREDITS_TTL_SECONDS` (300): how long a signed credit stays spendable (upstream `USD_CREDIT_TTL_SECONDS`).
     pub credit_ttl_seconds: u64,
+    /// `CREDITS_PUBLICATION_TTL_SECONDS` (1800): how long a publication credit stays spendable, and so the furthest its co-signed call may expire.
+    pub credit_publication_ttl_seconds: u64,
     /// `CREDITS_CAP_HEADROOM_PCT` (100): the signed value over the quoted MANA need, 100..=150 (upstream `USD_CREDIT_CAP_HEADROOM_PCT`).
     pub credit_cap_headroom_pct: u32,
     /// `CREDITS_ORACLE_BUFFER_BPS` (200): the oracle buffer inside the sizing, at most 1000 (upstream `USD_CREDIT_BUFFER_BPS`).
@@ -338,6 +340,7 @@ impl Default for RawSettings {
             usage_replay_from_block: None,
             usage_stop_block: None,
             credit_ttl_seconds: batch::DEFAULT_TTL_SECONDS,
+            credit_publication_ttl_seconds: publication::DEFAULT_TTL_SECONDS,
             credit_cap_headroom_pct: batch::DEFAULT_CAP_HEADROOM_PCT,
             credit_buffer_bps: batch::DEFAULT_ORACLE_BUFFER_BPS,
             credits_revoker_key: None,
@@ -406,6 +409,7 @@ pub struct Settings {
     /// Which MANA top-up transfers are credited (`handlers::topup`).
     pub topup: handlers::topup::TopupPolicy,
     pub credit_ttl_seconds: u64,
+    pub credit_publication_ttl_seconds: u64,
     pub credit_cap_headroom_pct: u32,
     pub credit_buffer_bps: u32,
     pub credits_revoker_key: Option<String>,
@@ -599,6 +603,9 @@ impl Settings {
         if !(30..=3600).contains(&raw.credit_ttl_seconds) {
             anyhow::bail!("CREDITS_TTL_SECONDS must be between 30 and 3600");
         }
+        if !(30..=3600).contains(&raw.credit_publication_ttl_seconds) {
+            anyhow::bail!("CREDITS_PUBLICATION_TTL_SECONDS must be between 30 and 3600");
+        }
         let credits_revoker_key = non_empty(raw.credits_revoker_key);
         if credits_revoker_key.is_some() && !usage.is_configured() {
             tracing::warn!(
@@ -718,6 +725,7 @@ impl Settings {
                 min_confirmations: raw.topup_min_confirmations,
             },
             credit_ttl_seconds: raw.credit_ttl_seconds,
+            credit_publication_ttl_seconds: raw.credit_publication_ttl_seconds,
             credit_cap_headroom_pct: raw.credit_cap_headroom_pct,
             credit_buffer_bps: raw.credit_buffer_bps,
             credits_revoker_key,
@@ -1524,6 +1532,39 @@ mod schema_tests {
             Settings::parse(RawSettings::default()).is_ok(),
             "off by default, so mainnet parses"
         );
+    }
+
+    #[test]
+    fn a_publication_credit_lives_its_own_bounded_ttl() {
+        let defaults = Settings::parse(RawSettings::default()).unwrap();
+        assert_eq!(
+            (
+                defaults.credit_ttl_seconds,
+                defaults.credit_publication_ttl_seconds
+            ),
+            (300, 1800)
+        );
+        for ttl in [29, 3601] {
+            let err = Settings::parse(RawSettings {
+                credit_publication_ttl_seconds: ttl,
+                ..RawSettings::default()
+            })
+            .err()
+            .expect("out of bounds")
+            .to_string();
+            assert!(
+                err.contains("CREDITS_PUBLICATION_TTL_SECONDS"),
+                "{ttl}: {err}"
+            );
+        }
+        for ttl in [30, 3600] {
+            let parsed = Settings::parse(RawSettings {
+                credit_publication_ttl_seconds: ttl,
+                ..RawSettings::default()
+            })
+            .unwrap();
+            assert_eq!(parsed.credit_publication_ttl_seconds, ttl);
+        }
     }
 
     #[test]

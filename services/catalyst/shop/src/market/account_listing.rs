@@ -79,6 +79,14 @@ fn constants() -> Constants {
     }
 }
 
+/// The shape of the token rows this binary reads (`rows_version`): 1 adds
+/// each row's legacy order price and creation time (`legacy_price`,
+/// `legacy_created_ms`), which the catalogue reads. Any change to what the
+/// refresh writes in a token row bumps it: the build job's reshape then
+/// rewrites the older rows, and the readers of the new columns read live
+/// until it ends ([`catalog_mode`]).
+pub(super) const ROWS_VERSION: i32 = 1;
+
 /// The exact reader remains available before the first build, during a
 /// rebuild, before an activation and after a rollback.
 pub(super) enum Mode {
@@ -89,9 +97,31 @@ pub(super) enum Mode {
 
 /// Whether the rows serve a page read at `instant` on this snapshot.
 pub(super) async fn mode(conn: &mut PgConnection, instant: DateTime<Utc>) -> sqlx::Result<Mode> {
+    Ok(mode_and_shape(conn, instant).await?.0)
+}
+
+/// Whether the rows serve the catalogue's legacy listings, read at `instant`
+/// on this snapshot: as [`mode`], and only once the built epoch's rows have
+/// this binary's shape ([`ROWS_VERSION`]); until then `rows_version`.
+pub(super) async fn catalog_mode(
+    conn: &mut PgConnection,
+    instant: DateTime<Utc>,
+) -> sqlx::Result<Mode> {
+    Ok(match mode_and_shape(conn, instant).await? {
+        (Mode::Serving(epoch), Some(shape)) if shape >= ROWS_VERSION => Mode::Serving(epoch),
+        (Mode::Serving(_), _) => Mode::Exact("rows_version"),
+        (exact, _) => exact,
+    })
+}
+
+/// [`mode`], with the built epoch's `rows_version`, from one statement.
+async fn mode_and_shape(
+    conn: &mut PgConnection,
+    instant: DateTime<Utc>,
+) -> sqlx::Result<(Mode, Option<i32>)> {
     let row = sqlx::query(
-        "SELECT s.built, s.serving, s.held, s.epoch, s.registrar, s.land_registry, s.estate_registry, s.land_backed,
-                s.eth_chain, s.matic_chain,
+        "SELECT s.built, s.serving, s.held, s.epoch, s.rows_version, s.registrar, s.land_registry, s.estate_registry,
+                s.land_backed, s.eth_chain, s.matic_chain,
                 (SELECT coalesce(array_agg(format('%s|%s|%s|%s|%s', v.network, v.chain_id, v.address, v.requires_digest::text, v.bit)
                                  ORDER BY v.bit), '{}') FROM shop.account_listing_venue v) AS venues,
                 (SELECT p.before FROM shop.account_listing_pruned p WHERE p.singleton) AS pruned_before,
@@ -101,34 +131,36 @@ pub(super) async fn mode(conn: &mut PgConnection, instant: DateTime<Utc>) -> sql
     .fetch_optional(&mut *conn)
     .await?;
     let Some(row) = row else {
-        return Ok(Mode::Exact("pre_cutover"));
+        return Ok((Mode::Exact("pre_cutover"), None));
     };
+    let shape = row.get::<Option<i32>, _>("rows_version");
+    let exact = |reason| Ok((Mode::Exact(reason), shape));
     if !row.get::<bool, _>("built") {
-        return Ok(Mode::Exact("pre_cutover"));
+        return exact("pre_cutover");
     }
     if !constants_current(&row) {
-        return Ok(Mode::Exact("configuration_cutover"));
+        return exact("configuration_cutover");
     }
     if !row.get::<bool, _>("serving") {
-        return Ok(Mode::Exact(if row.get::<bool, _>("held") {
+        return exact(if row.get::<bool, _>("held") {
             "rollback"
         } else {
             "not_activated"
-        }));
+        });
     }
     // A source transaction past the commit phase's bounds left a network's
     // rows stale until the recompute job's pass ends. The page merges both
     // networks, so either one sends it to the exact reader.
     if row.get::<bool, _>("dirty") {
-        return Ok(Mode::Exact("network_recompute"));
+        return exact("network_recompute");
     }
     // Rows expired by the watermark may be gone: an older page clock reads
     // the exact page. The detail instant is never older than the page clock.
     let pruned: Option<NaiveDateTime> = row.get("pruned_before");
     if pruned.is_some_and(|before| page_clock(instant) < before) {
-        return Ok(Mode::Exact("pruned_clock"));
+        return exact("pruned_clock");
     }
-    Ok(Mode::Serving(row.get("epoch")))
+    Ok((Mode::Serving(row.get("epoch")), shape))
 }
 
 /// Whether the state row's constants (from [`mode`]'s query) are this
@@ -257,14 +289,7 @@ fn scalars_sql(now: &str, seller: &str, venue: &str, signers: bool) -> String {
                 coalesce(te.caught_up, false) AS c_eth, coalesce(tm.caught_up, false) AS c_matic,
                 lf.folded_block AS land_fold,
                 {b_eth} AS b_eth, {b_matic} AS b_matic, {b_eth_venue} AS b_eth_venue,
-                -- `refold_owed OR backfill pending`, one partial index per arm.
-                (SELECT coalesce(array_agg(w.network || ':' || w.contract_address), '{{}}') FROM (
-                   SELECT f.network, f.contract_address FROM shop.nft_contract f
-                   WHERE f.network IN ('ethereum', 'matic') AND f.backfill_from_block IS NOT NULL
-                     AND (f.refold_owed OR ({backfill}))
-                   UNION ALL
-                   SELECT f.network, f.contract_address FROM shop.nft_contract f
-                   WHERE f.network IN ('ethereum', 'matic') AND f.refold_owed AND f.backfill_from_block IS NULL) w) AS flagged,
+                {flagged} AS flagged,
                 (SELECT coalesce(array_agg(m.item_key), '{{}}') FROM shop.account_listing_missing m) AS missing{signers}
          FROM (SELECT 1) one
          LEFT JOIN LATERAL (SELECT c.folded_block FROM shop.chain_cursor c
@@ -284,12 +309,30 @@ fn scalars_sql(now: &str, seller: &str, venue: &str, signers: bool) -> String {
         b_eth = bumps("ethereum", "te", seller),
         b_matic = bumps("matic", "tm", seller),
         b_eth_venue = bumps("ethereum", "te", venue),
-        backfill = super::nft_index::BACKFILL_PENDING_SQL,
+        flagged = flagged_contracts_sql(),
         land_network = LAND_MAINNET.network,
         land = LAND_MAINNET.land_registry,
         estate = LAND_MAINNET.estate_registry,
         window = READY_WINDOW.num_seconds(),
         skew = MAX_CLOCK_SKEW.num_seconds(),
+    )
+}
+
+/// The contracts whose NFT rows owe a refold or wait on a backfill, as
+/// `network:contract` text: one read per statement (`refold_owed OR backfill
+/// pending`, one partial index per arm). The account pages and the
+/// catalogue's legacy listings from these rows refuse those contracts' rows
+/// alike.
+pub(super) fn flagged_contracts_sql() -> String {
+    format!(
+        "(SELECT coalesce(array_agg(w.network || ':' || w.contract_address), '{{}}') FROM (
+           SELECT f.network, f.contract_address FROM shop.nft_contract f
+           WHERE f.network IN ('ethereum', 'matic') AND f.backfill_from_block IS NOT NULL
+             AND (f.refold_owed OR ({backfill}))
+           UNION ALL
+           SELECT f.network, f.contract_address FROM shop.nft_contract f
+           WHERE f.network IN ('ethereum', 'matic') AND f.refold_owed AND f.backfill_from_block IS NULL) w)",
+        backfill = super::nft_index::BACKFILL_PENDING_SQL,
     )
 }
 
@@ -1045,17 +1088,30 @@ pub async fn build(pool: &PgPool) -> Result<i64> {
     .await
     .context("an Account listing build page")?;
     let (nets, dirty): (Vec<String>, Vec<i64>) = stamped.into_iter().unzip();
+    // Every row of a finished build was written under the token row trigger,
+    // so its epoch's rows have this binary's shape: recorded in the
+    // transaction that marks it built.
+    let mut tx = pool.begin().await?;
     let finished: bool =
         sqlx::query_scalar("SELECT shop.account_listing_build_finish($1, $2, $3, $4)")
             .bind(build_id)
             .bind(epoch)
             .bind(&nets)
             .bind(&dirty)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await?;
     if !finished {
         bail!("the Account listing build {build_id} was superseded");
     }
+    sqlx::query(
+        "UPDATE shop.account_listing_state SET rows_version = $3 WHERE singleton AND build_id = $1 AND epoch = $2",
+    )
+    .bind(build_id)
+    .bind(epoch)
+    .bind(ROWS_VERSION)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     tracing::info!(epoch, keys, pages, "Account listings: build pages done");
     Ok(epoch)
 }
@@ -1367,7 +1423,83 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
             }
         }
     }
+    // Served or not, the built rows take this binary's shape.
+    let started = Instant::now();
+    if let Some(pages) = reshape(pool, epoch).await? {
+        tracing::info!(
+            epoch,
+            pages,
+            elapsed_s = started.elapsed().as_secs(),
+            rows_version = ROWS_VERSION,
+            "Account listings: reshape finished"
+        );
+    }
     Ok(())
+}
+
+/// Give the built rows of `epoch` this binary's shape ([`ROWS_VERSION`])
+/// without a rebuild, while every page keeps serving: under the build lock (a
+/// running build skips it), a settle, one enumeration of the keys of the
+/// older rows, then pages at a build's cadence ([`run_pages`]) that recompute
+/// them in their commit phase, and the finish that records the shape. Only
+/// the catalogue's reads wait on it ([`catalog_mode`]). Returns the pages, or
+/// `None` when the rows already had the shape or a build holds the lock.
+/// Interrupted, or finished while an older row is left (a page past the
+/// commit phase's bounds, recomputed by the network's pass), the next run
+/// enumerates again.
+async fn reshape(pool: &PgPool, epoch: i64) -> Result<Option<u64>> {
+    let shape: Option<i32> = sqlx::query_scalar(
+        "SELECT rows_version FROM shop.account_listing_state WHERE singleton AND built AND epoch = $1",
+    )
+    .bind(epoch)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    if shape.is_some_and(|shape| shape >= ROWS_VERSION) {
+        return Ok(None);
+    }
+    // Detached, as in `build`: a cancelled reshape drops its session lock.
+    let mut lock = pool.acquire().await?.detach();
+    let locked: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
+    )
+    .fetch_one(&mut lock)
+    .await?;
+    if !locked {
+        tracing::info!(
+            epoch,
+            "Account listings: reshape skipped, a build is running"
+        );
+        return Ok(None);
+    }
+    settle(pool, "reshape").await?;
+    let keys: i64 = sqlx::query_scalar("SELECT shop.account_listing_reshape_enumerate($1)")
+        .bind(epoch)
+        .fetch_one(pool)
+        .await
+        .context("enumerating the Account listing reshape")?;
+    tracing::info!(epoch, keys, from = ?shape, to = ROWS_VERSION, "Account listings: reshape enumerated");
+    let pages = run_pages(pool, |conn| {
+        Box::pin(async move {
+            sqlx::query_scalar("SELECT shop.account_listing_reshape_page($1, $2)")
+                .bind(epoch)
+                .bind(PAGE_KEYS)
+                .fetch_one(conn)
+                .await
+        })
+    })
+    .await
+    .context("an Account listing reshape page")?;
+    let finished: bool = sqlx::query_scalar("SELECT shop.account_listing_reshape_finish($1, $2)")
+        .bind(epoch)
+        .bind(ROWS_VERSION)
+        .fetch_one(pool)
+        .await?;
+    ensure!(
+        finished,
+        "the Account listing reshape of epoch {epoch} left older rows or was superseded; a later run retries"
+    );
+    Ok(Some(pages))
 }
 
 /// Sellers [`parity`] always reads: the most listed tokens in the rows.
