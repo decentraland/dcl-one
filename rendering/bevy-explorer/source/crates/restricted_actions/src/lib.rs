@@ -29,7 +29,9 @@ use bevy_console::{ConsoleCommand, ConsoleResponder, PrintConsoleLine};
 use bevy_dui::{DuiEntityCommandsExt, DuiProps, DuiRegistry};
 use collectibles::wearables::WearableUrn;
 use common::{
+    dynamics::PLAYER_COLLIDER_RADIUS,
     feature_flags::{FeatureFlags, FlagsSource},
+    partition::vec3_to_parcel,
     profile::SerializedProfile,
     rpc::{
         EntityDefinitionResponse, PortableLocation, RPCSendableMessage, ReadFileResponse, RpcCall,
@@ -39,8 +41,8 @@ use common::{
     sets::SceneSets,
     structs::{
         server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, PermissionType,
-        PlayerAddress, PlayerTeleported, PreviewCommand, PreviewMode, PrimaryCamera, PrimaryUser,
-        SceneMeta, StartupScene, StartupScenes, ZOrder,
+        PlayerAddress, PlayerBounds, PlayerTeleported, PreviewCommand, PreviewMode, PrimaryCamera,
+        PrimaryUser, SceneMeta, StartupScene, StartupScenes, ZOrder,
     },
     util::{AsH160, TaskCompat, TaskExt, UrlLoopbackExt},
 };
@@ -272,6 +274,7 @@ pub fn handle_player_move_requests(
     mut movement_info: ResMut<AvatarMovementInfo>,
     mut teleport_events: EventWriter<PlayerTeleported>,
     time: Res<Time>,
+    bounds: Option<Res<PlayerBounds>>,
 ) {
     // Engine dispatch clock, matching RendererSceneContext::last_sent. Constant
     // within a frame, so a same-frame scene dispatch compares equal (and is treated
@@ -374,6 +377,33 @@ pub fn handle_player_move_requests(
             warn!("player move request from {scene_entity:?}: target is outside scene bounds");
             pending.send_fail();
             continue;
+        }
+
+        // a run held to its parcels (`--bounds`) keeps a scene larger than them from moving the
+        // player off them: a move lands clear of the walls, a timed one (avatar physics off)
+        // stays on the parcels all the way, and a walk heads for one of them
+        if let Some(bounds) = bounds.as_deref() {
+            let from = player
+                .get(player_entity)
+                .map(|(_, transform, _, _)| transform.translation)
+                .unwrap_or(world_target);
+            let held = match &pending {
+                PendingPlayerMove::Move { duration: None, .. } => {
+                    bounds.holds_path(world_target, world_target, PLAYER_COLLIDER_RADIUS)
+                }
+                PendingPlayerMove::Move { .. } => {
+                    bounds.holds_path(from, world_target, PLAYER_COLLIDER_RADIUS)
+                }
+                PendingPlayerMove::Walk { .. } => bounds.holds(vec3_to_parcel(world_target)),
+            };
+            if !held {
+                warn!(
+                    "player move request from {scene_entity:?}: {}",
+                    PlayerBounds::HELD
+                );
+                pending.send_fail();
+                continue;
+            }
         }
 
         apply_player_move(
@@ -734,6 +764,7 @@ fn change_realm(
     mut perms: Permission<ChangeRealmAction>,
     mut target: ResMut<RealmInitialLocation>,
     super_user: Query<(), With<SuperUserScene>>,
+    bounds: Option<Res<PlayerBounds>>,
 ) {
     for (scene, to, message, response) in
         events.read().filter_map(|ev| match (&ev.origin, &ev.call) {
@@ -748,6 +779,11 @@ fn change_realm(
             _ => None,
         })
     {
+        // a run held to its parcels (`--bounds`) stays in its realm, the HUD's own bridge scene aside
+        if bounds.is_some() && !super_user.contains(*scene) {
+            response.send(Err(PlayerBounds::HELD.to_owned()));
+            continue;
+        }
         perms.check(
             PermissionType::ChangeRealm,
             *scene,
@@ -3687,10 +3723,14 @@ mod signed_fetch_body_tests {
 mod player_move_tests {
     use std::{f32::consts::FRAC_PI_2, time::Duration};
 
+    use bevy::platform::collections::HashSet;
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use common::structs::{AppConfig, PermissionUsed, PrimaryPlayerRes};
+    use common::structs::{StartupScene, StartupScenes};
+    use dcl_component::transform_and_parent::DclTranslation;
+    use dcl_types::SceneId;
     use scene_runner::{
-        initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
+        initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
         permissions::PermissionManager,
     };
     use user_input::avatar_movement::FromConfig;
@@ -3791,6 +3831,152 @@ mod player_move_tests {
         let primary = app.world().get::<PrimaryCamera>(camera).unwrap();
         assert!((primary.yaw + FRAC_PI_2).abs() < 1e-5, "{}", primary.yaw);
         assert!(primary.pitch.abs() < 1e-5, "{}", primary.pitch);
+    }
+
+    /// [`app`] with a system scene on parcels 0,0 to 2,0 (based on 0,0), the player standing on
+    /// 0,0's middle, and a run held to `bounds`. Returns the app, the player and the scene.
+    fn held_scene(bounds: &[IVec2]) -> (App, Entity, Entity) {
+        let (mut app, player, _camera) = app();
+        let parcels = [IVec2::ZERO, IVec2::X, IVec2::new(2, 0)];
+        let context = RendererSceneContext::new(
+            SceneId::DUMMY,
+            "scene".to_owned(),
+            String::new(),
+            false,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            HashSet::from_iter(parcels),
+            vec![],
+            Default::default(),
+            vec![],
+            Entity::PLACEHOLDER,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        let scene = app.world_mut().spawn(context).id();
+        let mut pointers = ScenePointers::default();
+        pointers.set_realm(IVec2::splat(-1), IVec2::new(3, 1));
+        for parcel in parcels {
+            pointers.insert(
+                parcel,
+                PointerResult::Exists {
+                    hash: "scene".to_owned(),
+                    urn: None,
+                },
+            );
+        }
+        app.insert_resource(pointers);
+        app.world_mut()
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert("scene".to_owned(), scene);
+        // a system scene's moves need no permission
+        app.insert_resource(StartupScenes {
+            scenes: vec![StartupScene {
+                source: String::new(),
+                super_user: true,
+                preview: false,
+                hot_reload: None,
+                hash: Some("scene".to_owned()),
+                failed: false,
+                flagged: false,
+            }],
+        });
+        app.insert_resource(PlayerBounds(bounds.to_vec()));
+        let middle = Vec3::new(8.0, 0.0, -8.0);
+        *app.world_mut().get_mut::<Transform>(player).unwrap() =
+            Transform::from_translation(middle);
+        *app.world_mut().get_mut::<GlobalTransform>(player).unwrap() =
+            GlobalTransform::from_translation(middle);
+        app.update();
+        (app, player, scene)
+    }
+
+    /// The scene's request, in its own coordinates, and the frame that handles it.
+    fn scene_request(app: &mut App, scene: Entity, call: RpcCall) {
+        app.world_mut().send_event(RpcCallEvent {
+            origin: RpcOrigin::Scene {
+                entity: scene,
+                hash: "scene".into(),
+            },
+            call,
+        });
+        app.update();
+    }
+
+    fn scene_move(
+        app: &mut App,
+        scene: Entity,
+        to: [f32; 3],
+        duration: Option<f32>,
+    ) -> Option<bool> {
+        let (response, mut answer) = RpcResultSender::<bool>::channel();
+        scene_request(
+            app,
+            scene,
+            RpcCall::move_player(to, None, None, duration, Some(response)),
+        );
+        answer.poll_once().unwrap()
+    }
+
+    fn scene_walk(app: &mut App, scene: Entity, to: [f32; 3]) -> Option<bool> {
+        let (response, mut answer) = RpcResultSender::<bool>::channel();
+        scene_request(
+            app,
+            scene,
+            RpcCall::WalkPlayer {
+                to: DclTranslation(to).to_bevy_translation(),
+                stop_threshold: 1.0,
+                timeout: None,
+                response,
+            },
+        );
+        answer.poll_once().unwrap()
+    }
+
+    #[test]
+    fn a_scene_larger_than_the_bounds_cannot_move_the_player_off_them() {
+        // held to 0,0 and 2,0: the scene's 1,0 lies between them
+        let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
+        let start = Vec3::new(8.0, 0.0, -8.0);
+        let position = |app: &App| app.world().get::<Transform>(player).unwrap().translation;
+
+        // onto 1,0, at once or over time
+        assert_eq!(
+            scene_move(&mut app, scene, [24.0, 0.0, 8.0], None),
+            Some(false)
+        );
+        assert_eq!(
+            scene_move(&mut app, scene, [24.0, 0.0, 8.0], Some(1.0)),
+            Some(false)
+        );
+        // into 0,0's south wall, which reaches 0.25 m in
+        assert_eq!(
+            scene_move(&mut app, scene, [8.0, 0.0, 0.2], None),
+            Some(false)
+        );
+        // over 1,0 to 2,0, with avatar physics off on the way
+        assert_eq!(
+            scene_move(&mut app, scene, [40.0, 0.0, 8.0], Some(1.0)),
+            Some(false)
+        );
+        // walking to 1,0
+        assert_eq!(scene_walk(&mut app, scene, [24.0, 0.0, 8.0]), Some(false));
+        assert_eq!(position(&app), start);
+        assert!(app.world().get::<ActivePlayerMove>(player).is_none());
+
+        // walking within 0,0 heads off, and a move at once to 2,0 lands there
+        assert_eq!(scene_walk(&mut app, scene, [4.0, 0.0, 4.0]), None);
+        assert!(app.world().get::<ActivePlayerMove>(player).is_some());
+        assert_eq!(
+            scene_move(&mut app, scene, [40.0, 0.0, 8.0], None),
+            Some(true)
+        );
+        assert_eq!(position(&app), Vec3::new(40.0, 0.0, -8.0));
     }
 }
 

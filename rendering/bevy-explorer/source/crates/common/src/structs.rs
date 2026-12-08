@@ -2802,8 +2802,10 @@ pub enum ReturnedToWorld {
 pub struct WorldHold;
 
 /// The parcels the player is kept on (`--bounds` / `?bounds=`): invisible walls stand along the
-/// edges of the set (visuals::bounds), and a landing keeps clear of them
-/// (restricted_actions::teleport). Absent = no walls.
+/// edges of the set (visuals::bounds), a landing keeps clear of them, a landing outside the set
+/// moves to its first parcel, and a teleport to another parcel, a scene's realm change and a
+/// scene's move or walk that would leave the set are refused (restricted_actions). Absent = no
+/// walls.
 #[derive(Resource, Debug, Clone, PartialEq)]
 pub struct PlayerBounds(pub Vec<IVec2>);
 
@@ -2815,6 +2817,27 @@ impl PlayerBounds {
     pub const WALL_TOP: f32 = 10_000.0;
     /// Thin, so the walls of an estate's inner corner don't stand out of its outline.
     pub const WALL_HALF_THICKNESS: f32 = 0.25;
+    /// The answer to a request that would take the player off the set.
+    pub const HELD: &'static str = "the player is held to its parcels";
+    /// How far apart [`Self::holds_path`] looks along a move.
+    const PATH_STEP: f32 = 0.1;
+
+    /// Whether the parcel is one of the set.
+    pub fn holds(&self, parcel: IVec2) -> bool {
+        self.0.contains(&parcel)
+    }
+
+    /// Whether a straight move from `from` to `to` stays on the set, every 0.1 m of it on a parcel
+    /// of the set, and ends with a body `radius` wide clear of the walls: a timed move carries the
+    /// player through the walls, with avatar physics off.
+    pub fn holds_path(&self, from: Vec3, to: Vec3, radius: f32) -> bool {
+        let set: HashSet<IVec2> = self.0.iter().copied().collect();
+        let steps = ((to - from).xz().length() / Self::PATH_STEP).ceil() as u32;
+        (0..=steps).all(|i| {
+            let at = from.lerp(to, i as f32 / steps.max(1) as f32);
+            set.contains(&crate::partition::vec3_to_parcel(at))
+        }) && self.clear_of_walls(to, radius)
+    }
 
     /// The centre and half extents (bevy: x east, y up, z south) of one wall per parcel edge that
     /// no other parcel of the set shares. Parcel (x, y) spans x from 16x to 16(x + 1) and z from

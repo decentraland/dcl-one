@@ -99,33 +99,46 @@ describe("the LAND preview", () => {
 
 describe("Scene View", () => {
   const SCENE = "/play/?hud=0&position=12%2C-4&bounds=12%2C-4&guest=1";
-  /** A browser whose page is a phone, or wider. */
-  function screenIs(phone: boolean) {
-    stub(window, "matchMedia", (query: string) => ({ matches: phone && query.includes("max-width"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  /** A browser whose page matches the phone query's narrow screen, its low touch screen, or neither. */
+  function screenIs(phone: "narrow" | "low touch" | false) {
+    const matches = (query: string) =>
+      query.split(",").some((part) => (phone === "narrow" && part.includes("max-width: 600px")) || (phone === "low touch" && part.includes("max-height: 600px") && part.includes("pointer: coarse")));
+    stub(window, "matchMedia", (query: string) => ({ matches: matches(query), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  }
+  function preview(sceneHref: string | null) {
+    return (
+      <MemoryRouter>
+        <LandPreview tiles={tiles} parcels={[{ x: 12, y: -4 }]} estateId={null} chainId={1} name="Corner Lot" coordinates={{ x: 12, y: -4 }} jumpInHref="/play/?position=12,-4" sceneHref={sceneHref} />
+      </MemoryRouter>
+    );
   }
   async function renderWith(sceneHref: string | null) {
+    let rendered!: ReturnType<typeof render>;
     await act(async () => {
-      render(
-        <MemoryRouter>
-          <LandPreview tiles={tiles} parcels={[{ x: 12, y: -4 }]} estateId={null} chainId={1} name="Corner Lot" coordinates={{ x: 12, y: -4 }} jumpInHref="/play/?position=12,-4" sceneHref={sceneHref} />
-        </MemoryRouter>,
-      );
+      rendered = render(preview(sceneHref));
     });
+    return rendered;
   }
 
   it("loads the LAND in the Explorer only once chosen, and goes back to the map", async () => {
     screenIs(false);
     await renderWith(SCENE);
     expect(screen.queryByTestId("land-scene")).toBeNull();
-    const map = screen.getByRole("button", { name: "Map View" });
-    const scene = screen.getByRole("button", { name: "Scene View" });
-    expect(map).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("tablist", { name: "View" })).toBeInTheDocument();
+    const map = screen.getByRole("tab", { name: "Map View" });
+    const scene = screen.getByRole("tab", { name: "Scene View" });
+    expect(map).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", map.id);
+    expect(map).toHaveAttribute("aria-controls", screen.getByRole("tabpanel").id);
 
     fireEvent.click(scene);
     const frame = screen.getByTestId("land-scene");
     expect(frame).toHaveAttribute("src", SCENE);
     expect(frame).toHaveAttribute("title", "Corner Lot in Decentraland");
-    expect(scene).toHaveAttribute("aria-pressed", "true");
+    expect(scene).toHaveAttribute("aria-selected", "true");
+    expect(map).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", scene.id);
+    expect(screen.getByRole("tabpanel")).toContainElement(frame);
     expect(screen.queryByTestId("land-atlas")).toBeNull();
     // the Explorer has its own camera: no map zoom or way back, the coordinates and Jump In stay
     expect(screen.queryByRole("button", { name: "Zoom in" })).toBeNull();
@@ -133,19 +146,44 @@ describe("Scene View", () => {
     expect(screen.getByTestId("land-coordinates")).toHaveTextContent("12, -4");
     expect(screen.getByTestId("land-jump-in")).toBeInTheDocument();
 
-    fireEvent.click(map);
+    // the arrows move between the two, as in any tab list
+    fireEvent.keyDown(scene, { key: "ArrowLeft" });
+    expect(map).toHaveFocus();
     expect(screen.queryByTestId("land-scene")).toBeNull();
     expect(screen.getByTestId("land-atlas")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Zoom in" })).toBeInTheDocument();
+    fireEvent.keyDown(map, { key: "End" });
+    expect(screen.getByTestId("land-scene")).toBeInTheDocument();
+    fireEvent.click(map);
+    expect(screen.queryByTestId("land-scene")).toBeNull();
   });
 
-  it("keeps a phone, and a LAND with no scene to show, on the map", async () => {
-    screenIs(true);
-    await renderWith(SCENE);
-    expect(screen.queryByRole("group", { name: "View" })).toBeNull();
-    document.body.innerHTML = "";
+  it("opens another LAND on its map", async () => {
+    screenIs(false);
+    const { rerender } = await renderWith(SCENE);
+    fireEvent.click(screen.getByRole("tab", { name: "Scene View" }));
+    expect(screen.getByTestId("land-scene")).toBeInTheDocument();
+
+    const other = "/play/?hud=0&position=40%2C2&bounds=40%2C2&guest=1";
+    await act(async () => rerender(preview(other)));
+    expect(screen.queryByTestId("land-scene")).toBeNull();
+    expect(screen.getByRole("tab", { name: "Map View" })).toHaveAttribute("aria-selected", "true");
+    // the same LAND drawn again keeps the visitor's choice
+    fireEvent.click(screen.getByRole("tab", { name: "Scene View" }));
+    await act(async () => rerender(preview(other)));
+    expect(screen.getByTestId("land-scene")).toHaveAttribute("src", other);
+  });
+
+  it("keeps a phone, upright or sideways, and a LAND with no scene to show, on the map", async () => {
+    for (const phone of ["narrow", "low touch"] as const) {
+      screenIs(phone);
+      await renderWith(SCENE);
+      expect(screen.queryByRole("tablist", { name: "View" }), phone).toBeNull();
+      expect(screen.queryByRole("tabpanel"), phone).toBeNull();
+      document.body.innerHTML = "";
+    }
     screenIs(false);
     await renderWith(null);
-    expect(screen.queryByRole("group", { name: "View" })).toBeNull();
+    expect(screen.queryByRole("tablist", { name: "View" })).toBeNull();
   });
 });

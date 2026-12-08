@@ -20567,7 +20567,7 @@
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css",
-      "sha256": "b8cb412120e1925a5131d7748ee8b6b63e29a83c659fbc25f9dd84e42b305397"
+      "sha256": "7433c9e92c6247150c9b5307a13d120eb9870f0c1afc79305ebdb1a5ce88eb34"
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css.d.ts",
@@ -20575,11 +20575,11 @@
     },
     {
       "path": "library/ui/components/Tabs/Tabs.tsx",
-      "sha256": "344d61d20e1d7a94419c4c9f0354b5b1449c624c226ffc95270cc1663fe4aefe"
+      "sha256": "8bcd78c23c5f54339db8276ca24265b0934796d449d9237f8d9c8e5f443850db"
     },
     {
       "path": "library/ui/components/TabsBar/TabsBar.module.css",
-      "sha256": "9edc6e0ef9a15be14cd8f785b341372cc29bc0a3a4c7b6b10a26ec8f9c197590"
+      "sha256": "9d58305544a7b04b4e153659f69fa870b1365cd30fbc432f3aaccb4231912e9c"
     },
     {
       "path": "library/ui/components/TabsBar/TabsBar.module.css.d.ts",
@@ -20587,7 +20587,7 @@
     },
     {
       "path": "library/ui/components/TabsBar/TabsBar.tsx",
-      "sha256": "2c60cf6422dfadfd02ae76fe173dfb70576cf1125d952074e23c67009659dd16"
+      "sha256": "5c374c0b99008e0f1c31e14c8a9d6f90ed23c9dc692e8dcce1c2619bd1bd1168"
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",

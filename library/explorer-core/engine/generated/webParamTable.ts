@@ -270,7 +270,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "bounds",
     "kind": "string",
     "delivery": "launch",
-    "doc": "Keep the player on these parcels (a LAND or an estate): invisible walls stand along the edges of the set. Entries separated by `;`, each a parcel `x,y` or the rectangle of parcels between two corners `x1,y1,x2,y2`. For a page that shows one LAND, such as the web Shop's scene view; a link may set it, since it only holds the player back. Absent = no walls"
+    "doc": "Keep the player on these parcels (a LAND or an estate): invisible walls stand along the edges of the set, a landing anywhere else moves to its first parcel, and a teleport off it, a scene's realm change and a scene's move or walk off it are refused. Entries separated by `;`, each a parcel `x,y` or the rectangle of parcels between two corners `x1,y1,x2,y2`. For a page that shows one LAND, such as the web Shop's scene view; a link may set it, since it only holds the player back. Absent = no walls"
   },
   {
     "name": "sessionId",

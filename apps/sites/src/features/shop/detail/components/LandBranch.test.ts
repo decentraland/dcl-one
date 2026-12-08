@@ -3,7 +3,7 @@ import "../../test-setup";
 import { describe, expect, it } from "vitest";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
-import { boundsParam, sceneViewHref, withOpenOrder } from "./LandBranch";
+import { boundsParam, northWestOf, sceneViewHref, withOpenOrder } from "./LandBranch";
 import { tradeManaPrice } from "./LandTradeBuy";
 import type { Trade } from "../../market/lib/trades";
 
@@ -58,8 +58,8 @@ describe("tradeManaPrice", () => {
 });
 
 describe("sceneViewHref", () => {
-  it("frames the engine alone on the LAND's first parcel, walled in to all its parcels", () => {
-    const href = sceneViewHref([{ x: -37, y: -108 }, { x: -36, y: -108 }], true)!;
+  it("frames the engine alone on the LAND's north-west parcel, walled in to all its parcels", () => {
+    const href = sceneViewHref([{ x: -36, y: -108 }, { x: -37, y: -108 }], true)!;
     const url = new URL(href, "https://example.test");
     expect(url.pathname).toBe("/play/");
     expect(url.searchParams.get("hud")).toBe("0");
@@ -67,6 +67,11 @@ describe("sceneViewHref", () => {
     expect(url.searchParams.get("bounds")).toBe("-37,-108,-36,-108");
     // signed in: the Explorer reuses the stored sign-in, so the visitor's own avatar
     expect(url.searchParams.has("guest")).toBe(false);
+    // the northernmost row first, as the coordinates and Jump In name it, whatever the parcels' order
+    const estate = [{ x: 4, y: 1 }, { x: 5, y: 2 }, { x: 6, y: 2 }];
+    expect(new URL(sceneViewHref(estate, true)!, "https://example.test").searchParams.get("position")).toBe("5,2");
+    expect(northWestOf(estate)).toEqual({ x: 5, y: 2 });
+    expect(northWestOf([])).toBeNull();
   });
 
   it("enters as a guest without a sign-in, and frames nothing without parcels", () => {

@@ -2,11 +2,11 @@ pub(crate) mod diagnostics;
 
 use bevy::{
     ecs::{schedule::ScheduleConfigs, system::ScheduleSystem},
-    math::Vec3Swizzles,
     prelude::*,
 };
 use common::{
     dynamics::PLAYER_COLLIDER_RADIUS,
+    partition::vec3_to_parcel,
     rpc::{RpcCall, RpcCallEvent, RpcResultSender},
     runtime_analytics::{LoadingEvent, LoadingOrigin},
     structs::{
@@ -22,6 +22,7 @@ use scene_runner::{
         PARCEL_SIZE,
     },
     load_timing::scene_has_loaded,
+    parcel_to_vec3,
     permissions::Permission,
     renderer_context::RendererSceneContext,
     update_world::mesh_collider::SceneColliderData,
@@ -73,6 +74,7 @@ pub fn teleport_player(
     mut realm_target: ResMut<RealmInitialLocation>,
     super_user: Query<(), With<SuperUserScene>>,
     mut loading: EventWriter<LoadingEvent>,
+    bounds: Option<Res<PlayerBounds>>,
 ) {
     let mut actions: Vec<TeleportAction> = Vec::new();
 
@@ -99,6 +101,19 @@ pub fn teleport_player(
         {
             response.send(Err(spawn_point_name_too_long()));
             continue;
+        }
+        // a run held to its parcels (`--bounds`) teleports to none outside them, and no scene but
+        // the HUD's own bridge scene takes it to another realm
+        if let Some(bounds) = bounds.as_deref() {
+            let leaves = match (&realm, to) {
+                (Some(_), _) => scene.is_some_and(|scene| !super_user.contains(scene)),
+                (None, Some(parcel)) => !bounds.holds(parcel),
+                (None, None) => false,
+            };
+            if leaves {
+                response.send(Err(PlayerBounds::HELD.to_owned()));
+                continue;
+            }
         }
         let parcel = to.map(|to| format!("({},{})", to.x, to.y));
         let (ty, detail) = match (&realm, parcel) {
@@ -232,13 +247,6 @@ fn end_landing(commands: &mut Commands, player: Entity, out_of_world: &OutOfWorl
 /// The room a bounded landing leaves between the avatar and a wall, past the avatar's radius.
 const LANDING_ROOM: f32 = 0.1;
 
-/// The parcel a position stands on.
-fn parcel_of(position: Vec3) -> IVec2 {
-    (position.xz() * Vec2::new(1.0, -1.0) / PARCEL_SIZE)
-        .floor()
-        .as_ivec2()
-}
-
 /// The height of the scene's ground under `position`, looking down from 1000 m; 0 without ground.
 fn ground_height(colliders: Option<&mut SceneColliderData>, position: Vec3) -> f32 {
     let from = Vec3::new(position.x, 1000.0, position.z);
@@ -274,12 +282,21 @@ pub(crate) fn handle_out_of_world(
 
     debug!("out of world!");
 
+    let mut parcel = vec3_to_parcel(t.translation);
+    // a run held to its parcels (`--bounds`) lands on them: a landing anywhere else (a `position`
+    // outside them, a realm's spawn, a console teleport with a realm) moves to their first parcel
+    if let Some(bounds) = bounds.as_deref() {
+        if let (false, Some(&first)) = (bounds.holds(parcel), bounds.0.first()) {
+            debug!("{parcel} is outside the bounds, landing on {first}");
+            t.translation = parcel_to_vec3(first).with_y(t.translation.y);
+            parcel = first;
+        }
+    }
+
     if wallet.address().is_none() {
         debug!("waiting for connection");
         return;
     }
-
-    let parcel = parcel_of(t.translation);
 
     // the lookup a settling command (`/teleport --wait`) reads too, so both stop on the same parcels
     let hash = match pointers.admitted_hash(parcel, &bans) {
@@ -416,16 +433,15 @@ pub(crate) fn handle_out_of_world(
             // a run held to its parcels (`--bounds`) lands inside them, clear of their walls: a spawn
             // point outside them (a scene larger than the bounded LAND), or so near an edge that the
             // avatar would stand in a wall (and, inside it, walk out through it), gives way to the
-            // middle of the parcel asked for
+            // middle of the parcel landed on, which is one of them (above)
             if let Some(bounds) = bounds.as_deref() {
-                let fits = bounds.0.contains(&parcel_of(best_position))
-                    && bounds.clear_of_walls(best_position, PLAYER_COLLIDER_RADIUS + LANDING_ROOM);
-                if !fits && bounds.0.contains(&parcel) {
-                    let mut inside = Vec3::new(
-                        (parcel.x as f32 + 0.5) * PARCEL_SIZE,
-                        0.0,
-                        -(parcel.y as f32 + 0.5) * PARCEL_SIZE,
-                    );
+                let fits = bounds.holds_path(
+                    best_position,
+                    best_position,
+                    PLAYER_COLLIDER_RADIUS + LANDING_ROOM,
+                );
+                if !fits {
+                    let mut inside = parcel_to_vec3(parcel);
                     inside.y = ground_height(maybe_collider_data.as_deref_mut(), inside);
                     debug!("{best_position} is outside the bounds, landing at {inside}");
                     best_position = inside;
@@ -462,7 +478,7 @@ pub(crate) fn handle_out_of_world(
 
 #[cfg(test)]
 mod tests {
-    use bevy::math::DVec3;
+    use bevy::math::{DVec3, Vec3Swizzles};
     use bevy::{ecs::event::Events, ecs::system::RunSystemOnce, platform::collections::HashSet};
     use common::{
         rpc::RpcOrigin,
@@ -655,11 +671,7 @@ mod tests {
                 OutOfWorld {
                     spawn_point: spawn_point.map(str::to_owned),
                 },
-                Transform::from_xyz(
-                    (parcel.x as f32 + 0.5) * PARCEL_SIZE,
-                    0.0,
-                    -(parcel.y as f32 + 0.5) * PARCEL_SIZE,
-                ),
+                Transform::from_translation(parcel_to_vec3(parcel)),
             ))
             .id();
         (world, player)
@@ -731,6 +743,30 @@ mod tests {
         let a_and_b = [IVec2::ZERO, IVec2::X];
         let (mut world, player) =
             landing_on(IVec2::X, &a_and_b, None, Some((None, two_spawn_points())));
+        world.insert_resource(PlayerBounds(vec![IVec2::X]));
+
+        world.run_system_once(handle_out_of_world).unwrap();
+
+        assert!(!world.entity(player).contains::<OutOfWorld>());
+        assert_eq!(
+            world.entity(player).get::<Transform>().unwrap().translation,
+            Vec3::new(24.0, 0.0, -8.0)
+        );
+        assert_eq!(returned(&world), vec![ReturnedToWorld::SceneReady]);
+    }
+
+    #[test]
+    fn a_bounded_run_moves_a_landing_off_its_parcels_to_the_first_of_them() {
+        // a boot `position`, a realm's spawn or a console teleport with a realm left the player
+        // on -1,1, outside a run held to B (1,0): the landing moves to B, at its middle, as the
+        // scene's spawn point is in A
+        let a_and_b = [IVec2::ZERO, IVec2::X];
+        let (mut world, player) = landing_on(
+            IVec2::new(-1, 1),
+            &a_and_b,
+            None,
+            Some((None, two_spawn_points())),
+        );
         world.insert_resource(PlayerBounds(vec![IVec2::X]));
 
         world.run_system_once(handle_out_of_world).unwrap();
@@ -1142,6 +1178,11 @@ mod tests {
         super_user: bool,
         spawn_point: String,
     ) -> common::rpc::RpcResultReceiver<Result<(), String>> {
+        scene_teleport_to(app, super_user, IVec2::new(1, 1), None, Some(spawn_point))
+    }
+
+    /// A scene running in `app` on 0,0, as the HUD's bridge scene when `super_user`.
+    fn running_scene(app: &mut App, super_user: bool) -> Entity {
         let context = RendererSceneContext::new(
             SceneId::DUMMY,
             "scene".to_owned(),
@@ -1161,7 +1202,11 @@ mod tests {
             false,
             false,
         );
-        let scene = app.world_mut().spawn(context).id();
+        let mut scene = app.world_mut().spawn(context);
+        if super_user {
+            scene.insert(SuperUserScene);
+        }
+        let scene = scene.id();
         app.insert_resource(StartupScenes {
             scenes: vec![StartupScene {
                 source: String::new(),
@@ -1173,6 +1218,18 @@ mod tests {
                 flagged: false,
             }],
         });
+        scene
+    }
+
+    /// As [`scene_teleport`], to `to` in `realm`.
+    fn scene_teleport_to(
+        app: &mut App,
+        super_user: bool,
+        to: IVec2,
+        realm: Option<&str>,
+        spawn_point: Option<String>,
+    ) -> common::rpc::RpcResultReceiver<Result<(), String>> {
+        let scene = running_scene(app, super_user);
         let (response, answer) = RpcResultSender::channel();
         app.world_mut().send_event(RpcCallEvent {
             origin: RpcOrigin::Scene {
@@ -1180,14 +1237,126 @@ mod tests {
                 hash: "scene".into(),
             },
             call: RpcCall::TeleportPlayer {
-                to: Some(IVec2::new(1, 1)),
-                realm: None,
-                spawn_point: Some(spawn_point),
+                to: Some(to),
+                realm: realm.map(str::to_owned),
+                spawn_point,
                 response,
             },
         });
         app.update();
         answer
+    }
+
+    /// An engine teleport to `to` in `realm`, as the console's, the map's or a deep link's, and
+    /// what it is answered.
+    fn engine_teleport(
+        app: &mut App,
+        to: IVec2,
+        realm: Option<&str>,
+    ) -> common::rpc::RpcResultReceiver<Result<(), String>> {
+        let (response, answer) = RpcResultSender::channel();
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::TeleportPlayer {
+                to: Some(to),
+                realm: realm.map(str::to_owned),
+                spawn_point: None,
+                response,
+            }));
+        app.update();
+        answer
+    }
+
+    #[test]
+    fn a_bounded_run_refuses_a_teleport_off_its_parcels() {
+        let (mut app, player) = teleports();
+        app.insert_resource(PlayerBounds(vec![IVec2::ZERO, IVec2::X]));
+
+        // the console's, the map's or a deep link's, and a scene's, the HUD's included
+        let mut answers = vec![engine_teleport(&mut app, IVec2::new(5, 5), None)];
+        for super_user in [false, true] {
+            answers.push(scene_teleport_to(
+                &mut app,
+                super_user,
+                IVec2::new(2, 0),
+                None,
+                None,
+            ));
+        }
+        for mut answer in answers {
+            assert!(matches!(answer.try_recv(), Ok(Err(reason)) if reason == PlayerBounds::HELD));
+        }
+        assert_eq!(landing_spawn_point(&app, player), None);
+        assert!(app
+            .world()
+            .resource::<PermissionManager>()
+            .pending
+            .is_empty());
+        let position = app.world().entity(player).get::<Transform>().unwrap();
+        assert_eq!(position.translation, Vec3::ZERO);
+
+        // one of them lands as asked
+        let mut answer = engine_teleport(&mut app, IVec2::X, None);
+        assert!(matches!(answer.try_recv(), Ok(Ok(()))));
+        assert_eq!(landing_spawn_point(&app, player), Some(None));
+    }
+
+    #[test]
+    fn a_bounded_run_refuses_a_scenes_realm_change_but_not_the_huds_or_the_engines() {
+        let (mut app, _) = teleports();
+        app.insert_resource(PlayerBounds(vec![IVec2::ZERO]));
+
+        let mut answer =
+            scene_teleport_to(&mut app, false, IVec2::ZERO, Some("mana.dcl.eth"), None);
+        assert!(matches!(answer.try_recv(), Ok(Err(reason)) if reason == PlayerBounds::HELD));
+        assert!(app
+            .world()
+            .resource::<PermissionManager>()
+            .pending
+            .is_empty());
+        assert_eq!(realm_changes(&app), 0);
+
+        // the HUD's bridge scene, and the engine (a console teleport): their landing in the other
+        // realm moves to the bounds' first parcel
+        scene_teleport_to(&mut app, true, IVec2::new(9, 9), Some("mana.dcl.eth"), None);
+        assert_eq!(realm_changes(&app), 1);
+        engine_teleport(&mut app, IVec2::new(9, 9), Some("mana.dcl.eth"));
+        assert_eq!(realm_changes(&app), 2);
+    }
+
+    #[test]
+    fn a_bounded_run_refuses_a_scenes_change_realm_but_not_the_huds() {
+        let (mut app, _) = teleports();
+        app.add_systems(Update, crate::change_realm);
+        app.insert_resource(PlayerBounds(vec![IVec2::ZERO]));
+        let change_realm = |app: &mut App, super_user| {
+            let scene = running_scene(app, super_user);
+            let (response, answer) = RpcResultSender::channel();
+            app.world_mut().send_event(RpcCallEvent {
+                origin: RpcOrigin::Scene {
+                    entity: scene,
+                    hash: "scene".into(),
+                },
+                call: RpcCall::ChangeRealm {
+                    to: "mana.dcl.eth".to_owned(),
+                    message: None,
+                    response,
+                },
+            });
+            app.update();
+            answer
+        };
+
+        let mut answer = change_realm(&mut app, false);
+        assert!(matches!(answer.try_recv(), Ok(Err(reason)) if reason == PlayerBounds::HELD));
+        assert!(app
+            .world()
+            .resource::<PermissionManager>()
+            .pending
+            .is_empty());
+        assert_eq!(realm_changes(&app), 0);
+
+        change_realm(&mut app, true);
+        assert_eq!(realm_changes(&app), 1);
     }
 
     // The HUD's bridge scene asks through the scene API: its permission is granted without

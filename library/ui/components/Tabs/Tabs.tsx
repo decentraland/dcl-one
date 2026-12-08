@@ -14,8 +14,10 @@ type TabsBaseProps = {
   /**
    * `compact` uses a shorter desktop underline; `pill` is the rounded filter tab. `pillIcon` is the design system's
    * pill-icon-text (product=web, md): a 40px pill with `icon` before an upper-case label, white while selected.
+   * `segment` is one choice of a switch over a picture: a 28px pill in its TabsBar's dark track, `icon` before a
+   * sentence-case label, white while selected.
    */
-  variant?: 'underline' | 'compact' | 'pill' | 'pillIcon'
+  variant?: 'underline' | 'compact' | 'pill' | 'pillIcon' | 'segment'
   /** A glyph before the label, in the label's colour (Pale Black on a selected `pillIcon`). */
   icon?: ReactNode
   /** Fixes the Figma device size; without it the tab follows the viewport. */

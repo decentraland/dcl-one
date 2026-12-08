@@ -1,15 +1,15 @@
 // Figma `land-preview` on the LAND page: the LAND on the map (view=map) or in the web Explorer (view=scene), the
 // controls (full screen; on the map, zoom and back to the LAND), its coordinates with a copy button, and Jump In.
 // Scene View loads only when chosen, and a phone has the map only.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
-import { Button, CopyFeedback, GeneralCopy, GeneralExpand, GeneralMapPin, GeneralNavigation, GeneralScenes, GeneralZoomIn, GeneralZoomOut, JumpInCTA, Tag } from "@dcl/one-ui";
+import { Button, CopyFeedback, GeneralCopy, GeneralExpand, GeneralMapPin, GeneralNavigation, GeneralScenes, GeneralZoomIn, GeneralZoomOut, JumpInCTA, Tabs, TabsBar, Tag } from "@dcl/one-ui";
 import type { Tiles } from "@shop/land/tiles";
 import LandAtlas from "./LandAtlas";
 
 const ZOOMS = [1, 1.5, 2.25, 3.4] as const;
-/** A phone (landpdp.css): the map only. */
-const PHONE = "(max-width: 600px)";
+/** A phone, the map only: narrow (landpdp.css's phone layout), or a touch screen as low as a phone turned sideways. */
+const PHONE = "(max-width: 600px), (max-height: 600px) and (pointer: coarse)";
 
 type Coord = { x: number; y: number };
 
@@ -45,7 +45,14 @@ function useWiderThanPhone(): boolean {
 
 export default function LandPreview({ tiles, parcels, estateId, chainId, name, coordinates, jumpInHref, sceneHref = null, dissolved = false }: LandPreviewProps) {
   const frame = useRef<HTMLDivElement | null>(null);
+  const ids = useId();
   const [view, setView] = useState<"map" | "scene">("map");
+  // Another LAND (or another way in) opens on its map: the visitor chooses Scene View for each.
+  const [viewOf, setViewOf] = useState(sceneHref);
+  if (viewOf !== sceneHref) {
+    setViewOf(sceneHref);
+    setView("map");
+  }
   const canScene = useWiderThanPhone() && sceneHref != null;
   const scene = canScene && view === "scene";
   const [zoom, setZoom] = useState(0);
@@ -67,6 +74,10 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
 
   return (
     <div ref={frame} className="shop-landpdp__preview" data-testid="land-preview" data-view={scene ? "scene" : "map"}>
+      <div
+        className="shop-landpdp__view"
+        {...(canScene ? { role: "tabpanel", id: `${ids}-panel`, "aria-labelledby": `${ids}-${scene ? "scene" : "map"}` } : {})}
+      >
       {scene ? (
         <iframe
           className="shop-landpdp__map shop-landpdp__scene"
@@ -80,22 +91,17 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
       ) : (
         <div className="shop-landpdp__map" aria-busy="true" aria-label={`Map of ${name}`} />
       )}
+      </div>
       {dissolved ? (
         <div className="shop-landpdp__dissolved">
           <div>This Estate has been dissolved</div>
         </div>
       ) : null}
       {canScene ? (
-        <div className="shop-landpdp__views" role="group" aria-label="View">
-          <button type="button" aria-pressed={!scene} onClick={() => setView("map")}>
-            <GeneralMapPin size={16} aria-hidden="true" />
-            Map View
-          </button>
-          <button type="button" aria-pressed={scene} onClick={() => setView("scene")}>
-            <GeneralScenes size={16} aria-hidden="true" />
-            Scene View
-          </button>
-        </div>
+        <TabsBar label="View" variant="segment" className="shop-landpdp__views">
+          <Tabs variant="segment" id={`${ids}-map`} aria-controls={`${ids}-panel`} label="Map View" icon={<GeneralMapPin size={16} />} selected={!scene} onClick={() => setView("map")} />
+          <Tabs variant="segment" id={`${ids}-scene`} aria-controls={`${ids}-panel`} label="Scene View" icon={<GeneralScenes size={16} />} selected={scene} onClick={() => setView("scene")} />
+        </TabsBar>
       ) : null}
       <div className="shop-landpdp__controls" role="group" aria-label={scene ? "Scene controls" : "Map controls"}>
         {canFullScreen ? (

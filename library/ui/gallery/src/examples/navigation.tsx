@@ -5,6 +5,8 @@ import {
   GeneralControls,
   GeneralFilters,
   GeneralGraphics,
+  GeneralMapPin,
+  GeneralScenes,
   MenusDelete,
   MenusNotifications,
   MenusTranslate,
@@ -261,6 +263,28 @@ function PillIconTabsDemo() {
         label="Resale NAME"
         selected={selected === 'resale'}
         onClick={() => setSelected('resale')}
+      />
+    </TabsBar>
+  )
+}
+
+function SegmentTabsDemo() {
+  const [selected, setSelected] = useState('map')
+  return (
+    <TabsBar label="View" variant="segment">
+      <Tabs
+        variant="segment"
+        icon={<GeneralMapPin size={16} />}
+        label="Map View"
+        selected={selected === 'map'}
+        onClick={() => setSelected('map')}
+      />
+      <Tabs
+        variant="segment"
+        icon={<GeneralScenes size={16} />}
+        label="Scene View"
+        selected={selected === 'scene'}
+        onClick={() => setSelected('scene')}
       />
     </TabsBar>
   )
@@ -570,6 +594,12 @@ export const navigationEntries: GalleryEntry[] = [
         title: 'Panel, pill with an icon',
         note: "The design system's pill-icon-text (product=web, md), as the Shop's NAMEs pills draw it.",
         render: () => <PillIconTabsDemo />
+      },
+      {
+        id: 'segment',
+        title: 'Panel, segment',
+        note: "A switch over a picture, as the Shop's LAND preview draws Map View and Scene View (Figma land-preview).",
+        render: () => <SegmentTabsDemo />
       },
       {
         id: 'vertical',

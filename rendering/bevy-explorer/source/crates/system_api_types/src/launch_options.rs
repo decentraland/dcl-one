@@ -199,9 +199,11 @@ pub struct ClientOptions {
     pub hold_world: bool,
 
     /// Keep the player on these parcels (a LAND or an estate): invisible walls stand along the
-    /// edges of the set. Entries separated by `;`, each a parcel `x,y` or the rectangle of parcels
-    /// between two corners `x1,y1,x2,y2`. For a page that shows one LAND, such as the web Shop's
-    /// scene view; a link may set it, since it only holds the player back. Absent = no walls
+    /// edges of the set, a landing anywhere else moves to its first parcel, and a teleport off it,
+    /// a scene's realm change and a scene's move or walk off it are refused. Entries separated by
+    /// `;`, each a parcel `x,y` or the rectangle of parcels between two corners `x1,y1,x2,y2`. For
+    /// a page that shows one LAND, such as the web Shop's scene view; a link may set it, since it
+    /// only holds the player back. Absent = no walls
     #[arg(long, value_name = "x,y;x1,y1,x2,y2;…", allow_hyphen_values = true, help_heading = HOST)]
     pub bounds: Option<String>,
 
@@ -254,17 +256,22 @@ fn parse_crowd(value: &str) -> Result<usize, String> {
 }
 
 /// The most parcels `--bounds` takes: the largest estates are a few hundred.
-pub const BOUNDS_MAX_PARCELS: usize = 4096;
+const BOUNDS_MAX_PARCELS: usize = 4096;
+/// The most parcels `--bounds`' entries may cover together, overlaps counted again: a value that
+/// repeats a large rectangle is refused before it is walked many times over.
+const BOUNDS_MAX_COVERED: u64 = 4 * BOUNDS_MAX_PARCELS as u64;
 /// The furthest parcel coordinate `--bounds` takes, either way: a wall's edge (`x + 1`,
 /// `-(y + 1)`) then stays in the 16-bit range the engine's scene regions use.
-pub const BOUNDS_MAX_COORD: i32 = i16::MAX as i32 - 1;
+const BOUNDS_MAX_COORD: i32 = i16::MAX as i32 - 1;
 
 /// `--bounds`'s parcels, each once, in the order given (a rectangle's row by row, from its
 /// lowest corner): entries separated by `;`, each `x,y` or `x1,y1,x2,y2`, with no empty entries,
-/// every coordinate within [`BOUNDS_MAX_COORD`] and at most [`BOUNDS_MAX_PARCELS`] parcels.
+/// every coordinate within [`BOUNDS_MAX_COORD`], at most [`BOUNDS_MAX_PARCELS`] parcels, and
+/// entries covering at most [`BOUNDS_MAX_COVERED`] together.
 pub fn parse_bounds(value: &str) -> Result<Vec<[i32; 2]>, String> {
     let mut parcels: Vec<[i32; 2]> = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut covered: u64 = 0;
     for entry in value.split(';') {
         let numbers = entry
             .split(',')
@@ -293,6 +300,12 @@ pub fn parse_bounds(value: &str) -> Result<Vec<[i32; 2]>, String> {
         let area = (xs.end() - xs.start() + 1) as u64 * (ys.end() - ys.start() + 1) as u64;
         if area > BOUNDS_MAX_PARCELS as u64 {
             return Err(format!("expected at most {BOUNDS_MAX_PARCELS} parcels"));
+        }
+        covered += area;
+        if covered > BOUNDS_MAX_COVERED {
+            return Err(format!(
+                "expected entries covering at most {BOUNDS_MAX_COVERED} parcels together"
+            ));
         }
         for y in ys {
             for x in xs.clone() {
@@ -605,6 +618,13 @@ mod tests {
         // a rectangle as large as the coordinates allow is refused before it is walked
         let max = BOUNDS_MAX_COORD;
         assert!(parse_bounds(&format!("{},{},{max},{max}", -max, -max)).is_err());
+        // and so is the largest one repeated past what the entries may cover together
+        let repeated = |times| vec!["0,0,63,63"; times].join(";");
+        assert_eq!(
+            parse_bounds(&repeated(4)).unwrap().len(),
+            BOUNDS_MAX_PARCELS
+        );
+        assert!(parse_bounds(&repeated(5)).is_err());
     }
 
     #[test]

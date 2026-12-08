@@ -120,15 +120,20 @@ export function boundsParam(parcels: readonly { x: number; y: number }[]): strin
   return done.map((r) => (r.x1 === r.x2 && r.y1 === r.y2 ? `${r.x1},${r.y1}` : `${r.x1},${r.y1},${r.x2},${r.y2}`)).join(";");
 }
 
+/** The LAND's north-west parcel, the one its coordinates name: the northernmost row's westernmost parcel. */
+export function northWestOf<T extends { x: number; y: number }>(parcels: readonly T[]): T | null {
+  return [...parcels].sort((a, b) => b.y - a.y || a.x - b.x)[0] ?? null;
+}
+
 /**
- * The web Explorer page Scene View frames: the engine alone (`hud=0`) on the LAND's first parcel, walled in to its
- * parcels (`bounds`). A visitor who is signed in enters with their own avatar, the stored sign-in the Explorer reuses
+ * The web Explorer page Scene View frames: the engine alone (`hud=0`) on the LAND's north-west parcel, the one its
+ * coordinates and Jump In name, walled in to its parcels (`bounds`). A visitor who is signed in enters with their own avatar, the stored sign-in the Explorer reuses
  * by itself; one who is not enters as a guest (`guest=1`), since a page with no HUD has no sign-in screen. None for a
  * LAND the Explorer would not wall in (too many parcels, or out of its range) or whose link would be too long: the
  * page then keeps its map rather than offer a view without walls.
  */
 export function sceneViewHref(parcels: readonly { x: number; y: number }[], signedIn: boolean): string | null {
-  const first = parcels[0];
+  const first = northWestOf(parcels);
   if (!first) return null;
   const distinct = new Set(parcels.map((p) => `${p.x},${p.y}`));
   if (distinct.size > BOUNDS_MAX_PARCELS) return null;
@@ -229,11 +234,8 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
   const isEstate = land.kind === "estate";
   const dissolved = land.kind === "estate" && land.size === 0;
   const description = land.kind === "parcel" || land.kind === "estate" ? land.description : null;
-  // A parcel's own coordinates; an estate's first parcel, north-west first.
-  const coordinates = useMemo(() => {
-    if (land.kind === "parcel") return { x: land.x, y: land.y };
-    return [...parcels].sort((a, b) => b.y - a.y || a.x - b.x)[0] ?? null;
-  }, [land, parcels]);
+  // A parcel's own coordinates; an estate's north-west parcel.
+  const coordinates = useMemo(() => (land.kind === "parcel" ? { x: land.x, y: land.y } : northWestOf(parcels)), [land, parcels]);
   const ownEstateId = land.kind === "estate" ? nft.tokenId : land.kind === "parcel" ? (land.estate?.tokenId ?? null) : null;
   const estateId = isEstate ? nft.tokenId : null;
   // The estate as the map draws it, so the Near and Road access rows and the nearby cards describe what it highlights.

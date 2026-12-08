@@ -30,6 +30,16 @@
     gap: var(--dcl-space-8);
   }
 
+  /* Not in Figma's Tabs bar: the dark track of a switch of segment tabs (Figma land-preview), 3px around them and
+     2px between; the 2px and 3px have no token. */
+  .segment {
+    gap: 2px;
+    width: max-content;
+    padding: 3px;
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-transparencies-black-60);
+  }
+
   /* Not in Figma: decentraland.org's help center tabs, a column 8px apart from 1024px. Narrower, the pill tabs
      wrap onto rows with their own gap. Matches COLUMN_QUERY in TabsBar.tsx. */
   @media (width >= 1024px) {
