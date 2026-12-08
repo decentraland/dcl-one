@@ -172,20 +172,22 @@ struct AutomaticVideoWatchdog {
 }
 
 /// How long a hidden track's output waits for the newly shown track's first frame.
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) const HANDOVER_TIMEOUT_SECS: f64 = 3.0;
 /// How long the shown automatic track may go without its first frame before it is recovered.
 #[cfg(target_arch = "wasm32")]
 pub(crate) const FIRST_FRAME_TIMEOUT_SECS: f64 = 8.0;
 /// Recoveries tried for one showing of a track; a camera that is off draws no frame at all.
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) const MAX_VIDEO_RECOVERIES: u8 = 3;
 
 /// Whether a hidden track's output can go.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn handover_done(shown_has_frame: bool, elapsed: f64) -> bool {
     shown_has_frame || elapsed >= HANDOVER_TIMEOUT_SECS
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cfg(any(target_arch = "wasm32", test))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum VideoRecovery {
     /// Adopt the track's video element again.
@@ -197,7 +199,7 @@ pub(crate) enum VideoRecovery {
 
 /// The next recovery of a shown track with no frame: a fresh element first, then a fresh
 /// subscription, which is also what a track with no output or no subscription needs.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn video_recovery(attempts: u8, subscribed: bool, attached: bool) -> VideoRecovery {
     if attempts >= MAX_VIDEO_RECOVERIES {
         VideoRecovery::GiveUp
