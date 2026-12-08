@@ -31,6 +31,7 @@ function claimRealm(realm) {
  * Rejects when the realm already has a server in this browser.
  * @param {WebAssembly.Module} compiledModule - the engine module, as the client compiled it
  * @param {object} options - an engine_run options object; the launch options are read
+ * @param {number} memoryPages - the pages the client's own memory started with (engine.js)
  * @returns {Promise<{ engine: Worker, compute: Worker[], memory: WebAssembly.Memory }>}
  */
 // the server's scene console output (src/headless/web.rs forward_scene_logs), newest last
@@ -61,11 +62,11 @@ function loadLivekit() {
   });
 }
 
-export async function startHeadless(compiledModule, options) {
+export async function startHeadless(compiledModule, options, memoryPages) {
   if (!(await claimRealm(options.realm))) {
     throw new Error(`headless: ${options.realm} already has a scene server in this browser`);
   }
-  const sharedMemory = new WebAssembly.Memory({ initial: 1280, maximum: 65536, shared: true });
+  const sharedMemory = new WebAssembly.Memory({ initial: memoryPages, maximum: 65536, shared: true });
   const glueUrl = new URL("./pkg/webgpu_build.js", import.meta.url).href;
   const glue = await import(glueUrl);
   await glue.default({ module_or_path: compiledModule, memory: sharedMemory });

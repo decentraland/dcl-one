@@ -4,6 +4,7 @@
 import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_active, engine_set_page_focus, engine_set_hud_main_thread_cost } from "./pkg/webgpu_build.js";
 import { createSandboxHost } from "./sandbox_host.js";
 import { installContentCachePageFunctions, requestPersistentStorage } from "./content_cache.js";
+import { memoryImportPages, memoryImportScanner } from "./wasm_memory.js";
 
 // Re-export for main.js
 export { engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash };
@@ -27,6 +28,10 @@ export function prepareRender() {
 // the same memory.
 let compiledModule = null;
 let sharedMemory = null;
+// The pages a shared memory starts with: this floor, or the minimum the module declares when its
+// build needs more (wasm_memory.js). Setting the initial memory high causes malloc failures.
+const MEMORY_FLOOR_PAGES = 1280;
+let initialMemoryPages = MEMORY_FLOOR_PAGES;
 
 /**
  * Logs the app-level messages of a worker (bevy's own relay handles the workers' console
@@ -58,7 +63,7 @@ export function startServer(options) {
   const started = new Promise((resolve, reject) => {
     frame.addEventListener("load", () => {
       try {
-        frame.contentWindow.startHeadless(compiledModule, options).then(resolve, reject);
+        frame.contentWindow.startHeadless(compiledModule, options, initialMemoryPages).then(resolve, reject);
       } catch (e) {
         reject(e);
       }
@@ -163,13 +168,16 @@ async function fetchWithProgress(url, onProgress, expectedSize) {
  * identity — the browser may persist the compiled module in its code cache and
  * skip the compile on repeat visits. The progress callback is fed from a clone
  * of the response; wrapping a byte-counting stream in a synthesized Response
- * instead would discard the URL identity and with it the code cache.
+ * instead would discard the URL identity and with it the code cache. The same
+ * clone gives the head of the binary, where the module declares the minimum of
+ * the memory it imports.
  *
  * @param {string} url - WASM URL
  * @param {number|null} expectedSize - Expected decoded size in bytes (from the manifest)
  * @param {function} onProgress - Callback with percentage (0-100)
  * @param {function} onDownloaded - Called once the last byte has arrived, before the compile tail
- * @returns {Promise<WebAssembly.Module>}
+ * @returns {Promise<{ module: WebAssembly.Module, memoryPages: number|null }>} `memoryPages` is
+ *   null when the binary's head could not be read
  */
 async function compileWasmWithProgress(url, expectedSize, onProgress, onDownloaded) {
   const response = await fetch(url);
@@ -181,28 +189,33 @@ async function compileWasmWithProgress(url, expectedSize, onProgress, onDownload
   const total = expectedSize || (contentLength ? parseInt(contentLength, 10) : null);
 
   if (typeof WebAssembly.compileStreaming === 'function' && response.body) {
-    let cancelProgress = () => {};
-    let progressTask = Promise.resolve();
-    if (total) {
-      const reader = response.clone().body.getReader();
-      cancelProgress = () => reader.cancel().catch(() => {});
-      progressTask = (async () => {
-        let received = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
+    const memory = memoryImportScanner();
+    const reader = response.clone().body.getReader();
+    const cancelProgress = () => reader.cancel().catch(() => {});
+    const progressTask = (async () => {
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        memory.push(value);
+        if (total) {
           received += value.length;
           onProgress(Math.min((received / total) * 100, 100));
+        } else if (memory.done) {
+          // no progress to report: an unread clone would hold the whole body
+          await reader.cancel();
+          break;
         }
-      })().catch(() => {});
-    }
+      }
+    })().catch(() => {});
 
     try {
       const module = await WebAssembly.compileStreaming(response);
       await progressTask;
+      memory.end();
       onProgress(100);
       onDownloaded();
-      return module;
+      return { module, memoryPages: memory.pages };
     } catch (e) {
       // typically a server not sending Content-Type: application/wasm — refetch
       // (usually straight from the HTTP cache) and compile from a buffer instead
@@ -217,7 +230,10 @@ async function compileWasmWithProgress(url, expectedSize, onProgress, onDownload
 
   const buffer = await fetchWithProgress(url, onProgress, total);
   onDownloaded();
-  return WebAssembly.compile(buffer);
+  return {
+    module: await WebAssembly.compile(buffer),
+    memoryPages: memoryImportPages(new Uint8Array(buffer)) ?? null,
+  };
 }
 
 /**
@@ -244,7 +260,7 @@ export async function initEngine() {
   // so the 'compile' step only covers the tail left after the last byte arrives.
   setLoadingStepActive('download');
   console.time("compileTime")
-  compiledModule = await compileWasmWithProgress(
+  const compiled = await compileWasmWithProgress(
     wasmUrl,
     expectedWasmSize,
     (percent) => setLoadingStepProgress('download', percent),
@@ -255,8 +271,12 @@ export async function initEngine() {
   );
   console.timeEnd("compileTime")
   setLoadingStepCompleted('compile');
+  compiledModule = compiled.module;
 
-  const initialMemoryPages = 1280; // setting initial memory high causes malloc failures
+  if (compiled.memoryPages === null) {
+    console.warn(`[Main JS] could not read the module's memory minimum, assuming ${MEMORY_FLOOR_PAGES} pages`);
+  }
+  initialMemoryPages = Math.max(MEMORY_FLOOR_PAGES, compiled.memoryPages ?? 0);
   const maximumMemoryPages = 65536;
   sharedMemory = new WebAssembly.Memory({
     initial: initialMemoryPages,
