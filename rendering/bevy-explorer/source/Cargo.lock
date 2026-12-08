@@ -10426,6 +10426,8 @@ dependencies = [
  "common",
  "console 0.1.0",
  "dcl_component",
+ "naga_oil",
+ "pipeline_test",
  "rand 0.8.8",
  "scene_runner",
  "serde_json",

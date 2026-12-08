@@ -100,3 +100,16 @@ groups:
         labels: {team: operators, severity: warning}
         annotations:
           summary: 'shop.item_offer stores {{ $value }} NFT offers, past the 16 its grouped reads were sized for'
+      # The refresh runs every second on whichever worker holds its lease.
+      # When no worker has finished one for 10 minutes, the stored offers stop
+      # following the trades, the gated reads go live as the journal grows,
+      # and the two alerts above go quiet with the refresh: this one says so.
+      - alert: CatalystItemOfferRefreshStale
+        expr: >-
+          time()
+          - max by (job) (dcl_job_last_success_timestamp_seconds{job="catalyst-index",worker="item-offer-refresh"})
+          > 600
+        for: 5m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'No worker has finished an item offer refresh for {{ $value | humanizeDuration }}'
