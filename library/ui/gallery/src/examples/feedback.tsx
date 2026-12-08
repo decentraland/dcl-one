@@ -381,6 +381,40 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'titled',
+        title: 'Titled layout: the web modal with its title bar (Figma web-modal)',
+        render: () => (
+          <ModalDemo
+            trigger="Open titled dialog"
+            layout="titled"
+            title="Buy MANA"
+            actions={['Close', 'Continue']}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              MANA is Decentraland&apos;s cryptocurrency, used to purchase LAND, NAMEs and other
+              items in the Shop.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'titled-subtitle',
+        title: 'Titled layout with a subtitle line in the bar (the balance)',
+        render: () => (
+          <ModalDemo
+            trigger="Open titled dialog with a subtitle"
+            layout="titled"
+            title="Buy pepeargento.dcl.eth"
+            subtitle="My Credits Balance: 9 Credits"
+            actions={['Cancel', 'Continue']}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              Please confirm your NAME.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
         id: 'detail',
         title: 'Detail layout: an 880px card under an edge-to-edge cover',
         render: () => (
@@ -605,6 +639,11 @@ export const feedbackEntries: GalleryEntry[] = [
     components: ['Spinner'],
     examples: [
       { id: 'light', title: 'Light (dark surface)', render: () => <Spinner variant="light" /> },
+      {
+        id: 'light-64',
+        title: 'Light, 64px (a processing modal)',
+        render: () => <Spinner variant="light" size={64} />
+      },
       {
         id: 'thin',
         title: 'Thin, sized (Explorer HUD)',
@@ -867,6 +906,21 @@ export const feedbackEntries: GalleryEntry[] = [
     summary: 'A short status or attribute label; some variants take a count.',
     components: ['Tag'],
     examples: [
+      {
+        id: 'label',
+        title: 'Label: the generic tag on the light, dark and no surface',
+        render: () => (
+          <div className={layout.row}>
+            <Tag variant="label">Processing</Tag>
+            <Tag variant="label" container="dark">
+              Processing
+            </Tag>
+            <Tag variant="label" container="none" emphasis="secondary">
+              Pending
+            </Tag>
+          </div>
+        )
+      },
       {
         id: 'defaults',
         title: 'Variants with their default text',
