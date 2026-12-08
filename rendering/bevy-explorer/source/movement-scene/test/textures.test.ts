@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   decodePng, dust, DUST_FRAMES, DUST_TILES, encodePng, Image, isLfsPointer, LUMP_OPACITY, LUMP_TILE, LUMP_WIDTH, streak,
-  STREAK_HALF_WIDTH, STREAK_LENGTH, STREAK_OPACITY, STREAK_WIDTH, TEXTURES,
+  STREAK_HALF_WIDTH, STREAK_LENGTH, STREAK_OPACITY, STREAK_SEEN_LENGTH, STREAK_WIDTH, TEXTURES,
 } from '../tools/textures'
 
 const texel = ({ width, rgba }: Image, x: number, y: number) => rgba.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)
@@ -77,6 +77,10 @@ test("the wind's streak: white, thin down the middle of its square, most opaque 
   assert.ok(across <= 2 * STREAK_HALF_WIDTH, `${across} texels across of ${STREAK_WIDTH}`)
   assert.ok(alpha(middle, 0) < 0.01 && alpha(middle, STREAK_LENGTH - 1) < 0.01, 'clear at its ends')
   for (let y = 1; y <= STREAK_LENGTH / 2; y++) assert.ok(alpha(middle, y) >= alpha(middle, y - 1), 'rising to its middle')
+  // at least half as opaque as its middle over STREAK_SEEN_LENGTH of its length, which the tests read its length by
+  const half = alpha(middle, STREAK_LENGTH / 2) / 2
+  const seen = Array.from({ length: STREAK_LENGTH }, (_, y) => alpha(middle, y)).filter((a) => a >= half).length / STREAK_LENGTH
+  assert.ok(Math.abs(seen - STREAK_SEEN_LENGTH) <= 0.01, `${seen} of its length half opaque`)
   for (let i = 0; i < image.width * image.height; i++) {
     assert.deepEqual([...image.rgba.subarray(4 * i, 4 * i + 3)], [255, 255, 255], 'white throughout, the clear texels too: no dark fringe')
   }

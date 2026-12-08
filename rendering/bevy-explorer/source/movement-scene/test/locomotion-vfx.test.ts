@@ -357,16 +357,22 @@ function lastFrameDrawn(particles: PBParticleSystem, fps: number, phase: number)
 
 // The lumps' sizes against the reference's are locomotion-vfx-reference.test.ts's; how high they rise and how far
 // they drift next to the avatar, the render compare's.
-test('a puff of dust: 2 to 5 lumps thrown up and straight back, left where they were thrown', () => {
-  const { particles, rotation } = DUST
-  assert.deepEqual(counts(particles), [2, 5])
-  assert.ok(particles.maxParticles! >= counts(particles)[1], 'room for every lump of a burst')
-  assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_WORLD, 'left where they were thrown')
-  // along the cone's axis, the emitter's forward turned from the avatar's
-  const axis = Vector3.rotate(Vector3.Forward(), rotation)
-  assert.ok(axis.y > 0 && axis.z < 0, `up and back: ${JSON.stringify(axis)}`)
-  assert.ok(Math.abs(axis.x) < 1e-6, 'straight back')
-  assert.deepEqual(FOOT_DUST.particles, particles, "a footstep's puff is the jump's")
+test("a puff of dust: 1 to 3 lumps thrown up and straight back, left where they were thrown; a jump's and a landing's thrown faster and steeper than a step's", () => {
+  const axis = ({ rotation }: { rotation: Quaternion.ReadonlyQuaternion }) => Vector3.rotate(Vector3.Forward(), rotation)
+  for (const { particles, rotation } of [DUST, FOOT_DUST]) {
+    assert.deepEqual(counts(particles), [1, 3])
+    assert.ok(particles.maxParticles! >= counts(particles)[1], 'room for every lump of a burst')
+    assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_WORLD, 'left where they were thrown')
+    // along the cone's axis, the emitter's forward turned from the avatar's
+    const a = axis({ rotation })
+    assert.ok(a.y > 0 && a.z < 0, `up and back: ${JSON.stringify(a)}`)
+    assert.ok(Math.abs(a.x) < 1e-6, 'straight back')
+  }
+  const strip = (p: PBParticleSystem) => ({ ...p, initialVelocitySpeed: undefined })
+  assert.deepEqual(strip(FOOT_DUST.particles), strip(DUST.particles), "a footstep's lumps are the jump's")
+  const speed = ({ particles }: typeof DUST) => particles.initialVelocitySpeed!
+  assert.ok(speed(DUST).start > speed(FOOT_DUST).start && speed(DUST).end > speed(FOOT_DUST).end, "a jump's faster")
+  assert.ok(axis(DUST).y > axis(FOOT_DUST).y, "a jump's steeper")
 })
 
 test("every lump plays the dust's sheet once over its life: grown at once, held, then melting away", () => {
@@ -407,11 +413,12 @@ test("the dust is white, turning light blue as it goes, and opaque: the sheet's 
 })
 
 // How wide the ring grows over time is the render compare's: its lumps melt as it widens.
-test("an air jump's ring: 20 white lumps of one size thrown out level from a disc at one speed", () => {
+test("an air jump's ring: a dozen white lumps, small to large, thrown out level from a disc at one speed", () => {
   const { particles, rotation } = RING
-  assert.deepEqual(counts(particles), [20, 20])
-  const { start: size, end: largest } = particles.initialSize!
-  assert.equal(largest, size, 'all of one size')
+  assert.deepEqual(counts(particles), [12, 12])
+  assert.ok(particles.maxParticles! >= 12, 'room for every lump')
+  const { start: smallest, end: largest } = particles.initialSize!
+  assert.ok(largest >= 2 * smallest, `lumps of ${smallest} to ${largest} m: unlike enough to read one by one`)
   assert.equal(particles.colorOverTime, undefined, 'white to the end: the engine keeps a particle white without one')
   const { start: speed, end: fastest } = particles.initialVelocitySpeed!
   assert.equal(fastest, speed, 'all at one speed')
@@ -596,7 +603,7 @@ test("a footstep puffs at the foot its step names, at its sole, up and back what
     const bone = Transform.get(foot)
     const { position, rotation } = Transform.get(emitter)
     const axis = Vector3.rotate(Vector3.Forward(), Quaternion.multiply(bone.rotation, rotation))
-    const upAndBack = Vector3.create(0, Math.sin(50 * Math.PI / 180), -Math.cos(50 * Math.PI / 180))
+    const upAndBack = Vector3.create(0, Math.sin(70 * Math.PI / 180), -Math.cos(70 * Math.PI / 180))
     assert.ok(Vector3.distance(axis, upAndBack) < 1e-6, `throws along ${JSON.stringify(axis)}`)
     const start = Vector3.add(bone.position, Vector3.rotate(position, bone.rotation))
     assert.ok(Vector3.distance(start, at) < 1e-6, `starts at ${JSON.stringify(start)}`)
@@ -658,14 +665,14 @@ test("a foot's two emitters play two puffs at a time: a third step on the same f
   assert.equal(puffing(right).length, 1)
 })
 
-test("a running step's puff has a lump more always, 3 to 6, from the run's own two emitters on the foot", () => {
-  const strip = (p: PBParticleSystem) => ({ ...p, bursts: undefined, maxParticles: undefined, initialSize: undefined })
+test("a running step's puff has larger lumps, from the run's own two emitters on the foot", () => {
+  const strip = (p: PBParticleSystem) => ({ ...p, initialSize: undefined })
   assert.deepEqual(strip(RUN_DUST.particles), strip(FOOT_DUST.particles), "otherwise the walk's puff")
   // its lumps' sizes against the reference's run are locomotion-vfx-reference.test.ts's
   assert.deepEqual([RUN_DUST.rotation, RUN_DUST.poolSize], [FOOT_DUST.rotation, FOOT_DUST.poolSize])
-  assert.deepEqual(counts(FOOT_DUST.particles), [2, 5])
-  assert.deepEqual(counts(RUN_DUST.particles), [3, 6])
-  assert.ok(RUN_DUST.particles.maxParticles! >= counts(RUN_DUST.particles)[1], 'room for every lump of a burst')
+  const largest = ({ initialSize }: PBParticleSystem) => initialSize!.end
+  assert.ok(largest(RUN_DUST.particles) > largest(FOOT_DUST.particles), 'larger lumps')
+  assert.ok(RUN_DUST.particles.initialSize!.start >= FOOT_DUST.particles.initialSize!.start, 'none smaller')
 
   const footDust = new FootDust()
   footDust.init()
@@ -673,17 +680,19 @@ test("a running step's puff has a lump more always, 3 to 6, from the run's own t
   facing(0)
   writeBack(left, Vector3.create(0, 0.1, 0.3))
   writeBack(right, Vector3.create(0, 0.1, -0.3))
-  const lumps = (entity: Entity) => counts(ParticleSystem.get(entity) as PBParticleSystem)
+  // which puff an emitter plays, by its largest lump
+  const lumps = (entity: Entity) => ParticleSystem.get(entity).initialSize!.end
+  const [walkLumps, runLumps] = [largest(FOOT_DUST.particles), largest(RUN_DUST.particles)]
   footDust.tick(1)
   assert.ok(footDust.burst(1, true, 'left'))
   const [run] = puffing(left)
-  assert.deepEqual(lumps(run), [3, 6])
+  assert.equal(lumps(run), runLumps)
   footDust.tick(1.1)
   assert.ok(footDust.burst(1.1, true, 'left'), "the left foot again, on the run's second emitter")
   footDust.tick(1.15)
   assert.equal(footDust.burst(1.15, true, 'left'), false, "both of the run's emitters on the left foot are still puffing")
   assert.ok(footDust.burst(1.15, false, 'left'), "a walking step's emitters are its own")
-  assert.deepEqual(puffing(left).map(lumps).sort(), [[2, 5], [3, 6], [3, 6]])
+  assert.deepEqual(puffing(left).map(lumps).sort(), [walkLumps, runLumps, runLumps].sort())
   for (const t of [1.4, 1.45, 1.5]) footDust.tick(t)
   assert.ok(footDust.burst(1.5, true, 'left'), "the run's emitters play again once their puffs are gone")
 })

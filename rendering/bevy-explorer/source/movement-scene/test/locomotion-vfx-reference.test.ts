@@ -10,21 +10,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { DUST, DUST_INTERVAL, FOOT_DUST, GLIDER_WIND, RING, RUN_DUST, WIND_PARTICLES } from '../src/locomotion-vfx'
-import { LUMP_OPACITY, LUMP_SIZE, LUMP_WIDTH, STREAK_HALF_WIDTH, STREAK_WIDTH } from '../tools/textures'
+import { LUMP_OPACITY, LUMP_SIZE, LUMP_WIDTH, STREAK_HALF_WIDTH, STREAK_SEEN_LENGTH, STREAK_WIDTH } from '../tools/textures'
 import { FRAME_SPACING_MS, Range, REFERENCE, Stat } from './fixtures/reference-vfx'
 import { colourAt, Draws, Emitter, emitterOf, frameAt, GRAVITY, Particle, run, sizeAt, spawn, step } from './particle-model'
 import { seeded } from './random'
 
 // The checks the current effects miss, by name.
-const KNOWN_GAPS = new Set<string>([
-  'walk: no lump larger than the reference\'s largest',
-  'jog: no lump larger than the reference\'s largest',
-  'run: no lump smaller than the reference\'s smallest',
-  'jump: no lump smaller than the reference\'s smallest',
-  'the wind: a streak is as long as the reference\'s',
-  'the wind: a streak lives as long as the reference\'s',
-  'the wind: as many streaks show at once as the reference\'s',
-])
+const KNOWN_GAPS = new Set<string>([])
 
 const named = new Set<string>()
 // A check by its name: it holds, or, listed in KNOWN_GAPS, it still misses. `gap` says by how much, either way.
@@ -200,10 +192,11 @@ for (const [name, ps, range, stat] of [
 
 // ---------------------------------------------------------------- the glider's wind
 
-// m: a streak's half-opaque length and width at its quad's size (tools/textures.ts streakAlpha): along it the
-// opacity is 4 v (1 - v), across it (1 - a²)² of STREAK_HALF_WIDTH texels of STREAK_WIDTH. The emitter's scale
-// squashes its streaks' places and travel up and down only (locomotion-vfx.test.ts checks it); the quad is unscaled.
-const STREAK_LENGTH_SHARE = Math.sqrt(1 - 0.5) // 4v(1-v) >= 1/2 for |2v - 1| <= sqrt(1/2)
+// m: a streak's half-opaque length and width at its quad's size (tools/textures.ts streakAlpha): along it
+// STREAK_SEEN_LENGTH of the quad (textures.test.ts measures the baked streak), across it (1 - a²)² of
+// STREAK_HALF_WIDTH texels of STREAK_WIDTH. The emitter's scale squashes its streaks' places and travel up and down
+// only (locomotion-vfx.test.ts checks it); the quad is unscaled.
+const STREAK_LENGTH_SHARE = STREAK_SEEN_LENGTH
 const STREAK_WIDTH_SHARE = (2 * STREAK_HALF_WIDTH * Math.sqrt(1 - Math.SQRT1_2)) / STREAK_WIDTH
 
 // A streak's states over its life, in the emitter's own space, and those at least half as opaque as at its start: the

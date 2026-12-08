@@ -1583,6 +1583,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     system at one rotation, so the lumps differ in size, not in turn.
   - The ring's lumps leave faster than unity-explorer's, so the ring reaches its width while its
     lumps are still seen.
+  - The ring has a dozen lumps of unlike sizes, not the reference client's 20: camera-facing
+    lumps of one size, thrown from one disc, run together into a band, where its lit meshes read
+    apart.
   - The jump's dust plays at the ground on the launch's tick, and the landing's on the
     touchdown's; unity-explorer's play on the jump and landing clips' events, a little later, a
     jump's by then in the air.
@@ -1595,9 +1598,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   its particles together behind one interval. Each puff is at the foot its step's mark names, as
   unity-explorer's step events name theirs. Only the local player has it; unity-explorer puffs at
   every visible avatar's steps. Other differences:
-  - The puff is the jump's. A running step's has a lump more and no small lumps, where
-    unity-explorer's run shows larger lumps than its walk: its larger run piles are lumps
-    together, which the lump more gives, so both keep the same top size.
+  - The puff has the jump's lumps, thrown slower and leaning further back, so a step's dust
+    stays low while a jump's and a landing's rise clear of the feet. A running step's has larger
+    lumps, as the reference client's run shows larger lumps than its walk.
   - The puff starts under the foot's bone, set down to the sole and not below the player's feet,
     where unity-explorer's starts at the ground a cast finds under the animated foot.
 - **The glider's wind is particles turned along their travel, not trails.** The SDK particle

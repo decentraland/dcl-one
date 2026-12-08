@@ -135,49 +135,61 @@ export class BurstEmitters implements Emitter {
 // The cone's axis is the emitter's forward. Turned up, it throws the particles up and out from the feet; the dust's
 // leans back over the avatar's back, so the dust rises and trails behind it.
 const UP = Quaternion.fromEulerDegrees(-90, 0, 0);
-const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
-// s: a lump's life
+const UP_AND_BACK = Quaternion.fromEulerDegrees(-110, 0, 0);
+// a jump's and a landing's dust: thrown up more steeply and faster than a step's
+const UP_AND_A_LITTLE_BACK = Quaternion.fromEulerDegrees(-100, 0, 0);
+// s: a lump's life; the ring's, as long as the reference's ring shows
 const LUMP_LIFE = 0.2;
+const RING_LUMP_LIFE = 0.24;
 // The dust's and the ring's lump: a lit lump of dust over its life, a sprite sheet of DUST_FRAMES frames that
-// tools/textures.ts bakes. It grows, holds and melts away within its square, so a lump keeps its shape to its end,
-// which the SDK's linear colour and size over a particle's life cannot give it. The engine turns a camera-facing
+// tools/textures.ts bakes. It grows, holds, shrinks and melts away within its square, so a lump keeps its shape to
+// its end, which the SDK's linear colour and size over a particle's life cannot give it. The engine turns a camera-facing
 // particle to the camera alone, so the lumps take no rotation: they differ in size.
 export const DUST_SHEET = { src: 'assets/textures/dust.png', tilesX: 4, tilesY: 2 } as const;
 export const DUST_FRAMES = DUST_SHEET.tilesX * DUST_SHEET.tilesY;
-const LUMP = {
+// a lump that lives `lifetime` s, playing the sheet once over its life
+const lump = (lifetime: number) => ({
+  lifetime,
   texture: { src: DUST_SHEET.src },
-  spriteSheet: { tilesX: DUST_SHEET.tilesX, tilesY: DUST_SHEET.tilesY, framesPerSecond: DUST_FRAMES / LUMP_LIFE },
-};
+  spriteSheet: { tilesX: DUST_SHEET.tilesX, tilesY: DUST_SHEET.tilesY, framesPerSecond: DUST_FRAMES / lifetime },
+});
 // the dust's: white, turning light blue as it goes
-const DUST_COLOUR = { start: Color4.White(), end: Color4.create(0.75, 0.88, 1, 1) };
+const DUST_COLOUR = { start: Color4.White(), end: Color4.create(0.94, 0.97, 1, 1) };
 
-// A puff of dust: lumps that always come, and more at even odds each. Thrown along UP_AND_BACK, they rise from the feet
-// and drift back behind the avatar, left where they were thrown.
+// A puff of dust: a lump that always comes, and two more at even odds each, all near one size. Thrown along
+// UP_AND_BACK, slow to quick, they rise a little from the feet and drift back behind the avatar, left where they were
+// thrown.
 const DUST_PARTICLES: PBParticleSystem = {
   rate: 0,
   loop: false,
-  maxParticles: 5,
-  lifetime: LUMP_LIFE,
-  initialSize: { start: 0.14, end: 0.3 },
-  initialVelocitySpeed: { start: 2, end: 3.5 },
+  maxParticles: 3,
+  initialSize: { start: 0.215, end: 0.245 },
+  initialVelocitySpeed: { start: 0.4, end: 1.8 },
   colorOverTime: DUST_COLOUR,
-  ...LUMP,
+  ...lump(LUMP_LIFE),
   blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
   simulationSpace: PBParticleSystem_SimulationSpace.PSS_WORLD,
-  shape: { $case: 'cone', cone: { angle: 20, radius: 0.1 } },
-  bursts: { values: [{ time: 0, count: 2 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
+  shape: { $case: 'cone', cone: { angle: 25, radius: 0.1 } },
+  bursts: { values: [{ time: 0, count: 1 }, ...[1, 2].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
 };
 
-// An air jump's ring: lumps of one size thrown out at one speed from a disc, the outer ones level, white to the end (no
-// colour over their life).
+// A jump's and a landing's puff: the step's lumps, thrown up faster, so they rise clear of the feet the avatar leaves
+// from or lands on.
+const JUMP_DUST_PARTICLES: PBParticleSystem = {
+  ...DUST_PARTICLES, initialVelocitySpeed: { start: 1.5, end: 3 },
+};
+
+// An air jump's ring: a dozen lumps, small to large, thrown out at one speed from a disc, the outer ones level, white to
+// the end (no colour over their life). Few enough and unlike enough in size to read one by one as the ring widens.
 const RING_PARTICLES: PBParticleSystem = {
   ...DUST_PARTICLES,
+  ...lump(RING_LUMP_LIFE),
   colorOverTime: undefined,
-  maxParticles: 20,
-  initialSize: { start: 0.34, end: 0.34 },
+  maxParticles: 12,
+  initialSize: { start: 0.2, end: 0.44 },
   initialVelocitySpeed: { start: 3, end: 3 },
-  shape: { $case: 'cone', cone: { angle: 90, radius: 0.2 } },
-  bursts: { values: [{ time: 0, count: 20 }] },
+  shape: { $case: 'cone', cone: { angle: 90, radius: 0.3 } },
+  bursts: { values: [{ time: 0, count: 12 }] },
 };
 
 // The slots that hold every burst of `lifetime` s for events at least `interval` s apart, on ticks of any length up to
@@ -193,9 +205,9 @@ export const DUST_TICK = 0.1;
 // A jump's and a landing's puff, from one pool for both: jumps come at most once a DUST_INTERVAL, as do landings, and
 // the pool holds the slots of each.
 export const DUST: BurstEffect = {
-  particles: DUST_PARTICLES,
-  rotation: UP_AND_BACK,
-  poolSize: 2 * slotsFor(DUST_PARTICLES.lifetime!, DUST_INTERVAL, DUST_TICK),
+  particles: JUMP_DUST_PARTICLES,
+  rotation: UP_AND_A_LITTLE_BACK,
+  poolSize: 2 * slotsFor(JUMP_DUST_PARTICLES.lifetime!, DUST_INTERVAL, DUST_TICK),
 };
 // Air jumps come at least AIR_JUMP_COOLDOWN apart, on ticks up to MAX_TICK_TIME, the longest the scene runs.
 export const RING: BurstEffect = {
@@ -208,15 +220,15 @@ export const RING: BurstEffect = {
 // a tick closer, and the feet take turns, but a step the interval holds back may leave the same foot on two steps in a
 // row (a clip a scene speeds up): two emitters on each foot hold every puff of a gait while a puff holds its slot less
 // than two intervals less two ticks. A puff that finds both of its foot's emitters busy is dropped.
-export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 2 };
-// A running step's puff: the walk's with a lump more always, and no small lumps.
+export const FOOT_DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_BACK, poolSize: 2 };
+// A running step's puff: the walk's with lumps up to a quarter larger.
 export const RUN_DUST: BurstEffect = {
   ...FOOT_DUST,
   particles: {
     ...DUST_PARTICLES,
-    maxParticles: 6,
-    initialSize: { start: 0.2, end: 0.3 },
-    bursts: { values: [{ time: 0, count: 3 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
+    maxParticles: 3,
+    initialSize: { start: 0.215, end: 0.31 },
+    bursts: { values: [{ time: 0, count: 1 }, ...[1, 2].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
   },
 };
 // m: a footstep's puff starts at most this far below the foot's bone, at the sole: on the ground under a planted foot.
@@ -327,14 +339,14 @@ const GLIDER_WIND_SPEED = 1;
 // fades as it goes.
 export const GLIDER_WIND = {
   // streaks a second, both sides together
-  rate: 3,
+  rate: 4,
   // s: a streak's life
-  life: 1.4,
+  life: 1.6,
   // m: the wing's height above the feet in the glide clips
   wing: 2.6,
   // m: each side's emitter out from the middle, and behind the wing
   side: 1,
-  behind: 1.35,
+  behind: 1.75,
   // m: across an emitter's disc, which the emitter flattens to `flat` of it up and down
   spread: 0.75,
   flat: 0.2,
@@ -342,8 +354,8 @@ export const GLIDER_WIND = {
   out: 30,
   fan: 8,
   // m: a streak's length at its end, which it grows to from `grow` of it
-  length: [3, 4],
-  grow: 0.4,
+  length: [2.9, 3.3],
+  grow: 0.75,
 } as const;
 // m/s: a streak drifts back as far as it grows, so its front end stays where it started
 const WIND_DRIFT = ((1 - GLIDER_WIND.grow) * (GLIDER_WIND.length[0] + GLIDER_WIND.length[1])) / 4 / GLIDER_WIND.life;

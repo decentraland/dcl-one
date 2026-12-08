@@ -91,7 +91,7 @@ constants there.
   rule. Jump puffs and landing puffs each come at most once a `DUST_INTERVAL`.
 - Dust at a foot on each step of the walk, jog and run clips, on the tick its footstep sound plays,
   with no least time of its own: the sounds' gates and interval hold the steps apart. A running
-  step's puff has a lump more and no small lumps. A step puffs at the foot its mark names, from
+  step's puff has larger lumps. A step puffs at the foot its mark names, from
   emitters under an entity attached to that foot's bone (`AvatarAttach`), set down to the sole and
   turned from the foot's rotation in the pose the engine writes back to that entity.
 - Wind while the avatar glides faster than `GLIDER_WIND_SPEED` across the ground: thin streaks
