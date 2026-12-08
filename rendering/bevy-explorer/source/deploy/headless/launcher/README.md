@@ -23,6 +23,7 @@ enabled; you rarely need to run it by hand.
 | `--pulse-server <host:port>` | Pulse server to join. Defaults to the production server; a zone deployment passes the zone one. |
 | `--base-domain <domain>` | Deployment domain the backend hosts (comms gatekeeper, worlds, ...) are composed from. Defaults to `decentraland.org`; a zone deployment passes `decentraland.zone`. |
 | `--timeout <secs>` | Exit cleanly after N seconds. |
+| `--scene-host-sandbox <off\|on\|require>` | Shared host confinement on Linux. Defaults to `require` with `--orchestrated` on Linux and `off` otherwise. |
 
 `--scene-id`, `--private-key` and `--env` are accepted for hammurabi compatibility and ignored.
 
@@ -40,6 +41,30 @@ const { resolveBinary } = require('@dcl-regenesislabs/bevy-headless-server')
 spawn(resolveBinary(), ['--orchestrated'], { stdio: ['pipe', 'pipe', 'inherit'] })
 ```
 
+## Scene host sandbox
+
+One native scene host runs all of the engine's scenes. It connects to the engine, applies the
+requested policy, and sends a readiness report before accepting scenes. Wasmtime initializes
+on first use. V8, when explicitly selected, initializes before the report. The engine starts no
+scene until that report satisfies the selected mode. The orchestrated engine exits if it loses
+the shared host. The engine captures the host's stdout and stderr and forwards bounded,
+sanitized diagnostics in every mode.
+
+`off` leaves OS confinement disabled. On Linux, `on` applies the available policy and fails if
+the host cannot apply it. `require` needs seccomp, `no_new_privs` and Landlock filesystem ABI 3
+(Linux 6.2 or later, or a kernel with the ABI backported). Landlock must be enabled in the
+kernel's LSM list. Required confinement that cannot be established exits with code `78`.
+In orchestrated mode the `starting` event names the requested mode in `sceneHostSandbox`. The
+`scene-host-sandbox` event gives the host's Landlock, seccomp and `noNewPrivs` status for an
+enabled mode.
+
+The filesystem policy targets the managed Ubuntu image. The sidecar command
+`dcl_deno_ipc --sandbox-self-test --require` checks the policy and verifies that the Ubuntu CA
+bundle at `/etc/ssl/certs/ca-certificates.crt` can still be opened after confinement.
+On another Linux distribution, an enforced policy can hide the system trust store and cause
+scene HTTPS or secure WebSocket verification to fail. Verify HTTPS and secure WebSocket from
+a scene in the target image before deployment.
+
 ## How the binary is delivered
 
 The engine ships as five platform packages (`darwin-arm64`, `darwin-x64`, `linux-arm64`,
@@ -51,7 +76,7 @@ Set `DCL_BEVY_SERVER_PATH` to an absolute path to use a pre-installed engine ins
 (useful for Electron hosts that bundle their own copy).
 
 Exit code `78` means the engine is permanently unavailable here — unsupported platform,
-missing binary, or bad arguments — so a caller can fall back to another implementation
+missing binary, bad arguments, or required confinement unavailable — so a caller can fall back to another implementation
 instead of retrying.
 
 ## Linux runtime dependencies

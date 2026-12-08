@@ -1,6 +1,29 @@
 //! Test policy decisions from synthetic data without issuing the represented syscalls.
 
 use super::*;
+
+#[test]
+fn required_mode_needs_landlock_abi_three() {
+    for (abi, required) in [
+        (ABI::V1, false),
+        (ABI::V2, false),
+        (ABI::V3, true),
+        (ABI::V9, true),
+    ] {
+        let status = Status {
+            landlock: landlock_enforcement(RulesetStatus::PartiallyEnforced, abi),
+            seccomp: true,
+            no_new_privs: true,
+        };
+        assert_eq!(status.satisfies(Mode::Require), required, "{abi:?}");
+        assert!(status.satisfies(Mode::On), "{abi:?}");
+        assert!(!Status {
+            no_new_privs: false,
+            ..status
+        }
+        .satisfies(Mode::Require));
+    }
+}
 use libc::{
     BPF_ABS, BPF_ALU, BPF_AND, BPF_JA, BPF_JEQ, BPF_JGT, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W,
 };

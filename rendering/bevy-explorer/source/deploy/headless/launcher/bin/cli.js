@@ -25,6 +25,8 @@ const USAGE = `
                            (the multiplayer-server worker contract).
     --tick-hz <n>          Scene tick rate. Default 30.
     --timeout <secs>       Exit cleanly after N seconds.
+    --scene-host-sandbox <mode> off, on or require. Defaults to require with --orchestrated
+                           on Linux, off otherwise.
     --pulse-realm <key>    Pulse realm to announce verbatim (what sdk-commands mints for a
                            local preview). Standalone only; orchestrated scenes carry their own.
     --pulse-server <h:p>   Pulse server to join, host:port. Default: derived from --base-domain.
@@ -56,6 +58,7 @@ function translate(argv) {
     '--tick-hz': true,
     '--timeout': true,
     '--scene-threads': true,
+    '--scene-host-sandbox': true,
     '--pulse-realm': true,
     '--pulse-server': true,
     '--base-domain': true,

@@ -49,6 +49,21 @@ orchestrated headless server drops the response to keep the shared host running.
 scene host checks outbound frame size and open reply channels per scene and ends the scene that
 exceeds either limit.
 
+The shared native host connects to the engine, applies the requested OS policy, and reports
+readiness before accepting scenes. Wasmtime initializes when first used. A V8 debug build can
+opt in to V8, which initializes before the report. Confinement applies before either runtime can
+start threads and disables the V8 inspector. The engine admits scenes only once the report
+satisfies the requested mode. A second readiness report ends the connection. In every mode,
+the engine captures and sanitizes the host's stdout and stderr before logging its diagnostics.
+
+Desktop defaults to `off`. On Linux, `DCL_SCENE_HOST_SANDBOX=on` opts into available
+confinement and `require` demands seccomp, `no_new_privs` and Landlock filesystem ABI 3 or
+later. Invalid overrides stop startup and report the setting in the session log. The `on` mode
+keeps the desktop profile path for kernels that cannot enforce the filesystem policy. When
+Landlock blocks the scene storage path, Wasmtime keeps `localStorage` in memory for the scene's
+lifetime.
+V8's file-backed `localStorage` reports a storage error.
+
 ## Rules
 
 **Privilege is granted in Rust, never checked in JS.** Anything a scene must not be able to do
@@ -312,14 +327,18 @@ which checks apply, which evidence is missing, and why any check is out of scope
   redirects and excluded desktop-only capabilities. Verify preview and desktop system-scene
   private-network exceptions separately from ordinary desktop and authoritative production policy.
 - **Native host startup and isolation.** For host changes, check the production child environment,
-  IPC admission and cancellation before privileged side effects. The [shared sidecar](#the-model)
-  relies on the isolation between its guests and starts without an in-host OS policy or readiness handshake. The
+  IPC admission and cancellation before privileged side effects. Verify that scene assignment
+  waits for the readiness report and that required confinement fails closed before any scene runs.
+  Linux Test Suite exercises Fetch and WebSocket on a shared host with confinement explicitly
+  required. Linux CI sets `DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX=1`; use that setting and the
+  embedded scene runtime to run the required-confinement fixtures on a development machine
+  with Landlock ABI 3, seccomp and the Ubuntu CA bundle. Headless Smoke checks the packaged
+  sidecar and starts scenes in explicit required mode and in the default Linux orchestrated mode. The
   [image smoke](../../../../apps/bevy-explorer/image-smoke.py) exercises container restrictions.
-  Review newly introduced startup controls as changes to that baseline. Check Landlock or seccomp
-  where the reviewed Linux headless configuration uses them. For required in-host confinement,
-  verify that startup fails closed before any scene runs. When a readiness handshake is present, verify scene
-  assignment waits for it. For image enforcement, require evidence from the production image launch
+  For image enforcement, require evidence from the production image launch
   with the claimed controls enabled.
+  Use the [scene-node preflight](../../../../apps/bevy-explorer/README.md#scene-node-preflight)
+  to gather that evidence for Landlock, seccomp and TLS before promoting the managed image.
 - **Native build and CI.** The Explorer's default sidecar links no V8; what follows is for a build
   that does, and for Catalyst. Check each prebuilt `librusty_v8` archive against the consuming workspace
   and target. Explorer's [native Nix package](../../../../infra/packages/bevy-explorer-native.nix)

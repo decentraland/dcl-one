@@ -251,16 +251,20 @@ fn main() {
                 decentraland_app_config.arguments.v8,
                 std::sync::atomic::Ordering::SeqCst,
             );
-            init_runtime().unwrap();
-            // the autopilot ends its run with a code, success or failure
-            let exit = decentraland_app.build(decentraland_app_config).run();
-            // the app is gone, so its av threads are leaving: let them, rather than have
-            // process teardown kill one inside ffmpeg
-            #[cfg(feature = "ffmpeg")]
-            av::video_stream::join_av_threads(std::time::Duration::from_secs(2));
-            match exit {
-                AppExit::Success => 0,
-                AppExit::Error(code) => code.get().into(),
+            if let Err(error) = init_runtime() {
+                startup_error(&format!("failed to start the scene runtime: {error:#}"));
+                1
+            } else {
+                // the autopilot ends its run with a code, success or failure
+                let exit = decentraland_app.build(decentraland_app_config).run();
+                // the app is gone, so its av threads are leaving: let them, rather than have
+                // process teardown kill one inside ffmpeg
+                #[cfg(feature = "ffmpeg")]
+                av::video_stream::join_av_threads(std::time::Duration::from_secs(2));
+                match exit {
+                    AppExit::Success => 0,
+                    AppExit::Error(code) => code.get().into(),
+                }
             }
         }
         // No need to generate a crash report if the failure is due to an user error

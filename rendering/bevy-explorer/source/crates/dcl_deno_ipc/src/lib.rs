@@ -18,7 +18,8 @@ use dcl_types::{
     RendererResponse, SceneId, SceneResponse, SceneResponseSender, TaggedSceneResponseSender,
 };
 use interprocess::local_socket::{
-    traits::tokio::{Listener, Stream as _},
+    tokio::{Listener as SocketListener, Stream},
+    traits::tokio::{Listener as _, Stream as _},
     GenericFilePath, ListenerOptions, ToFsName,
 };
 use once_cell::sync::Lazy;
@@ -35,8 +36,31 @@ use std::{
 use system_bridge::SystemApi;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    process::Command,
+    process::{Child, Command},
 };
+
+pub use scene_host_sandbox::{Landlock, Mode as SandboxMode, Status as SandboxStatus};
+
+/// EX_CONFIG for a startup configuration the process cannot serve, including required confinement.
+/// The headless launcher treats this status as permanently unavailable.
+pub const EXIT_CONFIG: i32 = 78;
+const HOST_START_TIMEOUT: Duration = Duration::from_secs(30);
+const HOST_READY_MAX_BYTES: u64 = 1024;
+const SANDBOXED_HOST_ENV: &[&str] = &[
+    "RUST_LOG",
+    "RUST_BACKTRACE",
+    "RUST_LIB_BACKTRACE",
+    "NO_COLOR",
+    "DCL_SCENE_LOG_MAX_LINES",
+    "DCL_SCENE_LOG_MAX_LINE_BYTES",
+    "TMPDIR",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "TZ",
+    "LANG",
+    "LC_ALL",
+];
+const OPTIONAL_SANDBOX_PROFILE_ENV: &[&str] = &["DCL_PROFILE_DIR", "XDG_DATA_HOME", "HOME"];
 
 // A frame over this ends the scene host. It must stay above the largest frame a host builds:
 // a CRDT snapshot carries a scene's whole store, which the scene runtime caps at 512 MiB.
@@ -77,6 +101,7 @@ pub enum SceneToEngine {
     SceneResponse(SceneId, SceneResponse),
     SystemApi(SystemApi),
     IpcMessage(u64, IpcMessage),
+    HostReady { sandbox: SandboxStatus },
 }
 
 thread_local! {
@@ -132,25 +157,53 @@ fn ipc_socket_name() -> String {
     }
 }
 
+#[derive(Debug)]
+pub struct SandboxRefused;
+
+impl std::fmt::Display for SandboxRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("scene host could not apply the requested sandbox")
+    }
+}
+
+impl std::error::Error for SandboxRefused {}
+
+/// Starts the desktop scene host. `DCL_SCENE_HOST_SANDBOX` selects its confinement mode.
 pub fn init_runtime() -> anyhow::Result<()> {
-    let (init_sx, init_rx) = tokio::sync::oneshot::channel::<anyhow::Result<()>>();
+    let sandbox = match std::env::var("DCL_SCENE_HOST_SANDBOX") {
+        Err(std::env::VarError::NotPresent) => SandboxMode::Off,
+        Ok(value) => value.parse().context("DCL_SCENE_HOST_SANDBOX")?,
+        Err(error) => return Err(error).context("DCL_SCENE_HOST_SANDBOX"),
+    };
+    init_runtime_with(sandbox).map(|_| ())
+}
+
+/// Starts the shared scene host and returns the sandbox status that it reported.
+pub fn init_runtime_with(sandbox: SandboxMode) -> anyhow::Result<SandboxStatus> {
+    if sandbox == SandboxMode::Require && !cfg!(target_os = "linux") {
+        return Err(anyhow!(SandboxRefused).context("required scene host confinement needs Linux"));
+    }
+    let (init_sx, init_rx) = tokio::sync::oneshot::channel();
 
     std::thread::Builder::new()
         .name("scene-host-ipc".to_owned())
-        .spawn(move || run_runtime(init_sx))
+        .spawn(move || run_runtime(init_sx, sandbox))
         .context("start scene host IPC thread")?;
 
     init_rx.blocking_recv()?
 }
 
-fn run_runtime(init_sx: tokio::sync::oneshot::Sender<anyhow::Result<()>>) {
+fn run_runtime(
+    init_sx: tokio::sync::oneshot::Sender<anyhow::Result<SandboxStatus>>,
+    sandbox: SandboxMode,
+) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("build scene host IPC runtime");
-    let (rt, mut child, stream) = match rt.and_then(|rt| {
-        let (child, stream) = rt.block_on(start_host())?;
-        Ok((rt, child, stream))
+    let (rt, mut child, stream, status) = match rt.and_then(|rt| {
+        let (child, stream, status) = rt.block_on(start_host(sandbox))?;
+        Ok((rt, child, stream, status))
     }) {
         Ok(started) => started,
         Err(e) => {
@@ -165,7 +218,7 @@ fn run_runtime(init_sx: tokio::sync::oneshot::Sender<anyhow::Result<()>>) {
 
     *NEW_SCENE_SENDER.write_ignore_poison() = Some(new_scene_sx);
 
-    let _ = init_sx.send(Ok(()));
+    let _ = init_sx.send(Ok(status));
     rt.block_on(async {
         run_host_connection(ipc_inbound, ipc_outbound, new_scene_rx).await;
         let _ = child.kill().await;
@@ -179,10 +232,7 @@ fn run_runtime(init_sx: tokio::sync::oneshot::Sender<anyhow::Result<()>>) {
     }
 }
 
-async fn start_host() -> anyhow::Result<(
-    tokio::process::Child,
-    interprocess::local_socket::tokio::Stream,
-)> {
+async fn start_host(sandbox: SandboxMode) -> anyhow::Result<(Child, Stream, SandboxStatus)> {
     let name_str = ipc_socket_name();
     let name = name_str.clone().to_fs_name::<GenericFilePath>()?;
     let listener = ListenerOptions::new()
@@ -208,6 +258,22 @@ async fn start_host() -> anyhow::Result<(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if sandbox != SandboxMode::Off {
+        command.args(["--sandbox", sandbox.as_str()]);
+        if cfg!(target_os = "linux") {
+            command
+                .env_clear()
+                .envs(std::env::vars_os().filter(|(name, _)| {
+                    SANDBOXED_HOST_ENV
+                        .iter()
+                        .any(|allowed| name.as_os_str() == *allowed)
+                        || (sandbox == SandboxMode::On
+                            && OPTIONAL_SANDBOX_PROFILE_ENV
+                                .iter()
+                                .any(|allowed| name.as_os_str() == *allowed))
+                }));
+        }
+    }
     if SCENES_IN_V8.load(Ordering::SeqCst) {
         command.arg(V8_ARGUMENT);
     }
@@ -223,14 +289,15 @@ async fn start_host() -> anyhow::Result<(
     let mut child = command
         .spawn()
         .with_context(|| format!("failed to spawn deno binary at {target:?}"))?;
-    let stream = connect_to_host(&listener, &mut child).await?;
-    Ok((child, stream))
+    let (stream, status) = connect_to_host(&listener, &mut child, sandbox).await?;
+    Ok((child, stream, status))
 }
 
 async fn connect_to_host(
-    listener: &interprocess::local_socket::tokio::Listener,
-    child: &mut tokio::process::Child,
-) -> anyhow::Result<interprocess::local_socket::tokio::Stream> {
+    listener: &SocketListener,
+    child: &mut Child,
+    sandbox: SandboxMode,
+) -> anyhow::Result<(Stream, SandboxStatus)> {
     let pid = child.id().unwrap_or_default();
     if let Some(stdout) = child.stdout.take() {
         tokio::spawn(host_output::forward(
@@ -250,24 +317,21 @@ async fn connect_to_host(
         ))
     });
 
-    let connected = tokio::select! {
-        stream = listener.accept() => stream.context("accept scene host connection"),
-        status = child.wait() => match status {
-            Ok(status) => Err(anyhow!("scene host exited before connecting: {status}")),
-            Err(error) => Err(error).context("wait for scene host to connect"),
-        },
-    };
-    match connected {
-        Ok(stream) => {
+    let ready = tokio::time::timeout(HOST_START_TIMEOUT, await_host(listener, child, sandbox))
+        .await
+        .context("scene host did not report readiness within 30 seconds")
+        .and_then(|result| result);
+    match ready {
+        Ok(ready) => {
             stderr_excerpt.finish();
-            Ok(stream)
+            Ok(ready)
         }
         Err(error) => {
             // Tokio's kill waits for the child's exit and reaps it. This is
             // also safe if child.wait already observed its exit.
             let error = match child.kill().await {
                 Ok(()) => error,
-                Err(cleanup) => anyhow!("{error:#}; could not reap the scene host: {cleanup}"),
+                Err(cleanup) => error.context(format!("could not reap the scene host: {cleanup}")),
             };
             // The child can exit before the log task reads its last pipe data.
             if let Some(mut stderr) = stderr {
@@ -282,9 +346,103 @@ async fn connect_to_host(
             if excerpt.is_empty() {
                 Err(error)
             } else {
-                Err(anyhow!("{error:#}; scene host stderr: {excerpt}"))
+                Err(error.context(format!("scene host stderr: {excerpt}")))
             }
         }
+    }
+}
+
+async fn await_host(
+    listener: &SocketListener,
+    child: &mut Child,
+    sandbox: SandboxMode,
+) -> anyhow::Result<(Stream, SandboxStatus)> {
+    let mut stream = loop {
+        let stream = tokio::select! {
+            status = child.wait() => return Err(host_start_exit(status?, "connecting")),
+            stream = listener.accept() => stream.context("accept the scene host")?,
+        };
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            use interprocess::local_socket::traits::StreamCommon;
+            let peer = stream
+                .peer_creds()
+                .ok()
+                .and_then(|credentials| credentials.pid())
+                .map(|pid| pid as u32);
+            if peer.is_none() || peer != child.id() {
+                warn!("ignoring a connection from outside the launched scene host");
+                continue;
+            }
+        }
+        break stream;
+    };
+    let Some(status) = read_host_ready(&mut stream).await? else {
+        return Err(host_start_exit(child.wait().await?, "reporting readiness"));
+    };
+    if !status.satisfies(sandbox) {
+        return Err(anyhow!(SandboxRefused).context(format!("scene host reported {status:?}")));
+    }
+    Ok((stream, status))
+}
+
+fn host_start_exit(status: std::process::ExitStatus, phase: &str) -> anyhow::Error {
+    if status.code() == Some(EXIT_CONFIG) {
+        SandboxRefused.into()
+    } else {
+        anyhow!("scene host exited before {phase}: {status}")
+    }
+}
+
+async fn read_host_ready(
+    stream: &mut (impl AsyncRead + Unpin),
+) -> anyhow::Result<Option<SandboxStatus>> {
+    let Some(frame) = read_frame_with_limit(stream, HOST_READY_MAX_BYTES).await? else {
+        return Ok(None);
+    };
+    match rmp_serde::from_slice::<SceneToEngine>(&frame)
+        .context("decode the scene host readiness frame")?
+    {
+        SceneToEngine::HostReady { sandbox } => Ok(Some(sandbox)),
+        _ => bail!("the first scene host frame was not a readiness report"),
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_bounded_readiness_frame_is_accepted_first() {
+        let (mut host, mut engine) = tokio::io::duplex(128);
+        host.write_all(&(HOST_READY_MAX_BYTES + 1).to_le_bytes())
+            .await
+            .unwrap();
+        let error = read_host_ready(&mut engine).await.unwrap_err();
+        assert!(error.to_string().contains("over the 1024-byte limit"));
+
+        let (mut host, mut engine) = tokio::io::duplex(128);
+        write_msg(&mut host, &SceneToEngine::IpcMessage(1, IpcMessage::Closed))
+            .await
+            .unwrap();
+        let error = read_host_ready(&mut engine).await.unwrap_err();
+        assert!(error.to_string().contains("first scene host frame"));
+    }
+
+    #[tokio::test]
+    async fn a_second_readiness_frame_ends_the_connection() {
+        let (mut host, engine) = tokio::io::duplex(128);
+        let sandbox = SandboxStatus {
+            landlock: Landlock::FullyEnforced,
+            seccomp: true,
+            no_new_privs: true,
+        };
+        write_msg(&mut host, &SceneToEngine::HostReady { sandbox })
+            .await
+            .unwrap();
+
+        let error = renderer_ipc_in(engine).await.unwrap_err();
+        assert!(error.to_string().contains("second readiness report"));
     }
 }
 
@@ -475,6 +633,13 @@ async fn next_global_update(
 
 // The next frame's body, or `None` once the host has closed the connection.
 async fn read_frame(stream: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<Option<Vec<u8>>> {
+    read_frame_with_limit(stream, MAX_FRAME_BYTES).await
+}
+
+async fn read_frame_with_limit(
+    stream: &mut (impl AsyncRead + Unpin),
+    max_bytes: u64,
+) -> anyhow::Result<Option<Vec<u8>>> {
     let mut header = [0; 8];
     if stream.read(&mut header[..1]).await? == 0 {
         return Ok(None);
@@ -484,8 +649,8 @@ async fn read_frame(stream: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<Opt
         .await
         .map_err(|error| anyhow!("frame length cut short: {error}"))?;
     let len = u64::from_le_bytes(header);
-    if len > MAX_FRAME_BYTES {
-        bail!("frame of {len} bytes is over the {MAX_FRAME_BYTES}-byte limit");
+    if len > max_bytes {
+        bail!("frame of {len} bytes is over the {max_bytes}-byte limit");
     }
     let mut buffer = Vec::with_capacity(len.min(FRAME_PREALLOCATION_BYTES) as usize);
     stream.take(len).read_to_end(&mut buffer).await?;
@@ -502,6 +667,7 @@ pub async fn renderer_ipc_in(mut stream: impl AsyncRead + Unpin) -> anyhow::Resu
             .map_err(|e| anyhow!("undecodable frame of {} bytes: {e}", buffer.len()))?;
 
         match msg {
+            SceneToEngine::HostReady { .. } => bail!("scene host sent a second readiness report"),
             SceneToEngine::SceneResponse(id, scene_response) => RENDERER_SENDER.with(|sender| {
                 let mut sender = sender.borrow_mut();
                 let Some(sender) = sender.as_mut() else {
