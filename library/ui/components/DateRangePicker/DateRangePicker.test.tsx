@@ -216,6 +216,22 @@ describe('DateRangePicker', () => {
       expect(cancel).toHaveFocus()
     })
 
+    it('should give the focus to the active day when it widens while Custom has it', () => {
+      const { rerender } = render(<DateRangePicker {...props} compact />)
+      act(() => screen.getByRole('button', { name: 'Custom' }).focus())
+      rerender(<DateRangePicker {...props} />)
+      expect(screen.queryByRole('button', { name: 'Custom' })).toBeNull()
+      expect(document.activeElement).toHaveAccessibleName('Monday, October 26, 2026')
+    })
+
+    it('should leave a focused preset where it is when it widens', () => {
+      const { rerender } = render(<DateRangePicker {...props} compact />)
+      const preset = screen.getByRole('button', { name: 'Last 7 days' })
+      act(() => preset.focus())
+      rerender(<DateRangePicker {...props} />)
+      expect(preset).toHaveFocus()
+    })
+
     it('should show the presets alone when the focus is not in the calendar', () => {
       const { rerender } = render(<DateRangePicker {...props} />)
       const preset = screen.getByRole('button', { name: 'Last 7 days' })

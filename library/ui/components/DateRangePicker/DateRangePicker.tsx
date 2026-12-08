@@ -102,8 +102,18 @@ export function DateCalendarDay({
   )
 }
 
-export function DatePresetItem({ selected, children, onClick }: { selected?: boolean; children: ReactNode; onClick: () => void }) {
-  return <button type="button" className={styles.preset} aria-pressed={selected || false} onClick={onClick}>{children}</button>
+export function DatePresetItem({
+  selected,
+  children,
+  onClick,
+  ref
+}: {
+  selected?: boolean
+  children: ReactNode
+  onClick: () => void
+  ref?: React.Ref<HTMLButtonElement>
+}) {
+  return <button ref={ref} type="button" className={styles.preset} aria-pressed={selected || false} onClick={onClick}>{children}</button>
 }
 
 export function DateRangeTrigger({
@@ -235,6 +245,7 @@ export function DateRangePicker({
   const calendar = useRef<HTMLDivElement>(null)
   const focusActive = useRef(false)
   const footer = useRef<HTMLDivElement>(null)
+  const customButton = useRef<HTMLButtonElement>(null)
   // Narrowed while the focus is in the calendar or its buttons: they stay, as if Custom were chosen, on the month of
   // the active day, and a day that had the focus passes it to that day instead of dropping it to the document.
   const [laidOutCompact, setLaidOutCompact] = useState(compact)
@@ -246,6 +257,8 @@ export function DateRangePicker({
       if (active > lastDay(month)) setMonth(moveMonth(active, 0))
       if (calendar.current?.contains(focused)) focusActive.current = true
     }
+    // Widened while Custom has the focus: Custom goes, and the calendar's active day takes the focus.
+    if (!compact && focused != null && focused === customButton.current) focusActive.current = true
   }
   const next = moveMonth(month, 1)
   const lastVisible = compact ? month : next
@@ -308,6 +321,7 @@ export function DateRangePicker({
           ))}
           {compact && (
             <DatePresetItem
+              ref={customButton}
               onClick={() => {
                 // This button goes away with the presets, so the focus moves on to the calendar.
                 focusActive.current = true
