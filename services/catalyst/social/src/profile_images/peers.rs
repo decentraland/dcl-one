@@ -287,9 +287,17 @@ mod tests {
 
     /// A source on loopback that holds nothing.
     async fn empty() -> String {
+        empty_after(Duration::ZERO).await
+    }
+
+    /// A source on loopback that holds nothing and says so after `delay`.
+    async fn empty_after(delay: Duration) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = axum::Router::new().fallback(|| async { axum::http::StatusCode::NOT_FOUND });
+        let app = axum::Router::new().fallback(move || async move {
+            tokio::time::sleep(delay).await;
+            axum::http::StatusCode::NOT_FOUND
+        });
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
@@ -403,7 +411,8 @@ mod tests {
         let file = b"{\"type\":\"profile\",\"slow\":true}".to_vec();
         let id = crate::auth::hash_bytes_v1(&file);
         let (slow, asked) = holding(vec![(id.clone(), file)], GRACE * 2).await;
-        let peers = peers(vec![slow.clone(), empty().await]);
+        // The 404 comes after the holder's headers, so the order is fixed.
+        let peers = peers(vec![slow.clone(), empty_after(GRACE / 2).await]);
         assert_eq!(peers.hold(&id).await, Ok(true));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
 
@@ -415,7 +424,7 @@ mod tests {
             async move { peers.hold(&id).await }
         });
         tokio::time::sleep(GRACE / 2).await;
-        peers.set_sources(vec![slow, empty().await]);
+        peers.set_sources(vec![slow, empty_after(GRACE / 2).await]);
         assert_eq!(asking.await.unwrap(), Ok(true));
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         assert_eq!(peers.hold(&id).await, Ok(true));
