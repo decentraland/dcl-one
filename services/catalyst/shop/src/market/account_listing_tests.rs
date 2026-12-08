@@ -2213,8 +2213,14 @@ fn only_strictly_increasing_signers_are_joined() {
         listed_statement(&repeated[..16], &swapped[..16]),
         Some(false)
     );
-    let over = vec![vec![0u8]; LISTED_SIGNER_CAP + 1];
+    // Past the cap with strictly increasing lists: the cap alone sends the
+    // page to the exact reader.
+    let over: Vec<Vec<u8>> = (0..=u32::try_from(LISTED_SIGNER_CAP).unwrap())
+        .map(|i| i.to_be_bytes().to_vec())
+        .collect();
+    assert!(strictly_increasing(&over));
     assert_eq!(listed_statement(&over, &[]), None);
+    assert_eq!(listed_statement(&[], &over), None);
 }
 
 /// The scalars give each network's bumped signers once each, strictly

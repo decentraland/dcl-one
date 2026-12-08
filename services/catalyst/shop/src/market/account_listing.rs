@@ -633,7 +633,7 @@ fn page_sql(wide: bool) -> String {
 /// and the same `CASE` on `chain_id` reads the joined bits of the row's
 /// network, for the witness and the probe, both above the fence. A row
 /// joins at most one element of each list: a network's callers are strictly
-/// increasing ([`listed_page_keys`] checks).
+/// increasing ([`listed_statement`] checks).
 /// `every_sellers_joined_page_hashes_each_networks_signers` asserts that no
 /// list is joined by a nested loop, under both plan cache modes.
 fn listed_page_sql(wide: bool, cap: i64, joined: bool) -> String {
@@ -854,17 +854,22 @@ pub(super) fn strictly_increasing(callers: &[Vec<u8>]) -> bool {
 /// The every-seller page statement for these lists of bumped signers:
 /// `Some(joined)` ([`listed_page_sql`]), or `None` for the exact reader,
 /// past [`LISTED_SIGNER_CAP`] or when a list the join would read isn't
-/// [`strictly_increasing`] (logged: the scalars changed).
+/// [`strictly_increasing`] (logged once per process: the scalars changed;
+/// the `signers` reason counts every request).
 pub(super) fn listed_statement(eth: &[Vec<u8>], matic: &[Vec<u8>]) -> Option<bool> {
+    static UNORDERED_LOGGED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
     match listed_shape(eth.len(), matic.len()) {
         ListedShape::Lookup => Some(false),
         ListedShape::Joined if strictly_increasing(eth) && strictly_increasing(matic) => Some(true),
         ListedShape::Joined => {
-            tracing::warn!(
-                eth = eth.len(),
-                matic = matic.len(),
-                "account listing: a network's bumped signers aren't strictly increasing; every seller's page is the exact reader's"
-            );
+            if !UNORDERED_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(
+                    eth = eth.len(),
+                    matic = matic.len(),
+                    "account listing: a network's bumped signers aren't strictly increasing; every seller's page is the exact reader's"
+                );
+            }
             None
         }
         ListedShape::Exact => None,
