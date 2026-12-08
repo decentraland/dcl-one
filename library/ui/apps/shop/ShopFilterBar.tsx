@@ -8,8 +8,10 @@ import { t } from '../../../shop/discovery/intl'
 import { Button } from '../../components/Button/Button'
 import { Dropdown } from '../../components/Dropdown/Dropdown'
 import { Chip } from '../../components/Chip/Chip'
+import { MaskIcon } from '../../components/MaskIcon/MaskIcon'
 import { Skeleton } from '../../components/Skeleton/Skeleton'
-import { GeneralClose, GeneralFilters } from '../../foundations/icons/general'
+import { GeneralFilters } from '../../foundations/icons/general'
+import closeThick from './assets/results-bar/close-thick.svg'
 import styles from './ShopFilterBar.module.css'
 
 export type ShopFilterChip = { key: string; label: string; onRemove: () => void }
@@ -35,7 +37,7 @@ export function ShopFilterBar({
   onOpenFilters?: () => void
   chips?: ShopFilterChip[]
   onClearChips?: () => void
-  /** A page-scoped search field beside Sort By (upstream: count on the left, search then SORT BY on the right). */
+  /** A page-scoped search field before Sort by: the design's show-search, 240px wide on desktop. */
   search?: ReactNode
 }) {
   const selectedSort = sortOptions.find((option) => option.key === sort)?.key ?? sortOptions[0]?.key
@@ -65,7 +67,7 @@ export function ShopFilterBar({
               key={c.key}
               variant="filter"
               clearOnly
-              clearIcon={<GeneralClose size={16} aria-hidden="true" />}
+              clearIcon={<MaskIcon src={closeThick} size={12} />}
               label={c.label}
               onClear={c.onRemove}
               clearLabel={t('filterBar.removeFilter', { filter: c.label })}
@@ -80,18 +82,18 @@ export function ShopFilterBar({
       ) : null}
       <div className={styles.right}>
         {search ? <div className={styles.search}>{search}</div> : null}
-        <Dropdown
-          className={styles.sort}
-          label={t('filterBar.sortBy')}
-          labelHidden
-          variant="dark"
-          data-testid="sort-select"
-          data-value={sort}
-          options={sortOptions.map((option) => ({ value: option.key, label: t(option.label) }))}
-          placeholder={t('filterBar.sortBy')}
-          value={selectedSort ?? ''}
-          onChange={onSort}
-        />
+        <div className={styles.sort}>
+          <Dropdown
+            label={t('filterBar.sortBy')}
+            variant="secondary"
+            data-testid="sort-select"
+            data-value={sort}
+            options={sortOptions.map((option) => ({ value: option.key, label: t(option.label) }))}
+            placeholder={t('filterBar.sortBy')}
+            value={selectedSort ?? ''}
+            onChange={onSort}
+          />
+        </div>
         {onOpenFilters && <ShopOpenFilters onOpenFilters={onOpenFilters} inline />}
       </div>
     </div>
@@ -107,8 +109,7 @@ export function ShopOpenFilters({
 }) {
   return (
     <div className={styles.mobileFilter} data-inline={inline || undefined}>
-      <Button variant="outline" size="sm" onClick={onOpenFilters} data-testid="open-filters">
-        <GeneralFilters size={16} aria-hidden="true" />
+      <Button variant="outline" size="sm" leadingIcon={<GeneralFilters size={16} />} onClick={onOpenFilters} data-testid="open-filters">
         {t('filterBar.filters')}
       </Button>
     </div>

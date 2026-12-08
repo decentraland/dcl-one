@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { GeneralMana, GeneralPolygonMana } from "@dcl/one-ui";
 import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { landNetwork } from "@shop/land/contracts";
 import { COLLECTION, CREATOR, ITEM_ID, ITEM_META, L1_MINT, PRIMARY_WEARABLE, RESALE_WEARABLE, tokenNft, RESELLER, ShopHarness, TOKEN_ID, catalogClient, catalogTransport, defaultAnswers, fixtureHost, type CatalogAnswers, type CatalogScenario, type SessionKind } from "../discovery/fixtures";
 import { cartLineId } from "@shop/cart/store";
 import type { TransportRequest } from "@shop/api/signer";
@@ -697,6 +698,18 @@ describe("a LAND token", () => {
     expect(panel).toHaveTextContent("LAND, estates and rentals are sold in MANA");
     expect(panel.textContent).not.toMatch(/Credit/);
     expect(screen.queryByTestId("resale-offers")).toBeNull();
+  });
+
+  it("shows a LAND registry token's skeleton in the LAND page's layout while the token is on its way", async () => {
+    const client = catalogClient("ok", { "/v1/nfts": new Promise(() => {}), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
+    render(
+      <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${landNetwork(1).land}/${TOKEN_ID}`} session="web3" client={client} offers={fixtureOfferSource({ kind: "parcel" })}>
+        <ItemDetailRoute />
+      </ShopHarness>,
+    );
+    const page = await screen.findByTestId("land-branch");
+    expect(page).toHaveAttribute("data-state", "loading");
+    expect(await screen.findByTestId("land-preview-skeleton")).toBeInTheDocument();
   });
 
   it("a web2 session sees the LAND token but none of the Marketplace: no LAND sections, nothing for sale", async () => {

@@ -1,0 +1,43 @@
+@layer dcl.components {
+  /* Figma filter-land-type and the rental periods: checkbox-label rows 4px apart. */
+  .options {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+  }
+
+  /* Figma filter-estate-size: Min (parcels) and Max (parcels), 12px apart, each label 12px over its field. */
+  .sizes {
+    display: flex;
+    gap: var(--dcl-space-12);
+  }
+  .size {
+    flex: 1;
+    gap: var(--dcl-space-12);
+  }
+
+  /* Figma filter-location: the two switches and the distance, 12px apart. */
+  .location {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-12);
+  }
+
+  /* The switch first and its body/md label after it, 12px apart. */
+  .switch {
+    flex-direction: row-reverse;
+    justify-content: flex-end;
+    min-height: 24px;
+  }
+
+  .distance {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-8);
+  }
+
+  .distanceLabel {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    color: var(--dcl-text-secondary-on-brand);
+  }
+}

@@ -816,6 +816,8 @@ fn perf_flush() {
 #[derive(Resource)]
 struct PerfStreamEnd;
 
+// R14 exception: dropping the world is the last of the engine's code to run, so the page's perf
+// stream can only be flushed and ended here.
 impl Drop for PerfStreamEnd {
     fn drop(&mut self) {
         if perf_output::stream::mark_ended() {

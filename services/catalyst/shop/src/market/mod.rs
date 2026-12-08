@@ -61,6 +61,7 @@
 pub use crate::chain_index::graph;
 pub use crate::chain_index::source::{Source, unavailable};
 
+pub mod account_listing;
 pub mod accounts;
 pub mod activity;
 pub mod activity_transfers;
@@ -72,6 +73,7 @@ mod cancelled_trades;
 pub(crate) mod casts;
 pub mod catalog;
 pub mod catalogue;
+mod category_jobs;
 pub mod chain_group;
 pub mod chain_jobs;
 pub mod chain_walk;
@@ -83,6 +85,7 @@ pub mod collections_v1;
 pub mod committee_index;
 pub mod compare_sources;
 pub mod contracts;
+mod creator_rail;
 pub mod curation_attestation;
 pub mod definitions;
 pub mod ethereum_bid_history;
@@ -90,8 +93,8 @@ mod ethereum_bid_refold;
 pub mod ethereum_sales;
 pub mod features;
 pub mod federation;
-pub mod feed_warmer;
 mod historical;
+pub mod item_offer;
 pub mod items;
 pub mod lambdas_catalog;
 pub mod lambdas_crypto;
@@ -99,6 +102,7 @@ pub mod lambdas_explorer;
 pub mod lambdas_http;
 pub mod lambdas_land;
 pub mod lambdas_metrics;
+pub mod land_listing;
 pub mod land_map;
 pub mod legacy_orders;
 pub mod listings;
@@ -118,10 +122,10 @@ pub mod prices;
 pub mod profiles;
 pub mod rankings;
 mod rates;
+mod read_route;
 pub mod readers;
 pub mod rentals;
 pub mod royalty_notices;
-mod category_jobs;
 pub mod sale_fold;
 pub(crate) mod sale_history;
 pub use sale_history::FAMILIES as SALES_REPAIR_METRICS;
@@ -141,6 +145,7 @@ pub mod tips;
 pub mod trade_events;
 pub mod trade_listing;
 pub mod trades;
+pub mod trades_count;
 pub mod transak;
 pub mod transfer_notices;
 pub mod trending_sales;
@@ -219,8 +224,6 @@ pub struct Upstreams {
     /// `NFT_WORKER_BASE_URL`: the NFT ownership indexer the old lambdas asked
     /// for an owner's third-party holdings; unset, they are read from the chain.
     pub nft_worker_base_url: Option<String>,
-    /// `EXPLORER_ESCROW_GRANTS_ENABLED`: the explorer lists escrow grants.
-    pub explorer_escrow_grants_enabled: bool,
     /// `LAMBDAS_CATALOG_EXTENSIONS_ENABLED`: the wearables catalogue's extended filters.
     pub lambdas_catalog_extensions_enabled: bool,
 }
@@ -242,15 +245,12 @@ pub struct Settings {
     /// `RPC_ENDPOINT_POLYGON`: the POI list, and third-party ownership on
     /// the L2 of `ETH_NETWORK` (its `TRADE_RPC_URLS` entry otherwise).
     pub polygon_rpc_url: Option<String>,
-    /// `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL`: approved providers on nodes without the local registry index.
+    /// `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL`: the registry subgraph the
+    /// builder reads on Amoy. No shop route reads it: the shop's provider
+    /// and holder routes read the registry index on every chain.
     pub third_party_registry_subgraph_url: Option<String>,
     /// `NFT_WORKER_BASE_URL`: the owner's third-party holdings (`third_party`).
     pub nft_worker_base_url: Option<String>,
-    /// `EXPLORER_ESCROW_GRANTS_ENABLED`: the explorer backpack's on-chain
-    /// items include this node's active escrow grants (`shop.usage_grants`);
-    /// off unless the operator opts in, since lamb2 lists chain-owned tokens
-    /// only.
-    pub explorer_escrow_grants: bool,
     /// `LAMBDAS_CATALOG_EXTENSIONS_ENABLED`: `/lambdas/collections/wearables`
     /// takes `collectionType`, `category`, `rarity`, `name`, `orderBy` and
     /// `direction`; off by default, as lamb2 ignores them.
@@ -304,7 +304,6 @@ pub struct MarketSettings {
     /// The Transak card on-ramp's credentials (`TRANSAK_*`); `None` answers 503.
     pub transak: Option<transak::TransakSettings>,
     pub catalog_cache_ttl: Duration,
-    pub feed_warmer_enabled: bool,
     /// `MARKETPLACE_BASE_URL`: the site links the trade notification events point at.
     pub marketplace_base_url: String,
     /// The chain indexes (`nft`, `trade_events`), the neighbours job and the
@@ -344,7 +343,6 @@ impl std::fmt::Debug for MarketSettings {
             .field("wert", &self.wert.is_some())
             .field("transak", &self.transak.is_some())
             .field("catalog_cache_ttl", &self.catalog_cache_ttl)
-            .field("feed_warmer_enabled", &self.feed_warmer_enabled)
             .field("marketplace_base_url", &self.marketplace_base_url)
             .field("indexes", &self.indexes)
             .field("tips", &self.tips)
@@ -365,7 +363,6 @@ impl Default for MarketSettings {
             wert: None,
             transak: None,
             catalog_cache_ttl: Duration::from_secs(30),
-            feed_warmer_enabled: true,
             marketplace_base_url: "https://decentraland.org/marketplace".to_string(),
             indexes: chain_walk::IndexSettings::default(),
             tips: tips::TipSettings::default(),
@@ -390,7 +387,6 @@ impl MarketSettings {
         trade_rpc_urls: Option<&str>,
         admin_token: Option<String>,
         catalog_cache_ttl_secs: u64,
-        feed_warmer_enabled: Option<bool>,
         marketplace_base_url: &str,
         self_hosts: &[String],
     ) -> anyhow::Result<Self> {
@@ -416,7 +412,6 @@ impl MarketSettings {
             wert: None,
             transak: None,
             catalog_cache_ttl: Duration::from_secs(catalog_cache_ttl_secs),
-            feed_warmer_enabled: feed_warmer_enabled.unwrap_or(catalog_cache_ttl_secs > 0),
             marketplace_base_url: marketplace_base_url.trim_end_matches('/').to_string(),
             indexes: chain_walk::IndexSettings::default(),
             tips: tips::TipSettings::default(),
@@ -530,7 +525,6 @@ impl Settings {
             })
             .transpose()?,
             nft_worker_base_url: checked("NFT_WORKER_BASE_URL", &upstreams.nft_worker_base_url)?,
-            explorer_escrow_grants: upstreams.explorer_escrow_grants_enabled,
             lambdas_catalog_extensions: upstreams.lambdas_catalog_extensions_enabled,
             land_image_base_url: config.map_urls().land_image_base,
             trades_sync_upstream_url: checked(
@@ -649,7 +643,6 @@ impl Settings {
             polygon_rpc_url: None,
             third_party_registry_subgraph_url: None,
             nft_worker_base_url: None,
-            explorer_escrow_grants: false,
             lambdas_catalog_extensions: true,
             land_image_base_url: "https://api.decentraland.org".to_string(),
             trades_sync_upstream_url: None,
@@ -973,13 +966,14 @@ impl MarketplaceState {
     }
 
     /// Attaches the trades mirror when `TRADES_SYNC_UPSTREAM_URL` is set
-    /// (one periodic job with a 30 s first-fire jitter and a 1 h error cap)
-    /// and, with `MARKETPLACE_MIRRORS_ENABLED`, the `collections-mirror` and
+    /// (one periodic job with a 30 s first-fire jitter and a 1 h error cap),
+    /// the fold of the trades counts' rows (`trades-count-fold`, whatever
+    /// writes `shop.trades`) and, with `MARKETPLACE_MIRRORS_ENABLED`, the `collections-mirror` and
     /// `items-mirror` jobs over every configured collections subgraph
     /// (`mirrors`): one pass per network per tick, the cursor persisted per
     /// page, the pass marker the mirror-served routes require. Then the chain
     /// index supervisors, one per network ([`chain_jobs`]); `rentals` is the
-    /// rentals index's switch.
+    /// rentals index's switch. The Account listing build and pruner run here too.
     pub fn spawn_index_jobs(self: &Arc<Self>, jobs: &Jobs, rentals: Option<bool>) {
         match self.settings.trades_sync_upstream_url.clone() {
             Some(upstream) => {
@@ -1000,15 +994,17 @@ impl MarketplaceState {
                  shop.trades stays at its last mirrored state"
             ),
         }
+        trades_count::spawn(jobs, self.pool.clone());
         mirrors::spawn_jobs(self, jobs);
         chain_jobs::spawn_jobs(self, jobs, rentals);
         crate::mana::history::spawn(self, jobs);
         neighbours::spawn_job(self, jobs);
+        account_listing::spawn_build(self, jobs);
+        account_listing::spawn_prune(self, jobs);
     }
 
     pub fn spawn_api_jobs(self: &Arc<Self>, jobs: &Jobs) {
         catalog::spawn_picks_reload(self, jobs);
-        feed_warmer::spawn(self, jobs);
         features::spawn_job(self, jobs);
         crate::coupons::spawn_job(self, jobs);
         crate::coupons::sync::spawn_job(self, jobs);
@@ -1117,23 +1113,27 @@ impl MarketplaceState {
         self.rpc_url_for(net, self.settings.market.indexes.chain_id(net))
     }
 
-    /// Whether this deployment walks the Polygon curation committee index:
-    /// the switch on a node serving mainnet Polygon
-    /// ([`chain_walk::IndexSettings::walks_committee`]) with a Polygon mainnet
-    /// RPC to walk it with ([`Self::polygon_mainnet_rpc_url`]). The committee
-    /// job runs exactly then, and the Builder's curation console answers a
-    /// missing publication as this deployment's own lag exactly then. The
-    /// cursor is monitored on the switch alone, so a missing RPC stays
-    /// visible as a gap.
+    /// Whether this deployment walks the curation committee index: the
+    /// switch with an endpoint for the Polygon chain it indexes
+    /// ([`Self::polygon_index_rpc_url`]). The committee job runs exactly
+    /// then, and the Builder's curation console answers a missing
+    /// publication as this deployment's own lag exactly then. The cursor is
+    /// monitored on the switch alone, so a missing RPC stays visible as a
+    /// gap.
     pub fn walks_committee(&self) -> bool {
-        self.settings.market.indexes.walks_committee() && self.polygon_mainnet_rpc_url().is_some()
+        self.settings.market.indexes.committee_enabled && self.polygon_index_rpc_url().is_some()
     }
 
-    /// The `TRADE_RPC_URLS` 137 entry, with `RPC_ENDPOINT_POLYGON` as a
-    /// fallback when `ETH_NETWORK` is mainnet. Callers verify the chain ID.
-    pub fn polygon_mainnet_rpc_url(&self) -> Option<String> {
-        self.chain_rpc_url(chain_walk::ChainNet::Matic).or_else(|| {
-            (self.land_network() == Some(crate::land_authz::LAND_MAINNET))
+    /// The endpoint the committee and third-party-registry walks read: the
+    /// `TRADE_RPC_URLS` entry of the Polygon chain this catalogue indexes
+    /// (`MARKETPLACE_INDEX_CHAIN_ID_MATIC`), with `RPC_ENDPOINT_POLYGON` as
+    /// a fallback where that is the chain `ETH_NETWORK` pairs. Callers
+    /// verify the chain ID.
+    pub fn polygon_index_rpc_url(&self) -> Option<String> {
+        let net = chain_walk::ChainNet::Matic;
+        let chain_id = self.settings.market.indexes.chain_id(net);
+        self.rpc_url_for(net, chain_id).or_else(|| {
+            (self.settings.catalogue_chain(net) == Some(chain_id))
                 .then(|| self.settings.polygon_rpc_url.clone())
                 .flatten()
         })
@@ -1390,6 +1390,11 @@ pub fn router(state: SharedState) -> Router {
         .route("/v1/trades/{id}", get(trades::get_trade))
         .layer(axum::middleware::from_fn(mirrors::stamp_copies))
         .layer(axum::middleware::from_fn(nul_guard::nul_guard_middleware))
+        // Inside CORS: the statement bound's 503 replaces the response, and
+        // CORS adds its headers to the replacement.
+        .layer(axum::middleware::from_fn(move |req, next| {
+            read_route::scoped(request_timeout, req, next)
+        }))
         .layer(axum::middleware::from_fn(lambdas_http::cors_middleware));
     if let Some(timeout) = request_timeout {
         app = app.layer(TimeoutLayer::with_status_code(
@@ -1401,15 +1406,16 @@ pub fn router(state: SharedState) -> Router {
 }
 
 /// The POST and PUT routes that write no market data, so they answer while
-/// data writes are off: the historical holdings reads, the Wert signature
-/// (it only signs and asks Wert for a session), and the Transak widget and
-/// token refresh (they write only the shared access token).
+/// data writes are off: the historical holdings reads, the profile faces read,
+/// the Wert signature (it only signs and asks Wert for a session), and the
+/// Transak widget and token refresh (they write only the shared access token).
 const OPEN_PATHS: &[&str] = &[
     historical::READ_PATHS[0],
     historical::READ_PATHS[1],
     historical::READ_PATHS[2],
     historical::READ_PATHS[3],
     historical::READ_PATHS[4],
+    profiles::faces::PATH,
     wert::PATH,
     transak::WIDGET_PATH,
     transak::TOKEN_PATH,
@@ -1579,6 +1585,10 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/admin/audit", get(admin::list_audit))
         .route("/v1/activity", get(activity::get_activity))
         .route(
+            profiles::faces::PATH,
+            post(profiles::faces::profile_faces).layer(DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route(
             wert::PATH,
             post(wert::sign).layer(DefaultBodyLimit::max(64 * 1024)),
         )
@@ -1595,6 +1605,11 @@ pub fn market_router(state: SharedState) -> Router {
         .layer(axum::middleware::from_fn(mirrors::stamp_copies))
         .layer(axum::middleware::from_fn(signed::mounted_path))
         .layer(axum::middleware::from_fn(nul_guard::nul_guard_middleware))
+        // Inside CORS: the statement bound's 503 replaces the response, and
+        // CORS adds its headers to the replacement.
+        .layer(axum::middleware::from_fn(move |req, next| {
+            read_route::scoped(request_timeout, req, next)
+        }))
         .layer(axum::middleware::from_fn(cors::cors_middleware));
     let app = if let Some(timeout) = request_timeout {
         app.layer(TimeoutLayer::with_status_code(

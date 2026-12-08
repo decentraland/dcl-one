@@ -28,7 +28,7 @@
 import { useRef, useState } from 'react'
 import { formatCreditsFull } from '@shop/checkout/lib/currency'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
-import { Button, GeneralDecentralandColor, GeneralMana, GeneralPolygonMana, ScrollThumb, Spinner } from '@dcl/one-ui'
+import { Button, GeneralDecentralandColor, GeneralPolygonMana, ScrollThumb, ShopManaMark, Spinner } from '@dcl/one-ui'
 import { ArmedButton } from '@hud/design'
 import balanceCredit from '../assets/modal/balance-credit-small.svg'
 import creditsCoin from '../assets/modal/credits-coin.svg'
@@ -645,7 +645,6 @@ function PaymentCount({ progress }: { progress?: ShopPaymentProgress }): React.J
 
 /** "Your Balance: ©700 ◇3,400": the Credits (— while unread), and the MANA where it is offered (Polygon's, or Ethereum's). */
 function Balance({ credits, mana, network }: { credits: number | null; mana?: bigint | null; network?: 'ethereum' }): React.JSX.Element {
-  const ManaMark = network === 'ethereum' ? GeneralMana : GeneralPolygonMana
   return (
     <p className={styles.balance}>
       <span>Your Balance:</span>
@@ -655,7 +654,7 @@ function Balance({ credits, mana, network }: { credits: number | null; mana?: bi
       </span>
       {mana != null && (
         <>
-          <ManaMark size={16} aria-hidden="true" />
+          <ShopManaMark size={16} network={network ?? 'polygon'} />
           <span className={styles.balanceAmount} title={`${formatMana(mana as ManaWei, { group: true })} MANA`}>
             {formatMana(mana as ManaWei, { group: true, decimals: 2 })}
           </span>
@@ -939,7 +938,7 @@ function PaymentOptions({
 }): React.JSX.Element {
   // Ethereum MANA pays a NAME's fixed price: no rate to Credits.
   const ethereum = mana.network === 'ethereum'
-  const ManaMark = ethereum ? GeneralMana : GeneralPolygonMana
+  const network = ethereum ? 'ethereum' : 'polygon'
   const rate = ethereum ? null : manaPerCredit(mana.price, credits.price)
   const both = split != null && ticked.credits && ticked.mana
   const creditsFigure = both ? split.credits : credits.price
@@ -982,14 +981,14 @@ function PaymentOptions({
         balance={
           <>
             MANA Balance:
-            <ManaMark size={12} aria-hidden="true" />
+            <ShopManaMark size={12} network={network} />
             <span title={`${formatMana(mana.balance as ManaWei, { group: true })} MANA`}>{formatMana(mana.balance as ManaWei, { group: true, decimals: 2 })}</span>
           </>
         }
         price={
           <>
             <span className={styles.optionAmount} title={`${formatMana(manaFigure as ManaWei, { group: true })} MANA`}>
-              <ManaMark size={20} aria-hidden="true" />
+              <ShopManaMark size={20} network={network} />
               <span className={styles.optionFigure}>{formatManaPrice(manaFigure as ManaWei)}</span>
             </span>
             {rate != null && <span className={styles.optionRate}>1 Credit = {rate} MANA</span>}
