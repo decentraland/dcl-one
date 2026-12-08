@@ -2522,10 +2522,6 @@
           "kind": "regular"
         },
         {
-          "name": "bug-icon.png",
-          "kind": "regular"
-        },
-        {
           "name": "checkmark-green.png",
           "kind": "regular"
         },
@@ -2602,10 +2598,6 @@
           "kind": "regular"
         },
         {
-          "name": "icon-copy.png",
-          "kind": "regular"
-        },
-        {
           "name": "icon-mouse-left.png",
           "kind": "regular"
         },
@@ -2619,10 +2611,6 @@
         },
         {
           "name": "jump-in-rounded.png",
-          "kind": "regular"
-        },
-        {
-          "name": "leave-icon.png",
           "kind": "regular"
         },
         {
@@ -2663,14 +2651,6 @@
         },
         {
           "name": "recommended-icon.png",
-          "kind": "regular"
-        },
-        {
-          "name": "settings-icn.png",
-          "kind": "regular"
-        },
-        {
-          "name": "sign-out-icn.png",
           "kind": "regular"
         },
         {
@@ -10354,6 +10334,18 @@
           "kind": "regular"
         },
         {
+          "name": "MenuHeader.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "MenuHeader.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "MenuHeader.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "MenuItem.figma.ts",
           "kind": "regular"
         },
@@ -14507,10 +14499,6 @@
       "sha256": "dc3ae2cf7dc691cd1e98c43bdaaf74f7269ab0bac7ee2a6e1bf791bcb655b570"
     },
     {
-      "path": "library/ui/apps/hud/assets/lobby/bug-icon.png",
-      "sha256": "2d086b3594bf46c171a0e1924dd9851013708285e3d6e890f777d677809a0c14"
-    },
-    {
       "path": "library/ui/apps/hud/assets/lobby/checkmark-green.png",
       "sha256": "8aaae54d8ffe50f121ce802c7d10a0c4d8d6ca33a41c475dd4649bb03e083d3c"
     },
@@ -14587,10 +14575,6 @@
       "sha256": "1798ef0486c58672e2ad1db1459dab4151edede60cf43b9a639e890eb6197ed3"
     },
     {
-      "path": "library/ui/apps/hud/assets/lobby/icon-copy.png",
-      "sha256": "d54c550d98dafaee77860fe9ca428d4fa5f208413b46e509dc3d04f9fde2d6cc"
-    },
-    {
       "path": "library/ui/apps/hud/assets/lobby/icon-mouse-left.png",
       "sha256": "233778ff0909ed6ac895b51edecd3cff4c42a1f6863cbd8fbfd1cea7ca941f22"
     },
@@ -14605,10 +14589,6 @@
     {
       "path": "library/ui/apps/hud/assets/lobby/jump-in-rounded.png",
       "sha256": "ac7f9bb6b3a0632c625ecc2ef708b9e00b2bc7cadf0487f23a92d05d7bd9b37d"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/lobby/leave-icon.png",
-      "sha256": "d7a4fa5e9dace998cdae36bdaaf5eb3b9321cb14ea863d5d6af6da2238aa5168"
     },
     {
       "path": "library/ui/apps/hud/assets/lobby/live-icon.png",
@@ -14645,14 +14625,6 @@
     {
       "path": "library/ui/apps/hud/assets/lobby/recommended-icon.png",
       "sha256": "f258178cfbe79a9317f8c2c52f37c0dfdf638ddaf4c006ba2487b7f928d15210"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/lobby/settings-icn.png",
-      "sha256": "10025d9429880aea82e002b4f97a77b9d612042870ed6ee441b9a2a34d2c18c0"
-    },
-    {
-      "path": "library/ui/apps/hud/assets/lobby/sign-out-icn.png",
-      "sha256": "acbb77eefa538aceb8c343989382bfb2b87c0fb429851545ecf29700be9a674d"
     },
     {
       "path": "library/ui/apps/hud/assets/lobby/stage/game-world.jpg",
@@ -16364,15 +16336,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "sha256": "6c0c57ebb27255a2b549913f36789a41189f1652d42f4398cd77a693f0f065a4"
+      "sha256": "d132f85b66089d001c72bd6b34cfd5254fb70d12fd5143a1aa15a69dca910de5"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
-      "sha256": "034c820ef629435a971d3190bd5f4e1bacc6f75796a01ed97e8a8fa41bae7351"
+      "sha256": "0406e813987cec5b84c82a9b24c7c8e55d97361c36b0b20139c286f9c27b7a78"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "sha256": "12f5d130cd7420c50623f9e68d310ac4b41daff4dceab8c834839001df9e7c03"
+      "sha256": "4312804898c7173fdf3317eb1810a62cc3cddffcf872e75e8b45d85447a210e6"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyRail.module.css",
@@ -17104,7 +17076,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "25ddb1fd0225681d10af1c556b2328b8c0e79e36b09a1737739c0911df28addb"
+      "sha256": "dd8918059667bdeb90d795be3e5a2ba02cdc703e13ae245b2703776967efed63"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -17548,7 +17520,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "d4a9e87d59611057d2399a0997410a09a6f8ff4bd53e33f7339e64c0c1af4e75"
+      "sha256": "c052ec4bf528d779c0a4a241d7caa4ce098110c4f02ddf357949c4da30620059"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyFriendLocations.test.tsx",
@@ -20308,15 +20280,23 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "2482f0ee464c7afad6c653125019bd7e32052e31f992f95585f233c0078d0555"
+      "sha256": "389be06f9a6a9bd7229fb5a4fa7dc52db353c475b09f62c9f261f9af62aeb4e7"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "a0fe609162209d4762f79246f2c08ec6098a14f746ad2de645c7d5c1dfeaa1d2"
+      "sha256": "e650da08addf626bf29449770b26f71d77aadd70f24ad5bf547f8dc9aeed9727"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
       "sha256": "ec39ee3aef1a194cbba694c7e740ed9b6f6b22d281203c58c08a0ad1bf674f73"
+    },
+    {
+      "path": "library/ui/components/ContextMenu/MenuHeader.module.css",
+      "sha256": "b03c7b5d824b69b77dcdf8f2e9bfbcbfffc06d9ba4ccd42f1db4dc011da844c7"
+    },
+    {
+      "path": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "sha256": "ac80b8c22e700a946154eec00729006f28d4e2c92284388a8849d0d54545cc0f"
     },
     {
       "path": "library/ui/components/ContextMenu/pressedWith.ts",
@@ -38156,6 +38136,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -38186,137 +38181,17 @@
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/explorer-core/lib/identity.ts",
+      "to": "library/ui/apps/hud/assets/sidebar-rail/me-badges.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/explorer-core/lib/identity.ts",
+      "to": "library/ui/apps/hud/assets/sidebar-rail/me-badges.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/explorer-core/lib/identity.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/bug-icon.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/bug-icon.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/bug-icon.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/checkmark-icn-thin.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/checkmark-icn-thin.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/checkmark-icn-thin.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/icon-copy.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/icon-copy.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/icon-copy.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/icon-verified.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/icon-verified.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/icon-verified.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/leave-icon.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/leave-icon.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/leave-icon.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/settings-icn.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/settings-icn.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/settings-icn.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/sign-out-icn.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/sign-out-icn.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/sign-out-icn.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/players.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/players.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/players.png",
+      "to": "library/ui/apps/hud/assets/sidebar-rail/me-badges.svg",
       "kind": "test:runtime"
     },
     {
@@ -38336,21 +38211,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/features/lobby/LobbyCards.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/features/lobby/LobbyCards.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/features/lobby/LobbyCards.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
       "to": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
       "kind": "native:runtime"
     },
@@ -38362,21 +38222,6 @@
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
       "to": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/lib/arrowKeys.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/lib/arrowKeys.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.tsx",
-      "to": "library/ui/apps/hud/lib/arrowKeys.ts",
       "kind": "test:runtime"
     },
     {
@@ -56666,17 +56511,17 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "to": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
+      "to": "library/ui/apps/hud/features/profile/Passport.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "to": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
+      "to": "library/ui/apps/hud/features/profile/Passport.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "to": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
+      "to": "library/ui/apps/hud/features/profile/Passport.tsx",
       "kind": "test:runtime"
     },
     {
@@ -76856,6 +76701,21 @@
     },
     {
       "from": "library/ui/components/ContextMenu/ContextMenu.tsx",
+      "to": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/ContextMenu.tsx",
+      "to": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/ContextMenu.tsx",
+      "to": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/ContextMenu.tsx",
       "to": "library/ui/components/ContextMenu/pressedWith.ts",
       "kind": "native:runtime"
     },
@@ -76972,6 +76832,81 @@
     {
       "from": "library/ui/components/ContextMenu/KebabMenu.tsx",
       "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/components/ContextMenu/MenuHeader.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/components/ContextMenu/MenuHeader.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/components/ContextMenu/MenuHeader.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/components/CopyFeedback/CopyFeedback.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/components/CopyFeedback/CopyFeedback.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/components/CopyFeedback/CopyFeedback.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/foundations/icons/menus.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/foundations/icons/menus.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "to": "library/ui/foundations/icons/menus.tsx",
       "kind": "test:runtime"
     },
     {
@@ -86956,6 +86891,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ContextMenu/MenuHeader.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ContextMenu/pressedWith.ts",
       "kind": "type"
     },
@@ -89656,21 +89596,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/bug-icon.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/bug-icon.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/bug-icon.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/lobby/checkmark-green.png",
       "kind": "native:asset"
     },
@@ -89956,21 +89881,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/icon-copy.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/icon-copy.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/icon-copy.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/lobby/icon-mouse-left.png",
       "kind": "native:asset"
     },
@@ -90027,21 +89937,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/lobby/jump-in-rounded.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/leave-icon.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/leave-icon.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/leave-icon.png",
       "kind": "test:asset"
     },
     {
@@ -90177,36 +90072,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/lobby/recommended-icon.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/settings-icn.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/settings-icn.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/settings-icn.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/sign-out-icn.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/sign-out-icn.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/lobby/sign-out-icn.png",
       "kind": "test:asset"
     },
     {

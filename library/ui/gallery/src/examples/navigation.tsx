@@ -2,10 +2,13 @@ import { useState, type MouseEvent, type ReactNode } from 'react'
 import {
   Button,
   GeneralAudio,
+  GeneralExit,
   GeneralControls,
   GeneralFilters,
   GeneralGraphics,
   MenusDelete,
+  MenusPlayer,
+  MenusQuitIconOutline,
   MenusNotifications,
   MenusTranslate,
   NavBar,
@@ -686,6 +689,35 @@ export const navigationEntries: GalleryEntry[] = [
               { kind: 'option', label: 'Oldest', checked: false },
               { kind: 'separator' },
               { label: 'Block', danger: true }
+            ]}
+          />
+        )
+      },
+      {
+        id: 'profile',
+        title:
+          "The player's own menu, as the Explorer Annex's me-panel draws it: the profile header and the panel surface",
+        render: () => (
+          <ContextMenu
+            aria-label="Profile menu"
+            surface="panel"
+            width={270}
+            items={[
+              {
+                kind: 'header',
+                type: 'profile',
+                name: 'Mojito',
+                verified: true,
+                nameColor: '#5cc7c7',
+                address: '0x10e7f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6ca7a92',
+                inviteLink:
+                  'https://decentraland.org/invite/0x10e7f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6ca7a92'
+              },
+              { kind: 'separator' },
+              { label: 'Profile', icon: <MenusPlayer size={20} /> },
+              { kind: 'separator' },
+              { label: 'Sign Out', icon: <MenusQuitIconOutline size={20} /> },
+              { label: 'Exit', icon: <GeneralExit size={20} />, danger: true }
             ]}
           />
         )
