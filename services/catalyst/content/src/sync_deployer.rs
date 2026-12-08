@@ -1334,7 +1334,7 @@ impl LiveSyncDeployer {
              AND NOT EXISTS(
                  SELECT 1 FROM overlapping o
                  JOIN content.local_entities le ON le.entity_id = o.entity_id
-                 WHERE o.entity_type = $4 AND o.entity_type = 'scene'
+                 WHERE $4 = 'scene' AND o.entity_type = $4
                    AND (o.entity_timestamp, lower(o.entity_id))
                        > (to_timestamp($2 / 1000.0), lower($3)))",
         )

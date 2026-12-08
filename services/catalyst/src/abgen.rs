@@ -54,8 +54,11 @@
 //! than [`MAX_AWAITING`] rows await a result at once, so a large backlog is
 //! sent at the pace the function converts it, not all into its event queue, and no
 //! more than [`MAX_AWAITING_PER_OWNER`] of them belong to one owner (the world's name,
-//! or the deployer's address for a Genesis scene, a wearable or an emote), so one
-//! publisher's backlog, a collection's items included, cannot take every slot.
+//! the deployer's address for a Genesis scene, and that address followed by
+//! [`ITEMS_OWNER_SUFFIX`] for a wearable or an emote), so one publisher's backlog cannot
+//! take every slot and a collection's items, sent ten at a time, do not hold back the same
+//! deployer's scenes. Wearables and emotes together hold at most [`MAX_AWAITING_ITEMS`]
+//! of the slots, so items that never get a result (below) cannot hold back every scene.
 //!
 //! The function refuses, with no manifest, an entity that a content server on its own
 //! owner list also holds: that server's pipeline converts it. The invocation is
@@ -158,6 +161,14 @@ const MAX_AWAITING: i64 = 50;
 /// Rows of one owner that await a result at most: while that many do, no queued row of that
 /// owner is claimed and other owners' rows are.
 const MAX_AWAITING_PER_OWNER: i64 = 10;
+/// Rows of wearables and emotes that await a result at most, whatever their owners: while that
+/// many do, no queued wearable or emote is claimed and scenes are, so scenes keep at least
+/// `MAX_AWAITING - MAX_AWAITING_ITEMS` slots.
+const MAX_AWAITING_ITEMS: i64 = 30;
+/// Ends the `owner` of a wearable's or an emote's row, after the deployer's address: the row
+/// counts toward [`MAX_AWAITING_ITEMS`], and toward a per-owner cap apart from the deployer's
+/// scenes. A world's name holds no `:`, so no world row ends with it.
+const ITEMS_OWNER_SUFFIX: &str = ":items";
 /// Claims of one send whose outcome was never recorded or whose answer was lost (the worker died) before the row
 /// ends `failed` unsent.
 const MAX_ATTEMPTS: i32 = 12;
@@ -220,41 +231,30 @@ pub const FAMILIES: &[Descriptor] = &[
     FAILED.descriptor,
 ];
 
-/// The entity types of `content.deployments` the hand-off converts, as an SQL
-/// list: the types whose local deploy records provenance
-/// (`content::write_deployer::records_provenance`). A row of another type that has
-/// provenance is not queued.
-macro_rules! converted_types {
-    () => {
-        "('scene', 'wearable', 'emote')"
-    };
-}
-
-/// Locally published Genesis scenes, wearables and emotes that are active: not
+/// Locally published Genesis entities that are active: not
 /// overwritten (no `deleter_deployment`) and not unpublished (not tombstoned), and not denied by
 /// the operator's denylist table (`content.denylist`, entity id or a pointer
 /// compared case-insensitively): the remote lists exist only in memory and are
-/// checked when a row is claimed. `local_entities`
-/// is the provenance of this node's own deploys of those types; a synced entity has no row.
-const QUEUE_CONTENT: &str = concat!(
-    "\
+/// checked when a row is claimed. `local_entities` is the provenance of this node's own
+/// deploys; a synced entity has no row. Its types are the ones the hand-off converts, a scene,
+/// a wearable or an emote (`content::write_deployer::records_provenance`), so the reads of it
+/// here filter on no type. The owner is the deployer's lowercased address, followed by `$2`
+/// ([`ITEMS_OWNER_SUFFIX`]) for anything other than a scene.
+const QUEUE_CONTENT: &str = "\
 INSERT INTO ops.abgen_conversion (entity_id, kind, owner) \
-SELECT d.entity_id, 'content', lower(d.deployer_address) \
+SELECT d.entity_id, 'content', \
+       lower(d.deployer_address) || CASE WHEN d.entity_type = 'scene' THEN '' ELSE $2 END \
 FROM content.local_entities le \
 JOIN content.deployments d ON d.entity_id = le.entity_id \
 WHERE le.tombstoned_at IS NULL \
   AND d.deleter_deployment IS NULL \
-  AND d.entity_type IN ",
-    converted_types!(),
-    " \
   AND NOT EXISTS (SELECT 1 FROM content.denylist dl WHERE dl.id = d.entity_id) \
   AND NOT EXISTS (SELECT 1 FROM unnest(d.entity_pointers) p \
                   JOIN content.denylist dl ON lower(dl.id) = lower(p)) \
   AND NOT EXISTS (SELECT 1 FROM ops.abgen_conversion q WHERE q.entity_id = d.entity_id) \
 ORDER BY le.published_at DESC, d.entity_id \
 LIMIT $1 \
-ON CONFLICT (entity_id) DO NOTHING"
-);
+ON CONFLICT (entity_id) DO NOTHING";
 
 /// World scenes this node hosts as its own publish: a replaced or undeployed
 /// scene has no row, and a mirrored one has a `mirror_source`. A world an
@@ -277,8 +277,7 @@ ON CONFLICT (entity_id) DO NOTHING";
 /// active (the negation of
 /// [`QUEUE_CONTENT`] and [`QUEUE_WORLDS`]) and the `skipped` rows last updated
 /// before `$2`.
-const SWEEP: &str = concat!(
-    "\
+const SWEEP: &str = "\
 DELETE FROM ops.abgen_conversion \
 WHERE entity_id IN ( \
   SELECT c.entity_id FROM ops.abgen_conversion c \
@@ -289,16 +288,12 @@ WHERE entity_id IN ( \
             JOIN content.deployments d ON d.entity_id = le.entity_id \
             WHERE le.entity_id = c.entity_id \
               AND le.tombstoned_at IS NULL \
-              AND d.deleter_deployment IS NULL \
-              AND d.entity_type IN ",
-    converted_types!(),
-    ")) \
+              AND d.deleter_deployment IS NULL)) \
       OR (c.kind = 'world' AND NOT EXISTS ( \
             SELECT 1 FROM worlds.world_scenes s \
             WHERE s.entity_id = c.entity_id AND s.mirror_source IS NULL)))) \
   ORDER BY c.updated_at, c.entity_id \
-  LIMIT $1)"
-);
+  LIMIT $1)";
 
 /// The entities one reconcile queued.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -320,6 +315,7 @@ impl Reconciled {
 pub(crate) async fn reconcile(pool: &PgPool, limit: i64) -> sqlx::Result<Reconciled> {
     let content = sqlx::query(QUEUE_CONTENT)
         .bind(limit)
+        .bind(ITEMS_OWNER_SUFFIX)
         .execute(pool)
         .await?
         .rows_affected();
@@ -642,8 +638,8 @@ impl Worker {
     async fn claim(&self) -> sqlx::Result<Option<Claimed>> {
         let now = now();
         // A row whose owner already has the cap of rows awaiting a result is skipped, so other
-        // owners' rows are claimed. The owners at the cap come from the `sent` rows, at most
-        // `MAX_AWAITING` of them.
+        // owners' rows are claimed, and so is a wearable or an emote while items hold their cap
+        // of those rows. Both counts read the `sent` rows, at most `MAX_AWAITING` of them.
         let row: Option<(String, String, i32, i32)> = sqlx::query_as(
             "UPDATE ops.abgen_conversion \
              SET status = 'sending', attempts = attempts + 1, next_attempt_at = $2, updated_at = $1 \
@@ -653,12 +649,17 @@ impl Worker {
                                        SELECT owner FROM ops.abgen_conversion \
                                        WHERE status = 'sent' AND owner IS NOT NULL \
                                        GROUP BY owner HAVING count(*) >= $3)) \
+                                  AND (owner IS NULL OR owner NOT LIKE ('%' || $5) OR ( \
+                                       SELECT count(*) FROM ops.abgen_conversion \
+                                       WHERE status = 'sent' AND owner LIKE ('%' || $5)) < $4) \
                                 ORDER BY next_attempt_at, entity_id LIMIT 1 FOR UPDATE SKIP LOCKED) \
              RETURNING entity_id, kind, attempts, sends",
         )
         .bind(now)
         .bind(now + chrono::Duration::from_std(SEND_LEASE).unwrap_or_default())
         .bind(MAX_AWAITING_PER_OWNER)
+        .bind(MAX_AWAITING_ITEMS)
+        .bind(ITEMS_OWNER_SUFFIX)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|(entity_id, kind, attempts, sends)| Claimed {
@@ -687,13 +688,12 @@ impl Worker {
             // A resend can reach an entity that was overwritten or unpublished since its
             // last send and that the sweep has not deleted: the queueing predicate again,
             // which also yields the pointers the node refuses when the operator denied one.
-            let pointers: Option<Vec<String>> = sqlx::query_scalar(concat!(
+            let pointers: Option<Vec<String>> = sqlx::query_scalar(
                 "SELECT d.entity_pointers FROM content.local_entities le \
                  JOIN content.deployments d ON d.entity_id = le.entity_id \
                  WHERE le.entity_id = $1 AND le.tombstoned_at IS NULL \
-                   AND d.deleter_deployment IS NULL AND d.entity_type IN ",
-                converted_types!()
-            ))
+                   AND d.deleter_deployment IS NULL",
+            )
             .bind(&row.entity_id)
             .fetch_optional(&self.pool)
             .await?;

@@ -20,7 +20,7 @@ it loses the lease. Query them with `max(...)` across serve replicas. A growing
 refusing the node's identity (a retried or blocked send keeps its row open and pauses sending, the pause doubling to ten minutes); `last_error` of the oldest open
 row says which. Failed rows are entities whose send got an unexpected answer, that spent their
 claim attempts without a recorded outcome or that had no result after three sends; `last_error` says which. A sustained
-`abgen_conversion_awaiting_rows` at 50 stops sends (10 rows of one owner stop that owner's sends alone) until results appear: the function is slow, at
+`abgen_conversion_awaiting_rows` at 50 stops sends (10 rows of one owner stop that owner's sends alone, 30 wearables and emotes stop item sends alone) until results appear: the function is slow, at
 its concurrency cap or dropping events. A rate of `unknown` verifications means the CDN does not
 answer. Many rows failing with "no result appeared after 3 sends" while the function reports successes
 mean `ABGEN_RESULT_CDN` does not name the function's results (a wrong bucket or prefix answers 403 or

@@ -99,7 +99,7 @@ transport error or an unreadable manifest is unknown: nothing is counted, the ro
 later, and a window that passed without an answer sends nothing again; a result still unreadable three
 hours after the send ends the row `failed`, so rows the CDN never answers cleanly cannot hold the
 awaiting slots. While 50 rows await a
-result no row is claimed, and while 10 rows of one owner (the world's name, or the deployer's address for a Genesis scene, a wearable or an emote) do, none of that owner's, so one publisher cannot take every slot: a collection's items are sent ten at a time. A backlog reaches the function at the pace it converts, not as a
+result no row is claimed, and while 10 rows of one owner (the world's name, the deployer's address for a Genesis scene, or that address followed by `:items` for a wearable or an emote) do, none of that owner's, so one publisher cannot take every slot: a collection's items are sent ten at a time and do not hold back the same deployer's scenes. While 30 of the awaiting rows are wearables or emotes, no other item is claimed, so scenes keep 20 slots whatever items wait for a result that never comes (below). A backlog reaches the function at the pace it converts, not as a
 queue of events that Lambda may drop. A verified row is kept while its entity is active and swept
 with the entity, as a `sent` row is.
 
@@ -111,7 +111,11 @@ no other content server. Such a row is verified as any other: it ends `converted
 server's pipeline publishes the manifests at the same keys of the results address, and `failed`
 ("no result appeared after 3 sends", about three hours after the first send) when none appears. An
 entity only this node holds passes the check. This applies to every kind of row; it matters most
-for a wearable or an emote deployed here and to the listed servers.
+for a wearable or an emote deployed here and to the listed servers. A node that forwards its local
+deploys (`CONTENT_FORWARD_UPSTREAM_URL`) to a content server the function lists puts nearly every
+local entity there seconds after its commit, before the function checks, so its rows wait out their
+three sends and end `failed` unless that server's pipeline publishes at the same keys: such a node
+does not turn the hand-off on, or its function does not list that server.
 
 **A read-only route reports the counts.** `GET /abgen-conversion/status` answers
 `{"enabled", "open", "oldestOpenAgeSeconds", "awaitingVerification", "failed"}`, counts only, with no

@@ -90,8 +90,9 @@ async fn the_reconcile_queues_only_active_local_entities_once() {
     local(&pool, &emote, false).await;
 
     // Never queued: synced from a peer (no provenance row; a scene, a wearable
-    // and an emote), a profile this node accepted, a local scene and a local
-    // wearable a newer deployment overwrote, and a scene that was unpublished.
+    // and an emote), a profile this node accepted (it records no provenance,
+    // `records_provenance`), a local scene and a local wearable a newer
+    // deployment overwrote, and a scene that was unpublished.
     deployment(&pool, "scene", &id("bafysynced"), None).await;
     deployment(&pool, "wearable", &id("bafysyncedwearable"), None).await;
     deployment(&pool, "emote", &id("bafysyncedemote"), None).await;
@@ -105,9 +106,7 @@ async fn the_reconcile_queues_only_active_local_entities_once() {
     )
     .await;
     local(&pool, &overwritten_wearable, false).await;
-    let profile = id("bafyprofile");
-    deployment(&pool, "profile", &profile, None).await;
-    local(&pool, &profile, false).await;
+    deployment(&pool, "profile", &id("bafyprofile"), None).await;
     let newer = deployment(&pool, "scene", &id("bafynewer"), None).await;
     let overwritten = id("bafyoverwritten");
     deployment(&pool, "scene", &overwritten, Some(newer)).await;
@@ -1347,6 +1346,58 @@ async fn an_owner_at_its_awaiting_cap_is_skipped_and_another_owners_row_is_sent(
     assert_eq!(row(&pool, &busy).await.0, "sent");
 }
 
+/// Wearables and emotes hold at most `MAX_AWAITING_ITEMS` of the awaiting slots, whoever their
+/// owners: at that many a queued item waits and a scene is still claimed.
+#[tokio::test]
+async fn items_at_their_awaiting_cap_hold_back_items_and_not_scenes() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let worker = worker(&pool, &fake.origin);
+    let set_owner = async |entity: &str, owner: &str| {
+        sqlx::query("UPDATE ops.abgen_conversion SET owner = $2 WHERE entity_id = $1")
+            .bind(entity)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    let mut awaiting = Vec::new();
+    for n in 0..MAX_AWAITING_ITEMS {
+        let entity = id("bafyitem");
+        sent(&pool, &entity, 1, 10).await;
+        // One row an owner, so no owner is at its own cap.
+        set_owner(&entity, &format!("0x{n:x}{ITEMS_OWNER_SUFFIX}")).await;
+        awaiting.push(entity);
+    }
+    // The item is the older, so it would be claimed first without the cap.
+    let (item, scene) = (id("bafynextitem"), id("bafyscene"));
+    queue_active(&pool, &item).await;
+    queue_active(&pool, &scene).await;
+    set_owner(&item, &format!("0xfresh{ITEMS_OWNER_SUFFIX}")).await;
+    set_owner(&scene, "0xfresh").await;
+    sqlx::query(
+        "UPDATE ops.abgen_conversion \
+         SET next_attempt_at = timezone('UTC', now()) - interval '1 minute' WHERE entity_id = $1",
+    )
+    .bind(&item)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 1, "only the scene is sent");
+    assert_eq!(row(&pool, &scene).await.0, "sent");
+    assert_eq!(row(&pool, &item).await, ("queued".into(), 0, None));
+
+    // An item slot freed lets the item go.
+    set_status(&pool, &awaiting[0], "converted").await;
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 2);
+    assert_eq!(row(&pool, &item).await.0, "sent");
+}
+
 #[tokio::test]
 async fn the_reconcile_records_the_owner_of_each_entity() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -1362,6 +1413,17 @@ async fn the_reconcile_records_the_owner_of_each_entity() {
     .execute(&pool)
     .await
     .unwrap();
+    // The same deployer's wearable has an owner of its own, so its cap is apart from the scene's.
+    let wearable = id("bafyownedwearable");
+    deployment(&pool, "wearable", &wearable, None).await;
+    local(&pool, &wearable, false).await;
+    sqlx::query(
+        "UPDATE content.deployments SET deployer_address = '0xABCDEF' WHERE entity_id = $1",
+    )
+    .bind(&wearable)
+    .execute(&pool)
+    .await
+    .unwrap();
     let world = id("owned-") + ".dcl.eth";
     let world_entity = id("bafyownedworld");
     world_scene(&pool, &world, &world_entity, None).await;
@@ -1373,6 +1435,7 @@ async fn the_reconcile_records_the_owner_of_each_entity() {
             .unwrap();
     let mut expected = vec![
         (scene, Some("0xabcdef".to_string())),
+        (wearable, Some("0xabcdef:items".to_string())),
         (world_entity, Some(world)),
     ];
     expected.sort();
@@ -1531,7 +1594,7 @@ async fn a_local_wearable_and_emote_are_sent_verified_and_swept_once_overwritten
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(owners, vec![Some("0xabc".to_string()); 2]);
+    assert_eq!(owners, vec![Some("0xabc:items".to_string()); 2]);
 
     worker.send_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(fake.hits(), 2);

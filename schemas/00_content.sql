@@ -179,7 +179,8 @@ CREATE TABLE content.server_sync_cursors (
 -- as opposed to rows mirrored from peers by sync: scenes, wearables and emotes
 -- (a profile, store or outfits entity records none). Additive: the shared
 -- tables above are untouched. `tombstoned_at` is a scene's unpublish; `origin`
--- is the default for every row. The history prune deletes the row of a
+-- is its default, 'land-publish', for every row, a wearable's or an emote's
+-- included: it marks what the write API accepted. The history prune deletes the row of a
 -- wearable or emote with its superseded deployment and never a scene's.
 CREATE TABLE content.local_entities (
     entity_id text PRIMARY KEY,

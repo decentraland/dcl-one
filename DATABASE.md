@@ -10916,7 +10916,7 @@ this node's own scene, wearable and emote publishes to the abgen function named 
 `kind` `content` or `world`, `status` `queued`, `sending` (leased), `sent` (the
 function answered 202: accepted, not converted), `converted` (the result was
 found on the asset-bundle CDN), `failed` or `skipped` (held back, see below),
-`attempts` (claims of the current send that have not recorded an outcome or whose answer was lost), `sends` (accepted sends), `answered` (how many of those sends had their failure manifest seen), `owner` (the world's name for a world scene, the deployer's lowercased `content.deployments.deployer_address` for a Genesis scene, a wearable or an emote; set when the row is inserted), `sent_at`
+`attempts` (claims of the current send that have not recorded an outcome or whose answer was lost), `sends` (accepted sends), `answered` (how many of those sends had their failure manifest seen), `owner` (the world's name for a world scene, the deployer's lowercased `content.deployments.deployer_address` for a Genesis scene, and that address followed by `:items` for a wearable or an emote; set when the row is inserted), `sent_at`
 (when the last send was accepted), `queued_at` (when the row was inserted or last
 queued for a resend; the open rows' age counts from it), `next_attempt_at` (the next claim, or for a
 `sent` row the next check), a capped `last_error` and the timestamps. The
@@ -10930,10 +10930,10 @@ source that have no row yet, newest first:
 
 - Content (`kind` `content`): `content.local_entities` rows with
   `tombstoned_at IS NULL`, joined to `content.deployments` by `entity_id` with
-  `deleter_deployment IS NULL` and `entity_type` `scene`, `wearable` or
-  `emote`. A deploy to this node's write API records provenance for those
-  three types (`content::write_deployer::records_provenance`), in the deploy
-  function's own statement. A synced entity has no `local_entities` row and
+  `deleter_deployment IS NULL`. A deploy to this node's write API records
+  provenance for a scene, a wearable or an emote and no other type
+  (`content::write_deployer::records_provenance`), in the deploy function's own
+  statement, so the reconcile filters on no type. A synced entity has no `local_entities` row and
   is never queued, and neither is an entity deployed here before its type
   recorded provenance. An entity id in the operator's `content.denylist` (`id`, exact),
   or a pointer of the deployment in it (`lower(id)` against `lower(pointer)`,
@@ -10970,9 +10970,11 @@ result, one CDN request (two once the first platform's manifest is there) every
 five minutes for up to an hour a send: at most five rows a pass, 500 ms apart,
 a pass each five-second tick and at most two requests for a row, so the CDN sees
 at most ten requests in a burst of about two seconds, about two a second over
-the pass, and at most 50 rows await at once, and at most 10 of one owner. The claim
+the pass, and at most 50 rows await at once, at most 10 of one owner and at most 30
+of wearables and emotes (owners ending `:items`), so scenes keep 20 slots. The claim
 reads the `sent` rows (at most 50, through `abgen_conversion_verify_idx`) to find
-the owners at that cap and skips the open rows of those owners, so a backlog of
+the owners at that cap and the count of items, and skips the open rows of those owners
+and, at the items cap, the open items, so a backlog of
 one capped owner is read by each claim until its owner frees a slot: the open
 rows are the backlog of one node, thousands at most, read from
 `abgen_conversion_due_idx` in claim order. No index serves the owner, because the

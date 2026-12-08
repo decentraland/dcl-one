@@ -1018,10 +1018,12 @@ CREATE TABLE credits.usage_index_cursor (
 -- when no earlier send can still be running: `answered` counts the sends whose
 -- failure manifest was seen, and a manifest is final when `answered = sends - 1`
 -- (a send ended by the window may still run, and the manifest may be its).
--- `owner` is the world's name for a world scene and the deployer's lowercased
--- address for a Genesis scene, a wearable or an emote, set when the row is inserted; at most 10 rows of
+-- `owner` is the world's name for a world scene, the deployer's lowercased
+-- address for a Genesis scene and that address followed by ':items' for a
+-- wearable or an emote, set when the row is inserted; at most 10 rows of
 -- one owner are 'sent' at once, a queued row of an owner at that cap is not
--- claimed. A check that could not tell (a CDN
+-- claimed, and at most 30 'sent' rows are items, a queued item is not claimed
+-- at that cap. A check that could not tell (a CDN
 -- error) is not counted until three hours after the send, when the row ends
 -- 'failed'. Every state change is a conditional UPDATE: the claim's `attempts`
 -- and `sends` fence a send's outcome, `sends` fences a verification.
