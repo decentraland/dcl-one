@@ -6,7 +6,9 @@ communities' thumbnails into the store (`blobs social-service-ea`), and the impo
 The store layout is `services/catalyst/storage`'s: `<STORAGE_ROOT_FOLDER>/contents/<shard>/<cid>`,
 or `<STORAGE_CONTENT_DIR>/<shard>/<cid>` when that setting names the content tree,
 shard = the first four hex digits of sha1(cid), written through a `<name>.<pid>.<seq>.tmp` staging
-file and a rename (the node's startup sweep removes a staging file a crash leaves behind). Every
+file and a rename. The node's staging sweep does not remove such a file a crash leaves behind: it
+takes only staging files with an owner file (services/catalyst/docs/storage.md, "Collection and
+file use", says how an operator removes these). Every
 object's bytes are re-hashed before they are stored; the CID functions reproduce
 `library/dcl-auth/src/hash.rs`.
 """

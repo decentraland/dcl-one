@@ -588,6 +588,15 @@ Open:
   collector keeps the file, not that a read on another pod succeeds. Behind an
   unlink hold a pin waits about the hold's 250 ms bound plus one file
   (measured locally at 270 ms with 20 ms unlinks).
+- **The write load of the pins.** Every gateway handoff and every body over
+  256 KiB takes a row of `ops.blob_handoff_pins`, and answers 503 without
+  one; the load this puts on the production database is not measured
+  (DATABASE.md, "Blob handoff pins workload", has the local figures).
+- **Mount enforcement.** `TreeBinding::mounted` and
+  `StorageLayout::shared_mounts` refuse a tree whose directory is not a
+  mount point, but only tests use them: the settings bind every tree with
+  `TreeBinding::any`, so a forgotten mount makes a pod-local tree at the path
+  instead of refusing to start.
 - **One realm named several ways.** A realm's directory is the realm as the
   request names it, so one realm named two ways (the URL the explorer
   requests, the address the renderer loads, the upstream's realm) is two
@@ -758,7 +767,9 @@ cleanup in the new layout.
    imposter mounts start empty and fill from the upstream CDNs and bakes.
    The cutover sets `ASSET_BUNDLES_DIR`, `IMPOSTERS_DIR` and
    `IMPOSTER_BAKES_DIR` and removes `AB_CDN_CACHE_DIR` and
-   `BVIMPOSTERS_STORE_ROOT`. With `IMPOSTERS_DIR` the bake queue and bake
+   `BVIMPOSTERS_STORE_ROOT`, which the catalyst image sets
+   (`infra/containers/images.nix`), so the deployment overrides them. With
+   `IMPOSTERS_DIR` the bake queue and bake
    failures live in the baker's `IMPOSTER_BAKES_DIR`; the old markers are
    lost with the volume. With `BVIMPOSTERS_BAKE_ENABLED` and `IMPOSTERS_DIR`
    the node refuses to start without `IMPOSTER_BAKES_DIR`, a setting a node
@@ -770,9 +781,10 @@ cleanup in the new layout.
    shared root serves. Nothing removes it automatically.
 6. Pulse moves to `comms-pulse-state` in a change of its own. Its current
    journal is on an `emptyDir` and is lost when the comms pod is replaced.
-   The first start on the new claim creates the journal and its marker and
-   keeps admission closed for one skew window. Every later start requires
-   them.
+   The first start on the new claim runs with `PULSE_REPLAY_STATE_INITIALIZE=true`,
+   which creates the journal and its floor and keeps admission closed for one
+   skew window; without it a missing journal fails startup. Every later start,
+   with the setting unset again, requires them.
 7. Align database recovery with restorable file versions. A successful
    filesystem write can precede its export to S3. A file restore point must
    be at least the database restore point plus the maximum export lag, and
