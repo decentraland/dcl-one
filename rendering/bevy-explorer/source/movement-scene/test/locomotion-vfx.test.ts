@@ -127,7 +127,11 @@ function airJumpsAcrossGround(first: number, second: number): { rings: number[];
   player.tick(false)
   player.release()
   player.tick(false)
+  // the ground meets the avatar at its held height, as the scene reports it, then drops away at the next edge
+  const below = player.s.ground
+  player.s.ground = player.s.y
   player.tick(true)
+  player.s.ground = below
   const launched = player.s.airLaunchT !== initialVState().airLaunchT
   player.ticks(second, false)
   player.press()

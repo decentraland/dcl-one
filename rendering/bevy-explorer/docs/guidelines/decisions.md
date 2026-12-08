@@ -1601,6 +1601,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The jump's dust plays at the ground on the launch's tick, and the landing's on the
     touchdown's; unity-explorer's play on the jump and landing clips' events, a little later, a
     jump's by then in the air.
+  - The ring and its sound play on the press of an air jump, also for one the ground cancels while
+    the avatar holds its height, before the launch; unity-explorer counts the jump on the press
+    too and the ground resets it, so the event has happened. Rings can come as close as the air
+    jump's cooldown.
   - The dust and the ring play on the jumps, air jumps and landings the scene's sounds hear
     (`movement-scene/src/sounds.ts`), so a sound and its effect share one rule: a landing too
     small to sound puffs nothing.

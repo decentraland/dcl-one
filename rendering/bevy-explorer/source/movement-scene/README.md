@@ -128,11 +128,12 @@ after another, the two feet, and a step's walk, jog and run puffs show different
 colour multiplies the sheet. They stay where they were thrown (world space).
 
 Each burst effect has a fixed pool of emitters, sized so that no event is dropped on ticks up to
-the longest each allows (`slotsFor`). Air jumps can come as close as their cooldown: ground that
-meets the avatar while an air jump holds its height ends that airtime before the launch, and the
-next airtime can begin with a walk off an edge. The model steps within a tick, so the ring's pool
-also covers two rings on ticks a tick closer than the cooldown, and holds whole rounds of the
-ring's two sides. The jump, landing and ring emitters are children of the player's entity at its
+the longest each allows (`slotsFor`). The ring and its sound play on the press of an air jump, also
+for one the ground cancels while the avatar holds its height, before the launch: the press has
+happened, so the event stands. The next airtime can begin with a walk off an edge, so rings can
+come as close as the air jump's cooldown. The model steps within a tick, so n rings span no less
+than n times the cooldown less a tick, which the ring's pool covers, and it holds whole rounds of
+the ring's two sides. The jump, landing and ring emitters are children of the player's entity at its
 feet, so the engine plays each burst where the avatar is on that frame, not where the scene last
 saw it. An emitter waits stopped, which costs the engine nothing; an event plays its one burst.
 Once the particles are gone it stops, and it stays stopped for two ticks so the engine sees the
