@@ -127,6 +127,11 @@
 .item:active {
   background: rgba(255, 255, 255, 0.05);
 }
+/* The switch row's switch, drawn for its state only. */
+.toggleMark {
+  display: inline-flex;
+  flex: none;
+}
 .icon {
   flex: none;
   display: flex;

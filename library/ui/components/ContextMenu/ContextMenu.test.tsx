@@ -115,10 +115,19 @@ describe('ContextMenu', () => {
     expect(row).toHaveAttribute('aria-checked', 'true')
   })
 
+  it('draws its switch for its state only: the row is the one control', () => {
+    render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', checked: true }]} />)
+    const row = screen.getByRole('menuitemcheckbox', { name: 'Mute', checked: true })
+    expect(screen.queryByRole('switch')).toBeNull()
+    const input = row.querySelector('input')
+    expect(input).toBeChecked()
+    expect(input?.closest('[inert]')).not.toBeNull()
+  })
+
   it('toggles once, not twice, from a click on the switch itself', () => {
     const onChange = vi.fn()
-    render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', onChange }]} />)
-    fireEvent.click(screen.getByRole('switch'))
+    const view = render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', onChange }]} />)
+    fireEvent.click(view.container.querySelector('input')!)
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenLastCalledWith(true)
   })

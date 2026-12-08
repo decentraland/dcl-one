@@ -16350,7 +16350,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "sha256": "640a1c75fbaf44cd1d4218f9aa0917e16324735c812dc95227839970fb196b7a"
+      "sha256": "49670da8d3d4c8cf98e5c8c04ef430eded2f4d59f87c965a51f1b94814f1a316"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
@@ -16358,7 +16358,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.tsx",
-      "sha256": "fcd18e31695c5cd48e148d624e910edb33772983e63e6febcad36f049546d0c7"
+      "sha256": "35bb89268f27709b5defbb1f2e3f350bb261a053bf9fc127ca00c24ee328fbb9"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
@@ -17134,7 +17134,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatTranslation.test.tsx",
-      "sha256": "576cf94950b01e4684edc3363e2cc368f51bcd102875d41b51811b0fd6d91438"
+      "sha256": "60706c4acbd8679eae81d978dd3028c443e9a14286602f1d430fd965a580311b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/clicks.test.tsx",
@@ -17362,7 +17362,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimap.render.test.tsx",
-      "sha256": "fe76ca95fc899ee287096f9059b792f21495b15cc568a2763cb40c87d10849fc"
+      "sha256": "a4635fe03560fb5bbf9c5501685df8de5bebfd654677f31de55ad0d8232f2fad"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapCamera.session.test.tsx",
@@ -20046,11 +20046,11 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "439712427cccbd7940b882ca31c8ef295778c6698c7d287c993457c926c72531"
+      "sha256": "dd8dc1e96dcaf4b6d8b6a4cd42d021fd6a985870c34f6a8fa318516a6ce1b55e"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "6acf5b4c917e8858d8c8ec63844d35235e53f05e5c4b35bca83c920a459b1efb"
+      "sha256": "242c0b13d1aea7060d5dc2c949d0236cf7cb07989c894510a47c8778b267e052"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
