@@ -3,6 +3,7 @@ import {
   CardActionButton,
   CardActionLink
 } from '../../components/CardActionButton/CardActionButton'
+import { MaskIcon } from '../../components/MaskIcon/MaskIcon'
 import '../../foundations/foundations.css'
 
 const sizes = ['xl', 'lg', 'md', 'sm'] as const
@@ -70,6 +71,51 @@ function Fixture() {
         href="https://calendar.example.com/sm"
         aria-label="Calendar link sm with a 24px glyph"
         icon={<img src={IMAGE} alt="" width={24} height={24} />}
+      />
+      {/* MaskIcons drawn at 16px by their caller: iconSize resizes them, its absence leaves them as authored. */}
+      <CardActionButton
+        data-mask="sm-24"
+        appearance="toggle"
+        size="sm"
+        iconSize={24}
+        aria-label="Mask sm with a 24px glyph"
+        icon={<MaskIcon src={IMAGE} size={16} />}
+      />
+      <CardActionButton
+        data-mask="sm-24-pressed"
+        appearance="toggle"
+        size="sm"
+        iconSize={24}
+        aria-pressed
+        aria-label="Pressed mask sm with a 24px glyph"
+        icon={<MaskIcon src={IMAGE} size={16} />}
+        pressedIcon={<MaskIcon src={IMAGE} size={16} />}
+      />
+      <CardActionLink
+        data-mask="link-sm-24"
+        appearance="toggle"
+        size="sm"
+        iconSize={24}
+        href="https://calendar.example.com/mask"
+        aria-label="Mask link sm with a 24px glyph"
+        icon={<MaskIcon src={IMAGE} size={16} />}
+      />
+      <CardActionButton
+        data-mask="lg-authored"
+        appearance="toggle"
+        size="lg"
+        aria-label="Mask lg as authored"
+        icon={<MaskIcon src={IMAGE} size={16} />}
+      />
+      {/* A pressed toggle keeps its rest fill under the pointer unless it opts in with pressedHover. */}
+      <CardActionButton data-hover="pressed" appearance="toggle" aria-pressed aria-label="Pressed" icon={<Glyph />} />
+      <CardActionButton
+        data-hover="pressed-hover"
+        appearance="toggle"
+        pressedHover
+        aria-pressed
+        aria-label="Pressed with hover"
+        icon={<Glyph />}
       />
       <CardActionButton
         data-state="off"

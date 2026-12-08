@@ -288,7 +288,7 @@ export function travelToPlace(place: DiscoverPlace, map: { teleportToPlace: (x: 
 
 function Toggle({ label, on, iconOn, iconOff, size, className, disabled, onClick }: { label: string; on: boolean; iconOn: string; iconOff: string; size: number; className: string; disabled?: boolean; onClick?: () => void }): React.JSX.Element {
   return (
-    <CardActionButton appearance="toggle" className={className} aria-label={label} aria-pressed={on} disabled={disabled} onClick={onClick} icon={<MaskIcon src={iconOff} size={size} />} pressedIcon={<MaskIcon src={iconOn} size={size} />} />
+    <CardActionButton appearance="toggle" pressedHover className={className} aria-label={label} aria-pressed={on} disabled={disabled} onClick={onClick} icon={<MaskIcon src={iconOff} size={size} />} pressedIcon={<MaskIcon src={iconOn} size={size} />} />
   )
 }
 

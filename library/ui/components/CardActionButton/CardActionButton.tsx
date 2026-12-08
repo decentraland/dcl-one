@@ -1,5 +1,6 @@
-import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode } from 'react'
+import { cloneElement, isValidElement, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { GeneralLike, GeneralLikeFilled } from '../../foundations/icons/general'
+import { MaskIcon, type MaskIconProps } from '../MaskIcon/MaskIcon'
 import styles from './CardActionButton.module.css'
 
 type ToggleAppearance = {
@@ -8,8 +9,13 @@ type ToggleAppearance = {
   viewport?: 'desktop' | 'mobile' | 'responsive'
   /** Shows the idle background. */
   container?: boolean
-  /** The glyph's size in px, where a card's design nests a larger glyph than the size's own. */
+  /**
+   * The glyph's size in px, where a card's design nests a larger glyph than the size's own. It sizes an SVG, an image
+   * and a MaskIcon alike; without it a MaskIcon keeps the size its caller gave it.
+   */
   iconSize?: 16 | 20 | 24
+  /** Keeps the hover fill while pressed, for toggles whose pressed state is only their glyph (the HUD's Places votes). */
+  pressedHover?: boolean
 }
 
 type BaseProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
@@ -25,6 +31,7 @@ export type CardActionButtonProps = BaseProps &
         viewport?: never
         container?: never
         iconSize?: never
+        pressedHover?: never
         pressedIcon?: never
       }
     | (ToggleAppearance & {
@@ -32,6 +39,12 @@ export type CardActionButtonProps = BaseProps &
         pressedIcon?: ReactNode
       })
   )
+
+/** A MaskIcon draws its size inline, which no stylesheet overrides: `iconSize` reaches it as its `size`. */
+function sized(icon: ReactNode, iconSize: number | undefined): ReactNode {
+  if (iconSize == null || !isValidElement<MaskIconProps>(icon) || icon.type !== MaskIcon) return icon
+  return cloneElement(icon, { size: iconSize, width: undefined, height: undefined })
+}
 
 /** An icon-only card action. Persistent toggles expose their state via aria-pressed. */
 export function CardActionButton({
@@ -43,6 +56,7 @@ export function CardActionButton({
   viewport = 'desktop',
   container = true,
   iconSize,
+  pressedHover,
   pressedIcon,
   ...rest
 }: CardActionButtonProps) {
@@ -61,9 +75,11 @@ export function CardActionButton({
       data-viewport={toggle ? viewport : undefined}
       data-container={toggle ? container : undefined}
       data-icon-size={toggle ? iconSize : undefined}
+      data-pressed-hover={toggle && pressedHover ? true : undefined}
     >
-      {(showPressed ? pressedIcon : undefined) ??
-        icon ?? <DefaultIcon className={styles.icon} focusable="false" aria-hidden="true" />}
+      {sized((showPressed ? pressedIcon : undefined) ?? icon, iconSize) ?? (
+        <DefaultIcon className={styles.icon} focusable="false" aria-hidden="true" />
+      )}
     </button>
   )
 }
@@ -72,7 +88,7 @@ export type CardActionLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 
   'aria-label': string
   href: string
   icon: ReactNode
-} & (Omit<ToggleAppearance, 'container'> | { appearance?: 'legacy'; size?: never; viewport?: never; iconSize?: never })
+} & (Omit<ToggleAppearance, 'container' | 'pressedHover'> | { appearance?: 'legacy'; size?: never; viewport?: never; iconSize?: never })
 
 /** A card action that opens a URL and retains native link behavior. */
 export function CardActionLink({
@@ -93,7 +109,7 @@ export function CardActionLink({
       data-viewport={appearance === 'toggle' ? viewport : undefined}
       data-icon-size={appearance === 'toggle' ? iconSize : undefined}
     >
-      {icon}
+      {sized(icon, appearance === 'toggle' ? iconSize : undefined)}
     </a>
   )
 }

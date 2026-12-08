@@ -103,6 +103,41 @@ describe('when a CardActionButton uses the toggle appearance', () => {
     })
   })
 
+  it('should size a MaskIcon by iconSize, and leave one without it at its authored size', async () => {
+    await open(1440)
+    const masks = await b.evaluate<Record<string, [number, number, number]>>(
+      `Object.fromEntries(Array.from(document.querySelectorAll('[data-mask]'), el => {
+        const r = el.getBoundingClientRect(), i = el.firstElementChild.getBoundingClientRect()
+        return [el.dataset.mask, [r.width, i.width, i.height]]
+      }))`
+    )
+    expect(masks).toEqual({
+      'sm-24': [32, 24, 24],
+      'sm-24-pressed': [32, 24, 24],
+      'link-sm-24': [32, 24, 24],
+      'lg-authored': [48, 16, 16]
+    })
+  })
+
+  it('should give a pressed toggle the hover fill only when it opts in with pressedHover', async () => {
+    await open(1440)
+    const hovered = async (name: string) => {
+      const point = await b.evaluate<{ x: number; y: number }>(
+        `(()=>{const r=document.querySelector('[data-hover="${name}"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`
+      )
+      await b.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+      return b.evaluate<string>(
+        `getComputedStyle(document.querySelector('[data-hover="${name}"]')).backgroundColor`
+      )
+    }
+    const rest = await b.evaluate<string>(
+      `getComputedStyle(document.querySelector('[data-hover="pressed"]')).backgroundColor`
+    )
+    expect(await hovered('pressed')).toBe(rest)
+    expect(await hovered('pressed-hover')).toBe('rgba(255, 255, 255, 0.2)')
+    await b.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+  })
+
   it('should keep the legacy action at its rectangular size', async () => {
     await open(1440)
     expect((await boxes()).find((box) => box.name === 'legacy')).toEqual({
