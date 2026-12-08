@@ -366,7 +366,7 @@ enum ReadConnError {
     LandUnavailable,
     /// The nft index (or the items mirror) stopped meeting its rule.
     NftUnavailable(Source, String),
-    Pool(sqlx::Error),
+    Pool(std::sync::Arc<sqlx::Error>),
 }
 
 /// The connection a read of `sources` for `f` runs on: the snapshot of the
@@ -388,17 +388,20 @@ async fn open_read_conn(
             .map(ReadConn::Land)
             .ok_or(ReadConnError::LandUnavailable)?
     } else {
-        let mut tx = pool.begin().await.map_err(ReadConnError::Pool)?;
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| ReadConnError::Pool(e.into()))?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
             .await
-            .map_err(ReadConnError::Pool)?;
+            .map_err(|e| ReadConnError::Pool(e.into()))?;
         ReadConn::Pool(tx)
     };
     // Transaction-local: the bound ends with the read.
     set_read_timeout(&mut conn)
         .await
-        .map_err(ReadConnError::Pool)?;
+        .map_err(|e| ReadConnError::Pool(e.into()))?;
     check_nft(
         &mut conn,
         land.map(Catalogue::from_land).unwrap_or(Catalogue::Mainnet),
@@ -4124,7 +4127,9 @@ mod tests {
             .await
             .unwrap_err();
         tx.rollback().await.unwrap();
-        let response = index_read_error(cancelled);
+        // One cut handed to two requests: each answers the same 503.
+        let shared = std::sync::Arc::new(cancelled);
+        let response = index_read_error(shared.clone());
         assert_eq!(
             response.status(),
             axum::http::StatusCode::SERVICE_UNAVAILABLE
@@ -4136,6 +4141,12 @@ mod tests {
             String::from_utf8_lossy(&body).contains("statement bound"),
             "{body:?}"
         );
+        let again = index_read_error(shared);
+        assert_eq!(again.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        let again = axum::body::to_bytes(again.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(again, body);
         let failed = sqlx::query("SELECT 1 / 0")
             .execute(&pool)
             .await
@@ -4176,6 +4187,72 @@ mod tests {
         assert!(large().await, "one past the bound is large");
         drop(conn);
         own.drop().await;
+    }
+
+    /// A pool that never hands out a connection fails each read the same
+    /// way through every error that carries the failure: the read's
+    /// sanitized 500 and its error line (`ReadConnError`), the readiness
+    /// check's not-ready envelope and its warn line (`owned_items::ReadError`),
+    /// and the price leg's message. Each names the pool's own error.
+    #[tokio::test]
+    async fn a_pool_failure_answers_and_logs_alike_through_each_error_it_travels_in() {
+        use crate::market::tests::support::{Logs, state_without_db, status_and_json};
+        use axum::http::StatusCode;
+        use serde_json::json;
+        const POOL: &str = "pool timed out while waiting for an open connection";
+        let state = state_without_db();
+        let emotes = parse_filters(&pairs(&[("category", "emote")])).unwrap();
+        let logs = Logs::capture();
+
+        let Err(response) = read_conn(&state, &emotes, sources_for(&emotes)).await else {
+            panic!("a pool that never connects opens no read");
+        };
+        assert_eq!(
+            status_and_json(response).await,
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "ok": false, "message": "database error" })
+            )
+        );
+        let logged = logs.take();
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        assert!(
+            logged.contains(&format!("marketplace query failed error={POOL}")),
+            "{logged}"
+        );
+
+        let Err(response) = require_ready(&state, &emotes, sources_for(&emotes)).await else {
+            panic!("a pool that never connects is not ready");
+        };
+        assert_eq!(
+            status_and_json(response).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "error": "Service Unavailable",
+                    "source": "nft-index",
+                    "configure": "MARKETPLACE_NFT_INDEX_ENABLED",
+                    "message": "the nft index state cannot be read",
+                })
+            )
+        );
+        let logged = logs.take();
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        assert!(
+            logged.contains(&format!(
+                "cannot read shop.chain_cursor; treating the nft index as not ready error={POOL}"
+            )),
+            "{logged}"
+        );
+
+        let Err(message) = prices_read(&state, &emotes).await else {
+            panic!("a pool that never connects reads no prices");
+        };
+        assert_eq!(
+            message,
+            format!("acquiring a connection for the nft prices: {POOL}")
+        );
+        assert_eq!(logs.take(), "");
     }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -7285,6 +7362,11 @@ mod tests {
     /// tie the same way, so the next page starts with Polygon's and the tied
     /// row is read once. The window before the edge is not empty and both
     /// readers answer it alike.
+    ///
+    /// Not a guard for the order itself: the legs already emit the twins in
+    /// chain order, so this passes under an order without the identity
+    /// columns too. `every_page_of_the_account_filters_sorts_in_the_account_order`
+    /// pins the order; keep both.
     #[tokio::test]
     async fn a_full_tie_at_the_listed_window_edge_is_read_once() {
         for eth_first in [false, true] {

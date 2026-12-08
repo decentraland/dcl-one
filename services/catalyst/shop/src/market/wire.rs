@@ -6,6 +6,7 @@
 //! routes fold wei with.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -110,11 +111,13 @@ impl<'a> Params<'a> {
 
 /// `{"ok": false, "message": ...}`: the marketplace-server error envelope
 /// every market route answers with (distinct from the lambdas' `{error, message}`).
-#[derive(Debug)]
+/// Cloneable, so a memoized read can hand one failure to every request that
+/// waited on it: the database error is shared, not copied.
+#[derive(Debug, Clone)]
 pub enum ApiError {
     Http { code: u16, message: String },
     InvalidParameter(InvalidParameterError),
-    Database(sqlx::Error),
+    Database(Arc<sqlx::Error>),
     Internal(String),
 }
 
@@ -153,6 +156,13 @@ impl From<InvalidParameterError> for ApiError {
 /// ([`crate::db::read_scope::observe`]).
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
+        Self::from(Arc::new(e))
+    }
+}
+
+/// [`From<sqlx::Error>`] for an error already shared.
+impl From<Arc<sqlx::Error>> for ApiError {
+    fn from(e: Arc<sqlx::Error>) -> Self {
         crate::db::read_scope::observe(&e);
         ApiError::Database(e)
     }

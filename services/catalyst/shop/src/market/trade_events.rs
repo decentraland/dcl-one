@@ -1143,8 +1143,9 @@ fn unreadable(e: sqlx::Error) -> Response {
 }
 
 /// [`unreadable`]'s source and reason.
-pub(super) fn unreadable_reason(e: sqlx::Error) -> (Source, String) {
-    crate::db::read_scope::observe(&e);
+pub(super) fn unreadable_reason(e: impl std::borrow::Borrow<sqlx::Error>) -> (Source, String) {
+    let e = e.borrow();
+    crate::db::read_scope::observe(e);
     tracing::warn!(error = %e, "cannot read shop.chain_cursor; treating the trade-events index as not current");
     (
         Source::TradeEventsIndex,
