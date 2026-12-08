@@ -152,14 +152,16 @@ export class AvatarSounds {
 
   // The playback time (s) since the latest of its marks the clip `src` crossed since the last tick, or undefined when
   // it crossed none. A clip that starts part way, at the `start` the tick publishes, counts its marks from there. So
-  // does one a tick restarts while it plays: the tick reads the report of the frame before its start, and the next
-  // report is of the restart.
+  // does one a tick restarts while it plays: the tick reads the report of the old run's last frame, whose crossed mark
+  // still sounds, and the next report is of the restart.
   private markCrossed(t: SoundTick, src: string, marks: number[]): number | undefined {
     const { start, played } = t;
     if (played === undefined || played.src !== src || start !== undefined) {
+      const since = start !== undefined && played?.src === src && this.trackedSrc === src
+        ? sinceMarkCrossed(this.trackedTime, played.playbackTime, played.duration, marks) : undefined;
       this.trackedSrc = src;
       this.trackedTime = start ?? 0;
-      return undefined;
+      return since;
     }
     const cur = played.playbackTime;
     const prev = this.trackedSrc === src ? this.trackedTime : cur;

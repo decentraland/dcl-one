@@ -476,3 +476,34 @@ test('a fall state that restarts the playing slide counts its marks from the res
     assert.ok(hits.length >= 3, `after ${slideTicks}: ${hits.length} sounds`)
   }
 })
+
+test('on the tick a fall state restarts the playing slide, a mark the old run crossed sounds once, then silence until the next', () => {
+  // Long Fall slides for `slideTicks`, so that the engine's last frame of its slide crosses `mark`, the loop's frame 0
+  // included; Down then restarts the slide from its start over the report of that frame.
+  for (const [slideTicks, mark] of [[11, 2], [21, 3], [31, 0], [41, 1]]) {
+    const scene = new Scene()
+    for (let i = 0; i < 30; i++) scene.tick(model())
+    for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: -10 }))
+    for (let i = 0; i < slideTicks; i++) scene.tick(sliding(-10))
+    assert.equal(scene.animator.state, 'Long Fall')
+    const last = scene.heard[scene.heard.length - 1]
+    scene.heard = []
+    for (let i = 0; i < 20; i++) scene.tick(sliding(-4))
+    const [entry] = scene.heard
+    assert.ok(entry.state === 'Down' && entry.clip === SLIDE && entry.start === 0 && last.played?.src === SLIDE &&
+      entry.played?.src === SLIDE, `after ${slideTicks}: Down restarts the slide Long Fall played`)
+    const [prev, cur] = [last.played.playbackTime, entry.played.playbackTime]
+    const crossed = SLIDE_MARKS.findIndex((m) => (cur > prev ? m > prev && m <= cur : m > prev || m <= cur))
+    assert.equal(crossed, mark, `after ${slideTicks}: the old run's last frame, ${prev.toFixed(3)} to ${cur.toFixed(3)} s`)
+    assert.equal(scrapes(entry).length, 1, `after ${slideTicks}: the crossed mark sounds on the restart tick`)
+    // the restarted slide is silent until its frame 10, and heard there
+    const restarted = scene.heard.slice(1)
+    assert.ok(restarted.every((h) => h.state === 'Down' && h.played?.src === SLIDE), `after ${slideTicks}: Down slides`)
+    const before = restarted.filter((h) => h.played!.playbackTime < SLIDE_MARKS[1] - 1e-6)
+    assert.ok(before.length >= 9, `after ${slideTicks}: ${before.length} ticks before frame 10`)
+    assert.deepEqual(before.flatMap(scrapes), [], `after ${slideTicks}: silent before frame 10 of the restart`)
+    const first = restarted.find((h) => scrapes(h).length > 0)
+    assert.ok(first !== undefined && slideMark(first) === 1 && scrapes(first).length === 1,
+      `after ${slideTicks}: the next sound is frame 10's, at ${first?.played!.playbackTime.toFixed(3)} s of the slide`)
+  }
+})

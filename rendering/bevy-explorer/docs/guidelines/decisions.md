@@ -1690,9 +1690,6 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - On the tick the scene turns back to the fall loop, the engine's report is still of the last
     engine frame in which Slide played, and a mark Slide crossed in that frame does not sound, as
     a step's mark does not on the tick its clip gives way.
-  - On the tick Down restarts the Slide that Long Fall played, the report is likewise still of
-    the old run's last engine frame, and a mark that frame crossed does not sound: about one
-    restart in ten loses one sound.
 - **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
   With a `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
