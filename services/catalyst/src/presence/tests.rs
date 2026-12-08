@@ -1927,7 +1927,7 @@ fn the_places_live_counts_assume_the_collectors_default_interval() {
     assert_eq!(snapshot_interval(60).as_secs(), 60);
 }
 
-/// The startup warning about player counts reading 0
+/// The startup warning that this process does not collect
 /// (`posture::uncounted_players`) is given exactly when the collector this
 /// module spawns is off.
 #[test]

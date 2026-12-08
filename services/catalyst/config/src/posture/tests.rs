@@ -763,11 +763,13 @@ fn user_writes_without_a_score_api_are_warned_about() {
     }
 }
 
-/// Live player counts come from the presence collector alone, so a node
-/// that leaves it off (a stock mirror or island, or the switch set false) is
-/// warned about at startup; one that runs it is not.
+/// Live player counts come from the presence collector alone, so a process
+/// that leaves it off (a stock mirror or island, or the switch set false)
+/// says so at startup; one that runs it does not. The warning reads only
+/// this process's configuration, so it may not claim the counts read 0: in
+/// a fleet another replica may collect.
 #[test]
-fn a_node_without_the_presence_collector_is_warned_its_player_counts_read_zero() {
+fn a_process_without_the_presence_collector_says_so_without_claiming_its_counts_read_zero() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
     let writes = ("DATA_WRITES_ENABLED", "true");
     let on = ("PRESENCE_COLLECTOR_ENABLED", "true");
@@ -783,7 +785,9 @@ fn a_node_without_the_presence_collector_is_warned_its_player_counts_read_zero()
     ] {
         let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
         assert!(
-            warning.contains("PRESENCE_COLLECTOR_ENABLED") && warning.contains("user_count 0"),
+            warning.starts_with("this process does not run the presence collector")
+                && warning.contains("PRESENCE_COLLECTOR_ENABLED")
+                && warning.contains("unless another process on this database runs it"),
             "{warning}"
         );
     }

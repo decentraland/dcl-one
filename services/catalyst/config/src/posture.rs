@@ -1100,16 +1100,18 @@ pub fn unscored_votes(config: &Config) -> Option<&'static str> {
         .then_some(UNSCORED_VOTES)
 }
 
-const UNCOUNTED_PLAYERS: &str = "the presence collector is off on this node \
-     (PRESENCE_COLLECTOR_ENABLED, which follows DATA_WRITES_ENABLED while unset): unless another \
-     node on this database runs it, every place and world answers user_count 0 and most_active \
-     orders nothing; set PRESENCE_COLLECTOR_ENABLED=true";
+const UNCOUNTED_PLAYERS: &str = "this process does not run the presence collector \
+     (PRESENCE_COLLECTOR_ENABLED, which follows DATA_WRITES_ENABLED while unset); player counts \
+     come from it alone, so unless another process on this database runs it, every place and \
+     world answers user_count 0: set PRESENCE_COLLECTOR_ENABLED=true on one that runs fleet jobs. \
+     Places warns at runtime when no fresh snapshot exists";
 
 /// A place's or a world's live player count is the presence collector's
-/// latest snapshot and nothing else, so a node whose collector is off
-/// (`PRESENCE_COLLECTOR_ENABLED`, else `DATA_WRITES_ENABLED`) is warned
-/// about at startup: its counts read 0 unless another node on its database
-/// collects.
+/// latest snapshot and nothing else, so a process whose collector is off
+/// (`PRESENCE_COLLECTOR_ENABLED`, else `DATA_WRITES_ENABLED`) says so at
+/// startup. It reads only its own configuration: in a fleet where another
+/// replica collects the warning is expected, and the runtime warning of
+/// Places (no fresh snapshot) is the one that tells a real failure.
 pub fn uncounted_players(config: &Config) -> Option<&'static str> {
     let collects = config
         .presence
