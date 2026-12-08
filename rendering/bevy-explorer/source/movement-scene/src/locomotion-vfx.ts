@@ -9,7 +9,6 @@ import {
 } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { LOCOMOTION } from './character-animator'
-import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from './constants'
 import {
   type AvatarSounds, type Foot, type Footstep, MARK_FEET, STEP_MARKS, STEP_MOVE_BLEND, STEPS, type SoundTick,
 } from './sounds'
@@ -250,13 +249,16 @@ export const DUST: BurstEffect = {
   sheet: dustSheet,
   poolSize: 2 * slotsFor(JUMP_DUST_PARTICLES.lifetime!, DUST_INTERVAL, DUST_TICK),
 };
-// Air jumps come at least AIR_JUMP_COOLDOWN apart, on ticks up to MAX_TICK_TIME, the longest the scene runs. The slots
-// take turns, and a whole number of rounds of the ring's sides keeps one ring after another on another side.
+// Air jumps come at least AIR_JUMP_COOLDOWN apart, on ticks up to MAX_TICK_TIME, the longest the scene runs. Two slots
+// hold them, fewer than slotsFor counts: the cooldown is longer than a tick and than the ring's lifetime, so after an air
+// jump the next comes on or after the first tick its particles are gone, and the one after that more than a tick later
+// still, on the third tick or later, when the first one's slot is armed again. The slots take turns, one for each of the
+// ring's sides, so one ring after another shows another side.
 export const RING: BurstEffect = {
   particles: RING_PARTICLES,
   rotation: UP,
   sheet: ringSheet,
-  poolSize: RING_SIDES * Math.ceil(slotsFor(RING_PARTICLES.lifetime!, AIR_JUMP_COOLDOWN, MAX_TICK_TIME) / RING_SIDES),
+  poolSize: RING_SIDES,
 };
 // A walking step's puff, from two emitters on each foot; a jogging step's and a running step's, each from two more. The
 // steps the dust takes (StepsAhead) come at least the gait's interval apart, less the ticks it takes them early or a

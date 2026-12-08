@@ -344,9 +344,12 @@ test('slotsFor holds every burst of events as often as their interval allows, on
 })
 
 test("the ring's pool holds every air jump, and the dust's every jump and landing, on any ticks up to their longest", () => {
-  for (const tick of ticksUpTo(MAX_TICK_TIME)) {
-    assert.equal(droppedBy(RING.poolSize, RING.particles.lifetime!, AIR_JUMP_COOLDOWN, tick), 0, 'air jumps')
-  }
+  // two slots hold the air jumps while their cooldown is longer than a tick and than the ring's lifetime
+  assert.equal(RING.poolSize, 2)
+  assert.ok(AIR_JUMP_COOLDOWN > MAX_TICK_TIME && AIR_JUMP_COOLDOWN >= RING.particles.lifetime!)
+  const ring = (size: number, tick: () => number) => droppedBy(size, RING.particles.lifetime!, AIR_JUMP_COOLDOWN, tick)
+  for (const tick of ticksUpTo(MAX_TICK_TIME)) assert.equal(ring(RING.poolSize, tick), 0, 'air jumps')
+  assert.ok(ring(RING.poolSize - 1, () => MAX_TICK_TIME) > 0, 'a slot fewer drops some')
   const dust = (size: number, tick: () => number) => droppedBy(size, DUST.particles.lifetime!, DUST_INTERVAL, tick, 2)
   for (const tick of ticksUpTo(DUST_TICK)) assert.equal(dust(DUST.poolSize, tick), 0, 'a jump and a landing on each tick')
   assert.ok(dust(DUST.poolSize - 1, bunched(DUST_TICK)) > 0, 'a slot fewer drops some')
@@ -520,10 +523,11 @@ test("a pool's emitters show the lump from their own sides in turn, so one puff 
     assert.deepEqual(entities.map(sheet), entities.map((_, i) => pool.sheet(1 + i)), `${effect}: from the side it starts at, each the next`)
     assert.equal(new Set(entities.map(sheet)).size, Math.min(pool.poolSize, sides))
     const playing = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
-    // the sheet of each burst, one every interval, round the pool twice
+    // the sheet of each burst, one every interval on ticks at 60 Hz, round the pool twice
     const shown: (string | undefined)[] = []
     for (let k = 0; k < 2 * pool.poolSize; k++) {
       const now = 10 + k * interval
+      if (k > 0) for (let t = now - interval + DT; t < now; t += DT) emitters.tick(t)
       emitters.tick(now)
       const was = entities.filter(playing)
       assert.ok(emitters.burst(now))
