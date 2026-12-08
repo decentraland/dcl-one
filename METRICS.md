@@ -3189,13 +3189,13 @@ Before, the process taking the `sync` lease read every deployed entity id into a
 **Before** (`pg_stat_statements` on the development deployment, read-only):
 
 - The seed page: 25,047 calls since 10-19, 584.5 ms and about 19 k buffers each, 13.6 M blocks read in total. About 36 s of database time per start, spent before the orchestrator existed. In one 6 h window: 744 calls (12 starts × 62 pages), 270 s, 443 k blocks read.
-- The per-record probe (`is_entity_deployed`): 203,796 calls, 0.4 ms each. The batched probe (`deployed_entity_ids`): 12,664 calls, 762 ms each. These were the filter's hits and do not change.
+- The per-record probe (`is_entity_deployed`): 203,796 calls, 0.4 ms each. The batched probe (`deployed_entity_ids`): 12,664 calls, 762 ms each. Both ran only for the filter's hits: a record that missed ran no probe, and a snapshot batch whose records all missed ran no batched probe.
 - A probe of an id the table does not hold, the only probe the filter saved: 0.04 ms and 4 buffers for one id; 6.6 ms for 1,000 ids in one batched probe.
 
 **What a node now probes that it did not before:** one absent-key probe per new entity, the first time any peer offers it. On the development deployment that is the rows landing a day: 1,580–2,342 a day since 11-18.
 
-- **Snapshot batches** keep one batched probe per batch. Bootstrapping from empty, about 1.18 M absent-key probes in batches of about 1,000: about 1,200 × 6.6 ms ≈ 8 s across the whole bootstrap.
-- **Pointer-changes** probe one record at a time. Bootstrapping, each peer replays from 20 min before the end of its newest snapshot window, a UTC day boundary in the development deployment's own snapshots: at 22:42Z on 12-07, 2,220 entities (2,106 profiles); in the worst two days since 11-18, 4,577. Each peer replays its own copy, and every copy after the first was already probed before.
+- **Snapshot batches** run one batched probe per batch with a record in scope, including the batches whose records all used to miss the filter and ran none. Bootstrapping from empty, about 1.18 M absent-key probes in batches of about 1,000: about 1,200 more `deployed_entity_ids` calls, 1,200 × 6.6 ms ≈ 8 s across the whole bootstrap. On a running node a new snapshot window mostly lists entities that already arrived through pointer-changes, so its batches had hits before, and the added calls are few.
+- **Pointer-changes** probe one record at a time, so a new entity now takes a pool connection for its probe. If none frees up within the pool's acquire timeout, the error ends that peer's stream, which reconnects and replays from its cursor: nothing is lost, and this path already probed every filter hit through the pool before. Bootstrapping, each peer replays from 20 min before the end of its newest snapshot window, a UTC day boundary in the development deployment's own snapshots: at 22:42Z on 12-07, 2,220 entities (2,106 profiles); in the worst two days since 11-18, 4,577. Each peer replays its own copy, and every copy after the first was already probed before.
 - That window's ids a minute later (2,221), one probe statement each in a read-only server-side loop: 1,408 ms on the first pass, which read the index leaf pages cold, and 44–45 ms on later passes, whether the ids were absent or present. Each also costs one pooled round trip. As one batched probe, warm: 2,221 index lookups, 8,884 buffers, about 24 ms.
 
 **`dcl_deployed_entities_bloom_filter_checks_total`** keeps its upstream name. `hit="false"` now means the table does not hold the entity at that timestamp; it used to also mean "not in the filter, not probed". For the same traffic the counts per label do not move, except for an entity another writer committed after the filter was filled: it counted `false` and now counts `true`.
@@ -3204,7 +3204,9 @@ Before, the process taking the `sync` lease read every deployed entity id into a
 
 - The seed page statement (`SELECT entity_id FROM content.deployments WHERE entity_id > $1 ORDER BY entity_id LIMIT $2`) gets no new calls.
 - The time from the leader's "Sync memory limits" log to "Sync orchestrator ready" drops from the seed's duration to milliseconds.
-- `is_entity_deployed` calls grow by about the new entities offered; `deployed_entity_ids` calls per snapshot batch do not change.
+- `is_entity_deployed` calls grow by about the new entities offered.
+- `deployed_entity_ids` calls grow by the snapshot batches whose records all used to miss the filter, at most one call per in-scope batch, each about one index descent per record. More calls than in-scope batches, or a mean per call well above that, is a regression.
+- `dcl_deployments_stream_failure_count{remote_server}` counts every stream error and starts from 0 with each process, so compare its increase per day for each `remote_server`, over a window before the deploy and the same span after, never raw values. Each failure logs "Sync stream failed" with its error text, which tells a pool acquire timeout on the probe from other errors. That line is only in the serving process's log, not in /metrics, so the after-deploy check is read by whoever runs the post-deploy guard with access to that log; the series alone shows how many, not why. A rise from those timeouts would call for one bounded retry of the probe: on the acquire timeout only, with a bound on its wait, and a second failure still ending the stream.
 - `BLOOM_FILTER_EXPECTED_ELEMENTS`, if an environment still sets it, is ignored.
 
 ## Snapshot pass at a restart (2026-12-07)
@@ -3217,11 +3219,11 @@ Before, the snapshot generator's schedule lived in one process's memory, so ever
 
 None of those passes found a late arrival: 0 in all 19 windows. A high-water mark (`max(local_timestamp)` against a generation) cannot answer instead, because rows land every hour; one combined read of every window cost 1.8 s and 70 k buffers, no real saving.
 
-Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), and a new process whose last completed pass is under one interval old, with every saved window's file in the store, waits out the rest of the interval. What a start costs instead: one primary key read and one stat per saved window. A window marked outdated, a requested pass, a missing file or an aged mark still runs a pass at the first tick.
+Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), and a new process whose last completed pass is under one interval old, with every saved window's file in the store, waits out the rest of the interval. What a start costs instead: one primary key read and one stat per saved window. A window marked outdated, a requested pass, a missing file or an aged mark still runs a pass at the first tick. A process reads the mark once, before its first pass: one that held the lease before and takes it back keeps its own schedule.
 
 **After the deploy:**
 
 - The deploy that ships this finds no mark: it passes at its start as before and writes the mark. The checks below are for the starts after it.
 - Read `snapshot_pass_completed_at` before and after a deploy: the deploy does not change it, unless the interval ran out in between.
-- The first tick logs "Snapshot pass deferred" with the seconds left, and the job's progress line changes only at the interval.
-- Leg-1 calls in `pg_stat_statements`: none from the deploy, then 19 per pass, four passes a day at the default 6 h interval.
+- The first tick logs "Snapshot pass deferred" with the seconds left. The job's progress line reads `pass N ok in X ms` at every tick, and carries a pass's detail (`W windows: R reused, G generated, P pruned`) only when a pass runs, at the interval.
+- Leg-1 calls in `pg_stat_statements`: none from the deploy, then at most one per saved window and pass (19 windows when this was written, 20 on 2026-12-08), four passes a day at the default 6 h interval.
