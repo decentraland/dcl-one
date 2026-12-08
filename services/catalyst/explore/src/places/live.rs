@@ -178,19 +178,21 @@ impl Live {
         self: &Arc<Self>,
         keys: Vec<(bool, String)>,
     ) -> HashMap<(bool, String), Option<Vec<String>>> {
-        let sem = Arc::new(tokio::sync::Semaphore::new(COMMS_CONCURRENCY));
+        let mut keys = keys.into_iter();
         let mut set = tokio::task::JoinSet::new();
-        for (world, key) in keys {
-            let (me, sem) = (self.clone(), sem.clone());
-            set.spawn(async move {
-                let _permit = sem.acquire_owned().await.ok();
-                let addresses = me.participants_of(world, key.clone()).await;
-                ((world, key), addresses)
-            });
-        }
         let mut out = HashMap::new();
-        while let Some(res) = set.join_next().await {
-            if let Ok((key, addresses)) = res {
+        loop {
+            for (world, key) in keys.by_ref().take(COMMS_CONCURRENCY - set.len()) {
+                let live = self.clone();
+                set.spawn(async move {
+                    let addresses = live.participants_of(world, key.clone()).await;
+                    ((world, key), addresses)
+                });
+            }
+            let Some(result) = set.join_next().await else {
+                break;
+            };
+            if let Ok((key, addresses)) = result {
                 out.insert(key, addresses);
             }
         }
@@ -320,6 +322,42 @@ mod tests {
         ) -> BoxFuture<'a, Option<Vec<String>>> {
             let v = self.0.clone();
             Box::pin(async move { v })
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn connected_lookups_bound_spawned_tasks_and_keep_results_after_one_lookup_panics() {
+        struct Rooms;
+        impl Participants for Rooms {
+            fn participants<'a>(
+                &'a self,
+                _: bool,
+                key: &'a str,
+            ) -> BoxFuture<'a, Option<Vec<String>>> {
+                Box::pin(async move {
+                    assert_ne!(key, "0", "injected lookup panic");
+                    Some(vec![key.to_string()])
+                })
+            }
+        }
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let live = Arc::new(Live::new(pool));
+        live.set_participants(Arc::new(Rooms));
+        let keys = || (0..100).map(|i| (false, i.to_string())).collect();
+        let runtime = tokio::runtime::Handle::current().metrics();
+        let baseline = runtime.num_alive_tasks();
+        let mut cancelled = Box::pin(live.connected_by_key(keys()));
+        assert!(futures::poll!(&mut cancelled).is_pending());
+        assert_eq!(runtime.num_alive_tasks() - baseline, COMMS_CONCURRENCY);
+        drop(cancelled);
+        assert!(crate::shared::test_wait::until(async || Arc::strong_count(&live) == 1).await);
+
+        let connected = live.connected_by_key(keys()).await;
+        assert_eq!(connected.len(), 99);
+        assert!(!connected.contains_key(&(false, "0".to_string())));
+        for i in 1..100 {
+            let key = i.to_string();
+            assert_eq!(connected[&(false, key.clone())], Some(vec![key]));
         }
     }
 

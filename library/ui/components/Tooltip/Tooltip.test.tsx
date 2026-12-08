@@ -65,6 +65,28 @@ describe('Tooltip', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
+  it('keeps an interactive portal tip hidden until the trigger is measured', () => {
+    let visibilityDuringMeasurement: string | undefined
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element
+    ) {
+      if (this.querySelector('button')) {
+        visibilityDuringMeasurement =
+          document.querySelector<HTMLElement>('[role="tooltip"]')?.style.visibility
+      }
+      return box(100, 80, 40, 20)
+    })
+
+    render(
+      <Tooltip portal open interactive trigger="manual" content={<button>Select</button>}>
+        <button>Open overlay</button>
+      </Tooltip>
+    )
+
+    expect(visibilityDuringMeasurement).toBe('hidden')
+    expect(screen.getByRole('tooltip')).toHaveStyle({ left: '152px', top: '90px' })
+  })
+
   it('rich content shows in place of the label', async () => {
     const user = userEvent.setup()
     render(
@@ -293,6 +315,52 @@ describe('Tooltip', () => {
     const tip = screen.getByRole('tooltip')
     expect(tip.style.left).toBe('8px')
     expect(tip.style.top).toBe('238px')
+  })
+
+  it('points at the anchor after the dark tooltip shifts away from the viewport edge', async () => {
+    const user = userEvent.setup()
+    layout(box(12, 300, 40, 20), box(0, 0, 200, 50))
+    render(
+      <Tooltip label="Wide" side="top" keepInViewport surface="dark-bold">
+        <button>Edge</button>
+      </Tooltip>
+    )
+
+    await user.hover(screen.getByRole('button', { name: 'Edge' }))
+
+    const tip = screen.getByRole('tooltip')
+    expect(tip).toHaveClass('tt__tip--arrow')
+    expect(tip.style.getPropertyValue('--tt-arrow-offset')).toBe('24px')
+  })
+
+  it('a dark tooltip placed by the stylesheet keeps its pointer centred', async () => {
+    const user = userEvent.setup()
+    render(
+      <Tooltip label="Copied" side="top" portal surface="dark-bold">
+        <button>Copy</button>
+      </Tooltip>
+    )
+
+    await user.hover(screen.getByRole('button', { name: 'Copy' }))
+
+    const tip = screen.getByRole('tooltip')
+    expect(tip).toHaveClass('darkBold', 'tt__tip--arrow')
+    expect(tip.style.getPropertyValue('--tt-arrow-offset')).toBe('')
+  })
+
+  it('a bare tip ignores the dark surface and draws no pointer', async () => {
+    const user = userEvent.setup()
+    render(
+      <Tooltip content={<span>Card</span>} side="top" portal bare surface="dark-bold">
+        <button>Bare</button>
+      </Tooltip>
+    )
+
+    await user.hover(screen.getByRole('button', { name: 'Bare' }))
+
+    const tip = screen.getByRole('tooltip')
+    expect(tip).not.toHaveClass('darkBold')
+    expect(tip).not.toHaveClass('tt__tip--arrow')
   })
 
   it('a tip that fits stays on its side', async () => {

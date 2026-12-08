@@ -154,9 +154,10 @@ impl PresenceState {
         }
     }
 
-    /// Attaches the `presence-collector` job when this node records passes:
-    /// one pass per interval, a 30 s first-fire jitter, failures doubling the
-    /// wait up to an hour.
+    /// Samples once per interval with a 30 s first-fire jitter. Failed
+    /// snapshot reads or writes back off up to an hour. After a successful
+    /// write, job progress reports the current archive maintenance outcome.
+    /// The job's last error retains a failed rollup or sweep through recovery.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         if !self.settings.writes_enabled {
             tracing::info!(
@@ -174,11 +175,7 @@ impl PresenceState {
                 .with_error_backoff(Duration::from_secs(3600)),
             move |ctx| {
                 let state = state.clone();
-                async move {
-                    collector::run_leased_pass(&state, chrono::Utc::now(), &ctx.cancel, ctx.fence())
-                        .await
-                        .map(|_| ())
-                }
+                async move { collector::scheduled_pass(&state, &ctx).await }
             },
         );
     }

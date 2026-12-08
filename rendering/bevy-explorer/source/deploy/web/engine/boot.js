@@ -12,6 +12,11 @@
 //                            base64) of a self-signed Pulse server's certificate, pinned in the
 //                            wasm before the engine can connect (not a launch option: a page-only
 //                            switch, like ?guest=)
+//                          window.__bevySceneJs — OPTIONAL: true has javascript scenes run in the
+//                            sandbox worker's own javascript engine, for the browser's debugger,
+//                            not in the interpreter guest (the entry url's ?sceneJs, which a host
+//                            puts to the user before it boots; engine.js hands it to the sandbox
+//                            host)
 //                          window.__bevyPerfStream — OPTIONAL: { path, csv }, the benchmark stream
 //                            (the entry url's ?perfStream and ?perfCsv), which only a host that
 //                            acts on the benchmark's switches sets: `path` is a path on this
@@ -52,6 +57,9 @@
 //       sync only: the host's default realm, a service's resolved base url (its ?<name>= override,
 //       else composed from the base domain), and the domain a url without ?baseDomain= means
 //       here. The engine itself takes the domain and the overrides as engine_run options.
+//     __hostDefaultOption(name) — OPTIONAL, HOST-PROVIDED, for the url sync only: the value the host
+//       passes for a launch option when the entry url does not name it (a service url behind the
+//       gateway, the node's imposter source), or null. The sync leaves such a value out of the url.
 //     __bevyHomeScene() — the persisted home scene { realm, parcel: "x,y" } (realm null = none
 //       pinned), for the host's "Skip to Home"; set alongside __bevyReadyToLaunch
 //     __bevyTermsAccepted() — whether the persisted config has accepted the terms (null =
@@ -415,6 +423,8 @@ const explicitSystemScene = new URLSearchParams(window.location.search).has('sys
 // engine = NO ui scene (systemScene=none); an explicit ?systemScene= boot override stays across
 // reloads, only the host's default scene is omitted. baseDomain: the host always passes the
 // resolved domain, so it is a url param only when it differs from what this origin derives.
+// Any other option (a service url, the imposter source): omitted when it repeats the value the host
+// passes when the link does not name it (__hostDefaultOption), so the url keeps only what a link set.
 const urlValue = (name, value) => {
   switch (name) {
     case 'realm':
@@ -426,7 +436,8 @@ const urlValue = (name, value) => {
       value = value ?? 'none'
       return explicitSystemScene || value !== (config.systemScene ?? 'none') ? value : null
     default:
-      return value
+      // an option the host passes on its own: a reload passes it again, so the url does not carry it
+      return value != null && value === window.__hostDefaultOption?.(name) ? null : value
   }
 }
 window.set_url_params = (optionsJson) => {
@@ -436,10 +447,12 @@ window.set_url_params = (optionsJson) => {
     applyOptionsToUrlParams(urlParams, options)
     // a `world=` link named the realm the sync now writes; one destination in the url
     urlParams.delete('world')
-    history.replaceState(null, '', window.location.pathname + '?' + urlParams.toString())
+    // a comma stays as it is (position=4,5): legal in a query, and a %2C in the output is always a comma
+    const search = '?' + urlParams.toString().replace(/%2C/g, ',')
+    history.replaceState(null, '', window.location.pathname + search)
     // inside the web shell (react-web/index.html) this page is an iframe; the shell owns the address bar
     if (window.parent !== window && !window.credentialless) {
-      window.parent.postMessage({ type: 'bevy-shell:url', search: '?' + urlParams.toString() }, window.location.origin)
+      window.parent.postMessage({ type: 'bevy-shell:url', search }, window.location.origin)
     }
   } catch (e) {
     console.log(`set url params failed: ${e}`)

@@ -213,6 +213,19 @@ def pre_push_steps(changed):
                 steps.append(Step('gateway smoke', 'docker load --input .cache/gateway-image && '
                                   'python3 infra/gateway/smoke.py --revision "$(git rev-parse HEAD)" '
                                   f'--arch {arch}', tools=('docker',)))
+    # Its full build runs in CI; locally the image's own inputs are checked to evaluate.
+    if touches(changed, 'infra/packages/multiplayer.nix', 'infra/packages/default.nix',
+               'infra/containers/images.nix', '.github/workflows/multiplayer-images.yml'):
+        system = image_system()
+        steps.append(Step('multiplayer image', None if system is None else
+                          f'nix eval --raw .#packages.{system}.image-multiplayer.drvPath',
+                          tools=('nix',)))
+    if touches(changed, 'infra/packages/scene-insights.nix', 'infra/packages/default.nix',
+               'infra/containers/images.nix', '.github/workflows/scene-insights-images.yml'):
+        system = image_system()
+        steps.append(Step('scene-insights image', None if system is None else
+                          f'nix eval --raw .#packages.{system}.image-scene-insights.drvPath',
+                          tools=('nix',)))
     bevy = triggered('bevy-explorer-ci.yml', changed, event='push')
     if bevy:
         steps.append(Step('bevy-explorer formatting', 'cd rendering/bevy-explorer/source && cargo fmt --all -- --check', tools=('cargo',)))
@@ -221,6 +234,7 @@ def pre_push_steps(changed):
     if development:
         steps.append(Step('dev stack smoke', 'bash tooling/dev-smoke.sh', tools=('nix',)))
         steps += web_steps()
+        steps.append(Step('catalyst formatting', 'bash tooling/dev-fmt.sh --check', tools=('cargo',)))
         steps.append(Step('catalyst clippy', f'cd services/catalyst && {CATALYST_V8} && cargo clippy --locked '
                           '--workspace --all-targets -- -D warnings', tools=('cargo',)))
         steps.append(Step('catalyst clippy (ts)', f'cd services/catalyst && {CATALYST_V8} && cargo clippy --locked '
@@ -229,6 +243,8 @@ def pre_push_steps(changed):
         steps.append(Step('rust and sites e2e suites', 'bash tooling/dev-test.sh', tools=('nix',)))
     elif triggered('sdk.yml', changed):
         # the workspace clippy above covers it otherwise
+        steps.append(Step('scene cli formatting', 'bash tooling/dev-fmt.sh --check -p dcl-scene-cli',
+                          tools=('cargo',)))
         steps.append(Step('scene cli clippy', 'cd services/catalyst && cargo clippy --locked '
                           '-p dcl-scene-cli --all-targets -- -D warnings', tools=('cargo',)))
         steps.append(Step('scene cli unused dependencies', SCENE_CLI_MACHETE, tools=('nix',)))

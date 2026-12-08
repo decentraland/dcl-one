@@ -25,6 +25,7 @@ import { inWorldCart } from '@dcl/one-ui/apps/shop/cartStore'
 import { beginCartReconcile, confirmCartReconcile, editCartReconcile, useCartReconciliations } from '@dcl/one-ui/apps/shop/purchaseQuery'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { pending } from '@explorer-core/lib/analytics'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { fakeProfileState } from '@hud/test/harness'
@@ -74,14 +75,18 @@ const listing = (): Record<string, unknown> => ({
   chainId: row.chainId
 })
 
-/** The catalogue (the Golden Armor, or the rows given), and the home's outfits when given. */
-function serveCatalogue(outfits: unknown[] = [], items: Record<string, unknown>[] = [row]): void {
+/**
+ * The catalogue (the Golden Armor, or the rows given), and the home's outfits when given. `sale` lays a creator's sale on
+ * the listing, with creator sales on.
+ */
+function serveCatalogue(outfits: unknown[] = [], items: Record<string, unknown>[] = [row], sale?: Record<string, unknown>): void {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      if (url.pathname.endsWith('/dapps.json') && sale != null) return Response.json({ flags: { 'dapps-shop-creator-sales': true } })
       if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: items, total: items.length })
-      if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [listing()], total: 1 })
+      if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [{ ...listing(), ...sale }], total: 1 })
       if (url.pathname.endsWith('/v1/outfits')) return Response.json({ outfits })
       return new Response('', { status: 404 })
     })
@@ -166,6 +171,7 @@ describe('the in-world Shop’s cart', () => {
   })
 
   it('lists the cart: how many of each, the total, and taking one out', async () => {
+    const first = pending().length
     serveCatalogue()
     answerShell()
     renderShop()
@@ -183,6 +189,27 @@ describe('the in-world Shop’s cart', () => {
     await userEvent.click(within(cart).getAllByRole('button', { name: 'Remove Golden Armor' })[0])
     expect(within(cart).getByText('Your cart is empty.')).toBeInTheDocument()
     expect(within(cart).getByRole('button', { name: 'Checkout' })).toBeDisabled()
+    const events = pending().slice(first)
+    expect(events.filter((event) => ['Shop Added To Cart', 'shop_cart_opened', 'Shop Removed From Cart'].includes(event.event))
+      .map((event) => [event.event, event.properties.cart_size, event.properties.platform])).toEqual([
+      ['Shop Added To Cart', 1, 'explorer'],
+      ['Shop Added To Cart', 2, 'explorer'],
+      ['shop_cart_opened', 2, 'explorer'],
+      ['Shop Removed From Cart', 0, 'explorer']
+    ])
+  })
+
+  it.each([
+    ['has ended, at the price before it', -60, '500'],
+    ['still runs, at the sale\'s price', 3600, '400']
+  ])('adds an item whose creator\'s sale %s', async (_, endsIn, total) => {
+    serveCatalogue([], [row], { priceCredits: 400, compareAtCredits: 500, saleEndsAt: Math.floor(Date.now() / 1000) + endsIn })
+    answerShell()
+    renderShop()
+    await addFromPanel()
+    await userEvent.click(cartButton())
+    const cart = await screen.findByRole('region', { name: 'Your cart' })
+    expect(within(cart).getByText('Total').nextElementSibling).toHaveTextContent(total)
   })
 
   it('keeps a guest’s cart for the account that signs in', async () => {

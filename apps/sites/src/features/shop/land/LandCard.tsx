@@ -23,7 +23,11 @@ export function landBadge(result: NftResult): string {
 const COMPACT = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 });
 
 export function cardManaText(wei: string | bigint): string {
-  const n = Number(typeof wei === "bigint" ? wei : BigInt(wei)) / 1e18;
+  return cardManaAmount(Number(typeof wei === "bigint" ? wei : BigInt(wei)) / 1e18);
+}
+
+/** A MANA amount as a card shows it: compact (44K), and never under 0.01 unless it is 0. */
+export function cardManaAmount(n: number): string {
   if (n === 0) return "0";
   if (n < 0.01) return "0.01";
   return COMPACT.format(n);
@@ -38,5 +42,6 @@ export default function LandCard({ result, position }: { result: NftResult; posi
   const location = d.kind === "parcel" ? landBadge(result) : d.kind === "estate" ? `${d.size.toLocaleString("en-US")} LAND` : undefined;
   return <ShopLandCard name={nft.name} href={landHref(result)} linkLabel={`${nft.name}, ${landBadge(result)}`} linkComponent={ChromeLink}
     image={nft.image ? nodeMapImage(nft.image) : undefined} position={position} network={network}
-    sale={onSale ? cardManaText(onSale.price) : undefined} rent={rental ? cardManaText(maxPriceOfPeriods(rental)) : undefined} location={location} />;
+    sale={onSale ? cardManaText(onSale.price) : undefined} rent={rental ? cardManaText(maxPriceOfPeriods(rental)) : undefined} location={location}
+    kind={d.kind === "estate" ? "estate" : "parcel"} />;
 }

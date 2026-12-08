@@ -1,16 +1,36 @@
 import { useId } from 'react'
 import { GeneralLive } from '../../../foundations/icons'
-import { LiveNowCard } from './cards'
-import type { LiveEventCardProps } from './types'
+import { DayCard } from './cards'
+import type { LiveEventCardProps, LivePlaceCardProps } from './types'
 import { Rail } from './Rail'
 import { useEventsCopy } from './locale'
 import styles from './LiveNow.module.css'
 
-/** Live events and busy places. Renders nothing when there are none, as source. */
-function LiveNow({ cards }: { cards: readonly LiveEventCardProps[] }) {
+/**
+ * Currently running events. When none qualifies, the `fallback` place (Genesis Plaza) takes the rail
+ * alone; with neither, the section is hidden.
+ */
+function LiveNow({
+  cards,
+  fallback
+}: {
+  cards: readonly LiveEventCardProps[]
+  fallback?: LivePlaceCardProps
+}) {
   const { text } = useEventsCopy()
   const titleId = useId()
-  if (!cards.length) return null
+  const slides = cards.length
+    ? cards.map((card, index) => (
+        <div key={card.id} className={styles.slide}>
+          <DayCard {...card} live priority={index === 0} />
+        </div>
+      ))
+    : fallback && (
+        <div className={styles.slide}>
+          <DayCard {...fallback} live={false} placeFallback priority />
+        </div>
+      )
+  if (!slides) return null
   return (
     <section className={styles.root} aria-labelledby={titleId}>
       <h2 id={titleId} className={styles.title}>
@@ -18,17 +38,13 @@ function LiveNow({ cards }: { cards: readonly LiveEventCardProps[] }) {
         {text('Live Now')}
       </h2>
       <Rail
-        label={text('live scenes')}
-        previousLabel={text('Show previous live scenes')}
-        nextLabel={text('Show next live scenes')}
-        count={cards.length}
+        label={text('Live Now')}
+        previousLabel={text('Show previous live events')}
+        nextLabel={text('Show next live events')}
+        count={cards.length || 1}
         trackClassName={styles.track}
       >
-        {cards.map((card, index) => (
-          <div key={card.id} className={styles.slide}>
-            <LiveNowCard {...card} priority={index === 0} />
-          </div>
-        ))}
+        {slides}
       </Rail>
     </section>
   )
