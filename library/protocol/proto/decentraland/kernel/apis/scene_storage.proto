@@ -113,8 +113,8 @@ service SceneStorageService {
     // Sends a request to the scene's world storage service, signed for the
     // scene. The scene names no host: its authoritative server sends the
     // request to the storage service it is configured with. In an explorer
-    // the call always resolves with SSE_UNAVAILABLE. Kept for compatibility;
-    // the typed operations below are preferred.
+    // the call always resolves with SSE_UNAVAILABLE.
+    // Kept for compatibility; the typed operations below are preferred.
     rpc Request(SceneStorageRequest) returns (SceneStorageResponse) {}
     rpc GetValue(GetValueRequest) returns (GetValueResponse) {}
     rpc SetValue(SetValueRequest) returns (WriteValueResponse) {}
