@@ -1,6 +1,9 @@
 //! Test policy decisions from synthetic data without issuing the represented syscalls.
 
 use super::*;
+use libc::{
+    BPF_ABS, BPF_ALU, BPF_AND, BPF_JA, BPF_JEQ, BPF_JGT, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W,
+};
 
 #[test]
 fn required_mode_needs_landlock_abi_three() {
@@ -24,9 +27,6 @@ fn required_mode_needs_landlock_abi_three() {
         .satisfies(Mode::Require));
     }
 }
-use libc::{
-    BPF_ABS, BPF_ALU, BPF_AND, BPF_JA, BPF_JEQ, BPF_JGT, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W,
-};
 
 #[cfg(target_arch = "x86_64")]
 const AUDIT_ARCH: u32 = 0xc000_003e;

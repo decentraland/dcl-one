@@ -139,7 +139,7 @@ jobs:
           jq -e '.holds and .ubuntuCaBundleReadable and .status.seccomp and .status.noNewPrivs' scene-probe.json
           # Keep stdin open as the supervisor does. The engine's timeout ends this network-isolated boot.
           docker run --name "$engine" -di "${flags[@]}" "$image" --orchestrated \
-            --realm http://127.0.0.1:1 --timeout 20
+            --scene-host-sandbox require --realm http://127.0.0.1:1 --timeout 20
           test "$(timeout 90 docker wait "$engine")" = 0
           docker logs "$engine" | sed -n 's/^@bevy-ctl //p' | jq -se '
             any(.[]; .type == "starting" and .sceneHostSandbox.mode == "require") and

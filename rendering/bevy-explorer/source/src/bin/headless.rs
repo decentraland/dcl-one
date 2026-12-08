@@ -116,8 +116,7 @@ struct Args {
     #[arg(long, value_name = "seed", help_heading = HEADLESS)]
     wallet_seed: Option<u64>,
 
-    /// Scene host confinement on Linux. Defaults to require in orchestrated mode on Linux and
-    /// off otherwise
+    /// Scene host confinement on Linux. Defaults to off.
     #[arg(long, value_parser = sandbox_mode_parser(), value_name = "mode", help_heading = HEADLESS)]
     scene_host_sandbox: Option<SandboxMode>,
 
@@ -146,12 +145,7 @@ fn sandbox_mode_parser() -> impl TypedValueParser<Value = SandboxMode> {
 
 impl Args {
     fn scene_host_sandbox(&self) -> SandboxMode {
-        self.scene_host_sandbox
-            .unwrap_or(if self.orchestrated && cfg!(target_os = "linux") {
-                SandboxMode::Require
-            } else {
-                SandboxMode::Off
-            })
+        self.scene_host_sandbox.unwrap_or(SandboxMode::Off)
     }
 }
 
@@ -1536,16 +1530,11 @@ mod tests {
     }
 
     #[test]
-    fn scene_host_sandbox_cli_preserves_platform_defaults() {
+    fn scene_host_sandbox_cli_defaults_to_off_in_both_launch_modes() {
         let standalone = Args::try_parse_from(["headless"]).unwrap();
         assert_eq!(standalone.scene_host_sandbox(), SandboxMode::Off);
 
         let orchestrated = Args::try_parse_from(["headless", "--orchestrated"]).unwrap();
-        let expected = if cfg!(target_os = "linux") {
-            SandboxMode::Require
-        } else {
-            SandboxMode::Off
-        };
-        assert_eq!(orchestrated.scene_host_sandbox(), expected);
+        assert_eq!(orchestrated.scene_host_sandbox(), SandboxMode::Off);
     }
 }

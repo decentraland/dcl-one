@@ -692,7 +692,7 @@ jobs:
             exit 1
           fi
           echo "ok: ticks advanced $first -> $last"
-      - name: Smoke test the orchestrated server with its default scene host sandbox
+      - name: Smoke test the orchestrated server with required scene host confinement
         run: |
           python3 - ../../../apps/bevy-explorer/dist/headless/native/headless <<'EOF'
           import json, subprocess, sys, threading, urllib.request
@@ -701,8 +701,9 @@ jobs:
           urn = about["configurations"]["scenesUrn"][0]
           add = {"type": "add-scene", "sceneId": urn.split(":")[3].split("?")[0], "urn": urn,
                  "realm": "scene-explorer-tests"}
-          engine = subprocess.Popen([sys.argv[1], "--orchestrated", "--preview", "--realm", realm],
-                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+          engine = subprocess.Popen(
+              [sys.argv[1], "--orchestrated", "--scene-host-sandbox", "require", "--preview", "--realm", realm],
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
           watchdog = threading.Timer(180, engine.kill)
           watchdog.start()
           def add_scene():

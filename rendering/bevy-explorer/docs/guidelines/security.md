@@ -333,7 +333,7 @@ which checks apply, which evidence is missing, and why any check is out of scope
   required. Linux CI sets `DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX=1`; use that setting and the
   embedded scene runtime to run the required-confinement fixtures on a development machine
   with Landlock ABI 3, seccomp and the Ubuntu CA bundle. Headless Smoke checks the packaged
-  sidecar and starts scenes in explicit required mode and in the default Linux orchestrated mode. The
+  sidecar and explicitly requires confinement for standalone and orchestrated launches. The
   [image smoke](../../../../apps/bevy-explorer/image-smoke.py) exercises container restrictions.
   For image enforcement, require evidence from the production image launch
   with the claimed controls enabled.

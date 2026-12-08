@@ -23,7 +23,7 @@ enabled; you rarely need to run it by hand.
 | `--pulse-server <host:port>` | Pulse server to join. Defaults to the production server; a zone deployment passes the zone one. |
 | `--base-domain <domain>` | Deployment domain the backend hosts (comms gatekeeper, worlds, ...) are composed from. Defaults to `decentraland.org`; a zone deployment passes `decentraland.zone`. |
 | `--timeout <secs>` | Exit cleanly after N seconds. |
-| `--scene-host-sandbox <off\|on\|require>` | Shared host confinement on Linux. Defaults to `require` with `--orchestrated` on Linux and `off` otherwise. |
+| `--scene-host-sandbox <off\|on\|require>` | Shared host confinement on Linux. Defaults to `off`. |
 
 `--scene-id`, `--private-key` and `--env` are accepted for hammurabi compatibility and ignored.
 
@@ -62,8 +62,9 @@ The filesystem policy targets the managed Ubuntu image. The sidecar command
 `dcl_deno_ipc --sandbox-self-test --require` checks the policy and verifies that the Ubuntu CA
 bundle at `/etc/ssl/certs/ca-certificates.crt` can still be opened after confinement.
 On another Linux distribution, an enforced policy can hide the system trust store and cause
-scene HTTPS or secure WebSocket verification to fail. Verify HTTPS and secure WebSocket from
-a scene in the target image before deployment.
+scene HTTPS or secure WebSocket verification to fail. For orchestrated deployment, validate the
+candidate image and target nodes through the [scene-node preflight](../../../../../../apps/bevy-explorer/README.md#scene-node-preflight)
+before passing `--scene-host-sandbox require`.
 
 ## How the binary is delivered
 

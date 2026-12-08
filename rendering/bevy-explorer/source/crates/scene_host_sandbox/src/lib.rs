@@ -34,10 +34,9 @@ mod linux;
 #[cfg(target_os = "linux")]
 mod probe;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Touch nothing. The reported Landlock status still identifies unsupported platforms.
-    #[default]
     Off,
     /// Apply what the kernel offers and report it.
     On,
