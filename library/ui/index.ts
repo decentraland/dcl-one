@@ -68,6 +68,10 @@ export { textClasses } from './text-styles'
 export { Checkbox } from './components/Checkbox/Checkbox'
 export type { CheckboxProps, CheckboxSize, CheckboxVariant } from './components/Checkbox/Checkbox'
 
+export { QuantityButton } from './components/QuantityButton/QuantityButton'
+export type { QuantityButtonProps } from './components/QuantityButton/QuantityButton'
+export { QuantityStepper } from './components/QuantityStepper/QuantityStepper'
+export type { QuantityStepperProps } from './components/QuantityStepper/QuantityStepper'
 export { Radio } from './components/Radio/Radio'
 export type { RadioProps, RadioSize, RadioVariant } from './components/Radio/Radio'
 export { RadioLabel } from './components/RadioLabel/RadioLabel'
@@ -187,6 +191,8 @@ export { SubmitField } from './components/SubmitField/SubmitField'
 export type { SubmitFieldProps } from './components/SubmitField/SubmitField'
 export { SwapLabel } from './components/SwapLabel/SwapLabel'
 export type { SwapLabelProps } from './components/SwapLabel/SwapLabel'
+export { RarityTag } from './components/RarityTag/RarityTag'
+export type { RarityTagProps, RarityTagRarity } from './components/RarityTag/RarityTag'
 export { Tag } from './components/Tag/Tag'
 export type { TagProps, TagTone, TagVariant } from './components/Tag/Tag'
 
@@ -197,6 +203,7 @@ export type {
   FriendCTAStatus
 } from './components/FriendCTA/FriendCTA'
 
+export { FriendEntry, type FriendEntryProps } from './components/FriendEntry/FriendEntry'
 export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
 export type { EventEntryProps } from './components/EventEntry/EventEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'
