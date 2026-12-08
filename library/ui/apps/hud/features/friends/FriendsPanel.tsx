@@ -68,6 +68,7 @@ function RowMenu({ address, onOpen }: { address: string; onOpen: MenuAt }): Reac
         type="button"
         className={styles.menuBtn}
         aria-label="More options"
+        data-ui-sound="menu"
         onClick={(e) => {
           e.stopPropagation()
           onOpen(address, e.currentTarget)
@@ -156,6 +157,7 @@ function Row({
         type="button"
         className={styles.avatarBtn}
         aria-label="Open menu"
+        data-ui-sound="menu"
         onClick={(e) => {
           e.stopPropagation()
           onMenu(address, e.currentTarget)
