@@ -151,17 +151,17 @@ pub fn init_fonts(fonts: &mut Assets<Font>, font_system: &mut CosmicFontSystem) 
 
 /// Registers the faces text falls back to and returns the colour emoji font's bytes.
 ///
-/// cosmic-text breaks a tie between fallback faces by face id, so the text faces come before
-/// the emoji font: a character both have (☑) is text by default.
+/// Load order is priority: cosmic-text tries fallback faces in face id order. The emoji font is
+/// first so that a character it shares with the text faces (☑, 👍) is a colour emoji.
 fn load_fallback_faces(db: &mut Database) -> Arc<Vec<u8>> {
+    let emoji = Arc::new(include_bytes!("NotoColorEmoji.ttf").to_vec());
+    db.load_font_source(Source::Binary(emoji.clone()));
     db.load_font_source(Source::Binary(Arc::new(
         include_bytes!("fonts/NotoSansSymbols2-Regular.ttf").to_vec(),
     )));
     db.load_font_source(Source::Binary(Arc::new(
         include_bytes!("fonts/NotoSansSC-Regular.otf").to_vec(),
     )));
-    let emoji = Arc::new(include_bytes!("NotoColorEmoji.ttf").to_vec());
-    db.load_font_source(Source::Binary(emoji.clone()));
     emoji
 }
 
@@ -368,14 +368,14 @@ mod tests {
     }
 
     #[test]
-    fn symbols_the_text_face_lacks_come_from_noto_sans_symbols_2() {
+    fn the_emoji_font_keeps_what_it_shares_with_the_text_fallbacks() {
         for attrs in [Attrs::new(), Attrs::new().weight(Weight::BOLD)] {
-            let faces = faces_of("☐ ☑ ✔ 😀", attrs);
+            let faces = faces_of("☐ ☑ ✔ 😀 👍 ⭐ ❤\u{fe0f} 🆗", attrs);
             let face = |c: char| faces.iter().find(|(f, _)| *f == c).map(|(_, n)| n.as_str());
             assert_eq!(face('☐'), Some("Noto Sans Symbols 2"), "{faces:?}");
-            assert_eq!(face('☑'), Some("Noto Sans Symbols 2"), "{faces:?}");
-            assert_eq!(face('✔'), Some("Noto Sans Symbols 2"), "{faces:?}");
-            assert_eq!(face('😀'), Some("Noto Color Emoji"), "{faces:?}");
+            for emoji in ['☑', '✔', '😀', '👍', '⭐', '❤', '🆗'] {
+                assert_eq!(face(emoji), Some("Noto Color Emoji"), "{emoji}: {faces:?}");
+            }
         }
     }
 
