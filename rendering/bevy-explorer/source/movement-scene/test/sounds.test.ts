@@ -195,7 +195,7 @@ test('landing into a walk, a jog or a run steps on the first mark its clip cross
   }
 })
 
-test('a landing sounds after a drop of more than half a metre, not after a smaller one', () => {
+test('a landing sounds after a drop of more than half a metre, not after one of half a metre or less', () => {
   const landings = (drop: number) => {
     const scene = new Scene()
     for (let i = 0; i < 30; i++) scene.tick(model())
@@ -204,6 +204,7 @@ test('a landing sounds after a drop of more than half a metre, not after a small
     return scene.heard.flatMap((h) => h.sounds).filter((s) => /^avatar_footstep_land0[12]\.wav$/.test(s))
   }
   assert.deepEqual(landings(0.45), [])
+  assert.deepEqual(landings(0.5), [], 'half a metre stays silent')
   assert.equal(landings(0.55).length, 1)
 })
 
