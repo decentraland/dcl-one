@@ -806,14 +806,15 @@ async fn fold_registry_data(
 
 /// Fills the stored time of every LAND and estate name that lacks its
 /// position's: the rows written before the columns existed, and those an
-/// older binary folded during a rollout. One statement, run once per process
-/// after the Ethereum fold commits ([`NftIndex`]'s `fold`), rather than in
+/// older binary folded during a rollout. One statement, run once per index
+/// (at each lease acquisition, and after an attempt is cut short) after its
+/// first Ethereum fold commits ([`NftIndex`]'s `fold`), rather than in
 /// step 0131, so the table's exclusive lock never covers the log's read
 /// (about 2.3 s cold on the dev database). It takes row locks only, which the
 /// map's reads do not wait for, and no cursor lock: the names authorization's
 /// publication hold (`chain_index::names::hold_index_publication`) waits for
-/// that row. This process's folds and rewinds run after it, in the same pass
-/// loop. A row another process's fold moves or deletes while it runs is
+/// that row. The same index's later folds and rewinds run after it, in the
+/// same pass loop. A row another process's fold moves or deletes while it runs is
 /// re-read and skipped: a moved row no longer joins the log the statement
 /// read. A row whose log has no positive time keeps what it has, and the
 /// reader takes the log. Returns the rows filled.
@@ -882,8 +883,9 @@ pub struct NftIndex {
     /// window's history, or none at all for a full one).
     walk_start: Mutex<Option<u64>>,
     legacy_book_lane: super::legacy_orders::RebuildLane,
-    /// Whether this process has run [`fill_land_data_times`]: once, after
-    /// its first Ethereum fold. A restart runs it again; with nothing left to
+    /// Whether this index has run [`fill_land_data_times`]: once per index,
+    /// after its first Ethereum fold. A new index (at each lease acquisition,
+    /// and after an attempt is cut short) runs it again; with nothing left to
     /// fill it reads the table once and writes nothing.
     land_data_times_filled: AtomicBool,
 }

@@ -3990,9 +3990,9 @@ async fn the_land_name_time_step_adds_its_columns_without_a_rewrite() {
 /// the time of the rows that lack their position's: the rows written before
 /// step 0131 and a row an older binary moved. It leaves a row whose log has
 /// no time, and finds nothing on its second run. Through the projection it
-/// runs after the first fold of a process only.
+/// runs after the first fold of an index only.
 #[tokio::test]
-async fn land_name_times_are_stored_by_the_fold_and_filled_once_per_process() {
+async fn land_name_times_are_stored_by_the_fold_and_filled_once_per_index() {
     let Some(db) = ScratchDb::create().await else {
         return;
     };
@@ -4066,8 +4066,9 @@ async fn land_name_times_are_stored_by_the_fold_and_filled_once_per_process() {
         "nothing left to fill"
     );
 
-    // Through the projection: the first fold of a process fills, its later
-    // folds do not, and a new process fills again.
+    // Through the projection: the first fold of an index fills, its later
+    // folds do not, and a new index (at each lease acquisition, and after an
+    // attempt is cut short) fills again.
     let unfill = || {
         set(
             "UPDATE shop.land_data SET updated_time = NULL, updated_time_block = NULL WHERE token_id = 1",
@@ -4086,13 +4087,13 @@ async fn land_name_times_are_stored_by_the_fold_and_filled_once_per_process() {
     assert_eq!(
         rows().await.unwrap()[0],
         ("1".to_owned(), 110, None, None),
-        "a later fold of the same process does not"
+        "a later fold of the same index does not"
     );
     let restarted = NftIndex::new(net);
     ChainIndex::fold(&restarted, &db.pool, Some(head), head, &owner)
         .await
         .unwrap();
-    assert_eq!(rows().await.unwrap(), filled, "a new process fills again");
+    assert_eq!(rows().await.unwrap(), filled, "a new index fills again");
     db.drop().await;
 }
 

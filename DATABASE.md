@@ -10541,8 +10541,8 @@ builds it from its own indexes.
   registries with their time. A row's time is the `updated_time` stored with
   it while `updated_time_block` is its `updated_block` and the time is
   positive; otherwise it is the `block_time` of the `shop.nft_event` row its
-  `(updated_block, updated_log)` names, read by primary key as every row's
-  was before step 0131 (below, "The names' time"). Continued (`land_market_since`),
+  `(updated_block, updated_log)` names, read by primary key (below, "The
+  names' time"). Continued (`land_market_since`),
   while the nft cursor's counters are the held ones: the orders and names
   written past the held positions, one range per registry of
   `nft_order_position_idx` and `land_data_position_idx`, each the token's
@@ -10577,24 +10577,24 @@ builds it from its own indexes.
   and `updated_time_block` to `shop.land_data`, nullable and without a
   default, so no row is rewritten and the table's lock lasts only as long as
   migrate does. The nft fold writes both with each name, from the log it
-  applies. The rows written before the step are filled after it, once per
-  process, after that process's first Ethereum fold commits
-  (`nft_index::fill_land_data_times`): one `UPDATE` joined to
+  applies. The Ethereum nft index fills the rows whose pair is not their
+  position's (`nft_index::fill_land_data_times`) once per index: at each
+  lease acquisition, and after an attempt is cut short, after that index's
+  first Ethereum fold commits. It is one `UPDATE` joined to
   `shop.nft_event` by primary key, for the rows whose `updated_time_block`
   is not their `updated_block` and whose log has a positive time. It takes
   row locks only, so the map's reads do not wait for it, and no cursor lock,
-  so the names authorization's publication hold does not wait either. On
-  the dev deployment the same join, cold, read 50,170 buffers in 2.25 s
-  (warm, 71 ms); once the rows are filled the statement finds none, a scan
-  of the table. Each row it writes runs `rank_land_name` and
-  `order_long_names`, which return at once for a row whose name and key are
-  unchanged. A fold of another process that moves or deletes a row while
-  the fill runs makes the fill re-read that row and skip it. Until a row is
-  filled, and for a row an older binary folds during a rollout, the reader
-  takes the log's time, so the value read never changes, only whether it
-  costs a probe. The whole names read was 58,306 buffers there, 49,869 of
-  them the probes; with every row filled it is a scan of the table, about
-  0.6k buffers.
+  so the names authorization's publication hold does not wait either. With
+  rows to fill it reads each one's log by primary key; with none it is one
+  scan of the table (METRICS.md, "The names' time (step 0131)"). Each row it
+  writes runs `rank_land_name` and `order_long_names`, which return at once
+  for a row whose name and key are unchanged. A fold of another process
+  that moves or deletes a row while the fill runs makes the fill re-read
+  that row and skip it. A row whose pair is not its position's (not filled
+  yet, or folded by an older binary during a rollout) or whose stored time
+  is 0 reads its log's time, so the value read is the same either way; the
+  names read costs a probe per such row, and a scan of the table when none
+  is left (METRICS.md).
 - **Readiness:** the land-authz index published for the configured
   registries; the grid's chain being Ethereum mainnet, the chain this grid reader covers; the nft index published on Ethereum and bound to chain 1
   (`shop.chain_cursor`, `chain_walk::ready_sql`); and `shop.trades`

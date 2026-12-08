@@ -1394,8 +1394,8 @@ CREATE TABLE shop.land_data (
     -- and the block that time is for. The map's names read takes it only
     -- while that block is the row's `updated_block` and the time is positive,
     -- and reads the log otherwise (`land_map::DATA_COLUMNS`). The fold writes
-    -- both with the position; the rows written before them are filled after
-    -- migrate (`nft_index::fill_land_data_times`).
+    -- both with the position; a row whose pair is not its position's is
+    -- filled by the Ethereum nft index (`nft_index::fill_land_data_times`).
     updated_time bigint,
     updated_time_block bigint,
     PRIMARY KEY (token_address, token_id)

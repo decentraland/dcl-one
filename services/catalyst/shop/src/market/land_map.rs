@@ -182,10 +182,9 @@ fn orders_since_sql() -> String {
 /// The columns the build reads of a name (as `d`), and its time. The time
 /// stored with the row is taken while it is its position's
 /// (`updated_time_block = updated_block`) and positive. Otherwise the log that
-/// wrote the name is read by primary key (`shop.nft_event`), as it was for
-/// every row before the time was stored: a row written before step 0131 and
-/// not filled yet, one an older binary folded, and one whose log had no time
-/// when it was written. Either way the value is the log's time.
+/// wrote the name is read by primary key (`shop.nft_event`): a row not filled
+/// yet, one an older binary folded, and one whose log had no time when it was
+/// written. Either way the value is the log's time.
 const DATA_COLUMNS: &str = "d.token_address, d.token_id::text AS token_id, d.name, \
     CASE WHEN d.updated_time_block = d.updated_block AND d.updated_time > 0 THEN d.updated_time \
          ELSE (SELECT e.block_time FROM shop.nft_event e \
