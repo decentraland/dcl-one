@@ -1,5 +1,27 @@
-import { useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
 import styles from './SearchBar.module.css'
+
+// When a pointer last pressed in each document, unless a key other than a modifier came after it. A HUD field that
+// gains focus within a second of that press drew it from the press and shows no ring; any other focus (the keyboard,
+// a screen reader, a script long after a click) shows it, however the press ended.
+const lastPress = new WeakMap<Document, number>()
+const PRESS_FOCUS_MS = 1000
+const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'])
+function trackInput(doc: Document) {
+  if (lastPress.has(doc)) return
+  lastPress.set(doc, -Infinity)
+  const pointer = () => lastPress.set(doc, performance.now())
+  doc.addEventListener('pointerdown', pointer, true)
+  doc.addEventListener('mousedown', pointer, true)
+  doc.addEventListener(
+    'keydown',
+    (event) => {
+      if (!MODIFIERS.has(event.key)) lastPress.set(doc, -Infinity)
+    },
+    true
+  )
+}
+const focusedByPress = (doc: Document) => performance.now() - (lastPress.get(doc) ?? -Infinity) < PRESS_FOCUS_MS
 
 export type SearchBarProps = {
   label: string
@@ -86,8 +108,6 @@ export function SearchBar({
   viewport,
   onKeyDown,
   onPointerDown,
-  onPointerUp,
-  onPointerCancel,
   onFocus,
   onBlur,
   ...input
@@ -98,8 +118,9 @@ export function SearchBar({
   // Chrome matches :focus-visible on any focused text field, so the HUD's light field marks a focus a pointer press
   // gave it and draws its ring only for a focus that came from the keyboard; leaving the field forgets the press.
   const [pointerFocus, setPointerFocus] = useState(false)
-  // Set from a press until it ends, so only the focus that press gives counts, not a later keyboard one.
-  const pressing = useRef(false)
+  useEffect(() => {
+    if (hud && field.current) trackInput(field.current.ownerDocument)
+  }, [hud])
   // The HUD leaves Escape to the session, which blurs the field.
   const escapeClears = clearOnEscape && !hud
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -132,20 +153,12 @@ export function SearchBar({
       onKeyDown={escapeClears || onKeyDown ? handleKeyDown : undefined}
       onPointerDown={(event) => {
         onPointerDown?.(event)
-        pressing.current = true
-        if (hud && document.activeElement === event.currentTarget) setPointerFocus(true)
-      }}
-      onPointerUp={(event) => {
-        onPointerUp?.(event)
-        pressing.current = false
-      }}
-      onPointerCancel={(event) => {
-        onPointerCancel?.(event)
-        pressing.current = false
+        // A press on a field the keyboard focused gives no new focus, so it drops the ring here.
+        if (hud && event.currentTarget.ownerDocument.activeElement === event.currentTarget) setPointerFocus(true)
       }}
       onFocus={(event) => {
         onFocus?.(event)
-        if (hud) setPointerFocus(pressing.current)
+        if (hud) setPointerFocus(focusedByPress(event.currentTarget.ownerDocument))
       }}
       onBlur={(event) => {
         onBlur?.(event)

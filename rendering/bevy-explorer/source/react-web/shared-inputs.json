@@ -20634,11 +20634,11 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.module.css",
-      "sha256": "a3ad20875d7a6c96514cfef734dd98533e411d5899e9008627a8c23f07edd2e2"
+      "sha256": "78f6c8ba7ffdfc6d29108aaffe862852e7321f6efa04535f260f2ba7f4101155"
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
-      "sha256": "0d992487eed7ac63ac4a3d9d8ae0628dc77163c44d0d89c2cb2b730e54602466"
+      "sha256": "a9b0f6084949d968cd2fc466f77d6028b3b55cd5f38f6d11f3404cc79fa98037"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -106,7 +106,7 @@ describe('when a SearchBar takes the hud appearance', () => {
     expect(root).toHaveAttribute('data-pointer-focus')
   })
 
-  it('should keep the keyboard ring after a press that gave the field no focus', async () => {
+  it('should keep the keyboard ring after a press that gave the field no focus and ended elsewhere', async () => {
     render(
       <>
         <button type="button">Before</button>
@@ -115,11 +115,53 @@ describe('when a SearchBar takes the hud appearance', () => {
     )
     const field = screen.getByRole('textbox', { name: 'Search friends' })
     fireEvent.pointerDown(field)
-    fireEvent.pointerUp(field)
+    fireEvent.pointerUp(document.body)
     screen.getByRole('button', { name: 'Before' }).focus()
     await userEvent.tab()
     expect(field).toHaveFocus()
     expect(field.parentElement).not.toHaveAttribute('data-pointer-focus')
+  })
+
+  it('should ring a focus a script gives long after an unrelated press', () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000)
+    try {
+      render(<Hud variant="light" />)
+      const field = screen.getByRole('textbox', { name: 'Search friends' })
+      fireEvent.pointerDown(document.body)
+      now.mockReturnValue(1_500)
+      act(() => field.focus())
+      expect(field.parentElement).toHaveAttribute('data-pointer-focus')
+      act(() => field.blur())
+      fireEvent.pointerDown(document.body)
+      now.mockReturnValue(5_000)
+      act(() => field.focus())
+      expect(field.parentElement).not.toHaveAttribute('data-pointer-focus')
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('should still call the focus, blur and pointer handlers a caller passes', async () => {
+    const onFocus = vi.fn()
+    const onBlur = vi.fn()
+    const onPointerDown = vi.fn()
+    render(
+      <SearchBar
+        appearance="hud"
+        variant="light"
+        label="Search friends"
+        value=""
+        onValueChange={() => {}}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        onPointerDown={onPointerDown}
+      />
+    )
+    await userEvent.click(screen.getByRole('textbox', { name: 'Search friends' }))
+    await userEvent.tab()
+    expect(onPointerDown).toHaveBeenCalledTimes(1)
+    expect(onFocus).toHaveBeenCalledTimes(1)
+    expect(onBlur).toHaveBeenCalledTimes(1)
   })
 
   it('should default to the dark variant and the md size', () => {
