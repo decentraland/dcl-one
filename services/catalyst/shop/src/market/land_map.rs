@@ -116,6 +116,17 @@ impl From<sqlx::Error> for LandMarketError {
     }
 }
 
+/// A shared database error: the error itself when no one else holds it, so
+/// the `anyhow` chain is the same as for an unshared one.
+impl From<std::sync::Arc<sqlx::Error>> for LandMarketError {
+    fn from(e: std::sync::Arc<sqlx::Error>) -> Self {
+        match std::sync::Arc::try_unwrap(e) {
+            Ok(e) => e.into(),
+            Err(e) => Self::Failed(e.into()),
+        }
+    }
+}
+
 /// The `shop.nft_order` rows (as `alias`) the build reads: the legacy orders
 /// on Ethereum of the registries `registry` matches (`= ANY($1)`, both
 /// registries, for the build; `= a.addr`, one registry, for [`marks_sql`],
@@ -1046,6 +1057,31 @@ mod tests {
 
     fn addr(c: char) -> String {
         format!("0x{}", c.to_string().repeat(40))
+    }
+
+    /// A database error that arrives shared reads, in the map's log line
+    /// (`{:#}`), as one that arrives bare; held by no one else it is the
+    /// bare error again, down to its type.
+    #[test]
+    fn a_shared_database_error_fails_the_land_market_as_a_bare_one() {
+        let text = |e: LandMarketError| match e {
+            LandMarketError::Failed(e) => (format!("{e:#}"), e.chain().count()),
+            LandMarketError::Unready(..) => panic!("a database error is a failure"),
+        };
+        let bare = text(sqlx::Error::PoolTimedOut.into());
+        assert_eq!(
+            bare.0,
+            "pool timed out while waiting for an open connection"
+        );
+        let alone = LandMarketError::from(std::sync::Arc::new(sqlx::Error::PoolTimedOut));
+        let LandMarketError::Failed(ref e) = alone else {
+            panic!("a database error is a failure");
+        };
+        assert!(e.downcast_ref::<sqlx::Error>().is_some(), "{e:?}");
+        assert_eq!(text(alone), bare);
+        let shared = std::sync::Arc::new(sqlx::Error::PoolTimedOut);
+        let _other_waiter = shared.clone();
+        assert_eq!(text(LandMarketError::from(shared)), bare);
     }
 
     /// A REPEATABLE READ, READ ONLY snapshot, as the map build opens one.

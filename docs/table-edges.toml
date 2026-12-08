@@ -1,7 +1,9 @@
 # The tables a backend module reaches in a schema another module owns, by shared SQL
-# (AGENTS.md "Ownership"). tooling/table-edge-check.py reads the SQL of services/catalyst,
-# the string literals and .sql files of each module outside its tests, and fails on an
-# edge this file lacks and on a listed edge the code no longer has.
+# (AGENTS.md "Ownership"), and the triggers that run one module's function in another
+# module's write. tooling/table-edge-check.py reads the SQL of services/catalyst (the string
+# literals and .sql files of each module outside its tests) and the statements of the fresh
+# schema (schemas/NN_*.sql), and fails on an edge this file lacks and on a listed edge the
+# code no longer has.
 #
 # An edge here is a recorded fact, not an approval: it says the module names the table,
 # for a read or a write. Adding one is a design decision. Prefer the owner's interface
@@ -11,9 +13,11 @@
 #
 # A table is any `schema.table` the files of schemas/ create (the fresh schema, its
 # releases and migrations), in any case, quoted or not, also before a column list or a
-# column. What the check does not see: SQL assembled from parts that leave the schema or
-# the table out of one literal, a dotted name that is the whole of its literal (an audit
-# action such as "builder.items.status"), trigger and function bodies in schemas/, and
+# column. A statement of the fresh schema belongs to the module that owns the first
+# `schema.name` it spells: the body of `CREATE FUNCTION explore.f` is Explore's SQL. What
+# the check does not see: SQL assembled from parts that leave the schema or the table out
+# of one literal, a dotted name that is the whole of its literal (an audit action such as
+# "builder.items.status"), the statements of schemas/releases and schemas/migrations, and
 # code outside services/catalyst (the import tooling, the sites). It does not tell a read
 # from a write.
 
@@ -144,6 +148,8 @@ explore = [
   "social.communities",
   "social.community_members",
   "social.event_notification_intents",
+  "social.scene_admins",
+  "worlds.world_scene_identity",
   "worlds.world_scenes",
   "worlds.worlds",
 ]
@@ -166,7 +172,6 @@ root = [
   "camera_reel.withheld_blobs",
   "content.denylist",
   "content.deployments",
-  "content.failed_deployments",
   "content.local_entities",
   "content.server_sync_cursors",
   "content.snapshots",
@@ -230,6 +235,7 @@ social = [
   "shop.nft_event",
   "shop.sale_event",
   "shop.trade_event",
+  "worlds.worlds",
 ]
 storage = [
   "camera_reel.withheld_blobs",
@@ -245,3 +251,57 @@ worlds = [
   "social.scene_bans",
   "social.world_access_rechecks",
 ]
+
+# module -> owner pairs that go against docs/module-layers.toml: the owner is not on a
+# lower layer than the module, so the module cannot call it. The module reaches the
+# owner's tables ([edges]), or its writes run the owner's functions ([triggers], table
+# owner -> function owner). Each pair needs its reason here, naming both when both hold.
+# Three kinds recur for tables: the table lives in the owner's schema but only this module
+# keeps it ("keeps"), the module is the shared write or read path every area uses ("shared
+# path"), or it reads a fact the owner publishes ("reads"). A pair of the first kind is a
+# table in the wrong schema, not a dependency.
+[upward]
+"builder -> shop" = "reads: the Polygon catalogue and its mirror state, for a collection's chain state (AGENTS.md, builder)"
+"chain_index -> shop" = "keeps: the chain indexes write the catalogue, committee, third-party and curation repair tables that shop and builder read"
+"comms -> social" = "keeps: the gatekeeper's room, webhook, island, moderation, report, stream and voice tables live in the social schema; it also locks social.communities for a community voice chat"
+"comms -> worlds" = "reads: the world row an admission locks and the world scene a stream key binds to"
+"content -> worlds" = "reads: a legacy thumbnail hash's blob, to serve it from /contents"
+"explore -> root" = "reads: the presence archive's snapshots, for live counts and place visits"
+"explore -> shop" = "reads: a collection item's name and image, for the OpenSea metadata resolver"
+"explore -> social" = "reads and writes: the three event edges and the removal trigger's admin read (AGENTS.md, explore); triggers: each write of a local event runs Social's community ranking functions"
+"explore -> worlds" = "reads: world scenes and their identities for place identities, and whether this node hosts a world"
+"jobs -> root" = "keeps: the job lease fence row a fenced transaction checks"
+"land_authz -> shop" = "reads: LAND data names, to rank tokens by name; triggers: writes to its right and event tables run Shop's account listing capture, and a truncate of its right, event, estate or cursor table runs Shop's reset guard"
+"message_router -> social" = "reads: a community's members and state, for a packet's audience (AGENTS.md, comms)"
+"price -> shop" = "keeps: the price snapshots, overrides and their audit in the economy schema"
+"shared -> explore" = "shared path: sign-in request relays and the feature-flag reader every area uses"
+"shared -> root" = "shared path: the admin audit writer and the fleet rate-limit buckets"
+"shared -> social" = "shared path: the notification writer (AGENTS.md) and the ban and community membership checks of shared::identity"
+"shop -> root" = "writes: a credits grant's admin audit row in the grant's own statement"
+"social -> shop" = "reads: the badge processor's sales, items and index cursors (AGENTS.md, social)"
+"storage -> camera_reel" = "reads: withheld photo hashes, so the blob store refuses to serve them"
+"storage -> content" = "reads: the content deny list, so the blob store refuses to serve it"
+"worlds -> social" = "reads and writes: community members, scene admins and bans for world policy, and the access recheck revision its scene host reads and queues"
+
+# table -> the functions of another module that its triggers run. The function's work is
+# part of every write the trigger fires on, in the writer's transaction: its cost and its
+# failures belong to that write. `meta` holds the projection revision counter every area's
+# cached projection shares.
+[triggers]
+"content.denylist" = ["meta.advance_projection_revision"]
+"explore.event" = ["social.note_ranking_event", "social.note_ranking_rebuild"]
+"explore.satellite_region" = ["meta.advance_projection_revision"]
+"explore_api.denylist_users" = ["meta.advance_projection_revision"]
+"explore_api.denylist_users_local" = ["meta.advance_projection_revision"]
+"explore_api.feature_flags" = ["meta.advance_projection_revision"]
+"explore_api.feature_flags_local" = ["meta.advance_projection_revision"]
+"land_authz.authz_event" = ["shop.account_listing_capture_authz_event", "shop.account_listing_guard_reset"]
+"land_authz.estate_land" = ["shop.account_listing_guard_reset"]
+"land_authz.index_cursor" = ["shop.account_listing_guard_reset"]
+"land_authz.token_right" = ["shop.account_listing_capture_token_right", "shop.account_listing_guard_reset"]
+"shop.land_data" = [
+  "land_authz.lock_name_rank_writer",
+  "land_authz.order_long_names",
+  "land_authz.rank_land_name",
+]
+"worlds.world_scenes" = ["explore.clear_world_removal_admin_keys"]

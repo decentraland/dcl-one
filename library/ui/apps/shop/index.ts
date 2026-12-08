@@ -15,10 +15,20 @@ export { ShopLoadMore } from './ShopLoadMore'
 export { ShopIndexNotice } from './ShopIndexNotice'
 export { ShopCatalogueFilters, type ShopCatalogueFiltersProps } from './ShopCatalogueFilters'
 export {
+  ShopLandFilters,
+  LAND_STATUS_LABEL,
+  PLAZA_DISTANCE_MAX,
+  PLAZA_DISTANCE_MIN,
+  type ShopLandCategory,
+  type ShopLandChange,
+  type ShopLandFilterValues,
+  type ShopLandFiltersProps,
+  type ShopLandStatus
+} from './ShopLandFilters'
+export {
   ShopCategoryFilter,
-  ShopCategoryActions,
   ShopCategoryButton,
-  ShopCategoryLink,
+  ShopCategoryLandsIcon,
   ShopFilterSection,
   ShopFilterSidebar,
   ShopRarityFilter
@@ -52,6 +62,23 @@ export { ShopFittingRoom } from './ShopFittingRoom'
 
 export { ShopLandCard } from './ShopPropertyCards'
 export { ShopNameCard } from './ui/ShopNameCard'
+export { ShopNamesTabs, type ShopNamesSection, type ShopNamesTabsProps } from './names/ShopNamesTabs'
+export {
+  SHOP_NAMETAG_PLACEHOLDER,
+  ShopNamesHero,
+  ShopNametagPreview,
+  type ShopNamesHeroProps,
+  type ShopNametagPreviewProps
+} from './names/ShopNamesHero'
+export { ShopNamesWhy } from './names/ShopNamesWhy'
+export { ShopNameCardArt } from './names/ShopNameCardArt'
+export {
+  NAME_PRICE_SLIDER_MAX,
+  ShopNamesFilters,
+  namePriceAt,
+  namePricePosition,
+  type ShopNamesFiltersProps
+} from './names/ShopNamesFilters'
 export { ShopSellForm, ShopRemoveListingActions } from './ShopSellForm'
 export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'
@@ -78,3 +105,5 @@ export {
   type StepRail,
   type StepRails
 } from './ShopPaymentMethodStep'
+// The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
+export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'

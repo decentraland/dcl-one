@@ -438,6 +438,29 @@ describe('Dropdown', () => {
     })
   })
 
+  describe('when secondary', () => {
+    it('shows its label inside the trigger, before the value, and keeps it as the field name', () => {
+      const { container } = render(
+        <Dropdown variant="secondary" label="Sort by" options={SORTS} value="cheapest" onChange={() => {}} />
+      )
+      expect(container.firstElementChild).toHaveAttribute('data-variant', 'secondary')
+      expect(combobox('Sort by')).toHaveTextContent('Sort byCheapest')
+    })
+
+    it('keeps the listbox and the keyboard of the other variants, with a check on the chosen option', async () => {
+      const user = userEvent.setup()
+      const onChange = vi.fn()
+      render(<Dropdown variant="secondary" label="Sort by" options={SORTS} value="newest" onChange={onChange} />)
+      await user.click(combobox('Sort by'))
+      const chosen = screen.getByRole('option', { name: 'Newest' })
+      expect(chosen).toHaveAttribute('aria-selected', 'true')
+      expect(chosen.querySelector('svg')).not.toBeNull()
+      await user.keyboard('{ArrowDown}{Enter}')
+      expect(onChange).toHaveBeenCalledWith('cheapest')
+      expect(screen.queryByRole('listbox')).toBeNull()
+    })
+  })
+
   describe('when disabled', () => {
     it('closes the list and omits its value from the form', async () => {
       const user = userEvent.setup()

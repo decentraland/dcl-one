@@ -156,6 +156,12 @@ CREATE TABLE content.system_properties (
     value text NOT NULL,
     CONSTRAINT system_properties_pkey PRIMARY KEY (key)
 );
+-- A new database queues every deployment row it ever holds (the deleter
+-- queue's triggers below), so the one-time repair of the rows a database held
+-- before those triggers has nothing to do on it: recorded as done, at the
+-- version that repair belongs to (`DELETER_REPAIR_VERSION` in
+-- content/src/sync/repository.rs; a test pins the two).
+INSERT INTO content.system_properties (key, value) VALUES ('deleter_repair_version', '3');
 
 -- Per-peer confirmed resume point, advanced GREATEST-monotonically at the same
 -- durable points as the global 'sync_frontier' system property. Rows outlive
@@ -383,6 +389,45 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER deployment_notify_trigger
     AFTER INSERT ON content.deployments
     FOR EACH ROW EXECUTE FUNCTION content.notify_new_deployment();
+
+-- ── content: the deleter queue ─────────────────────────────────────────────
+
+-- The deployment rows whose overwrites the deleter drain has not checked yet
+-- (content/src/sync/deleter_drain.rs, DATABASE.md "The deleter queue"). The
+-- sync flush and the local deploy function each resolve their own rows'
+-- overwrites under per-pointer advisory locks; the queue is the guard for a
+-- writer that would skip them. Every row inserted active is queued here, in
+-- the same transaction as the row; the drain resolves each queued row's
+-- chains against every row committed before it, then deletes the entry. No
+-- foreign key: the history prune deletes deployment rows, and the drain drops
+-- an entry whose row is gone. Workload (dev, 2026-12-07): ~2k rows a day,
+-- each drained within a minute of its commit.
+CREATE TABLE content.deleter_pending (
+    deployment integer NOT NULL,
+    queued_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT deleter_pending_pkey PRIMARY KEY (deployment)
+);
+
+-- One INSERT per statement: a flush's 500-row insert queues its rows at once.
+-- A row inserted with a deleter already set is not active and needs no check.
+CREATE FUNCTION content.queue_deleter_pending() RETURNS trigger AS $$
+BEGIN
+    INSERT INTO content.deleter_pending (deployment)
+    SELECT id FROM new_rows WHERE deleter_deployment IS NULL
+    ON CONFLICT (deployment) DO NOTHING;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE FUNCTION content.queue_deleter_pending_row() RETURNS trigger AS $$
+BEGIN
+    INSERT INTO content.deleter_pending (deployment) VALUES (NEW.id)
+    ON CONFLICT (deployment) DO NOTHING;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+-- The two triggers that fill it are in schemas/99_content_deleter_queue.sql.
 
 -- ── content: the local write path's functions ──────────────────────────────
 
