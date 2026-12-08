@@ -243,10 +243,10 @@
   transition: transform 0.2s ease-in-out;
   -webkit-tap-highlight-color: transparent;
 }
-.button:hover:not(:disabled) {
+.button:hover:not(:disabled, [aria-disabled="true"]) {
   transform: translateY(-2px);
 }
-.button:active:not(:disabled) {
+.button:active:not(:disabled, [aria-disabled="true"]) {
   transform: translateY(0);
 }
 .button:focus-visible {
@@ -270,10 +270,13 @@
   line-height: 24px;
   letter-spacing: 0.4px;
 }
-.primary:disabled {
+.primary:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.6;
-  pointer-events: none;
   cursor: default;
+}
+/* An unavailable option keeps the pointer, so a hover opens the tip that says why. */
+.primary:disabled {
+  pointer-events: none;
 }
 .primaryIcon {
   flex-shrink: 0;
@@ -337,7 +340,7 @@
   line-height: 24px;
   letter-spacing: 0.46px;
 }
-.option:disabled {
+.option:is(:disabled, [aria-disabled="true"]) {
   background: rgb(160, 155, 168);
   color: rgba(255, 255, 255, 0.38);
   cursor: default;
@@ -349,11 +352,6 @@
   background-size: contain;
   background-repeat: no-repeat;
   background-position: center;
-}
-
-/* The tooltip's wrapper spans its option, as the option does. */
-.tip {
-  width: 100%;
 }
 
 @media (max-width: 1279.95px) {

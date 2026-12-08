@@ -7,7 +7,7 @@
 // through decentraland-connect, which this site does not carry, so the page does not offer it.
 
 import { dclLogoUrl as logo, DesktopLogin, Button, Tooltip } from "@dcl/one-ui";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 
 
 import { checkClockSync } from "@/data/lib/auth/clock-sync";
@@ -113,11 +113,13 @@ function Backdrop() {
   );
 }
 
-// In the page, so a hover over a disabled option (MetaMask without the extension) still opens it.
-function Tip({ text, children }: { text: string; children: React.ReactNode }) {
+// Mounted on hover or keyboard focus, so the closed tip is not read with the option; it describes the option while
+// open, and Escape closes it.
+function Tip({ text, children }: { text: string; children: (anchor: (node: HTMLButtonElement | null) => void) => ReactNode }) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   return (
-    <Tooltip label={text} side="top" surface="dark-bold" maxWidth={300} className={styles.tip}>
-      {children}
+    <Tooltip label={text} side="top" surface="dark-bold" maxWidth={300} keepInViewport anchor={anchor}>
+      {children(setAnchor)}
     </Tooltip>
   );
 }
@@ -126,12 +128,17 @@ type OptionProps = { option: ConnectionOption; busy: boolean; metamask: boolean;
 
 function PrimaryOption({ option, busy, metamask, onConnect }: OptionProps) {
   const missingMetaMask = option === "metamask" && !metamask;
-  const button = (
+  const button = (ref?: (node: HTMLButtonElement | null) => void) => (
     <button
+      ref={ref}
       type="button"
       className={`${styles.button} ${styles.primary}`}
-      disabled={busy || missingMetaMask}
-      onClick={() => onConnect(option)}
+      // Without the extension the option stays focusable, so a keyboard reaches the tip that says why it is off.
+      disabled={busy}
+      aria-disabled={missingMetaMask || undefined}
+      onClick={() => {
+        if (!missingMetaMask) onConnect(option);
+      }}
       data-testid={`primary-${option}-button`}
     >
       <span className={styles.primaryIcon} aria-hidden="true">
@@ -142,29 +149,29 @@ function PrimaryOption({ option, busy, metamask, onConnect }: OptionProps) {
       <span>{t("connection.continue_with", { provider: OPTION_TITLES[option] })}</span>
     </button>
   );
-  return missingMetaMask ? (
-    <Tip text={t("connection.metamask_not_installed")}>
-      {button}
-    </Tip>
-  ) : (
-    button
-  );
+  return missingMetaMask ? <Tip text={t("connection.metamask_not_installed")}>{button}</Tip> : button();
 }
 
 function GridOption({ option, busy, metamask, onConnect }: OptionProps) {
   const missingMetaMask = option === "metamask" && !metamask;
   return (
     <Tip text={missingMetaMask ? t("connection.metamask_not_installed") : OPTION_TITLES[option]}>
-      <button
-        type="button"
-        className={`${styles.button} ${styles.option}`}
-        disabled={busy || missingMetaMask}
-        aria-label={OPTION_TITLES[option]}
-        onClick={() => onConnect(option)}
-        data-testid={`more-${option}-button`}
-      >
-        <span className={styles.optionIcon} style={{ backgroundImage: `url("${ICONS[option] ?? ""}")` }} aria-hidden="true" />
-      </button>
+      {(ref) => (
+        <button
+          ref={ref}
+          type="button"
+          className={`${styles.button} ${styles.option}`}
+          disabled={busy}
+          aria-disabled={missingMetaMask || undefined}
+          aria-label={OPTION_TITLES[option]}
+          onClick={() => {
+            if (!missingMetaMask) onConnect(option);
+          }}
+          data-testid={`more-${option}-button`}
+        >
+          <span className={styles.optionIcon} style={{ backgroundImage: `url("${ICONS[option] ?? ""}")` }} aria-hidden="true" />
+        </button>
+      )}
     </Tip>
   );
 }
