@@ -20603,11 +20603,11 @@
     },
     {
       "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "sha256": "7903a287e693dc279fdae1d6a48b72bd920aa51c4d9016530ce8ed1169389e9a"
+      "sha256": "c1922281cb9a26f109d2199857f039727bd3e5104ddee95546da9c6dcfb34b02"
     },
     {
       "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "sha256": "1ffeae90dde2e9569b4f4a488f31d357f0ef3bbd1855577732080e7bd10b35ca"
+      "sha256": "91e71d20926a2a60f99853c713661ac9f6aafd0b2e16d1cd50414c4f19b6568f"
     },
     {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
@@ -21067,7 +21067,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "296b69e511bc44768eef0e12986bade13cf9cd6e41ba25253f1ea2bf020bc775"
+      "sha256": "0e2639fb377229f6fb1cf799689595d5870c7c7c6a29679bd0a8c01a8b38b9a0"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -21135,7 +21135,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "bcacd0dfe81ea68b60350def9afe5ddda3743845e451e906fc8b065add709333"
+      "sha256": "53f5e37b83cba97c0ac80576ba2dd48a8b644537c25ac153775aa8d3ce94e221"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
@@ -78330,6 +78330,21 @@
     {
       "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
       "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "to": "library/ui/foundations/icon-additions.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "to": "library/ui/foundations/icon-additions.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "to": "library/ui/foundations/icon-additions.tsx",
       "kind": "test:runtime"
     },
     {

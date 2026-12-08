@@ -58,7 +58,7 @@ describe('MarkAsFavorite', () => {
       expect(button).toHaveAttribute('data-state', 'blocked')
       const svgs = button.querySelectorAll('svg')
       expect(svgs).toHaveLength(1)
-      expect(svgs[0].querySelectorAll('path')).toHaveLength(3)
+      expect(svgs[0]?.querySelectorAll('path')).toHaveLength(3)
       fireEvent.click(button)
       expect(onClick).not.toHaveBeenCalled()
     })
