@@ -77,7 +77,8 @@ import {
   visibleDays,
   type Target,
 } from "./view";
-import { calendarBound, dayBounds, readDateRange } from "./date-range";
+import { calendarBound, dayBounds, readDateRange, withDateRange } from "./date-range";
+import { EventsDateRange } from "./EventsDateRange";
 
 const STORY: StoryId = "admin/whats-on";
 const LEARN_MORE_PATH = "/blog/about-decentraland/how-to-make-and-run-an-event-in-decentraland";
@@ -392,6 +393,15 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         }}
         status={calendarStatus}
         onRetry={() => void calendar.refetch()}
+        controls={
+          <EventsDateRange
+            today={today}
+            range={range}
+            onChange={(next) =>
+              setParams((prev) => withDateRange(prev, next, today), { preventScrollReset: true })
+            }
+          />
+        }
       />
       <HostBanner createHref={CREATE_HREF} learnMoreHref={siteUrl(LEARN_MORE_PATH)} />
     </EventsPage>

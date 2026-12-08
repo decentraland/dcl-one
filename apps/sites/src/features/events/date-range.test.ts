@@ -5,6 +5,7 @@ import {
   dayBounds,
   rangeUpperBound,
   readDateRange,
+  withDateRange,
 } from "./date-range";
 import { eventRecord } from "./fixtures";
 import { bucketByDay, dayKey, visibleDays } from "./view";
@@ -180,5 +181,26 @@ describe("when a range's days are bucketed", () => {
     it("should leave every day empty", () => {
       expect(ids([eventRecord({ id: "before" })])).toEqual([[], []]);
     });
+  });
+});
+
+describe("withDateRange", () => {
+  const apply = (query: string, range: { start: string; end: string } | null) =>
+    withDateRange(new URLSearchParams(query), range, TODAY).toString();
+
+  it("should set both dates and drop the pager position", () => {
+    expect(apply("day=3&id=e1", { start: "2026-12-10", end: "2026-12-12" })).toBe("id=e1&from=2026-12-10&to=2026-12-12");
+  });
+
+  it("should remove both dates when cleared", () => {
+    expect(apply("from=2026-12-10&to=2026-12-12&day=1&tab=my", null)).toBe("tab=my");
+  });
+
+  it("should remove both dates for a range covering every day the page offers", () => {
+    expect(apply("from=2026-12-10&to=2026-12-12", { start: TODAY, end: "2027-12-07" })).toBe("");
+  });
+
+  it("should keep a range one day short of the whole year", () => {
+    expect(apply("", { start: TODAY, end: "2027-12-06" })).toBe("from=2026-12-07&to=2027-12-06");
   });
 });

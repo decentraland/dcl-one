@@ -1245,6 +1245,26 @@ const messages = {
     '(최근 24시간)',
     '（過去24時間）'
   ],
+  'Any date': ['Cualquier fecha', 'Toutes les dates', '任意日期', '모든 날짜', 'すべての日付'],
+  'Next 7 days': ['Próximos 7 días', '7 prochains jours', '未来 7 天', '다음 7일', '今後7日間'],
+  'Next 30 days': [
+    'Próximos 30 días',
+    '30 prochains jours',
+    '未来 30 天',
+    '다음 30일',
+    '今後30日間'
+  ],
+  'Event dates': [
+    'Fechas de los eventos',
+    'Dates des événements',
+    '活动日期范围',
+    '이벤트 기간',
+    'イベントの期間'
+  ],
+  'Previous month': ['Mes anterior', 'Mois précédent', '上个月', '이전 달', '前の月'],
+  'Next month': ['Mes siguiente', 'Mois suivant', '下个月', '다음 달', '次の月'],
+  Custom: ['Personalizado', 'Personnalisé', '自定义', '사용자 지정', 'カスタム'],
+  Apply: ['Aplicar', 'Appliquer', '应用', '적용', '適用'],
   Reject: ['Rechazar', 'Refuser', '拒绝', '거부', '却下する']
 } as const
 

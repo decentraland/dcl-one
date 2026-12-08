@@ -1,9 +1,8 @@
-import { MAX_DAY_OFFSET } from "./view";
+import { DAY_PARAM, MAX_DAY_OFFSET } from "./view";
 
 /**
  * The /events date range: `?from=YYYY-MM-DD&to=YYYY-MM-DD`, calendar dates in the viewer's zone, both
- * inclusive. `?day=` stays the pager's position inside it. The page offers no control for it yet: a link
- * names it.
+ * inclusive. `?day=` stays the pager's position inside it. The All Events date control and a shared link set it.
  */
 export const FROM_PARAM = "from";
 export const TO_PARAM = "to";
@@ -68,4 +67,27 @@ export function calendarBound(params: URLSearchParams, now: number): string | un
  */
 export function rangeUpperBound(range: DateRange): string {
   return `${addDays(range.end, 2)}T00:00:00.000Z`;
+}
+
+/** The days the page offers: today to a year ahead. Choosing all of them is choosing no range. */
+export function fullRange(today: string): DateRange {
+  return { start: today, end: addDays(today, MAX_DAY_OFFSET) };
+}
+
+/**
+ * The URL after choosing a range: `from` and `to` set and the pager back at the range's first day. No range, or
+ * one covering every day the page offers, removes both, so the page reads its undated calendar again.
+ */
+export function withDateRange(params: URLSearchParams, range: DateRange | null, today: string): URLSearchParams {
+  const out = new URLSearchParams(params);
+  out.delete(DAY_PARAM);
+  const full = fullRange(today);
+  if (!range || (range.start <= full.start && range.end >= full.end)) {
+    out.delete(FROM_PARAM);
+    out.delete(TO_PARAM);
+  } else {
+    out.set(FROM_PARAM, range.start);
+    out.set(TO_PARAM, range.end);
+  }
+  return out;
 }

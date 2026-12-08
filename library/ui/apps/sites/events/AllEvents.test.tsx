@@ -68,6 +68,33 @@ describe('AllEvents', () => {
     })
   })
 
+  describe('when the host passes controls', () => {
+    it('should show them in the row of the section title', () => {
+      mount({ controls: <button type="button">Any date</button> })
+      const heading = screen.getByRole('heading', { name: 'All Events' })
+      expect(heading.parentElement).toContainElement(
+        screen.getByRole('button', { name: 'Any date' })
+      )
+    })
+
+    it('should keep them on My Events too', () => {
+      mount({
+        views: { active: 'my', hrefs: HREFS },
+        controls: <button type="button">Any date</button>
+      })
+      expect(screen.getByRole('button', { name: 'Any date' })).toBeTruthy()
+    })
+  })
+
+  describe('when the host passes no controls', () => {
+    it('should render only the title in its row', () => {
+      mount()
+      expect(
+        screen.getByRole('heading', { name: 'All Events' }).parentElement?.children
+      ).toHaveLength(1)
+    })
+  })
+
   describe('when a day column renders', () => {
     it('should make the column focusable and attach a web-tone scroll thumb to it', () => {
       const { container } = mount({ days: [{ ...DAY, cards: [card()] }] })
