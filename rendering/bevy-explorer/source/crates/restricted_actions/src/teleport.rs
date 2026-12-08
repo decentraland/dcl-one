@@ -827,7 +827,8 @@ mod tests {
         // a spawn point 0.125 m in from parcel 0,0's west edge: the avatar would stand in the
         // west wall, which reaches x = 0.25, and walk out through it
         let bounds = PlayerBounds(vec![IVec2::ZERO]);
-        assert!(!bounds.clear_of_walls(Vec3::new(0.125, 0.0, -8.0), PLAYER_COLLIDER_RADIUS));
+        let spot = Vec3::new(0.125, 0.0, -8.0);
+        assert!(!bounds.holds_path(spot, spot, PLAYER_COLLIDER_RADIUS));
         let landed = bounded_landing(IVec2::ZERO, &bounds.0, 0.125, 8.0);
         assert_eq!(landed, Vec3::new(8.0, 0.0, -8.0));
         // and its first step out, west, meets the wall before the edge

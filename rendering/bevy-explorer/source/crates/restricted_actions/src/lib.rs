@@ -31,7 +31,6 @@ use collectibles::wearables::WearableUrn;
 use common::{
     dynamics::PLAYER_COLLIDER_RADIUS,
     feature_flags::{FeatureFlags, FlagsSource},
-    partition::vec3_to_parcel,
     profile::SerializedProfile,
     rpc::{
         EntityDefinitionResponse, PortableLocation, RPCSendableMessage, ReadFileResponse, RpcCall,
@@ -381,7 +380,7 @@ pub fn handle_player_move_requests(
 
         // a run held to its parcels (`--bounds`) keeps a scene larger than them from moving the
         // player off them: a move lands clear of the walls, a timed one (avatar physics off)
-        // stays on the parcels all the way, and a walk heads for one of them
+        // stays clear of them all the way, and a walk heads for a point clear of them
         if let Some(bounds) = bounds.as_deref() {
             let from = player
                 .get(player_entity)
@@ -394,7 +393,10 @@ pub fn handle_player_move_requests(
                 PendingPlayerMove::Move { .. } => {
                     bounds.holds_path(from, world_target, PLAYER_COLLIDER_RADIUS)
                 }
-                PendingPlayerMove::Walk { .. } => bounds.holds(vec3_to_parcel(world_target)),
+                // a target the body cannot stand at (in the wall band) would never be reached
+                PendingPlayerMove::Walk { .. } => {
+                    bounds.holds_path(world_target, world_target, PLAYER_COLLIDER_RADIUS)
+                }
             };
             if !held {
                 warn!(
@@ -3967,6 +3969,10 @@ mod player_move_tests {
         // walking to 1,0
         assert_eq!(scene_walk(&mut app, scene, [24.0, 0.0, 8.0]), Some(false));
         assert_eq!(position(&app), start);
+        assert!(app.world().get::<ActivePlayerMove>(player).is_none());
+
+        // walking to a point in the south wall's band, which the body would never reach
+        assert_eq!(scene_walk(&mut app, scene, [8.0, 0.0, 0.2]), Some(false));
         assert!(app.world().get::<ActivePlayerMove>(player).is_none());
 
         // walking within 0,0 heads off, and a move at once to 2,0 lands there

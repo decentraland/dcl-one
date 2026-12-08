@@ -171,7 +171,7 @@ mod tests {
         assert!(!one.holds_path(at(24.0, -8.0), at(8.0, -8.0), RADIUS));
         // a position that is not a number is never clear
         assert!(!one.holds_path(at(8.0, -8.0), at(f32::NAN, -8.0), RADIUS));
-        assert!(!one.clear_of_walls(at(f32::NAN, -8.0), RADIUS));
+        assert!(!one.holds_path(at(f32::NAN, -8.0), at(f32::NAN, -8.0), RADIUS));
     }
 
     #[test]

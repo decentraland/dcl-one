@@ -138,9 +138,9 @@ export function sceneViewHref(parcels: readonly { x: number; y: number }[], sign
   const distinct = new Set(parcels.map((p) => `${p.x},${p.y}`));
   if (distinct.size > BOUNDS_MAX_PARCELS) return null;
   if (parcels.some((p) => !Number.isInteger(p.x) || !Number.isInteger(p.y) || Math.abs(p.x) > BOUNDS_MAX_COORD || Math.abs(p.y) > BOUNDS_MAX_COORD)) return null;
-  const q = new URLSearchParams({ hud: "0", position: `${first.x},${first.y}`, bounds: boundsParam(parcels) });
-  if (!signedIn) q.set("guest", "1");
-  const href = `/play/?${q.toString()}`;
+  // Written as is, not through URLSearchParams: every value is digits, `-`, `,` and `;`, which a query may hold
+  // unencoded, and encoding `,` and `;` (`%2C`, `%3B`) would spend about 40% of the budget on them.
+  const href = `/play/?hud=0&position=${first.x},${first.y}&bounds=${boundsParam(parcels)}${signedIn ? "" : "&guest=1"}`;
   return href.length > SCENE_HREF_MAX ? null : href;
 }
 

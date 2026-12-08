@@ -160,18 +160,16 @@
   }
 
   /* Not in Figma's Tabs: one choice of the Shop's LAND preview switch (Figma land-preview, Map View / Scene View),
-     a 28px pill with the icon space/4 before a sentence-case body/sm label, Neutrals/Snow with Neutrals/Shadow text
-     while selected. Its 28px height has no token. */
+     a 28px pill with the icon space/4 before a sentence-case body/sm-strong label, Neutrals/Snow with Neutrals/Shadow
+     text while selected. Its 28px height has no token. */
   .segment {
+    composes: text626f64792f736d2d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
     gap: var(--dcl-space-4);
     min-height: 28px;
     padding: 0 var(--dcl-space-12);
     border-radius: var(--dcl-radius-full);
     background: transparent;
     color: var(--dcl-text-secondary-on-brand);
-    font: inherit;
-    font-size: var(--dcl-font-size-body-sm);
-    font-weight: 600;
   }
 
   .segment[aria-selected='true'] {

@@ -88,6 +88,19 @@ describe("sceneViewHref", () => {
     expect(href.length).toBeLessThan(120);
   });
 
+  it("writes the parcels unencoded, so a scattered estate of a few hundred entries still fits", () => {
+    // 400 parcels that touch only at corners: each its own entry. Encoded, `,` and `;` would take it past the budget.
+    const stairs = Array.from({ length: 400 }, (_, i) => ({ x: i - 200, y: i - 200 }));
+    const href = sceneViewHref(stairs, false)!;
+    expect(href).not.toBeNull();
+    expect(href).not.toMatch(/%2C|%3B/i);
+    expect(encodeURIComponent(boundsParam(stairs)).length).toBeGreaterThan(4000);
+    const url = new URL(href, "https://example.test");
+    expect(url.searchParams.get("bounds")).toBe(boundsParam(stairs));
+    expect(url.searchParams.get("position")).toBe("199,199");
+    expect(url.searchParams.get("guest")).toBe("1");
+  });
+
   it("offers no Scene View for a LAND the Explorer would not wall in, or whose link is too long", () => {
     // a parcel past the Explorer's 4096
     expect(sceneViewHref(square(0, 0, 64, 64).concat({ x: 64, y: 0 }), true)).toBeNull();

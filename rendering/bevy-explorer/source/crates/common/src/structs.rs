@@ -2881,14 +2881,6 @@ impl PlayerBounds {
         }
         out
     }
-
-    /// Whether a body `radius` wide standing at `position` keeps clear of every wall, ends
-    /// included, measured on the ground plane: the walls rise through any height a scene reaches.
-    pub fn clear_of_walls(&self, position: Vec3, radius: f32) -> bool {
-        self.walls().iter().all(|(centre, half)| {
-            segment_box_distance(position.xz(), position.xz(), centre.xz(), half.xz()) > radius
-        })
-    }
 }
 
 /// The distance between the segment `a`–`b` and the box `centre` ± `half`, in the plane: 0 when

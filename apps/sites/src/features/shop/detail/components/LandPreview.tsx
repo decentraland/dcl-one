@@ -1,9 +1,10 @@
 // Figma `land-preview` on the LAND page: the LAND on the map (view=map) or in the web Explorer (view=scene), the
 // controls (full screen; on the map, zoom and back to the LAND), its coordinates with a copy button, and Jump In.
-// Scene View loads only when chosen, and a phone has the map only.
+// Scene View loads only when chosen, and only where the web Explorer runs: Chromium on a desktop wider than a phone.
 import { useEffect, useId, useRef, useState } from "react";
 
 import { Button, CopyFeedback, GeneralCopy, GeneralExpand, GeneralMapPin, GeneralNavigation, GeneralScenes, GeneralZoomIn, GeneralZoomOut, JumpInCTA, Tabs, TabsBar, Tag } from "@dcl/one-ui";
+import { isChromiumBased, isMobile } from "@explorer-core/lib/isMobile";
 import type { Tiles } from "@shop/land/tiles";
 import LandAtlas from "./LandAtlas";
 
@@ -29,18 +30,22 @@ export type LandPreviewProps = {
   dissolved?: boolean;
 };
 
-/** Whether the page is wider than a phone; false until it is known in the browser. */
-function useWiderThanPhone(): boolean {
-  const [wide, setWide] = useState(false);
+/**
+ * Whether this browser can show the web Explorer: wider than a phone, and one `/play` runs in (Chromium on a desktop;
+ * elsewhere it shows its own "Browser Not Supported" or mobile page, which the preview should not frame). False until it
+ * is known in the browser.
+ */
+function useExplorerFits(): boolean {
+  const [fits, setFits] = useState(false);
   useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
+    if (typeof window.matchMedia !== "function" || !isChromiumBased() || isMobile()) return;
     const phone = window.matchMedia(PHONE);
-    const update = () => setWide(!phone.matches);
+    const update = () => setFits(!phone.matches);
     update();
     phone.addEventListener("change", update);
     return () => phone.removeEventListener("change", update);
   }, []);
-  return wide;
+  return fits;
 }
 
 export default function LandPreview({ tiles, parcels, estateId, chainId, name, coordinates, jumpInHref, sceneHref = null, dissolved = false }: LandPreviewProps) {
@@ -53,7 +58,7 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
     setViewOf(sceneHref);
     setView("map");
   }
-  const canScene = useWiderThanPhone() && sceneHref != null;
+  const canScene = useExplorerFits() && sceneHref != null;
   const scene = canScene && view === "scene";
   const [zoom, setZoom] = useState(0);
   // A new key draws the map again on the LAND: "back to the LAND" after a drag.

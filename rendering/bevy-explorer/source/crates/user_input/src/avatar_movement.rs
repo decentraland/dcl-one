@@ -12,7 +12,7 @@ use common::{
     sets::{PostUpdateSets, SceneSets},
     structs::{
         avatar_tilt_quat, AppConfig, AvatarDynamicState, EngineMovementControl, LocomotionSpeeds,
-        PlayerModifiers, PrimaryPlayerRes, PrimaryUser, SceneDrivenAnim,
+        PlayerBounds, PlayerModifiers, PrimaryPlayerRes, PrimaryUser, SceneDrivenAnim,
         SceneDrivenAnimationFeedback, SceneDrivenAnimationRequest, EMOTE_TRANSITION_SECONDS,
     },
 };
@@ -946,6 +946,7 @@ fn apply_ground_collider_movement(
     // mut info: ResMut<AvatarMovementInfo>,
     // time: Res<Time>,
     movement_control: Res<EngineMovementControl>,
+    bounds: Option<Res<PlayerBounds>>,
 ) {
     if movement_control.avatar_physics_suppressed() {
         return;
@@ -987,7 +988,14 @@ fn apply_ground_collider_movement(
             transform.translation, new_translation
         );
 
-        if (new_translation - transform.translation).length() < 5.0 {
+        // a run held to its parcels (`--bounds`): the carry is not swept against the walls, so one
+        // that would take the avatar's centre into a wall (where it is no longer pushed back out) or
+        // off the parcels is not applied, and the platform moves on without the player. A body
+        // beside a wall is pushed back out as ever, so a carry along it still goes.
+        let held = bounds
+            .as_deref()
+            .is_none_or(|b| b.holds_path(transform.translation, new_translation, 0.0));
+        if (new_translation - transform.translation).length() < 5.0 && held {
             // don't add ground collider movement to external_velocity, else we bounce/slide off everything
             transform.translation = new_translation;
         } else {
@@ -1290,6 +1298,63 @@ mod tests {
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use common::structs::EngineMovementControl;
     use scene_runner::update_world::mesh_collider::ColliderId;
+
+    /// Where a platform under the player at `start`, moving by `carry` in one frame, leaves them.
+    fn carried(start: Vec3, carry: Vec3, bounds: Option<PlayerBounds>) -> Vec3 {
+        let mut app = App::new();
+        app.insert_resource(FrameCount(5))
+            .init_resource::<EngineMovementControl>()
+            .add_systems(Update, apply_ground_collider_movement);
+        if let Some(bounds) = bounds {
+            app.insert_resource(bounds);
+        }
+        let ground = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from_translation(carry),
+                PreviousColliderTransform {
+                    prev_transform: GlobalTransform::IDENTITY,
+                    updated: 5,
+                },
+            ))
+            .id();
+        let id = ColliderId::new(SceneEntityId::ROOT, None, 0);
+        let player = app
+            .world_mut()
+            .spawn((
+                PrimaryUser::default(),
+                Transform::from_translation(start),
+                GroundCollider(Some((ground, id, GlobalTransform::IDENTITY))),
+            ))
+            .id();
+        app.update();
+        app.world().get::<Transform>(player).unwrap().translation
+    }
+
+    #[test]
+    fn a_platform_does_not_carry_the_player_through_the_walls_of_a_bounded_run() {
+        let one = || Some(PlayerBounds(vec![IVec2::ZERO]));
+        // 1 m inside parcel 0,0's south edge (z 0), carried 2 m south: through the wall, so not at all
+        let start = Vec3::new(8.0, 0.0, -1.0);
+        assert_eq!(carried(start, Vec3::Z * 2.0, one()), start);
+        // the same carry without bounds goes
+        assert_eq!(
+            carried(start, Vec3::Z * 2.0, None),
+            Vec3::new(8.0, 0.0, 1.0)
+        );
+        // carried north, away from it
+        assert_eq!(
+            carried(start, -Vec3::Z * 2.0, one()),
+            Vec3::new(8.0, 0.0, -3.0)
+        );
+        // standing against the wall, as the collisions leave the body, and carried along it
+        let beside = Vec3::new(
+            8.0,
+            0.0,
+            -(PlayerBounds::WALL_HALF_THICKNESS + PLAYER_COLLIDER_RADIUS),
+        );
+        assert_eq!(carried(beside, Vec3::X, one()), beside + Vec3::X);
+    }
 
     fn set_velocity(app: &mut App, player: Entity, velocity: Vec3) {
         app.world_mut()

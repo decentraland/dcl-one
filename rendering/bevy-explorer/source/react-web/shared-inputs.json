@@ -20567,7 +20567,7 @@
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css",
-      "sha256": "7433c9e92c6247150c9b5307a13d120eb9870f0c1afc79305ebdb1a5ce88eb34"
+      "sha256": "5d37afd638c56378130e572de27629e730a5be324314cf99861cfae92c7a2176"
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css.d.ts",
@@ -20575,7 +20575,7 @@
     },
     {
       "path": "library/ui/components/Tabs/Tabs.tsx",
-      "sha256": "8bcd78c23c5f54339db8276ca24265b0934796d449d9237f8d9c8e5f443850db"
+      "sha256": "b68c54ba43e45bc9b70a387676b35a58d0146e7a778e3f9ce861a7365d8a7c62"
     },
     {
       "path": "library/ui/components/TabsBar/TabsBar.module.css",

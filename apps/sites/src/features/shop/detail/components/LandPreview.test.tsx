@@ -98,9 +98,17 @@ describe("the LAND preview", () => {
 });
 
 describe("Scene View", () => {
-  const SCENE = "/play/?hud=0&position=12%2C-4&bounds=12%2C-4&guest=1";
+  const SCENE = "/play/?hud=0&position=12,-4&bounds=12,-4&guest=1";
+  const CHROME = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+  /** The browser, by its user agent: the web Explorer runs on Chromium on a desktop only. */
+  function browserIs(userAgent: string, touchPoints = 0) {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+    // jsdom has no maxTouchPoints
+    stub(navigator, "maxTouchPoints", touchPoints);
+  }
   /** A browser whose page matches the phone query's narrow screen, its low touch screen, or neither. */
   function screenIs(phone: "narrow" | "low touch" | false) {
+    browserIs(CHROME);
     const matches = (query: string) =>
       query.split(",").some((part) => (phone === "narrow" && part.includes("max-width: 600px")) || (phone === "low touch" && part.includes("max-height: 600px") && part.includes("pointer: coarse")));
     stub(window, "matchMedia", (query: string) => ({ matches: matches(query), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
@@ -185,5 +193,23 @@ describe("Scene View", () => {
     screenIs(false);
     await renderWith(null);
     expect(screen.queryByRole("tablist", { name: "View" })).toBeNull();
+  });
+
+  it("keeps a browser the web Explorer does not run in on the map, however wide", async () => {
+    const elsewhere = [
+      ["Firefox", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:146.0) Gecko/20100101 Firefox/146.0", 0],
+      ["Safari", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15", 0],
+      // iPadOS reads as desktop Safari, but with a touch screen; with Chrome on it, still an iPad
+      ["iPad", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0 Chrome/143.0 Mobile/15E148 Safari/604.1", 5],
+      ["Android tablet", "Mozilla/5.0 (Linux; Android 15; SM-X910) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36", 5],
+    ] as const;
+    for (const [name, userAgent, touchPoints] of elsewhere) {
+      screenIs(false);
+      browserIs(userAgent, touchPoints);
+      await renderWith(SCENE);
+      expect(screen.queryByRole("tablist", { name: "View" }), name).toBeNull();
+      document.body.innerHTML = "";
+      vi.restoreAllMocks();
+    }
   });
 });
