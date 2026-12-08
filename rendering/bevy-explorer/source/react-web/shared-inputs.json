@@ -6952,6 +6952,14 @@
           "kind": "regular"
         },
         {
+          "name": "cardColumns.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "cardColumns.ts",
+          "kind": "regular"
+        },
+        {
           "name": "cartStore.ts",
           "kind": "regular"
         },
@@ -18291,11 +18299,11 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopHome.module.css",
-      "sha256": "6d4c469dfcfabd5a68c0c5c21c7f1b1a0a6b0add4df29fef6b8acf580c430b56"
+      "sha256": "15ca54015ffca0712f3aeb7e14631101f39b7f947b69f9dc2de4efdf11e8141f"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopHome.tsx",
-      "sha256": "98709527aa4a7c205312e53dcad154fd54be2632ef3851fc570dc945d1dac40d"
+      "sha256": "d4637e43eb41611c72b4a520ef3722667212146c6a2cf079a2675f6b35bbc75b"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameArt.module.css",
@@ -20395,7 +20403,7 @@
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.module.css",
-      "sha256": "77a0bbed2b1e01dc9f724e197a74cb162490260bbe0d442edd620cff47583cee"
+      "sha256": "dd11721d39f42cb30403849f9e46fa5efac7efcefd31749ef008510663851b05"
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.tsx",
