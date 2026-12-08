@@ -225,11 +225,28 @@ pub fn derive(
     Some(place)
 }
 
+/// The longest owner or creator, in bytes, a scene may name. Both reach btree
+/// indexes (`place_owner_idx`, `place_creator_idx`, `place_raw_creator_idx`,
+/// `place_metadata_creator_idx`) whose entries cannot exceed about 2.7 KB, and
+/// one row over it fails its whole page and with it the pass. An address is 42
+/// bytes and a name far shorter than this; 256 leaves room for `LOWER` growing
+/// a multibyte value.
+const MAX_NAMED_IDENTITY: usize = 256;
+
 /// The served `owner` and `creator_address` (column and document) of a derived
 /// place: the one its scene names (`raw.metadata_owner`, `raw.metadata_creator`),
 /// else the address that signed its deployment (`raw.deployer`). Every path
 /// that sets what a scene names calls this, so a cached pass serves the same.
+/// A name longer than [`MAX_NAMED_IDENTITY`] counts as none and is not kept.
 fn serve_identities(place: &mut DerivedPlace) {
+    for named in ["metadata_owner", "metadata_creator"] {
+        if place.raw[named]
+            .as_str()
+            .is_some_and(|s| s.len() > MAX_NAMED_IDENTITY)
+        {
+            place.raw[named] = Value::Null;
+        }
+    }
     let served = |named: &str| {
         place.raw[named]
             .as_str()
@@ -1403,6 +1420,72 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_overlong_named_owner_or_creator_counts_as_none() {
+        let longest = "a".repeat(MAX_NAMED_IDENTITY);
+        let over = "b".repeat(MAX_NAMED_IDENTITY + 1);
+        let mut metadata = wrapped();
+        metadata["v"]["owner"] = json!(over);
+        metadata["v"]["creator"] = json!(longest);
+        let mut place =
+            derive("0xDEPLOYER", &[], None, &metadata, None, "/content", false).unwrap();
+        // Served: the signed deployer instead of the overlong owner, which is not kept.
+        assert_eq!(place.raw["owner"], "0xdeployer");
+        assert_eq!(place.raw["metadata_owner"], Value::Null);
+        assert_eq!(place.creator_address.as_deref(), Some(longest.as_str()));
+        assert_eq!(place.raw["metadata_creator"], longest.as_str());
+        // A scene.json's overlong creator, and one read back from a cached row.
+        apply_scene_file(&mut place, &json!({ "creator": over }), &metadata);
+        assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
+        assert_eq!(place.raw["creator_address"], "0xdeployer");
+        assert_eq!(place.raw["metadata_creator"], Value::Null);
+        place.raw["metadata_creator"] = json!(over);
+        serve_identities(&mut place);
+        assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
+        assert_eq!(place.raw["metadata_creator"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_scene_naming_an_overlong_owner_and_creator_does_not_halt_the_pass() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let deployment = scene(&pool, "bafyoverlong", "11,11", &["11,11"], None).await;
+        scene(&pool, "bafyneighbour", "12,12", &["12,12"], None).await;
+        // Random hex does not compress below the btree entry limit.
+        let overlong: String = (0..250)
+            .map(|_| uuid::Uuid::new_v4().simple().to_string())
+            .collect();
+        sqlx::query(
+            "UPDATE content.deployments SET entity_metadata = jsonb_set(jsonb_set( \
+             entity_metadata::jsonb, '{v,owner}', to_jsonb($2::text)), '{v,creator}', to_jsonb($2::text))::json \
+             WHERE id = $1",
+        )
+        .bind(deployment)
+        .bind(&overlong)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let summary = run_once_with_storage(&pool, DeriveScope::All, "/content", None, None)
+            .await
+            .unwrap();
+        assert_eq!(summary.derived, 2);
+        let rows: Vec<(String, Option<String>, Value)> = sqlx::query_as(
+            "SELECT base_position, creator_address, raw FROM explore.place \
+             WHERE base_position IN ('11,11', '12,12') ORDER BY base_position",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        for (base, creator, raw) in rows {
+            assert_eq!(creator.as_deref(), Some("0xabc"), "{base}");
+            assert_eq!(raw["owner"], "0xabc", "{base}");
+            assert_eq!(raw["metadata_owner"], Value::Null, "{base}");
+            assert_eq!(raw["metadata_creator"], Value::Null, "{base}");
+        }
+    }
+
     #[tokio::test]
     async fn creator_filters_match_the_creator_a_scene_names_else_its_signed_deployer() {
         use axum::body::{Body, to_bytes};
@@ -1908,12 +1991,11 @@ mod tests {
         // The scene.json is never stored: the row's cached reading of it is used.
         sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, 'bafyscenejson', 'scene.json')")
             .bind(deployment).execute(&pool).await.unwrap();
-        let id = super::super::parcel_place_id("7,7");
         sqlx::query(
             "INSERT INTO explore.place (id, base_position, title, creator_address, raw) \
              VALUES ($1, '7,7', 'scene bafyolder', '0xabc', $2)",
         )
-        .bind(&id)
+        .bind(super::super::parcel_place_id("7,7"))
         .bind(json!({
             "source": "content", "owner": "0xabc", "creator_address": "0xabc",
             "metadata_owner": null, "metadata_creator": "0xAuthor", "sdk": "7",
@@ -1928,12 +2010,12 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!((summary.derived, summary.pruned), (1, 0));
-        let (creator, raw): (Option<String>, Value) =
-            sqlx::query_as("SELECT creator_address, raw FROM explore.place WHERE id = $1")
-                .bind(&id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let (creator, raw): (Option<String>, Value) = sqlx::query_as(
+            "SELECT creator_address, raw FROM explore.place WHERE base_position = '7,7'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(creator.as_deref(), Some("0xAuthor"));
         assert_eq!(raw["creator_address"], "0xAuthor");
         // The scene names no owner: the signed deployer stays the served owner.
@@ -1959,7 +2041,6 @@ mod tests {
         storage.store(&hash, bytes).await.unwrap();
         sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, $2, 'scene.json')")
             .bind(deployment).bind(&hash).execute(&pool).await.unwrap();
-        let id = super::super::parcel_place_id("9,9");
         for cached in [false, true] {
             if cached {
                 // The blob no longer reads: only the row's cached reading of it
@@ -1974,12 +2055,12 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(summary.derived, 1, "cached: {cached}");
-            let (creator, raw): (Option<String>, Value) =
-                sqlx::query_as("SELECT creator_address, raw FROM explore.place WHERE id = $1")
-                    .bind(&id)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
+            let (creator, raw): (Option<String>, Value) = sqlx::query_as(
+                "SELECT creator_address, raw FROM explore.place WHERE base_position = '9,9'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
             assert_eq!(creator.as_deref(), Some("0xabc"), "cached: {cached}");
             assert_eq!(raw["creator_address"], "0xabc", "cached: {cached}");
             assert_eq!(raw["owner"], "0xabc", "cached: {cached}");
