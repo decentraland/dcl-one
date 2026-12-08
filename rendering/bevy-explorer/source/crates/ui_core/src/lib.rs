@@ -28,7 +28,10 @@ use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
     state::state::FreelyMutableState,
-    text::{cosmic_text::fontdb::Source, CosmicFontSystem},
+    text::{
+        cosmic_text::fontdb::{Database, Source},
+        CosmicFontSystem,
+    },
 };
 use bevy_dui::{DuiNodeList, DuiPlugin, DuiRegistry};
 use bound_node::BoundedNodePlugin;
@@ -146,6 +149,22 @@ pub fn init_fonts(fonts: &mut Assets<Font>, font_system: &mut CosmicFontSystem) 
     ]));
 }
 
+/// Registers the faces text falls back to and returns the colour emoji font's bytes.
+///
+/// cosmic-text breaks a tie between fallback faces by face id, so the text faces come before
+/// the emoji font: a character both have (☑) is text by default.
+fn load_fallback_faces(db: &mut Database) -> Arc<Vec<u8>> {
+    db.load_font_source(Source::Binary(Arc::new(
+        include_bytes!("fonts/NotoSansSymbols2-Regular.ttf").to_vec(),
+    )));
+    db.load_font_source(Source::Binary(Arc::new(
+        include_bytes!("fonts/NotoSansSC-Regular.otf").to_vec(),
+    )));
+    let emoji = Arc::new(include_bytes!("NotoColorEmoji.ttf").to_vec());
+    db.load_font_source(Source::Binary(emoji.clone()));
+    emoji
+}
+
 pub struct UiCorePlugin;
 
 impl Plugin for UiCorePlugin {
@@ -184,11 +203,7 @@ fn setup(
     mut font_system: ResMut<CosmicFontSystem>,
     mut fonts: ResMut<Assets<Font>>,
 ) {
-    // Load emoji font as fallback for all text rendering
-    let emoji = Arc::new(include_bytes!("NotoColorEmoji.ttf").to_vec());
-    font_system
-        .db_mut()
-        .load_font_source(Source::Binary(emoji.clone()));
+    let emoji = load_fallback_faces(font_system.db_mut());
     commands.insert_resource(EmojiFont(fonts.add(Font { data: emoji })));
 
     // tracker.load_asset(asset_server.load_folder("ui"));
@@ -313,5 +328,71 @@ impl<S: States + FreelyMutableState> StateTracker<S> {
         };
 
         system.into_configs()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::text::cosmic_text::{
+        fontdb::Database, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight,
+    };
+
+    use super::load_fallback_faces;
+
+    fn faces_of(text: &str, attrs: Attrs) -> Vec<(char, String)> {
+        let mut db = Database::new();
+        db.load_font_data(include_bytes!("fonts/NotoSans-Regular.ttf").to_vec());
+        db.load_font_data(include_bytes!("fonts/NotoSans-Bold.ttf").to_vec());
+        load_fallback_faces(&mut db);
+        let mut font_system = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
+        buffer.set_text(
+            &mut font_system,
+            text,
+            attrs.family(Family::Name("Noto Sans")),
+            Shaping::Advanced,
+        );
+        buffer.shape_until_scroll(&mut font_system, false);
+        let runs = buffer.layout_runs().collect::<Vec<_>>();
+        runs.iter()
+            .flat_map(|run| run.glyphs.iter())
+            .filter(|glyph| glyph.glyph_id != 0)
+            .map(|glyph| {
+                let face = font_system.db().face(glyph.font_id).unwrap();
+                (
+                    text[glyph.start..glyph.end].chars().next().unwrap(),
+                    face.families[0].0.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn symbols_the_text_face_lacks_come_from_noto_sans_symbols_2() {
+        for attrs in [Attrs::new(), Attrs::new().weight(Weight::BOLD)] {
+            let faces = faces_of("☐ ☑ ✔ 😀", attrs);
+            let face = |c: char| faces.iter().find(|(f, _)| *f == c).map(|(_, n)| n.as_str());
+            assert_eq!(face('☐'), Some("Noto Sans Symbols 2"), "{faces:?}");
+            assert_eq!(face('☑'), Some("Noto Sans Symbols 2"), "{faces:?}");
+            assert_eq!(face('✔'), Some("Noto Sans Symbols 2"), "{faces:?}");
+            assert_eq!(face('😀'), Some("Noto Color Emoji"), "{faces:?}");
+        }
+    }
+
+    #[test]
+    fn chinese_and_japanese_come_from_noto_sans_sc() {
+        for attrs in [Attrs::new(), Attrs::new().weight(Weight::BOLD)] {
+            let faces = faces_of("中文 日本語 ひカ", attrs);
+            assert_eq!(
+                faces.iter().filter(|(c, _)| *c != ' ').count(),
+                7,
+                "{faces:?}"
+            );
+            for (c, family) in &faces {
+                if *c != ' ' {
+                    assert_eq!(family, "Noto Sans SC", "{c}: {faces:?}");
+                }
+            }
+        }
     }
 }
