@@ -1519,15 +1519,23 @@ every row that may break the rule. It is filled by two triggers on
 `content.deployments` (`schemas/99_content_deleter_queue.sql`), and by
 nothing else:
 - `deployments_deleter_pending_insert`: statement-level, after insert, over
-  the statement's transition table. It queues every row inserted active, in
-  one insert per statement. A row inserted with a deleter is not queued.
+  the statement's transition table. It queues every inserted row, in one
+  insert per statement. A row inserted with a deleter already set is queued
+  too: the rule takes the nearest newer row of any status, so it may still
+  supersede an older active row. No writer inserts one today.
 - `deployments_deleter_pending_update`: per row, after an update of
   `deleter_deployment`, `entity_pointers` or `entity_type`. Its `WHEN` queues
   a row made active again, or an active row moved to other pointers or
   another type. Neither happens in production today; the trigger is a guard,
   and a test pins its condition. A row given a deleter is never queued.
 
-A duplicate is ignored (`ON CONFLICT DO NOTHING`). The queue has no foreign
+A queue write that finds its entry there writes a new version of it
+(`ON CONFLICT DO UPDATE`, setting `queued_at` to its own value): the entry
+gets a new `xmin` and keeps its first `queued_at`, so the queue's age is that
+of its oldest unread wait, never moved forward by a re-queue. Migration
+`0129_content_deleter_queue_any_status` gives a database bootstrapped before
+it these function bodies (a body replaced in place, no lock on
+`content.deployments`). The queue has no foreign
 key to `content.deployments`, because the history prune deletes rows a queue
 entry may still name. The invariant is that every entry names a deployment
 id. The only writers are the two triggers; the only deleter is the drain. An
@@ -1562,8 +1570,11 @@ A row with more pointers than that is a chunk alone. For each chunk:
    a deleter its nearest newer row, and removes the row's `active_pointers`
    entries. It marks the snapshot windows that may list the row and bumps
    `deleter_repair_runs`. A deleter set meanwhile by a flush is kept.
-3. It deletes exactly the entries it read (`deployment = ANY($ids)`). An
-   entry queued after the read stays for the next chunk.
+3. It deletes exactly the entry versions it read: the (`deployment`, `xmin`)
+   pairs. An entry queued after the read stays for the next chunk, and so
+   does an entry queued again after the read, whose version is new. A
+   re-queue that commits while the delete runs makes it wait, then check the
+   new version and leave it.
 
 On dev, chunks at the caps took:
 - about 0.48 s for 500 profiles;
@@ -4240,6 +4251,126 @@ Inputs are a community uuid from the packet topic and the sender's LiveKit ident
 (member addresses are stored lowercase). No table, index or column is added. Changing a column
 either query reads updates this section and the root `AGENTS.md` comms ownership in the same
 change.
+
+## Profile image jobs workload
+
+`social.profile_image_jobs` (`schemas/40_social.sql`) says which profile entities are to be
+drawn. `catalyst profile-images` (`social::profile_images::worker`) draws them and stores the
+pictures in `social.profile_images` and the blob store, where `/profile-images` reads them. One
+row per profile entity (`entity_id`, the primary key). `social.profile_image_worker` holds one
+row, `seen_at`: the worker stamps it when it starts and every ten minutes while it runs.
+
+Writers, all through `social.enqueue_profile_image_job`:
+
+- the trigger `profile_image_job_trigger` on `content.deployments` (`AFTER INSERT`, rows with
+  `entity_type = 'profile'`), priority 1. It runs in the inserting transaction, so the job
+  commits or rolls back with the deployment on every path that inserts one: a local deployment
+  (`content.deploy_entity_<hash>`), a sync flush (up to 500 entities in one transaction) and the
+  read-through. It queues only while a worker was seen in the last seven days: a database no
+  worker serves collects no jobs, whatever it syncs. Each profile insert pays one read of the
+  worker's row and, while a worker is seen, one more insert and one function call; other entity
+  types pay the `WHEN` test. An insert that hits `ON CONFLICT (entity_id) DO NOTHING` fires no
+  row trigger. Sync also inserts profiles that are replaced already; the worker closes their
+  jobs `superseded` without a render;
+- `serve`, for a `/profile-images` request that found nothing stored while
+  `PROFILE_IMAGES_RENDER_ENABLED` is set, priority 0, and only for the profile its address has
+  now (`deleter_deployment IS NULL`): anyone can name the entity id of a replaced profile, so
+  one is served while its pictures are stored or the origin has them and queues nothing after
+  that. It raises a queued job's priority and reopens a closed one. When the reader's budget
+  ends without a picture, `serve` returns the queued job to priority 1, and a reader who asks
+  again raises it again. The warm-up of listed faces queues at priority 1 and does not wait.
+  A `failed` one it reopens
+  for one more attempt, and only an hour after it failed, twice as long after each further
+  failure (`failures`, up to about ten days; a job that closes starts the count again);
+  reopening a closed job also clears `download_retries`, the number of runs in a row that
+  ended on a file the renderer could not download. The worker gives such a job back with no
+  attempt counted, due after a minute and twice as long after each further one up to 32
+  minutes, and counts the run as an attempt once the job has had eight;
+- `catalyst profile-images-backfill`, priority 2: it pages `content.active_pointers` by `pointer`
+  (its primary key) for `entity_type = 'profile'`, joined to `content.deployments` on
+  `entity_id`. A profile that has a job keeps it, so the command can be stopped and run again.
+
+The worker's statements:
+
+- the claim: `UPDATE ... WHERE entity_id IN (SELECT ... ORDER BY priority, entity_timestamp DESC
+  LIMIT n FOR UPDATE SKIP LOCKED)`, one statement per kind of job with the kind spelled out,
+  so each is a probe and none reads the backlog to find nothing: a reader's job
+  (`priority = 0`) and shared work (`NOT alone AND priority > 0`) over
+  `profile_image_jobs_open_idx` (`(priority, entity_timestamp DESC)`, open jobs only), a job
+  that retries alone over `profile_image_jobs_alone_idx` (the same columns, open jobs with
+  `alone` only: the few a run failed on). On 300,000 queued jobs with no reader and no retry
+  waiting, the reader's and the retry's claim read 6 and 2 buffers; as one statement with the
+  kind bound they read all 300,000 entries, 30 ms each. It sets `rendering`, stamps the claim's token in
+  `claim` and moves `next_attempt_at` to the end of the lease (the run's time limit plus 60 s),
+  so a job whose worker died is claimed again after it, and several workers never hold one job.
+  What ends a claim (close, fail, give back) matches the token, so a worker past its lease
+  changes nothing of a job another has taken since. A worker holds one claim at a time: a
+  reader's job first, on its own and never with others, then a job that retries alone, then up
+  to a batch of the others. An idle worker makes these three claims at each look. A job is due
+  by the later of the worker's clock and the database's;
+- per claim, one read of `content.deployments` by `entity_id` (`entity_type`,
+  `deleter_deployment`, the first avatar of `entity_metadata`) with the keys of the entity's
+  `content.content_files`, and per entity a read of its stored pictures, rows and blobs;
+- the reuse probe: the newest drawn jobs with the same `avatar_hash`, read in order from
+  `profile_image_jobs_avatar_hash_updated_idx` (`(avatar_hash, updated_at DESC)`, drawn jobs only),
+  each checked for its two `social.profile_images` rows still being `render` ones; it stops at
+  the first four that pass, however many profiles wear the avatar;
+- store and close: both `social.profile_images` rows and the job's status in one transaction,
+  under the blob store's shared lock (`gc::store_for_row`);
+- a failure: one update of the run's jobs, which gives them back or counts the attempt and
+  sets the retry time;
+- a stop: a worker that is asked to stop gives its run 20 s to finish, ends it otherwise and
+  gives its jobs back by the same update, within 5 s, by primary key and claim token:
+  `queued`, the claim not counted, due at once. A restart or a deploy therefore waits for no
+  lease and uses up none of a job's attempts. Only a worker that is killed, or one whose
+  give-back failed, leaves its jobs `rendering` until their leases end.
+
+`serve` reads a waiting reader's job by primary key four times a second until its 25 s budget
+ends.
+
+A queued job sends an empty message on the `profile_image_jobs` channel. The worker holds one
+connection of its pool on it and also looks every 30 s, which is what finds retries that became
+due and leases that ran out. The rows are the queue, so a message nobody received costs at most
+that interval. A pooler in transaction mode has no session to subscribe on: the worker then runs
+on the 30 s look alone.
+
+Invariants:
+
+- the table stays bounded: with no worker seen the trigger queues nothing, and once an hour,
+  fleet-wide, `serve` (`profile-image-jobs-retention`) deletes jobs closed with nothing drawn a
+  day after they closed, drawn and failed ones after 30 days (`profile_image_jobs_closed_idx`,
+  `(status, updated_at)`), deployment and backfill jobs nobody claimed within 7 days and
+  readers' jobs nobody claimed within a day, 5000 rows a statement until a statement finds
+  fewer. Each delete checks the row again as it takes it, so a job a reader reopened meanwhile
+  stays. A worker that stopped therefore leaves at most seven days of deployments queued, for
+  seven more days;
+- a picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` applies to copies
+  of the origin's pictures (`source = 'origin'`), which the origin may have drawn again. The
+  byte budget `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds both, oldest first. It is 0, unbounded, by
+  default: where a worker runs, set it on the worker and on `serve`, or every profile ever
+  drawn keeps its two rows and blobs (the blob collector counts `blob_cid` as a reference).
+  Each process sweeps only after its own writes: the worker after the pictures it draws,
+  `serve` after the origin's pictures it copies;
+- the pictures of a job commit with its `done` or `reused` status, never after it;
+- the workload reads `content.deployments`, `content.content_files` and
+  `content.active_pointers` and writes none of them. The trigger is the one object it adds to
+  another schema's table: changing `entity_type`, `entity_id`, `entity_pointers` or
+  `entity_timestamp` there updates the trigger, this section and the root `AGENTS.md` ownership
+  in the same change.
+
+The two tables, the four indexes, the two functions and the trigger are new objects: an
+existing database gains them from the object pass of `catalyst schema migrate`, so no step
+exists. Profiles deployed before a worker served the database have no job until the backfill
+command queues them or a reader asks.
+
+Measured on a throwaway PostgreSQL 18 (data in memory, `fsync` off, a busy laptop): 500 profile
+rows inserted into `content.deployments` in one transaction took 90 ms without the trigger, 106 ms
+with it on a database no worker serves and 144 ms where a worker is seen (medians of 20 runs;
+the fastest runs took 66, 68 and 108 ms). That is about 0.03 ms a profile where nothing is queued
+and 0.11 ms where a job is. It is the bare insert; a sync flush also writes each entity's content
+files and pointer rows, so the trigger's share of a real flush is smaller. Not measured: that
+share, and the job rows a first sync writes where a worker runs (one per profile entity stored,
+replaced ones included; the worker closes those `superseded` without a render).
 
 ## Native referral login workload
 

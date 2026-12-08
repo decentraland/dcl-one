@@ -133,15 +133,19 @@ def livekit_credentials():
 
 # The message router's metrics port, in the ingress block after the ingress's four.
 MESSAGE_ROUTER_METRICS_OFFSET = 4
+# The profile-images worker's metrics port, the next one of that block.
+PROFILE_IMAGES_METRICS_OFFSET = 5
 
 
 def ingress_ports_free(base, router=True):
     # Valkey, the ingress HTTP relay and its health check on loopback; RTMP on every interface, where
-    # livekit-ingress always listens (it has no bind address setting). New blocks reserve the router's port too.
+    # livekit-ingress always listens (it has no bind address setting). New blocks reserve the router's port and
+    # the profile-images worker's too.
     ports = [(socket.SOCK_STREAM, base, '127.0.0.1'), (socket.SOCK_STREAM, base + 1, '0.0.0.0'),
              (socket.SOCK_STREAM, base + 2, '127.0.0.1'), (socket.SOCK_STREAM, base + 3, '127.0.0.1')]
     if router:
         ports.append((socket.SOCK_STREAM, base + MESSAGE_ROUTER_METRICS_OFFSET, '127.0.0.1'))
+        ports.append((socket.SOCK_STREAM, base + PROFILE_IMAGES_METRICS_OFFSET, '127.0.0.1'))
     return bindable(ports)
 
 
@@ -318,6 +322,7 @@ def message_router_metrics_port(config):
     return config['ingress_port'] + MESSAGE_ROUTER_METRICS_OFFSET
 
 
+
 def message_router_env(config):
     # The router holds no LiveKit secret: the API mints its token at the internal route.
     env = {key: os.environ[key] for key in ('PATH', 'HOME', 'TMPDIR', 'SSL_CERT_FILE', 'NIX_SSL_CERT_FILE')
@@ -334,8 +339,8 @@ def message_router_env(config):
 
 
 # The engine's headless avatar renderer, as `make bevy-avatar-render` leaves it (apps/bevy-explorer/build-avatar-render.py
-# writes the wrapper that carries its library path). Profile face and body images render here once it is built;
-# FOUNDATION_DEV_AVATAR_RENDER_BIN names one built elsewhere.
+# writes the wrapper that carries its library path). Once it is built the stack runs `catalyst profile-images`, which
+# draws profile face and body images with it; FOUNDATION_DEV_AVATAR_RENDER_BIN names one built elsewhere.
 AVATAR_RENDER_BIN = ROOT / 'apps/bevy-explorer/dist/avatar_render'
 
 
@@ -575,6 +580,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
         # worktree) would otherwise fail to start its API.
         'INDEX_METRICS_BIND': f'127.0.0.1:{base + 6}',
         'SERVE_METRICS_BIND': f'127.0.0.1:{base + 1}',
+        **({'PROFILE_IMAGES_METRICS_BIND': f"127.0.0.1:{config['ingress_port'] + PROFILE_IMAGES_METRICS_OFFSET}"}
+           if 'ingress_port' in config else {}),
         'PG_POOL_SIZE': '12', 'SERVE_UNSYNCED': 'true',
         # The stack's own livekit-server (the `livekit` task) and its generated pair.
         'LIVEKIT_HOST': f'ws://127.0.0.1:{livekit_ports(config)[0]}',
@@ -1007,6 +1014,16 @@ def project(config, postgres_only=False):
         # runs in `serve`: its fold debits the credits ledger.
         processes['index'] = process('index', {'postgres': 'process_healthy',
                                                'api-build': 'process_completed_successfully'})
+    if avatar_render_bin():
+        # The API never starts the renderer: this worker draws what it queues (runtime_env tells it one runs).
+        worker = process('profile-images', {'postgres': 'process_healthy',
+                                            'api-build': 'process_completed_successfully'})
+        if 'ingress_port' in config:
+            # Ready once it has reached the database, and not while its renderer cannot start.
+            worker['readiness_probe'] = {
+                'http_get': {'host': '127.0.0.1', 'port': config['ingress_port'] + PROFILE_IMAGES_METRICS_OFFSET,
+                             'path': '/health/ready'}, 'period_seconds': 2, 'failure_threshold': 300}
+        processes['profile-images'] = worker
     return {'version': '0.5', 'processes': processes}
 
 
@@ -1139,6 +1156,7 @@ def seed_dev_flags(config):
 
 # Long-running tasks and the signal that stops each one cleanly.
 SERVICES = {'postgres': signal.SIGINT, 'api': signal.SIGTERM, 'sites': signal.SIGTERM, 'index': signal.SIGTERM,
+            'profile-images': signal.SIGTERM,
             'valkey': signal.SIGTERM, 'livekit': signal.SIGTERM, 'ingress': signal.SIGTERM,
             'pulse': signal.SIGTERM, 'nats': signal.SIGTERM, 'message-router': signal.SIGTERM}
 
@@ -1243,6 +1261,9 @@ def task(name):
     elif name == 'index':
         binary = BACKEND / 'target/debug/catalyst'
         os.execve(binary, [str(binary), 'index'], runtime_env(config))
+    elif name == 'profile-images':
+        binary = BACKEND / 'target/debug/catalyst'
+        os.execve(binary, [str(binary), 'profile-images'], runtime_env(config))
     elif name in ('api-build', 'api-run'):
         target = BACKEND / 'target'
         env = dict(os.environ)
@@ -1696,8 +1717,8 @@ def main():
         commands.add_parser(command)
     commands.add_parser('up').add_argument('--postgres-only', action='store_true',
                                           help='Start only PostgreSQL for backend tests')
-    commands.add_parser('logs').add_argument('service', choices=('api', 'api-build', 'sites', 'postgres', 'web-install', 'index', 'valkey', 'livekit', 'ingress', 'pulse', 'nats', 'message-router', 'service'))
-    commands.add_parser('restart').add_argument('service', choices=('api', 'api-build', 'sites', 'postgres', 'web-install', 'index', 'valkey', 'livekit', 'ingress', 'pulse', 'nats', 'message-router'))
+    commands.add_parser('logs').add_argument('service', choices=('api', 'api-build', 'sites', 'postgres', 'web-install', 'index', 'profile-images', 'valkey', 'livekit', 'ingress', 'pulse', 'nats', 'message-router', 'service'))
+    commands.add_parser('restart').add_argument('service', choices=('api', 'api-build', 'sites', 'postgres', 'web-install', 'index', 'profile-images', 'valkey', 'livekit', 'ingress', 'pulse', 'nats', 'message-router'))
     commands.add_parser('service', help='Run the stack as a per-user systemd unit or LaunchAgent').add_argument(
         'action', choices=('install', 'uninstall'))
     wait_parser = commands.add_parser('wait')
@@ -1710,8 +1731,8 @@ def main():
     origin_parser.add_argument('--key', default='', help='Its PEM private key')
     commands.add_parser('trades-snapshot', help="Write the mirrored trades to a gzipped SQL file").add_argument('out')
     commands.add_parser('_task', help='Internal supervised process').add_argument('task', choices=(
-        'postgres', 'database-ready', 'api-build', 'api', 'api-run', 'web-install', 'sites', 'index', 'valkey', 'valkey-ready',
-        'livekit', 'ingress', 'pulse', 'nats', 'message-router'))
+        'postgres', 'database-ready', 'api-build', 'api', 'api-run', 'web-install', 'sites', 'index', 'profile-images',
+        'valkey', 'valkey-ready', 'livekit', 'ingress', 'pulse', 'nats', 'message-router'))
     args = parser.parse_args()
     if args.command == '_task':
         task(args.task)
