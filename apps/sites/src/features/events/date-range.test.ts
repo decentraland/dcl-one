@@ -1,0 +1,151 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  dayBounds,
+  rangeUpperBound,
+  readDateRange,
+} from "./date-range";
+import { eventRecord } from "./fixtures";
+import { bucketByDay, dayKey, visibleDays } from "./view";
+
+const TODAY = "2026-12-07";
+const read = (query: string) => readDateRange(new URLSearchParams(query), TODAY);
+
+describe("readDateRange", () => {
+  describe("when the link names a range inside the page's year", () => {
+    it("should read both dates as given, both inclusive", () => {
+      expect(read("from=2026-12-10&to=2026-12-12")).toEqual({ start: "2026-12-10", end: "2026-12-12" });
+    });
+
+    it("should read a one-day range", () => {
+      expect(read("from=2026-12-07&to=2026-12-07")).toEqual({ start: TODAY, end: TODAY });
+    });
+  });
+
+  describe("when the range starts before today", () => {
+    it("should start it today", () => {
+      expect(read("from=2026-12-01&to=2026-12-09")).toEqual({ start: TODAY, end: "2026-12-09" });
+    });
+  });
+
+  describe("when the range ends past the page's last day", () => {
+    it("should end it on the last day, a year after today", () => {
+      expect(read("from=2027-12-01&to=2028-03-01")).toEqual({ start: "2027-12-01", end: "2027-12-07" });
+    });
+  });
+
+  describe("when the range or one of its dates is invalid", () => {
+    it.each([
+      ["no range", ""],
+      ["only a start", "from=2026-12-10"],
+      ["only an end", "to=2026-12-10"],
+      ["an impossible date", "from=2027-02-30&to=2027-03-02"],
+      ["a date with a time", "from=2026-12-10T00:00&to=2026-12-12"],
+      ["a non-padded date", "from=2026-12-8&to=2026-12-12"],
+      ["words", "from=today&to=tomorrow"],
+      ["a start after the end", "from=2026-12-12&to=2026-12-10"],
+      ["a range already over", "from=2026-11-01&to=2026-12-06"],
+      ["a range entirely past the last day", "from=2027-12-08&to=2027-12-10"],
+    ])("should ignore %s", (_name, query) => {
+      expect(read(query)).toBeNull();
+    });
+  });
+});
+
+describe("dayBounds", () => {
+  describe("when there is a range", () => {
+    it("should bound the pager to its days, counted from today", () => {
+      expect(dayBounds({ start: "2026-12-09", end: "2026-12-12" }, TODAY)).toEqual({ min: 2, max: 5 });
+    });
+  });
+
+  describe("when there is none", () => {
+    it("should offer the page's whole year", () => {
+      expect(dayBounds(null, TODAY)).toEqual({ min: 0, max: 365 });
+    });
+  });
+
+  describe("when the range crosses a daylight-saving change", () => {
+    it("should still count whole days", () => {
+      expect(dayBounds({ start: "2027-03-27", end: "2027-03-29" }, "2027-03-20")).toEqual({ min: 7, max: 9 });
+    });
+  });
+});
+
+describe("rangeUpperBound", () => {
+  describe("when a range ends on a date", () => {
+    it("should bound the read two days later at UTC midnight, past that date in every zone", () => {
+      expect(rangeUpperBound({ start: "2026-12-30", end: "2026-12-31" })).toBe("2027-01-02T00:00:00.000Z");
+    });
+  });
+});
+
+describe("when a range's days are bucketed", () => {
+  // 2099-06-01 12:00 UTC; the range is 06-03 to 06-04.
+  const NOW = Date.parse("2099-06-01T12:00:00Z");
+  const today = dayKey(NOW, "UTC");
+  const range = readDateRange(new URLSearchParams("from=2099-06-03&to=2099-06-04"), today)!;
+  const bounds = dayBounds(range, today);
+  const days = visibleDays(NOW, "UTC", bounds.min, bounds.max - bounds.min + 1).map(({ key }) => key);
+  const ids = (events: Parameters<typeof bucketByDay>[0], zone: "UTC" | "America/New_York" = "UTC") =>
+    bucketByDay(events, days, NOW, zone).map((day) => day.map(({ event, start }) => `${event.id}@${start.slice(11, 16)}`));
+
+  it("should show exactly the range's days", () => {
+    expect(days).toEqual(["2099-06-03", "2099-06-04"]);
+  });
+
+  describe("and a recurring event's next occurrence is before the range", () => {
+    it("should show its later occurrences on their days and nothing outside the range", () => {
+      const daily = eventRecord({
+        id: "daily",
+        recurrent: true,
+        next_start_at: "2099-06-01T18:00:00Z",
+        recurrent_dates: ["2099-06-01T18:00:00Z", "2099-06-02T18:00:00Z", "2099-06-03T18:00:00Z", "2099-06-04T18:00:00Z", "2099-06-05T18:00:00Z"],
+      });
+      expect(ids([daily])).toEqual([["daily@18:00"], ["daily@18:00"]]);
+    });
+  });
+
+  describe("and a recurring event has more future dates than the record carries", () => {
+    it("should show only the dates the record lists, as the API projects at most ten", () => {
+      const daily = eventRecord({ id: "far", recurrent: true, recurrent_dates: ["2099-06-03T18:00:00Z"] });
+      expect(ids([daily])).toEqual([["far@18:00"], []]);
+    });
+  });
+
+  describe("and an event crosses midnight into the range's first day", () => {
+    it("should stay on its start day, outside the range", () => {
+      const late = eventRecord({
+        id: "late",
+        start_at: "2099-06-02T23:00:00Z",
+        next_start_at: "2099-06-02T23:00:00Z",
+        finish_at: "2099-06-03T02:00:00Z",
+        next_finish_at: "2099-06-03T02:00:00Z",
+        duration: 3 * 3_600_000,
+      });
+      expect(ids([late])).toEqual([[], []]);
+    });
+  });
+
+  describe("and an event starts on the range's last day late in the viewer's evening", () => {
+    it("should count the viewer's calendar day, not the UTC one", () => {
+      // 06-05 02:00 UTC is 06-04 22:00 in New York: inside the range there, outside it in UTC.
+      const evening = eventRecord({
+        id: "evening",
+        start_at: "2099-06-05T02:00:00Z",
+        next_start_at: "2099-06-05T02:00:00Z",
+        finish_at: "2099-06-05T03:00:00Z",
+        next_finish_at: "2099-06-05T03:00:00Z",
+        duration: 3_600_000,
+      });
+      expect(ids([evening])).toEqual([[], []]);
+      expect(ids([evening], "America/New_York")).toEqual([[], ["evening@02:00"]]);
+    });
+  });
+
+  describe("and no event falls in the range", () => {
+    it("should leave every day empty", () => {
+      expect(ids([eventRecord({ id: "before" })])).toEqual([[], []]);
+    });
+  });
+});

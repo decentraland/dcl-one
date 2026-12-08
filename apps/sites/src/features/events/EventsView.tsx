@@ -52,8 +52,8 @@ import {
   calendarHref,
   closedHref,
   DAY_PARAM,
+  dayKey,
   EVENTS_PATH,
-  MAX_DAY_OFFSET,
   dayFullLabel,
   dayLabel,
   eventCreator,
@@ -77,6 +77,7 @@ import {
   visibleDays,
   type Target,
 } from "./view";
+import { dayBounds, rangeUpperBound, readDateRange } from "./date-range";
 
 const STORY: StoryId = "admin/whats-on";
 const LEARN_MORE_PATH = "/blog/about-decentraland/how-to-make-and-run-an-event-in-decentraland";
@@ -140,7 +141,10 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
 
   const live = useQuery({ ...liveNowQuery(), refetchInterval: LIVE_NOW_REFRESH_MS });
   const upcoming = useQuery(upcomingQuery());
-  const calendar = useQuery(calendarQuery());
+  // A `?from=&to=` range is fitted to the viewer's today: UTC's on the server render, the zone's after hydration.
+  const today = dayKey(now, zone);
+  const range = readDateRange(params, today);
+  const calendar = useQuery(calendarQuery(range ? rangeUpperBound(range) : undefined));
 
   const eventId = readEventId(params);
   const placeTargetParam = eventId ? null : readPlaceTarget(params);
@@ -175,9 +179,11 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     if (missing) close();
   }, [missing, close]);
 
-  // All Events: the visible days and their occurrences.
-  const offset = readDayOffset(params);
-  const days = useMemo(() => visibleDays(now, zone, offset, columns), [now, zone, offset, columns]);
+  // All Events: the visible days and their occurrences, inside the range when the URL names one.
+  const bounds = dayBounds(range, today);
+  const offset = Math.min(bounds.max, Math.max(bounds.min, readDayOffset(params)));
+  const dayCount = Math.min(columns, bounds.max - offset + 1);
+  const days = useMemo(() => visibleDays(now, zone, offset, dayCount), [now, zone, offset, dayCount]);
   const buckets = useMemo(
     () =>
       bucketByDay(
@@ -308,8 +314,11 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
 
   const myCards = useMemo(
     () =>
-      identity && mine.events ? myEventCards(mine.events, { signer: identity.signer, now, zone, pageOrigin, profiles, locale }) : [],
-    [identity, mine.events, now, zone, pageOrigin, profiles, locale],
+      identity && mine.events
+        ? myEventCards(mine.events, { signer: identity.signer, now, zone, pageOrigin, profiles, locale, range })
+        : [],
+    // The range is read from the URL on every render: its bounds, not its object, are the dependency.
+    [identity, mine.events, now, zone, pageOrigin, profiles, locale, range?.start, range?.end],
   );
 
   const calendarStatus = calendar.data ? "ready" : calendar.isError || initial?.unavailable ? "unavailable" : "loading";
@@ -353,10 +362,10 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         id={ALL_EVENTS_ID}
         days={allDays}
         layout={columns === 1 ? "list" : "columns"}
-        canGoBack={offset > 0}
-        canGoForward={offset < MAX_DAY_OFFSET}
-        onPrevious={() => setDayOffset(Math.max(0, offset - columns))}
-        onNext={() => setDayOffset(Math.min(MAX_DAY_OFFSET, offset + columns))}
+        canGoBack={offset > bounds.min}
+        canGoForward={offset + dayCount - 1 < bounds.max}
+        onPrevious={() => setDayOffset(Math.max(bounds.min, offset - columns))}
+        onNext={() => setDayOffset(Math.min(bounds.max, offset + columns))}
         views={
           identity
             ? {

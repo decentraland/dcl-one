@@ -8,7 +8,8 @@ import {
 } from "@/data/lib/catalyst/places/event-management";
 import type { CreatorProfiles } from "@/data/lib/catalyst/social/creator-profiles";
 import type { Zone } from "../components/event-schedule";
-import { eventCreator, eventImage, relativeStart } from "./view";
+import type { DateRange } from "./date-range";
+import { dayKey, eventCreator, eventImage, relativeStart } from "./view";
 
 /**
  * The member's own read, every page of it, under `["private", account, "events", "mine"]`: sign-out and
@@ -23,11 +24,20 @@ export function myEventsQuery(identity: AuthIdentity | null) {
 
 /**
  * Source's My Events: the member's own events that have not ended, in review or not, soonest first. A
- * recurring event counts by its next occurrence.
+ * recurring event counts by its next occurrence. With a date range, only the events whose next occurrence
+ * starts on one of its days (in the viewer's zone).
  */
 export function myEventCards(
   events: readonly ManagedEvent[],
-  ctx: { signer: string; now: number; zone: Zone; pageOrigin: string; profiles: CreatorProfiles; locale: EventsLocale },
+  ctx: {
+    signer: string;
+    now: number;
+    zone: Zone;
+    pageOrigin: string;
+    profiles: CreatorProfiles;
+    locale: EventsLocale;
+    range?: DateRange | null;
+  },
 ): MyEventCardProps[] {
   const owner = ctx.signer.toLowerCase();
   return events
@@ -37,6 +47,11 @@ export function myEventCards(
       return { event, start: start ?? "", finish: finish ?? "" };
     })
     .filter(({ start, finish }) => Number.isFinite(Date.parse(start)) && Date.parse(finish) >= ctx.now)
+    .filter(({ start }) => {
+      if (!ctx.range) return true;
+      const day = dayKey(Date.parse(start), ctx.zone);
+      return day >= ctx.range.start && day <= ctx.range.end;
+    })
     .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
     .map(({ event, start }) => ({
       id: event.id,

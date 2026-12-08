@@ -16,6 +16,8 @@ const UPCOMING_LIMIT = 10;
 const UPCOMING_WINDOW_MS = 24 * 60 * 60_000;
 /** The source's All Events window: every active event, bucketed by day on the client. */
 export const CALENDAR_LIMIT = 200;
+/** A dated calendar read pages up to this many pages of CALENDAR_LIMIT events. */
+export const CALENDAR_MAX_PAGES = 5;
 /** Minimum reported players for an event to join Live Now. */
 export const DEFAULT_MIN_USERS = 5;
 
@@ -26,7 +28,8 @@ export const eventsPageKeys = {
   all: ["events"] as const,
   live: () => ["events", "live"] as const,
   upcoming: () => ["events", "upcoming"] as const,
-  calendar: () => ["events", "calendar"] as const,
+  /** `before`: the dated read's exclusive upper bound; the undated read keeps its original key. */
+  calendar: (before?: string) => (before ? (["events", "calendar", before] as const) : (["events", "calendar"] as const)),
   detail: (id: string) => ["events", "detail", id] as const,
   place: (target: PlaceTarget) =>
     ["events", "place", "world" in target ? `world:${target.world}` : `position:${target.position.join(",")}`] as const,
@@ -71,9 +74,26 @@ export async function fetchUpcoming(opts: GetOptions = {}, now = Date.now()): Pr
   return data.filter((event) => isPublic(event) && !event.live);
 }
 
-export async function fetchCalendar(opts: GetOptions = {}): Promise<Event[]> {
-  const { data } = await fetchEvents({ list: "active", limit: CALENDAR_LIMIT }, opts);
-  return data.filter(isPublic);
+/**
+ * Without a bound, the first CALENDAR_LIMIT active events, as source. With `before` (an instant), every
+ * active event whose next occurrence starts before it: the API answers a bare list with no total, so pages
+ * are read until a short one, at most CALENDAR_MAX_PAGES. Rows a shifting page repeats are kept once.
+ */
+export async function fetchCalendar(opts: GetOptions = {}, before?: string): Promise<Event[]> {
+  if (!before) {
+    const { data } = await fetchEvents({ list: "active", limit: CALENDAR_LIMIT }, opts);
+    return data.filter(isPublic);
+  }
+  const seen = new Map<string, Event>();
+  for (let page = 0; page < CALENDAR_MAX_PAGES; page++) {
+    const { data, received } = await fetchEvents(
+      { list: "active", to: before, limit: CALENDAR_LIMIT, offset: page * CALENDAR_LIMIT },
+      opts,
+    );
+    for (const event of data) if (!seen.has(event.id)) seen.set(event.id, event);
+    if ((received ?? data.length) < CALENDAR_LIMIT) break;
+  }
+  return [...seen.values()].filter(isPublic);
 }
 
 /** Null when the events service does not know the id; an outage throws. */
@@ -139,11 +159,11 @@ export const upcomingQuery = () =>
     queryFn: ({ signal }) => fetchUpcoming({ signal }),
   });
 
-export const calendarQuery = () =>
+export const calendarQuery = (before?: string) =>
   queryOptions({
-    queryKey: eventsPageKeys.calendar(),
+    queryKey: eventsPageKeys.calendar(before),
     staleTime: EVENTS_PAGE_STALE_MS,
-    queryFn: ({ signal }) => fetchCalendar({ signal }),
+    queryFn: ({ signal }) => fetchCalendar({ signal }, before),
   });
 
 export const eventDetailQuery = (id: string) =>

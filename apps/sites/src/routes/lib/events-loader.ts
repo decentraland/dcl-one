@@ -16,7 +16,8 @@ import {
   type PageDefaults,
 } from "@/core/lib/telemetry/page-loader";
 import { detectPlatform } from "@/features/download/options";
-import { TAB_PARAM } from "@/features/events/view";
+import { dayKey, TAB_PARAM } from "@/features/events/view";
+import { rangeUpperBound, readDateRange } from "@/features/events/date-range";
 
 /** The /events loader, outside the route module so its server-rendering tests run it in a browser environment too. */
 
@@ -45,11 +46,13 @@ export async function loadEventsPage(
   });
   const eventId = readEventId(url.searchParams);
   const place = eventId ? null : readPlaceTarget(url.searchParams);
+  // The server renders UTC, so a range is fitted to UTC's today; its read's key does not depend on the zone.
+  const range = readDateRange(url.searchParams, dayKey(now, "UTC"));
   // A visitor who leaves stops the page's upstream reads: cancelling aborts each query's own signal.
   const stop = () => void client.cancelQueries();
   request.signal.addEventListener("abort", stop, { once: true });
   const [calendar] = await Promise.allSettled([
-    client.fetchQuery(calendarQuery()),
+    client.fetchQuery(calendarQuery(range ? rangeUpperBound(range) : undefined)),
     client.prefetchQuery(liveNowQuery()),
     client.prefetchQuery(upcomingQuery()),
     eventId ? client.prefetchQuery(eventDetailQuery(eventId)) : null,

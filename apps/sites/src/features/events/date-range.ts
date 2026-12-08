@@ -1,0 +1,60 @@
+import { MAX_DAY_OFFSET } from "./view";
+
+/**
+ * The /events date range: `?from=YYYY-MM-DD&to=YYYY-MM-DD`, calendar dates in the viewer's zone, both
+ * inclusive. `?day=` stays the pager's position inside it. The page offers no control for it yet: a link
+ * names it.
+ */
+export const FROM_PARAM = "from";
+export const TO_PARAM = "to";
+
+/** Two calendar dates as YYYY-MM-DD, both included. */
+export type DateRange = { start: string; end: string };
+
+const DAY_MS = 86_400_000;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** A real calendar date as YYYY-MM-DD, or null ("2026-02-30" is not one). */
+function calendarDate(value: string | null): string | null {
+  if (!value || !DATE_RE.test(value)) return null;
+  const at = Date.parse(`${value}T00:00:00Z`);
+  return Number.isNaN(at) || new Date(at).toISOString().slice(0, 10) !== value ? null : value;
+}
+
+export function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+}
+
+/** Whole days from `from` to `to` (negative when `to` is earlier). */
+export function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
+}
+
+/**
+ * The range a URL asks for, fitted to the days the page offers (today to a year ahead): a start before
+ * today becomes today, an end past the last day becomes the last day. Null when either bound is missing
+ * or not a calendar date, when the start is after the end, or when the whole range is already over.
+ */
+export function readDateRange(params: URLSearchParams, today: string): DateRange | null {
+  const from = calendarDate(params.get(FROM_PARAM));
+  const to = calendarDate(params.get(TO_PARAM));
+  if (!from || !to || from > to || to < today) return null;
+  const last = addDays(today, MAX_DAY_OFFSET);
+  if (from > last) return null;
+  return { start: from < today ? today : from, end: to > last ? last : to };
+}
+
+/** The pager's bounds, in whole days after today: the range's, else the page's whole year. */
+export function dayBounds(range: DateRange | null, today: string): { min: number; max: number } {
+  return range ? { min: daysBetween(today, range.start), max: daysBetween(today, range.end) } : { min: 0, max: MAX_DAY_OFFSET };
+}
+
+/**
+ * The exclusive upper bound sent to the events API for a range: two days after its last date at UTC
+ * midnight, past that date's end in every zone, so the key does not depend on the viewer's zone. The API
+ * compares it with each event's next start, and every later occurrence starts after that, so no event
+ * with an occurrence in the range is left out. A lower bound would drop recurring and running events.
+ */
+export function rangeUpperBound(range: DateRange): string {
+  return `${addDays(range.end, 2)}T00:00:00.000Z`;
+}
