@@ -1110,7 +1110,8 @@ class DevTest(unittest.TestCase):
         self.assertIn('Copying the 2 base wearables', out.getvalue())
 
     def test_a_base_wearables_warm_up_that_fails_only_warns(self):
-        with patch.object(dev.urllib.request, 'urlopen', side_effect=OSError('down')), \
+        malformed = contextlib.nullcontext(io.BytesIO(b'{"wearables": null}'))
+        with patch.object(dev.urllib.request, 'urlopen', return_value=malformed), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             dev.warm_base_wearables({**self.config, 'profile': 'testnet'})
         self.assertIn('Could not warm the base wearables', out.getvalue())

@@ -94,7 +94,8 @@ the curation queue from that copy and the collections index's curations.
   collections mirror. Until its first complete pass, listings and bodies
   answer 503; once a pass is more than 30 minutes old, saves, deletes, a
   publish and the reads that decide access by chain state answer 503, except
-  an owner's read of its own draft and of its items.
+  a read by id of a draft the copy can't change, and of its items, by its
+  owner or its third-party provider's manager.
 - The shop's committee index on the same node
   (`MARKETPLACE_COMMITTEE_INDEX_ENABLED` on unless turned off, and off under
   the `island` and `journey` postures, with a Polygon

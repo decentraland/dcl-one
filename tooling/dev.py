@@ -1618,24 +1618,21 @@ def warm_base_wearables(config):
     background within a few minutes. Best effort: a failure only warns."""
     try:
         source = runtime_env(config, refuse_exposed_relayer=False).get('SYNC_SOURCE', '')
-    except (RuntimeError, OSError, KeyError, ValueError):
-        return
-    peer = source.split(',')[0].strip().removesuffix('/content')
-    if not peer:
-        return
-    try:
+        peer = source.split(',')[0].strip().removesuffix('/content')
+        if not peer:
+            return
         # The peers refuse urllib's default user agent.
         listing = urllib.request.Request(
             f'{peer}/lambdas/collections/wearables?collectionId={BASE_AVATARS_COLLECTION}',
             headers={'user-agent': 'dcl-one-dev'})
-        with urllib.request.urlopen(listing, timeout=20) as response:
+        with urllib.request.urlopen(listing, timeout=10) as response:
             pointers = [wearable['id'] for wearable in json.load(response)['wearables']]
         local = urllib.request.Request(
             f"http://127.0.0.1:{config['port']}/content/entities/active",
             data=json.dumps({'pointers': pointers}).encode(), headers={'content-type': 'application/json'})
-        with urllib.request.urlopen(local, timeout=30) as response:
+        with urllib.request.urlopen(local, timeout=10) as response:
             held = len(json.load(response))
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError) as error:
+    except Exception as error:  # noqa: BLE001 - best effort against a third-party peer; never fails startup.
         print(f'Could not warm the base wearables ({error}); /create lists none until they are read.')
         return
     if held < len(pointers):
