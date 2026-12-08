@@ -1186,11 +1186,8 @@ Invariants:
   is configuration.
 
 The table, its index and the sequence `ops.imposter_bake_claims` arrive
-through the additive object pass, also on a database that already holds the
-table (`services/catalyst/db/tests/imposter_bakes_upgrade.rs`). Step
-`0132_imposter_bake_class` adds `rebake` (default false) to such a
-table and drops `imposter_bakes_open_idx` where a database has it; no
-reset.
+through the additive object pass
+(`services/catalyst/db/tests/imposter_bakes_upgrade.rs`); no reset.
 
 ## Remote content deny lists
 

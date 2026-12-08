@@ -197,9 +197,7 @@ manifests, which their producer rewrites in place, are mutable files on the
 mount that the ledger does not record ([Manifests](#manifests)). The
 statements, indexes and workloads are in [DATABASE.md](../../DATABASE.md),
 "File publication ledger workload" and "Imposter bake queue workload". The
-tables and their sequences arrive through the additive object pass. Step
-`0132_imposter_bake_class` adds the bake queue's `rebake` to a table that
-already exists.
+tables and their sequences arrive through the additive object pass.
 [Ledger and store](../../services/catalyst/explore/src/publication.rs) ·
 [Asset-bundle route](../../services/catalyst/explore/src/api/ab_cdn.rs) ·
 [Imposter routes](../../services/catalyst/explore/src/imposters/mod.rs) ·
@@ -609,7 +607,7 @@ under `GITHUB_ACTIONS`. Sub-rules that no test asserts are listed under
 | A refusal outlives a change of lease holder | `a_refused_tile_stays_refused_after_a_lease_takeover` |
 | Bake row sweep: deletes rows past their use, requeues an abandoned `baking` row | `the_sweep_deletes_only_rows_past_their_use`, `the_memory_sweep_queues_an_abandoned_bake_again` |
 | The ledger refuses a digest without a size and a size without a digest | `the_ledger_refuses_a_digest_or_a_size_alone` |
-| Schema steps and the object pass reach one layout | `a_database_without_the_bake_queue_gets_it_from_the_object_pass`, `a_bake_queue_without_the_claims_sequence_gets_it_and_keeps_its_rows`, `a_bake_queue_without_the_class_gets_it_from_the_step`, `a_fresh_database_already_has_the_bake_queue` |
+| The bake queue arrives through the object pass | `a_database_without_the_bake_queue_gets_it_from_the_object_pass`, `a_fresh_database_already_has_the_bake_queue` |
 | A miss on a replica without a baker is baked by the lease holder | `a_replica_miss_is_baked_by_the_leased_baker`, `a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by_both`, `a_tile_one_process_bakes_another_serves` |
 | Strict confinement keeps the renderer's writes in its job | `a_confined_bake_writes_only_inside_its_job` (runs only with `GENERATOR_WORK_TEST_PROTECTED_DIR` set), `strict_bake_refuses_implicit_work_or_display_wrapper` |
 | A blob stays stored while a body of it is streamed: a collection on another process keeps it, the client reads every byte, and the pin goes when the body ends or is dropped | `a_collection_on_another_process_leaves_a_blob_being_streamed`, `a_dropped_body_lets_its_pin_expire`, `a_download_on_one_process_outlives_a_collection_on_the_other`, `a_large_file_is_streamed_under_a_pin_of_its_tree`, `a_file_past_the_longest_window_is_streamed_under_a_pin` |
