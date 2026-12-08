@@ -1293,3 +1293,93 @@ async fn a_process_without_sync_drains_only_without_a_sync_leader() {
     drop(leader);
     db.drop().await;
 }
+
+/// One pass of the repair of older rows, walked two rows a chunk, run as a job
+/// with `tick` as the refresh interval; the pending gauge set to 7 before it.
+/// Returns the gauge once the pass is over, and the older rows it checked.
+async fn pending_gauge_after_a_repair_pass(db: &Db, tick: Duration) -> (Option<f64>, f64) {
+    use crate::jobs::Jobs;
+    for key in [DELETER_REPAIR_KEY, OLDER_ROWS_W0_KEY, OLDER_ROWS_CURSOR_KEY] {
+        sqlx::query("DELETE FROM content.system_properties WHERE key = $1")
+            .bind(key)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    let (_metrics, handle) = crate::sync::metrics::local_recorder();
+    crate::metrics::DELETER_PENDING.handle([]).set(7.0);
+    let drain = DeleterDrain::new(db.pool.clone()).with_caps(2, 1_000);
+    let mut schedule = Schedule::new(&LoopSettings {
+        tick,
+        older_rows_after: Duration::ZERO,
+    });
+    let (done_tx, done) = tokio::sync::oneshot::channel();
+    let jobs = Jobs::new();
+    jobs.spawn("deleter-drain", move |ctx| async move {
+        let pass = drain_pass(&ctx, &drain, &mut schedule, None).await;
+        done_tx.send(pass.map_err(|e| e.to_string())).unwrap();
+        Ok(())
+    });
+    assert_eq!(done.await.unwrap(), Ok(true));
+    assert!(
+        repair_done(&db.pool).await.unwrap(),
+        "the pass ran the repair"
+    );
+    jobs.shutdown(Duration::from_secs(5)).await;
+    let rendered = handle.render();
+    (
+        crate::sync::metrics::sample(&rendered, "content_deleter_pending_rows"),
+        crate::sync::metrics::sample(
+            &rendered,
+            "content_deleter_checked_total{source=\"older_rows\"}",
+        )
+        .unwrap_or(0.0),
+    )
+}
+
+#[tokio::test]
+async fn a_long_pass_exports_the_queue_gauges_once_per_tick() {
+    let Some(db) = Db::new().await else {
+        return;
+    };
+    let rows: Vec<Row> = (0..10)
+        .flat_map(|i| {
+            let p = format!("{i},0");
+            [
+                row("scene", &format!("bafyold{i}"), 1_000.0, &[&p]),
+                row("scene", &format!("bafynew{i}"), 2_000.0, &[&p]),
+            ]
+        })
+        .collect();
+    load(&db.pool, &rows, &[]).await;
+    sqlx::query("DELETE FROM content.deleter_pending")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    // Chunks of at most two rows, none as long as the tick: the pass leaves
+    // the gauge to its caller.
+    let (gauge, checked) = pending_gauge_after_a_repair_pass(&db, Duration::from_secs(3_600)).await;
+    assert!(
+        checked >= 4.0,
+        "the repair walked {checked} rows: one chunk"
+    );
+    assert_eq!(
+        gauge,
+        Some(7.0),
+        "a pass shorter than a tick exported the gauge"
+    );
+    // A tick shorter than a chunk: the pass exports the queue's depth (0)
+    // while it runs, though no caller reported it.
+    let (gauge, checked) = pending_gauge_after_a_repair_pass(&db, Duration::from_millis(1)).await;
+    assert!(
+        checked >= 4.0,
+        "the repair walked {checked} rows: one chunk"
+    );
+    assert_eq!(
+        gauge,
+        Some(0.0),
+        "a pass longer than a tick left the gauge as it found it"
+    );
+    db.drop().await;
+}

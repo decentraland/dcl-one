@@ -2869,8 +2869,10 @@ inserted active. That is about 2,000 rows a day, deleted by the drain.
   left active;
 - `content_deleter_pending_rows` and
   `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
-  process draining it before and after every pass. They are `NaN` in a
-  process that does not drain.
+  process draining it before and after every pass, and once per tick during
+  a pass that runs longer (the repair of older rows runs for about 45 minutes
+  on dev, and before this the gauges kept their value from before the pass
+  for all of it). They are `NaN` in a process that does not drain.
 
 **Job progress** (`deleter-drain`):
 - each chunk shows "queue: last chunk R rows, D dirty keys, E extra keys,
@@ -2880,24 +2882,29 @@ inserted active. That is about 2,000 rows a day, deleted by the drain.
 - a process without a sync worker shows "skipped: a sync leader holds the
   sync lease", or "drained while no sync leader held the sync lease".
 
-**Alert.** The queue's oldest entry is more than 10 minutes old, and no chunk
-was read for 10 minutes. The age alone would fire while a bootstrapping node
-works through its queue. The alert is silent while no process drains, because
-the gauges are `NaN` then: a leader that never finishes its bootstrap (the
-sync status stays `Bootstrapping`), or a rollback to a binary without the
-drain.
+**Alert.** The queue's oldest entry is more than 10 minutes old, and no queue
+chunk was read for 10 minutes. The age alone would fire while a bootstrapping
+node works through its queue. Only `source="queue"` counts: the repair's
+chunks run between queue chunks, so counting them would keep the alert silent
+for a stuck queue during a repair. The alert is silent while no process
+drains, because the gauges are `NaN` then: a leader that never finishes its
+bootstrap (the sync status stays `Bootstrapping`), or a rollback to a binary
+without the drain.
 
 ```yaml
 - alert: ContentDeleterQueueStuck
   expr: |
     (content_deleter_pending_oldest_age_seconds{job="catalyst-serve"} > 600)
     unless on(instance)
-    (sum by (instance) (increase(content_deleter_checked_total{job="catalyst-serve"}[10m])) > 0)
+    (sum by (instance) (increase(content_deleter_checked_total{job="catalyst-serve", source="queue"}[10m])) > 0)
   for: 10m
   labels: {severity: warning}
   annotations:
-    summary: 'The deleter queue on {{ $labels.instance }} has an entry over 10 minutes old and no chunk was read for 10 minutes'
+    summary: 'The deleter queue on {{ $labels.instance }} has an entry over 10 minutes old and no queue chunk was read for 10 minutes'
 ```
+
+No deployment loads this rule yet: it is written here for whoever wires the
+nodes' alerting.
 
 **After the deploy, on dev:**
 - The migrate log creates both triggers (`trigger created`) and reports how
@@ -2924,6 +2931,23 @@ drain.
   scan on `content.deployments`, and the chain read's mean is under 0.8 s.
 - The slow first calls after a deploy no longer line up with a whole-table
   pass.
+
+**The gauges during a long pass (2026-12-08).** On dev, the deploy above ran
+the repair of older rows as one pass of about 45 minutes (1.9M ids at
+40–50k ids a minute). From its start, `content_deleter_pending_rows` read 7 and
+`content_deleter_pending_oldest_age_seconds` 53.4, the values from before the
+pass, while the table held 0: queue chunks still ran between the repair's,
+but nothing exported the gauges until the pass ended. The alert's `unless`
+counted the repair's chunks, so a stuck queue could not fire it either. Now
+the pass exports the gauges once per tick and the alert counts queue chunks
+only. The refresh shows only during a long pass. Dev's repair is done by the
+time this deploys, so the check waits for production's first repair (or any
+database whose marker is below 3), or a long catch-up pass, such as a node
+bootstrapping from empty that drains its queue:
+- the pending gauges change during the pass, at most a tick apart, and
+  follow `SELECT count(*) FROM content.deleter_pending`;
+- during a repair, `content_deleter_pending_oldest_age_seconds` stays near 0
+  while the queue drains between repair chunks.
 
 ## Items grid winners from the stored offers (2026-12-07)
 

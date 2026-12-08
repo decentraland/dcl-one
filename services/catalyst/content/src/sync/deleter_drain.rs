@@ -490,10 +490,12 @@ impl Default for LoopSettings {
     }
 }
 
-/// When the repair of older rows may start, and whether it is done.
+/// When the repair of older rows may start, whether it is done, and how often
+/// a pass exports the queue's gauges while it runs.
 pub struct Schedule {
     older_rows_at: Instant,
     older_rows_done: bool,
+    report_every: Duration,
 }
 
 impl Schedule {
@@ -501,6 +503,7 @@ impl Schedule {
         Self {
             older_rows_at: Instant::now() + settings.older_rows_after,
             older_rows_done: false,
+            report_every: settings.tick,
         }
     }
 }
@@ -510,6 +513,11 @@ impl Schedule {
 /// waits as long as the chunk took, so it uses at most half of a connection's
 /// time. Returns false once cancelled. A database error ends the pass: the
 /// caller tries again at its next tick.
+///
+/// The caller exports the queue's gauges before and after a pass; a pass
+/// that runs longer than a tick (the repair of older rows runs for many
+/// minutes) exports them again once per tick, so they are never older than a
+/// tick and a chunk.
 pub async fn drain_pass(
     ctx: &JobContext,
     drain: &DeleterDrain,
@@ -517,12 +525,17 @@ pub async fn drain_pass(
     budget: Option<Duration>,
 ) -> Result<bool, sqlx::Error> {
     let mut worked = Duration::ZERO;
+    let mut reported = Instant::now();
     loop {
         if ctx.is_cancelled() {
             return Ok(false);
         }
         if budget.is_some_and(|budget| worked >= budget) {
             return Ok(true);
+        }
+        if reported.elapsed() >= schedule.report_every {
+            report_queue(drain).await;
+            reported = Instant::now();
         }
         let older_rows = !schedule.older_rows_done && Instant::now() >= schedule.older_rows_at;
         let started = Instant::now();
