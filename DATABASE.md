@@ -8985,7 +8985,7 @@ builder (`market::items::build_items_query`).
     with its type. One key probe per stored item order goes to
     `shop.trade_assets`.
     - **Warm:** on the development deployment (2026-12-07), 4,831 offers in
-      293 pages, 685 of them item orders: 3,028 buffers, 7 ms, custom and
+      298 pages, 685 of them item orders: 3,028 buffers, 7 ms, custom and
       generic plans alike. The probe's rows span 160 heap pages.
     - **Cold:** at most the 298-page scan plus about 845 random pages (the
       probe's 160 heap pages and its index leaves), about 0.3 s.
@@ -8999,6 +8999,13 @@ builder (`market::items::build_items_query`).
       winners (24,446 buffers, 59 ms warm). Cold, with the grouped reads
       serving from the offers too, nothing keeps those pages cached: about
       1.5–1.75 s.
+    - **The gate** runs first on every read the switch serves, and a read
+      it sends live pays it and then the live winners. Its budgets
+      (`JOURNAL_SCAN`, `GATE_BUDGET`, `DIRTY_KEYS`, `DIRTY_ROWS`,
+      `MAP_ROWS`) bound it, and each mapping arm reads by an index: 27
+      buffers and about 1 ms with empty journals, at most 168 buffers and
+      1.5 ms at the budgets (2026-12-08), so at most about 55 ms cold.
+      Planning takes about 4.5 ms custom and 0.08 ms generic.
 
 Workload of `items_served_idx (search_is_collection_approved, network,
 chain_id, testnet_verified)`:
@@ -12288,8 +12295,9 @@ repeated on one connection is planned generically from its sixth run: that
 plan took 1.0 s for the 78 ms page and 1.3 to 1.6 s for the price-sorted one.
 
 An owner's read that looks each candidate's orders up (`isOnSale=false`,
-page and total, or a sort by price or listing time without `isOnSale`)
-reads the owner's listings once. `owner_v3`, a MATERIALIZED CTE, holds the
+page and total; a sort by price or listing time without `isOnSale`; and the
+on-sale read of an owner of at most 1,000 tokens on Polygon, whose
+candidates are the owner's own tokens) reads the owner's listings once. `owner_v3`, a MATERIALIZED CTE, holds the
 tokens of the unexpired NFT orders the owner signed: `shop.trades` by
 signer, each trade's sent token looked up by its trade
 (`idx_trade_assets_trade`; `OFFSET 0` keeps the lookup per trade, which a
@@ -12299,9 +12307,11 @@ of expired listings). Each candidate's listing lookup is gated by
 a one-time filter over a hashed subplan: a token of the owner's outside the
 set skips the lookup. Every `unified_trades` row, composed live or copied
 into the listing legs, takes its signer, kind, expiry, network, contract
-and token from one such trade and its sent asset, and trades are only
-inserted, so the set holds every key the lookup can find for a candidate
-the owner holds; a candidate held by another wallet (a lessor's LAND, held
+and token from one such trade and its sent asset as they stand: a trade
+inserted, updated or deleted since the legs were built is marked in
+`shop.trade_listing_dirty` by the `trades_listing_*` triggers and read live
+from `shop.trades`, never from its copy. So the set holds every key the
+lookup can find for a candidate the owner holds; a candidate held by another wallet (a lessor's LAND, held
 by the rentals venue) is looked up as before. The set is only read through
 `IN`: a MATERIALIZED CTE is estimated at one row, and joined it would drive
 a nested loop over the candidates. These reads also put `OFFSET 0` on the
@@ -12326,8 +12336,8 @@ and shared buffers):
 
 The generic plans match these within noise, except the 8,200-token owner's
 page (243 ms, 114 k: per-token work, no order lookup). The worst first load (total
-and page) of these owners over seven not-for-sale shapes went from 1.86 s
-to 0.41 s. The NAMEs page of the listings' signer went from 4 to 6–13 ms
+and page) of these owners over the six collection not-for-sale shapes went
+from 0.34–1.86 s to 0.10–0.41 s (custom plans; 0.17–0.44 s generic). The NAMEs page of the listings' signer went from 4 to 6–13 ms
 (`owner_v3` reads its 5,700 signed trades).
 `the_owner_gate_reads_what_the_per_candidate_lookup_reads` compares both
 forms row for row and
@@ -12346,13 +12356,15 @@ owner's took 0.25 s. The LAND leg is read as before: a lessor's page also
 reads there the parcels the rentals venue holds for it, which the owner
 filter would drop. The page statement is unnamed, so each request is
 planned for its owner: a generic plan takes any owner for about a hundred
-tokens and probes each token's item, latest sale and order in turn (1.9 to
-4.5 s for owners of 95,000 to 144,000 tokens). Planning takes about 6 ms.
+tokens and probes each token's item, latest sale and order in turn (about
+2.5 s and 3.8 to 4.6 s for owners of 95,000 and 144,000 tokens). Planning
+takes about 6 ms.
 With it, the pages of owners of 400 to 144,000 tokens took
 11 to 700 ms warm, with identical rows; the totals are unchanged. Measured
 in [METRICS.md](METRICS.md#my-items-all-2026-12-07).
-`an_owners_page_by_mint_or_name_reads_the_owners_tokens_first` checks which
-reads take it and that the LAND leg never does,
+`an_owners_page_by_mint_name_or_latest_sale_reads_the_owners_tokens_first`
+checks which reads take it, that they are those `reads_owner_first` names
+(the route's unnamed statements), and that the LAND leg never does,
 `an_owners_tokens_first_page_reads_the_same_rows` compares both forms row for
 row (a lessor's page, parcels, an estate, wearables, emotes and NAMEs) and
 that the page is never prepared, and
