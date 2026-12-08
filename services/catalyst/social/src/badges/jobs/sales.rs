@@ -14,6 +14,24 @@
 //!   relay still holds it; a row indexed without its transaction hash is
 //!   counted by its chain position).
 //!
+//! Only a paid purchase counts:
+//!
+//! - a mint whose `price` (what the store's `Bought` in the same
+//!   transaction charged for it) is above zero; a mint the index could not
+//!   pair with a `Bought` line has no price and does not count;
+//! - an accepted bid whose `price` is above zero;
+//! - a trade with at least one payment leg (`assetType` 1, ERC20, or 2,
+//!   USD-pegged MANA) of non-zero `value` on the side opposite its goods
+//!   (`received` when the signer sent the goods, `sent` when the signer
+//!   received them). The rule holds for the whole trade: when it pays, every
+//!   good it moves counts for that good's buyer, however many goods share
+//!   the payment;
+//! - a legacy order whose `amount` (the order's price) is above zero.
+//!
+//! A free one is passed like any other row (its cursor advances and it
+//! waits for its item as a paid one would) but credits nobody. Progress
+//! already earned is kept.
+//!
 //! An item's category is its mirrored `shop.items.item_type`. Each log table
 //! is read only up to the block its index has published (the publish marker
 //! on `shop.chain_cursor`, the shop's own readiness rule), from its own cursor
@@ -62,6 +80,8 @@ use crate::shared::collections::item_pass_after;
 /// never matters here: the badge sales read only Polygon's cursors
 /// (`network = 'matic'`).
 const ETHEREUM_CHAIN: i64 = 1;
+const ASSET_TYPE_ERC20: i64 = 1;
+const ASSET_TYPE_USD_PEGGED_MANA: i64 = 2;
 const ASSET_TYPE_ERC721: i64 = 3;
 const ASSET_TYPE_COLLECTION_ITEM: i64 = 4;
 const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
@@ -110,7 +130,8 @@ impl Log {
             Log::Sale => format!(
                 "SELECT e.block_number, e.log_index, e.block_time, e.buyer, e.tx_hash, \
                         NULL::jsonb AS assets, NULL::text AS caller, \
-                        CASE WHEN i.item_type IS NULL THEN '{{}}'::text[] ELSE ARRAY[i.item_type] END AS item_types \
+                        CASE WHEN i.item_type IS NULL THEN '{{}}'::text[] ELSE ARRAY[i.item_type] END AS item_types, \
+                        coalesce(e.price > 0, false) AS paid \
                  FROM shop.sale_event e \
                  LEFT JOIN shop.items i ON i.network = e.network AND i.contract_address = e.contract_address \
                    AND i.item_id = CASE WHEN e.kind = 'mint' THEN e.item_id ELSE div(e.token_id, {ITEM_SHIFT}) END \
@@ -120,7 +141,7 @@ impl Log {
             ),
             Log::Trade => {
                 "SELECT e.block_number, e.log_index, e.block_time, e.signer AS buyer, e.tx_hash, \
-                        e.assets, e.caller, '{}'::text[] AS item_types \
+                        e.assets, e.caller, '{}'::text[] AS item_types, true AS paid \
                  FROM shop.trade_event e \
                  WHERE e.network = 'matic' AND e.kind = 'traded' \
                    AND (e.block_number, e.log_index) > ($1, $2) AND e.block_number <= $3 \
@@ -140,7 +161,8 @@ impl Log {
                         ELSE e.to_address END AS buyer, \
                         coalesce(e.tx_hash, 'nft_event:matic:' || e.block_number || ':' || e.log_index) AS tx_hash, \
                         NULL::jsonb AS assets, NULL::text AS caller, \
-                        CASE WHEN i.item_type IS NULL THEN '{{}}'::text[] ELSE ARRAY[i.item_type] END AS item_types \
+                        CASE WHEN i.item_type IS NULL THEN '{{}}'::text[] ELSE ARRAY[i.item_type] END AS item_types, \
+                        coalesce(e.amount > 0, false) AS paid \
                  FROM shop.nft_event e \
                  LEFT JOIN shop.items i ON i.network = e.network AND i.contract_address = e.contract_address \
                    AND i.item_id = div(e.token_id, {ITEM_SHIFT}) \
@@ -162,6 +184,9 @@ struct Row {
     assets: Option<Value>,
     caller: Option<String>,
     item_types: Vec<String>,
+    /// The price of a mint, an accepted bid or an order is above zero; a
+    /// trade's payment is read from its `assets` ([`trade_paid`]).
+    paid: bool,
 }
 
 /// The badge a sold item's type counts for (`item-sold` `category`).
@@ -228,6 +253,32 @@ fn trade(row: &Row) -> Vec<(String, Good)> {
             Some((buyer, good))
         })
         .collect()
+}
+
+/// A Traded log pays for its goods: the side opposite them (the side
+/// [`trade`] does not take its goods from) holds an ERC20 or USD-pegged MANA
+/// leg whose `value` is not zero.
+fn trade_paid(row: &Row) -> bool {
+    let Some(assets) = row.assets.as_ref() else {
+        return false;
+    };
+    let payment = if side(assets, "sent").is_empty() {
+        "sent"
+    } else {
+        "received"
+    };
+    assets[payment].as_array().into_iter().flatten().any(|a| {
+        let kind = match &a["assetType"] {
+            Value::Number(n) => n.as_i64(),
+            Value::String(s) => s.parse().ok(),
+            _ => None,
+        };
+        let value = a["value"].as_str().unwrap_or("");
+        matches!(kind, Some(ASSET_TYPE_ERC20 | ASSET_TYPE_USD_PEGGED_MANA))
+            && !value.is_empty()
+            && value.bytes().all(|b| b.is_ascii_digit())
+            && value.bytes().any(|b| b != b'0')
+    })
 }
 
 /// The mirrored item types of Traded goods, by (contract, value).
@@ -399,7 +450,12 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
             Waited::Describe => {}
         }
         passed += 1;
-        if pass.too_old(at, now) {
+        let paid = if log == Log::Trade {
+            trade_paid(row)
+        } else {
+            row.paid
+        };
+        if !paid || pass.too_old(at, now) {
             continue;
         }
         for (buyer, types) in buys {
@@ -467,6 +523,7 @@ mod tests {
             assets: Some(assets),
             caller: Some(caller.into()),
             item_types: Vec::new(),
+            paid: true,
         }
     }
 
@@ -533,6 +590,40 @@ mod tests {
             trade(&bid),
             vec![("0xfriend".into(), (3, "0xc".into(), "77".into()))]
         );
+    }
+
+    #[test]
+    fn a_trade_pays_with_a_non_zero_payment_opposite_its_goods() {
+        let goods = json!([{"assetType": 4, "contractAddress": "0xc", "value": "2"}]);
+        let listing =
+            |received: Value| row("0xs", "0xb", json!({"sent": goods, "received": received}));
+        let bid = |sent: Value| row("0xb", "0xs", json!({"sent": sent, "received": goods}));
+        let mana = |v: &str| json!([{"assetType": 1, "contractAddress": "0xm", "value": v}]);
+        assert!(trade_paid(&listing(mana("5"))));
+        assert!(trade_paid(&bid(mana("5"))));
+        assert!(trade_paid(&listing(
+            json!([{"assetType": "2", "contractAddress": "0xm", "value": "100"}])
+        )));
+        assert!(trade_paid(&listing(json!([
+            {"assetType": 1, "contractAddress": "0xm", "value": "0"},
+            {"assetType": 1, "contractAddress": "0xn", "value": "3"}]))));
+        assert!(!trade_paid(&listing(mana("0"))));
+        assert!(!trade_paid(&listing(mana("000"))));
+        assert!(!trade_paid(&bid(mana("0"))));
+        assert!(!trade_paid(&listing(json!([]))));
+        // goods for goods: a swap pays nothing
+        assert!(!trade_paid(&listing(
+            json!([{"assetType": 3, "contractAddress": "0xc", "value": "7"}])
+        )));
+        // a payment on the goods' own side is not the price of the goods
+        let same_side = row(
+            "0xs",
+            "0xb",
+            json!({"sent": [{"assetType": 4, "contractAddress": "0xc", "value": "2"},
+                            {"assetType": 1, "contractAddress": "0xm", "value": "5"}],
+                   "received": []}),
+        );
+        assert!(!trade_paid(&same_side));
     }
 
     #[test]

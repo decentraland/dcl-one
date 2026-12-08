@@ -950,8 +950,8 @@ async fn sales_count_each_transaction_once_per_category() {
         (102, 0, 1, &tx2),
     ] {
         sqlx::query(
-            "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, item_id, buyer, tx_hash) \
-             VALUES ('matic', $1, $2, 1700000000, 'mint', $3, $3, 1, $4, $5, $6)",
+            "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, item_id, buyer, tx_hash, price) \
+             VALUES ('matic', $1, $2, 1700000000, 'mint', $3, $3, 1, $4, $5, $6, 1)",
         )
         .bind(block)
         .bind(log)
@@ -1122,8 +1122,9 @@ async fn nft_event(
     tx_hash: Option<&str>,
 ) {
     sqlx::query(
-        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, to_address, tx_hash) \
-         VALUES ('matic', $1, $2, 1700000000, $3, $4, $4, $5::numeric * 105312291668557186697918027683670432318895095400549111254310977536 + 1, $6, $7)",
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, to_address, tx_hash, amount) \
+         VALUES ('matic', $1, $2, 1700000000, $3, $4, $4, $5::numeric * 105312291668557186697918027683670432318895095400549111254310977536 + 1, $6, $7, \
+                 CASE WHEN $3 = 'order_successful' THEN 1 END)",
     )
     .bind(block)
     .bind(log)
@@ -1238,6 +1239,283 @@ async fn credits_manager_legacy_orders_credit_the_credits_user() {
     );
     assert_eq!(progress(&pool, credits_manager, "fashionista").await, None);
     assert_eq!(progress(&pool, friend.as_str(), "fashionista").await, None);
+}
+
+/// A `sale_event` row of `kind` (`mint` or `bid_accepted`) of `contract`'s
+/// item 1 to `buyer`, at `price` (NULL: a mint the index could not price).
+async fn priced_sale(
+    pool: &PgPool,
+    block: i64,
+    kind: &str,
+    contract: &str,
+    buyer: &str,
+    price: Option<i64>,
+    tx: char,
+) {
+    sqlx::query(
+        "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, item_id, bid_id, buyer, seller, price, tx_hash) \
+         VALUES ('matic', $1, 0, 1700000000, $2, $3, $3, 105312291668557186697918027683670432318895095400549111254310977536 + 1, \
+                 CASE WHEN $2 = 'mint' THEN 1 END, CASE WHEN $2 = 'mint' THEN NULL ELSE '0x' || repeat('b', 64) END, \
+                 $4, CASE WHEN $2 = 'mint' THEN NULL ELSE '0x' || repeat('5', 40) END, $5, $6)",
+    )
+    .bind(block)
+    .bind(kind)
+    .bind(contract)
+    .bind(buyer)
+    .bind(price)
+    .bind(format!("0x{}", tx.to_string().repeat(64)))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A Traded at `block` whose signer is `seller`, called by `caller`, moving `assets`.
+async fn trade_row(pool: &PgPool, block: i64, caller: &str, seller: &str, assets: Value, tx: char) {
+    sqlx::query(
+        "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, hashed_signature, signer, assets, tx_hash) \
+         VALUES ('matic', $1, 0, 1700000100, '0xm', 'traded', $2, '0xsig', $3, $4, $5)",
+    )
+    .bind(block)
+    .bind(caller)
+    .bind(seller)
+    .bind(assets)
+    .bind(format!("0x{}", tx.to_string().repeat(64)))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Free mints, unpriced mints and free accepted bids pass without a badge;
+/// a priced mint and a priced accepted bid count.
+#[tokio::test]
+async fn only_priced_mints_and_accepted_bids_count() {
+    let Some(pool) = private_pool("badges_sales_paid_mints").await else {
+        return;
+    };
+    let p = pass(&pool);
+    chain_ready(&pool, "sales", 100).await;
+    sales::batch(&p, Log::Sale).await.unwrap();
+    let c = contract();
+    item(&pool, &c, 1, "emote_v1", fresh_address().as_str()).await;
+    let (free_mint, unpriced, free_bid, minter, bidder) = (
+        fresh_address(),
+        fresh_address(),
+        fresh_address(),
+        fresh_address(),
+        fresh_address(),
+    );
+    priced_sale(&pool, 101, "mint", &c, free_mint.as_str(), Some(0), 'a').await;
+    priced_sale(&pool, 102, "mint", &c, unpriced.as_str(), None, 'b').await;
+    priced_sale(
+        &pool,
+        103,
+        "bid_accepted",
+        &c,
+        free_bid.as_str(),
+        Some(0),
+        'c',
+    )
+    .await;
+    priced_sale(&pool, 104, "mint", &c, minter.as_str(), Some(10), 'd').await;
+    priced_sale(
+        &pool,
+        105,
+        "bid_accepted",
+        &c,
+        bidder.as_str(),
+        Some(7),
+        'e',
+    )
+    .await;
+    chain_ready(&pool, "sales", 105).await;
+    assert_eq!(sales::batch(&p, Log::Sale).await.unwrap(), (5, false));
+    assert_eq!(cursor(&pool, Log::Sale.source()).await, Some((105, 0)));
+    for free in [&free_mint, &unpriced, &free_bid] {
+        assert_eq!(progress(&pool, free.as_str(), "emotionista").await, None);
+    }
+    for paid in [&minter, &bidder] {
+        assert_eq!(
+            progress(&pool, paid.as_str(), "emotionista")
+                .await
+                .unwrap()
+                .0,
+            1
+        );
+    }
+    // the free sales stay passed: a later batch reads nothing
+    assert_eq!(sales::batch(&p, Log::Sale).await.unwrap(), (0, false));
+}
+
+/// A trade with no non-zero payment opposite its goods passes without a
+/// badge; a priced one credits each good's beneficiary once per transaction.
+#[tokio::test]
+async fn only_priced_trades_count_once_per_beneficiary() {
+    let Some(pool) = private_pool("badges_sales_paid_trades").await else {
+        return;
+    };
+    let p = pass(&pool);
+    chain_ready(&pool, "trade_events", 100).await;
+    sales::batch(&p, Log::Trade).await.unwrap();
+    let c = contract();
+    let creator = fresh_address();
+    item(&pool, &c, 1, "emote_v1", creator.as_str()).await;
+    item(&pool, &c, 2, "emote_v1", creator.as_str()).await;
+    item(&pool, &c, 3, "wearable_v2", creator.as_str()).await;
+    let (seller, free_buyer, swapper, buyer, alice, bob) = (
+        fresh_address(),
+        fresh_address(),
+        fresh_address(),
+        fresh_address(),
+        fresh_address(),
+        fresh_address(),
+    );
+    // a zero-price listing
+    trade_row(
+        &pool,
+        101,
+        free_buyer.as_str(),
+        seller.as_str(),
+        json!({"sent": [{"assetType": 4, "contractAddress": c, "value": "1"}],
+               "received": [{"assetType": 1, "contractAddress": "0xmana", "value": "0"}]}),
+        'a',
+    )
+    .await;
+    // goods for goods: no payment
+    trade_row(
+        &pool,
+        102,
+        swapper.as_str(),
+        seller.as_str(),
+        json!({"sent": [{"assetType": 4, "contractAddress": c, "value": "1"}],
+               "received": [{"assetType": 4, "contractAddress": c, "value": "2"}]}),
+        'b',
+    )
+    .await;
+    // a priced off-chain listing
+    trade_row(
+        &pool,
+        103,
+        buyer.as_str(),
+        seller.as_str(),
+        json!({"sent": [{"assetType": 4, "contractAddress": c, "value": "3"}],
+               "received": [{"assetType": 1, "contractAddress": "0xmana", "value": "5"}]}),
+        'c',
+    )
+    .await;
+    // a priced multi-asset listing: alice takes two emotes, bob a wearable
+    trade_row(
+        &pool,
+        104,
+        fresh_address().as_str(),
+        seller.as_str(),
+        json!({"sent": [
+                  {"assetType": 4, "contractAddress": c, "value": "1", "beneficiary": alice.as_str()},
+                  {"assetType": 4, "contractAddress": c, "value": "2", "beneficiary": alice.as_str()},
+                  {"assetType": 4, "contractAddress": c, "value": "3", "beneficiary": bob.as_str()}],
+               "received": [{"assetType": "1", "contractAddress": "0xmana", "value": "30"}]}),
+        'd',
+    )
+    .await;
+    chain_ready(&pool, "trade_events", 104).await;
+    assert_eq!(sales::batch(&p, Log::Trade).await.unwrap(), (4, false));
+    assert_eq!(cursor(&pool, Log::Trade.source()).await, Some((104, 0)));
+    for free in [&free_buyer, &swapper] {
+        assert_eq!(progress(&pool, free.as_str(), "emotionista").await, None);
+        assert_eq!(progress(&pool, free.as_str(), "fashionista").await, None);
+    }
+    assert_eq!(
+        progress(&pool, buyer.as_str(), "fashionista")
+            .await
+            .unwrap()
+            .0,
+        1
+    );
+    let alice_emotes = progress(&pool, alice.as_str(), "emotionista")
+        .await
+        .unwrap();
+    assert_eq!(alice_emotes.0, 1, "two emotes in one transaction");
+    assert_eq!(
+        alice_emotes.1["transactions_emotes_purchase"],
+        json!([{"transactionHash": format!("0x{}", "d".repeat(64)), "saleAt": 1_700_000_100_000_i64}])
+    );
+    assert_eq!(progress(&pool, alice.as_str(), "fashionista").await, None);
+    assert_eq!(
+        progress(&pool, bob.as_str(), "fashionista")
+            .await
+            .unwrap()
+            .0,
+        1
+    );
+    assert_eq!(progress(&pool, bob.as_str(), "emotionista").await, None);
+    assert_eq!(progress(&pool, seller.as_str(), "emotionista").await, None);
+}
+
+/// A relay's priced purchase credits the wallet it buys for: a CreditsManager
+/// trade credits each good's beneficiary, and a store mint the beneficiary it
+/// issues to. The relay itself earns nothing; a free relay purchase credits
+/// nobody.
+#[tokio::test]
+async fn a_priced_relay_purchase_credits_the_forwarded_to_wallet() {
+    let Some(pool) = private_pool("badges_sales_paid_relay").await else {
+        return;
+    };
+    let p = pass(&pool);
+    for (log, indexer) in [(Log::Sale, "sales"), (Log::Trade, "trade_events")] {
+        chain_ready(&pool, indexer, 100).await;
+        sales::batch(&p, log).await.unwrap();
+    }
+    let c = contract();
+    item(&pool, &c, 1, "wearable_v2", fresh_address().as_str()).await;
+    let credits_manager = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
+    let (seller, user, minter, free_user) = (
+        fresh_address(),
+        fresh_address(),
+        fresh_address(),
+        fresh_address(),
+    );
+    trade_row(
+        &pool,
+        101,
+        credits_manager,
+        seller.as_str(),
+        json!({"sent": [{"assetType": 4, "contractAddress": c, "value": "1",
+                         "beneficiary": user.as_str()}],
+               "received": [{"assetType": 1, "contractAddress": "0xmana", "value": "5",
+                             "beneficiary": seller.as_str()}]}),
+        'a',
+    )
+    .await;
+    trade_row(
+        &pool,
+        102,
+        credits_manager,
+        seller.as_str(),
+        json!({"sent": [{"assetType": 4, "contractAddress": c, "value": "1",
+                         "beneficiary": free_user.as_str()}],
+               "received": [{"assetType": 1, "contractAddress": "0xmana", "value": "0",
+                             "beneficiary": seller.as_str()}]}),
+        'b',
+    )
+    .await;
+    priced_sale(&pool, 101, "mint", &c, minter.as_str(), Some(10), 'c').await;
+    chain_ready(&pool, "trade_events", 102).await;
+    chain_ready(&pool, "sales", 101).await;
+    assert_eq!(sales::batch(&p, Log::Trade).await.unwrap(), (2, false));
+    assert_eq!(sales::batch(&p, Log::Sale).await.unwrap(), (1, false));
+    for bought in [&user, &minter] {
+        assert_eq!(
+            progress(&pool, bought.as_str(), "fashionista")
+                .await
+                .unwrap()
+                .0,
+            1
+        );
+    }
+    assert_eq!(
+        progress(&pool, free_user.as_str(), "fashionista").await,
+        None
+    );
+    assert_eq!(progress(&pool, credits_manager, "fashionista").await, None);
 }
 
 async fn mirror_ready(pool: &PgPool, mirror: &str) {
@@ -1434,8 +1712,8 @@ async fn a_sale_of_an_unmirrored_item_holds_until_the_item_or_a_later_pass() {
         let c = c.clone();
         async move {
             sqlx::query(
-                "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, item_id, buyer, tx_hash) \
-                 VALUES ('matic', $1, 0, $2, 'mint', $3, $3, 1, $4, $5, $6)",
+                "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, item_id, buyer, tx_hash, price) \
+                 VALUES ('matic', $1, 0, $2, 'mint', $3, $3, 1, $4, $5, $6, 1)",
             )
             .bind(block)
             .bind(sale_at)
@@ -1677,8 +1955,8 @@ async fn on_an_owned_polygon_a_sale_waits_for_the_publication_over_its_block() {
         let c = c.clone();
         async move {
             sqlx::query(
-                "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, item_id, buyer, tx_hash) \
-                 VALUES ('matic', $1, 0, $2, 'mint', $3, $3, 1, 2, $4, $5)",
+                "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, item_id, buyer, tx_hash, price) \
+                 VALUES ('matic', $1, 0, $2, 'mint', $3, $3, 1, 2, $4, $5, 1)",
             )
             .bind(block)
             .bind(at)
@@ -1744,8 +2022,8 @@ async fn on_an_owned_polygon_a_sale_waits_for_the_publication_over_its_block() {
 /// A CollectionStore mint of `contract`'s item 2 at `block`, `at`, to `buyer`.
 async fn mint(pool: &PgPool, contract: &str, block: i64, at: i64, buyer: &str, tx: char) {
     sqlx::query(
-        "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, item_id, buyer, tx_hash) \
-         VALUES ('matic', $1, 0, $2, 'mint', $3, $3, 1, 2, $4, $5)",
+        "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, item_id, buyer, tx_hash, price) \
+         VALUES ('matic', $1, 0, $2, 'mint', $3, $3, 1, 2, $4, $5, 1)",
     )
     .bind(block)
     .bind(at)
