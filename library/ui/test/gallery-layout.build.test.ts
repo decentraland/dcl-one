@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
 import { checkLayout } from '../gallery/scripts/check-build.mjs'
+import { HARNESS_START_TIMEOUT } from './harness-timeout'
 
 // The gallery build check's layout rule (gallery/scripts/check-build.mjs), run on canvases built to break it the
 // ways a measure can miss: each broken page must fail, and its sound twin must pass, so neither result is vacuous.
@@ -106,7 +107,7 @@ beforeAll(async () => {
       '/usr/bin/chromium-browser'
     ])
   )
-}, 30_000)
+}, HARNESS_START_TIMEOUT)
 
 afterAll(async () => {
   try {

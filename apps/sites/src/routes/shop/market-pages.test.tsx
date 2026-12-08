@@ -81,7 +81,10 @@ describe("My items", () => {
       vi.unstubAllGlobals();
     });
     const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts(), importable(0)], marketplace: null });
-    expect(await screen.findByText("Loading your items…")).toBeInTheDocument();
+    // The page's frame with the grid's skeleton cards, announced as loading, never a spinner.
+    const loading = await screen.findByRole("status", { name: "Loading your items…" });
+    expect(within(loading).getAllByTestId("skeleton-card").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("my-items-browse")).toBeInTheDocument();
     expect(m.shop.requests.some((r) => r.url.pathname.endsWith("/v1/nfts"))).toBe(false);
   });
 
@@ -91,7 +94,7 @@ describe("My items", () => {
     expect(m.shop.requests).toHaveLength(0);
   });
 
-  it("lists owned wearables with their MANA listing price, never a credit price, and the manage actions", async () => {
+  it("lists owned wearables with their MANA listing price, never a credit price, and VIEW to the token's page", async () => {
     const m = mountShop({ path: "/shop/my-items", who: "web3", routes: [nfts(), importable(0)] });
     const tiles = await screen.findAllByTestId("shop-asset-tile");
     expect(tiles).toHaveLength(3);
@@ -99,8 +102,10 @@ describe("My items", () => {
     expect(listed.getByTestId("shop-asset-price")).toHaveTextContent("12.5");
     expect(listed.getByTestId("shop-asset-price")).toHaveTextContent("MANA");
     expect(document.body.textContent).not.toMatch(/credit/i);
-    expect(listed.getByRole("link", { name: "Update price" })).toHaveAttribute("href", `/shop/token/${BOOK.collection}/105312/sell`);
-    expect(listed.getByRole("link", { name: "Remove from sale" })).toHaveAttribute("href", `/shop/token/${BOOK.collection}/105312/cancel`);
+    // The card is the catalogue's: VIEW on hover opens the token's page, which holds Sell, Transfer and the rest.
+    expect(listed.getByTestId("card-view")).toHaveAttribute("href", `/shop/token/${BOOK.collection}/105312`);
+    expect(listed.queryByRole("link", { name: "Update price" })).toBeNull();
+    expect(listed.queryByRole("link", { name: "Remove from sale" })).toBeNull();
     fireEvent.click(screen.getByRole("radio", { name: "On Sale" }));
     await waitFor(() => expect(m.shop.requests.some((r) => r.url.searchParams.get("isOnSale") === "true")).toBe(true));
   });
@@ -109,7 +114,7 @@ describe("My items", () => {
     const web2 = mountShop({ path: "/shop/my-items?section=land", who: "web2", routes: [nfts(), importable(0)] });
     const tiles = await screen.findAllByTestId("shop-asset-tile");
     expect(within(tiles[0]!).queryByRole("link", { name: "Update price" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "LAND" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Lands" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Bids" })).toBeNull();
     web2.unmount();
     mountShop({ path: "/shop/my-items", who: "web3", marketplace: false, routes: [nfts(), importable(0)] });
@@ -135,7 +140,9 @@ describe("My items", () => {
   it("Wearables open to their sub-categories, as upstream's My Assets: one narrows the owned list and shows as a chip", async () => {
     const m = mountShop({ path: "/shop/my-items", who: "web3", routes: [nfts(), importable(0)] });
     await screen.findAllByTestId("shop-asset-tile");
-    expect(within(screen.getByTestId("my-items-sidebar")).getByRole("heading", { name: "Items" })).toBeInTheDocument();
+    // The design's shop-filters: an open Items section holds the categories. My Store's way in is the Shop's tab.
+    expect(within(screen.getByTestId("my-items-sidebar")).getByRole("button", { name: "Items" })).toHaveAttribute("aria-expanded", "true");
+    expect(within(screen.getByTestId("my-items-sidebar")).queryByRole("link", { name: /my store/i })).toBeNull();
     const last = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).at(-1)!.url.searchParams;
     // A group is its flag, as the catalog's: never a list of categories the server would narrow to the first.
     fireEvent.click(await screen.findByRole("button", { name: "Head" }));
@@ -154,6 +161,12 @@ describe("My items", () => {
     await waitFor(() => expect(last().get("isWearableHead")).toBe("true"));
     fireEvent.click(within(screen.getByTestId("filter-chips").parentElement!).getByRole("button", { name: /Clear all/i }));
     await waitFor(() => expect(last().get("isWearableHead")).toBeNull());
+    // Wearables pressed again while one of its sub-categories narrows the list: every wearable again.
+    fireEvent.click(await screen.findByRole("button", { name: "Upper Body" }));
+    await waitFor(() => expect(last().getAll("wearableCategory")).toEqual(["upper_body"]));
+    fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+    await waitFor(() => expect(last().getAll("wearableCategory")).toEqual([]));
+    expect(last().get("category")).toBe("wearable");
   });
 
   it("a sub-category stays with its section: a section change from outside the sidebar drops it, and Back does not bring it back", async () => {
@@ -175,7 +188,7 @@ describe("My items", () => {
 
   it("from LAND, Wearables opens its group and a sub-category narrows the wearables", async () => {
     const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts(), importable(0)] });
-    expect(await screen.findByRole("button", { name: "LAND" })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByRole("button", { name: "Lands" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(await screen.findByRole("button", { name: "Wearables" }));
     fireEvent.click(await screen.findByRole("button", { name: "Head" }));
     await waitFor(() => expect(m.shop.requests.some((r) => r.url.searchParams.get("category") === "wearable" && r.url.searchParams.get("isWearableHead") === "true")).toBe(true));

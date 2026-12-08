@@ -6,15 +6,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, Pager, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery } from "@dcl/one-ui";
+import { Button, Pager, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters, ChromeLink } from "@dcl/one-ui";
 import { SHOP_BASE } from "@shop/route-aliases";
 import AssetCard from "../components/AssetCard";
-import Filters from "../components/Filters";
 import { type FilterStatus } from "@shop/discovery/lib/itemsGrid";
-import { useCollectionName, useCreatorNames } from "../components/PickerFilters";
+import { useCollectionName, useCreatorNames } from "../components/filterNames";
 
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
-import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
+import { useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
+import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { useShopFlags } from "@dcl/one-ui/apps/shop/flags";
 import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { useScrollTopOnChange, useUrlFilters } from "../navigation";
@@ -58,6 +58,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
 
   const flags = useShopFlags();
   const marketplace = useMarketplace();
+  const marketplaceAccess = useMarketplaceAccess();
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);
   const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, paginated, q]);
   const [filterState, patchFilters] = useUrlFilters(filterDefaults);
@@ -108,7 +109,12 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   useEffect(() => {
     if (settledCount !== null) setShownCount(settledCount);
   }, [settledCount]);
-  if (category === "names") return <Navigate to={NAMES_ROUTE} replace />;
+  // NAMEs: the resale browse for a visitor with the Marketplace (NAME resale is its), else the claim page; while the
+  // access is unread nothing is sent anywhere.
+  if (category === "names") {
+    if (marketplaceAccess === "pending") return null;
+    return <Navigate to={marketplaceAccess === "on" ? `${NAMES_ROUTE}?section=resale` : NAMES_ROUTE} replace />;
+  }
 
   const pickCategory = (key: string) => setFilters({ category: key, subCategory: null, ...emoteFilters.resetFor(key) });
   const toggleRarity = (r: string) => setFilters({ rarities: rarities.includes(r) ? rarities.filter((x) => x !== r) : [...rarities, r] });
@@ -142,11 +148,16 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
       <BrowseLayout
         open={filtersOpen}
         onClose={() => setFiltersOpen(false)}
+        sidebarWidth={291}
         sidebar={
           <Filters
             category={category}
             subCategory={subCategory}
             onCategory={pickCategory}
+            // The LAND page is a Marketplace page (its route's MarketplaceGate) and, as the Shop's LAND tab, not offered in
+            // the iOS web view: its row only where both let the visitor through.
+            landsHref={marketplace && !isIapMode() ? `${SHOP_BASE}/lands` : undefined}
+            linkComponent={ChromeLink}
             onSub={(v) => setFilters({ subCategory: v })}
             priceMin={priceMin}
             priceMax={priceMax}
@@ -165,12 +176,6 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
             hideNames={hideNames}
             smart={smart}
             onSmart={(v) => setFilters({ smart: v })}
-            creators={creators}
-            onCreators={contracts ? undefined : (v) => setFilters({ creators: v })}
-            collection={collection}
-            onCollection={contracts ? undefined : (v) => setFilters({ collection: v ?? "" })}
-            // The collections route's on-sale flag means "the creator still sells it"; resales in the grid need every collection.
-            collectionOnSale={isUnified && (!marketplace || listingType === "primary")}
             {...emoteFilters.props}
             deals={deals}
             onDeals={flags.creatorSales ? (v) => setFilters({ deals: v, sort: defaultSortFor(!!q, v) }) : undefined}

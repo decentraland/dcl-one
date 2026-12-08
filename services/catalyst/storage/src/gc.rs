@@ -234,6 +234,14 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
          item names an uploaded file",
     ),
     (
+        "social.profile_image_jobs.entity_id",
+        "the profile a job draws; the worker reads its content.deployments row, never the entity file",
+    ),
+    (
+        "social.profile_image_jobs.avatar_hash",
+        "a digest of the avatar's look, which names no stored bytes",
+    ),
+    (
         "content.processed_snapshots.hash",
         "a peer snapshot processing receipt; the peer snapshot file is temporary",
     ),
@@ -299,6 +307,11 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
          from it is superseded, never sent",
     ),
     (
+        "ops.abgen_conversion.entity_id",
+        "a conversion record: content.deployments or worlds.world_scenes holds the reference; \
+         a row never keeps a blob alive",
+    ),
+    (
         "worlds.forward_outbox.entity_id",
         "a forwarding record: worlds.world_scenes holds the reference, and a scene gone from \
          it is superseded, never sent",
@@ -334,10 +347,18 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ),
     ("shop.items.image", "a URL"),
     (
+        "shop.item_offer.image",
+        "a URL: its item's shop.items.image",
+    ),
+    (
         "shop.items.content_hash",
         "the subgraph's copy of an item's entity hash",
     ),
     ("shop.trades.hashed_signature", "an order digest"),
+    (
+        "shop.account_listing_offer.hashed_signature",
+        "a copy of an order digest",
+    ),
     (
         "shop.trade_listing_legs.hashed_signature",
         "a copy of an order digest",
