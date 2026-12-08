@@ -108,8 +108,9 @@ describe('when the date range dropdown opens', () => {
       await resize(to)
       const picker = await measure()
       expect(picker.viewport).toBe(to)
-      // From 768px the picker always shows its calendar beside the presets.
-      expect(picker.calendar).toBe(to >= 768)
+      // From 768px the calendar always shows; narrowed with the focus on a day, it stays with the focus.
+      expect(picker.calendar).toBe(true)
+      if (to < from) expect(picker.focused).toBe('Monday, October 26, 2026')
       expect(picker.left).toBeGreaterThanOrEqual(16)
       expect(picker.right).toBeLessThanOrEqual(picker.viewport - 16)
       expect(picker.scroll).toBe(0)

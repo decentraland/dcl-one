@@ -188,6 +188,44 @@ describe('DateRangePicker', () => {
     })
   })
 
+  describe('when a wide picker with presets narrows', () => {
+    const props = {
+      value: { start: '2026-10-20', end: '2026-10-26' },
+      locale: 'en-US',
+      max: '2026-10-26',
+      presets: [{ id: 'week', label: 'Last 7 days', range: { start: '2026-10-20', end: '2026-10-26' } }],
+      onApply: vi.fn(),
+      onCancel: vi.fn()
+    }
+
+    it('should keep the calendar on the focused day of its second month, with the focus on it', () => {
+      const { rerender } = render(<DateRangePicker {...props} />)
+      act(() => screen.getByRole('button', { name: 'Monday, October 26, 2026' }).focus())
+      rerender(<DateRangePicker {...props} compact />)
+      expect(screen.getAllByRole('grid')).toHaveLength(1)
+      expect(document.activeElement).toHaveAccessibleName('Monday, October 26, 2026')
+      expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument()
+    })
+
+    it('should keep the calendar while the focus is on its buttons, and leave it there', () => {
+      const { rerender } = render(<DateRangePicker {...props} />)
+      const cancel = screen.getByRole('button', { name: 'Cancel' })
+      act(() => cancel.focus())
+      rerender(<DateRangePicker {...props} compact />)
+      expect(screen.getAllByRole('grid')).toHaveLength(1)
+      expect(cancel).toHaveFocus()
+    })
+
+    it('should show the presets alone when the focus is not in the calendar', () => {
+      const { rerender } = render(<DateRangePicker {...props} />)
+      const preset = screen.getByRole('button', { name: 'Last 7 days' })
+      act(() => preset.focus())
+      rerender(<DateRangePicker {...props} compact />)
+      expect(screen.queryByRole('grid')).toBeNull()
+      expect(preset).toHaveFocus()
+    })
+  })
+
   describe('when the compact calendar opens from Custom', () => {
     it('should move the focus to the calendar instead of losing it with the presets', async () => {
       const user = userEvent.setup()

@@ -234,6 +234,19 @@ export function DateRangePicker({
   const [active, setActive] = useState(() => clamp(value.end, min, max))
   const calendar = useRef<HTMLDivElement>(null)
   const focusActive = useRef(false)
+  const footer = useRef<HTMLDivElement>(null)
+  // Narrowed while the focus is in the calendar or its buttons: they stay, as if Custom were chosen, on the month of
+  // the active day, and a day that had the focus passes it to that day instead of dropping it to the document.
+  const [laidOutCompact, setLaidOutCompact] = useState(compact)
+  if (laidOutCompact !== compact) {
+    setLaidOutCompact(compact)
+    const focused = document.activeElement
+    if (compact && (calendar.current?.contains(focused) || footer.current?.contains(focused))) {
+      setCustom(true)
+      if (active > lastDay(month)) setMonth(moveMonth(active, 0))
+      if (calendar.current?.contains(focused)) focusActive.current = true
+    }
+  }
   const next = moveMonth(month, 1)
   const lastVisible = compact ? month : next
   const focusable = clamp(clamp(active, month, lastDay(lastVisible)), min, max)
@@ -315,7 +328,7 @@ export function DateRangePicker({
             {!compact && <Month first={next} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} onPick={pick} />}
             <button type="button" className={styles.next} aria-label={labels.nextMonth} disabled={Boolean(max && lastVisible >= moveMonth(max, 0))} onClick={() => setMonth(next)}>›</button>
           </div>
-          <div className={styles.footer}>
+          <div ref={footer} className={styles.footer}>
             <span aria-live="polite">{format.formatRange(parse(draft.start), parse(draft.end))}</span>
             <Button size="sm" variant={theme === 'light' ? 'outlineOnLight' : 'outline'} onClick={cancel}>{labels.cancel}</Button>
             <Button size="sm" variant={theme === 'light' ? 'secondary' : 'primary'} disabled={choosingEnd || !usable(draft)} onClick={() => onApply(draft)}>{labels.apply}</Button>
