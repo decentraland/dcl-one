@@ -2932,8 +2932,8 @@ most half the wall time. The 60 s tick applies once the queue is empty.
   in every pass.
 
 The write side adds one queue insert per insert statement (a
-statement-level trigger over the inserted rows) and one queue row per row
-inserted active. That is about 2,000 rows a day, deleted by the drain.
+statement-level trigger over the inserted rows) and one queue row per
+inserted row. That is about 2,000 rows a day, deleted by the drain.
 
 **Series** (`content/src/metrics.rs`, listed in
 [sync metrics](services/catalyst/docs/metrics/sync.md)):
