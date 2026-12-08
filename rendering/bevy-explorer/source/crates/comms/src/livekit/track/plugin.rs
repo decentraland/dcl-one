@@ -49,7 +49,7 @@ use crate::{
     global_crdt::{PlayerMessage, PlayerUpdate},
     livekit::{
         participant::{ActiveSpeaker, HostedBy, LivekitParticipant},
-        plugin::{PlayerUpdateTask, PlayerUpdateTasksMut},
+        plugin::PlayerUpdates,
         track::{
             Audio, Camera, LivekitTrack, Microphone, PublishedBy, ScreenshareAudio,
             ScreenshareVideo, SubscribeToAudioTrack, SubscribeToTrack, Subscribed, Subscribing,
@@ -138,8 +138,7 @@ fn track_published(
     participants: Query<(Entity, &LivekitParticipant, &HostedBy, Has<ActiveSpeaker>)>,
     scene_rooms: Query<&crate::SceneRoom>,
     transport_senders: crate::global_crdt::TransportSenders,
-    mut player_update_tasks: PlayerUpdateTasksMut,
-    livekit_runtime: LivekitRuntimeRes,
+    mut player_updates: ResMut<PlayerUpdates>,
 ) {
     let TrackPublished { participant, track } = trigger.event();
 
@@ -259,24 +258,18 @@ fn track_published(
         if track.source() == TrackSource::Microphone {
             entity_cmd.try_insert(ProximityMicrophone);
         }
-        let task = livekit_runtime.spawn(async move {
-            sender
-                .send(
-                    PlayerUpdate {
-                        transport_id: room_entity,
-                        message: PlayerMessage::AudioStreamAvailable {
-                            transport: room_entity,
-                        },
-                        address,
-                    }
-                    .into(),
-                )
-                .await
-        });
-        player_update_tasks.push(PlayerUpdateTask {
-            runtime: (*livekit_runtime).clone(),
-            task,
-        });
+        player_updates.send(
+            room_entity,
+            sender,
+            PlayerUpdate {
+                transport_id: room_entity,
+                message: PlayerMessage::AudioStreamAvailable {
+                    transport: room_entity,
+                },
+                address,
+            }
+            .into(),
+        );
     }
 }
 
@@ -286,8 +279,7 @@ fn track_unpublished(
     tracks: Query<(Entity, &LivekitTrack, &PublishedBy)>,
     participants: Query<(Entity, &LivekitParticipant, &HostedBy)>,
     transport_senders: crate::global_crdt::TransportSenders,
-    mut player_update_tasks: PlayerUpdateTasksMut,
-    livekit_runtime: LivekitRuntimeRes,
+    mut player_updates: ResMut<PlayerUpdates>,
 ) {
     let TrackUnpublished { participant, track } = trigger.event();
 
@@ -341,25 +333,18 @@ fn track_unpublished(
         let Some(sender) = transport_senders.get(room_entity) else {
             return;
         };
-        let task = livekit_runtime.spawn(async move {
-            sender
-                .send(
-                    PlayerUpdate {
-                        transport_id: room_entity,
-                        message: PlayerMessage::AudioStreamUnavailable {
-                            transport: room_entity,
-                        },
-                        address,
-                    }
-                    .into(),
-                )
-                .await
-        });
-
-        player_update_tasks.push(PlayerUpdateTask {
-            runtime: (*livekit_runtime).clone(),
-            task,
-        });
+        player_updates.send(
+            room_entity,
+            sender,
+            PlayerUpdate {
+                transport_id: room_entity,
+                message: PlayerMessage::AudioStreamUnavailable {
+                    transport: room_entity,
+                },
+                address,
+            }
+            .into(),
+        );
     }
 }
 

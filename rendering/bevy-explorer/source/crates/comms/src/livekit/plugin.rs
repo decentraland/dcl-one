@@ -1,4 +1,6 @@
-use bevy::prelude::*;
+use std::collections::VecDeque;
+
+use bevy::{platform::collections::HashMap, prelude::*};
 use common::{
     debug_panic,
     inputs::SystemAction,
@@ -12,7 +14,7 @@ use dcl_component::proto_components::kernel::apis::{
 use input_manager::{InputManager, InputPriority};
 use livestream_manager::{livekit_track_url, ActiveTransmitter, LIVEKIT_CURRENT_STREAM};
 use system_bridge::SystemApi;
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::sync::mpsc;
 #[cfg(not(target_arch = "wasm32"))]
 use {
     crate::livekit::LivekitAudioManager,
@@ -36,7 +38,7 @@ use crate::{
             plugin::LivekitTrackPlugin, Camera as LivekitSourceCamera, LivekitTrack, Publishing,
             ScreenshareVideo as LivekitSourceScreenshare, Video,
         },
-        ConnectionAvailability, LivekitRuntime, LivekitTransport, StartLivekit,
+        ConnectionAvailability, LivekitTransport, StartLivekit,
     },
     voice_chat::{state::Input as VoiceInput, CallMic, VoiceInputs},
     SceneRoom, Transport, TransportType,
@@ -47,10 +49,7 @@ pub struct LivekitPlugin;
 impl Plugin for LivekitPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<RuntimeAnalytics>();
-        #[cfg(not(target_arch = "wasm32"))]
-        app.init_resource::<PlayerUpdateTasks>();
-        #[cfg(target_arch = "wasm32")]
-        app.init_non_send_resource::<PlayerUpdateTasks>();
+        app.init_resource::<PlayerUpdates>();
         app.init_state::<ConnectionAvailability>();
 
         #[cfg(target_arch = "wasm32")]
@@ -80,11 +79,7 @@ impl Plugin for LivekitPlugin {
 
         app.add_systems(
             Update,
-            (
-                reset_identity_policy,
-                start_livekit,
-                verify_player_update_tasks,
-            ),
+            (reset_identity_policy, start_livekit, flush_player_updates),
         );
         // on the web the page plays voice (livekit-client), and the engine worker has no audio
         // output; a headless app plays nothing, so opens no audio device
@@ -123,19 +118,51 @@ fn reset_identity_policy(
     }
 }
 
-/// Holds [`LivekitRuntime`]s, so on the web it is non-send like them (see `runtime.rs`).
-#[derive(Default, Deref, DerefMut)]
-#[cfg_attr(not(target_arch = "wasm32"), derive(Resource))]
-pub(super) struct PlayerUpdateTasks(Vec<PlayerUpdateTask>);
+/// Updates the rooms hand to their crdt contexts, delivered per room in the order they were
+/// produced. What a context's channel can't take yet waits here, and the room's later updates
+/// queue behind it until [`flush_player_updates`] gets them through.
+#[derive(Resource, Default)]
+pub(super) struct PlayerUpdates(HashMap<Entity, PlayerUpdateBacklog>);
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) type PlayerUpdateTasksMut<'w> = ResMut<'w, PlayerUpdateTasks>;
-#[cfg(target_arch = "wasm32")]
-pub(super) type PlayerUpdateTasksMut<'w> = NonSendMut<'w, PlayerUpdateTasks>;
+type PlayerUpdateBacklog = VecDeque<(mpsc::Sender<NetworkUpdate>, NetworkUpdate)>;
 
-pub(super) struct PlayerUpdateTask {
-    pub runtime: LivekitRuntime,
-    pub task: JoinHandle<Result<(), mpsc::error::SendError<NetworkUpdate>>>,
+impl PlayerUpdates {
+    pub fn send(
+        &mut self,
+        room: Entity,
+        sender: mpsc::Sender<NetworkUpdate>,
+        update: NetworkUpdate,
+    ) {
+        if let Some(backlog) = self.0.get_mut(&room) {
+            backlog.push_back((sender, update));
+            return;
+        }
+        let mut backlog = VecDeque::from([(sender, update)]);
+        if !deliver(&mut backlog) {
+            self.0.insert(room, backlog);
+        }
+    }
+
+    fn flush(&mut self) {
+        self.0.retain(|_, backlog| !deliver(backlog));
+    }
+}
+
+/// Sends from the front until a channel is full; true once the backlog is empty.
+fn deliver(backlog: &mut PlayerUpdateBacklog) -> bool {
+    while let Some((sender, update)) = backlog.pop_front() {
+        match sender.try_send(update) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(update)) => {
+                backlog.push_front((sender, update));
+                return false;
+            }
+            Err(err) => {
+                debug_panic!(keyword: continue, "Failed to send PlayerUpdate due to {err}.");
+            }
+        }
+    }
+    true
 }
 
 fn start_livekit(
@@ -185,6 +212,72 @@ fn start_livekit(
 }
 
 #[cfg(test)]
+mod player_update_tests {
+    use alloy_core::primitives::Address;
+
+    use super::*;
+
+    fn left(room: Entity, n: u8) -> NetworkUpdate {
+        NetworkUpdate::PlayerLeft {
+            transport_id: room,
+            address: Address::with_last_byte(n),
+        }
+    }
+
+    fn received(receiver: &mut mpsc::Receiver<NetworkUpdate>) -> Vec<(Entity, u8)> {
+        let mut received = Vec::new();
+        while let Ok(update) = receiver.try_recv() {
+            let NetworkUpdate::PlayerLeft {
+                transport_id,
+                address,
+            } = update
+            else {
+                panic!("unexpected update");
+            };
+            received.push((transport_id, address[19]));
+        }
+        received
+    }
+
+    #[test]
+    fn player_updates_a_full_context_cannot_take_keep_their_room_order() {
+        let (room_a, room_b) = (Entity::from_raw(1), Entity::from_raw(2));
+        let (sender, mut receiver) = mpsc::channel(3);
+        let mut updates = PlayerUpdates::default();
+
+        for n in 0..5 {
+            updates.send(room_a, sender.clone(), left(room_a, n));
+        }
+        updates.send(room_b, sender.clone(), left(room_b, 0));
+        assert_eq!(
+            received(&mut receiver),
+            [(room_a, 0), (room_a, 1), (room_a, 2)],
+            "room b overflowed alone"
+        );
+
+        // a later update queues behind its room's backlog, even with room in the channel
+        let mut rest = received(&mut receiver);
+        updates.send(room_a, sender.clone(), left(room_a, 5));
+        rest.extend(received(&mut receiver));
+        assert!(rest.is_empty());
+
+        updates.flush();
+        rest.extend(received(&mut receiver));
+        updates.flush();
+        rest.extend(received(&mut receiver));
+        let of = |room| {
+            rest.iter()
+                .filter(|(r, _)| *r == room)
+                .map(|(_, n)| *n)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(room_a), [3, 4, 5]);
+        assert_eq!(of(room_b), [0]);
+        assert!(updates.0.is_empty());
+    }
+}
+
+#[cfg(test)]
 mod stale_start_tests {
     use super::*;
 
@@ -217,35 +310,8 @@ mod stale_start_tests {
     }
 }
 
-fn verify_player_update_tasks(mut player_update_tasks: PlayerUpdateTasksMut) {
-    let mut done = vec![];
-    for (
-        i,
-        PlayerUpdateTask {
-            runtime,
-            ref mut task,
-        },
-    ) in player_update_tasks.iter_mut().enumerate()
-    {
-        if task.is_finished() {
-            done.push(i);
-            let res = runtime.block_on(task);
-            match res {
-                Ok(res) => {
-                    if let Err(err) = res {
-                        debug_panic!("Failed to send PlayerUpdate due to {err}.");
-                    }
-                }
-                Err(err) => {
-                    debug_panic!("Failed to pull PlayerUpdateTask due to '{err}'.");
-                }
-            }
-        }
-    }
-
-    while let Some(i) = done.pop() {
-        player_update_tasks.remove(i);
-    }
+fn flush_player_updates(mut player_updates: ResMut<PlayerUpdates>) {
+    player_updates.flush();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
