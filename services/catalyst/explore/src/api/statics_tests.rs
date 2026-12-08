@@ -1967,6 +1967,83 @@ async fn a_world_manifest_with_under_half_the_occupied_parcels_is_held_then_acce
 }
 
 #[tokio::test]
+async fn a_pass_that_waits_or_fails_starts_the_world_manifest_shrink_hold_again() {
+    use crate::content::SyncState;
+    use world_manifest::native::{Outcome, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    let hold = Duration::from_secs(600);
+    let second = Duration::from_secs(1);
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.world_manifest_shrink_hold = hold;
+    settings.content_sync_enabled = true;
+    let node = node_at(settings, db.pool.clone(), &dir.0).await;
+    let app = router(node.clone());
+    let (jobs, ctx) = job_ctx().await;
+    let mut watcher = Watcher::default();
+    let ready = SyncState::PartiallySynced {
+        ready_types: vec!["scene".into()],
+    };
+    node.content.sync.set_state(ready.clone());
+    let t0 = std::time::Instant::now();
+    for i in 0..10 {
+        deploy_scene(&db.pool, &format!("bafy-{i}"), &[&format!("20,{}", 20 + i)]).await;
+    }
+    let report = watcher.tick(&node, &ctx, t0).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    let etag_ten = served_manifest(&app).await.0;
+
+    // The smaller manifest is computed once, then the sync falls back for
+    // the rest of the hold.
+    for i in 0..6 {
+        unpublish_scene(&db.pool, &format!("bafy-{i}")).await;
+    }
+    let report = watcher.tick(&node, &ctx, t0).await.unwrap();
+    assert_eq!(report.state, Outcome::ShrinkHeld);
+    node.content.sync.set_state(SyncState::Failed);
+    let report = watcher.tick(&node, &ctx, t0 + hold - second).await.unwrap();
+    assert_eq!(report.state, Outcome::Waiting);
+
+    // It was not computed for the hold: the first pass back counts from here.
+    node.content.sync.set_state(ready);
+    let back = t0 + hold;
+    let report = watcher.tick(&node, &ctx, back).await.unwrap();
+    assert_eq!(report.state, Outcome::ShrinkHeld, "after a waiting pass");
+    assert_eq!(served_manifest(&app).await.0, etag_ten);
+
+    // A pass that fails breaks the count the same way.
+    sqlx::query("ALTER TABLE explore.road_positions RENAME TO road_positions_away")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let failed = watcher.tick(&node, &ctx, back + hold - second).await;
+    assert!(failed.is_err(), "{failed:?}");
+    sqlx::query("ALTER TABLE explore.road_positions_away RENAME TO road_positions")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let again = back + hold;
+    let report = watcher.tick(&node, &ctx, again).await.unwrap();
+    assert_eq!(report.state, Outcome::ShrinkHeld, "after a failed pass");
+    assert_eq!(manifest_row(&db.pool).await.unwrap().1, 10);
+
+    // Unbroken from there, it is held to the end of the hold and accepted.
+    let report = watcher
+        .tick(&node, &ctx, again + hold - second)
+        .await
+        .unwrap();
+    assert_eq!(report.state, Outcome::ShrinkHeld);
+    let report = watcher.tick(&node, &ctx, again + hold).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    assert_eq!(served_manifest(&app).await.1.len(), 4);
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
 async fn a_node_whose_last_genesis_scene_is_unpublished_withdraws_its_world_manifest() {
     use world_manifest::native::{Outcome, Watcher};
     let Some(db) = scratch_database().await else {

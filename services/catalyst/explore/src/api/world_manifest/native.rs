@@ -364,7 +364,8 @@ fn waiting_for_content(state: &Shared) -> Option<String> {
 /// The job's memory between passes.
 #[derive(Default)]
 pub struct Watcher {
-    /// When the shrink guard first held the manifest it still holds.
+    /// When the shrink guard first held the manifest it still holds. Any
+    /// pass that does not compute the smaller manifest again clears it.
     shrink_since: Option<Instant>,
     /// The copy last compared, parsed: its blob id, sets and unparsed count.
     copy: Option<(String, Arc<Sets>, usize)>,
@@ -390,6 +391,8 @@ impl Watcher {
             }
             Err(error) => {
                 self.recorded = None;
+                // The hold counts unbroken computation: a failed pass ends it.
+                self.shrink_since = None;
                 if let Err(e) = record_failure(&state.pool, &format!("{error:#}")).await {
                     tracing::warn!(error = %e, "recording the world manifest pass failure failed");
                 }
@@ -410,6 +413,8 @@ impl Watcher {
             Mode::Serve
         };
         if let Some(why) = waiting_for_content(state) {
+            // Nothing was computed: the shrink hold starts again.
+            self.shrink_since = None;
             return Ok(Report {
                 mode,
                 state: Outcome::Waiting,

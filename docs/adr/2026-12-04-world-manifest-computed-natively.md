@@ -57,7 +57,8 @@ so the job holds back:
 - A node that reads content through from its peers on demand, with no sync,
   computes nothing: it holds only the scenes someone read.
 - A manifest with under half the held one's occupied parcels is kept back
-  for one hour of unbroken computation, then accepted.
+  for one hour of unbroken computation, then accepted. A pass that waits for
+  content or fails breaks the hour, and it starts again.
 - No occupied parcel is no manifest: nothing is written, a held one is
   removed after the same hour, and the route answers unavailable.
 
@@ -93,7 +94,9 @@ node.
 - The lists are in a different order from Places' document. A reader that
   depends on the order would differ; none is known.
 - The shrink hold is counted in the memory of the process that holds the
-  job's lease. A restart or a lease change starts the hour again.
+  job's lease. A restart, a lease change, a pass that waits for content or a
+  pass that fails starts the hour again. That includes a failure of the
+  write that would accept the smaller manifest.
 - The sync guard reads the configuration of the process that runs the job. In
   a fleet where that process does not sync while another one does, the job
   can publish before the sync finishes.

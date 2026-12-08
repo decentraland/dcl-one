@@ -10812,8 +10812,9 @@ document and two stamps
   - A document with under half the row's `occupied_count` is not written
     until it has been computed for 1 hour without a break (`SHRINK_HOLD`),
     counted in the job's memory: a restart or a lease change starts the
-    hour again. The job logs an error when the guard first holds and a
-    warning when it accepts.
+    hour again. So does a pass that waits for content (the bullet above)
+    and a pass that fails, the accepting write's failure included. The job
+    logs an error when the guard first holds and a warning when it accepts.
   - A document with no occupied parcel is never written. A held row is
     deleted after the same hold, guarded on its `blob_cid` and the lease.
 - **Comparison on a node that keeps the copy:** each pass parses the held
