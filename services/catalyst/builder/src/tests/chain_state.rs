@@ -524,6 +524,7 @@ async fn no_route_reads_or_writes_derived_state_while_the_copy_cannot_tell() {
     ];
     let decision_reads = [
         format!("/v1/collections/{collection}"),
+        format!("/v1/collections/{collection}/items"),
         format!("/v1/collections/{collection}/publication"),
     ];
     let owner = address(OWNER_KEY);
@@ -603,13 +604,15 @@ async fn no_route_reads_or_writes_derived_state_while_the_copy_cannot_tell() {
             "{path}: a stale copy serves reads: {body}"
         );
     }
-    let (status, body) = send(&app, "GET", &decision_reads[0], Value::Null).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "the owner reads its own draft from a stale copy, as its own listing does: {body}"
-    );
-    for path in &decision_reads[1..] {
+    for path in &decision_reads[..2] {
+        let (status, body) = send(&app, "GET", path, Value::Null).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{path}: the owner reads its own draft and its items from a stale copy, as its own listing does: {body}"
+        );
+    }
+    for path in &decision_reads[2..] {
         let (status, body) = send(&app, "GET", path, Value::Null).await;
         assert_eq!(
             status,
