@@ -35,9 +35,9 @@ use crate::livekit::{
 #[cfg(target_arch = "wasm32")]
 use crate::livekit::{
     track::{
-        handover_done, video_recovery, AutomaticVideoWatchdog, HandingOver, HtmlMediaEntity,
-        SelectedHtmlMediaEntity, StartVideoOutputs, VideoRecovery, FIRST_FRAME_TIMEOUT_SECS,
-        MAX_VIDEO_RECOVERIES,
+        handover_step, hands_over, video_recovery, AutomaticVideoWatchdog, HandingOver,
+        HandoverStep, HtmlMediaEntity, SelectedHtmlMediaEntity, StartVideoOutputs, VideoRecovery,
+        FIRST_FRAME_TIMEOUT_SECS, MAX_VIDEO_RECOVERIES,
     },
     web::{RemoteTrack, TrackKind, TrackSource},
 };
@@ -816,15 +816,17 @@ fn video_track_is_now_unsubscribed(
 
 #[cfg(target_arch = "wasm32")]
 fn queue_frame_copy(
-    mut automatic: Query<&mut HtmlMediaEntity, (With<Video>, With<Subscribed>)>,
+    mut automatic: Query<(&mut HtmlMediaEntity, Has<HandingOver>), (With<Video>, With<Subscribed>)>,
     mut selected: Query<&mut SelectedHtmlMediaEntity, (With<Video>, With<Subscribed>)>,
     mut images: ResMut<Assets<Image>>,
     mut resized: EventWriter<TransmissionImageResized>,
 ) {
-    let mut update = |output: &mut HtmlMediaEntity| {
+    // a track handing over no longer sizes the image the shown track draws into
+    let mut update = |output: &mut HtmlMediaEntity, sizes_image: bool| {
         while let Ok(data) = output.video.try_recv() {
             let info = match data {
-                VideoData::Info(info) => info,
+                VideoData::Info(info) if sizes_image => info,
+                VideoData::Info(_) => continue,
                 VideoData::Frame(..) => {
                     output.got_frame = true;
                     continue;
@@ -842,11 +844,11 @@ fn queue_frame_copy(
             resized.write(TransmissionImageResized);
         }
     };
-    for mut output in &mut automatic {
-        update(&mut output);
+    for (mut output, handing_over) in &mut automatic {
+        update(&mut output, !handing_over);
     }
     for mut output in &mut selected {
-        update(&mut output.0);
+        update(&mut output.0, true);
     }
 }
 
@@ -914,28 +916,27 @@ fn active_transmitter_removed(
 fn automatic_video_hidden(
     trigger: Trigger<OnRemove, AutomaticVideoShown>,
     mut commands: Commands,
-    tracks: Query<(Has<SelectedVideoTransmitter>, Has<ActiveTransmitter>)>,
-    #[cfg(target_arch = "wasm32")] outputs: Query<(), With<HtmlMediaEntity>>,
+    tracks: Query<Has<SelectedVideoTransmitter>>,
+    #[cfg(target_arch = "wasm32")] outputs: Query<(Has<ActiveTransmitter>, Has<HtmlMediaEntity>)>,
     #[cfg(target_arch = "wasm32")] time: Res<Time>,
 ) {
     let entity = trigger.target();
-    let (selected, active) = tracks.get(entity).unwrap_or_default();
-    // Switched away from (no longer the active transmitter) rather than no longer shown by
-    // any screen: the output keeps the screen until the next source draws.
     #[cfg(target_arch = "wasm32")]
-    if !active && outputs.contains(entity) {
-        info!("cast-switch: automatic video of {entity} hidden; it hands over to the next source");
-        commands.entity(entity).try_insert(HandingOver {
-            since: time.elapsed_secs_f64(),
-        });
-        return;
+    {
+        let (active, has_output) = outputs.get(entity).unwrap_or_default();
+        if hands_over(active, has_output) {
+            info!(
+                "cast-switch: automatic video of {entity} hidden; it hands over to the next source"
+            );
+            commands.entity(entity).try_insert(HandingOver {
+                since: time.elapsed_secs_f64(),
+            });
+            return;
+        }
+        commands.entity(entity).try_remove::<HtmlMediaEntity>();
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = active;
     debug!("cast-switch: automatic video of {entity} hidden");
-    #[cfg(target_arch = "wasm32")]
-    commands.entity(entity).try_remove::<HtmlMediaEntity>();
-    if !selected {
+    if !tracks.get(entity).unwrap_or(false) {
         commands.entity(entity).queue_handled(
             entity_command::trigger(UnsubscribeToTrack),
             bevy::ecs::error::debug,
@@ -964,14 +965,14 @@ fn finish_automatic_handovers(
     let shown_has_frame = shown.iter().any(|output| output.got_frame);
     let now = time.elapsed_secs_f64();
     for (entity, handover, has_output, reshown, selected) in &handovers {
-        // shown again before the handover ended: it keeps its output
-        if reshown || !has_output {
-            commands.entity(entity).try_remove::<HandingOver>();
-            continue;
-        }
         let elapsed = now - handover.since;
-        if !handover_done(shown_has_frame, elapsed) {
-            continue;
+        match handover_step(reshown, has_output, shown_has_frame, elapsed) {
+            HandoverStep::Keep => continue,
+            HandoverStep::End => {
+                commands.entity(entity).try_remove::<HandingOver>();
+                continue;
+            }
+            HandoverStep::Release => (),
         }
         info!(
             "cast-switch: hidden track {entity} released its output after {elapsed:.1}s (next source drew a frame: {shown_has_frame})"
@@ -1037,34 +1038,36 @@ fn recover_stalled_automatic_video(
         {
             continue;
         }
-        let recovery = video_recovery(watchdog.attempts, subscribed, output.is_some());
-        if recovery == VideoRecovery::GiveUp {
-            if watchdog.attempts == MAX_VIDEO_RECOVERIES {
-                warn!(
-                    "cast-switch: video track {} ({entity}) drew no frame after {MAX_VIDEO_RECOVERIES} recoveries",
-                    track.sid()
-                );
+        match video_recovery(watchdog.attempts, subscribed, output.is_some()) {
+            VideoRecovery::GiveUp => {
+                // warned once per showing
+                if watchdog.attempts == MAX_VIDEO_RECOVERIES {
+                    warn!(
+                        "cast-switch: video track {} ({entity}) drew no frame after {MAX_VIDEO_RECOVERIES} recoveries",
+                        track.sid()
+                    );
+                    watchdog.attempts += 1;
+                }
+            }
+            recovery => {
                 watchdog.attempts += 1;
+                watchdog.since = now;
+                // a camera that is off draws nothing either, so each attempt is only a debug line
+                debug!(
+                    "cast-switch: video track {} ({entity}) drew no frame in {FIRST_FRAME_TIMEOUT_SECS}s (subscribed={subscribed}, attached={}); {recovery:?}",
+                    track.sid(),
+                    output.is_some()
+                );
+                let mut track_commands = commands.entity(entity);
+                track_commands.try_remove::<HtmlMediaEntity>();
+                match recovery {
+                    VideoRecovery::Reattach => track_commands.trigger(StartVideoOutputs),
+                    // still shown, so `resubscribe_shown_video` subscribes again once it lands
+                    _ if subscribed => track_commands.trigger(UnsubscribeToTrack),
+                    _ => track_commands.trigger(SubscribeToTrack),
+                };
             }
-            continue;
         }
-        watchdog.attempts += 1;
-        watchdog.since = now;
-        warn!(
-            "cast-switch: video track {} ({entity}) drew no frame in {FIRST_FRAME_TIMEOUT_SECS}s (subscribed={subscribed}, attached={}); {recovery:?}",
-            track.sid(),
-            output.is_some()
-        );
-        commands.entity(entity).try_remove::<HtmlMediaEntity>();
-        match recovery {
-            VideoRecovery::Reattach => commands.entity(entity).trigger(StartVideoOutputs),
-            // still shown, so `resubscribe_shown_video` subscribes again once it lands
-            VideoRecovery::Resubscribe if subscribed => {
-                commands.entity(entity).trigger(UnsubscribeToTrack)
-            }
-            VideoRecovery::Resubscribe => commands.entity(entity).trigger(SubscribeToTrack),
-            VideoRecovery::GiveUp => unreachable!("handled above"),
-        };
     }
 }
 

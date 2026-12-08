@@ -173,23 +173,54 @@ struct AutomaticVideoWatchdog {
 
 /// How long a hidden track's output waits for the newly shown track's first frame.
 #[cfg(any(target_arch = "wasm32", test))]
-pub(crate) const HANDOVER_TIMEOUT_SECS: f64 = 3.0;
+const HANDOVER_TIMEOUT_SECS: f64 = 3.0;
 /// How long the shown automatic track may go without its first frame before it is recovered.
 #[cfg(target_arch = "wasm32")]
-pub(crate) const FIRST_FRAME_TIMEOUT_SECS: f64 = 8.0;
+const FIRST_FRAME_TIMEOUT_SECS: f64 = 8.0;
 /// Recoveries tried for one showing of a track; a camera that is off draws no frame at all.
 #[cfg(any(target_arch = "wasm32", test))]
-pub(crate) const MAX_VIDEO_RECOVERIES: u8 = 3;
+const MAX_VIDEO_RECOVERIES: u8 = 3;
 
-/// Whether a hidden track's output can go.
+/// Whether a track the automatic output stopped showing hands over (see [`HandingOver`]):
+/// only when the output switched away from it and it has an output to keep. When no screen
+/// shows the automatic output any more, it is still the active transmitter and is released.
 #[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn handover_done(shown_has_frame: bool, elapsed: f64) -> bool {
-    shown_has_frame || elapsed >= HANDOVER_TIMEOUT_SECS
+fn hands_over(active: bool, has_output: bool) -> bool {
+    !active && has_output
+}
+
+/// What a frame does with a track that is handing over.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum HandoverStep {
+    /// It keeps drawing: the shown track has drawn no frame yet.
+    Keep,
+    /// Its output is released and the track unsubscribed, unless a screen selected it.
+    Release,
+    /// The handover ends and the output is left as it is: the track is shown again and keeps
+    /// it, or the output is already gone (the track was unsubscribed).
+    End,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn handover_step(
+    reshown: bool,
+    has_output: bool,
+    shown_has_frame: bool,
+    elapsed: f64,
+) -> HandoverStep {
+    if reshown || !has_output {
+        HandoverStep::End
+    } else if shown_has_frame || elapsed >= HANDOVER_TIMEOUT_SECS {
+        HandoverStep::Release
+    } else {
+        HandoverStep::Keep
+    }
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum VideoRecovery {
+enum VideoRecovery {
     /// Adopt the track's video element again.
     Reattach,
     /// Subscribe to the track again, which builds a new video element.
@@ -200,7 +231,7 @@ pub(crate) enum VideoRecovery {
 /// The next recovery of a shown track with no frame: a fresh element first, then a fresh
 /// subscription, which is also what a track with no output or no subscription needs.
 #[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn video_recovery(attempts: u8, subscribed: bool, attached: bool) -> VideoRecovery {
+fn video_recovery(attempts: u8, subscribed: bool, attached: bool) -> VideoRecovery {
     if attempts >= MAX_VIDEO_RECOVERIES {
         VideoRecovery::GiveUp
     } else if attempts == 0 && subscribed && attached {
@@ -267,11 +298,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_hidden_output_waits_for_the_next_frame_or_the_timeout() {
-        assert!(!handover_done(false, 0.0));
-        assert!(!handover_done(false, HANDOVER_TIMEOUT_SECS - 0.1));
-        assert!(handover_done(true, 0.0));
-        assert!(handover_done(false, HANDOVER_TIMEOUT_SECS));
+    fn a_track_switched_away_from_hands_over_its_output() {
+        assert!(hands_over(false, true));
+        // no screen shows the automatic output any more: it is still active
+        assert!(!hands_over(true, true));
+        // nothing to keep
+        assert!(!hands_over(false, false));
+    }
+
+    #[test]
+    fn a_handover_keeps_the_output_until_the_shown_track_draws() {
+        assert_eq!(handover_step(false, true, false, 0.0), HandoverStep::Keep);
+        assert_eq!(handover_step(false, true, true, 0.0), HandoverStep::Release);
+    }
+
+    #[test]
+    fn a_handover_ends_on_the_timeout_when_the_shown_track_never_draws() {
+        // the new track failed to subscribe, or was unpublished: no shown output draws
+        assert_eq!(
+            handover_step(false, true, false, HANDOVER_TIMEOUT_SECS - 0.1),
+            HandoverStep::Keep
+        );
+        assert_eq!(
+            handover_step(false, true, false, HANDOVER_TIMEOUT_SECS),
+            HandoverStep::Release
+        );
+    }
+
+    #[test]
+    fn a_track_shown_again_during_its_handover_keeps_its_output() {
+        assert_eq!(handover_step(true, true, false, 0.0), HandoverStep::End);
+        assert_eq!(
+            handover_step(true, true, true, HANDOVER_TIMEOUT_SECS),
+            HandoverStep::End
+        );
+    }
+
+    #[test]
+    fn a_track_unsubscribed_during_its_handover_ends_it_without_a_second_unsubscribe() {
+        assert_eq!(handover_step(false, false, true, 0.0), HandoverStep::End);
+        assert_eq!(
+            handover_step(false, false, false, HANDOVER_TIMEOUT_SECS),
+            HandoverStep::End
+        );
     }
 
     #[test]
