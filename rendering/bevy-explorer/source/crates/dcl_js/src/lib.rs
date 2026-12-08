@@ -114,6 +114,7 @@ pub fn begin_tick(state: &mut impl State) -> f64 {
         .map_or(0.0, |dt| dt.0.clamp(0.0, MAX_SCENE_DT));
     state.borrow_mut::<SceneElapsedTime>().0 += dt;
     state.try_take::<CrdtSendsThisTick>();
+    state.try_take::<comms::CommsSendBudget>();
     dt
 }
 
@@ -457,9 +458,14 @@ mod begin_tick_tests {
         let mut s = TestState::default();
         s.put(SceneElapsedTime(0.0));
         s.put(CrdtSendsThisTick(3));
+        s.put(comms::CommsSendBudget {
+            sent: comms::MAX_SEND_MESSAGES_PER_TICK,
+        });
 
         assert_eq!(begin_tick(&mut s), 0.0);
         assert!(!s.has::<CrdtSendsThisTick>());
+        // A tick that never reached the renderer must not leave the next one without a budget
+        assert!(comms::try_spend_budget(&mut s));
 
         s.put(EngineTickDt(0.016));
         assert_eq!(begin_tick(&mut s), 0.016);

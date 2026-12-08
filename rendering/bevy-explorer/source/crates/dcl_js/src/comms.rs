@@ -16,8 +16,8 @@ use dcl_types::MAX_COMMS_MESSAGE_BYTES;
 const MAX_NETWORK_MESSAGE_QUEUE: usize = 1024;
 pub const MAX_SEND_MESSAGES_PER_TICK: usize = 512;
 
-// Outbound message budget, reset each tick by `crdt_send_to_renderer`. Enforced in the op (not
-// the JS wrapper) so a scene calling the op directly is still bounded.
+// Outbound message budget, reset by `begin_tick` and by `crdt_send_to_renderer`. Enforced in the
+// op (not the JS wrapper) so a scene calling the op directly is still bounded.
 #[derive(Default)]
 pub struct CommsSendBudget {
     pub sent: usize,
