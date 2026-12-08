@@ -8,6 +8,9 @@ on:
       - 'infra/dev/**'
       - 'infra/gateway/**'
       - 'infra/packages/**'
+      # the profile-images worker's image, which the flake evaluates beside the packages
+      - 'infra/containers/profile-images.nix'
+      - 'infra/containers/layered.nix'
       - 'tooling/dev*'
       - 'tooling/catalyst-test*'
       - 'tooling/enet-provenance.py'
@@ -22,17 +25,17 @@ on:
       - '!library/js-sdk-toolchain/**'
       - '.cargo/**'
       - 'apps/sites/**'
-      - 'apps/ui3/**'
-      # the editor scene's install copies it (apps/ui3/editor-scene/pnpm-workspace.yaml)
-      - 'apps/creator-hub/packages/zip-extract/**'
+      # the Sites /play web host, which Sites compiles
+      - 'apps/bevy-explorer/src/play/**'
       - 'schemas/**'
       - 'Makefile'
       - '.github/workflows/development.yml'
-      - '.github/workflows/bevy-explorer-benchmark.yml'
+      - '.github/workflows/bevy-explorer-benchmark-dispatch.yml'
       # tooling/tests/test_dev_workflow.py reads its label logic
       - '.github/workflows/creator-hub-ci.yml'
       # tooling/tests/test_dev_workflow.py and test_image_cache.py run its sweep script
       - '.github/workflows/closed-pr-cache.yml'
+      - '.github/actions/install-nix/**'
       - '!**/*.md'
       - '!docs/**'
       - '!services/catalyst/docs/**'
@@ -108,6 +111,7 @@ jobs:
       FOUNDATION_DEV_STARTUP_TIMEOUT: '120'
       # The cluster holds only scratch databases; see tooling/dev.py DISPOSABLE_POSTGRES_SETTINGS.
       FOUNDATION_DEV_DISPOSABLE_POSTGRES: '1'
+      CATALYST_TEST_BINARY_TIMEOUT: ${{ matrix.os == 'macos-15' && '1800' || '900' }}
     steps:
       - name: Reserve disk space for the Rust test build
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
@@ -120,7 +124,7 @@ jobs:
           fi
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: ./.github/actions/install-nix
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
           primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
@@ -184,6 +188,7 @@ jobs:
           version: v0.19.0
           disable_annotations: true
       - name: Run backend tests with PostgreSQL and isolated NATS
+        timeout-minutes: ${{ matrix.os == 'macos-15' && 85 || 40 }}
         env:
           SCCACHE_GHA_ENABLED: 'true'
           SCCACHE_GHA_VERSION: dcl-dev-rust-tests-v1
@@ -234,7 +239,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: ./.github/actions/install-nix
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
           primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-ci-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
@@ -246,11 +251,15 @@ jobs:
           mkdir -p .cache/nix-roots
           nix develop .#ci --profile .cache/nix-roots/env --command true
           nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
-      - name: Put the Nix Rust toolchain on PATH for the cache action
+      - name: Put the Nix Rust toolchain on PATH
         run: |
           toolchain=$(dirname "$(nix develop .#ci --command bash -c 'command -v cargo')")
           test -x "$toolchain/rustc"
           echo "$toolchain" >> "$GITHUB_PATH"
+      - name: Rustfmt over the workspace
+        # Needs no build, so it runs before the cache restore and a difference fails the job at once.
+        # A pull request that changes only the scene CLI sources skips this job; sdk.yml checks those.
+        run: bash tooling/dev-fmt.sh --check
       - name: Restore the Rust dependency cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
@@ -266,8 +275,22 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
         run: |
-          nix develop .#ci --command \
-            cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings
+          nix develop .#ci --command bash -c \
+            '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
+            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings
+      - name: Clippy with the TypeScript export types
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+        # catalyst/ts turns on every crate's ts feature, which gates the export shapes and their tests.
+        run: |
+          nix develop .#ci --command bash -c \
+            '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
+            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets --features catalyst/ts -- -D warnings
+      - name: No unused dependencies
+        # Reads sources only; services/catalyst covers cast-bot, and its gitignored target dirs are skipped.
+        run: |
+          nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-machete
+          .cache/cargo-machete/bin/cargo-machete services/catalyst library/dcl-* apps/dcl-scene-cli
   smoke:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
@@ -301,7 +324,7 @@ jobs:
       # shared UI entry reaches.
       - name: Fetch the embedded error-page images and fonts, and the shared UI's assets
         run: git lfs pull --include="$ERROR_PAGE_LFS,library/ui/apps/sites/assets/**" --exclude=''
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: ./.github/actions/install-nix
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
           primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-default-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
@@ -348,7 +371,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PNPM_STORE }}
-          key: foundation-dev-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/*/pnpm-lock.yaml') }}
+          key: foundation-dev-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/*/pnpm-lock.yaml', 'apps/bevy-explorer/src/play/pnpm-lock.yaml') }}
           restore-keys: |
             foundation-dev-pnpm-${{ runner.os }}-${{ runner.arch }}-
       - name: Start the API and web app without upstream data
@@ -420,7 +443,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: ./.github/actions/install-nix
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
           primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-default-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
@@ -441,7 +464,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [sites, ui3]
+        app: [sites, play]
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
@@ -450,12 +473,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch the pinned docs integration-test diagram and the error-page art, background and Inter files the static pages embed
         run: git lfs pull --include="apps/sites/content/docs/creator/images/wearables-and-emotes/creating-wearables/19_skin_uv.webp,${ERROR_PAGE_LFS}" --exclude=''
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: ./.github/actions/install-nix
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
           primary-key: nix-store-${{ runner.os }}-${{ runner.arch }}-default-${{ hashFiles('flake.nix', 'flake.lock', 'services/catalyst/rust-toolchain.toml', 'infra/dev/**', 'infra/packages/**') }}
           restore-prefixes-first-match: nix-store-${{ runner.os }}-${{ runner.arch }}-default-
-          save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.app == 'ui3' }}
+          save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && matrix.app == 'sites' }}
           gc-max-store-size: 0
       - name: Root the shell and the flake inputs
         run: |
@@ -469,21 +492,23 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PNPM_STORE }}
-          key: foundation-dev-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/*/pnpm-lock.yaml') }}
+          key: foundation-dev-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/*/pnpm-lock.yaml', 'apps/bevy-explorer/src/play/pnpm-lock.yaml') }}
           restore-keys: |
             foundation-dev-pnpm-${{ runner.os }}-${{ runner.arch }}-
+      # Sites compiles the /play web host, and the browser tests of both serve their pages with Sites' Vite.
       - name: Install web dependencies
         run: |
-          nix develop --command pnpm --dir apps/ui3 install --frozen-lockfile
+          nix develop --command pnpm --dir apps/bevy-explorer/src/play install --frozen-lockfile
           nix develop --command pnpm --dir apps/sites install --frozen-lockfile
-      - name: Run UI3 unit tests
-        if: matrix.app == 'ui3' && needs.changes.outputs.web-units != 'false'
+      # Also library/shop's and library/web-core's tests (its shop-core and web-core projects).
+      - name: Run the /play web host unit tests
+        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
         timeout-minutes: 20
-        run: nix develop --command pnpm --dir apps/ui3 test
-      - name: Run UI3 browser tests
-        if: matrix.app == 'ui3' && needs.changes.outputs.web-units != 'false'
+        run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test
+      - name: Run the /play web host browser tests
+        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
         timeout-minutes: 10
-        run: nix develop --command pnpm --dir apps/ui3 test:browser
+        run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test:browser
       - name: Run Sites unit tests
         id: sites-tests
         if: matrix.app == 'sites' && needs.changes.outputs.web-units != 'false'
@@ -493,16 +518,14 @@ jobs:
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
         run: nix develop --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts
-      - name: Run editor scene unit tests
-        if: matrix.app == 'ui3' && needs.changes.outputs.web-units != 'false'
-        timeout-minutes: 20
-        run: |
-          nix develop --command pnpm --dir apps/ui3/editor-scene install --frozen-lockfile
-          nix develop --command pnpm --dir apps/ui3/editor-scene test
-      - name: Check UI3 types
-        if: matrix.app == 'ui3'
+      - name: Run Sites browser tests
+        if: matrix.app == 'sites' && needs.changes.outputs.web-units != 'false'
+        timeout-minutes: 10
+        run: nix develop --command pnpm --dir apps/sites test:browser
+      - name: Check the /play web host types
+        if: matrix.app == 'play'
         timeout-minutes: 15
-        run: nix develop --command pnpm --dir apps/ui3 typecheck
+        run: nix develop --command pnpm --dir apps/bevy-explorer/src/play typecheck
       - name: Check Sites types and generated artifacts
         if: matrix.app == 'sites'
         timeout-minutes: 15
@@ -512,8 +535,9 @@ jobs:
           for check in gen:schemas:check schemas:honesty:check schemas:dupes:check telemetry:check check:flowmap; do
             nix develop --command pnpm --dir apps/sites "$check"
           done
+      # Both legs install Sites and Play and share a cache key.
       - name: Save the pnpm store from main
-        if: matrix.app == 'ui3' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
+        if: matrix.app == 'sites' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PNPM_STORE }}

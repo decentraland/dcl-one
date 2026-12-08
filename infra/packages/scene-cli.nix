@@ -75,10 +75,6 @@ let
       (root + /library/protocol/proto)
       # A path dependency of the node's crates: its manifest has to load.
       (root + /library/vendor/rusty_enet)
-      # The preview pages' shared sheets (src/start/chrome.rs).
-      (root + /apps/ui3/src/atoms/primitives.css)
-      (root + /apps/ui3/src/atoms/button.css)
-      (root + /apps/ui3/src/components/surface.css)
       (root + /.cargo/config.toml)
     ];
   };

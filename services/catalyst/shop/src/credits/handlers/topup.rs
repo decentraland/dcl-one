@@ -21,7 +21,7 @@ use super::signer_from;
 use crate::credits::SharedState;
 use crate::credits::admin_store::GrantRequest;
 use crate::credits::errors::ApiError;
-use crate::credits::escrow::{ManaPaymentVerification, TransferBlock};
+use crate::credits::mana_payments::{ManaPaymentVerification, TransferBlock};
 use crate::credits::pricing::CREDIT_USD;
 
 const QUOTE_MAX_CREDITS: i64 = 100_000;
@@ -87,6 +87,10 @@ pub struct TopupPolicy {
 }
 
 /// A transfer with no recorded MANA/USD rate at its block is credited only this soon after it.
+#[allow(
+    clippy::cast_possible_wrap,
+    reason = "SNAPSHOT_MAX_AGE is the constant 1800 s"
+)]
 const UNPRICED_MAX_AGE_SECS: i64 = crate::price::store::SNAPSHOT_MAX_AGE.as_secs() as i64;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -102,7 +106,6 @@ fn decide(
     verification: ManaPaymentVerification,
     signer: &str,
     policy: &TopupPolicy,
-    operator: &[&str],
 ) -> Result<TopupDecision, ApiError> {
     match verification {
         ManaPaymentVerification::Pending => Ok(TopupDecision::Pending),
@@ -123,9 +126,7 @@ fn decide(
                     "the MANA payment was sent by a different wallet; only the payer can claim this top-up",
                 ));
             }
-            if from.eq_ignore_ascii_case(&to)
-                || operator.iter().any(|a| a.eq_ignore_ascii_case(&from))
-            {
+            if from.eq_ignore_ascii_case(&to) {
                 return Err(ApiError::forbidden(
                     "transfers from the Shop's own wallets are not top-ups",
                 ));
@@ -155,7 +156,7 @@ async fn rate_at(pool: &sqlx::PgPool, block_timestamp: i64) -> Result<Option<Str
          ORDER BY taken_at DESC LIMIT 1",
     )
     .bind(at.naive_utc())
-    .bind(UNPRICED_MAX_AGE_SECS as f64)
+    .bind(crate::price::store::SNAPSHOT_MAX_AGE.as_secs_f64())
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|r| r.get::<String, _>("rate")))
@@ -274,18 +275,11 @@ pub async fn mana_topup(
     }
 
     let (verification, mana_usd) = tokio::join!(
-        state.broker.verify_mana_payment(&tx_hash),
+        state.mana_payments.verify_mana_payment(&tx_hash),
         state.pricing.fetch_mana_usd()
     );
 
-    let escrow = state.broker.escrow_address();
-    let operator: Vec<&str> = escrow.iter().map(String::as_str).collect();
-    let (value_wei, block) = match decide(
-        verification?,
-        signer.as_str(),
-        &state.settings.topup,
-        &operator,
-    )? {
+    let (value_wei, block) = match decide(verification?, signer.as_str(), &state.settings.topup)? {
         TopupDecision::Pending => {
             return Ok((StatusCode::ACCEPTED, Json(json!({ "status": "pending" }))).into_response());
         }
@@ -378,7 +372,6 @@ mod tests {
     const OTHER: &str = "0x3333333333333333333333333333333333333333";
 
     const PAY_TO: &str = "0x1111111111111111111111111111111111111111";
-    const ESCROW: &str = "0x4444444444444444444444444444444444444444";
     const POLICY: TopupPolicy = TopupPolicy {
         start_block: Some(1_000),
         min_confirmations: 64,
@@ -403,7 +396,7 @@ mod tests {
     }
 
     fn decide(v: ManaPaymentVerification, signer: &str) -> Result<TopupDecision, ApiError> {
-        super::decide(v, signer, &POLICY, &[ESCROW])
+        super::decide(v, signer, &POLICY)
     }
 
     #[test]
@@ -464,11 +457,9 @@ mod tests {
     }
 
     #[test]
-    fn operator_wallets_cannot_claim_their_funding() {
-        for operator in [PAY_TO, ESCROW] {
-            let err = decide(confirmed(operator, "42"), operator).unwrap_err();
-            assert!(matches!(err, ApiError::Forbidden(_)), "{operator}: {err:?}");
-        }
+    fn the_relayer_cannot_claim_its_own_funding() {
+        let err = decide(confirmed(PAY_TO, "42"), PAY_TO).unwrap_err();
+        assert!(matches!(err, ApiError::Forbidden(_)), "{err:?}");
     }
 
     #[test]

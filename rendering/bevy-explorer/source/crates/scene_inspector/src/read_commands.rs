@@ -1,20 +1,24 @@
-use std::io::Cursor;
-
 use base64::{prelude::BASE64_STANDARD, Engine};
+use bevy::log::Level;
 use bevy::prelude::*;
-use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+use bevy::render::view::screenshot::Screenshot;
 use bevy::tasks::IoTaskPool;
-use bevy::window::PrimaryWindow;
 use bevy_console::ConsoleCommand;
-use console::{DoAddConsoleCommand, PendingConsoleResponses};
+use common::frame::{self, Encoding, Scale};
+use console::{
+    log_ring::{self, LogLine, LogQuery, SceneLines, Source},
+    DoAddConsoleCommand, PendingConsoleResponses,
+};
 use dcl_component::{
     component_name_registry::InspectFn, ComponentNameRegistry, SceneComponentId, SceneEntityId,
 };
-use dcl_types::interface::CrdtStore;
+use dcl_types::{interface::CrdtStore, SceneLogLevel};
 use ipfs::IpfsResource;
 use scene_runner::{
-    initialize_scene::SuperUserScene, renderer_context::RendererSceneContext,
-    update_world::material::VideoTextureOutput, ContainerEntity,
+    initialize_scene::SuperUserScene,
+    renderer_context::{RendererSceneContext, SceneLogLine},
+    update_world::material::VideoTextureOutput,
+    ContainerEntity,
 };
 use texture_camera::TextureCamera;
 
@@ -37,7 +41,6 @@ impl Plugin for ReadCommandsPlugin {
         app.add_console_command::<SceneTreeCommand, _>(scene_tree_cmd);
         app.add_console_command::<CrdtSnapshotCommand, _>(crdt_snapshot_cmd);
         app.add_console_command::<CrdtInitialCommand, _>(crdt_initial_cmd);
-        app.add_console_command::<ScreenshotCommand, _>(screenshot_cmd);
         app.add_console_command::<TextureCameraScreenshotCommand, _>(texture_camera_screenshot_cmd);
         app.add_console_command::<ComponentNamesCommand, _>(component_names_cmd);
         app.add_console_command::<ComponentDefaultCommand, _>(component_default_cmd);
@@ -161,16 +164,27 @@ fn scene_target_cmd(
 
 // --- /scene_logs ---
 
-/// Print recent log entries from the active scene
+/// Print the active scene's recent log lines from the log ring, oldest first, after a header
+/// `latestSeq=N dropped=N source=scene|scene+client`: pass a read's latestSeq as --since to get
+/// only newer lines. Each line reads `<seq> [<time>] [scene]|[client:<target>] <severity> <text>`
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/scene_logs")]
 struct SceneLogsCommand {
     /// Read logs from the world debug panel's parcel.
     #[arg(long)]
     panel: bool,
-    /// Number of entries to show (default 20)
-    #[arg(default_value = "20")]
-    count: usize,
+    /// Lines to show, the newest (20 by default; every new line with --since)
+    count: Option<usize>,
+    /// Only lines after this seq (a read's latestSeq)
+    #[arg(long)]
+    since: Option<u64>,
+    /// The least severity shown: trace, debug, info, warn or error. A scene's lines are info or
+    /// error and the client's warn or error, so trace, debug and info show the same lines
+    #[arg(long)]
+    severity: Option<Level>,
+    /// The client's warnings and errors too, as [client:<target>]
+    #[arg(long)]
+    client: bool,
 }
 
 fn scene_logs_cmd(
@@ -192,25 +206,40 @@ fn scene_logs_cmd(
         match target {
             Err(e) => input.reply_failed(e),
             Ok((_, ctx)) => {
-                let (missed, entries, _) = ctx.logs.read();
-                let entries: Vec<_> = entries.into_iter().rev().take(cmd.count).rev().collect();
-                if entries.is_empty() {
-                    input.reply_ok("(no logs)");
-                    return;
-                }
-                let mut out = String::new();
-                if missed > 0 {
-                    out.push_str(&format!("(+{missed} older entries not retained)\n"));
-                }
-                for entry in &entries {
-                    out.push_str(&format!(
-                        "[{:.2}] {:?}: {}\n",
-                        entry.timestamp, entry.level, entry.message
-                    ));
-                }
-                input.reply_ok(out.trim_end());
+                let (evicted, lines, _) = ctx.logs.read();
+                let scene = SceneLines {
+                    evicted: evicted as u64,
+                    lines: lines.into_iter().map(scene_log_line).collect(),
+                };
+                let page = log_ring::read(
+                    scene,
+                    &LogQuery {
+                        client: cmd.client,
+                        since: cmd.since,
+                        min: cmd.severity.unwrap_or(Level::TRACE),
+                        count: cmd.count.or(cmd.since.is_none().then_some(20)),
+                    },
+                );
+                input.reply_ok(page.render());
             }
         }
+    }
+}
+
+/// A scene's line as `/scene_logs` shows it. A `SceneError` (what the scene wrote with
+/// `console.error`, or threw) is an error like a `SystemError`: a reader that asks for
+/// `--severity error` asks whether the scene failed. The stdout echo logs it at `warn` because
+/// there it is the client's own log, where a scene's mistake is not the client's error.
+fn scene_log_line(SceneLogLine { seq, log }: SceneLogLine) -> LogLine {
+    LogLine {
+        seq,
+        level: match log.level {
+            SceneLogLevel::Log => Level::INFO,
+            SceneLogLevel::SceneError | SceneLogLevel::SystemError => Level::ERROR,
+        },
+        source: Source::Scene,
+        time: log.timestamp,
+        text: log.message,
     }
 }
 
@@ -782,48 +811,6 @@ fn crdt_initial_cmd(
     }
 }
 
-// --- /screenshot ---
-
-/// Capture the current rendered frame of the primary window as a base64-encoded
-/// PNG (raw base64, no `data:` prefix — the editor host wraps it). Used to
-/// generate the scene thumbnail, matching the Babylon renderer's screenshot.
-/// Async: Bevy reads the frame back a tick later, so we reply via a oneshot the
-/// capture observer fulfils.
-#[derive(clap::Parser, ConsoleCommand)]
-#[command(name = "/screenshot")]
-struct ScreenshotCommand;
-
-fn screenshot_cmd(
-    mut input: ConsoleCommand<ScreenshotCommand>,
-    mut commands: Commands,
-    windows: Query<Entity, With<PrimaryWindow>>,
-    mut console_responses: ResMut<PendingConsoleResponses>,
-) {
-    if let Some(Ok(_)) = input.take() {
-        let Ok(window) = windows.single() else {
-            input.reply_failed("no primary window to capture");
-            return;
-        };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        // The capture completes on a later frame; encode + base64 in the observer
-        // and hand the result to the pending console reply. `Option` so the FnMut
-        // observer can move the one-shot sender out on its single firing. Bevy
-        // despawns the screenshot entity itself once captured.
-        let mut tx = Some(tx);
-        commands.spawn(Screenshot::window(window)).observe(
-            move |mut trigger: Trigger<ScreenshotCaptured>| {
-                if let Some(tx) = tx.take() {
-                    let _ = tx.send(encode_screenshot_png_base64(
-                        std::mem::take(&mut trigger.0),
-                        None,
-                    ));
-                }
-            },
-        );
-        console_responses.push_oneshot(rx, |r| r, input.take_responder());
-    }
-}
-
 // --- /texture_camera_screenshot ---
 
 /// Capture what a system scene's texture camera on `layer` renders, as base64 PNG no larger than
@@ -853,36 +840,26 @@ fn texture_camera_screenshot_cmd(
             input.reply_failed(format!("no system texture camera on layer {}", cmd.layer));
             return;
         };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let mut tx = Some(tx);
         let max_size = cmd.max_size;
-        commands.spawn(Screenshot::image(image)).observe(
-            move |mut trigger: Trigger<ScreenshotCaptured>| {
-                if let Some(tx) = tx.take() {
-                    let _ = tx.send(encode_screenshot_png_base64(
-                        std::mem::take(&mut trigger.0),
-                        max_size,
-                    ));
-                }
-            },
+        let read = frame::read_back(&mut commands, Screenshot::image(image));
+        console_responses.push_oneshot(
+            read,
+            move |image| png_base64(image, max_size),
+            input.take_responder(),
         );
-        console_responses.push_oneshot(rx, |r| r, input.take_responder());
     }
 }
 
-/// Encode a captured frame as base64 PNG, scaled down to fit `max_size` if given. Errors
-/// (unsupported texture format, encoder failure) surface as the console command's failure reply.
-fn encode_screenshot_png_base64(image: Image, max_size: Option<u32>) -> Result<String, String> {
-    let mut dynamic = image
-        .try_into_dynamic()
-        .map_err(|e| format!("screenshot: could not read frame: {e:?}"))?;
-    if let Some(max) = max_size.filter(|m| dynamic.width() > *m || dynamic.height() > *m) {
-        dynamic = dynamic.resize(max, max, image::imageops::FilterType::Triangle);
-    }
-    let mut png = Vec::new();
-    dynamic
-        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-        .map_err(|e| format!("screenshot: PNG encode failed: {e}"))?;
+/// A frame that was read back as base64 PNG, scaled down to fit `max_size` on either side when
+/// given. Errors (unsupported texture format, encoder failure) surface as the console command's
+/// failure reply.
+fn png_base64(image: Image, max_size: Option<u32>) -> Result<String, String> {
+    let scale = max_size.map_or(Scale::Full, |max| Scale::Within {
+        width: max,
+        height: max,
+    });
+    let scaled = scale.apply(frame::pixels(image).map_err(|e| format!("screenshot: {e}"))?);
+    let png = frame::encode(&scaled, Encoding::Png).map_err(|e| format!("screenshot: {e}"))?;
     Ok(BASE64_STANDARD.encode(&png))
 }
 

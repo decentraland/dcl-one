@@ -2,39 +2,92 @@ import { describe, it, expect, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Sidebar } from '../../features/sidebar/Sidebar'
-import { SkyboxMenu, formatHours } from '../../features/skybox/SkyboxMenu'
+import { SkyboxTime, formatHours } from '../../features/minimap/SkyboxTime'
 import { enterAsGuest, fakeSession, renderSession } from '../harness'
 
+// the bar's Shop opens the in-world Shop page where the host runs it, not a panel beside the bar
+vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), IN_WORLD_SHOP: true }))
+// the Map button shows the minimap, which reads the map's layers and the place under the player
+vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
+  ...await original<typeof import('@explorer-core/features/map/mapApi')>(),
+  fetchLiveEvents: vi.fn(async () => []),
+  fetchPoiParcels: vi.fn(async () => []),
+  fetchPeers: vi.fn(async () => []),
+  fetchPlaceAt: vi.fn(async () => null)
+}))
+
 describe('skybox', () => {
-  it('sidebar has Skybox after Scene permissions, before Volume, and it toggles the menu', async () => {
-    const s = fakeSession()
-    render(<Sidebar session={s} />)
-    const labels = screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'))
-    expect(labels.slice(labels.indexOf('Scene permissions'), labels.indexOf('Volume') + 1)).toEqual(['Scene permissions', 'Skybox', 'Volume'])
-    await userEvent.click(screen.getByRole('button', { name: 'Skybox' }))
-    expect(vi.mocked(s.skybox.toggle)).toHaveBeenCalledTimes(1)
+  it('has no button on the bar: its button is in the minimap footer', () => {
+    render(<Sidebar session={fakeSession()} />)
+    expect(screen.queryByRole('button', { name: 'Skybox' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Night/Day' })).toBeNull()
+  })
+
+  it('shows the time beside its button, which shows and hides the Auto switch and the slider', async () => {
+    const skybox = { ...fakeSession().skybox, hours: 15.15 }
+    const { rerender } = render(<SkyboxTime skybox={skybox} />)
+    expect(screen.getByText('15:09')).toBeInTheDocument()
+    expect(screen.queryByRole('switch')).toBeNull()
+    expect(screen.queryByRole('slider')).toBeNull()
+    const button = screen.getByRole('button', { name: 'Night/Day' })
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(button)
+    expect(skybox.toggle).toHaveBeenCalledTimes(1)
+    rerender(<SkyboxTime skybox={{ ...skybox, open: true }} />)
+    expect(screen.getByRole('switch', { name: 'Auto' })).toBeChecked()
+    expect(screen.getByRole('slider', { name: 'Time of day' })).toBeInTheDocument()
+  })
+
+  it('asks the engine for the time while it is shown', () => {
+    const skybox = fakeSession().skybox
+    const stop = vi.fn()
+    vi.mocked(skybox.watch).mockReturnValue(stop)
+    const { unmount } = render(<SkyboxTime skybox={skybox} />)
+    expect(skybox.watch).toHaveBeenCalledTimes(1)
+    unmount()
+    expect(stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows and hides its controls without closing a panel or the chat', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().settings.toggle())
+    act(() => h.session().skybox.toggle())
+    expect(h.session().skybox.open).toBe(true)
+    expect(h.session().settings.open).toBe(true)
+    act(() => h.session().settings.toggle())
+    expect(h.session().skybox.open).toBe(true)
+  })
+
+  it('is off where the scene holds the time of day', () => {
+    render(<SkyboxTime skybox={{ ...fakeSession().skybox, open: true, progressing: false, sceneLocked: true }} />)
+    expect(screen.getByRole('switch')).toBeDisabled()
+    expect(screen.getByRole('slider')).toBeDisabled()
   })
 
   it('locks the slider while time progression is on', async () => {
     const skybox = { ...fakeSession().skybox, open: true, hours: 18.5 }
-    render(<SkyboxMenu skybox={skybox} />)
+    render(<SkyboxTime skybox={skybox} />)
     expect(screen.getByText('18:30')).toBeInTheDocument()
     expect(screen.getByRole('slider')).toBeDisabled()
     await userEvent.click(screen.getByRole('switch'))
     expect(skybox.setProgressing).toHaveBeenCalledWith(false)
   })
 
-  it('watches the time of day while open, freezes the clock at the hour shown, and drives /time off the chat path', async () => {
+  it('watches the time of day while a footer shows it, freezes the clock at the hour shown, and drives /time off the chat path', async () => {
     const h = renderSession()
     await enterAsGuest(h)
     expect(h.driver.sentOf('watchSkyTime')).toHaveLength(0)
-    act(() => h.session().skybox.toggle())
+    let stop = (): void => {}
+    act(() => {
+      stop = h.session().skybox.watch()
+    })
     expect(h.driver.sentOf('watchSkyTime')).toEqual([{ kind: 'watchSkyTime', on: true }])
     h.driver.emit({ kind: 'skyTime', state: { hours: 18.5, locked: false, speed: 12, followsClock: true } })
     expect(h.session().skybox.hours).toBe(18.5)
     expect(h.session().skybox.progressing).toBe(true)
 
-    // the clock ran on since the menu opened
+    // the clock ran on since the footer showed it
     h.driver.emit({ kind: 'skyTime', state: { hours: 19, locked: false, speed: 12, followsClock: true } })
     act(() => h.session().skybox.setProgressing(false))
     expect(h.session().skybox.hours).toBe(19)
@@ -43,46 +96,14 @@ describe('skybox', () => {
     expect(h.driver.commands.filter(command => command.startsWith('/time'))).toEqual(['/time 19.00 0', '/time 20.00 0', '/time 20.00 12'])
     expect(h.driver.sentOf('consoleCommand')).toHaveLength(0)
 
-    act(() => h.session().skybox.toggle())
+    act(() => stop())
     expect(h.driver.sentOf('watchSkyTime')).toEqual([{ kind: 'watchSkyTime', on: true }, { kind: 'watchSkyTime', on: false }])
-  })
-
-  it('closes on a click outside it, but not on itself or the rail', async () => {
-    const skybox = { ...fakeSession().skybox, open: true }
-    render(
-      <>
-        <nav aria-label="Main navigation"><button type="button">Skybox</button></nav>
-        <SkyboxMenu skybox={skybox} />
-        <div data-testid="world" />
-      </>
-    )
-    await userEvent.click(screen.getByRole('switch'))
-    await userEvent.click(screen.getByRole('button', { name: 'Skybox' }))
-    expect(skybox.toggle).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByTestId('world'))
-    expect(skybox.toggle).toHaveBeenCalledTimes(1)
-  })
-
-  it('is off, with the reason, where the scene holds the time of day', () => {
-    const skybox = { ...fakeSession().skybox, open: true, progressing: false, sceneLocked: true }
-    render(<SkyboxMenu skybox={skybox} />)
-    expect(screen.getByRole('switch')).toBeDisabled()
-    expect(screen.getByRole('slider')).toBeDisabled()
-    const note = screen.getByRole('note')
-    expect(note).toHaveTextContent('Allow overriding scene controls')
-    expect(screen.getByRole('switch')).toHaveAttribute('aria-describedby', note.id)
-    expect(screen.getByRole('slider')).toHaveAttribute('aria-describedby', note.id)
-  })
-
-  it('says nothing about scenes where the player holds the time of day', () => {
-    render(<SkyboxMenu skybox={{ ...fakeSession().skybox, open: true }} />)
-    expect(screen.queryByRole('note')).toBeNull()
   })
 
   it('takes the lock, the hour and the clock from the engine as they change, without reading /time', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    act(() => h.session().skybox.toggle())
+    act(() => void h.session().skybox.watch())
     // the day cycle runs and the player walks into a scene that sets the time
     h.driver.emit({ kind: 'skyTime', state: { hours: 23.75, locked: false, speed: 12, followsClock: true } })
     expect(h.session().skybox.sceneLocked).toBe(false)
@@ -108,7 +129,7 @@ describe('skybox', () => {
   it('follows a stopped clock until the player drags the slider, then keeps the hour dragged to', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    act(() => h.session().skybox.toggle())
+    act(() => void h.session().skybox.watch())
     h.driver.emit({ kind: 'skyTime', state: { hours: 6, locked: false, speed: 0, followsClock: true } })
     expect(h.session().skybox.hours).toBe(6)
     act(() => h.session().skybox.setHours(9))
@@ -123,7 +144,7 @@ describe('skybox', () => {
     h.driver.emit({ kind: 'skyTime', state: { hours: 9, locked: false, speed: 0, followsClock: true } })
     expect(h.session().skybox.hours).toBe(9)
 
-    // reopened after another drag, it shows where the sky is
+    // shown again after another drag, it shows where the sky is
     act(() => h.session().skybox.setHours(12))
     await new Promise((r) => setTimeout(r, 350))
     act(() => h.session().skybox.toggle())
@@ -135,7 +156,7 @@ describe('skybox', () => {
   it("shows a scene's hour over a stopped clock where overriding is allowed", async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    act(() => h.session().skybox.toggle())
+    act(() => void h.session().skybox.watch())
     h.driver.emit({ kind: 'skyTime', state: { hours: 10, locked: false, speed: 0, followsClock: true } })
     // the player walks into a scene at 22:00: its time takes the sky and the menu stays usable
     h.driver.emit({ kind: 'skyTime', state: { hours: 22, locked: false, speed: 0, followsClock: false } })
@@ -146,7 +167,7 @@ describe('skybox', () => {
   it('drops a report read before the engine applied what the menu just sent', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    act(() => h.session().skybox.toggle())
+    act(() => void h.session().skybox.watch())
     h.driver.emit({ kind: 'skyTime', state: { hours: 10, locked: false, speed: 12, followsClock: true } })
     act(() => h.session().skybox.setProgressing(false))
     // the clock as it was a moment before

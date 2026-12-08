@@ -7,6 +7,8 @@ import {
   authorizePublication,
   cancelCreditsOrder,
   createCreditsCheckout,
+  creditsCanPayPublication,
+  creditsUrl,
   fetchCreditsBalance,
   pollCreditsOrder
 } from './credits'
@@ -30,7 +32,7 @@ describe('fetchCreditsBalance', () => {
     await expect(fetchCreditsBalance(ADDRESS)).resolves.toEqual({ credits: 560, balanceCents: 5600 })
     const [address, baseUrl, path] = mockedFetch.mock.calls[0]
     expect(address).toBe(ADDRESS)
-    expect(baseUrl).toBe('https://credits.decentraland.zone')
+    expect(baseUrl).toBe(`${window.location.origin}/credits`)
     expect(path).toBe(`/users/${ADDRESS}/credits`)
   })
 
@@ -49,7 +51,7 @@ describe('authorizePublication', () => {
   const params = {
     usdPriceCents: 3000,
     chainId: 80002,
-    creditsManagerAddress: '0x8052a560e6e6ac86eeb7e711a4497f639b322fb3',
+    creditsManagerAddress: '0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c',
     externalCall: { target: '0x1', selector: '0x12345678', data: '0x', expiresAt: 1, salt: '0x2' }
   }
   const authorization = {
@@ -148,5 +150,62 @@ describe('cancelCreditsOrder', () => {
     await expect(cancelCreditsOrder(ADDRESS, 'order-1')).resolves.toBeUndefined()
     expect(mockedFetch.mock.calls[0][2]).toBe('/credits/orders/order-1/cancel')
     expect(mockedFetch.mock.calls[0][3]?.method).toBe('POST')
+  })
+})
+
+describe('when choosing the credits server', () => {
+  afterEach(() => {
+    delete (window as Window & { __CATALYST_BASE__?: string }).__CATALYST_BASE__
+  })
+
+  describe('and the page names no node', () => {
+    it("should be the credits of the node behind the page's origin", () => {
+      expect(creditsUrl()).toBe(`${window.location.origin}/credits`)
+    })
+  })
+
+  describe.each(['https://node.example/', 'https://decentraland.zone', 'https://decentraland.org', 'https://dcl.dev'])(
+    'and the page names the node %s',
+    node => {
+      it("should be that node's credits, never a hosted credits service", () => {
+        ;(window as Window & { __CATALYST_BASE__?: string }).__CATALYST_BASE__ = node
+        expect(creditsUrl()).toBe(`${node.replace(/\/$/, '')}/credits`)
+      })
+    }
+  )
+})
+
+describe('creditsCanPayPublication', () => {
+  describe.each(['localhost:5212', 'dcl.dev', 'create.dcl.live', 'creators.example.org'])(
+    'when the page is on %s, where the node serving it also serves the builder',
+    host => {
+      it('should offer the credits of that node', () => {
+        expect(creditsCanPayPublication(host)).toBe(true)
+      })
+    }
+  )
+
+  describe.each(['decentraland.org', 'decentraland.today', 'decentraland.zone'])(
+    'when the page is on %s, where the drafts live in the environment\u2019s builder',
+    host => {
+      it('should leave the fee to MANA, since the node holds no draft to co-sign for', () => {
+        expect(creditsCanPayPublication(host)).toBe(false)
+      })
+    }
+  )
+})
+
+it('retains and explains the new-account card limits', async () => {
+  const limits = {
+    code: 'NEW_ACCOUNT_CARD_LIMIT',
+    dailyLimitUsdCents: 3000,
+    weeklyLimitUsdCents: 10000,
+    remainingUsdCents: 549
+  }
+  mockedFetch.mockResolvedValue(jsonResponse({ ...limits, error: 'limit reached' }, 403))
+  await expect(createCreditsCheckout(ADDRESS, { packId: 'pack_50', quantity: 1 })).rejects.toMatchObject({
+    code: 'NEW_ACCOUNT_CARD_LIMIT',
+    limits,
+    message: 'New accounts can pay up to $30.00 per 24 hours and $100.00 per 7 days by card. You can spend $5.49 more within these limits.'
   })
 })

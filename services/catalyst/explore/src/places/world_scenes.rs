@@ -8,7 +8,9 @@ use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, Method};
 use sqlx::Row;
 
-use super::rows::{place_columns, row_to_place, viewer_columns, world_thumbnail_key};
+use super::rows::{
+    INTERACTIONS_JOIN, place_columns, row_to_place, viewer_columns, world_thumbnail_key,
+};
 use super::{PlaceRow, PlacesComponent};
 use crate::SharedState;
 use crate::shared::errors::{ApiDataTotal, ApiError};
@@ -67,6 +69,9 @@ fn typed_scene_rows(rows: &str) -> String {
 }
 
 impl PlacesComponent {
+    /// A scene takes its world's highlight and its world's operator
+    /// `highlighted_image` unless its own overlays decide them: its own image,
+    /// or its own clear (`null`), wins over the world's.
     fn scene_rows_sql(&self, content_index: usize) -> String {
         let binding = super::scene_identity::BOUND_WORLD_SCENE_FROM;
         let local = super::scene_identity::LOCAL_WORLD_SCENE;
@@ -98,11 +103,15 @@ impl PlacesComponent {
                'is_private', w.access_type <> 'unrestricted', 'show_in_places', w.show_in_places,
                'single_player', w.single_player, 'skybox_time', w.skybox_time,
                'settings_version', w.settings_version
-           ) || COALESCE(r.overlay, '{{}}'::jsonb) AS raw
+           ) || CASE WHEN wr.overlay ? 'highlighted_image'
+                     THEN jsonb_build_object('highlighted_image', wr.overlay->'highlighted_image')
+                     ELSE '{{}}'::jsonb END
+             || COALESCE(r.overlay, '{{}}'::jsonb) AS raw
     {binding}
     LEFT JOIN explore.place_moderation m ON m.place_id = p.identity::text
     LEFT JOIN explore.place_moderation wm ON wm.place_id = w.name
     LEFT JOIN explore.place_ranking r ON r.place_id = p.identity::text
+    LEFT JOIN explore.place_ranking wr ON wr.place_id = w.name
     WHERE {valid_parcels}
       AND w.blocked_since IS NULL AND w.show_in_places
       AND NOT COALESCE(m.disabled, false) AND NOT COALESCE(wm.disabled, false)
@@ -225,7 +234,7 @@ impl PlacesComponent {
             .collect();
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed WHERE place_identity = ANY($1){}",
+            "SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE place_identity = ANY($1){}",
             place_columns(),
             viewer_columns(2),
             if local_only { " AND local" } else { "" }
@@ -255,7 +264,7 @@ impl PlacesComponent {
         // so a concurrent retirement cannot cause a fallback to upstream.
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "WITH scene AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed WHERE place_identity = $1) \
+            "WITH scene AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE place_identity = $1) \
              SELECT scene.*, p.identity::text AS canonical_id FROM explore.world_scene_place p \
              LEFT JOIN scene ON scene.id = p.identity::text WHERE p.identity = $1",
             place_columns(),
@@ -303,7 +312,7 @@ impl PlacesComponent {
         self.require_discoverable_world(&world).await?;
         let scene_rows = typed_scene_rows(&self.scene_rows_sql(3));
         let sql = format!(
-            "WITH visible AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed WHERE world_name = $1{}), \
+            "WITH visible AS (SELECT {}, world_thumbnail_hash{} FROM ({scene_rows}) place_indexed {INTERACTIONS_JOIN} WHERE world_name = $1{}), \
              page AS (SELECT * FROM visible ORDER BY deployed_at DESC NULLS LAST, id LIMIT $4 OFFSET $5) \
              SELECT page.*, totals.total FROM (SELECT count(*)::bigint AS total FROM visible) totals \
              LEFT JOIN page ON true ORDER BY deployed_at DESC NULLS LAST, id",

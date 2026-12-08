@@ -1,4 +1,4 @@
-SCENE_COMPILED_JS_SIZE_PROD=297.7k bytes
+SCENE_COMPILED_JS_SIZE_PROD=313.9k bytes
 (start empty vm 0.21.0-3680274614.commit-1808aa1)
   OPCODES ~= 0k
   MALLOC_COUNT = 1005
@@ -6,30 +6,31 @@ SCENE_COMPILED_JS_SIZE_PROD=297.7k bytes
 EVAL test/snapshots/production-bundles/schema-components.js
   REQUIRE: ~system/EngineApi
   REQUIRE: ~system/EngineApi
+  REQUIRE: ~system/EngineApi
   REQUIRE: ~system/Runtime
   REQUIRE: ~system/Runtime
-  OPCODES ~= 79k
-  MALLOC_COUNT = 16732
-  ALIVE_OBJS_DELTA ~= 3.70k
+  OPCODES ~= 86k
+  MALLOC_COUNT = 18441
+  ALIVE_OBJS_DELTA ~= 4.04k
 CALL onStart()
-  OPCODES ~= 0k
+  OPCODES ~= 1k
   MALLOC_COUNT = -16
   ALIVE_OBJS_DELTA ~= 0.00k
 CALL onUpdate(0)
   Scene: PUT_COMPONENT e=0x0 c=1218 t=1 data={"touchInputs":[{"inputAction":2,"hide":true},{"inputAction":10,"hide":true},{"inputAction":11,"hide":true},{"inputAction":12,"hide":true},{"inputAction":13,"hide":true}],"hideJoystick":false,"hideCrosshair":false}
-  OPCODES ~= 7k
-  MALLOC_COUNT = 41
-  ALIVE_OBJS_DELTA ~= 0.01k
+  OPCODES ~= 10k
+  MALLOC_COUNT = 98
+  ALIVE_OBJS_DELTA ~= 0.03k
 CALL onUpdate(0.1)
-  OPCODES ~= 3k
+  OPCODES ~= 4k
   MALLOC_COUNT = 0
   ALIVE_OBJS_DELTA ~= 0.00k
 CALL onUpdate(0.1)
-  OPCODES ~= 3k
+  OPCODES ~= 4k
   MALLOC_COUNT = 0
   ALIVE_OBJS_DELTA ~= 0.00k
 CALL onUpdate(0.1)
-  OPCODES ~= 3k
+  OPCODES ~= 4k
   MALLOC_COUNT = 0
   ALIVE_OBJS_DELTA ~= 0.00k
-  MEMORY_USAGE_COUNT ~= 1198.53k bytes
+  MEMORY_USAGE_COUNT ~= 1299.49k bytes

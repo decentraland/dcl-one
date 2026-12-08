@@ -30,12 +30,14 @@ pub(crate) use dcl_auth as auth;
 pub(crate) use dcl_http as http;
 
 pub use crate::shared::cache;
+pub mod collections_v1;
 mod connection;
 pub use crate::shared::{cors, nul_guard, query_params};
 pub mod entity;
 pub mod errors;
 pub mod formatters;
 pub mod metrics;
+pub mod operator_control;
 pub mod queries;
 pub mod series;
 pub mod sync_types;
@@ -45,12 +47,22 @@ pub mod validator;
 /// JSON preserving decoded property insertion order, with JavaScript index-key enumeration.
 /// Literal user objects are never interpreted as serializer number markers.
 pub type OrderedJson = validator::jsjson::JsValue<false>;
+
+/// JSON as JavaScript's `JSON.parse` holds it: insertion order, a repeated key at its first
+/// position with its last value, every number a double.
+pub type JsJson = validator::jsjson::JsValue<true>;
+
+/// `JSON.stringify` of `value`.
+pub fn js_stringify(value: &JsJson) -> String {
+    let mut out = String::new();
+    validator::jsjson::write(value, &mut out);
+    out
+}
 pub mod wire_types;
 
 // The write path peer sync drives: remote entity fetch + hash proof, auth-chain
 // verification, batched persist, failure records; and the local deploy function.
 pub mod batch_deployer;
-pub mod bloom_filter;
 pub mod deploy_remote_entity;
 pub mod sync_deployer;
 pub mod write_deployer;
@@ -75,6 +87,10 @@ pub mod sync;
 
 // The other direction: the time-windowed snapshots peers sync from this node.
 pub mod snapshot_gen;
+// Statements shared by the writers of `content.system_properties`.
+pub(crate) mod system_properties;
+// The instant a read of deployments by `local_timestamp` is complete as of.
+pub mod read_horizon;
 pub mod time_range;
 
 // Read-through: a local miss filled from the sync sources, verified, stored as synced
@@ -128,6 +144,7 @@ use sqlx::PgPool;
 use tower_http::trace::{DefaultOnFailure, TraceLayer};
 
 use crate::shared::cache::TtlMap;
+use crate::shared::fleet_share;
 pub use crate::storage::Denylist;
 use crate::storage::Storage;
 
@@ -149,6 +166,8 @@ pub struct Settings {
     pub profile_images_public_url: String,
     pub realm_name: Option<String>,
     pub entities_cache_control_max_age: u64,
+    /// False when `SYNC_ENTITY_TYPES` leaves scenes out: the node holds only the scenes it was asked for.
+    pub syncs_scenes: bool,
     /// nginx `X-Accel-Redirect` prefix for GET /contents; `None` streams the blob itself.
     pub storage_x_accel_base: Option<String>,
     /// `MAP_SATELLITE_BASE_URL`; unset, /about advertises no satellite view.
@@ -276,6 +295,10 @@ impl Settings {
             profile_images_public_url: format!("{public_url}/profile-images/"),
             realm_name: non_empty(&config.node.realm_name),
             entities_cache_control_max_age: config.node.entities_cache_control_max_age,
+            syncs_scenes: sync::parse_entity_types(&config.content.sync_entity_types)
+                .ok()
+                .flatten()
+                .is_none_or(|types| types.contains("scene")),
             storage_x_accel_base: non_empty(&config.node.storage_x_accel_base),
             map_satellite_base_url: map.satellite_base,
             map_parcel_view_url: map.parcel_view,
@@ -323,11 +346,22 @@ impl Settings {
                 trusted_proxy_cidrs: config.node.http_trusted_proxy_cidrs.clone(),
             },
             partial_uploads: partial_deployments::Limits::from_config(config),
-            max_concurrent_uploads_per_source: config.content.max_concurrent_uploads_per_source,
-            max_in_flight_upload_bytes_per_source: config
-                .content
-                .max_in_flight_upload_bytes_per_source
-                .unwrap_or(config.content.max_upload_total_size as u64),
+            // One client address's limits across the node: this process's
+            // share among `FLEET_API_PROCESSES`, the bytes still fitting one
+            // maximum-size upload where the configured value does.
+            max_concurrent_uploads_per_source: u32::try_from(fleet_share::share_among(
+                u64::from(config.content.max_concurrent_uploads_per_source),
+                config.node.fleet_api_processes,
+            ))
+            .unwrap_or(config.content.max_concurrent_uploads_per_source),
+            max_in_flight_upload_bytes_per_source: fleet_share::share_among_at_least(
+                config
+                    .content
+                    .max_in_flight_upload_bytes_per_source
+                    .unwrap_or(config.content.max_upload_total_size as u64),
+                config.node.fleet_api_processes,
+                config.content.max_upload_total_size as u64,
+            ),
             multipart_upload_timeout: Duration::from_millis(
                 config.worlds.multipart_upload_timeout_ms.max(1),
             ),
@@ -355,6 +389,7 @@ impl Settings {
             profile_images_public_url: "http://localhost/profile-images/".to_string(),
             realm_name: None,
             entities_cache_control_max_age: 10,
+            syncs_scenes: true,
             storage_x_accel_base: None,
             map_satellite_base_url: Some("http://127.0.0.1:5162/satellite".to_string()),
             map_parcel_view_url: "http://127.0.0.1:5162/v1/minimap.png".to_string(),
@@ -594,6 +629,7 @@ pub struct ContentState {
     /// and the snapshot list; cleared when a deployment lands or a local
     /// scene is unpublished.
     pub deployments_cache: TtlMap<String, Bytes>,
+    pub cache_epoch: operator_control::CacheEpoch,
     /// The console's read-only toggle (process state, off at start): while
     /// it or `READ_ONLY` ([`Settings::read_only`]) is set, `POST /entities`
     /// and `DELETE /scenes/{coord}` answer the router's not-found.
@@ -710,6 +746,7 @@ impl ContentState {
             storage,
             sync,
             denylist,
+            cache_epoch: operator_control::CacheEpoch::default(),
             deployments_cache: TtlMap::bounded(
                 DEPLOYMENTS_CACHE_TTL,
                 DEPLOYMENTS_CACHE_MAX_ENTRIES,
@@ -732,6 +769,14 @@ impl ContentState {
             sniffed: parking_lot::Mutex::new(hashlink::LruCache::new(SNIFFED_ENTRIES)),
             sniffed_ranges: parking_lot::Mutex::new(hashlink::LruCache::new(SNIFFED_RANGES)),
         }
+    }
+
+    /// Whether the scenes in the database are all the scenes there are: synced, not a partial
+    /// copy of a peer, and not a node that syncs other types only.
+    pub fn holds_every_scene(&self) -> bool {
+        self.settings.syncs_scenes
+            && self.sync.is_type_ready("scene")
+            && !self.sync.is_unsynced_copy()
     }
 
     pub fn challenge(&self) -> String {
@@ -851,6 +896,10 @@ fn content_routes(state: &SharedState, max_deploy_body: usize) -> Router<SharedS
             get(active_entities::get_entities_by_collection),
         )
         .route(
+            "/entities/active/scenes",
+            get(active_entities::get_active_scenes),
+        )
+        .route(
             "/entities/active",
             post(active_entities::get_active_entities)
                 .layer(DefaultBodyLimit::max(
@@ -939,6 +988,14 @@ pub fn build_router(state: SharedState) -> Router {
             "/lambdas/collections/contents/{pointer}/image",
             get(entity_thumbnail::get_entity_image).head(entity_thumbnail::get_entity_image),
         )
+        .route(
+            "/lambdas/collections/standard/erc721/{chainId}/{contract}/{option}",
+            get(validator::erc721::get_erc721_entity),
+        )
+        .route(
+            "/lambdas/collections/standard/erc721/{chainId}/{contract}/{option}/{emission}",
+            get(validator::erc721::get_erc721_entity),
+        )
         .merge(content_routes(&state, max_deploy_body))
         .nest("/content", content_routes(&state, max_deploy_body))
         .fallback(not_found)
@@ -975,6 +1032,49 @@ pub fn build_router(state: SharedState) -> Router {
 mod settings_tests {
     use super::Settings;
     use crate::config::Config;
+
+    #[test]
+    fn the_per_source_upload_limits_are_shared_among_the_api_processes() {
+        let settings = |extra: &[&str]| {
+            let args = [&["x", "--database-url", "postgres:///c"][..], extra].concat();
+            Settings::from_config(&Config::parse_for_tests(&args).unwrap())
+        };
+        let alone = settings(&[]);
+        let one_upload = alone.max_in_flight_upload_bytes_per_source;
+        assert_eq!(alone.max_concurrent_uploads_per_source, 4);
+
+        let of_three = settings(&["--fleet-api-processes", "3"]);
+        assert_eq!(of_three.max_concurrent_uploads_per_source, 2, "rounded up");
+        assert_eq!(
+            of_three.max_in_flight_upload_bytes_per_source, one_upload,
+            "the unset byte share is one maximum-size upload in every process"
+        );
+        let of_many = settings(&["--fleet-api-processes", "16"]);
+        assert_eq!(of_many.max_concurrent_uploads_per_source, 1);
+
+        // A byte budget at or below one maximum-size upload is not divided:
+        // four processes admit four times the configured value for an address.
+        let below = (one_upload / 2).to_string();
+        let undivided = settings(&[
+            "--fleet-api-processes",
+            "4",
+            "--max-in-flight-upload-bytes-per-source",
+            &below,
+        ]);
+        assert_eq!(
+            undivided.max_in_flight_upload_bytes_per_source,
+            one_upload / 2
+        );
+
+        let four_uploads = (4 * one_upload).to_string();
+        let raised = settings(&[
+            "--fleet-api-processes",
+            "2",
+            "--max-in-flight-upload-bytes-per-source",
+            &four_uploads,
+        ]);
+        assert_eq!(raised.max_in_flight_upload_bytes_per_source, 2 * one_upload);
+    }
 
     #[test]
     fn runtime_commit_hash_overrides_the_build_time_one() {

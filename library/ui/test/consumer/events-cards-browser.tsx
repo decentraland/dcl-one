@@ -46,6 +46,7 @@ const day = {
       ...base,
       id: `future-${index}`,
       title: `Future event ${index + 1}`,
+      remind: { ...base.remind, active: index === 1 },
       image: cover,
       live: false
     }))
@@ -56,8 +57,8 @@ createRoot(document.getElementById('root')!).render(
   <main>
     <LiveNow
       cards={[
-        { ...base, live: true, jumpIn: { href: '/play' } },
-        { ...base, id: 'other', live: false, jumpIn: { href: '/play' } }
+        { ...base, image: cover, users: 8, jumpIn: { href: '/play' } },
+        { ...base, id: 'other', image: cover, users: 0, jumpIn: { href: '/play' } }
       ]}
     />
     <Upcoming
@@ -68,7 +69,7 @@ createRoot(document.getElementById('root')!).render(
           id: 'another',
           creator: undefined,
           title:
-            'A deliberately very long event title which must be clamped after two complete lines without cutting the second line'
+            'A deliberately very long event title which must end in an ellipsis on its one line beside the cover'
         }
       ]}
     />
@@ -76,7 +77,13 @@ createRoot(document.getElementById('root')!).render(
       <TestDayCard />
     </section>
     <section data-live-day>
-      <DayCard {...base} live users={0} jumpIn={{ href: '/play?realm=gallery.dcl.eth' }} />
+      <DayCard
+        {...base}
+        image={cover}
+        live
+        users={0}
+        jumpIn={{ href: '/play?realm=gallery.dcl.eth' }}
+      />
     </section>
     <section data-live-small>
       <UpcomingCard
@@ -97,6 +104,19 @@ createRoot(document.getElementById('root')!).render(
         canGoBack={false}
         onPrevious={() => {}}
         onNext={() => {}}
+      />
+    </div>
+    <div data-live-fallback>
+      <LiveNow
+        cards={[]}
+        fallback={{
+          id: 'genesis-plaza',
+          title: 'Genesis Plaza',
+          image: cover,
+          href: '/events?position=0%2C0',
+          creator: { name: 'Decentraland Foundation', foundation: true },
+          jumpIn: { href: '/play?position=0%2C0' }
+        }}
       />
     </div>
   </main>

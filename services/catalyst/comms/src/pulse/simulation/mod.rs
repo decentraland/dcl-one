@@ -64,6 +64,10 @@ pub struct PeerState {
     /// handle rather than the parcel sets.
     pub scene_listener: Option<Arc<SceneListenerState>>,
 
+    /// The grant a scene listener was admitted with, pinned for the session; its updates are
+    /// clipped to it. `None` for a listener admitted without one.
+    pub scene_listener_scope: Option<Arc<crate::pulse::listener_grant::ListenerScope>>,
+
     /// Latched by accepted realm changes until this observer is simulated.
     pub observer_views_invalidated: bool,
     pub resync_requests: Option<HashMap<u32, u32>>,
@@ -82,6 +86,7 @@ impl PeerState {
             ip: None,
             features: 0,
             scene_listener: None,
+            scene_listener_scope: None,
             observer_views_invalidated: false,
             resync_requests: None,
         }
@@ -144,7 +149,7 @@ pub fn create_delta_message(
     }
 
     if from.animation_flags != to.animation_flags {
-        delta.state_flags = Some(to.animation_flags as u32);
+        delta.state_flags = Some(to.animation_flags.cast_unsigned());
     }
 
     if from.glide_state != to.glide_state {
@@ -219,7 +224,7 @@ fn create_player_state(snapshot: &PeerSnapshot) -> PlayerState {
         rotation_y: snapshot.rotation_y,
         movement_blend: snapshot.movement_blend,
         slide_blend: snapshot.slide_blend,
-        state_flags: snapshot.animation_flags as u32,
+        state_flags: snapshot.animation_flags.cast_unsigned(),
         glide_state: snapshot.glide_state,
         jump_count: snapshot.jump_count,
         head_yaw: snapshot.head_yaw,
@@ -1028,7 +1033,7 @@ impl PeerSimulation {
                     | crate::pulse::server::FEATURE_DELTA_BATCH_DICTIONARY))
                 != 0
         {
-            let subject = BatchSubject::from_delta(&delta, target.animation_flags as u32);
+            let subject = BatchSubject::from_delta(&delta, target.animation_flags.cast_unsigned());
             if subject.is_representable() {
                 self.delta_batch_buffer.push(subject);
                 self.delta_batch_legacy.push(*delta);

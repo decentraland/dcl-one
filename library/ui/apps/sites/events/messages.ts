@@ -191,6 +191,13 @@ const messages = {
     '{day}のイベント'
   ],
   'Jump In': ['Entrar', 'Rejoindre', '进入', '입장하기', '参加する'],
+  'Reminder set': [
+    'Recordatorio activado',
+    'Rappel activé',
+    '已设置提醒',
+    '알림이 설정되었습니다',
+    'リマインダーを設定しました'
+  ],
   'Remind me': ['Avisarme', 'M’avertir', '提醒我', '알림 받기', '通知する'],
   'Add to calendar': [
     'Agregar al calendario',
@@ -645,7 +652,7 @@ const messages = {
     '기간(시간)',
     '所要時間（時間）'
   ],
-  'Repeat Hangout': [
+  'Repeat Event': [
     'Repetir evento',
     'Répéter l’événement',
     '重复活动',
@@ -745,6 +752,13 @@ const messages = {
   Collection: ['Colección', 'Collection', '系列', '컬렉션', 'コレクション'],
   Item: ['Elemento', 'Objet', '道具', '아이템', 'アイテム'],
   Community: ['Comunidad', 'Communauté', '社区', '커뮤니티', 'コミュニティ'],
+  'Untitled community': [
+    'Comunidad sin nombre',
+    'Communauté sans nom',
+    '未命名社区',
+    '이름 없는 커뮤니티',
+    '名前のないコミュニティ'
+  ],
   'Current community': [
     'Comunidad actual',
     'Communauté actuelle',
@@ -995,6 +1009,20 @@ const messages = {
     '显示下一个实时场景',
     '다음 라이브 장면 표시',
     '次のライブシーンを表示'
+  ],
+  'Show previous live events': [
+    'Mostrar eventos en vivo anteriores',
+    'Afficher les événements en direct précédents',
+    '显示上一个直播活动',
+    '이전 진행 중인 이벤트 표시',
+    '前の開催中のイベントを表示'
+  ],
+  'Show next live events': [
+    'Mostrar los siguientes eventos en vivo',
+    'Afficher les événements en direct suivants',
+    '显示下一个直播活动',
+    '다음 진행 중인 이벤트 표시',
+    '次の開催中のイベントを表示'
   ],
   'Repeats daily': [
     'Se repite diariamente',

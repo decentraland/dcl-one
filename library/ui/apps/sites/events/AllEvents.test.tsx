@@ -68,6 +68,17 @@ describe('AllEvents', () => {
     })
   })
 
+  describe('when a day column renders', () => {
+    it('should make the column focusable and attach a web-tone scroll thumb to it', () => {
+      const { container } = mount({ days: [{ ...DAY, cards: [card()] }] })
+      const column = screen.getByRole('list', { name: 'Events for Friday, November 20' })
+      expect(column.getAttribute('tabindex')).toBe('0')
+      const handle = column.parentElement!.querySelector('[aria-hidden="true"][data-tone]')
+      expect(handle?.getAttribute('data-tone')).toBe('web')
+      expect(container.querySelectorAll('[data-tone]')).toHaveLength(1)
+    })
+  })
+
   describe('when the days are loading', () => {
     it('should show a spinner named for the wait, not an empty day', () => {
       mount({ status: 'loading' })
@@ -76,6 +87,39 @@ describe('AllEvents', () => {
       ).toBeTruthy()
       expect(screen.queryByText('No events this day.')).toBeNull()
       expect(screen.queryByRole('alert')).toBeNull()
+    })
+  })
+
+  describe('when moving between days', () => {
+    it('should keep the previous days arrow disabled on the first day and move forward', async () => {
+      const onPrevious = vi.fn()
+      const onNext = vi.fn()
+      mount({ canGoBack: false, onPrevious, onNext })
+      const days = screen.getByRole('navigation', { name: 'Event days' })
+      const previous = within(days).getByRole<HTMLButtonElement>('button', {
+        name: 'Navigate to previous dates'
+      })
+      const next = within(days).getByRole<HTMLButtonElement>('button', {
+        name: 'Navigate to next dates'
+      })
+      expect(previous.disabled).toBe(true)
+      expect(previous.getAttribute('data-icon-only')).toBe('true')
+      await userEvent.click(previous)
+      expect(onPrevious).not.toHaveBeenCalled()
+      await userEvent.click(next)
+      expect(onNext).toHaveBeenCalledTimes(1)
+    })
+
+    it('should keep the next days arrow disabled at the last day the page offers', async () => {
+      const onPrevious = vi.fn()
+      const onNext = vi.fn()
+      mount({ canGoBack: true, canGoForward: false, onPrevious, onNext })
+      const next = screen.getByRole<HTMLButtonElement>('button', { name: 'Navigate to next dates' })
+      expect(next.disabled).toBe(true)
+      await userEvent.click(next)
+      expect(onNext).not.toHaveBeenCalled()
+      await userEvent.click(screen.getByRole('button', { name: 'Navigate to previous dates' }))
+      expect(onPrevious).toHaveBeenCalledTimes(1)
     })
   })
 

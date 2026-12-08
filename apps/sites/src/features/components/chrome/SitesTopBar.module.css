@@ -41,6 +41,17 @@
   backdrop-filter: saturate(1.8) blur(20px);
   pointer-events: none;
 }
+/* Under a section sub nav (the Shop's, Create's) the bar keeps its light scrim at every width so the violet field shows
+   through, and deepens once the page scrolls, as decentraland.org's Shop and Create bars do. */
+:global([data-site-layout]:has([data-section-subnav])) .root {
+  --sites-top-bar-bg: var(--dcl-bg-navbar);
+}
+:global(body[data-page-scrolled] [data-site-layout]:has([data-section-subnav])) .root {
+  --sites-top-bar-bg: rgba(22, 21, 24, 0.8);
+}
+:global([data-site-layout]:has([data-section-subnav])) .root::before {
+  transition: background 0.25s ease;
+}
 .root[data-transparent]::before {
   background: var(--dcl-transparencies-black-20);
   box-shadow: none;
@@ -81,20 +92,15 @@
   }
 }
 
-.profileNetwork {
-  max-width: 100%;
-  min-height: 32px;
-  padding: var(--dcl-space-4) var(--dcl-space-8);
-  border: 1px solid var(--dcl-border-strong);
-  border-radius: var(--dcl-radius-sm);
-  background: var(--dcl-bg-hover);
-  color: var(--dcl-text-primary);
-  font: inherit;
-  font-weight: 600;
-  color-scheme: dark;
-  text-transform: uppercase;
+/* The header balances: Credits | Ethereum MANA, Polygon MANA. The NavBar's balance rule splits the Credits from
+   the two MANA balances, which sit together. */
+.balances,
+.mana {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-16);
 }
-.profileNetwork:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
+.balances > * + * {
+  padding-left: var(--dcl-space-16);
+  border-left: 1px solid var(--dcl-border-strong);
 }

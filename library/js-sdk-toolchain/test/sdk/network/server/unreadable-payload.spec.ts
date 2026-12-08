@@ -1,6 +1,6 @@
 import { Engine } from '../../../../packages/@dcl/ecs/src/engine'
-import { Entity } from '../../../../packages/@dcl/ecs/src/engine/entity'
-import { IEngine, Transport } from '../../../../packages/@dcl/ecs/src'
+import type { Entity } from '../../../../packages/@dcl/ecs/src/engine/entity'
+import type { IEngine, Transport } from '../../../../packages/@dcl/ecs/src'
 import * as components from '../../../../packages/@dcl/ecs/src/components'
 import { ReadWriteByteBuffer } from '../../../../packages/@dcl/ecs/src/serialization/ByteBuffer'
 import { PutNetworkComponentOperation } from '../../../../packages/@dcl/ecs/src/serialization/crdt/network/putComponentNetwork'
@@ -47,7 +47,7 @@ describe('when the server receives a component update from a peer', () => {
   }
 
   beforeEach(() => {
-    engine = Engine()
+    engine = Engine(undefined, { authoritativePuts: true })
     transport = { type: 'network', filter: () => false, send: async () => {} }
     engine.addTransport(transport)
     Transform = components.Transform(engine)

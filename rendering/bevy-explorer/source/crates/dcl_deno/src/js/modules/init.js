@@ -1,6 +1,6 @@
 // this code is executed as the runtime is created, all scopes get these definitions
 
-import { internals } from "ext:core/mod.js";
+import { internals, primordials } from "ext:core/mod.js";
 
 // required for async ops (engine.sendMessage is declared as async)
 // Deno.core.initializeAsyncOps();
@@ -52,7 +52,11 @@ function require(moduleName) {
 
     // create a wrapper for the imported script
     source = source.replace(/^#!.*?\n/, "");
-    const head = "(function (exports, require, module, __filename, __dirname, Deno) { (function (exports, require, module, __filename, __dirname, Deno) {";
+    // Our own modules run strict: a non-strict function exposes its `arguments` through
+    // `caller`, so a scene setter that a module's assignment runs could read `Deno` from the
+    // wrapper. The scene's own wrapper stays non-strict, as scenes are written for.
+    const strict = moduleName === "~scene.js" ? "" : '"use strict"; ';
+    const head = `(function (exports, require, module, __filename, __dirname, Deno) { ${strict}(function (exports, require, module, __filename, __dirname, Deno) {`;
     const foot = "\n}).call(this, exports, require, module, __filename, __dirname, Deno); })";
     source = `${head}${source}${foot}`;
 
@@ -64,7 +68,7 @@ function require(moduleName) {
         sealRealm();
     }
 
-    const [wrapped, err] = denoRef.core.evalContext(source, "file://${moduleName}");
+    const [wrapped, err] = denoRef.core.evalContext(source, `file://${moduleName}`);
     if (err) {
         throw err.thrown;
     }
@@ -151,12 +155,15 @@ const console = {
     },
 }
 
-// timeout handler
-globalThis.setImmediate = (fn) => Promise.resolve().then(fn)
-
 globalThis.require = require;
 globalThis.console = console;
 globalThis.self = {};
+// A browser has `FormData`, and a library written for more than browsers writes its own where
+// there is none, to Node's name for the global object (`global.FormData = class {}`), which a
+// scene does not have. An empty class is what such a library would have made. There is no
+// `global`: an SDK 6 scene's module loader puts `define` on one when it finds it, and its
+// modules look for it on `self`, which is where the loader puts it otherwise.
+globalThis.FormData = class FormData {};
 
 // The deno_web and deno_fetch scripts load lazily; everything the scene uses is loaded here,
 // before `sealRealm` removes the internals they read.
@@ -168,6 +175,23 @@ const { AbortController, AbortSignal } = loadExtScript("ext:deno_web/03_abort_si
 globalThis.DOMException = DOMException;
 globalThis.AbortController = AbortController;
 globalThis.AbortSignal = AbortSignal;
+
+// deno_web reports an exception thrown by an event listener by dispatching a cancelable ErrorEvent
+// on the global it was given. If the event isn't cancelled, or that dispatch throws, it calls
+// `core.reportUnhandledException`, which terminates the running script. Scenes have no global
+// event target, so this private one logs the error and cancels the event, and the listeners after
+// it still run. It must not throw: logging reads scene values and calls the scene-writable
+// `console.error`.
+const { saveGlobalThisReference } = loadExtScript("ext:deno_web/02_event.js");
+saveGlobalThisReference({
+    __proto__: null,
+    dispatchEvent(event) {
+        try {
+            console.error("Uncaught error in event listener: ", event.error);
+        } catch {}
+        return false;
+    },
+});
 
 // A key the scripts read and nobody set would otherwise be looked up on Object.prototype.
 Object.setPrototypeOf(internals, null);
@@ -202,6 +226,29 @@ globalThis.setTimeout = timers.setTimeout;
 globalThis.setInterval = timers.setInterval;
 globalThis.clearTimeout = timers.clearTimeout;
 globalThis.clearInterval = timers.clearInterval;
+
+// The scene API's setImmediate must let the event loop run before calling back.
+// One deferred op wakes each batch. Callbacks scheduled during that batch get a
+// separate wakeup and all queued callbacks stay in the isolate's heap.
+const { ArrayPrototypePush, ObjectSetPrototypeOf, PromisePrototypeThen, PromiseResolve, ReflectApply } = primordials;
+const { defer } = timers;
+let immediateCallbacks = ObjectSetPrototypeOf([], null);
+function runImmediateCallbacks() {
+    const callbacks = immediateCallbacks;
+    immediateCallbacks = ObjectSetPrototypeOf([], null);
+    for (let index = 0; index < callbacks.length; index++) {
+        // Independent promise reactions preserve the scene's error reporting.
+        PromisePrototypeThen(PromiseResolve(), callbacks[index]);
+    }
+}
+
+globalThis.setImmediate = (callback, ...args) => {
+    if (typeof callback !== "function") return;
+    const invoke = () => ReflectApply(callback, undefined, args);
+    if (ArrayPrototypePush(immediateCallbacks, invoke) === 1) {
+        defer(runImmediateCallbacks);
+    }
+};
 
 import * as websocket from "ext:BevyExplorer/websocket.js";
 globalThis.WebSocket = websocket.WebSocket;

@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react'
+import type { ComponentPropsWithoutRef, CSSProperties, ReactNode } from 'react'
 import styles from './EmptyState.module.css'
 
 export type EmptyStateActionVariant = 'solid' | 'outline' | 'ghost'
@@ -13,7 +13,9 @@ export type EmptyStateAction = {
   icon?: ReactNode
 }
 
-export type EmptyStateProps = {
+export type EmptyStateProps = Omit<ComponentPropsWithoutRef<'div'>, 'children' | 'title'> & {
+  titleAs?: 'p' | 'h1' | 'h2'
+  appearance?: 'shop'
   icon?: ReactNode
   /** Draws the icon inside a 76px translucent circle. */
   iconWash?: boolean
@@ -25,10 +27,13 @@ export type EmptyStateProps = {
   variant?: 'inline' | 'screen' | 'card'
   /** `error` enlarges the title and moves the actions 40px away. */
   tone?: 'error'
+  /**
+   * `lg` is the design system's empty state (Figma empty-state): the icon in a 96px wash, the title in heading/3, the
+   * subtitle in body/md, a 48px action, 16px apart, centred in its area a little above the middle.
+   */
+  size?: 'lg'
   /** The space above the actions. A number is in pixels. */
   actionsGap?: number | string
-  className?: string
-  style?: CSSProperties
 }
 
 const ACTION_CLASS: Record<EmptyStateActionVariant, string | undefined> = {
@@ -63,32 +68,43 @@ export function EmptyState({
   icon,
   iconWash = false,
   title,
+  titleAs: Title = 'p',
+  appearance,
   subtitle,
   actions,
   variant,
   tone,
+  size,
   actionsGap,
   className,
-  style
+  style,
+  ...rest
 }: EmptyStateProps) {
   const gap = actionsGap ?? (tone === 'error' ? 40 : undefined)
   const merged =
     gap != null
-      ? ({ ...style, '--es-actions-gap': typeof gap === 'number' ? `${gap}px` : gap } as CSSProperties)
+      ? ({
+          ...style,
+          '--es-actions-gap': typeof gap === 'number' ? `${gap}px` : gap
+        } as CSSProperties)
       : style
   return (
     <div
       className={[
         styles.root,
+        appearance === 'shop' && styles.shop,
         variant != null && styles[variant],
         tone === 'error' && styles.error,
+        size === 'lg' && styles.lg,
         className
       ]
         .filter(Boolean)
         .join(' ')}
       data-variant={variant}
       data-tone={tone}
+      data-size={size}
       style={merged}
+      {...rest}
     >
       {icon != null && (
         <div
@@ -98,7 +114,7 @@ export function EmptyState({
           {icon}
         </div>
       )}
-      {title != null && <p className={styles.title}>{title}</p>}
+      {title != null && <Title className={styles.title}>{title}</Title>}
       {subtitle != null && <p className={styles.sub}>{subtitle}</p>}
       {Array.isArray(actions)
         ? actions.length > 0 && (

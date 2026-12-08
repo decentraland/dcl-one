@@ -1,79 +1,81 @@
 import { Engine } from '../../packages/@dcl/ecs/src/engine'
-import {
+import type {
   GrowOnlyValueSetComponentDefinition,
   LastWriteWinElementSetComponentDefinition
 } from '../../packages/@dcl/ecs/src/engine/component'
+import type { Entity } from '../../packages/@dcl/ecs/src/engine/entity'
 import { EntityUtils } from '../../packages/@dcl/ecs/src/engine/entity'
+import { NetworkEntity as defineNetworkEntity } from '../../packages/@dcl/ecs/src/components'
 import { Schemas } from '../../packages/@dcl/ecs/src/schemas'
-import { ByteBuffer, ReadWriteByteBuffer } from '../../packages/@dcl/ecs/src/serialization/ByteBuffer'
+import type { ByteBuffer } from '../../packages/@dcl/ecs/src/serialization/ByteBuffer'
+import { ReadWriteByteBuffer } from '../../packages/@dcl/ecs/src/serialization/ByteBuffer'
 import {
   AppendValueOperation,
-  AuthoritativePutComponentOperation,
   DeleteComponent,
+  DeleteComponentNetwork,
   DeleteEntity,
-  PutComponentOperation
+  DeleteEntityNetwork,
+  PutComponentOperation,
+  PutNetworkComponentOperation
 } from '../../packages/@dcl/ecs/src/serialization/crdt'
+import type { Transport } from '../../packages/@dcl/ecs/src/systems/crdt/types'
+import { createRendererTransport } from '../../packages/@dcl/sdk/src/internal/transports/rendererTransport'
 
 /**
- * Receive-side guard for reserved-range entities.
+ * The entities the renderer reserves (the root, the player, the camera, and the numbers it
+ * hands to the avatars of other players) are the renderer's to change. `engine.removeEntity`
+ * already leaves them alone; this is the other half: a message that ARRIVES for one is taken
+ * only from a transport that says it may change those (`Transport.allowReservedEntities`),
+ * which the transport to the renderer does. From any other transport, one for peers or one a
+ * scene made, it is dropped: nothing is changed, no timestamp is kept, and it is not passed on.
  *
- * The renderer owns entity NUMBERS [0, RESERVED_STATIC_ENTITIES): root/player/camera plus
- * the range the avatar-communication system hands to remote players. `engine.removeEntity`
- * is already a no-op on that range, but `receiveMessages` used to apply any inbound message
- * with no range guard — so a crafted CRDT frame from a peer (or any scene-added transport)
- * could erase a live avatar's components (DELETE_ENTITY), overwrite them with a forged high
- * timestamp (PUT_COMPONENT), force-overwrite them bypassing timestamps entirely
- * (AUTHORITATIVE_PUT_COMPONENT), delete them (DELETE_COMPONENT), or append forged values
- * (APPEND_VALUE).
- *
- * Any mutation of a reserved-range entity must be honored ONLY from the trusted
- * host/renderer transport (Transport.allowReservedEntities), and rejected from any other
- * transport.
+ * This is the engine of this SDK in every case, not only for a bundle of the SDK for scenes
+ * with an authoritative server, which has the same guard and whose own tests of it are in
+ * `crdt-authoritative.spec.ts`.
  */
-describe('Receive-side guard for reserved (avatar) entities', () => {
-  const AVATAR_SLOT_NUMBER = 32
-  // Version 0 packs to the bare number; getEntityState reports it Reserved (number < bound).
-  const AVATAR_SLOT = EntityUtils.toEntityId(AVATAR_SLOT_NUMBER, 0)
-  // Any timestamp that beats the local LWW state, proving the guard (not conflict
-  // resolution) is what rejects untrusted writes.
-  const WINNING_TIMESTAMP = 100
+describe('Messages that arrive for an entity the renderer reserves', () => {
+  const AVATAR = EntityUtils.toEntityId(32, 0)
+  // a timestamp that wins against what is here, so that it is the guard that turns it away
+  const WINNING = 100
 
   const addressSchema = Schemas.Map({ address: Schemas.String })
   const emoteSchema = Schemas.Map({ timestamp: Schemas.Int, emote: Schemas.String })
 
   let engine: ReturnType<typeof Engine>
-  // Stands in for the renderer-owned, one-shot PlayerIdentityData on a live avatar: the
-  // renderer sends it once per peer, so a local overwrite or purge is never repaired.
   let RendererOwned: LastWriteWinElementSetComponentDefinition<{ address: string }>
-  // Stands in for a renderer-owned grow-only set (e.g. AvatarEmoteCommand).
   let EmoteStream: GrowOnlyValueSetComponentDefinition<{ timestamp: number; emote: string }>
 
-  // Add a transport and feed it one CRDT frame written by `write`. `trusted` mirrors the
-  // renderer transport's allowReservedEntities flag; an untrusted transport stands in for a
-  // comms peer or an exploit injector.
+  function transport(more: Partial<Transport>, sent?: unknown[]): Transport {
+    const made: Transport = {
+      send: async (message) => {
+        sent?.push(message)
+      },
+      filter: () => true,
+      ...more
+    }
+    engine.addTransport(made)
+    return made
+  }
+
+  // A transport, and one frame of messages handed to it. `trusted` is the renderer's
+  // transport; one that is not stands in for a peer.
   function inject(trusted: boolean, write: (frame: ByteBuffer) => void): void {
-    const transport = {
-      type: trusted ? 'renderer' : 'network',
-      allowReservedEntities: trusted,
-      send: async () => {},
-      filter: () => true
-    } as never as Parameters<typeof engine.addTransport>[0]
-    engine.addTransport(transport)
+    const made = transport(trusted ? { type: 'renderer', allowReservedEntities: true } : { type: 'network' })
     const frame = new ReadWriteByteBuffer()
     write(frame)
-    ;(transport as unknown as { onmessage: (b: Uint8Array) => void }).onmessage(frame.toBinary())
+    made.onmessage!(frame.toBinary())
   }
 
-  function serializeAddress(address: string): Uint8Array {
-    const buf = new ReadWriteByteBuffer()
-    addressSchema.serialize({ address }, buf)
-    return buf.toBinary()
+  function address(address: string): Uint8Array {
+    const buffer = new ReadWriteByteBuffer()
+    addressSchema.serialize({ address }, buffer)
+    return buffer.toBinary()
   }
 
-  function serializeEmote(timestamp: number, emote: string): Uint8Array {
-    const buf = new ReadWriteByteBuffer()
-    emoteSchema.serialize({ timestamp, emote }, buf)
-    return buf.toBinary()
+  function emote(timestamp: number, emote: string): Uint8Array {
+    const buffer = new ReadWriteByteBuffer()
+    emoteSchema.serialize({ timestamp, emote }, buffer)
+    return buffer.toBinary()
   }
 
   beforeEach(async () => {
@@ -83,207 +85,134 @@ describe('Receive-side guard for reserved (avatar) entities', () => {
       timestampFunction: (value) => value.timestamp,
       maxElements: 10
     })
-    RendererOwned.create(AVATAR_SLOT, { address: '0xabc' })
-    // Settle the local create so every injection below runs against clean CRDT state.
+    RendererOwned.create(AVATAR, { address: '0xabc' })
     await engine.update(1 / 30)
   })
 
-  describe('inbound DELETE_ENTITY on a reserved entity', () => {
-    describe('when it arrives from an untrusted transport (a comms peer / injected frame)', () => {
-      it('should ignore the delete and keep the avatar component', async () => {
-        inject(false, (frame) => DeleteEntity.write(AVATAR_SLOT, frame))
-
-        await engine.update(1 / 30)
-
-        expect(RendererOwned.getOrNull(AVATAR_SLOT)).not.toBeNull()
-      })
-
-      it('should keep the avatar resolvable by a getEntitiesWith query', async () => {
-        inject(false, (frame) => DeleteEntity.write(AVATAR_SLOT, frame))
-
-        await engine.update(1 / 30)
-
-        expect(Array.from(engine.getEntitiesWith(RendererOwned))).toHaveLength(1)
-      })
+  describe('from a transport that may not change them', () => {
+    it('should not remove the entity', async () => {
+      inject(false, (frame) => DeleteEntity.write(AVATAR, frame))
+      await engine.update(1 / 30)
+      expect(RendererOwned.getOrNull(AVATAR)).toEqual({ address: '0xabc' })
+      expect(Array.from(engine.getEntitiesWith(RendererOwned)).map(([entity]) => entity)).toContain(AVATAR)
     })
 
-    describe('when it arrives from the trusted host/renderer transport', () => {
-      it('should apply the delete and purge the component, so genuine disconnects still work', async () => {
-        inject(true, (frame) => DeleteEntity.write(AVATAR_SLOT, frame))
-
-        await engine.update(1 / 30)
-
-        expect(RendererOwned.getOrNull(AVATAR_SLOT)).toBeNull()
-      })
+    it('should not take a put, though its timestamp would win', async () => {
+      inject(false, (frame) =>
+        PutComponentOperation.write(AVATAR, WINNING, RendererOwned.componentId, address('0xevil'), frame)
+      )
+      await engine.update(1 / 30)
+      expect(RendererOwned.get(AVATAR)).toEqual({ address: '0xabc' })
     })
 
-    // The guard must not over-reach: a delete for an entity the scene genuinely owns
-    // (outside the reserved range) still applies, whatever transport it came from.
-    describe('when it targets a scene-owned entity from an untrusted transport', () => {
-      it('should apply the delete normally', async () => {
-        const sceneEntity = engine.addEntity()
-        RendererOwned.create(sceneEntity, { address: '0xdef' })
+    it('should not take a component away', async () => {
+      inject(false, (frame) => DeleteComponent.write(AVATAR, RendererOwned.componentId, WINNING, frame))
+      await engine.update(1 / 30)
+      expect(RendererOwned.getOrNull(AVATAR)).toEqual({ address: '0xabc' })
+    })
 
-        inject(false, (frame) => DeleteEntity.write(sceneEntity, frame))
+    it('should not take an appended value', async () => {
+      inject(false, (frame) => AppendValueOperation.write(AVATAR, 0, EmoteStream.componentId, emote(1, 'wave'), frame))
+      await engine.update(1 / 30)
+      expect(EmoteStream.get(AVATAR).size).toBe(0)
+    })
 
-        await engine.update(1 / 30)
+    it('should keep no timestamp of what it dropped: a later, older put of the renderer is taken', async () => {
+      inject(false, (frame) =>
+        PutComponentOperation.write(AVATAR, WINNING, RendererOwned.componentId, address('0xevil'), frame)
+      )
+      await engine.update(1 / 30)
+      inject(true, (frame) =>
+        PutComponentOperation.write(AVATAR, WINNING - 50, RendererOwned.componentId, address('0xreal'), frame)
+      )
+      await engine.update(1 / 30)
+      expect(RendererOwned.get(AVATAR)).toEqual({ address: '0xreal' })
+    })
 
-        expect(RendererOwned.getOrNull(sceneEntity)).toBeNull()
+    it('should not pass what it dropped on to the other transports', async () => {
+      const toTheRenderer: unknown[] = []
+      transport({ type: 'renderer', allowReservedEntities: true }, toTheRenderer)
+      await engine.update(1 / 30)
+      toTheRenderer.splice(0)
+      // one of a component the engine has, and one of a component it has not, which is passed
+      // on without being read
+      inject(false, (frame) => {
+        PutComponentOperation.write(AVATAR, WINNING, RendererOwned.componentId, address('0xevil'), frame)
+        PutComponentOperation.write(AVATAR, WINNING, 2999, address('0xevil'), frame)
       })
+      await engine.update(1 / 30)
+      expect(toTheRenderer.map((message) => (message as Uint8Array).byteLength)).toEqual([0])
+    })
+
+    it('should not take a message for peers that names a reserved entity of this scene', async () => {
+      // as a scene that called `syncEntity` on a reserved entity has it
+      const NetworkEntity = defineNetworkEntity(engine)
+      NetworkEntity.create(AVATAR, { entityId: 7 as Entity, networkId: 0 })
+      await engine.update(1 / 30)
+      inject(false, (frame) => {
+        PutNetworkComponentOperation.write(7 as Entity, WINNING, RendererOwned.componentId, 0, address('0xevil'), frame)
+        DeleteComponentNetwork.write(7 as Entity, RendererOwned.componentId, WINNING + 1, 0, frame)
+        DeleteEntityNetwork.write(7 as Entity, 0, frame)
+      })
+      await engine.update(1 / 30)
+      expect(RendererOwned.getOrNull(AVATAR)).toEqual({ address: '0xabc' })
+    })
+
+    it('should not take one from a transport typed as the renderer one that does not say it may', async () => {
+      const made = transport({ type: 'renderer' })
+      const frame = new ReadWriteByteBuffer()
+      PutComponentOperation.write(AVATAR, WINNING, RendererOwned.componentId, address('0xevil'), frame)
+      made.onmessage!(frame.toBinary())
+      await engine.update(1 / 30)
+      expect(RendererOwned.get(AVATAR)).toEqual({ address: '0xabc' })
+    })
+
+    it('should take every such message for an entity the scene made', async () => {
+      const mine = engine.addEntity()
+      RendererOwned.create(mine, { address: '0xmine' })
+      await engine.update(1 / 30)
+      inject(false, (frame) =>
+        PutComponentOperation.write(mine, WINNING, RendererOwned.componentId, address('0xpeer'), frame)
+      )
+      await engine.update(1 / 30)
+      expect(RendererOwned.get(mine)).toEqual({ address: '0xpeer' })
+      inject(false, (frame) => DeleteEntity.write(mine, frame))
+      await engine.update(1 / 30)
+      expect(RendererOwned.getOrNull(mine)).toBeNull()
     })
   })
 
-  describe('inbound component operations on a reserved entity', () => {
-    describe('when they arrive from an untrusted transport (a comms peer / injected frame)', () => {
-      it('should ignore a PUT_COMPONENT even when its timestamp would win the LWW conflict', async () => {
-        inject(false, (frame) =>
-          PutComponentOperation.write(
-            AVATAR_SLOT,
-            WINNING_TIMESTAMP,
-            RendererOwned.componentId,
-            serializeAddress('0xhijacked'),
-            frame
-          )
-        )
-
-        await engine.update(1 / 30)
-
-        expect(RendererOwned.get(AVATAR_SLOT).address).toBe('0xabc')
-      })
-
-      it('should ignore an AUTHORITATIVE_PUT_COMPONENT, which would otherwise bypass timestamps entirely', async () => {
-        inject(false, (frame) =>
-          AuthoritativePutComponentOperation.write(
-            AVATAR_SLOT,
-            WINNING_TIMESTAMP,
-            RendererOwned.componentId,
-            serializeAddress('0xhijacked'),
-            frame
-          )
-        )
-
-        await engine.update(1 / 30)
-
-        expect(RendererOwned.get(AVATAR_SLOT).address).toBe('0xabc')
-      })
-
-      it('should ignore a DELETE_COMPONENT and keep the avatar component', async () => {
-        inject(false, (frame) =>
-          DeleteComponent.write(AVATAR_SLOT, RendererOwned.componentId, WINNING_TIMESTAMP, frame)
-        )
-
-        await engine.update(1 / 30)
-
-        expect(RendererOwned.getOrNull(AVATAR_SLOT)).not.toBeNull()
-      })
-
-      it('should ignore an APPEND_VALUE and keep the grow-only set empty', async () => {
-        inject(false, (frame) =>
-          AppendValueOperation.write(AVATAR_SLOT, 0, EmoteStream.componentId, serializeEmote(1, 'wave'), frame)
-        )
-
-        await engine.update(1 / 30)
-
-        expect(EmoteStream.get(AVATAR_SLOT).size).toBe(0)
-      })
-
-      it('should not poison local LWW timestamps: a later renderer write with a lower timestamp still applies', async () => {
-        inject(false, (frame) =>
-          PutComponentOperation.write(
-            AVATAR_SLOT,
-            WINNING_TIMESTAMP,
-            RendererOwned.componentId,
-            serializeAddress('0xhijacked'),
-            frame
-          )
-        )
-        await engine.update(1 / 30)
-
-        // The renderer keeps counting from the real state (local timestamp is 1); if the
-        // forged timestamp had reached the CRDT layer this write would lose and be
-        // rejected forever.
-        inject(true, (frame) =>
-          PutComponentOperation.write(AVATAR_SLOT, 2, RendererOwned.componentId, serializeAddress('0xfed'), frame)
-        )
-        await engine.update(1 / 30)
-
-        expect(RendererOwned.get(AVATAR_SLOT).address).toBe('0xfed')
-      })
+  describe('from the transport to the renderer', () => {
+    it('should remove the components of the entity, as when a player leaves', async () => {
+      inject(true, (frame) => DeleteEntity.write(AVATAR, frame))
+      await engine.update(1 / 30)
+      expect(RendererOwned.getOrNull(AVATAR)).toBeNull()
     })
 
-    describe('when they arrive from the trusted host/renderer transport', () => {
-      it('should apply a PUT_COMPONENT, so avatar streaming still works', async () => {
-        inject(true, (frame) =>
-          PutComponentOperation.write(
-            AVATAR_SLOT,
-            WINNING_TIMESTAMP,
-            RendererOwned.componentId,
-            serializeAddress('0xfed'),
-            frame
-          )
-        )
-
-        await engine.update(1 / 30)
-
-        expect(RendererOwned.get(AVATAR_SLOT).address).toBe('0xfed')
-      })
-
-      it('should apply an AUTHORITATIVE_PUT_COMPONENT', async () => {
-        inject(true, (frame) =>
-          AuthoritativePutComponentOperation.write(
-            AVATAR_SLOT,
-            WINNING_TIMESTAMP,
-            RendererOwned.componentId,
-            serializeAddress('0xfed'),
-            frame
-          )
-        )
-
-        await engine.update(1 / 30)
-
-        expect(RendererOwned.get(AVATAR_SLOT).address).toBe('0xfed')
-      })
-
-      it('should apply a DELETE_COMPONENT, so genuine cleanup still works', async () => {
-        inject(true, (frame) => DeleteComponent.write(AVATAR_SLOT, RendererOwned.componentId, WINNING_TIMESTAMP, frame))
-
-        await engine.update(1 / 30)
-
-        expect(RendererOwned.getOrNull(AVATAR_SLOT)).toBeNull()
-      })
-
-      it('should apply an APPEND_VALUE, so grow-only streams (e.g. emotes) still work', async () => {
-        inject(true, (frame) =>
-          AppendValueOperation.write(AVATAR_SLOT, 0, EmoteStream.componentId, serializeEmote(1, 'wave'), frame)
-        )
-
-        await engine.update(1 / 30)
-
-        expect(EmoteStream.get(AVATAR_SLOT).size).toBe(1)
-      })
+    it('should take a put', async () => {
+      inject(true, (frame) =>
+        PutComponentOperation.write(AVATAR, WINNING, RendererOwned.componentId, address('0xreal'), frame)
+      )
+      await engine.update(1 / 30)
+      expect(RendererOwned.get(AVATAR)).toEqual({ address: '0xreal' })
     })
 
-    // The guard must not over-reach: component ops on an entity the scene genuinely owns
-    // (outside the reserved range) still apply, whatever transport they came from.
-    describe('when they target a scene-owned entity from an untrusted transport', () => {
-      it('should apply a PUT_COMPONENT normally', async () => {
-        const sceneEntity = engine.addEntity()
-        RendererOwned.create(sceneEntity, { address: '0xdef' })
-        await engine.update(1 / 30)
+    it('should take a component away', async () => {
+      inject(true, (frame) => DeleteComponent.write(AVATAR, RendererOwned.componentId, WINNING, frame))
+      await engine.update(1 / 30)
+      expect(RendererOwned.getOrNull(AVATAR)).toBeNull()
+    })
 
-        inject(false, (frame) =>
-          PutComponentOperation.write(
-            sceneEntity,
-            WINNING_TIMESTAMP,
-            RendererOwned.componentId,
-            serializeAddress('0xfed'),
-            frame
-          )
-        )
-        await engine.update(1 / 30)
+    it('should take an appended value', async () => {
+      inject(true, (frame) => AppendValueOperation.write(AVATAR, 0, EmoteStream.componentId, emote(1, 'wave'), frame))
+      await engine.update(1 / 30)
+      expect(Array.from(EmoteStream.get(AVATAR))).toEqual([{ timestamp: 1, emote: 'wave' }])
+    })
 
-        expect(RendererOwned.get(sceneEntity).address).toBe('0xfed')
-      })
+    it('should be what the transport this SDK makes for the renderer is', () => {
+      const made = createRendererTransport({ crdtSendToRenderer: async () => ({ data: [] }) })
+      expect(made.type).toBe('renderer')
+      expect(made.allowReservedEntities).toBe(true)
     })
   })
 })

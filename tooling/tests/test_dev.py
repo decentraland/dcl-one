@@ -30,7 +30,8 @@ SPEC.loader.exec_module(dev)
 
 class DevTest(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix='foundation-dev-test-')
+        # Under /tmp so the stack's own temporary folder stays inside it (see supervisor_temporary).
+        self.temporary = tempfile.TemporaryDirectory(prefix='foundation-dev-test-', dir='/tmp')
         self.addCleanup(self.temporary.cleanup)
         self.state = Path(self.temporary.name)
         self.patches = [patch.object(dev, 'STATE', self.state),
@@ -49,6 +50,32 @@ class DevTest(unittest.TestCase):
         self.assertEqual(len(queries), 1)
         self.assertIn("('dapps', 'dapps-shop-marketplace-features', true)", queries[0])
         self.assertIn('ON CONFLICT (app, name) DO NOTHING', queries[0])
+
+    def test_the_stack_keeps_its_temporary_folder_in_a_short_checkout(self):
+        temporary = dev.supervisor_temporary()
+        self.assertEqual(temporary, self.state / 'tmp')
+        self.assertEqual(temporary.stat().st_mode & 0o777, 0o700)
+
+    def deep_state(self):
+        deep = self.state / ('d' * 80)
+        deep.mkdir()
+        return patch.object(dev, 'STATE', deep)
+
+    def test_a_deep_checkout_gets_a_temporary_folder_the_ingress_socket_fits_in(self):
+        with self.deep_state():
+            temporary = dev.supervisor_temporary()
+        self.addCleanup(temporary.rmdir)
+        self.assertTrue(str(temporary).startswith('/tmp/foundation-dev-'))
+        self.assertLessEqual(len(f'{temporary}/RT_tbf92YMdmLWi/service_ipc.sock'), dev.SOCKET_PATH_MAX)
+        self.assertEqual(temporary.stat().st_mode & 0o777, 0o700)
+
+    def test_a_short_temporary_folder_others_can_use_is_refused(self):
+        with self.deep_state():
+            temporary = dev.supervisor_temporary()
+            self.addCleanup(temporary.rmdir)
+            temporary.chmod(0o777)
+            with self.assertRaisesRegex(RuntimeError, 'only you can use'):
+                dev.supervisor_temporary()
 
     def test_trades_snapshot_comes_from_a_local_file(self):
         snapshot = self.state / 'trades.sql.gz'
@@ -76,9 +103,11 @@ class DevTest(unittest.TestCase):
         for config in (self.config, {**self.config, 'profile': 'mirror'}):
             env = dev.runtime_env(config)
             self.assertEqual(env['LIVEKIT_HOST'], f'ws://127.0.0.1:{signaling}')
+            self.assertEqual(env['LIVEKIT_LIVE_PARTICIPANTS_API_URL'], f'http://127.0.0.1:{signaling}')
             self.assertEqual((env['LIVEKIT_API_KEY'], env['LIVEKIT_API_SECRET']), (key, secret))
             self.assertNotIn('LIVEKIT_ALLOW_DEV_CREDS', env)
         yaml = dev.livekit_yaml(self.config)
+        self.assertIn('api:\n  enable_psrpc_for_get_list_participants: true\n', yaml)
         for line in (f'port: {signaling}', f'  tcp_port: {tcp}', f'  udp_port: {udp}', '  - 127.0.0.1',
                      f'  {key}: {secret}', f'  api_key: {key}',
                      f"    - http://127.0.0.1:{self.config['port']}/comms-gatekeeper/livekit-webhook"):
@@ -504,13 +533,23 @@ class DevTest(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=False), patch.object(dev, 'AVATAR_RENDER_BIN', self.state / 'missing'):
             os.environ.pop('FOUNDATION_DEV_AVATAR_RENDER_BIN', None)
             env = dev.runtime_env({**self.config, 'profile': 'mirror'})
+            processes = dev.project(self.config)['processes']
         self.assertNotIn('PROFILE_IMAGES_RENDER_ENABLED', env)
+        self.assertNotIn('profile-images', processes, 'no worker without a renderer')
         self.assertEqual(env['PROFILE_IMAGES_ORIGIN_URL'], 'https://profile-images.decentraland.org')
         renderer = self.state / 'avatar_render'
         renderer.write_text('#!/bin/sh\n')
         renderer.chmod(0o755)
         with patch.dict(os.environ, {'FOUNDATION_DEV_AVATAR_RENDER_BIN': str(renderer)}):
             env = dev.runtime_env({**self.config, 'profile': 'mirror'})
+            processes = dev.project(self.config)['processes']
+        # The API starts no renderer: it is told a worker runs, and the stack runs one.
+        self.assertIn('profile-images', processes)
+        self.assertEqual(processes['profile-images']['depends_on']['api-build'],
+                         {'condition': 'process_completed_successfully'})
+        probe = processes['profile-images']['readiness_probe']['http_get']
+        self.assertEqual(probe['path'], '/health/ready')
+        self.assertEqual(f"127.0.0.1:{probe['port']}", env['PROFILE_IMAGES_METRICS_BIND'])
         self.assertEqual(env['PROFILE_IMAGES_RENDER_ENABLED'], 'true')
         self.assertEqual(env['PROFILE_IMAGES_RENDERER'], 'bevy')
         self.assertEqual(env['PROFILE_IMAGES_AVATAR_RENDER_BIN'], str(renderer))
@@ -605,6 +644,7 @@ class DevTest(unittest.TestCase):
         with patch.object(dev, 'settings', return_value=config), \
                 patch.object(dev, 'pc', return_value=listing), \
                 patch.object(dev, 'wait_first_mirror_pass', return_value=0), \
+                patch.object(dev, 'warm_base_wearables'), \
                 patch.object(dev.urllib.request, 'urlopen') as request:
             request.return_value.__enter__.return_value.status = 200
             self.assertEqual(dev.wait_ready(10), 0)
@@ -1034,7 +1074,8 @@ class DevTest(unittest.TestCase):
         self.assertEqual(mirror['MARKETPLACE_NFT_INDEX_ENABLED'], 'true')
         self.assertEqual((env['SHOP_RENTALS_INDEX_ENABLED'], mirror['SHOP_RENTALS_INDEX_ENABLED']), ('false', 'true'))
         self.assertEqual((env['MARKETPLACE_COMMITTEE_INDEX_ENABLED'], mirror['MARKETPLACE_COMMITTEE_INDEX_ENABLED']),
-                         ('false', 'true'))
+                         ('true', 'true'),
+                         'the builder reads the committee from this index alone, and Amoy has its own Committee')
         self.assertIn('decentraland.zone', env['TRADES_SYNC_UPSTREAM_URL'])
         self.assertIn('decentraland.zone', env['TRANSACTIONS_UPSTREAM_URL'])
         self.assertTrue(env['RPC_ENDPOINT_POLYGON'].endswith('/amoy'))
@@ -1053,6 +1094,37 @@ class DevTest(unittest.TestCase):
         # Otherwise the mirror profile's catalogue passes, against the testnet subgraphs.
         self.assertEqual(env['MARKETPLACE_MIRRORS_ENABLED'], 'true')
         self.assertIn('index', dev.project({**self.config, 'profile': 'testnet'})['processes'])
+
+    def test_the_builder_reads_its_profiles_polygon_rpc(self):
+        testnet = dev.runtime_env({**self.config, 'profile': 'testnet'})
+        mirror = dev.runtime_env({**self.config, 'profile': 'mirror'})
+        self.assertTrue(testnet['BUILDER_POLYGON_RPC_URL'].startswith('https://rpc.decentraland.org/amoy'))
+        self.assertTrue(mirror['BUILDER_POLYGON_RPC_URL'].startswith('https://rpc.decentraland.org/polygon'))
+
+    def test_the_base_wearables_are_read_once_from_the_node_after_listing_them_at_the_sync_peer(self):
+        requests = []
+
+        def answer(request, timeout):
+            requests.append(request)
+            body = {'wearables': [{'id': 'urn:a'}, {'id': 'urn:b'}]} if 'lambdas' in request.full_url else []
+            return contextlib.nullcontext(io.BytesIO(json.dumps(body).encode()))
+
+        with patch.object(dev.urllib.request, 'urlopen', side_effect=answer), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            dev.warm_base_wearables({**self.config, 'profile': 'testnet'})
+        peer, local = requests
+        self.assertTrue(peer.full_url.startswith('https://peer.decentraland.zone/lambdas/collections/wearables'))
+        self.assertEqual(peer.get_header('User-agent'), 'dcl-one-dev')
+        self.assertEqual(local.full_url, f"http://127.0.0.1:{self.config['port']}/content/entities/active")
+        self.assertEqual(json.loads(local.data), {'pointers': ['urn:a', 'urn:b']})
+        self.assertIn('Copying the 2 base wearables', out.getvalue())
+
+    def test_a_base_wearables_warm_up_that_fails_only_warns(self):
+        malformed = contextlib.nullcontext(io.BytesIO(b'{"wearables": null}'))
+        with patch.object(dev.urllib.request, 'urlopen', return_value=malformed), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            dev.warm_base_wearables({**self.config, 'profile': 'testnet'})
+        self.assertIn('Could not warm the base wearables', out.getvalue())
 
     def test_the_name_simulation_is_off_unless_asked_and_only_on_the_testnet_profile(self):
         with patch.dict(os.environ, {}, clear=False):

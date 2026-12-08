@@ -10,7 +10,7 @@
 //! | --- | --- | --- |
 //! | a contract's role | the static registry of the LAND, estate and NAME registrars per chain, then `shop.collections` (the collections mirror, only after a complete pass; on a network the collections index owns, only while it answers the read's purpose) | [`item_facts`], [`contract_role`] |
 //! | a collection item | `shop.items` (the items mirror, only after a complete pass; on an owned network, as for the role) | [`item_facts`] |
-//! | a signed trade | `shop.trades` (+ its typed asset rows) or the decoded calldata | [`signed_trade_from_trade_in`], [`signed_trade_from_sol`], [`decode_use_credits`] |
+//! | a signed trade | `shop.trades` (+ its typed asset rows) or the decoded calldata | [`signed_trade_from_trade_in`], [`decode_use_credits`] |
 //! | a NAME's registration | `DCLRegistrar.ownerOf(tokenId)` on the NAMEs chain | [`name_token_from_owner_call`] |
 //! | the CreditsManager's typed routes | the pinned deployment (docs/shop/CONTRACTS.md, "Addresses") | [`manager_routes`] |
 //!
@@ -18,8 +18,10 @@
 //! (`CreditsManagerPolygon._handlePreExecution` at the pin): the legacy
 //! marketplace takes `executeOrder`, an allowed marketplace `accept` or
 //! `acceptWithCoupon`, the CollectionStore `buy`, anything else is a custom
-//! call whose `data` the contract never decodes, and neither do we
-//! ([`CustomEffect::Opaque`]).
+//! call whose `data` the contract never decodes. Of those we decode one, the
+//! CollectionManager's `createCollection`
+//! ([`CustomEffect::CollectionPublication`]); every other is
+//! [`CustomEffect::Opaque`].
 
 use std::sync::LazyLock;
 
@@ -32,9 +34,9 @@ use sqlx::Row;
 use super::types::{
     AssetId, ChainId, ContractRef, ContractRole, CustomEffect, EvmAddress, ExternalCall, ItemKind,
     ItemRecord, Lookup, ManaWei, SignedTrade, StoreItem, TokenRecord, TradeAsset, TradeAssetType,
-    TradeCoupon,
+    TradeCoupon, chain_id_column,
 };
-use crate::checkout::trade::{SolTrade, TradeIn};
+use crate::checkout::trade::TradeIn;
 use crate::evm::abi::{ItemToBuy, buyCall, executeOrderCall, offchain};
 use crate::market::catalogue::{self, NetworkState, Purpose};
 
@@ -122,6 +124,9 @@ pub struct ManagerRoutes {
     pub collection_store: Address,
     pub marketplaces: &'static [Address],
     pub mana: Address,
+    /// The chain's CollectionManager, whose `createCollection` a manager
+    /// reaches as a custom external call.
+    pub collection_manager: Address,
 }
 
 pub fn manager_routes(chain_id: ChainId) -> Option<ManagerRoutes> {
@@ -142,6 +147,7 @@ pub fn manager_routes(chain_id: ChainId) -> Option<ManagerRoutes> {
             collection_store: address!("0x214ffc0f0103735728dc66b61a22e4f163e275ae"),
             marketplaces: &POLYGON_MARKETPLACES,
             mana: address!("0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4"),
+            collection_manager: address!("0x9d32aac179153a991e832550d9f96441ea27763a"),
         }),
         ChainId::AMOY => Some(ManagerRoutes {
             chain_id,
@@ -149,6 +155,7 @@ pub fn manager_routes(chain_id: ChainId) -> Option<ManagerRoutes> {
             collection_store: address!("0xe36abc9ec616c83caaa386541380829106149d68"),
             marketplaces: &AMOY_MARKETPLACES,
             mana: address!("0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0"),
+            collection_manager: address!("0x5309ae874fc4eb21adcd63f8b6c3f766cc3b1849"),
         }),
         _ => None,
     }
@@ -273,7 +280,7 @@ pub async fn mirror_facts(
         .await?;
     let state = NetworkState::from_row(&row)?;
     let (collections_ready, items_ready, refused) =
-        match state.owned_verdict(chain_id.0 as i64, purpose, Utc::now()) {
+        match state.owned_verdict(chain_id_column::<i64>(chain_id.0)?, purpose, Utc::now()) {
             Some(Ok(_)) => (true, true, None),
             Some(Err(why)) => (false, false, Some(why)),
             None => (
@@ -487,21 +494,6 @@ pub fn signed_trade_from_trade_in(
     })
 }
 
-/// The broker's validated trade (its on-chain form) as the rule's signed trade.
-pub fn signed_trade_from_sol(trade: &SolTrade, venue: ContractRef) -> SignedTrade {
-    let asset = |a: &crate::checkout::trade::SolAsset| TradeAsset {
-        asset_type: TradeAssetType::from_code(a.assetType.try_into().unwrap_or(u64::MAX)),
-        contract: EvmAddress::new(a.contractAddress),
-        value: a.value,
-    };
-    SignedTrade {
-        venue,
-        signer: EvmAddress::new(trade.signer),
-        sent: trade.sent.iter().map(asset).collect(),
-        received: trade.received.iter().map(asset).collect(),
-    }
-}
-
 fn signed_trade_from_offchain(trade: &offchain::Trade, venue: ContractRef) -> SignedTrade {
     let asset = |a: &offchain::Asset| TradeAsset {
         asset_type: TradeAssetType::from_code(a.assetType.try_into().unwrap_or(u64::MAX)),
@@ -536,7 +528,7 @@ fn coupon_from_offchain(coupon: &offchain::Coupon) -> Result<TradeCoupon, Decode
     })
 }
 
-mod credits_abi {
+pub(crate) mod credits_abi {
     alloy_sol_types::sol! {
         struct Credit {
             uint256 value;
@@ -573,12 +565,24 @@ pub struct CreditRef {
     pub salt: [u8; 32],
 }
 
-/// A decoded `useCredits`: the credits it spends, the call it executes and
-/// the caller's two bounds.
+/// The external call of a `useCredits` as it was sent: what the
+/// co-signature of a custom call covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentCall {
+    pub target: Address,
+    pub selector: [u8; 4],
+    pub data: Vec<u8>,
+    pub expires_at: U256,
+    pub salt: [u8; 32],
+}
+
+/// A decoded `useCredits`: the credits it spends, the call it executes, as
+/// decoded and as sent, and the caller's two bounds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UseCreditsCall {
     pub credits: Vec<CreditRef>,
     pub call: ExternalCall,
+    pub sent: SentCall,
     pub max_uncredited: ManaWei,
     pub max_credited: ManaWei,
 }
@@ -662,10 +666,32 @@ pub fn decode_use_credits(
         } else {
             opaque()
         }
+    } else if target == routes.collection_manager {
+        if selector == crate::credits::publication::createCollectionCall::SELECTOR {
+            let publication =
+                crate::credits::publication::createCollectionCall::abi_decode_raw(data)
+                    .map_err(|e| DecodeError::Args(format!("createCollection: {e}")))?;
+            ExternalCall::Custom {
+                venue,
+                selector,
+                effect: CustomEffect::CollectionPublication {
+                    creator: EvmAddress::new(publication.creator),
+                },
+            }
+        } else {
+            opaque()
+        }
     } else {
         opaque()
     };
     Ok(UseCreditsCall {
+        sent: SentCall {
+            target,
+            selector,
+            data: data.to_vec(),
+            expires_at: external.expiresAt,
+            salt: external.salt.0,
+        },
         credits: args
             .credits
             .iter()

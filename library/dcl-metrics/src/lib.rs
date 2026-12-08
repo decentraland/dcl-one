@@ -24,6 +24,15 @@ pub const PROM_CLIENT_DEFAULT_BUCKETS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
+/// A count or byte size as a metric value.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "counts and byte sizes are exact below 2^53 and only rounded above"
+)]
+pub(crate) fn metric_value(n: u64) -> f64 {
+    n as f64
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Counter,
@@ -236,6 +245,18 @@ impl Registry {
         builder: PrometheusBuilder,
         bind: SocketAddr,
     ) -> anyhow::Result<PrometheusHandle> {
+        self.listen_with(builder, bind, axum::Router::new())
+    }
+
+    /// [`Registry::listen`] with the process's own routes beside `/health`
+    /// and `/metrics`: its readiness and liveness probes, for a process that
+    /// serves no other HTTP.
+    pub fn listen_with(
+        &self,
+        builder: PrometheusBuilder,
+        bind: SocketAddr,
+        routes: axum::Router,
+    ) -> anyhow::Result<PrometheusHandle> {
         let runtime = tokio::runtime::Handle::try_current()?;
         let listener = std::net::TcpListener::bind(bind)
             .with_context(|| format!("binding metrics listener on {bind}"))?;
@@ -256,7 +277,8 @@ impl Registry {
             .route(
                 "/metrics",
                 axum::routing::get(move || render(scrape_handle.clone())),
-            );
+            )
+            .merge(routes);
         runtime.spawn(upkeep(handle.clone()));
         runtime.spawn(supervise_listener(bound_addr, move || {
             let socket = first.take().map(Ok).unwrap_or_else(&open_socket);

@@ -24,14 +24,6 @@ export type CliErrorName =
   | 'INIT_INVALID_ARGUMENTS'
   | 'INIT_INVALID_PROJECT'
   | 'INIT_INVALID_TEMPLATE_ZIP_URL'
-  // Quests errors
-  | 'QUESTS_INVALID_TARGET'
-  | 'QUESTS_INVALID_JSON'
-  | 'QUESTS_INVALID_QUEST_JSON'
-  | 'QUESTS_FILE_DOES_NOT_EXIST'
-  | 'QUESTS_CREATION_CANCELLED'
-  | 'QUESTS_INVALID_ADDRESS'
-  | 'QUESTS_INVALID_UUID'
   // Components errors
   | 'CONFIG_NOT_PROVIDED'
   // Get context files errors
@@ -99,7 +91,11 @@ export type CliErrorName =
   | 'SCENE_INSIGHTS_STREAM_ENDED'
 
 export class CliError<T extends CliErrorName> extends Error {
-  constructor(public name: T = 'CliError' as T, public message: string = '', public stack?: string) {
+  constructor(
+    public name: T = 'CliError' as T,
+    public message: string = '',
+    public stack?: string
+  ) {
     super()
   }
 }

@@ -43,15 +43,26 @@
   max-width: 340px;
   margin: 0;
   color: var(--dcl-text-secondary-on-brand);
-}
-
-.subtitle a {
-  color: inherit;
-  text-decoration: underline;
+  overflow-wrap: anywhere;
 }
 
 .action {
   margin-top: var(--dcl-space-16);
+}
+
+.emailActions,
+.copyControl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+}
+
+.emailActions {
+  margin-top: var(--dcl-space-16);
+}
+
+.copyControl {
+  width: 100%;
 }
 
 .image {

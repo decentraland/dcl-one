@@ -2,6 +2,12 @@
 //! retry cap and the prune, and never retries one the validator refused. A retry cycle
 //! walks every due record in its database, so this runs in a binary of its own over a scratch
 //! database of its own.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
 #![allow(clippy::unwrap_used, reason = "test support")]
 
 mod common;
@@ -38,7 +44,6 @@ async fn an_undecided_entity_outlives_the_cap_and_a_refused_one_is_never_retried
     let storage = Arc::new(catalyst_storage::Storage::from_config(&tmp).await.unwrap());
     // No L1 RPC: a scene's LAND access cannot be decided.
     let sources = Arc::new(Sources::new(
-        pool.clone(),
         storage.clone(),
         dcl_http::Outbound::for_tests(),
         None,

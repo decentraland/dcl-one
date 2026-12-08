@@ -32,7 +32,9 @@ import { createPhysicsSystem, PhysicsSystem } from '../../systems/physics'
  * engine.addSystem(someSystemFunction)
  *
  */
-export const engine: IEngine = /* @__PURE__ */ Engine()
+// This SDK is the one for scenes with an authoritative server: its engine applies that
+// server's puts and leaves peers' entities to the SDK's network code (`BuiltWith`).
+export const engine: IEngine = /* @__PURE__ */ Engine(undefined, { authoritativePuts: true })
 
 /**
  * @public

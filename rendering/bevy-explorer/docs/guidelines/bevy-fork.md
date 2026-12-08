@@ -4,7 +4,7 @@ bevy-explorer builds bevy from upstream bevy 0.16.1 plus our changes. The reposi
 upstream commit and one patch file per change in `rendering/bevy-explorer/patches/bevy`, and
 Cargo takes the patched source as a commit of this repository (ADRs:
 [patches](../../../../docs/adr/2026-11-14-explorer-sources-as-patches.md),
-[commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Eighteen
+[commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Sixteen
 other sources are tracked the same way; this page is only about bevy, because that is where
 behaviour differs from stock and where a reader who knows bevy will otherwise be wrong.
 
@@ -113,8 +113,9 @@ across workers:
 
 ## Shader and uniform hooks
 
-- `UserGlobal(f32)` resource surfaces as `globals.user_global`; `ViewUserValue(f32)` on a
-  camera surfaces as `view.user_value`.
+- `UserGlobal(f32)` resource surfaces as `globals.user_global`; `ViewUserValue(Vec4)` on a
+  camera surfaces as `view.user_value`, zero on a camera without it. The explorer puts the
+  player's camera focus there (xyz, with w 1) for the camera-to-player fade.
 - Light textures (upstream #18031): `PointLightTexture`, `SpotLightTexture`,
   `DirectionalLightTexture`, extended to multicolour cookies.
 - Unclipped-depth emulation is forced on WebGPU, where the feature may be declared but not work.
@@ -129,6 +130,13 @@ across workers:
 
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
+- `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
+  the asset path of each image a glTF references by uri, from the settings the glTF loads it
+  with (`GltfImageSettings`: colour space, sampler, asset usage). An asset path holds one asset
+  with the settings of its first load, so the explorer gives each set of settings a path of its
+  own (`ipfs::ipfs_path::gltf_image_path`): two glTFs that use one image file with different
+  samplers draw each with its own. Loading the image and naming it for a material take the path
+  from one function (`GltfUris::image`). Without the hook the resolved path is used.
 - `KHR_texture_basisu`, `EXT_texture_webp` and `MSFT_texture_dds` are supported: `gltf`'s
   `allow_empty_texture` feature lets a file that requires basisu or dds (and textures with no
   `source`) through, and the loader tolerates a required webp, the one validation error `gltf`
@@ -152,12 +160,13 @@ across workers:
   bytes reads back from the same path.
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
-- The patched crates' tests (`bevy_image`, `bevy_gltf`, `bevy_animation`, `bevy_pbr`) run in the
-  explorer's CI ("Test the patched Bevy crates"): they are git dependencies, so `cargo test --all`
-  never runs them. Write the tree with `python3 tooling/patched-sources.py materialise bevy`. Then,
-  from `source`, seed its workspace with this lock file and run them there: `cp Cargo.lock
-  ../bevy/Cargo.lock`, then `cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p
-  bevy_gltf -p bevy_animation --lib --features
+- The patched crates' tests (`bevy_image`, `bevy_gltf`, `bevy_animation`, `bevy_transform`,
+  `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
+  dependencies, so `cargo test --all` never runs them. Write the tree with `python3
+  tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
+  lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
+  --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p
+  bevy_transform --lib --features
   bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
@@ -251,6 +260,12 @@ across workers:
   `PropagateTransforms` instance this behaves like upstream's `is_changed() && !is_added()`; it
   stays as a guard, because with a second instance of the systems upstream's check stops each
   instance at the other's marks, and a subtree changed between the passes is never propagated.
+- `propagate_parent_transforms` (parallel) writes a dirty root's `GlobalTransform` with
+  `set_if_neq`, as it already writes descendants. Upstream writes the root unconditionally, which
+  marks it changed and makes every direct child recompute whenever anything in the tree moves; a
+  scene root has hundreds of direct children. A just-added global still reads as changed, so its
+  children still propagate. The `plugins.rs` tests fail a pass that marks a hierarchy global
+  changed without changing its value.
 - `GlobalTransform::from(Transform)` and `mul_transform` sanitise the affine: a zero scale
   component becomes `f32::EPSILON` and non-finite parts fall back to identity. A singular
   affine decomposes to a NaN rotation, which reached colliders as NaN AABBs and crashed parry's
@@ -281,6 +296,10 @@ across workers:
 - `CameraCursorPosition` on a camera gives UI picking a per-camera cursor, for render-to-texture
   UI; cursor positions are in physical coordinates.
 - `Interaction::Pressed` is dropped when the pointer leaves the node.
+- Layout runs on taffy 0.7.7 plus the series in `rendering/bevy-explorer/patches/taffy`, a
+  backport of upstream DioxusLabs/taffy#1152: a flex container sized by its content counts a
+  non-shrinking child's negative main-axis margin as a negative length, so its width is the sum
+  of its children's outer widths. Drop the series when bevy moves to taffy >= 0.14.
 
 ## Visibility and small changes
 
@@ -369,6 +388,8 @@ repository root.
   dependency after every checkout, since a checkout makes every file new.
   `tooling/bevy-mtimes.py` records the engine, in-tree crate and protocol files' blob ids and
   times with the cache and gives unchanged files, and directories that hold the same names, their
-  times back; every job that caches the explorer's target runs it.
+  times back; every job that caches the explorer's target runs it. A job that builds several
+  targets restores them in one call, or an older manifest can give a changed input a time older
+  than the other target's build.
 - The lockfile is edited by hand, never with `cargo update`: see the dependencies section of
   [contributing](contributing.md).

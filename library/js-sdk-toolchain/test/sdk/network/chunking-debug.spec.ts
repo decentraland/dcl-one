@@ -8,7 +8,7 @@ import type { CrdtMessage } from '../../../packages/@dcl/ecs'
 import { CrdtMessageType } from '../../../packages/@dcl/ecs'
 
 function getEngineWithComponents() {
-  const engine = Engine()
+  const engine = Engine(undefined, { authoritativePuts: true })
   return {
     engine,
     SyncComponents: components.SyncComponents(engine),

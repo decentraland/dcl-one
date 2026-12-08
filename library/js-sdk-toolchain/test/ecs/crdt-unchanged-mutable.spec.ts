@@ -148,7 +148,7 @@ describe('CRDT message suppression for unchanged mutables', () => {
   })
 
   it('should re-emit local state after receiving a remote CRDT update', () => {
-    const engine = Engine()
+    const engine = Engine(undefined, { authoritativePuts: true })
     const entity = engine.addEntity()
     const Position = engine.defineComponent('position-test-7', PositionSchema)
 

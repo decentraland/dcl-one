@@ -2,6 +2,7 @@ import type { ViteDevServer } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
 import { serveConsumerPage } from './consumer-page.helpers'
+import { HARNESS_START_TIMEOUT } from './harness-timeout'
 
 let server: ViteDevServer | undefined
 let disruptions: string[] = []
@@ -46,7 +47,7 @@ beforeAll(async () => {
     await server?.close()
     throw error
   }
-}, 60_000)
+}, HARNESS_START_TIMEOUT)
 
 afterAll(async () => {
   try {
@@ -99,7 +100,7 @@ describe('when the home sections offer a mobile store download', () => {
           for (const section of measurements.sections) {
             expect(section.contains).toBe(true)
             expect(section.centered).toBe(true)
-            expect(section.height).toBe(64)
+            expect(section.height).toBe(56)
             expect(section.imageRatio).toBeCloseTo(store === 'google_play' ? 163 / 41 : 140 / 36, 2)
             expect(section.name).toBe(
               store === 'google_play' ? 'Get it on Google Play' : 'Download on the App Store'

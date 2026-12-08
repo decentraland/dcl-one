@@ -86,6 +86,8 @@ pub(super) struct Routes<'a> {
     pub(super) camera_reel: camera_reel::SharedState,
     pub(super) scene_proxy: crate::scene_proxy::Shared,
     pub(super) ops_admin: ops::admin::SharedState,
+    /// `GET /abgen-conversion/status` (`abgen::status_router`).
+    pub(super) abgen_status: axum::Router,
     pub(super) snapshot_gen: Option<Arc<content::snapshot_gen::SnapshotGenerator>>,
 }
 
@@ -120,6 +122,7 @@ pub(super) fn build_routes(
         camera_reel,
         scene_proxy,
         ops_admin,
+        abgen_status,
         snapshot_gen,
     } = routes;
     // The old gateway's location table (catalyrst/nixos/web-gateway.nix): the
@@ -164,10 +167,6 @@ pub(super) fn build_routes(
                 subscriptions,
                 mana,
             }),
-            "shop",
-        ))
-        .merge(component(
-            shop::campaigns::builder_alias_router(market.clone()),
             "shop",
         ))
         // events-notifier.<domain> reaches /events-notifier (gateway subdomain rule).
@@ -277,17 +276,24 @@ pub(super) fn build_routes(
             component(camera_reel::router(camera_reel), "camera-reel"),
         )
         // The Cast presenter under upstream's host label (cast-presenter-service);
-        // its sessions live in this process and their bots in `cast-bot` processes.
+        // its sessions live in one process's memory and their bots in `cast-bot`
+        // processes. Only the primary mounts it, as it does the connector sockets,
+        // so the presentation cap, the one presentation per room and a slide's
+        // picture hold for the node; an API replica answers 404 there.
         .nest(
             "/cast-presenter-service",
             component(
-                comms::cast_presenter::router(comms::cast_presenter::presenter(
-                    gatekeeper.clone(),
-                    config.social.cast_bot_bin.clone(),
-                    comms::cast_presenter::LiveKitTarget::from_livekit(&gatekeeper.livekit),
-                    config.social.max_concurrent_presentations,
-                    Config::non_empty(&config.social.cast_presenter_public_url),
-                )),
+                if primary {
+                    comms::cast_presenter::router(comms::cast_presenter::presenter(
+                        gatekeeper.clone(),
+                        config.social.cast_bot_bin.clone(),
+                        comms::cast_presenter::LiveKitTarget::from_livekit(&gatekeeper.livekit),
+                        config.social.max_concurrent_presentations,
+                        Config::non_empty(&config.social.cast_presenter_public_url),
+                    ))
+                } else {
+                    axum::Router::new()
+                },
                 "comms",
             ),
         )
@@ -304,7 +310,7 @@ pub(super) fn build_routes(
             ),
         );
     // The operator plane under the old gateway's prefixes: credits under
-    // /credits only (its /users, /cart and /checkout would collide at the root; the
+    // /credits only (its /users and other short paths would collide at the root; the
     // handlers verify a signed fetch over the request path or a matching
     // x-original-path), the relay under /rpc (rpc.<domain>/x -> /rpc/x),
     // the imposter zips under /bvimposters (the prefix baked into the explorer
@@ -331,7 +337,8 @@ pub(super) fn build_routes(
         .merge(component(
             shared::writes::status_router(write_switches(config)),
             "shared",
-        ));
+        ))
+        .merge(component(abgen_status, "ops"));
     // A request a gate, an auth check or a handler answers before reading
     // its body is drained, not reset: nginx is still writing the upload
     // after the answer, and a reset fails that write, answers 502 and counts

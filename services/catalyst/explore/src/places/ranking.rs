@@ -9,7 +9,9 @@
 //! decision is `explore.place_ranking` (keyed by the catalogue id, `overlay`
 //! the raw keys decided), merged into `raw` of the row in the same
 //! transaction and re-applied by the places mirror's upsert and the derive
-//! pass (`raw || overlay`), so a pass never undoes it.
+//! pass (`raw || overlay`), so a pass never undoes it. A highlight may also
+//! decide `highlighted_image` through the same overlay (`places::moderation`,
+//! `write_overlays` in the highlight's transaction).
 
 use std::collections::{HashMap, HashSet};
 
@@ -196,7 +198,7 @@ pub(super) async fn lock_world_scenes(
 
 /// Records `overlays` (catalogue id, raw keys decided) and merges them into
 /// both legs' `raw`. Returns the number of catalogue rows written.
-async fn write_overlays(
+pub(super) async fn write_overlays(
     conn: &mut PgConnection,
     overlays: &[(String, Value)],
     actor: &str,
@@ -552,12 +554,14 @@ pub async fn replace_ranking(
         .collect();
     lock_world_scenes(&mut tx, &touched).await?;
     for (world, spared, applied, cleared_ids, scene_ids) in legs {
-        let applied_count = write_overlays(&mut tx, &applied, actor).await? as i64;
+        let applied_count =
+            crate::casts::count_i64(write_overlays(&mut tx, &applied, actor).await?);
         let cleared: Vec<(String, Value)> = cleared_ids
             .into_iter()
             .map(|id| (id, json!({ "ranking": 0 })))
             .collect();
-        let mut cleared_count = write_overlays(&mut tx, &cleared, actor).await? as i64;
+        let mut cleared_count =
+            crate::casts::count_i64(write_overlays(&mut tx, &cleared, actor).await?);
         if !scene_ids.is_empty() {
             // Re-read under the lock: a scene curated meanwhile keeps its ranking.
             let scenes: Vec<(String, Value)> =
@@ -571,7 +575,7 @@ pub async fn replace_ranking(
                     .collect();
             write_overlays(&mut tx, &scenes, actor).await?;
             // Disjoint from the catalogue clear, which leaves scene ids out.
-            cleared_count += scenes.len() as i64;
+            cleared_count += crate::casts::len_i64(scenes.len());
         }
         if world {
             result.worlds.applied = applied_count;

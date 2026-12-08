@@ -24,7 +24,13 @@
 
 // Production routes go through `shared::routing` (worlds/clippy.toml); test routers may use axum's.
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
-#![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "test routers may use axum's routing"
+    )
+)]
 
 // The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use catalyst_chain_index as chain_index;
@@ -244,6 +250,7 @@ pub struct WorldsState {
     pub mirror: Option<MirrorSettings>,
     pub http: crate::http::Outbound,
     /// `/world/{name}/preview-wearables`' resolved entities (120 s).
+    pub index: index::IndexState,
     pub preview_memo: crate::shared::cache::TtlMap<String, Arc<Vec<serde_json::Value>>>,
     /// `READ_THROUGH_ENABLED` with the mirror on: a world held with no scene is mirrored on
     /// first read ([`WorldsState::fill_world`]).
@@ -285,6 +292,7 @@ impl WorldsState {
             presence: Arc::new(comms::presence::Presence::new()),
             mirror,
             http,
+            index: index::IndexState::default(),
             preview_memo: preview_wearables::memo(),
             read_through: OnceLock::new(),
             policy: OnceLock::new(),
@@ -356,6 +364,7 @@ impl WorldsState {
     /// resumes from its persisted cursor after a restart. Nothing is spawned
     /// without a mirror source.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        index::spawn_reload(self, jobs);
         let Some(mirror) = self.mirror.clone().filter(|m| m.scheduled) else {
             tracing::info!(
                 read_through = self.mirror.is_some(),

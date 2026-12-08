@@ -1,8 +1,9 @@
-import { useId, type CSSProperties, type MouseEvent } from 'react'
+import { useId, useRef, type CSSProperties, type MouseEvent, type Ref } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import { Tabs } from '../../../components/Tabs/Tabs'
 import { TabsBar } from '../../../components/TabsBar/TabsBar'
 import { Button } from '../../../components/Button/Button'
+import { ScrollThumb } from '../../../components/ScrollThumb/ScrollThumb'
 import { Busy } from './Busy'
 import { DayCard, UpcomingCard } from './cards'
 import { MyEvents, type MyEventsProps } from './MyEvents'
@@ -25,6 +26,7 @@ type AllEventsDay = {
 type AllEventsTab = 'all' | 'my'
 
 type AllEventsProps = {
+  sectionRef?: Ref<HTMLElement>
   /** The section's id, so the page can scroll to it. */
   id?: string
   days: readonly AllEventsDay[]
@@ -83,19 +85,28 @@ function Views({
 
 function DayColumn({ day }: { day: AllEventsDay }) {
   const { text } = useEventsCopy()
+  const scroller = useRef<HTMLUListElement>(null)
   return (
-    <ul className={styles.column} aria-label={text('Events for {day}', { day: day.fullLabel })}>
-      {day.cards.length ? (
-        day.cards.map((card) => (
-          <li key={card.id}>
-            <DayCard {...card} />
-          </li>
-        ))
-      ) : (
-        <li className={styles.empty}>{text('No events this day.')}</li>
-      )}
-      <li className={styles.filler} aria-hidden="true" />
-    </ul>
+    <div className={styles.dayColumn}>
+      <ul
+        ref={scroller}
+        className={styles.column}
+        aria-label={text('Events for {day}', { day: day.fullLabel })}
+        tabIndex={0}
+      >
+        {day.cards.length ? (
+          day.cards.map((card) => (
+            <li key={card.id}>
+              <DayCard {...card} />
+            </li>
+          ))
+        ) : (
+          <li className={styles.empty}>{text('No events this day.')}</li>
+        )}
+        <li className={styles.filler} aria-hidden="true" />
+      </ul>
+      <ScrollThumb target={scroller} tone="web" className={styles.columnThumb} />
+    </div>
   )
 }
 
@@ -111,7 +122,8 @@ function AllEvents({
   mine,
   status = 'ready',
   onRetry,
-  id
+  id,
+  sectionRef
 }: AllEventsProps) {
   const { text } = useEventsCopy()
   const titleId = useId()
@@ -121,6 +133,7 @@ function AllEvents({
   return (
     <section
       id={id}
+      ref={sectionRef}
       className={styles.root}
       aria-labelledby={views ? undefined : titleId}
       aria-label={views ? text('All Events') : undefined}
@@ -143,15 +156,16 @@ function AllEvents({
           className={styles.panel}
         >
           <nav className={styles.dates} aria-label={text('Event days')}>
-            <button
-              type="button"
-              className={styles.dateArrow}
+            <Button
+              variant="text"
+              size="sm"
+              iconOnly
               aria-label={text('Navigate to previous dates')}
               disabled={!canGoBack}
               onClick={onPrevious}
             >
-              <GeneralLeftArrow size={20} aria-hidden="true" />
-            </button>
+              <GeneralLeftArrow className={styles.dateIcon} size={20} aria-hidden="true" />
+            </Button>
             <ol className={styles.dateLabels}>
               {days.map((day) => (
                 <li
@@ -164,15 +178,16 @@ function AllEvents({
                 </li>
               ))}
             </ol>
-            <button
-              type="button"
-              className={styles.dateArrow}
+            <Button
+              variant="text"
+              size="sm"
+              iconOnly
               aria-label={text('Navigate to next dates')}
               disabled={!canGoForward}
               onClick={onNext}
             >
-              <GeneralRightArrow size={20} aria-hidden="true" />
-            </button>
+              <GeneralRightArrow className={styles.dateIcon} size={20} aria-hidden="true" />
+            </Button>
           </nav>
           {status === 'unavailable' ? (
             <div className={styles.message}>

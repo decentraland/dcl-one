@@ -43,7 +43,7 @@ use super::auth::{ModeratorMode, authorize_moderator, verify_wallet_signed_fetch
 use super::errors::{ApiError, forbidden};
 use super::moderation::handlers::moderator_creds;
 use super::{CommsState, SharedState};
-use crate::limits::{RateLimitDecision, RateLimiter};
+use crate::shared::fleet_limit::{FleetLimiter, FleetReceipt};
 use crate::shared::identity::is_valid_eth_address;
 use crate::shared::signed_fetch::SignedPath;
 use crate::shared::{cors, nul_guard};
@@ -51,10 +51,16 @@ use crate::shared::{cors, nul_guard};
 /// Evidence files of one report: the report form's count (`REPORT_LIMITS`
 /// in `apps/sites/src/data/lib/catalyst/landings/report.ts`).
 const MAX_FILES: usize = 5;
+const MAX_FILES_U32: u32 = 5;
 /// The node's cap on one evidence file, enough for a screenshot or a short
 /// clip. It is half the form's 10 MB: the bytes stay in the shared store for
 /// as long as the report does.
 const MAX_FILE_BYTES: usize = 5 * 1024 * 1024;
+const MAX_FILE_BYTES_U32: u32 = 5 * 1024 * 1024;
+const MAX_FILE_BYTES_I64: i64 = MAX_FILE_BYTES_U32 as i64;
+// The typed copies must match the literals the form and gateway tests read.
+const _: () =
+    assert!(MAX_FILES_U32 as usize == MAX_FILES && MAX_FILE_BYTES_U32 as usize == MAX_FILE_BYTES);
 /// Reports one wallet may file in a rolling hour (`player_reports_reporter_idx`):
 /// a person writes each report by hand, and five an hour is above what the
 /// whole node receives in a day.
@@ -62,7 +68,7 @@ const REPORTS_PER_HOUR: i64 = 5;
 /// Unfiled slots one wallet may hold, counted over the last
 /// `PENDING_SLOT_WINDOW_HOURS` (`player_report_evidence_reporter_idx`): the
 /// evidence of one hour's reports.
-const PENDING_SLOTS_PER_REPORTER: i64 = REPORTS_PER_HOUR * MAX_FILES as i64;
+const PENDING_SLOTS_PER_REPORTER: i64 = REPORTS_PER_HOUR * MAX_FILES_U32 as i64;
 /// A form left open is filed within a day or not at all; past it the slots
 /// stop counting and the sweep deletes them.
 const PENDING_SLOT_WINDOW_HOURS: i32 = 24;
@@ -71,13 +77,20 @@ const PENDING_SLOT_WINDOW_HOURS: i32 = 24;
 /// quotas, for the people one address can stand for (a household, an
 /// office), and far above the form's use (`MAX_FILES` per report, a few
 /// reports a day on the whole node).
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "PENDING_SLOTS_PER_REPORTER is 25"
+)]
 const SOURCE_SLOTS_PER_DAY: u32 = 4 * PENDING_SLOTS_PER_REPORTER as u32;
 /// Evidence one client address may send to the store, in KiB: a bucket of
 /// this size that refills over a day. It is the slot budget with every slot
 /// filled once at the file cap; each `PUT` of the declared size and type
 /// spends its size, also one the slot then refuses.
-const SOURCE_KIB_PER_DAY: u32 = SOURCE_SLOTS_PER_DAY * (MAX_FILE_BYTES / 1024) as u32;
+const SOURCE_KIB_PER_DAY: u32 = SOURCE_SLOTS_PER_DAY * (MAX_FILE_BYTES_U32 / 1024);
 const SOURCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+const SLOTS_SCOPE: &str = "comms.report_evidence_slots";
+const KIB_SCOPE: &str = "comms.report_evidence_kib";
 /// What one slot counts for at least in the node's bound, whatever size it
 /// declares. A slot may declare one byte, so the declared sizes alone do
 /// not bound the slots of a window; with this floor the bound divided by it
@@ -99,11 +112,11 @@ const RESERVATION_MINUTES: i32 = 15;
 const NODE_SHARE_DIVISOR: i64 = 16;
 /// The least an address's share is, whatever the bound: one report's files
 /// at the cap, so a small bound still takes a whole report from an address.
-const NODE_SHARE_FLOOR_BYTES: i64 = (MAX_FILES * MAX_FILE_BYTES) as i64;
+const NODE_SHARE_FLOOR_BYTES: i64 = MAX_FILES_U32 as i64 * MAX_FILE_BYTES_I64;
 /// Expired slots one presign deletes at most. A presign mints at most
 /// `MAX_FILES` slots, so twenty presigns' worth a pass keeps the sweep ahead
 /// of the slots that expire and bounds the rows one request locks.
-const SWEEP_BATCH: i64 = 20 * MAX_FILES as i64;
+const SWEEP_BATCH: i64 = 20 * MAX_FILES_U32 as i64;
 /// The form's limit for the description and for the comments.
 const TEXT_MAX: usize = 500;
 /// The largest valid body is five 255-character filenames or two
@@ -135,40 +148,63 @@ const ACCEPTED_TYPES: [&str; 7] = [
 struct ReportsState {
     comms: SharedState,
     storage: Arc<Storage>,
-    /// The per-address budgets, in this process's memory: every `serve`
-    /// process counts its own requests.
-    source_slots: RateLimiter,
-    source_kib: RateLimiter,
+    /// The per-address budgets, one of each for the node
+    /// (`ops.rate_limit_buckets`).
+    source_slots: FleetLimiter,
+    source_kib: FleetLimiter,
+    /// Set apart from every other state over the same database, as each
+    /// state's budgets were while they lived in its memory.
+    #[cfg(test)]
+    budget_salt: String,
 }
 
 type Shared = Arc<ReportsState>;
 
+impl ReportsState {
+    fn new(comms: SharedState, storage: Arc<Storage>) -> Self {
+        Self {
+            comms,
+            storage,
+            source_slots: FleetLimiter::new(SLOTS_SCOPE, SOURCE_SLOTS_PER_DAY, SOURCE_WINDOW),
+            source_kib: FleetLimiter::new(KIB_SCOPE, SOURCE_KIB_PER_DAY, SOURCE_WINDOW),
+            #[cfg(test)]
+            budget_salt: format!("{}:", Uuid::new_v4().simple()),
+        }
+    }
+
+    /// The key `source` spends its budgets under.
+    fn budget_key(&self, source: &str) -> String {
+        #[cfg(test)]
+        return format!("{}{source}", self.budget_salt);
+        #[cfg(not(test))]
+        source.to_owned()
+    }
+
+    fn routes(self) -> Router {
+        Router::new()
+            .route(
+                "/api/reports/players/presign",
+                post(presign).layer(DefaultBodyLimit::max(JSON_BODY_LIMIT)),
+            )
+            .route(
+                "/api/reports/players",
+                post(create).layer(DefaultBodyLimit::max(JSON_BODY_LIMIT)),
+            )
+            .route(
+                "/api/reports/players/{id}/evidence/{key}",
+                put(upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES + 1)),
+            )
+            .route("/api/reports", get(list))
+            .route("/api/reports/{id}/evidence/{key}", get(evidence))
+            .layer(axum::middleware::from_fn(nul_guard::nul_guard_middleware))
+            .layer(axum::middleware::from_fn(cors::cors_middleware))
+            .with_state(Arc::new(self))
+    }
+}
+
 /// The area's router, for `serve` to nest at `/report-user`.
 pub fn router(comms: SharedState, storage: Arc<Storage>) -> Router {
-    let state = Arc::new(ReportsState {
-        comms,
-        storage,
-        source_slots: RateLimiter::new(SOURCE_SLOTS_PER_DAY, SOURCE_WINDOW),
-        source_kib: RateLimiter::new(SOURCE_KIB_PER_DAY, SOURCE_WINDOW),
-    });
-    Router::new()
-        .route(
-            "/api/reports/players/presign",
-            post(presign).layer(DefaultBodyLimit::max(JSON_BODY_LIMIT)),
-        )
-        .route(
-            "/api/reports/players",
-            post(create).layer(DefaultBodyLimit::max(JSON_BODY_LIMIT)),
-        )
-        .route(
-            "/api/reports/players/{id}/evidence/{key}",
-            put(upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES + 1)),
-        )
-        .route("/api/reports", get(list))
-        .route("/api/reports/{id}/evidence/{key}", get(evidence))
-        .layer(axum::middleware::from_fn(nul_guard::nul_guard_middleware))
-        .layer(axum::middleware::from_fn(cors::cors_middleware))
-        .with_state(state)
+    ReportsState::new(comms, storage).routes()
 }
 
 fn upload_path(id: Uuid, key: &str) -> String {
@@ -267,19 +303,24 @@ fn source_of(headers: &HeaderMap) -> String {
 }
 
 /// Spends `cost` of the address's budget, or refuses with `429`.
-fn spend(budget: &RateLimiter, source: &str, cost: u32, what: &str) -> Result<(), ApiError> {
-    match budget.check_cost(source, cost) {
-        RateLimitDecision::Allow => Ok(()),
-        RateLimitDecision::Deny => Err(ApiError::http(
+async fn spend<'a>(
+    pool: &PgPool,
+    budget: &'a FleetLimiter,
+    source: &str,
+    cost: u32,
+    what: &str,
+) -> Result<FleetReceipt<'a>, ApiError> {
+    budget.reserve(pool, source, cost).await.map_err(|_| {
+        ApiError::http(
             429,
             format!("Too many {what} from this address, try again later"),
-        )),
-    }
+        )
+    })
 }
 
 /// A file's cost in the byte budget: its size in whole KiB, rounded up.
 fn kib(bytes: usize) -> u32 {
-    bytes.div_ceil(1024) as u32
+    u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX)
 }
 
 /// Deletes up to `SWEEP_BATCH` unfiled slots older than the pending window,
@@ -456,6 +497,34 @@ struct PresignFile {
     file_size: i64,
 }
 
+/// The wallet's own gates for a presign, under its lock: the hourly limit
+/// and the unsubmitted slots it may hold.
+async fn check_wallet_quotas(
+    conn: &mut PgConnection,
+    reporter: &str,
+    slots: usize,
+) -> Result<(), ApiError> {
+    lock_reporter(&mut *conn, reporter).await?;
+    check_hourly_limit(&mut *conn, reporter).await?;
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.player_report_evidence e \
+         WHERE e.reporter_address = $1 \
+           AND e.created_at > timezone('UTC', now()) - $2::int * interval '1 hour' \
+           AND NOT EXISTS (SELECT 1 FROM social.player_reports r WHERE r.id = e.report_id)",
+    )
+    .bind(reporter)
+    .bind(PENDING_SLOT_WINDOW_HOURS)
+    .fetch_one(conn)
+    .await?;
+    if pending + crate::casts::len_i64(slots) > PENDING_SLOTS_PER_REPORTER {
+        return Err(ApiError::http(
+            429,
+            format!("At most {PENDING_SLOTS_PER_REPORTER} unsubmitted evidence files at a time"),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct PresignBody {
     files: Vec<PresignFile>,
@@ -465,10 +534,17 @@ struct PresignBody {
 /// fileSize}]}`: one upload slot per file under a fresh report id, for the
 /// signer, `{reportId, files:[{key, uploadPath}]}` (`uploadPath` relative to
 /// the mount). The report row itself comes at filing. The slots spend the
-/// address's slot budget after the wallet's quotas pass, and the node's
-/// bound, with the address's share of it, is the last gate: a presign it
-/// refuses keeps the address's spend, so no address makes the node sum its
-/// window without limit. Each slot keeps the address's key for that share.
+/// address's slot budget before the transaction opens, so the spend never
+/// waits for a second connection while this request holds one and the
+/// reporter's lock; a presign the wallet's quotas refuse, or one whose
+/// transaction does not open, gives that spend back once no transaction is
+/// open. Until then a wallet over its quota holds those slots of its
+/// address's budget while it waits for the reporter's lock, so another
+/// wallet behind the same address can be refused meanwhile: stricter for
+/// that moment, never a way past either limit. The node's bound, with the address's
+/// share of it, is the last gate: a presign it refuses keeps the address's
+/// spend, so no address makes the node sum its window without limit. Each
+/// slot keeps the address's key for that share.
 async fn presign(
     State(state): State<Shared>,
     OriginalUri(original): OriginalUri,
@@ -496,7 +572,7 @@ async fn presign(
                 file.content_type
             )));
         }
-        if file.file_size < 1 || file.file_size > MAX_FILE_BYTES as i64 {
+        if file.file_size < 1 || file.file_size > MAX_FILE_BYTES_I64 {
             return Err(ApiError::bad_request(format!(
                 "fileSize must be between 1 and {MAX_FILE_BYTES} bytes"
             )));
@@ -506,32 +582,28 @@ async fn presign(
     }
 
     let id = Uuid::new_v4();
-    let mut tx = state.comms.pool.begin().await?;
-    lock_reporter(&mut tx, &reporter).await?;
-    check_hourly_limit(&mut tx, &reporter).await?;
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM social.player_report_evidence e \
-         WHERE e.reporter_address = $1 \
-           AND e.created_at > timezone('UTC', now()) - $2::int * interval '1 hour' \
-           AND NOT EXISTS (SELECT 1 FROM social.player_reports r WHERE r.id = e.report_id)",
-    )
-    .bind(&reporter)
-    .bind(PENDING_SLOT_WINDOW_HOURS)
-    .fetch_one(&mut *tx)
-    .await?;
-    if pending + slots.len() as i64 > PENDING_SLOTS_PER_REPORTER {
-        return Err(ApiError::http(
-            429,
-            format!("At most {PENDING_SLOTS_PER_REPORTER} unsubmitted evidence files at a time"),
-        ));
-    }
     let source = source_of(&headers);
-    spend(
+    let slot_spend = spend(
+        &state.comms.pool,
         &state.source_slots,
-        &source,
-        slots.len() as u32,
+        &state.budget_key(&source),
+        u32::try_from(slots.len()).unwrap_or(u32::MAX),
         "evidence files",
-    )?;
+    )
+    .await?;
+    let mut tx = match state.comms.pool.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            slot_spend.refund(&state.comms.pool).await;
+            return Err(error.into());
+        }
+    };
+    if let Err(refused) = check_wallet_quotas(&mut tx, &reporter, slots.len()).await {
+        drop(tx.rollback().await);
+        slot_spend.refund(&state.comms.pool).await;
+        return Err(refused);
+    }
+    drop(slot_spend);
     check_node_bound(
         &mut tx,
         state.comms.settings.report_evidence_daily_bytes,
@@ -728,7 +800,7 @@ async fn upload(
         )));
     }
     let declared_size: i64 = row.get("declared_size");
-    if body.len() as i64 != declared_size {
+    if crate::casts::len_i64(body.len()) != declared_size {
         return Err(ApiError::bad_request(format!(
             "the file must hold the {declared_size} bytes the presign declared"
         )));
@@ -741,12 +813,19 @@ async fn upload(
 
     let source = source_of(&headers);
     let cost = kib(body.len());
-    spend(&state.source_kib, &source, cost, "evidence bytes")?;
+    let spend = spend(
+        &state.comms.pool,
+        &state.source_kib,
+        &state.budget_key(&source),
+        cost,
+        "evidence bytes",
+    )
+    .await?;
     let hash = crate::auth::hash_bytes_v1(&body);
     if let Err(refused) = store_once(state.clone(), id, key.clone(), hash, body).await {
         // A failure of the node gives the bytes back; a refusal keeps the spend.
         if refused.code >= 500 {
-            state.source_kib.refund(&source, cost);
+            spend.refund(&state.comms.pool).await;
         }
         return Err(refused);
     }
@@ -1065,6 +1144,12 @@ mod tests {
     const PRESIGN: &str = "/api/reports/players/presign";
     const CREATE: &str = "/api/reports/players";
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-not-really-a-png-";
+    /// How long these tests' address budgets wait for the store, spends and
+    /// refunds alike: as long as a loaded runner needs. Under the production
+    /// deadline a slow charge leaves the process's own budget standing and a
+    /// slow refund leaves the charge in the shared row, so the tests would
+    /// count the runner's speed; the fleet limiter's own tests cover that.
+    const STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
     async fn app() -> Option<(Router, std::path::PathBuf)> {
         let (app, dir, _) = app_and_pool().await?;
@@ -1086,6 +1171,14 @@ mod tests {
     }
 
     async fn app_over(pool: PgPool, daily_bytes: i64) -> (Router, std::path::PathBuf, PgPool) {
+        app_with_source_cap(pool, daily_bytes, None).await
+    }
+
+    async fn app_with_source_cap(
+        pool: PgPool,
+        daily_bytes: i64,
+        source_cap: Option<usize>,
+    ) -> (Router, std::path::PathBuf, PgPool) {
         let dir = std::env::temp_dir().join(format!(
             "catalyst-player-reports-{}",
             Uuid::new_v4().simple()
@@ -1110,7 +1203,13 @@ mod tests {
             Arc::new(crate::presence::Presence::new()),
             Arc::new(StubDirectory::default()),
         ));
-        (Router::new().nest(MOUNT, router(comms, storage)), dir, pool)
+        let mut state = ReportsState::new(comms, storage);
+        state.source_slots = state.source_slots.with_store_deadline(STORE_WAIT);
+        state.source_kib = state.source_kib.with_store_deadline(STORE_WAIT);
+        if let Some(cap) = source_cap {
+            state.source_slots = state.source_slots.with_max_buckets(cap);
+        }
+        (Router::new().nest(MOUNT, state.routes()), dir, pool)
     }
 
     /// One presigned file of `size` bytes, by a fresh wallet at `address`.
@@ -1601,18 +1700,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_presign_the_wallet_quota_refuses_gives_the_address_its_slots_back() {
+        let Some((app, dir)) = app().await else {
+            eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let address = "203.0.113.77";
+        let per_wallet = usize::try_from(PENDING_SLOTS_PER_REPORTER).unwrap() / MAX_FILES;
+        let wallet = random_key();
+        for _ in 0..per_wallet {
+            let (status, value) = presign_full(&app, &wallet, address).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+        }
+        // Kept, these refusals would spend the whole of the address's budget.
+        for _ in 0..SOURCE_SLOTS_PER_DAY as usize / MAX_FILES {
+            let (status, value) = presign_full(&app, &wallet, address).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{value}");
+            assert!(value.to_string().contains("unsubmitted"), "{value}");
+        }
+        for _ in per_wallet..SOURCE_SLOTS_PER_DAY as usize / MAX_FILES {
+            let (status, value) = presign_full(&app, &random_key(), address).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+        }
+        let (status, _) = presign_full(&app, &random_key(), address).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn fresh_sources_at_capacity_keep_an_exhausted_sources_daily_limit() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let daily_bytes = Settings::for_tests().report_evidence_daily_bytes;
+        let (app, dir, _) = app_with_source_cap(pool, daily_bytes, Some(2)).await;
+        let tracked = "203.0.113.7";
+        for _ in 0..SOURCE_SLOTS_PER_DAY as usize / MAX_FILES {
+            let (status, value) = presign_full(&app, &random_key(), tracked).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+        }
+        let (status, _) = presign_full(&app, &random_key(), tracked).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+        let mut served = 0;
+        for i in 1..=64 {
+            let (status, value) = presign_sized(&app, &format!("198.51.100.{i}"), 1).await;
+            if status == StatusCode::OK {
+                served += 1;
+            } else {
+                assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{value}");
+            }
+            let (status, value) = presign_full(&app, &random_key(), tracked).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{value}");
+        }
+        assert!(served > 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn the_node_bounds_a_day_of_evidence_from_all_wallets_and_addresses() {
-        let cap = 2 * MAX_FILE_BYTES as i64 + NODE_SLOT_FLOOR_BYTES;
+        let cap = 2 * MAX_FILE_BYTES_I64 + NODE_SLOT_FLOOR_BYTES;
         let Some((app, dir, pool)) = app_alone(cap).await else {
             eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
             return;
         };
         // Each presign is a fresh wallet at a fresh address, so no wallet
         // quota and no address budget is near. A small file counts for the floor.
-        let (status, value) = presign_sized(&app, "203.0.113.21", MAX_FILE_BYTES as i64).await;
+        let (status, value) = presign_sized(&app, "203.0.113.21", MAX_FILE_BYTES_I64).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         let first = Uuid::parse_str(value["reportId"].as_str().unwrap()).unwrap();
-        let (status, value) = presign_sized(&app, "203.0.113.22", MAX_FILE_BYTES as i64).await;
+        let (status, value) = presign_sized(&app, "203.0.113.22", MAX_FILE_BYTES_I64).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         let (status, value) = presign_sized(&app, "203.0.113.23", 1).await;
         assert_eq!(status, StatusCode::OK, "{value}");
@@ -1639,7 +1797,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let (status, value) = presign_sized(&app, "203.0.113.25", MAX_FILE_BYTES as i64).await;
+        let (status, value) = presign_sized(&app, "203.0.113.25", MAX_FILE_BYTES_I64).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         let (status, _) = presign_sized(&app, "203.0.113.26", 1).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
@@ -1668,7 +1826,11 @@ mod tests {
             .iter()
             .filter(|(status, _)| *status == StatusCode::TOO_MANY_REQUESTS)
             .count();
-        assert_eq!((accepted, refused), (room as usize, 9), "{answers:?}");
+        assert_eq!(
+            (accepted, refused),
+            (usize::try_from(room).unwrap(), 9),
+            "{answers:?}"
+        );
         let slots: i64 = sqlx::query_scalar("SELECT count(*) FROM social.player_report_evidence")
             .fetch_one(&pool)
             .await
@@ -1679,7 +1841,7 @@ mod tests {
 
     #[tokio::test]
     async fn addresses_at_their_share_leave_the_node_open_to_another_address() {
-        let share = 6 * MAX_FILE_BYTES as i64;
+        let share = 6 * MAX_FILE_BYTES_I64;
         let Some((app, dir, _)) = app_alone(NODE_SHARE_DIVISOR * share).await else {
             eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
             return;
@@ -1690,7 +1852,7 @@ mod tests {
         for n in 1..=5 {
             let address = format!("203.0.113.{n}");
             for _ in 0..6 {
-                let (status, value) = presign_sized(&app, &address, MAX_FILE_BYTES as i64).await;
+                let (status, value) = presign_sized(&app, &address, MAX_FILE_BYTES_I64).await;
                 assert_eq!(status, StatusCode::OK, "{value}");
             }
             let (status, value) = presign_sized(&app, &address, 1).await;
@@ -1698,7 +1860,7 @@ mod tests {
             assert!(value.to_string().contains("This address"), "{value}");
         }
         // The node still takes the files of a sixth.
-        let (status, value) = presign_sized(&app, "203.0.113.6", MAX_FILE_BYTES as i64).await;
+        let (status, value) = presign_sized(&app, "203.0.113.6", MAX_FILE_BYTES_I64).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1864,20 +2026,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn an_upload_spends_its_size_from_the_address_budget() {
-        let budget = RateLimiter::new(kib(2 * MAX_FILE_BYTES), SOURCE_WINDOW);
+    #[tokio::test]
+    async fn an_upload_spends_its_size_from_the_address_budget() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        // Two files' bytes over a day would refill a KiB every 8.4 s, which a
+        // slow runner can reach between the spends below: over a month, not
+        // one KiB refills while the test runs.
+        let month = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+        let budget = FleetLimiter::new(KIB_SCOPE, kib(2 * MAX_FILE_BYTES), month)
+            .with_store_deadline(STORE_WAIT);
         assert_eq!(kib(1), 1);
         assert_eq!(kib(1024), 1);
         assert_eq!(kib(1025), 2);
-        let spent = |source, cost| spend(&budget, source, cost, "evidence bytes").is_ok();
-        assert!(spent("203.0.113.7", kib(MAX_FILE_BYTES)));
-        assert!(spent("203.0.113.7", kib(MAX_FILE_BYTES)));
-        assert!(!spent("203.0.113.7", 1));
-        assert!(spent("203.0.113.8", 1));
+        let salt = Uuid::new_v4().simple().to_string();
+        let (first, second) = (format!("{salt}:203.0.113.7"), format!("{salt}:203.0.113.8"));
+        let spent = |source: String, cost| {
+            let (pool, budget) = (pool.clone(), &budget);
+            async move {
+                spend(&pool, budget, &source, cost, "evidence bytes")
+                    .await
+                    .is_ok()
+            }
+        };
+        let charge = spend(
+            &pool,
+            &budget,
+            &first,
+            kib(MAX_FILE_BYTES),
+            "evidence bytes",
+        )
+        .await
+        .unwrap();
+        assert!(spent(first.clone(), kib(MAX_FILE_BYTES)).await);
+        assert!(!spent(first.clone(), 1).await);
+        assert!(spent(second, 1).await);
         // A failed store gives the bytes back.
-        budget.refund("203.0.113.7", 1);
-        assert!(spent("203.0.113.7", 1));
+        charge.refund(&pool).await;
+        assert!(spent(first, 1).await);
+    }
+
+    /// Two processes over one database give an address one budget of slots
+    /// and one of bytes between them: each limiter here stands for a
+    /// process's own.
+    #[tokio::test]
+    async fn two_processes_share_one_evidence_budget_per_address() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let source = format!("{}:203.0.113.9", Uuid::new_v4().simple());
+        let files = u32::try_from(MAX_FILES).unwrap();
+        for (scope, budget, cost) in [
+            (SLOTS_SCOPE, SOURCE_SLOTS_PER_DAY, files),
+            (KIB_SCOPE, SOURCE_KIB_PER_DAY, kib(MAX_FILE_BYTES)),
+        ] {
+            let process =
+                || FleetLimiter::new(scope, budget, SOURCE_WINDOW).with_store_deadline(STORE_WAIT);
+            let processes = [process(), process()];
+            let mut admitted = 0;
+            for attempt in 0..(2 * (budget / cost) as usize) {
+                if processes[attempt % 2]
+                    .reserve(&pool, &source, cost)
+                    .await
+                    .is_ok()
+                {
+                    admitted += 1;
+                }
+            }
+            assert_eq!(
+                admitted,
+                budget / cost,
+                "{scope}: the day's budget, not twice it"
+            );
+        }
     }
 
     #[tokio::test]

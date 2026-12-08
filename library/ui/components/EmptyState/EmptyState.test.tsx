@@ -1,9 +1,15 @@
 import '@testing-library/jest-dom/vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { EmptyState } from './EmptyState'
 
 describe('EmptyState', () => {
+  it('renders a page title at heading level one', () => {
+    render(<EmptyState titleAs="h1" title="Page not found" />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible()
+  })
+
   describe('when it has only a title', () => {
     it('writes the title and nothing else', () => {
       const { container } = render(<EmptyState title="Nothing here" />)
@@ -12,7 +18,51 @@ describe('EmptyState', () => {
       expect(root.children).toHaveLength(1)
       expect(root).not.toHaveAttribute('data-variant')
       expect(root).not.toHaveAttribute('data-tone')
+      expect(root).not.toHaveAttribute('data-size')
       expect(root).not.toHaveAttribute('style')
+    })
+  })
+
+  describe('when it is the design system\'s large empty state', () => {
+    it('marks its size and keeps its icon, title, subtitle and action', async () => {
+      const onClick = vi.fn()
+      const { container } = render(
+        <EmptyState
+          size="lg"
+          iconWash
+          icon={<svg data-testid="heart" />}
+          title="Nothing saved yet"
+          subtitle="Tap the heart on any item to save it here."
+          actions={[{ label: 'EXPLORE THE SHOP', onClick }]}
+        />
+      )
+      expect(container.firstElementChild).toHaveAttribute('data-size', 'lg')
+      expect(screen.getByTestId('heart')).toBeInTheDocument()
+      expect(screen.getByText('Nothing saved yet')).toBeVisible()
+      expect(screen.getByText('Tap the heart on any item to save it here.')).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: 'EXPLORE THE SHOP' }))
+      expect(onClick).toHaveBeenCalledOnce()
+    })
+  })
+
+  describe('when a Shop page supplies its own heading and region', () => {
+    it('exposes the heading level and forwards the region attributes', () => {
+      render(
+        <EmptyState
+          appearance="shop"
+          titleAs="h2"
+          variant="inline"
+          title="No listings"
+          role="region"
+          aria-label="Listings"
+          data-variant="custom"
+        />
+      )
+      const region = screen.getByRole('region', { name: 'Listings' })
+      expect(region).toHaveAttribute('data-variant', 'custom')
+      expect(region).toContainElement(
+        screen.getByRole('heading', { level: 2, name: 'No listings' })
+      )
     })
   })
 
@@ -63,7 +113,12 @@ describe('EmptyState', () => {
         <EmptyState
           title="Nothing on sale"
           actions={[
-            { label: 'Open the Shop', href: '/shop', variant: 'outline', icon: <i data-testid="icon" /> }
+            {
+              label: 'Open the Shop',
+              href: '/shop',
+              variant: 'outline',
+              icon: <i data-testid="icon" />
+            }
           ]}
         />
       )
@@ -71,6 +126,16 @@ describe('EmptyState', () => {
       expect(link).toHaveAttribute('href', '/shop')
       expect(link).toHaveAttribute('data-variant', 'outline')
       expect(screen.getByTestId('icon').parentElement).toHaveAttribute('aria-hidden', 'true')
+    })
+
+    it('keeps a navigation handler on a link action', async () => {
+      const onClick = vi.fn()
+      const user = userEvent.setup()
+      render(<EmptyState title="Shop" actions={[{ label: 'Browse', href: '#browse', onClick }]} />)
+      await user.tab()
+      expect(screen.getByRole('link', { name: 'Browse' })).toHaveFocus()
+      await user.keyboard('{Enter}')
+      expect(onClick).toHaveBeenCalledOnce()
     })
 
     it('renders no actions row for an empty list', () => {

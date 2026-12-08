@@ -146,7 +146,7 @@ describe('Transport tests', () => {
   })
   it('should still send the tick to the renderer when another transport fails', async () => {
     const crdtSendToRenderer = jest.fn().mockResolvedValue({ data: [] })
-    const engine = Engine()
+    const engine = Engine(undefined, { authoritativePuts: true })
     const Transform = components.Transform(engine)
     engine.addTransport(createRendererTransport({ crdtSendToRenderer }))
     engine.addTransport({

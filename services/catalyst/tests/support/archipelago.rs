@@ -6,7 +6,7 @@
 //! state over a pool that never connects (nothing but `/hot-scenes` and the
 //! v4 fence reach the database), and one bound listener serving the
 //! primary's stats mount (`comms::archipelago::mounts`).
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test binary uses a subset of these fixtures")]
 
 use std::sync::Arc;
 
@@ -112,9 +112,14 @@ pub fn allow_policy() -> Arc<dyn AccessPolicy> {
 
 /// The connector takes its dependencies from this gatekeeper, as production does.
 pub async fn build(settings: Settings, gatekeeper: SharedState) -> AppState {
-    archipelago::build_state(settings, gatekeeper, &catalyst::jobs::Jobs::new())
-        .await
-        .expect("state")
+    archipelago::build_state(
+        settings,
+        gatekeeper,
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
+        &catalyst::jobs::Jobs::new(),
+    )
+    .await
+    .expect("state")
 }
 
 pub async fn state_with(settings: Settings, pool: PgPool, mut gatekeeper: SharedState) -> AppState {

@@ -1,7 +1,7 @@
 //! The local write path behind `POST /entities` ([`super::create_entity`]):
 //! an uploaded entity file plus its content files become rows in
 //! `content.deployments`, `content.content_files`, `content.active_pointers`
-//! and (for a local scene) `content.local_entities`, all in ONE database
+//! and (for a local scene, wearable or emote) `content.local_entities`, all in ONE database
 //! call, a plpgsql function named after the hash of its own body and defined
 //! in `schemas/00_content.sql` ([`super::land_publish::content_functions_sql`]).
 //!
@@ -19,8 +19,9 @@
 //! batches through [`super::sync_deployer::LiveSyncDeployer`], which shares
 //! [`lock_deployment_pointers`].
 
+use crate::shared::casts::ApproxF64;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,7 @@ use super::entity::{Entity, EntityType};
 use crate::auth::verify::verify_auth_chain_async;
 use crate::auth::{AuthChain, AuthError, Eip1654Validator, hash_bytes, hash_bytes_v1};
 use crate::land_authz::LandAuthzState;
+use crate::shared::fleet_limit;
 use crate::storage::Storage;
 use crate::storage::upload_spool::{SpooledFile, names_bytes};
 use crate::validator::types::UploadedFile;
@@ -372,6 +374,15 @@ impl TtlBucket {
         }
     }
 
+    /// Records a pointer another process holds for `remaining` more, so this process refuses
+    /// it and names the wait without asking the store again.
+    fn hold_for(&mut self, pointer: &str, remaining: Duration) {
+        let now = tokio::time::Instant::now();
+        let elapsed = self.ttl.saturating_sub(remaining);
+        self.entries
+            .insert(pointer.to_string(), now.checked_sub(elapsed).unwrap_or(now));
+    }
+
     /// The check and the record in one step: what limits the pointers when they are.
     fn try_reserve(&mut self, pointers: &[String]) -> Result<Held, &'static str> {
         if let Some(limit) = self.limit(pointers) {
@@ -405,17 +416,27 @@ struct Held {
     prev: HashMap<String, Option<tokio::time::Instant>>,
 }
 
-/// Pointers held from a passed check; [`Reservation::release`] frees them when the deploy is
-/// known not to have been stored. Dropping it keeps them, since a cancelled write may have committed.
+/// Pointers held from a passed check, in this process and, when the store answered, in the
+/// buckets every process shares; [`Reservation::release`] frees them when the deploy is known
+/// not to have been stored. Dropping it keeps them, since a cancelled write may have committed.
 struct Reservation<'a> {
     limiter: &'a DeployRateLimiter,
     etype: String,
     held: Option<Held>,
     unchanged: Option<Held>,
+    shared: Option<fleet_limit::HoldReceipt>,
 }
 
 impl Reservation<'_> {
-    fn release(self) {
+    /// Frees the pointers here now and in the shared buckets in a task of its own.
+    fn release(mut self, pool: &PgPool) {
+        if let Some(shared) = self.shared.take() {
+            shared.release_in_background(pool);
+        }
+        self.release_local();
+    }
+
+    fn release_local(self) {
         if let Some(held) = self.held
             && let Some(bk) = self.limiter.buckets.lock().get_mut(self.etype.as_str())
         {
@@ -433,6 +454,22 @@ impl Reservation<'_> {
 struct DeployRateLimiter {
     buckets: Mutex<HashMap<&'static str, TtlBucket>>,
     unchanged_profile: Mutex<TtlBucket>,
+    /// How long a reservation waits for the shared buckets before this process's own stand.
+    store_deadline: Duration,
+    /// Whether a reservation asks the shared buckets at all.
+    shared: AtomicBool,
+}
+
+/// The window of an unchanged profile's pointer.
+const UNCHANGED_PROFILE_TTL: Duration = Duration::from_secs(300);
+/// The shared buckets' names (`ops.rate_limit_buckets.scope`): one per entity type, by
+/// [`deploy_scope`], and the unchanged profiles'.
+const UNCHANGED_SCOPE: &str = "content.deploy.profile.unchanged";
+/// The deploy limit in the shared limiter's metrics.
+const SHARED_LIMIT_LABEL: &str = "content.deploy";
+
+fn deploy_scope(etype: &str) -> String {
+    format!("content.deploy.{etype}")
 }
 
 /// The built-in per-pointer windows and key caps by entity type, upstream's
@@ -516,7 +553,9 @@ impl DeployRateLimiter {
     fn with_reference_defaults() -> Self {
         Self {
             buckets: Mutex::new(Self::buckets(&REFERENCE_RATE_LIMITS)),
-            unchanged_profile: Mutex::new(TtlBucket::new(Duration::from_secs(300), usize::MAX)),
+            unchanged_profile: Mutex::new(TtlBucket::new(UNCHANGED_PROFILE_TTL, usize::MAX)),
+            store_deadline: fleet_limit::STORE_DEADLINE,
+            shared: AtomicBool::new(true),
         }
     }
 
@@ -553,9 +592,77 @@ impl DeployRateLimiter {
     }
 
     /// Checks and records the pointers atomically (and in the unchanged-profile bucket when
-    /// `unchanged`); when either bucket is limited, the reason (`ttl`, `max_size`,
-    /// `unchanged_ttl`).
-    fn reserve(
+    /// `unchanged`), here and then in the buckets every process shares; when a bucket is
+    /// limited, the reason (`ttl`, `max_size`, `unchanged_ttl`).
+    ///
+    /// This process's buckets answer first, so a pointer it holds never reaches the store.
+    /// The shared hold takes every pointer or none (`fleet_limit::hold`). A pointer another
+    /// process holds is recorded here for the time it has left, so the next attempt is refused
+    /// in memory with that wait, also if that process then releases it. When the store does not decide (it failed, missed its
+    /// deadline, or the entity names more pointers than one hold takes), this process's
+    /// reservation stands alone. `max_size` counts this process's pointers only.
+    async fn reserve(
+        &self,
+        pool: &PgPool,
+        etype: &str,
+        pointers: &[String],
+        unchanged: bool,
+    ) -> Result<Reservation<'_>, &'static str> {
+        let mut reservation = self.reserve_local(etype, pointers, unchanged)?;
+        if !self.shared.load(Ordering::Relaxed) {
+            return Ok(reservation);
+        }
+        let scope = deploy_scope(etype);
+        let ttl = self.buckets.lock().get(etype).map(|bk| bk.ttl);
+        let mut windows = Vec::with_capacity(pointers.len() + usize::from(unchanged));
+        if let Some(window) = ttl {
+            windows.extend(pointers.iter().map(|key| fleet_limit::Window {
+                scope: &scope,
+                key,
+                window,
+            }));
+        }
+        if unchanged {
+            windows.extend(pointers.iter().map(|key| fleet_limit::Window {
+                scope: UNCHANGED_SCOPE,
+                key,
+                window: UNCHANGED_PROFILE_TTL,
+            }));
+        }
+        let hold = fleet_limit::hold(pool, SHARED_LIMIT_LABEL, &windows, self.store_deadline);
+        match hold.await {
+            fleet_limit::Hold::Held(receipt) => {
+                reservation.shared = Some(receipt);
+                Ok(reservation)
+            }
+            fleet_limit::Hold::Local => Ok(reservation),
+            fleet_limit::Hold::Refused(held) => {
+                reservation.release_local();
+                let by_type = held.iter().any(|key| key.scope != UNCHANGED_SCOPE);
+                for key in held {
+                    if key.scope == UNCHANGED_SCOPE {
+                        self.unchanged_profile
+                            .lock()
+                            .hold_for(&key.key, key.remaining);
+                    } else if let Some(bk) = self.buckets.lock().get_mut(etype) {
+                        bk.hold_for(&key.key, key.remaining);
+                    }
+                }
+                if let Some(bk) = self.buckets.lock().get(etype) {
+                    crate::series::rate_limiter_keys(etype, "deployment", bk.entries.len());
+                }
+                // A concurrent hold that won names no key: its deploy is of this type.
+                Err(if by_type || !unchanged {
+                    "ttl"
+                } else {
+                    "unchanged_ttl"
+                })
+            }
+        }
+    }
+
+    /// [`Self::reserve`] in this process's buckets alone.
+    fn reserve_local(
         &self,
         etype: &str,
         pointers: &[String],
@@ -574,6 +681,7 @@ impl DeployRateLimiter {
             etype: etype.to_string(),
             held,
             unchanged: None,
+            shared: None,
         };
         if unchanged {
             let mut bucket = self.unchanged_profile.lock();
@@ -586,7 +694,7 @@ impl DeployRateLimiter {
                     crate::series::rate_limiter_keys("profile", "unchanged", keys);
                 }
                 Err(_) => {
-                    reservation.release();
+                    reservation.release_local();
                     return Err("unchanged_ttl");
                 }
             }
@@ -602,8 +710,11 @@ impl DeployRateLimiter {
         self.unchanged_profile.lock().is_limited(pointers)
     }
 
+    /// Forgets this process's entries and stops asking the shared buckets, whose rows a
+    /// test cannot forget for the other tests of its database.
     #[cfg(test)]
     fn clear(&self) {
+        self.shared.store(false, Ordering::Relaxed);
         for bucket in self.buckets.lock().values_mut() {
             bucket.entries.clear();
         }
@@ -860,7 +971,7 @@ impl WriteDeployer {
         )
         .bind(entity.entity_type.as_str())
         .bind(&entity.pointers)
-        .bind(entity.timestamp as f64)
+        .bind(entity.timestamp.approx_f64())
         .bind(&entity.id)
         .fetch_one(&self.pool)
         .await
@@ -877,7 +988,7 @@ impl WriteDeployer {
     pub(crate) fn rate_limit_retry_after(&self, etype: &str, pointers: &[String]) -> Option<u64> {
         self.rate_limiter
             .retry_after(etype, pointers)
-            .map(|d| d.as_secs_f64().ceil().max(1.0) as u64)
+            .map(|d| crate::shared::casts::f64_to_u64(d.as_secs_f64().ceil().max(1.0)))
     }
 
     /// The chain checked against `entity_id` at `at_ms`, as the deploy
@@ -938,6 +1049,14 @@ impl WriteDeployer {
                 Ok(())
             }
         }
+    }
+
+    /// Keeps the per-pointer limit to this instance: a test that deploys to one pointer
+    /// through several deployers inside its window stands for no fleet.
+    #[cfg(test)]
+    pub(crate) fn with_own_rate_limits_only(self) -> Self {
+        self.rate_limiter.shared.store(false, Ordering::Relaxed);
+        self
     }
 
     /// Forgets every per-pointer TTL: a route test deploys to one pointer
@@ -1232,9 +1351,9 @@ pub(crate) const REQUEST_TTL_FORWARDS_MS: i64 = 15 * 60 * 1000;
 
 impl WriteDeployer {
     /// `files` are bytes or spooled parts ([`Upload`]). `context` is
-    /// `"LOCAL"` for a deploy against this node's write API (a local scene
-    /// then gets its `local_entities` provenance row); anything else is a
-    /// mirrored write.
+    /// `"LOCAL"` for a deploy against this node's write API (a local scene,
+    /// wearable or emote then gets its `local_entities` provenance row);
+    /// anything else is a mirrored write.
     pub async fn deploy_entity(
         &self,
         files: Vec<impl Into<Upload>>,
@@ -1357,7 +1476,7 @@ impl WriteDeployer {
         let uploads = hash_uploads(files)
             .await
             .map_err(|e| deploy_error(entity_id, &e))?;
-        let hash_us = started.elapsed().as_micros() as u64;
+        let hash_us = crate::shared::casts::micros(started.elapsed());
         let (entity, entity_bytes) = entity_of(&uploads, entity_id)?;
 
         self.refuse_denylisted(&entity)?;
@@ -1535,7 +1654,7 @@ impl WriteDeployer {
             return Err(failure);
         }
 
-        let validation_us = validation_started.elapsed().as_micros() as u64;
+        let validation_us = crate::shared::casts::micros(validation_started.elapsed());
         // Claimed once validation passed, so a deploy without rights never holds a pointer;
         // the deploy function's per-pointer locks stay the binding serializer.
         let _claim = self
@@ -1543,9 +1662,15 @@ impl WriteDeployer {
             .map_err(in_flight)?;
         let persist_started = Instant::now();
         // Released on a failed or no-op write, so only an accepted deploy holds its pointers.
-        let reservation =
-            self.rate_limiter
-                .reserve(entity.entity_type.as_str(), pointers_lc, content_unchanged);
+        let reservation = self
+            .rate_limiter
+            .reserve(
+                &self.pool,
+                entity.entity_type.as_str(),
+                pointers_lc,
+                content_unchanged,
+            )
+            .await;
         let reservation = match reservation {
             Ok(reservation) => reservation,
             Err(reason) => {
@@ -1562,21 +1687,21 @@ impl WriteDeployer {
         {
             Ok(persisted) => persisted,
             Err(e) => {
-                reservation.release();
+                reservation.release(&self.pool);
                 return Err(e);
             }
         };
         if persisted.inserted {
             crate::series::deployment_stored(entity.entity_type.as_str(), "LOCAL");
         } else {
-            reservation.release();
+            reservation.release(&self.pool);
         }
 
-        let persist_us = persist_started.elapsed().as_micros() as u64;
+        let persist_us = crate::shared::casts::micros(persist_started.elapsed());
         let cleanup_started = Instant::now();
         drop(vfiles);
         drop(uploads);
-        tracing::debug!(target: "catalyst_perf", phase="deploy", entity_id, hash_us, validation_us, persist_us, cleanup_us=cleanup_started.elapsed().as_micros() as u64, elapsed_us=started.elapsed().as_micros() as u64);
+        tracing::debug!(target: "catalyst_perf", phase="deploy", entity_id, hash_us, validation_us, persist_us, cleanup_us=crate::shared::casts::micros(cleanup_started.elapsed()), elapsed_us=crate::shared::casts::micros(started.elapsed()));
         Ok(persisted.creation_ts)
     }
 }
@@ -1603,6 +1728,19 @@ struct PersistOutcome {
 /// The deploy call's `now()`: one statement is one transaction, so it is the
 /// `now()` the function stored as the deployment's `local_timestamp`.
 const LOCAL_MS_SQL: &str = local_ms_sql!("now()");
+
+/// Whether a deploy of `entity_type` against this node's write API records its
+/// `content.local_entities` row: the types the asset-bundle hand-off converts
+/// (`src/abgen.rs` in the root crate). A scene's row is also what an unpublish
+/// tombstones and what the history prune keeps; a wearable's or an emote's only says
+/// the node accepted the entity itself. A profile, a store and an outfits entity
+/// record none.
+pub(crate) fn records_provenance(entity_type: EntityType) -> bool {
+    matches!(
+        entity_type,
+        EntityType::Scene | EntityType::Wearable | EntityType::Emote
+    )
+}
 
 /// The whole write as one statement off the pointer lock: the newer-entity check and the
 /// overwrite calculation read the locked snapshot, the deployment insert is gated on the former,
@@ -1789,7 +1927,7 @@ impl WriteDeployer {
         .await
         .map_err(unavailable)?;
 
-        let storage_us = started.elapsed().as_micros() as u64;
+        let storage_us = crate::shared::casts::micros(started.elapsed());
         let db_started = Instant::now();
         let deployer_address = auth_chain
             .first()
@@ -1809,7 +1947,7 @@ impl WriteDeployer {
         let hashes: Vec<String> = entity.content.iter().map(|c| c.hash.clone()).collect();
         let keys: Vec<String> = entity.content.iter().map(|c| c.file.clone()).collect();
 
-        let local_provenance = context == "LOCAL" && entity.entity_type == EntityType::Scene;
+        let local_provenance = context == "LOCAL" && records_provenance(entity.entity_type);
         // The schema installs the function (the runtime role cannot); the
         // first call checks the name this binary computes is there.
         let deploy_fn = self.deploy_fns[local_provenance as usize]
@@ -1836,7 +1974,7 @@ impl WriteDeployer {
             .bind(entity.entity_type.as_str())
             .bind(&entity.id)
             .bind(&metadata)
-            .bind(entity.timestamp as f64)
+            .bind(entity.timestamp.approx_f64())
             .bind(&pointers)
             .bind(&auth_chain_json)
             .bind(&hashes)
@@ -1898,7 +2036,7 @@ impl WriteDeployer {
         })?;
         tx.commit().await.map_err(write_failed)?;
 
-        tracing::debug!(target: "catalyst_perf", phase="persist", entity_id=%entity.id, storage_us, db_us=db_started.elapsed().as_micros() as u64);
+        tracing::debug!(target: "catalyst_perf", phase="persist", entity_id=%entity.id, storage_us, db_us=crate::shared::casts::micros(db_started.elapsed()));
 
         if outcome.newer {
             return Err(DeployFailure::Rejected(

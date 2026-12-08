@@ -28,7 +28,7 @@ function defineComponents(engine: IEngine) {
 }
 
 describe('Network Parenting', () => {
-  const engineA = Engine()
+  const engineA = Engine(undefined, { authoritativePuts: true })
   const interceptedMessages: any[] = []
 
   function intercept(data: Uint8Array, direction: string) {

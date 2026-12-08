@@ -1,4 +1,4 @@
-use super::{context, create_runtime, fetch_outcome, redirect_servers, run_scene};
+use super::{context, create_runtime, fetch_outcome, redirect_servers, run_scene, run_scene_with};
 use deno_core::JsRuntime;
 use std::time::Duration;
 
@@ -49,6 +49,68 @@ fn run_event_loop(runtime: &mut JsRuntime) {
 }
 
 #[test]
+fn set_immediate_yields_and_preserves_scene_updates() {
+    for is_server in [false, true] {
+        let mut runtime = client_runtime();
+        {
+            let state = runtime.op_state();
+            let mut state = state.borrow_mut();
+            state.put(context(is_server));
+            state.put(super::SceneJsFile(std::sync::Arc::new(
+                r#"
+                const order = globalThis.immediateOrder = [];
+                module.exports.onUpdate = async () => {
+                    await new Promise((resolve) => {
+                        setImmediate(() => {
+                            order.push("first");
+                            setImmediate(() => {
+                                order.push("nested");
+                                resolve();
+                            });
+                            Promise.resolve().then(() => order.push("nested microtask"));
+                            throw new Error("scheduled callback failed");
+                        });
+                        setImmediate((value) => order.push(value), "second");
+                        Promise.resolve().then(() => order.push("initial microtask"));
+                    });
+                    order.push("update finished");
+                };
+                "#
+                .to_owned(),
+            )));
+        }
+
+        RT.with(|rt| {
+            rt.block_on(async {
+                let script = runtime
+                    .execute_script("<test>", r#"require("~scene.js")"#)
+                    .unwrap();
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    super::super::run_script(&mut runtime, &script, "onUpdate", |_| Vec::new()),
+                )
+                .await
+                .expect("scene update did not settle")
+                .unwrap();
+            })
+        });
+        run_event_loop(&mut runtime);
+
+        assert_eq!(
+            eval(&mut runtime, "immediateOrder.join(',')".to_owned()).unwrap(),
+            "initial microtask,first,second,nested microtask,nested,update finished",
+            "is_server={is_server}"
+        );
+        let state = runtime.op_state();
+        let state = state.borrow();
+        assert!(state
+            .borrow::<Vec<dcl_types::SceneLogMessage>>()
+            .iter()
+            .any(|log| log.message.contains("scheduled callback failed")));
+    }
+}
+
+#[test]
 fn intl_and_locale_apis_work() {
     run_scene(
         false,
@@ -87,6 +149,46 @@ fn console_log_reaches_the_scene_log() {
             r#"ERROR "bad""#
         ]
     );
+}
+
+/// A listener that throws is logged, and the dispatch and the scene go on, every time, even when
+/// logging the thrown value throws.
+#[test]
+fn a_throwing_event_listener_is_logged_and_dispatch_goes_on() {
+    let mut runtime = client_runtime();
+    let outcome = eval(
+        &mut runtime,
+        r#"
+        const ran = [];
+        const thrown = {
+            first: new Error("first listener failed"),
+            unloggable: { get detail() { throw new Error("logging failed"); } },
+            second: new Error("second listener failed"),
+        };
+        for (const [name, value] of Object.entries(thrown)) {
+            const controller = new AbortController();
+            controller.signal.addEventListener("abort", () => { throw value; });
+            controller.signal.addEventListener("abort", () => ran.push(name));
+            controller.abort();
+        }
+        ran.join(",")
+        "#
+        .to_owned(),
+    );
+    assert_eq!(outcome.as_deref(), Ok("first,unloggable,second"));
+    let state = runtime.op_state();
+    let state = state.borrow();
+    // The logged Error carries its stack, so match each entry's prefix and message.
+    let logs = state.borrow::<Vec<dcl_types::SceneLogMessage>>();
+    let messages = logs.iter().map(|l| l.message.as_str()).collect::<Vec<_>>();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    for (message, name) in messages.iter().zip(["first", "second"]) {
+        assert!(
+            message.starts_with(r#"ERROR "Uncaught error in event listener: ""#)
+                && message.contains(&format!("{name} listener failed")),
+            "{messages:?}"
+        );
+    }
 }
 
 /// serde_v8 results are null-prototype objects; scenes get ordinary objects at every depth.
@@ -367,7 +469,10 @@ fn wasm_streaming_compilation_is_absent() {
 /// The HUD's system ops return ordinary objects, not serde_v8's null-prototype ones.
 #[test]
 fn system_op_results_are_ordinary_objects() {
-    use system_bridge::{MapPinInfo, PlatformBanNotice, ReactionData, SystemApi, WorldAccessVerdict};
+    use system_bridge::{
+        MapPinInfo, PlatformBanNotice, ReactionData, SceneBanNotice, SceneBanScope, SystemApi,
+        WorldAccessVerdict,
+    };
     let (mut runtime, _) = create_runtime(false, true, "test-system-ops", Default::default());
     let (host, mut inbox) = tokio::sync::mpsc::unbounded_channel();
     {
@@ -396,6 +501,17 @@ fn system_op_results_are_ordinary_objects() {
                         expires_at: None,
                     });
                 }
+                SystemApi::CheckPlatformBan(response) => response.send(PlatformBanNotice {
+                    banned: true,
+                    reason: "r".to_owned(),
+                    custom_message: None,
+                    expires_at: None,
+                }),
+                SystemApi::GetSceneBanStream(stream) => {
+                    let _ = stream.send(SceneBanNotice {
+                        scope: Some(SceneBanScope::Scene),
+                    });
+                }
                 SystemApi::GetReactionStream(stream) => {
                     let _ = stream.send(ReactionData {
                         from: "0x1".to_owned(),
@@ -415,9 +531,13 @@ fn system_op_results_are_ordinary_objects() {
             const access = await ops.op_get_world_access("world.dcl.eth");
             const pins = await ops.op_read_map_pins_stream(await ops.op_get_map_pins_stream());
             const ban = await ops.op_read_platform_ban_stream(await ops.op_get_platform_ban_stream());
+            const checked = await ops.op_check_platform_ban();
+            const sceneBan = await ops.op_read_scene_ban_stream(await ops.op_get_scene_ban_stream());
             const reaction = await ops.op_read_reaction_stream(await ops.op_get_reaction_stream());
             return JSON.stringify([
-                access, plain(pins[0]), `${pins[0]}`, plain(ban), String(ban), plain(reaction), String(reaction),
+                access, plain(pins[0]), `${pins[0]}`, plain(ban), String(ban), plain(checked), checked.banned,
+                plain(sceneBan), sceneBan.scope,
+                plain(reaction), String(reaction),
             ]);
         })().then((x) => { globalThis.__outcome = x; }, (e) => { globalThis.__outcome = String(e); });
         "#
@@ -428,7 +548,7 @@ fn system_op_results_are_ordinary_objects() {
     let outcome = eval(&mut runtime, "globalThis.__outcome".to_owned()).unwrap();
     assert_eq!(
         outcome,
-        r#"["allowed",true,"[object Object]",true,"[object Object]",true,"[object Object]"]"#
+        r#"["allowed",true,"[object Object]",true,"[object Object]",true,true,true,"scene",true,"[object Object]"]"#
     );
 }
 
@@ -454,6 +574,180 @@ fn run_in_child(test: &str, body: impl FnOnce() -> String) {
         output.status,
         String::from_utf8_lossy(&output.stderr),
     );
+}
+
+/// A scene over its heap limit is terminated, not the process. Large single allocations at the
+/// cap are the hard case: each must fit before the termination can run.
+#[test]
+fn a_scene_over_its_heap_limit_is_terminated_not_the_process() {
+    run_in_child("a_scene_over_its_heap_limit_is_terminated_not_the_process", || {
+        let limits = super::super::SceneLimits {
+            heap: 64 * 1024 * 1024,
+            ..super::super::SCENE_LIMITS
+        };
+        // under the cap: runs to the end
+        run_scene_with(
+            false,
+            false,
+            limits,
+            "globalThis.keep = []; for (let i = 0; i < 2; i++) { keep.push(new Array(1e6).fill(1.5)); }",
+        )
+        .unwrap();
+        // 24 MB and 40 MB allocations until the cap: terminated
+        for length in ["3e6", "5e6"] {
+            let err = run_scene_with(
+                false,
+                false,
+                limits,
+                &format!("globalThis.keep = []; for (;;) {{ keep.push(new Array({length}).fill(1.5)); }}"),
+            )
+            .expect_err("the scene ran past its heap limit");
+            assert!(err.contains("terminated"), "{length}: {err}");
+        }
+        "terminated".to_owned()
+    });
+}
+
+/// A client runtime whose ArrayBuffers may hold `budget` bytes, with its budget and kill flag.
+fn budgeted_runtime(
+    budget: usize,
+) -> (JsRuntime, std::sync::Arc<super::super::array_buffers::ArrayBufferBudget>, dcl_js::KillFlag) {
+    let kill_flag = dcl_js::KillFlag::default();
+    let limits = super::super::SceneLimits {
+        array_buffers: budget,
+        ..super::super::SCENE_LIMITS
+    };
+    let (runtime, _) = super::super::create_runtime_with_limits(
+        false,
+        false,
+        "test-array-buffers",
+        kill_flag.clone(),
+        limits,
+    );
+    let budget = {
+        let state = runtime.op_state();
+        let mut state = state.borrow_mut();
+        state.put(context(false));
+        state.put(dcl_types::SceneResourceCounters::default());
+        state.put(Vec::<dcl_types::SceneLogMessage>::default());
+        state.put(dcl_types::SceneElapsedTime(0.0));
+        state
+            .borrow::<std::sync::Arc<super::super::array_buffers::ArrayBufferBudget>>()
+            .clone()
+    };
+    (runtime, budget, kill_flag)
+}
+
+const MIB: usize = 1024 * 1024;
+
+/// Buffers within the budget are counted and released with the runtime; the scene runs on.
+#[test]
+fn array_buffers_within_the_budget_are_counted() {
+    run_in_child("array_buffers_within_the_budget_are_counted", || {
+        let (mut runtime, budget, kill_flag) = budgeted_runtime(32 * MIB);
+        let outcome = eval(
+            &mut runtime,
+            "globalThis.keep = [new ArrayBuffer(4 << 20), new Uint8Array(4 << 20), new Float64Array(1 << 19)]; keep.length"
+                .to_owned(),
+        )
+        .unwrap();
+        assert_eq!(outcome, "3");
+        assert!(budget.used() >= 12 * MIB, "{}", budget.used());
+        assert!(!kill_flag.killed());
+        drop(runtime);
+        assert_eq!(budget.used(), 0);
+        "counted".to_owned()
+    });
+}
+
+/// A scene that keeps allocating buffers past its budget is terminated, not the process.
+#[test]
+fn a_scene_past_its_array_buffer_budget_is_terminated() {
+    run_in_child("a_scene_past_its_array_buffer_budget_is_terminated", || {
+        let (mut runtime, budget, kill_flag) = budgeted_runtime(32 * MIB);
+        let err = eval(
+            &mut runtime,
+            // eight times the budget, so a missing allocator fails instead of exhausting the host
+            "globalThis.keep = []; for (let i = 0; i < 64; i++) { keep.push(new Uint8Array(4 << 20)); } 'not terminated'"
+                .to_owned(),
+        )
+        .expect_err("the scene ran past its budget");
+        assert!(err.contains("terminated"), "{err}");
+        assert!(kill_flag.killed());
+        drop(runtime);
+        assert_eq!(budget.used(), 0);
+        "terminated".to_owned()
+    });
+}
+
+/// Refusing a large request past twice the budget requests scene termination immediately.
+#[test]
+fn an_array_buffer_past_the_ceiling_is_refused() {
+    run_in_child("an_array_buffer_past_the_ceiling_is_refused", || {
+        let (mut runtime, budget, kill_flag) = budgeted_runtime(32 * MIB);
+        let outcome = eval(
+            &mut runtime,
+            "let refused; try { new ArrayBuffer(65 << 20); } catch (e) { refused = e.name; } refused"
+                .to_owned(),
+        );
+        // V8 can deliver the pending termination before the catch block returns.
+        assert!(
+            matches!(outcome.as_deref(), Ok("RangeError"))
+                || outcome.as_ref().is_err_and(|e| e.contains("terminated")),
+            "{outcome:?}"
+        );
+        assert!(kill_flag.killed());
+        assert!(budget.used() < MIB, "{}", budget.used());
+        drop(runtime);
+        assert_eq!(budget.used(), 0);
+        "refused".to_owned()
+    });
+}
+
+/// Buffers the runtime builds for the scene near the ceiling end at most the scene.
+#[test]
+fn host_buffers_near_the_ceiling_end_at_most_the_scene() {
+    run_in_child("host_buffers_near_the_ceiling_end_at_most_the_scene", || {
+        let handle = RT.with(|rt| rt.handle().clone());
+        let _guard = handle.enter();
+        // Some copies bypass the allocator today. For those, completion and clean
+        // termination are both valid outcomes as accounting expands.
+        for (copy, must_terminate) in [
+            ("await new Request('https://a/', { method: 'POST', body: 'x'.repeat(40 << 20) }).arrayBuffer()", false),
+            ("new TextEncoder().encode('x'.repeat(40 << 20))", false),
+            ("await (await new Request('https://a/', { method: 'POST', body: 'x'.repeat(40 << 20) }).blob()).arrayBuffer()", true),
+            ("performance.mark('m', { detail: keep[0] })", true),
+        ] {
+            let (mut runtime, _, kill_flag) = budgeted_runtime(32 * MIB);
+            let started = eval(
+                &mut runtime,
+                format!(
+                    "globalThis.keep = [new Uint8Array(31 << 20)];
+                    (async () => {{ {copy}; return 'ok'; }})().then((x) => {{ globalThis.__outcome = x; }});"
+                ),
+            );
+            let finished = started.and_then(|_| {
+                RT.with(|rt| {
+                    rt.block_on(tokio::time::timeout(
+                        Duration::from_secs(5),
+                        runtime.run_event_loop(Default::default()),
+                    ))
+                })
+                .expect("event loop did not settle")
+                .map_err(|e| e.to_string())?;
+                eval(&mut runtime, "String(globalThis.__outcome)".to_owned())
+            });
+            if must_terminate || kill_flag.killed() {
+                assert!(
+                    finished.as_ref().is_err_and(|e| e.contains("terminated")) && kill_flag.killed(),
+                    "{copy}: {finished:?}"
+                );
+            } else {
+                assert_eq!(finished.as_deref(), Ok("ok"), "{copy}");
+            }
+        }
+        "survived".to_owned()
+    });
 }
 
 #[test]
@@ -635,6 +929,205 @@ fn compile_function_is_disabled() {
         assert!(err.contains("disabled"), "{err}");
         err
     });
+}
+
+/// Runs `script`, which sets `globalThis.__outcome`, to the end of its event loop.
+fn outcome_of(runtime: &mut JsRuntime, script: &str) -> String {
+    eval(runtime, script.to_owned()).unwrap();
+    run_event_loop(runtime);
+    eval(runtime, "String(globalThis.__outcome)".to_owned()).unwrap()
+}
+
+#[test]
+fn a_slice_of_a_blob_slice_reads_the_right_bytes() {
+    let mut runtime = client_runtime();
+    let outcome = outcome_of(
+        &mut runtime,
+        r#"
+        (async () => {
+            const blob = await new Request("https://a/", { method: "POST", body: "0123456789" }).blob();
+            const inner = blob.slice(2, 8).slice(1, 4);
+            const ops = Deno.core.ops;
+            const part = ops.op_blob_slice_part(ops.op_blob_create_part(new Uint8Array(4)), { start: 1, len: 3 });
+            let refused = "no error";
+            try {
+                ops.op_blob_slice_part(part, { start: 1, len: 3 });
+            } catch (e) {
+                refused = e.message;
+            }
+            return [await inner.text(), inner.size, await blob.slice(8).slice(0, 5).text(), refused].join();
+        })().then((x) => { globalThis.__outcome = x; }, (e) => { globalThis.__outcome = String(e); });
+        "#,
+    );
+    assert_eq!(
+        outcome,
+        "345,3,89,start + len can not be larger than blob part size"
+    );
+}
+
+/// Upstream nests one part per slice, and reading or dropping the chain overflows the stack.
+#[test]
+fn a_long_chain_of_blob_slices_does_not_abort() {
+    run_in_child("a_long_chain_of_blob_slices_does_not_abort", || {
+        let mut runtime = client_runtime();
+        let outcome = outcome_of(
+            &mut runtime,
+            r#"
+            (async () => {
+                let blob = await new Request("https://a/", { method: "POST", body: "0123456789" }).blob();
+                for (let i = 0; i < 100000; i++) blob = blob.slice(i < 5 ? 1 : 0);
+                return await blob.text();
+            })().then((x) => { globalThis.__outcome = x; }, (e) => { globalThis.__outcome = String(e); });
+            "#,
+        );
+        assert_eq!(outcome, "56789");
+        drop(runtime);
+        outcome
+    });
+}
+
+/// The same chain through the ops a client scene can call, cloning each part before slicing it.
+#[test]
+fn a_long_chain_of_cloned_blob_slices_does_not_abort() {
+    run_in_child("a_long_chain_of_cloned_blob_slices_does_not_abort", || {
+        let mut runtime = client_runtime();
+        let outcome = outcome_of(
+            &mut runtime,
+            r#"
+            (async () => {
+                const ops = Deno.core.ops;
+                let id = ops.op_blob_create_part(new Uint8Array([1, 2, 3]));
+                for (let i = 0; i < 100000; i++) {
+                    const clone = ops.op_blob_clone_part(id).uuid;
+                    const slice = ops.op_blob_slice_part(clone, { start: i === 0 ? 1 : 0, len: 2 });
+                    ops.op_blob_remove_part(id);
+                    ops.op_blob_remove_part(clone);
+                    id = slice;
+                }
+                const bytes = await ops.op_blob_read_part(id);
+                ops.op_blob_remove_part(id);
+                return Array.from(bytes).join();
+            })().then((x) => { globalThis.__outcome = x; }, (e) => { globalThis.__outcome = String(e); });
+            "#,
+        );
+        assert_eq!(outcome, "2,3");
+        drop(runtime);
+        outcome
+    });
+}
+
+/// Every upstream op outside `UPSTREAM_OPS` fails when a scene calls it, among them the ones
+/// that abort the process on scene input. Every entry of the list is an op that exists.
+#[test]
+fn upstream_ops_outside_the_list_are_disabled() {
+    use super::super::{scene_ops, UPSTREAM_OPS};
+    run_in_child("upstream_ops_outside_the_list_are_disabled", || {
+        let mut runtime = client_runtime();
+        let names: Vec<String> = serde_json::from_str(
+            &eval(&mut runtime, "JSON.stringify(Object.keys(Deno.core.ops))".to_owned()).unwrap(),
+        )
+        .unwrap();
+        let (own, replaced) = scene_ops(true);
+        for listed in UPSTREAM_OPS {
+            assert!(names.iter().any(|name| name == listed), "{listed} is not an op");
+        }
+        let unlisted: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| {
+                !UPSTREAM_OPS.contains(name)
+                    && !replaced.contains_key(name)
+                    && !own.iter().any(|op| op.name == *name)
+            })
+            .collect();
+        for aborting in [
+            "op_panic",
+            "op_leak_tracing_submit",
+            "op_leak_tracing_get",
+            "op_leak_tracing_get_all",
+            "op_current_user_call_site",
+        ] {
+            assert!(unlisted.contains(&aborting), "{aborting} is enabled");
+        }
+        eval(
+            &mut runtime,
+            format!(
+                "globalThis.__errors = {{}};
+                for (const name of {}) {{
+                    __errors[name] = 'no error';
+                    (async () => Deno.core.ops[name]())().catch((e) => {{ __errors[name] = String(e); }});
+                }}",
+                serde_json::to_string(&unlisted).unwrap()
+            ),
+        )
+        .unwrap();
+        run_event_loop(&mut runtime);
+        let errors: std::collections::BTreeMap<String, String> = serde_json::from_str(
+            &eval(&mut runtime, "JSON.stringify(__errors)".to_owned()).unwrap(),
+        )
+        .unwrap();
+        for (name, error) in &errors {
+            assert!(error.contains("disabled"), "{name}: {error}");
+        }
+        assert_eq!(errors.len(), unlisted.len());
+        format!("{} disabled", errors.len())
+    });
+}
+
+/// An op one of the compiled-in scripts or `~system/*` modules names is one a scene runtime
+/// can call.
+#[test]
+fn every_op_a_loaded_script_names_is_enabled() {
+    use super::super::{scene_ops, sources, UPSTREAM_OPS};
+    let mut runtime = client_runtime();
+    let names: Vec<String> = serde_json::from_str(
+        &eval(&mut runtime, "JSON.stringify(Object.keys(Deno.core.ops))".to_owned()).unwrap(),
+    )
+    .unwrap();
+    let (own, replaced) = scene_ops(true);
+    let mut checked = 0;
+    let mut scripts: Vec<(String, String)> = [
+        sources::own(),
+        sources::deno_fetch(),
+        sources::deno_web(),
+        sources::deno_webidl(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|file| {
+        (
+            file.specifier.to_string(),
+            file.load().unwrap().as_str().to_owned(),
+        )
+    })
+    .collect();
+    // the `~system/*` modules `op_require` serves
+    let modules = concat!(env!("CARGO_MANIFEST_DIR"), "/../dcl_js/src/modules");
+    for entry in std::fs::read_dir(modules).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "js") {
+            scripts.push((
+                path.display().to_string(),
+                std::fs::read_to_string(&path).unwrap(),
+            ));
+        }
+    }
+    assert!(scripts.iter().any(|(name, _)| name.ends_with("EngineApi.js")));
+    for (script, code) in &scripts {
+        let named = code
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|word| word.starts_with("op_") && names.iter().any(|name| name == word));
+        for op in named {
+            assert!(
+                UPSTREAM_OPS.contains(&op)
+                    || replaced.contains_key(op)
+                    || own.iter().any(|own| own.name == op),
+                "{script} names {op}, which is disabled"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "{checked}");
 }
 
 /// Upstream writes nine entries into the buffer without checking its length.

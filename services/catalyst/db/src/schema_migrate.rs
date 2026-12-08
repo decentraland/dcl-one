@@ -193,6 +193,56 @@ fn upper(w: &str) -> String {
     w.to_ascii_uppercase()
 }
 
+/// A column or table name as PostgreSQL stores it: unquoted, folded to lower
+/// case; quoted, as written.
+fn identifier(w: &str) -> String {
+    let w = w.trim_end_matches(';');
+    match w.strip_prefix('"').and_then(|w| w.strip_suffix('"')) {
+        Some(quoted) => quoted.replace("\"\"", "\""),
+        None => w.to_ascii_lowercase(),
+    }
+}
+
+/// Whether the parenthesized list that ends `stmt` (`ALTER TABLE t SET (…)`
+/// or `RESET (…)`) names only autovacuum storage parameters, each set to a
+/// number or a boolean (`set`) or named alone (reset), with nothing after
+/// the list.
+fn autovacuum_parameters(stmt: &str, set: bool) -> bool {
+    let Some((_, rest)) = stmt.split_once('(') else {
+        return false;
+    };
+    let Some((list, after)) = rest.split_once(')') else {
+        return false;
+    };
+    let key = |k: &str| {
+        let k = k.trim().to_ascii_lowercase();
+        let name = k.strip_prefix("toast.").unwrap_or(&k);
+        name.strip_prefix("autovacuum_").is_some_and(|rest| {
+            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
+    };
+    let literal = |v: &str| {
+        let v = v.trim();
+        let v = v
+            .strip_prefix('\'')
+            .and_then(|v| v.strip_suffix('\''))
+            .unwrap_or(v);
+        let number = v.strip_prefix(['-', '+']).unwrap_or(v);
+        let digits = number.bytes().filter(u8::is_ascii_digit).count();
+        let points = number.bytes().filter(|&b| b == b'.').count();
+        (digits > 0 && points <= 1 && digits + points == number.len())
+            || matches!(
+                v.to_ascii_lowercase().as_str(),
+                "true" | "false" | "on" | "off"
+            )
+    };
+    after.trim().trim_end_matches(';').trim().is_empty()
+        && list.split(',').all(|part| match part.split_once('=') {
+            Some((k, v)) => set && key(k) && literal(v),
+            None => !set && key(part),
+        })
+}
+
 /// `stmt` split at its top-level commas (outside parentheses and quotes).
 fn top_level_comma_parts(stmt: &str) -> Vec<&str> {
     let mut parts = Vec::new();
@@ -317,6 +367,10 @@ pub fn classify(stmt: &str) -> Option<Step> {
             object: Object::Relation(at(2)?),
             columns: table_columns(stmt),
         }),
+        [a, b, c, ..] if a == "CREATE" && b == "UNLOGGED" && c == "TABLE" => Some(Step::Create {
+            object: Object::Relation(at(3)?),
+            columns: table_columns(stmt),
+        }),
         [a, b, ..] if a == "CREATE" && (b == "SEQUENCE" || b == "VIEW") => {
             create(Object::Relation(at(2)?))
         }
@@ -345,10 +399,12 @@ pub fn classify(stmt: &str) -> Option<Step> {
             let (schema, name) = split_qualified(name);
             create(Object::Function { schema, name })
         }
-        [a, b, ..] if a == "CREATE" && b == "TRIGGER" => {
+        [a, b, c, ..]
+            if a == "CREATE" && (b == "TRIGGER" || (b == "CONSTRAINT" && c == "TRIGGER")) =>
+        {
             let on = w.iter().position(|x| upper(x) == "ON")?;
             create(Object::Trigger {
-                name: at(2)?,
+                name: at(if b == "CONSTRAINT" { 3 } else { 2 })?,
                 table: at(on + 1)?,
             })
         }
@@ -427,31 +483,75 @@ pub fn layout(identity: &str, version: i32, schema_sql: &str, migrations_sql: &s
 /// How one statement of a step runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepStatement {
-    /// Idempotent as written (`ADD COLUMN IF NOT EXISTS`, `DROP CONSTRAINT IF
-    /// EXISTS`, a default, a backfill `UPDATE`, ...): run as is.
+    /// Idempotent as written (`DROP CONSTRAINT IF EXISTS`, a default, a
+    /// backfill `UPDATE`, ...): run as is.
     Plain,
+    /// `ALTER TABLE [IF EXISTS] t ADD COLUMN IF NOT EXISTS c …[, ADD COLUMN IF
+    /// NOT EXISTS d …]`: skipped when the table is absent and the statement
+    /// says `IF EXISTS`, or when the table already has every named column, so
+    /// it takes no lock there; run under [`EXCLUSIVE_LOCK_TIMEOUT`] otherwise.
+    /// `table` is as written (`to_regclass` reads it), `columns` as PostgreSQL
+    /// names them (folded to lower case unless quoted).
+    AddColumns {
+        table: String,
+        columns: Vec<String>,
+        if_exists: bool,
+    },
     /// `ALTER TABLE t ADD CONSTRAINT name ...`: skipped when a constraint of
     /// that name is already on the table (a database whose schema.sql
     /// already declared it, recorded or not).
     AddConstraint { table: String, name: String },
+    /// `ALTER TABLE t SET UNLOGGED` on a table of [`DISPOSABLE`]: skipped
+    /// when the table is already unlogged, so it takes no lock there, and
+    /// run under [`EXCLUSIVE_LOCK_TIMEOUT`] otherwise.
+    SetUnlogged { table: String },
     /// `CREATE FUNCTION s.name_<hash>(...)`: a hash-named function the
     /// step's columns call, skipped when the schema already has it (the
     /// name pins the definition, so it is the same function).
     CreateFunction { schema: String, name: String },
 }
 
+/// The tables a step may make unlogged: their rows may be lost whole with
+/// no effect but the one their owner states. An unlogged table is empty
+/// after a database crash or a failover, so no table of durable rows
+/// belongs here.
+const DISPOSABLE: &[&str] = &["ops.rate_limit_buckets"];
+
+/// How long a step statement that takes its table's ACCESS EXCLUSIVE lock
+/// (`SET UNLOGGED`, `ADD COLUMN IF NOT EXISTS`) waits for it before the
+/// migration fails, applying and recording nothing, and can be run again.
+/// Every statement of a running binary on that table queues behind the
+/// waiting step, so an unbounded wait behind one long reader would stall them
+/// all. Once taken, the lock is held until the migration's transaction
+/// commits. The other `ALTER TABLE` forms a step takes (`ADD CONSTRAINT`,
+/// `DROP CONSTRAINT IF EXISTS`, `ALTER COLUMN`'s defaults and `DROP NOT NULL`,
+/// the autovacuum parameters) wait with the session's own `lock_timeout`.
+const EXCLUSIVE_LOCK_TIMEOUT: &str = "5s";
+
 /// The forms a step may take. Additive only: a step adds a column (with `IF
 /// NOT EXISTS`), a constraint, a default, an enum value, drops a constraint,
 /// a default or a NOT NULL (`IF EXISTS` where the syntax has it), creates a
 /// hash-named function (`name_<12 hex digits>`, skipped when present),
-/// replaces a function body, comments, or backfills with `UPDATE`. Dropping, renaming or
+/// replaces a function body, comments, backfills with `UPDATE`, sets or
+/// resets a table's autovacuum storage parameters (`SET (autovacuum_… = 0,
+/// …)` or `RESET (…)`, `toast.autovacuum_…` too, each set to a number or a
+/// boolean, as the statement's only action: they take a SHARE UPDATE
+/// EXCLUSIVE lock and touch no row; any other storage parameter, alone or
+/// mixed in, is refused), or makes a
+/// table of [`DISPOSABLE`] unlogged (`SET UNLOGGED`: the rows stay and a
+/// binary still running reads and writes it as before; the table is
+/// rewritten under its exclusive lock, which is held until the migration's
+/// transaction commits, the layout pass included). Dropping, renaming or
 /// retyping a table, column, schema or type, `DELETE`, `TRUNCATE`, `SET NOT
 /// NULL` (fails on rows the step did not backfill) and `DO` blocks are
 /// refused with the reason: those are the explicit data-safe release
 /// procedure, reviewed as their own change, never a step the oneshot runs
 /// on every activation. An `ALTER TABLE` with several actions is taken when
 /// every one is `ADD COLUMN IF NOT EXISTS` (one rewrite of the table for all
-/// of them) and refused when any is another action.
+/// of them) and refused when any is another action. An `ADD COLUMN IF NOT
+/// EXISTS` statement, of one action or several, takes no lock when it has
+/// nothing to add and otherwise waits at most [`EXCLUSIVE_LOCK_TIMEOUT`] for
+/// its table's ([`StepStatement::AddColumns`]).
 pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
     let w = words(stmt);
     let kw: Vec<String> = w.iter().map(|x| upper(x)).collect();
@@ -477,6 +577,9 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 i += 1;
             }
             let table = at(i);
+            let if_exists = k(2) == "IF" && k(3) == "EXISTS";
+            // An action's words from its `ADD`: the column follows `IF NOT EXISTS`.
+            let added = |ws: &[&str]| identifier(ws.get(5).copied().unwrap_or(""));
             let actions = top_level_comma_parts(stmt);
             if actions.len() > 1 {
                 let add_column = |ws: &[&str]| {
@@ -486,10 +589,15 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                             .zip(["ADD", "COLUMN", "IF", "NOT", "EXISTS"])
                             .all(|(word, expected)| upper(word) == expected)
                 };
-                return if add_column(w.get(i + 1..).unwrap_or(&[]))
-                    && actions[1..].iter().all(|a| add_column(&words(a)))
-                {
-                    Ok(StepStatement::Plain)
+                let first = w.get(i + 1..).unwrap_or(&[]);
+                return if add_column(first) && actions[1..].iter().all(|a| add_column(&words(a))) {
+                    let mut columns = vec![added(first)];
+                    columns.extend(actions[1..].iter().map(|a| added(&words(a))));
+                    Ok(StepStatement::AddColumns {
+                        table,
+                        columns,
+                        if_exists,
+                    })
                 } else {
                     refuse(
                         "an ALTER TABLE with several actions is every one ADD COLUMN IF NOT EXISTS (the table is rewritten once for all of them); any other action takes its own statement",
@@ -501,7 +609,11 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 ("ADD", "COLUMN")
                     if k(i + 3) == "IF" && k(i + 4) == "NOT" && k(i + 5) == "EXISTS" =>
                 {
-                    Ok(StepStatement::Plain)
+                    Ok(StepStatement::AddColumns {
+                        columns: vec![added(w.get(i + 1..).unwrap_or(&[]))],
+                        table,
+                        if_exists,
+                    })
                 }
                 ("ADD", "COLUMN") => refuse(
                     "a step adds a column with ADD COLUMN IF NOT EXISTS, so a database that already has it (schema.sql declared it) takes the step too",
@@ -534,6 +646,33 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 },
                 ("RENAME", _) => refuse(
                     "a step never renames: the binary being replaced still runs against the old names",
+                ),
+                // `SET (` or `RESET (`: the first parenthesis follows the keyword.
+                ("SET" | "RESET", _)
+                    if stmt
+                        .find('(')
+                        .is_some_and(|open| words(&stmt[..open]).len() == i + 2) =>
+                {
+                    if autovacuum_parameters(stmt, k(i + 1) == "SET") {
+                        Ok(StepStatement::Plain)
+                    } else {
+                        refuse(
+                            "a step sets or resets only autovacuum storage parameters (autovacuum_* or toast.autovacuum_*), each set to a number or a boolean, as the statement's only action; any other storage parameter is its own reviewed change",
+                        )
+                    }
+                }
+                ("SET", "UNLOGGED") if k(i + 3).is_empty() => {
+                    let table = table.replace('"', "");
+                    if DISPOSABLE.contains(&table.as_str()) {
+                        Ok(StepStatement::SetUnlogged { table })
+                    } else {
+                        refuse(
+                            "a step makes unlogged only a table of disposable rows listed in DISPOSABLE: an unlogged table is empty after a crash or a failover",
+                        )
+                    }
+                }
+                ("SET", "UNLOGGED") | ("SET", "LOGGED") => refuse(
+                    "a step changes a table's persistence only with SET UNLOGGED alone, on a table of disposable rows",
                 ),
                 _ => refuse("ALTER TABLE form the migration does not know"),
             }
@@ -639,7 +778,9 @@ pub fn plan(sql: &str) -> Result<Vec<Planned>, LayoutError> {
 async fn exists(pool: &mut sqlx::PgConnection, object: &Object) -> sqlx::Result<bool> {
     match object {
         Object::Schema(s) => sqlx::query_scalar("SELECT to_regnamespace($1) IS NOT NULL").bind(s).fetch_one(pool).await,
-        Object::Relation(r) | Object::Index(r) => sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL").bind(r).fetch_one(pool).await,
+        Object::Relation(r) => sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL").bind(r).fetch_one(pool).await,
+        // An invalid index (a failed or interrupted concurrent build) is missing.
+        Object::Index(r) => sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid = to_regclass($1) AND indisvalid)").bind(r).fetch_one(pool).await,
         Object::Type(t) => sqlx::query_scalar("SELECT to_regtype($1) IS NOT NULL").bind(t).fetch_one(pool).await,
         Object::Function { schema, name } => {
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2)")
@@ -668,6 +809,50 @@ async fn constraint_exists(
         .bind(table)
         .fetch_one(conn)
         .await
+}
+
+/// Whether an `ADD COLUMN IF NOT EXISTS` statement has nothing to add: its
+/// table is absent and it says `IF EXISTS`, or the table already has every
+/// column it names. One missing column is enough to run it; the others stay
+/// no-ops under their own `IF NOT EXISTS`.
+async fn nothing_to_add(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    columns: &[String],
+    if_exists: bool,
+) -> sqlx::Result<bool> {
+    let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(table)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !present {
+        return Ok(if_exists);
+    }
+    Ok(missing_columns(conn, table, columns).await?.is_empty())
+}
+
+/// Runs `stmt`, a step statement that takes its table's ACCESS EXCLUSIVE
+/// lock, waiting at most [`EXCLUSIVE_LOCK_TIMEOUT`] for it, then puts the
+/// transaction's own `lock_timeout` back for the statements after it. Not
+/// `SET LOCAL lock_timeout TO DEFAULT`: that is the value without any `SET` of
+/// the session's (the server's, the database's or the role's), so a session
+/// that set its own would lose it for the rest of the migration.
+async fn run_exclusive(conn: &mut sqlx::PgConnection, stmt: &str) -> sqlx::Result<()> {
+    let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut *conn)
+        .await?;
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(EXCLUSIVE_LOCK_TIMEOUT)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.to_owned()))
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(own)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 async fn missing_columns(
@@ -873,6 +1058,18 @@ pub enum MigrateError {
     )]
     Drift(String),
     #[error(
+        "the concurrent build of index {0} ended invalid and was dropped; the steps and every other object are \
+         applied. Run `catalyst schema migrate` again."
+    )]
+    InvalidIndex(String),
+    #[error(
+        "the steps and every object but the listed concurrent indexes are committed; building those concurrently \
+         failed: {0}. Run `catalyst schema migrate` again."
+    )]
+    AfterCommit(Box<MigrateError>),
+    #[error("{0} is listed in CONCURRENT_INDEXES, but {1}. Nothing was applied.")]
+    NotConcurrent(String, &'static str),
+    #[error(
         "the database retains objects retired by schema release 3: {0}. Inspect the release state; nothing was applied."
     )]
     RetiredDrift(String),
@@ -897,6 +1094,14 @@ pub enum MigrateError {
         "0016_report_upload_capabilities requires the canonical CREATE for explore.place_reports. Nothing was applied."
     )]
     ReportPrerequisite,
+    #[error(
+        "trigger {trigger} on {table}: its lock was not granted in {attempts} attempts (a write or a vacuum held {table} each time; the log names the sessions). Nothing was applied; the next run tries again."
+    )]
+    TriggerLock {
+        trigger: String,
+        table: String,
+        attempts: u32,
+    },
     #[error(transparent)]
     Sqlx(#[from] sqlx::Error),
 }
@@ -912,11 +1117,26 @@ pub struct Migrated {
     pub views: Vec<Object>,
     /// The version the run released the database to, when `--release` found it one version behind.
     pub released: Option<i32>,
+    /// The indexes of [`CONCURRENT_INDEXES`] built with `CREATE INDEX
+    /// CONCURRENTLY` after the transaction.
+    pub built_concurrently: Vec<Object>,
+    /// Invalid indexes of the layout that are not listed, left as they are:
+    /// a concurrent build by hand that failed or is still running. Status
+    /// reports each as missing; once it is dropped (`DROP INDEX
+    /// CONCURRENTLY`), the next run creates it.
+    pub invalid_kept: Vec<Object>,
+    /// When the first trigger created on a table that was there before the
+    /// run took its lock ([`create_trigger_bounded`]): the lock is held from
+    /// then until the commit, and the run logs that span.
+    pub trigger_lock_since: Option<std::time::Instant>,
 }
 
 impl Migrated {
     pub fn is_empty(&self) -> bool {
-        self.released.is_none() && self.steps.is_empty() && self.created.is_empty()
+        self.released.is_none()
+            && self.steps.is_empty()
+            && self.created.is_empty()
+            && self.built_concurrently.is_empty()
     }
 }
 
@@ -1043,9 +1263,30 @@ async fn create_missing(
     done: &mut Migrated,
 ) -> Result<(), MigrateError> {
     if !exists(conn, object).await? {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(conn)
-            .await?;
+        if let Object::Index(name) = object
+            && present(conn, name).await?
+        {
+            // An invalid index of that name: a concurrent build by hand that
+            // failed or still runs. Dropping it here would hold ACCESS
+            // EXCLUSIVE on its table until the commit, and wait behind a
+            // running build that waits for this transaction.
+            tracing::warn!(index = %name, "schema migrate: an invalid index is left as it is; \
+                drop it (DROP INDEX CONCURRENTLY) once no build of it runs, and the next run creates it");
+            done.invalid_kept.push(object.clone());
+            return Ok(());
+        }
+        match object {
+            Object::Trigger { name, table } if !made.contains(&Object::Relation(table.clone())) => {
+                create_trigger_bounded(conn, name, table, sql).await?;
+                done.trigger_lock_since
+                    .get_or_insert_with(std::time::Instant::now);
+            }
+            _ => {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+                    .execute(conn)
+                    .await?;
+            }
+        }
         made.insert(object.clone());
         done.created.push(object.clone());
     } else if let Some(replace) = view_replacement(sql) {
@@ -1055,6 +1296,123 @@ async fn create_missing(
         done.views.push(object.clone());
     }
     Ok(())
+}
+
+/// How long one attempt at a trigger on a table that was there before the
+/// run waits for the table's lock, how many attempts a run makes, and how
+/// long the writers go on between two attempts ([`create_trigger_bounded`]).
+const TRIGGER_LOCK_TIMEOUT: &str = if cfg!(test) { "300ms" } else { "5s" };
+const TRIGGER_LOCK_ATTEMPTS: u32 = 6;
+const TRIGGER_LOCK_PAUSE: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(5)
+};
+
+/// Creates trigger `name` on `table`, a table that was there before the run.
+/// CREATE TRIGGER takes SHARE ROW EXCLUSIVE: it waits for every write in
+/// flight on the table, every new write waits behind it, and once taken it is
+/// held until the run commits. Each attempt waits at most
+/// [`TRIGGER_LOCK_TIMEOUT`]; one that times out is rolled back to its
+/// savepoint, the sessions holding a lock on the table are logged, the
+/// writers go on for [`TRIGGER_LOCK_PAUSE`], and the next attempt starts.
+/// After [`TRIGGER_LOCK_ATTEMPTS`] the run fails and applies nothing; the
+/// next activation tries again. A write is thus held at most one attempt's
+/// wait, never the whole of a long writer (an anti-wraparound vacuum, a bulk
+/// load). The statements after it wait with the session's own
+/// `lock_timeout` again, as after [`run_exclusive`].
+async fn create_trigger_bounded(
+    conn: &mut sqlx::PgConnection,
+    name: &str,
+    table: &str,
+    sql: &str,
+) -> Result<(), MigrateError> {
+    let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut *conn)
+        .await?;
+    for attempt in 1..=TRIGGER_LOCK_ATTEMPTS {
+        sqlx::raw_sql("SAVEPOINT trigger_lock")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(TRIGGER_LOCK_TIMEOUT)
+            .execute(&mut *conn)
+            .await?;
+        match sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&mut *conn)
+            .await
+        {
+            Ok(_) => {
+                sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+                    .bind(&own)
+                    .execute(&mut *conn)
+                    .await?;
+                sqlx::raw_sql("RELEASE SAVEPOINT trigger_lock")
+                    .execute(&mut *conn)
+                    .await?;
+                tracing::info!(trigger = %name, %table, attempt,
+                    "schema migrate: trigger created; its table's writes wait for this run's commit");
+                return Ok(());
+            }
+            Err(e) if is_lock_timeout(&e) => {
+                // Also undoes the attempt's set_config: the next statement
+                // waits with the session's own value.
+                sqlx::raw_sql("ROLLBACK TO SAVEPOINT trigger_lock")
+                    .execute(&mut *conn)
+                    .await?;
+                report_table_lockers(conn, name, table, attempt).await;
+                if attempt < TRIGGER_LOCK_ATTEMPTS {
+                    tokio::time::sleep(TRIGGER_LOCK_PAUSE).await;
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(MigrateError::TriggerLock {
+        trigger: name.to_owned(),
+        table: table.to_owned(),
+        attempts: TRIGGER_LOCK_ATTEMPTS,
+    })
+}
+
+/// SQLSTATE 55P03, `lock_not_available`: what `lock_timeout` raises.
+fn is_lock_timeout(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .and_then(|d| d.code())
+        .is_some_and(|code| code == "55P03")
+}
+
+/// Logs the sessions holding a lock on `table` that a trigger's attempt
+/// timed out behind (every mode that conflicts with SHARE ROW EXCLUSIVE, so
+/// not the readers): pid, application, lock mode and transaction age.
+async fn report_table_lockers(
+    conn: &mut sqlx::PgConnection,
+    name: &str,
+    table: &str,
+    attempt: u32,
+) {
+    let holders: Result<Vec<(i32, String, String, String)>, _> = sqlx::query_as(
+        "SELECT a.pid, coalesce(nullif(a.application_name, ''), '-'), l.mode, \
+                coalesce((now() - a.xact_start)::text, '-') \
+         FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+         WHERE l.locktype = 'relation' AND l.relation = to_regclass($1) AND l.granted \
+           AND l.mode NOT IN ('AccessShareLock', 'RowShareLock') AND l.pid <> pg_backend_pid() \
+         ORDER BY a.xact_start",
+    )
+    .bind(table)
+    .fetch_all(&mut *conn)
+    .await;
+    let holders = holders
+        .map(|rows| {
+            rows.into_iter()
+                .map(|(pid, application, mode, age)| format!("{pid} {application} {mode} {age}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+        .unwrap_or_else(|e| format!("(not read: {e})"));
+    tracing::warn!(trigger = %name, %table, attempt, attempts = TRIGGER_LOCK_ATTEMPTS,
+        timeout = TRIGGER_LOCK_TIMEOUT, %holders,
+        "schema migrate: a trigger's lock wait timed out; retrying after the writers go on");
 }
 
 /// A `CREATE VIEW` as the `CREATE OR REPLACE VIEW` that brings an existing
@@ -1078,7 +1436,7 @@ fn view_replacement(sql: &str) -> Option<String> {
 /// what it did. `sql` and `migrations` are this binary's own texts (`db::SCHEMA_SQL`,
 /// `db::MIGRATIONS_SQL`), never input.
 pub async fn migrate(pool: &PgPool, sql: &str, migrations: &str) -> Result<Migrated, MigrateError> {
-    migrate_in_one(pool, sql, migrations, None).await
+    migrate_in_one(pool, sql, migrations, None, CONCURRENT_INDEXES).await
 }
 
 /// `migrate`, preceded by `release` (this binary's `db::RELEASE_SQL`) when the
@@ -1093,7 +1451,7 @@ pub async fn migrate_with_release(
     migrations: &str,
     release: &str,
 ) -> Result<Migrated, MigrateError> {
-    migrate_in_one(pool, sql, migrations, Some(release)).await
+    migrate_in_one(pool, sql, migrations, Some(release), CONCURRENT_INDEXES).await
 }
 
 async fn migrate_in_one(
@@ -1101,12 +1459,29 @@ async fn migrate_in_one(
     sql: &str,
     migrations: &str,
     release: Option<&str>,
+    concurrent: &[&str],
 ) -> Result<Migrated, MigrateError> {
     crate::require_utf8(pool).await?;
     let steps = parse_steps(migrations);
     let linted = lint_steps(&steps)?;
     let plan = plan(sql)?;
+    for name in concurrent {
+        if let Some(p) = plan
+            .iter()
+            .find(|p| matches!(&p.step, Step::Create { object: Object::Index(i), .. } if i == name))
+        {
+            concurrent_build(&p.sql)
+                .map_err(|why| MigrateError::NotConcurrent((*name).to_string(), why))?;
+        }
+    }
     let mut tx = pool.begin().await?;
+    // Each statement takes its own snapshot whatever the database's or the
+    // role's default: a seed that follows a `CREATE TRIGGER` must see every
+    // row committed while the trigger waited for its lock, and REPEATABLE
+    // READ would fix the snapshot at the stamp's read, before that lock.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
     let mut stamp = read_stamp(&mut tx).await?;
     let mut done = Migrated::default();
     if let Some(release) = release
@@ -1197,6 +1572,31 @@ async fn migrate_in_one(
             {
                 continue;
             }
+            if let StepStatement::SetUnlogged { table } = kind {
+                let persistence: Option<String> = sqlx::query_scalar(
+                    "SELECT relpersistence::text FROM pg_class WHERE oid = to_regclass($1)",
+                )
+                .bind(table)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if persistence.as_deref() == Some("u") {
+                    continue;
+                }
+                run_exclusive(&mut tx, stmt).await?;
+                continue;
+            }
+            if let StepStatement::AddColumns {
+                table,
+                columns,
+                if_exists,
+            } = kind
+            {
+                if nothing_to_add(&mut tx, table, columns, *if_exists).await? {
+                    continue;
+                }
+                run_exclusive(&mut tx, stmt).await?;
+                continue;
+            }
             sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.clone()))
                 .execute(&mut *tx)
                 .await?;
@@ -1215,9 +1615,20 @@ async fn migrate_in_one(
     }
 
     // 3. the remaining objects, sharing accounting with any prerequisites.
+    //    A listed index of a table that was there before this run is checked,
+    //    and built if missing, invalid or of another definition, after the
+    //    commit, concurrently (`build_concurrently`).
+    let mut deferred: Vec<(String, String)> = Vec::new();
     for p in &plan {
         match &p.step {
             Step::Create { object, .. } => {
+                if let Object::Index(name) = object
+                    && concurrent.contains(&name.as_str())
+                    && index_table(&p.sql).is_some_and(|t| !made.contains(&Object::Relation(t)))
+                {
+                    deferred.push((name.clone(), p.sql.clone()));
+                    continue;
+                }
                 create_missing(&mut tx, object, &p.sql, &mut made, &mut done).await?;
             }
             Step::FollowUp(object) => {
@@ -1236,7 +1647,385 @@ async fn migrate_in_one(
     }
 
     tx.commit().await?;
+    if let Some(since) = done.trigger_lock_since {
+        tracing::info!(
+            held_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "schema migrate: committed; writes to a table that took a trigger waited for the run at most this long"
+        );
+    }
+    build_concurrently(pool, &deferred, &mut done)
+        .await
+        .map_err(|e| match e {
+            MigrateError::InvalidIndex(_) => e,
+            other => MigrateError::AfterCommit(Box::new(other)),
+        })?;
     Ok(done)
+}
+
+/// The layout's indexes the migration builds with `CREATE INDEX CONCURRENTLY`,
+/// after its transaction commits, when their table was there before the run
+/// (a table the run creates is empty and takes its indexes in the
+/// transaction). A deploy stops the writers only for a release, so an
+/// ordinary migration runs beside them: building a large table's index in
+/// the transaction would hold their writes on its SHARE lock for the whole
+/// build. A fresh `catalyst schema apply` builds them as the layout spells
+/// them, in its one transaction. A unique index, or an `ON ONLY` one, is
+/// never listed ([`concurrent_build`]).
+pub const CONCURRENT_INDEXES: &[&str] = &[
+    "shop.nft_owner_items_idx",
+    "shop.nft_named_owner_idx",
+    "shop.trade_listing_legs_offer_item",
+];
+
+/// The session advisory lock two migrations' concurrent builds share.
+const CONCURRENT_BUILD_LOCK: &str =
+    "hashtextextended('catalyst schema concurrent index builds', 0)";
+
+/// How often a waiting or running concurrent build logs where it is.
+const CONCURRENT_BUILD_REPORT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Checks each of `deferred` (an index's qualified name, the layout's `CREATE
+/// INDEX` and its table) and builds those missing, invalid or of another
+/// definition than the layout's, one at a time with `CREATE INDEX
+/// CONCURRENTLY`: SHARE UPDATE EXCLUSIVE, so the table's readers and writers
+/// go on. It runs on a connection of its own that never returns to the pool,
+/// with no statement or lock timeout, under [`CONCURRENT_BUILD_LOCK`], and
+/// logs every [`CONCURRENT_BUILD_REPORT`] while it waits for that lock or for
+/// a build. An index valid and of the layout's definition (built meanwhile,
+/// or prebuilt by hand) is kept; any other of that name is dropped first. A
+/// build that fails or ends invalid is dropped, and the migration fails with
+/// the transaction's work committed; the next run builds it again. The
+/// session checks its client every 10 s, so the build of a migration whose
+/// process died stops and leaves an invalid index for the next run to drop.
+/// A build of the index another session runs (a prebuild by hand) is waited
+/// for, then its result checked like any other. Neither wait has a bound of
+/// its own: the deploy's controller bounds the Job.
+async fn build_concurrently(
+    pool: &PgPool,
+    deferred: &[(String, String)],
+    done: &mut Migrated,
+) -> Result<(), MigrateError> {
+    if deferred.is_empty() {
+        return Ok(());
+    }
+    let mut conn = pool.acquire().await?.detach();
+    // The client check is a startup option of the pool's connections too;
+    // set here so this session's never depends on it.
+    sqlx::raw_sql(
+        "SET statement_timeout = 0; SET lock_timeout = 0; SET client_connection_check_interval = '10s'",
+    )
+    .execute(&mut conn)
+    .await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut conn)
+        .await?;
+    let locked = format!("SELECT pg_try_advisory_lock({CONCURRENT_BUILD_LOCK})");
+    let mut reported = tokio::time::Instant::now();
+    while !sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(locked.clone()))
+        .fetch_one(&mut conn)
+        .await?
+    {
+        if reported.elapsed() >= CONCURRENT_BUILD_REPORT {
+            reported = tokio::time::Instant::now();
+            report_lock_holder(pool).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    for (name, sql) in deferred {
+        let object = Object::Index(name.clone());
+        let (table, build) = concurrent_build(sql).map_err(|_| unclassified(sql))?;
+        wait_for_other_build(&mut conn, pool, name).await?;
+        let wanted = layout_definition(&mut conn, sql, &table).await?;
+        if exists(&mut conn, &object).await? && index_definition(&mut conn, name).await? == wanted {
+            continue;
+        }
+        let drop = format!("DROP INDEX CONCURRENTLY IF EXISTS {name}");
+        if present(&mut conn, name).await? {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(drop.clone()))
+                .execute(&mut conn)
+                .await?;
+        }
+        tracing::info!(index = %name, "schema migrate: building the index concurrently");
+        let built = {
+            let run = sqlx::raw_sql(sqlx::AssertSqlSafe(build)).execute(&mut conn);
+            tokio::pin!(run);
+            let mut ticks = tokio::time::interval(CONCURRENT_BUILD_REPORT);
+            ticks.tick().await;
+            loop {
+                tokio::select! {
+                    result = &mut run => break result,
+                    _ = ticks.tick() => report_build(pool, pid, name).await,
+                }
+            }
+        };
+        if built.is_err()
+            || !exists(&mut conn, &object).await?
+            || index_definition(&mut conn, name).await? != wanted
+        {
+            if let Err(error) = sqlx::raw_sql(sqlx::AssertSqlSafe(drop))
+                .execute(&mut conn)
+                .await
+            {
+                tracing::warn!(index = %name, %error,
+                    "schema migrate: the failed concurrent build's index could not be dropped; the next run drops it");
+            }
+            built?;
+            return Err(MigrateError::InvalidIndex(name.clone()));
+        }
+        done.built_concurrently.push(object);
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "SELECT pg_advisory_unlock({CONCURRENT_BUILD_LOCK})"
+    )))
+    .execute(&mut conn)
+    .await?;
+    Ok(())
+}
+
+/// Waits while another session builds the index `name` concurrently
+/// (`pg_stat_progress_create_index` names it once its build began), logging
+/// every [`CONCURRENT_BUILD_REPORT`].
+async fn wait_for_other_build(
+    conn: &mut sqlx::PgConnection,
+    pool: &PgPool,
+    name: &str,
+) -> sqlx::Result<()> {
+    let mut reported = tokio::time::Instant::now();
+    loop {
+        let builder: Option<i32> = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_progress_create_index \
+             WHERE index_relid = to_regclass($1) AND pid <> pg_backend_pid() LIMIT 1",
+        )
+        .bind(name)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(pid) = builder else {
+            return Ok(());
+        };
+        if reported.elapsed() >= CONCURRENT_BUILD_REPORT {
+            reported = tokio::time::Instant::now();
+            tracing::info!(index = %name, pid, "schema migrate: waiting for another session's build of the index");
+            report_build(pool, pid, name).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// The table and the `CREATE INDEX CONCURRENTLY` of a listed index's layout
+/// statement, or why it is never built that way.
+fn concurrent_build(sql: &str) -> Result<(String, String), &'static str> {
+    let w = words(sql);
+    let name_at = match w.as_slice() {
+        [c, i, ..] if upper(c) == "CREATE" && upper(i) == "INDEX" => 2,
+        [c, u, i, ..] if upper(c) == "CREATE" && upper(u) == "UNIQUE" && upper(i) == "INDEX" => {
+            return Err(
+                "it is a unique index: between dropping a stale one and the end of its concurrent build, \
+                 nothing would enforce it",
+            );
+        }
+        _ => return Err("it is not a CREATE INDEX"),
+    };
+    match w.get(name_at + 1..name_at + 3) {
+        Some([on, only]) if upper(on) == "ON" && upper(only) == "ONLY" => {
+            Err("it is an ON ONLY index, which PostgreSQL never builds concurrently")
+        }
+        Some([on, table]) if upper(on) == "ON" => {
+            let build = concurrently(sql).ok_or("it is not a CREATE INDEX")?;
+            Ok(((*table).to_string(), build))
+        }
+        _ => Err("its name is not followed by ON and its table"),
+    }
+}
+
+/// [`words`], each with its byte offset in `stmt`.
+fn word_spans(stmt: &str) -> Vec<(usize, &str)> {
+    let mut spans = Vec::new();
+    let mut start = None;
+    for (at, c) in stmt.char_indices() {
+        let separator = c.is_whitespace() || c == '(' || c == ')' || c == ',';
+        match (separator, start) {
+            (true, Some(from)) => {
+                spans.push((from, &stmt[from..at]));
+                start = None;
+            }
+            (false, None) => start = Some(at),
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        spans.push((from, &stmt[from..]));
+    }
+    spans
+}
+
+fn unclassified(sql: &str) -> MigrateError {
+    MigrateError::Layout(LayoutError::Unclassified(sql.chars().take(120).collect()))
+}
+
+/// The session holding [`CONCURRENT_BUILD_LOCK`]: its pid, application and
+/// how long its statement has run.
+fn lock_holder_sql() -> String {
+    format!(
+        "SELECT a.pid, coalesce(nullif(a.application_name, ''), '-'), coalesce((now() - a.query_start)::text, '-') \
+         FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+         WHERE l.locktype = 'advisory' AND l.granted \
+           AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()) \
+           AND ((l.classid::bigint << 32) | l.objid::bigint) = {CONCURRENT_BUILD_LOCK}"
+    )
+}
+
+/// Where the concurrent build on backend `$1` is ([`BuildProgress`]).
+const BUILD_PROGRESS_SQL: &str = "SELECT p.phase, p.blocks_done, p.blocks_total, \
+        nullif(p.current_locker_pid, 0)::int4 AS waiting_for_pid, \
+        a.application_name AS waiting_for, (now() - a.xact_start)::text AS transaction_age \
+     FROM pg_stat_progress_create_index p \
+     LEFT JOIN pg_stat_activity a ON a.pid = nullif(p.current_locker_pid, 0) \
+     WHERE p.pid = $1";
+
+/// Logs the session holding [`CONCURRENT_BUILD_LOCK`]: another migration's
+/// concurrent build.
+async fn report_lock_holder(pool: &PgPool) {
+    let holder: Result<Option<(i32, String, String)>, _> =
+        sqlx::query_as(sqlx::AssertSqlSafe(lock_holder_sql()))
+            .fetch_optional(pool)
+            .await;
+    match holder {
+        Ok(Some((pid, application, running))) => tracing::info!(pid, %application, %running,
+            "schema migrate: waiting for another migration's concurrent index build"),
+        _ => {
+            tracing::info!("schema migrate: waiting for another migration's concurrent index build")
+        }
+    }
+}
+
+/// Where a concurrent build is (`pg_stat_progress_create_index`), with the
+/// transaction it waits for, if any.
+#[derive(Debug, sqlx::FromRow)]
+struct BuildProgress {
+    phase: String,
+    blocks_done: i64,
+    blocks_total: i64,
+    waiting_for_pid: Option<i32>,
+    waiting_for: Option<String>,
+    transaction_age: Option<String>,
+}
+
+/// Logs where the concurrent build of `name` on backend `pid` is: its phase,
+/// its blocks, and the transaction it waits for, if any.
+async fn report_build(pool: &PgPool, pid: i32, name: &str) {
+    let progress: Result<Option<BuildProgress>, _> = sqlx::query_as(BUILD_PROGRESS_SQL)
+        .bind(pid)
+        .fetch_optional(pool)
+        .await;
+    if let Ok(Some(p)) = progress {
+        tracing::info!(index = %name, phase = %p.phase, blocks_done = p.blocks_done,
+            blocks_total = p.blocks_total, waiting_for_pid = ?p.waiting_for_pid,
+            waiting_for = ?p.waiting_for, transaction_age = ?p.transaction_age,
+            "schema migrate: concurrent index build");
+    }
+}
+
+/// `pg_get_indexdef` of the index named `name` from its access method on
+/// (`USING ...`, its columns, `INCLUDE` and predicate), with `UNIQUE` when
+/// it is: what two indexes of different names and tables share when they
+/// are the same definition.
+async fn index_definition(
+    conn: &mut sqlx::PgConnection,
+    name: &str,
+) -> sqlx::Result<Option<String>> {
+    let def: Option<String> = sqlx::query_scalar(
+        "SELECT pg_get_indexdef(indexrelid) FROM pg_catalog.pg_index WHERE indexrelid = to_regclass($1)",
+    )
+    .bind(name)
+    .fetch_optional(conn)
+    .await?;
+    Ok(def.map(|d| definition_body(&d)))
+}
+
+fn definition_body(def: &str) -> String {
+    let unique = def.starts_with("CREATE UNIQUE INDEX ");
+    let body = def.find(" USING ").map_or(def, |at| &def[at..]);
+    format!("{}{body}", if unique { "UNIQUE" } else { "" })
+}
+
+/// The definition the layout's `sql` gives an index of `table`, as
+/// [`index_definition`] reads it: the statement run on an empty temporary
+/// copy of the table's columns, then dropped.
+async fn layout_definition(
+    conn: &mut sqlx::PgConnection,
+    sql: &str,
+    table: &str,
+) -> Result<Option<String>, MigrateError> {
+    let w = word_spans(sql);
+    let name_at = match w.as_slice() {
+        [_, (_, u), ..] if upper(u) == "UNIQUE" => 3,
+        _ => 2,
+    };
+    let (Some(&(name_at, name)), Some(&(_, on)), Some(&(table_at, on_table))) =
+        (w.get(name_at), w.get(name_at + 1), w.get(name_at + 2))
+    else {
+        return Err(unclassified(sql));
+    };
+    if upper(on) != "ON" || on_table != table {
+        return Err(unclassified(sql));
+    }
+    let probe = format!(
+        "{}catalyst_index_probe_idx{}pg_temp.catalyst_index_probe{}",
+        &sql[..name_at],
+        &sql[name_at + name.len()..table_at],
+        &sql[table_at + table.len()..]
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TABLE IF EXISTS pg_temp.catalyst_index_probe; CREATE TEMP TABLE catalyst_index_probe (LIKE {table})"
+    )))
+    .execute(&mut *conn)
+    .await?;
+    let made = sqlx::raw_sql(sqlx::AssertSqlSafe(probe))
+        .execute(&mut *conn)
+        .await;
+    let def = match made {
+        Ok(_) => index_definition(&mut *conn, "pg_temp.catalyst_index_probe_idx").await,
+        Err(e) => Err(e),
+    };
+    sqlx::raw_sql("DROP TABLE IF EXISTS pg_temp.catalyst_index_probe")
+        .execute(&mut *conn)
+        .await?;
+    Ok(def?)
+}
+
+/// Whether a relation named `name` exists, valid or not.
+async fn present(conn: &mut sqlx::PgConnection, name: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(name)
+        .fetch_one(conn)
+        .await
+}
+
+/// The table a `CREATE [UNIQUE] INDEX ... ON [ONLY] t ...` indexes.
+fn index_table(sql: &str) -> Option<String> {
+    let w = words(sql);
+    let on = w.iter().position(|x| upper(x) == "ON")?;
+    let table = match w.get(on + 1) {
+        Some(t) if upper(t) == "ONLY" => w.get(on + 2)?,
+        t => t?,
+    };
+    Some((*table).to_string())
+}
+
+/// `CREATE [UNIQUE] INDEX ...` as `CREATE [UNIQUE] INDEX CONCURRENTLY ...`.
+fn concurrently(sql: &str) -> Option<String> {
+    let w = word_spans(sql);
+    let (at, keyword) = match w.as_slice() {
+        [(_, c), i, ..] if upper(c) == "CREATE" && upper(i.1) == "INDEX" => *i,
+        [(_, c), (_, u), i, ..]
+            if upper(c) == "CREATE" && upper(u) == "UNIQUE" && upper(i.1) == "INDEX" =>
+        {
+            *i
+        }
+        _ => return None,
+    };
+    let end = at + keyword.len();
+    Some(format!("{} CONCURRENTLY{}", &sql[..end], &sql[end..]))
 }
 
 /// The comparison `catalyst schema status` prints: the stamp against this
@@ -1561,6 +2350,95 @@ mod tests {
     }
 
     #[test]
+    fn deferred_constraint_trigger_is_installed_as_a_named_table_trigger() {
+        let sql = "CREATE CONSTRAINT TRIGGER maintain AFTER INSERT ON shop.changed
+                   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.maintain()";
+        assert_eq!(
+            classify(sql),
+            Some(Step::Create {
+                object: Object::Trigger {
+                    name: "maintain".into(),
+                    table: "shop.changed".into()
+                },
+                columns: vec![],
+            }),
+        );
+    }
+
+    #[test]
+    fn an_unlogged_table_is_a_relation_with_its_columns() {
+        assert_eq!(
+            classify("CREATE UNLOGGED TABLE a.b (x text NOT NULL, y int, PRIMARY KEY (x))"),
+            Some(Step::Create {
+                object: Object::Relation("a.b".into()),
+                columns: vec!["x".into(), "y".into()],
+            })
+        );
+        let buckets = StepStatement::SetUnlogged {
+            table: "ops.rate_limit_buckets".into(),
+        };
+        for accepted in [
+            "ALTER TABLE IF EXISTS ops.rate_limit_buckets SET UNLOGGED",
+            "alter table only \"ops\".\"rate_limit_buckets\" set unlogged",
+        ] {
+            assert_eq!(classify_step(accepted), Ok(buckets.clone()), "{accepted}");
+        }
+        // Only a listed table of disposable rows, only unlogged, and alone.
+        for refused in [
+            "ALTER TABLE shop.x SET UNLOGGED",
+            "ALTER TABLE ops.rate_limit_buckets SET LOGGED",
+            "ALTER TABLE ops.rate_limit_buckets SET UNLOGGED foo",
+            "ALTER TABLE ops.rate_limit_buckets SET UNLOGGED, DROP COLUMN c",
+        ] {
+            assert!(classify_step(refused).is_err(), "{refused}");
+        }
+    }
+
+    /// Both forms of an `ADD COLUMN IF NOT EXISTS` step name their table as
+    /// written and every column as PostgreSQL stores it; a statement mixing
+    /// another action in stays refused, never bounded as if it only added.
+    #[test]
+    fn an_add_columns_step_names_its_table_and_every_column() {
+        let add = |table: &str, columns: &[&str], if_exists: bool| StepStatement::AddColumns {
+            table: table.into(),
+            columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+            if_exists,
+        };
+        for (stmt, expected) in [
+            (
+                "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c integer NOT NULL DEFAULT 0;",
+                add("a.t", &["c"], false),
+            ),
+            (
+                "alter table if exists only a.t add column if not exists \"Mixed\" text",
+                add("a.t", &["Mixed"], true),
+            ),
+            (
+                "ALTER TABLE IF EXISTS shop.account_listing_token\n    ADD COLUMN IF NOT EXISTS legacy_price numeric(78,0),\n    ADD COLUMN IF NOT EXISTS Legacy_Created_At bigint;",
+                add(
+                    "shop.account_listing_token",
+                    &["legacy_price", "legacy_created_at"],
+                    true,
+                ),
+            ),
+            (
+                "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c integer GENERATED ALWAYS AS (CASE WHEN d ~ '^[0-9]{1,3}$' THEN (d)::int END) STORED, ADD COLUMN IF NOT EXISTS e text",
+                add("a.t", &["c", "e"], false),
+            ),
+        ] {
+            assert_eq!(classify_step(stmt), Ok(expected), "{stmt}");
+        }
+        for refused in [
+            "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c int, ALTER COLUMN d SET DEFAULT 1",
+            "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c int, DROP CONSTRAINT IF EXISTS t_check",
+            "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c int, ADD COLUMN d int",
+        ] {
+            let why = classify_step(refused).expect_err(refused);
+            assert!(why.contains("several actions"), "{refused}: {why}");
+        }
+    }
+
+    #[test]
     fn a_table_declares_its_columns_not_its_constraints() {
         let cols = table_columns(
             "CREATE TABLE a.t (\n  id integer NOT NULL DEFAULT nextval('a.s'::regclass), -- the id (a, b\n  -- note, with (parens\n  name text CHECK (name <> ''),\n  n numeric(78, 0),\n  CONSTRAINT t_pkey PRIMARY KEY (id),\n  UNIQUE (name)\n)",
@@ -1613,6 +2491,30 @@ mod tests {
             ("local_world_removal_capture", "explore.place_world_local"),
         ] {
             assert!(planned.iter().any(|p| matches!(&p.step, Step::Create { object: Object::Trigger {name:n,table:t}, .. } if n == name && t == table)));
+        }
+    }
+
+    /// The trades mirror counts' triggers are planned before their seed, a
+    /// follow-up of `shop.trades_count_deltas` (the order the seed's lock
+    /// argument rests on; the upgrade test runs it against a held writer).
+    #[test]
+    fn trades_count_triggers_precede_their_seed() {
+        let planned = plan(crate::SCHEMA_SQL).unwrap();
+        let seed = planned
+            .iter()
+            .position(|p| matches!(&p.step, Step::FollowUp(Object::Relation(n)) if n == "shop.trades_count_deltas"))
+            .expect("the seed is planned");
+        for name in [
+            "trades_count_insert",
+            "trades_count_delete",
+            "trades_count_update",
+            "trades_count_truncate",
+        ] {
+            let trigger = planned
+                .iter()
+                .position(|p| matches!(&p.step, Step::Create { object: Object::Trigger { name: n, table: t }, .. } if n == name && t == "shop.trades"))
+                .unwrap_or_else(|| panic!("{name} is planned"));
+            assert!(trigger < seed, "{name} precedes the seed");
         }
     }
 
@@ -1737,14 +2639,17 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let additions = crate::SCHEMA_SQL
-            .split("-- A sparse removal outbox.")
-            .nth(1)
-            .unwrap()
-            .split("-- ════ schemas/")
-            .next()
+        let schema_statements = statements(crate::SCHEMA_SQL);
+        let first = schema_statements
+            .iter()
+            .position(|sql| sql.starts_with("CREATE TABLE explore.place_removal_pending ("))
             .unwrap();
-        let newer = format!("{older}\n-- A sparse removal outbox.{additions}")
+        let last = schema_statements
+            .iter()
+            .position(|sql| sql.starts_with("CREATE TRIGGER local_world_removal_capture "))
+            .unwrap();
+        let additions = schema_statements[first..=last].join(";\n");
+        let newer = format!("{older}\n{additions};")
             .replace("explore.", &format!("{schema}."))
             .replace("social.", &format!("{schema}."));
         let done = migrate(&pool, &newer, "").await.unwrap();
@@ -1925,12 +2830,12 @@ mod tests {
             linted[0]
                 .1
                 .iter()
-                .all(|(_, kind)| matches!(kind, StepStatement::Plain))
+                .all(|(_, kind)| matches!(kind, StepStatement::AddColumns { table, .. } if table == "social.scene_stream_access"))
         );
         // Production classification accepts replay against already-present columns
         // only with PostgreSQL's IF NOT EXISTS no-op semantics.
-        for (statement, _) in &linted[0].1 {
-            assert_eq!(classify_step(statement).unwrap(), StepStatement::Plain);
+        for (statement, kind) in &linted[0].1 {
+            assert_eq!(&classify_step(statement).unwrap(), kind);
             assert!(classify_step(&statement.replace(" IF NOT EXISTS", "")).is_err());
         }
         assert!(step_needs_apply(step, None).unwrap());
@@ -1963,6 +2868,91 @@ mod tests {
         );
         assert!(view_replacement("CREATE TABLE a.t (c int)").is_none());
         assert!(view_replacement("CREATE MATERIALIZED VIEW a.v AS SELECT 1").is_none());
+    }
+
+    #[test]
+    fn a_step_sets_or_resets_autovacuum_storage_parameters_and_no_other() {
+        for ok in [
+            "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 10000)",
+            "ALTER TABLE IF EXISTS a.t SET (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000,\n    autovacuum_analyze_scale_factor = 0.05, autovacuum_vacuum_insert_threshold = -1)",
+            "ALTER TABLE a.t SET (toast.autovacuum_enabled = false)",
+            "ALTER TABLE ONLY a.t SET (autovacuum_enabled = on)",
+            "alter table if exists only a.t set(AUTOVACUUM_VACUUM_COST_DELAY='2', autovacuum_enabled = 'true');",
+            "ALTER TABLE a.t RESET (autovacuum_vacuum_threshold)",
+            "ALTER TABLE IF EXISTS a.t RESET (autovacuum_vacuum_threshold, toast.autovacuum_enabled)",
+        ] {
+            assert_eq!(classify_step(ok), Ok(StepStatement::Plain), "{ok}");
+        }
+        // The commas inside the parentheses separate parameters, not actions.
+        assert_eq!(
+            top_level_comma_parts(
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 1, autovacuum_analyze_threshold = 2)"
+            )
+            .len(),
+            1
+        );
+        let parameters = "only autovacuum storage parameters";
+        for (bad, why) in [
+            ("ALTER TABLE a.t SET (fillfactor = 90)", parameters),
+            ("ALTER TABLE a.t SET (parallel_workers = 4)", parameters),
+            (
+                "ALTER TABLE a.t SET (toast.vacuum_truncate = false)",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 10000, fillfactor = 90)",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t RESET (autovacuum_vacuum_threshold, fillfactor)",
+                parameters,
+            ),
+            ("ALTER TABLE a.t SET (autovacuum_enabled)", parameters),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = current_setting('x'))",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 1.2.3)",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = '')",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t RESET (autovacuum_vacuum_threshold = 1)",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t SET (\"autovacuum_enabled\" = false)",
+                parameters,
+            ),
+            ("ALTER TABLE a.t SET ()", parameters),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 1) NOWAIT",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 10000), ADD COLUMN IF NOT EXISTS c int",
+                "several actions",
+            ),
+            (
+                "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c int, SET (autovacuum_vacuum_threshold = 10000)",
+                "several actions",
+            ),
+            (
+                "ALTER TABLE a.t SET (autovacuum_enabled = false), SET UNLOGGED",
+                "several actions",
+            ),
+            ("ALTER TABLE a.t SET LOGGED", "persistence"),
+            ("ALTER TABLE a.t SET UNLOGGED", "DISPOSABLE"),
+            ("ALTER TABLE a.t SET SCHEMA b", "does not know"),
+            ("ALTER TABLE a.t SET TABLESPACE b", "does not know"),
+        ] {
+            let err = classify_step(bad).expect_err(bad);
+            assert!(err.contains(why), "{bad}: {err}");
+        }
     }
 
     #[test]
@@ -2276,6 +3266,71 @@ mod tests {
             .unwrap();
     }
 
+    #[tokio::test]
+    async fn sale_accounting_records_the_step_when_the_bid_fee_check_already_exists() {
+        use crate::scratch::{OwnedDatabase, Schema};
+
+        let Some(db) = OwnedDatabase::new("sale_step", Schema::Full, 2).await else {
+            return;
+        };
+        let pool = &db.pool;
+        let step = "0064_shop_sale_accounting";
+        let migration = parse_steps(crate::MIGRATIONS_SQL)
+            .into_iter()
+            .find(|migration| migration.name == step)
+            .unwrap();
+        // Start the fee column from its pre-0064 state, then apply the real step
+        // outside the ledger so its NOT VALID check exists when migrate runs.
+        sqlx::query("ALTER TABLE shop.sale_event DROP COLUMN bid_fee")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM meta.schema_steps WHERE step=$1")
+            .bind(step)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(migration.sql.as_str()))
+            .execute(pool)
+            .await
+            .unwrap();
+        let constraint = || {
+            sqlx::query_as::<_, (i64, bool)>(
+                "SELECT oid::bigint, convalidated FROM pg_constraint
+                 WHERE conrelid='shop.sale_event'::regclass AND conname='sale_event_bid_fee_check'",
+            )
+            .fetch_one(pool)
+        };
+        let before = constraint().await.unwrap();
+        assert!(!before.1, "0064 leaves validation to the operator");
+
+        let applied = migrate(pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        assert_eq!(applied.steps, [step]);
+        assert_eq!(constraint().await.unwrap(), before);
+        let receipt = || {
+            sqlx::query_as::<_, (String, bool, chrono::NaiveDateTime)>(
+                "SELECT sha256, created_fresh, applied_at FROM meta.schema_steps WHERE step=$1",
+            )
+            .bind(step)
+            .fetch_one(pool)
+        };
+        let recorded = receipt().await.unwrap();
+        assert_eq!(recorded.0, migration.sha256);
+        assert!(!recorded.1, "the runner records the step as migrated");
+
+        assert!(
+            migrate(pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(receipt().await.unwrap(), recorded);
+        assert_eq!(constraint().await.unwrap(), before);
+        db.drop().await;
+    }
+
     /// A column a release added to an existing table arrives through a step:
     /// applied once, recorded with its digest, skipped on the next run, the
     /// constraint it adds skipped where schema.sql already declared it; a
@@ -2426,6 +3481,190 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+    }
+
+    /// A step's code from the failure of a migration.
+    fn sql_state(e: &MigrateError) -> Option<String> {
+        match e {
+            MigrateError::Sqlx(e) => e
+                .as_database_error()
+                .and_then(|d| d.code())
+                .map(|c| c.into_owned()),
+            _ => None,
+        }
+    }
+
+    /// An `ADD COLUMN IF NOT EXISTS` step with nothing to add (every column
+    /// there, or an absent table under `IF EXISTS`) is recorded without
+    /// waiting for the lock another session holds. One with a column to add
+    /// waits for it at most [`EXCLUSIVE_LOCK_TIMEOUT`], then fails with
+    /// nothing applied or recorded and no lock kept, and the next run, once
+    /// the holder is gone, applies it.
+    #[tokio::test]
+    async fn an_add_columns_step_takes_no_lock_with_nothing_to_add_and_waits_at_most_the_bound() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("add-columns", crate::scratch::Schema::Full, 4)
+                .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        sqlx::raw_sql(
+            "CREATE SCHEMA ac; CREATE TABLE ac.t (id int PRIMARY KEY, a text); INSERT INTO ac.t VALUES (1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let layout = |columns: &str| {
+            format!(
+                "{}\nCREATE SCHEMA ac;\nCREATE TABLE ac.t (id int PRIMARY KEY{columns});",
+                crate::SCHEMA_SQL
+            )
+        };
+        let step = |name: &str, body: &str| format!("-- ════ step {name} ════\n\n{body}\n");
+        let recorded = |name: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM meta.schema_steps WHERE step = $1)",
+                )
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        // A reader's open transaction: its ACCESS SHARE blocks ACCESS EXCLUSIVE.
+        let mut holder = pool.begin().await.unwrap();
+        let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM ac.t LIMIT 1")
+            .fetch_one(&mut *holder)
+            .await
+            .unwrap();
+
+        let present = step(
+            "9101_nothing_to_add",
+            "ALTER TABLE ac.t ADD COLUMN IF NOT EXISTS a text;\nALTER TABLE IF EXISTS ac.gone ADD COLUMN IF NOT EXISTS x int, ADD COLUMN IF NOT EXISTS y int;",
+        );
+        let done = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            migrate(&pool, &layout(", a text"), &present),
+        )
+        .await
+        .expect("nothing to add waits for no lock")
+        .unwrap();
+        assert_eq!(done.steps, ["9101_nothing_to_add"]);
+        assert!(recorded("9101_nothing_to_add").await);
+
+        let missing = step(
+            "9102_one_missing",
+            "ALTER TABLE ac.t ADD COLUMN IF NOT EXISTS a text, ADD COLUMN IF NOT EXISTS b text;",
+        );
+        let started = std::time::Instant::now();
+        let err = migrate(&pool, &layout(", a text, b text"), &missing)
+            .await
+            .expect_err("the held lock outlasts the bound");
+        let waited = started.elapsed();
+        assert_eq!(sql_state(&err).as_deref(), Some("55P03"), "{err:?}");
+        assert!(
+            waited >= std::time::Duration::from_millis(4_500)
+                && waited < std::time::Duration::from_secs(15),
+            "waited {waited:?}"
+        );
+        assert!(!recorded("9102_one_missing").await, "nothing recorded");
+        let (has_b, others): (bool, i64) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'ac.t'::regclass AND attname = 'b'),
+                    (SELECT count(*) FROM pg_locks WHERE relation = 'ac.t'::regclass
+                       AND pid NOT IN ($1, pg_backend_pid()))",
+        )
+        .bind(holder_pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((has_b, others), (false, 0), "nothing applied, no lock kept");
+
+        holder.commit().await.unwrap();
+        let done = migrate(&pool, &layout(", a text, b text"), &missing)
+            .await
+            .unwrap();
+        assert_eq!(done.steps, ["9102_one_missing"]);
+        assert!(recorded("9102_one_missing").await);
+        db.drop().await;
+    }
+
+    /// The bounded statements put back the session's own `lock_timeout` for
+    /// the statements after them, not the database's default: a session that
+    /// set `0` against a database default of 7 s reads `0` after a `SET
+    /// UNLOGGED`, after an `ADD COLUMN` and after a trigger the object pass
+    /// creates on a table that was there before the run.
+    #[tokio::test]
+    async fn a_bounded_step_puts_back_the_sessions_own_lock_timeout() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("lock-restore", crate::scratch::Schema::Full, 2)
+                .await
+        else {
+            return;
+        };
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE \"{}\" SET lock_timeout = '7s'; \
+             ALTER TABLE ops.rate_limit_buckets SET LOGGED; \
+             CREATE SCHEMA lt; \
+             CREATE TABLE lt.t (id int PRIMARY KEY, after_unlogged text, after_trigger text); \
+             INSERT INTO lt.t VALUES (1)",
+            db.name()
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let options: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
+        let session = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    sqlx::query("SET lock_timeout = '0'").execute(conn).await?;
+                    Ok(())
+                })
+            })
+            .connect_with(options.options(crate::SESSION_OPTIONS.iter().copied()))
+            .await
+            .unwrap();
+        let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+            .fetch_one(&session)
+            .await
+            .unwrap();
+        assert_eq!(own, "0", "the session's own value differs from the default");
+        // The trigger is on a table that was there before the run, so the
+        // object pass creates it through `create_trigger_bounded`; the
+        // layout's DO block after it runs in the same transaction.
+        let layout = format!(
+            "{}\nCREATE SCHEMA lt;\n\
+             CREATE TABLE lt.t (id int PRIMARY KEY, after_unlogged text, after_trigger text, after_add text);\n\
+             CREATE FUNCTION lt.noop() RETURNS trigger AS $$ BEGIN RETURN NULL; END; $$ LANGUAGE plpgsql;\n\
+             CREATE TRIGGER lt_noop AFTER INSERT ON lt.t FOR EACH STATEMENT EXECUTE FUNCTION lt.noop();\n\
+             DO $$ BEGIN UPDATE lt.t SET after_trigger = current_setting('lock_timeout'); END $$;",
+            crate::SCHEMA_SQL
+        );
+        let migrations = "-- ════ step 9201_bounded ════\n\n\
+             ALTER TABLE ops.rate_limit_buckets SET UNLOGGED;\n\
+             UPDATE lt.t SET after_unlogged = current_setting('lock_timeout');\n\
+             ALTER TABLE lt.t ADD COLUMN IF NOT EXISTS after_add text;\n\
+             UPDATE lt.t SET after_add = current_setting('lock_timeout');\n";
+        let done = migrate(&session, &layout, migrations).await.unwrap();
+        assert_eq!(done.steps, ["9201_bounded"]);
+        assert!(
+            done.trigger_lock_since.is_some(),
+            "the trigger went through create_trigger_bounded"
+        );
+        let read: (String, String, String, String) = sqlx::query_as(
+            "SELECT after_unlogged, after_add, after_trigger,
+                    (SELECT relpersistence::text FROM pg_class WHERE oid = 'ops.rate_limit_buckets'::regclass)
+             FROM lt.t",
+        )
+        .fetch_one(&session)
+        .await
+        .unwrap();
+        assert_eq!(read, ("0".into(), "0".into(), "0".into(), "u".into()));
+        session.close().await;
+        db.drop().await;
     }
 
     /// A database that held world scenes before `worlds.world_scene_identity`:
@@ -2646,5 +3885,698 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    /// A database with this binary's schema plus a table `cx.t` holding rows,
+    /// and the layout that declares that table and `index`.
+    async fn concurrent_fixture(
+        tag: &str,
+        index: &str,
+    ) -> Option<(crate::scratch::OwnedDatabase, String)> {
+        let db = crate::scratch::OwnedDatabase::new(tag, crate::scratch::Schema::Full, 4).await?;
+        sqlx::raw_sql(
+            "CREATE SCHEMA cx; CREATE TABLE cx.t (id int PRIMARY KEY, v int NOT NULL); \
+             INSERT INTO cx.t SELECT i, i FROM generate_series(1, 1000) i",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let layout = format!(
+            "{}\nCREATE SCHEMA cx;\nCREATE TABLE cx.t (id int PRIMARY KEY, v int NOT NULL);\n{index};",
+            crate::SCHEMA_SQL
+        );
+        Some((db, layout))
+    }
+
+    async fn valid_index(pool: &PgPool, name: &str) -> Option<bool> {
+        sqlx::query_scalar("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass($1)")
+            .bind(name)
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+    }
+
+    /// A listed index of a table that holds rows is built concurrently after
+    /// the transaction: while the build waits for a writer's open
+    /// transaction, another writer's insert takes no wait (no SHARE lock is
+    /// held), and once the first commits the index ends valid.
+    #[tokio::test]
+    async fn a_listed_index_is_built_concurrently_beside_the_writers() {
+        let Some((db, layout)) =
+            concurrent_fixture("cx-build", "CREATE INDEX t_v_idx ON cx.t (v)").await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO cx.t VALUES (1001, 1001)")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let migrating = tokio::spawn({
+            let (pool, layout) = (pool.clone(), layout.clone());
+            async move {
+                migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.t_v_idx"]).await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE 'CREATE INDEX CONCURRENTLY t_v_idx%')",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if waiting {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the concurrent build starts after the transaction");
+        let mut other = pool.acquire().await.unwrap();
+        sqlx::raw_sql("SET lock_timeout = '1s'; INSERT INTO cx.t VALUES (1002, 1002)")
+            .execute(&mut *other)
+            .await
+            .expect("a writer takes no wait while the index builds");
+        drop(other);
+        writer.commit().await.unwrap();
+        let done = migrating.await.unwrap().unwrap();
+        assert_eq!(
+            done.built_concurrently,
+            [Object::Index("cx.t_v_idx".into())]
+        );
+        assert!(!done.created.contains(&Object::Index("cx.t_v_idx".into())));
+        assert_eq!(valid_index(&pool, "cx.t_v_idx").await, Some(true));
+        let again = migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.t_v_idx"])
+            .await
+            .unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        db.drop().await;
+    }
+
+    /// An invalid leftover (a failed concurrent build by hand) is a gap. A
+    /// migration that lists it drops and rebuilds it concurrently; one that
+    /// does not leaves it as it is, never taking its table's ACCESS EXCLUSIVE
+    /// lock in the transaction, and creates it once it is dropped.
+    #[tokio::test]
+    async fn an_invalid_index_is_a_gap_rebuilt_when_listed_and_left_otherwise() {
+        let index = "CREATE INDEX t_r_idx ON cx.t ((100 / v))";
+        let Some((db, layout)) = concurrent_fixture("cx-invalid", index).await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let object = Object::Index("cx.t_r_idx".into());
+        for listed in [true, false] {
+            assert!(
+                sqlx::raw_sql("CREATE INDEX CONCURRENTLY t_r_idx ON cx.t ((100 / (v - v)))")
+                    .execute(&pool)
+                    .await
+                    .is_err(),
+                "every row divides by zero"
+            );
+            assert_eq!(valid_index(&pool, "cx.t_r_idx").await, Some(false));
+            assert!(
+                gaps(&pool, &layout)
+                    .await
+                    .unwrap()
+                    .indexes()
+                    .contains(&"index cx.t_r_idx".to_string()),
+                "an invalid index is missing"
+            );
+            let concurrent: &[&str] = if listed { &["cx.t_r_idx"] } else { &[] };
+            let done = migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, concurrent)
+                .await
+                .unwrap();
+            assert!(!done.created.contains(&object));
+            if listed {
+                assert_eq!(done.built_concurrently, std::slice::from_ref(&object));
+                assert!(done.invalid_kept.is_empty());
+            } else {
+                assert!(done.built_concurrently.is_empty());
+                assert_eq!(done.invalid_kept, std::slice::from_ref(&object));
+                assert_eq!(valid_index(&pool, "cx.t_r_idx").await, Some(false));
+                sqlx::raw_sql("DROP INDEX CONCURRENTLY cx.t_r_idx")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                let done = migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, concurrent)
+                    .await
+                    .unwrap();
+                assert!(done.created.contains(&object), "{done:?}");
+            }
+            assert_eq!(valid_index(&pool, "cx.t_r_idx").await, Some(true));
+            sqlx::raw_sql("DROP INDEX cx.t_r_idx")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        db.drop().await;
+    }
+
+    /// A concurrent build another session still runs (a prebuild by hand,
+    /// here waiting for a writer) is never dropped. Unlisted, the migration
+    /// leaves the invalid index as it is and returns without waiting on the
+    /// build; listed, it waits for that build after its commit and keeps the
+    /// index the build leaves valid.
+    #[tokio::test]
+    async fn a_build_another_session_runs_is_left_alone_or_waited_for() {
+        let Some((db, layout)) =
+            concurrent_fixture("cx-running", "CREATE INDEX t_v_idx ON cx.t (v)").await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO cx.t VALUES (2000, 2000)")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let mut by_hand = pool.acquire().await.unwrap().detach();
+        let building = tokio::spawn(async move {
+            sqlx::raw_sql("CREATE INDEX CONCURRENTLY t_v_idx ON cx.t (v)")
+                .execute(&mut by_hand)
+                .await
+                .map(|_| ())
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let running: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_progress_create_index WHERE index_relid = to_regclass('cx.t_v_idx'))",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if running {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the build by hand waits for the writer");
+        let object = Object::Index("cx.t_v_idx".into());
+        let unlisted = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[]),
+        )
+        .await
+        .expect("an unlisted migration never waits on the running build")
+        .unwrap();
+        assert_eq!(unlisted.invalid_kept, std::slice::from_ref(&object));
+        assert!(!building.is_finished(), "the build by hand still runs");
+        let listed = tokio::spawn({
+            let (pool, layout) = (pool.clone(), layout.clone());
+            async move {
+                migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.t_v_idx"]).await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(
+            !listed.is_finished(),
+            "a listed migration waits for the running build"
+        );
+        writer.commit().await.unwrap();
+        building.await.unwrap().unwrap();
+        let done = listed.await.unwrap().unwrap();
+        assert!(
+            done.built_concurrently.is_empty(),
+            "the build by hand is kept: {done:?}"
+        );
+        assert_eq!(valid_index(&pool, "cx.t_v_idx").await, Some(true));
+        db.drop().await;
+    }
+
+    /// A listed build that fails (a row its expression divides by zero on) is
+    /// dropped, and the migration's error says the rest is committed; the
+    /// next run builds it.
+    #[tokio::test]
+    async fn a_failed_listed_build_is_dropped_and_reported_after_commit() {
+        let Some((db, layout)) =
+            concurrent_fixture("cx-fail", "CREATE INDEX t_r_idx ON cx.t ((100 / v))").await
+        else {
+            return;
+        };
+        let layout = format!("{layout}\nCREATE TABLE cx.other (id int);");
+        let pool = db.pool.clone();
+        sqlx::raw_sql("INSERT INTO cx.t VALUES (5000, 0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let failed =
+            migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.t_r_idx"]).await;
+        let Err(MigrateError::AfterCommit(inner)) = &failed else {
+            panic!("an error after the commit: {failed:?}");
+        };
+        assert!(inner.to_string().contains("division by zero"), "{inner}");
+        assert!(failed.unwrap_err().to_string().contains("are committed"));
+        assert_eq!(
+            valid_index(&pool, "cx.t_r_idx").await,
+            None,
+            "the failed build's index is dropped"
+        );
+        let other: bool = sqlx::query_scalar("SELECT to_regclass('cx.other') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(other, "the transaction's objects are committed");
+        sqlx::raw_sql("DELETE FROM cx.t WHERE id = 5000")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let done = migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.t_r_idx"])
+            .await
+            .unwrap();
+        assert_eq!(
+            done.built_concurrently,
+            [Object::Index("cx.t_r_idx".into())]
+        );
+        assert_eq!(valid_index(&pool, "cx.t_r_idx").await, Some(true));
+        db.drop().await;
+    }
+
+    /// A unique index is refused from the list before anything is applied.
+    #[tokio::test]
+    async fn a_unique_index_is_refused_from_the_list() {
+        let Some((db, layout)) =
+            concurrent_fixture("cx-unique", "CREATE UNIQUE INDEX t_v_key ON cx.t (v)").await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let refused =
+            migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.t_v_key"]).await;
+        assert!(
+            matches!(&refused, Err(MigrateError::NotConcurrent(name, _)) if name == "cx.t_v_key"),
+            "{refused:?}"
+        );
+        assert_eq!(valid_index(&pool, "cx.t_v_key").await, None);
+        db.drop().await;
+    }
+
+    /// The layout's definition, read off the probe, equals the built index's
+    /// for any spelling: lowercase, line breaks and tabs, expressions,
+    /// INCLUDE, another method, NULLS NOT DISTINCT.
+    #[tokio::test]
+    async fn the_layout_definition_reads_any_spelling() {
+        let Some((db, _)) =
+            concurrent_fixture("cx-spell", "CREATE INDEX t_v_idx ON cx.t (v)").await
+        else {
+            return;
+        };
+        let mut conn = db.pool.acquire().await.unwrap();
+        for (name, sql) in [
+            ("cx.t_a", "create index t_a on cx.t (v)"),
+            (
+                "cx.t_b",
+                "CREATE INDEX t_b\n    ON cx.t\t(v DESC NULLS LAST)",
+            ),
+            ("cx.t_c", "CREATE INDEX t_c ON cx.t ((v * 2)) WHERE v > 3"),
+            ("cx.t_d", "CREATE INDEX t_d ON cx.t (v) INCLUDE (id)"),
+            ("cx.t_e", "CREATE INDEX t_e ON cx.t USING hash (v)"),
+            (
+                "cx.t_f",
+                "CREATE UNIQUE INDEX t_f ON cx.t (v) NULLS NOT DISTINCT",
+            ),
+        ] {
+            let wanted = layout_definition(&mut conn, sql, "cx.t").await.unwrap();
+            assert!(wanted.is_some(), "{sql}");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            assert_eq!(
+                index_definition(&mut conn, name).await.unwrap(),
+                wanted,
+                "{sql}"
+            );
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP INDEX {name}")))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        drop(conn);
+        db.drop().await;
+    }
+
+    /// A listed index of a table the run creates is built in the
+    /// transaction (the table is empty); one already valid is kept.
+    #[tokio::test]
+    async fn a_listed_index_of_a_new_table_is_built_in_the_transaction_and_a_valid_one_is_kept() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("cx-new", crate::scratch::Schema::Full, 4).await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let layout = format!(
+            "{}\nCREATE SCHEMA cx;\nCREATE TABLE cx.n (id int PRIMARY KEY, v int);\nCREATE INDEX n_v_idx ON cx.n (v);",
+            crate::SCHEMA_SQL
+        );
+        let done = migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.n_v_idx"])
+            .await
+            .unwrap();
+        assert!(done.created.contains(&Object::Index("cx.n_v_idx".into())));
+        assert!(done.built_concurrently.is_empty());
+        sqlx::raw_sql("DROP INDEX cx.n_v_idx; CREATE INDEX n_v_idx ON cx.n (v)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let again = migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.n_v_idx"])
+            .await
+            .unwrap();
+        assert!(
+            again.is_empty(),
+            "a valid index of that name is kept: {again:?}"
+        );
+        db.drop().await;
+    }
+
+    /// Every listed index is a `CREATE INDEX` of the layout that can be built
+    /// concurrently, and no follow-up of the layout targets one (a deferred
+    /// build never runs follow-ups).
+    #[test]
+    fn concurrent_indexes_are_indexes_of_the_layout() {
+        let planned = plan(crate::SCHEMA_SQL).unwrap();
+        for name in CONCURRENT_INDEXES {
+            let created = planned
+                .iter()
+                .find(|p| matches!(&p.step, Step::Create { object: Object::Index(i), .. } if i == name))
+                .unwrap_or_else(|| panic!("{name} is a CREATE INDEX of schema.sql"));
+            concurrent_build(&created.sql).unwrap_or_else(|why| panic!("{name}: {why}"));
+            assert!(
+                !planned
+                    .iter()
+                    .any(|p| matches!(&p.step, Step::FollowUp(Object::Index(i)) if i == name)),
+                "{name} has no follow-up"
+            );
+        }
+        assert!(concurrent_build("CREATE UNIQUE INDEX a ON s.t (c)").is_err());
+        assert!(concurrent_build("CREATE INDEX a ON ONLY s.t (c)").is_err());
+        assert_eq!(
+            concurrent_build("create index a\n\ton s.t (c)"),
+            Ok((
+                "s.t".into(),
+                "create index CONCURRENTLY a\n\ton s.t (c)".into()
+            ))
+        );
+        assert_eq!(
+            concurrently("CREATE INDEX a_idx ON s.t (c) WHERE c > 0").as_deref(),
+            Some("CREATE INDEX CONCURRENTLY a_idx ON s.t (c) WHERE c > 0")
+        );
+        assert_eq!(
+            concurrently("create unique index a_key on s.t (c)").as_deref(),
+            Some("create unique index CONCURRENTLY a_key on s.t (c)")
+        );
+        assert_eq!(concurrently("CREATE TABLE s.t (c int)"), None);
+        assert_eq!(
+            index_table("CREATE INDEX a ON ONLY s.t (c)").as_deref(),
+            Some("s.t")
+        );
+        assert_eq!(
+            index_table("CREATE INDEX a ON s.t USING gin (c)").as_deref(),
+            Some("s.t")
+        );
+    }
+
+    /// A valid index of the listed name but another definition (here a
+    /// narrower predicate, as a prebuild by hand could give it) is dropped
+    /// and built to the layout's definition.
+    #[tokio::test]
+    async fn a_listed_index_of_another_definition_is_rebuilt() {
+        let Some((db, layout)) =
+            concurrent_fixture("cx-def", "CREATE INDEX t_v_idx ON cx.t (v) WHERE v >= 0").await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        sqlx::raw_sql("CREATE INDEX t_v_idx ON cx.t (v) WHERE v > 10")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let done = migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.t_v_idx"])
+            .await
+            .unwrap();
+        assert_eq!(
+            done.built_concurrently,
+            [Object::Index("cx.t_v_idx".into())]
+        );
+        let def: String = sqlx::query_scalar("SELECT pg_get_indexdef('cx.t_v_idx'::regclass)")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(def.ends_with("WHERE (v >= 0)"), "{def}");
+        db.drop().await;
+    }
+
+    /// A migration whose concurrent build finds another holding the build
+    /// lock waits for it, then keeps the index that build left valid, or
+    /// drops and rebuilds the one it left invalid; through the release entry
+    /// point too (a database already at this version takes the plain path).
+    #[tokio::test]
+    async fn a_second_migration_waits_for_the_running_build() {
+        let Some((db, layout)) =
+            concurrent_fixture("cx-wait", "CREATE INDEX t_r_idx ON cx.t ((100 / v))").await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        for left_valid in [true, false] {
+            let mut first = pool.acquire().await.unwrap().detach();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "SELECT pg_advisory_lock({CONCURRENT_BUILD_LOCK})"
+            )))
+            .execute(&mut first)
+            .await
+            .unwrap();
+            let second = tokio::spawn({
+                let (pool, layout) = (pool.clone(), layout.clone());
+                async move {
+                    migrate_in_one(
+                        &pool,
+                        &layout,
+                        crate::MIGRATIONS_SQL,
+                        Some(crate::RELEASE_SQL),
+                        &["cx.t_r_idx"],
+                    )
+                    .await
+                }
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    let waiting: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE query LIKE 'SELECT pg_try_advisory_lock(%')",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if waiting {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the second migration waits for the build lock");
+            if left_valid {
+                sqlx::raw_sql("CREATE INDEX t_r_idx ON cx.t ((100 / v))")
+                    .execute(&mut first)
+                    .await
+                    .unwrap();
+            } else {
+                assert!(
+                    sqlx::raw_sql("CREATE INDEX CONCURRENTLY t_r_idx ON cx.t ((100 / (v - v)))")
+                        .execute(&mut first)
+                        .await
+                        .is_err()
+                );
+            }
+            assert!(!second.is_finished(), "the second migration still waits");
+            drop(first);
+            let done = second.await.unwrap().unwrap();
+            assert_eq!(
+                done.built_concurrently.is_empty(),
+                left_valid,
+                "a valid index is kept, an invalid one rebuilt: {done:?}"
+            );
+            assert_eq!(valid_index(&pool, "cx.t_r_idx").await, Some(true));
+            sqlx::raw_sql("DROP INDEX cx.t_r_idx")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        db.drop().await;
+    }
+
+    /// A trigger on a table that was there before the run waits for the
+    /// table's lock one bounded attempt at a time. A run whose every attempt
+    /// times out behind an open write fails and applies nothing: the new
+    /// table of the same layout is not there either. A run that starts behind
+    /// an open write holds a writer that comes after it for one attempt at
+    /// most, and creates the trigger and the table once the write commits.
+    #[tokio::test]
+    async fn a_trigger_on_a_table_in_use_waits_a_bounded_time_per_attempt() {
+        let objects = "CREATE TABLE cx.u (id int PRIMARY KEY);\n\
+            CREATE FUNCTION cx.queue() RETURNS trigger AS $$ BEGIN RETURN NULL; END; $$ LANGUAGE plpgsql;\n\
+            CREATE TRIGGER t_queue AFTER INSERT ON cx.t FOR EACH STATEMENT EXECUTE FUNCTION cx.queue()";
+        let Some((db, layout)) = concurrent_fixture("cx-trigger", objects).await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let applied = || async {
+            sqlx::query_as::<_, (bool, bool)>(
+                "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 't_queue'), \
+                        to_regclass('cx.u') IS NOT NULL",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+
+        // The writer stays open until the test ends it: the pool's 30 s
+        // idle_in_transaction_session_timeout would otherwise end it (and
+        // release its lock) whenever a loaded host makes the run slower.
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "SET LOCAL idle_in_transaction_session_timeout = 0; \
+             INSERT INTO cx.t VALUES (1001, 1001)",
+        )
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        // An unbounded wait never returns while the writer is open.
+        let failed = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[]),
+        )
+        .await
+        .expect("the run gives up after its attempts")
+        .unwrap_err();
+        assert!(
+            matches!(
+                failed,
+                MigrateError::TriggerLock {
+                    attempts: TRIGGER_LOCK_ATTEMPTS,
+                    ..
+                }
+            ),
+            "{failed}"
+        );
+        assert_eq!(applied().await, (false, false), "nothing was applied");
+
+        let migrating = tokio::spawn({
+            let (pool, layout) = (pool.clone(), layout.clone());
+            async move { migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[]).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(120), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                     WHERE wait_event_type = 'Lock' AND query LIKE 'CREATE TRIGGER t_queue%')",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if waiting {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the run waits for the table's lock");
+        let mut other = pool.acquire().await.unwrap();
+        let held = std::time::Instant::now();
+        sqlx::raw_sql("SET lock_timeout = '5s'; INSERT INTO cx.t VALUES (1002, 1002)")
+            .execute(&mut *other)
+            .await
+            .expect("a writer behind the run gets its lock");
+        assert!(
+            held.elapsed() < std::time::Duration::from_secs(1),
+            "a writer was held {:?}, more than one attempt",
+            held.elapsed()
+        );
+        drop(other);
+        writer.commit().await.unwrap();
+        let done = migrating.await.unwrap().unwrap();
+        assert!(
+            done.created
+                .iter()
+                .any(|o| matches!(o, Object::Trigger { name, .. } if name == "t_queue")),
+            "{done:?}"
+        );
+        assert!(done.trigger_lock_since.is_some());
+        assert_eq!(applied().await, (true, true));
+        db.drop().await;
+    }
+
+    /// Serve starts with a layout index invalid, as with one missing: an
+    /// index is never a fatal gap.
+    #[tokio::test]
+    async fn serve_starts_with_an_invalid_index() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("cx-serve", crate::scratch::Schema::Full, 2).await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        sqlx::raw_sql(
+            "INSERT INTO explore.event (id, name, raw) VALUES ('x', 'x', '{}'); \
+             DROP INDEX explore.event_coords_idx",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            sqlx::raw_sql(
+                "CREATE INDEX CONCURRENTLY event_coords_idx ON explore.event ((1 / (length(id) - length(id))))"
+            )
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            valid_index(&pool, "explore.event_coords_idx").await,
+            Some(false)
+        );
+        let gaps = gaps(&pool, crate::SCHEMA_SQL).await.unwrap();
+        assert_eq!(gaps.indexes(), ["index explore.event_coords_idx"]);
+        assert!(gaps.fatal().is_empty());
+        crate::bootstrap(&pool).await.expect("serve starts");
+        db.drop().await;
+    }
+
+    /// The two reports a waiting migration logs read their views: the build
+    /// lock's holder, and a build's progress (none for a backend not building).
+    #[tokio::test]
+    async fn the_build_reports_read_their_views() {
+        let Some(pool) = crate::scratch::pool(2).await else {
+            return;
+        };
+        let mut holder = pool.acquire().await.unwrap().detach();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut holder)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SELECT pg_advisory_lock({CONCURRENT_BUILD_LOCK})"
+        )))
+        .execute(&mut holder)
+        .await
+        .unwrap();
+        let found: Option<(i32, String, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(lock_holder_sql()))
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert_eq!(found.map(|(p, _, _)| p), Some(pid));
+        drop(holder);
+        let none: Option<BuildProgress> = sqlx::query_as(BUILD_PROGRESS_SQL)
+            .bind(pid)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(none.is_none());
     }
 }

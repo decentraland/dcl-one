@@ -1,12 +1,14 @@
-import {
-  createInsightsClient,
-  createRecentIds,
-  createSseParser,
+import type {
   InsightsClient,
   ServerSentEvent
 } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/client'
-import { InsightsSession } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/session'
-import { LogEntry } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/types'
+import {
+  createInsightsClient,
+  createRecentIds,
+  createSseParser
+} from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/client'
+import type { InsightsSession } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/session'
+import type { LogEntry } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/types'
 
 const BASE_URL = 'https://insights.example.com'
 const METADATA = '{"sceneId":"example.dcl.eth"}'

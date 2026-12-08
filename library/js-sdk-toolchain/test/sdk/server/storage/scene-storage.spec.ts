@@ -678,7 +678,7 @@ describe('scene storage', () => {
       expect(await storage.set('key', { note: 'literal \\u0000 and \\ud800 text', emoji: '\u{1F600}' })).toBe(true)
     })
 
-    const hole = [1, , 3] // eslint-disable-line no-sparse-arrays
+    const hole = [1, , 3]
     it.each([
       ['an undefined array element', [1, undefined], '"1" is undefined or a hole in an array'],
       ['a sparse array hole', hole, '"1" is undefined or a hole in an array'],

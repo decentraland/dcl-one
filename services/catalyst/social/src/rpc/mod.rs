@@ -50,6 +50,7 @@ mod metrics;
 pub(crate) fn metrics_builder() -> anyhow::Result<dcl_metrics::PrometheusBuilder> {
     dcl_metrics::Registry::new(&[FAMILIES])?.builder(dcl_metrics::PrometheusBuilder::new())
 }
+mod private_rings;
 pub mod profiles;
 pub mod proto;
 pub mod pubsub;
@@ -60,6 +61,13 @@ pub mod voice;
 pub mod ws;
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
 pub(crate) mod tests;
 
 use std::sync::Arc;
@@ -163,11 +171,11 @@ impl Settings {
     pub(crate) fn auth_timeout(&self) -> Duration {
         let configured = self
             .ws_auth_timeout_ms
-            .unwrap_or(self.auth_window_secs as f64 * 1000.0);
+            .unwrap_or(crate::casts::approx_f64(self.auth_window_secs) * 1000.0);
         // Node setTimeout inserts into an integer millisecond bucket and uses
         // one millisecond outside its supported positive signed-32-bit range.
         let ms = if (1.0..=i32::MAX as f64).contains(&configured) {
-            configured.trunc() as u64
+            crate::casts::f64_to_u64(configured.trunc())
         } else {
             1
         };
@@ -179,7 +187,7 @@ impl Settings {
     pub(crate) fn auth_signature_expiration(&self) -> Duration {
         let ms = self
             .ws_auth_signature_expiration_ms
-            .unwrap_or(self.auth_window_secs as f64 * 1000.0);
+            .unwrap_or(crate::casts::approx_f64(self.auth_window_secs) * 1000.0);
         if ms.is_nan() || ms <= 0.0 {
             return Duration::ZERO;
         }
@@ -285,15 +293,21 @@ impl State {
             });
         }
         let limiter_ctx = self.ctx.clone();
-        jobs.spawn_periodic_leased(
+        jobs.spawn_periodic_leased_with_delay(
             "friendship-mutation-limit-expiry",
             PeriodicCfg::every(Duration::from_secs(1)),
             move |_job| {
                 let ctx = limiter_ctx.clone();
                 async move {
-                    ctx.friendship_limiter().cleanup_expired().await?;
-                    ctx.profiles().cleanup_expired().await?;
-                    Ok(())
+                    let limits = ctx.friendship_limiter().cleanup_expired().await?;
+                    let profiles = ctx.profiles().cleanup_expired().await?;
+                    // A productive sweep may have more due rows. Reads enforce expiry
+                    // independently, so an empty sweep can wait longer.
+                    Ok(Duration::from_secs(if limits == 0 && profiles == 0 {
+                        30
+                    } else {
+                        1
+                    }))
                 }
             },
         );
@@ -312,10 +326,7 @@ impl State {
             )),
             move |_job| {
                 let ctx = community_context.clone();
-                async move {
-                    ctx.poll_community_voice_notifications().await;
-                    Ok(())
-                }
+                async move { ctx.poll_community_voice_notifications().await }
             },
         );
         jobs.spawn_periodic_leased(
@@ -433,7 +444,7 @@ pub(super) async fn not_found() -> Response {
 async fn status(AxumState(state): AxumState<Arc<State>>) -> Json<serde_json::Value> {
     let current_time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0);
     Json(json!({
         "version": state.settings.current_version.as_deref().unwrap_or(""),

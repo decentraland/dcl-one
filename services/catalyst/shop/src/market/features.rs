@@ -1,5 +1,5 @@
 //! The `dapps` rollout flags this node enforces: decentraland.org's feature-flags file, the one sites and the
-//! Shop's pages read (apps/ui3 discovery/lib/remoteFlags.ts), asked as decentraland.org (the service answers by
+//! Shop's pages read (library/shop/discovery/lib/rolloutFlags.ts), asked as decentraland.org (the service answers by
 //! Referer). The fetched document is held in memory only: `explore_api.feature_flags` also has a `dapps` row,
 //! which Social writes asking as its own service, and the two answers may differ. On top of it go this node's
 //! local overrides (`explore_api.feature_flags_local`, app `dapps`). Before the first answer, and when the service
@@ -22,7 +22,7 @@ use crate::shared::feature_flags;
 /// The application the Shop's flags are read under: a key `shop-x` is `dapps-shop-x` in the file.
 pub const APP: &str = "dapps";
 
-/// The Marketplace inside the Shop (apps/ui3 market/access.tsx): resales, bids, LAND, NAME resale, listing an
+/// The Marketplace inside the Shop (apps/sites/src/features/shop/market/access.tsx): resales, bids, LAND, NAME resale, listing an
 /// owned token, favorites lists. Off, this node refuses them: a resale or a rental is not quoted, an NFT order or
 /// a bid is not accepted, a list is not written, a LAND rental is not listed, and the federation log takes no bid
 /// or order. The refusal holds on every mount of these routes, `/marketplace-api` included: scoping it to the
@@ -94,6 +94,19 @@ impl DappsFlags {
         self.snapshot.enabled(APP, feature)
     }
 
+    /// An enabled flag's variant object, `Null` when the document carries none;
+    /// `None` while the flag is off, unset, or the document is not held.
+    pub fn variant(&self, feature: &str) -> Option<Value> {
+        let key = format!("{APP}-{feature}");
+        let doc = self.snapshot.document();
+        (doc["flags"][&key].as_bool() == Some(true)).then(|| doc["variants"][&key].clone())
+    }
+
+    /// [`Self::variant`]'s payload value, `Null` when it has none.
+    pub fn variant_value(&self, feature: &str) -> Option<Value> {
+        Some(self.variant(feature)?["payload"]["value"].clone())
+    }
+
     /// Whether this node takes a Credits part (see [`CREDITS_MANA_SPLIT`]).
     pub fn credits_mana_split(&self) -> bool {
         self.enabled(CREDITS_MANA_SPLIT)
@@ -118,6 +131,24 @@ impl DappsFlags {
         let (doc, sourced) = self.snapshot.held();
         let mut doc = (*doc).clone();
         doc["flags"][format!("{APP}-{feature}")] = json!(on);
+        self.snapshot.replace_sourced(doc, sourced);
+    }
+
+    pub fn set_variant_for_tests(&self, feature: &str, value: Value) {
+        self.set_variant_object_for_tests(
+            feature,
+            true,
+            json!({ "enabled": true, "payload": { "value": value } }),
+        );
+    }
+
+    /// Sets a flag and its whole variant object, as the service answers them.
+    pub fn set_variant_object_for_tests(&self, feature: &str, on: bool, variant: Value) {
+        let (doc, sourced) = self.snapshot.held();
+        let mut doc = (*doc).clone();
+        let key = format!("{APP}-{feature}");
+        doc["flags"][&key] = json!(on);
+        doc["variants"][&key] = variant;
         self.snapshot.replace_sourced(doc, sourced);
     }
 }
@@ -160,12 +191,8 @@ impl MarketplaceState {
     /// A `dapps` variant's payload value while its flag is on (`@dcl/features-component` `getFeatureVariant`);
     /// `None` while the flag is off, unset, or the document is not held (see the module doc).
     pub fn dapps_variant(&self, feature: &str) -> Option<String> {
-        let key = format!("{APP}-{feature}");
-        let doc = self.dapps_flags.snapshot.document();
-        if doc["flags"][&key].as_bool() != Some(true) {
-            return None;
-        }
-        doc["variants"][&key]["payload"]["value"]
+        self.dapps_flags
+            .variant_value(feature)?
             .as_str()
             .map(str::to_string)
     }
@@ -287,8 +314,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_variant_payload_reads_as_before_and_the_whole_variant_is_exposed() {
+        let flags = DappsFlags::for_tests(&[]);
+        assert_eq!(flags.variant("x"), None);
+        flags.set_variant_object_for_tests(
+            "x",
+            true,
+            json!({ "enabled": false, "payload": { "value": "a" } }),
+        );
+        assert_eq!(
+            flags.variant_value("x"),
+            Some(json!("a")),
+            "the payload reader ignores the variant's own switch, as before"
+        );
+        assert_eq!(flags.variant("x").unwrap()["enabled"], false);
+        flags.set_variant_object_for_tests("x", true, Value::Null);
+        assert_eq!(flags.variant("x"), Some(Value::Null));
+        assert_eq!(flags.variant_value("x"), Some(Value::Null));
+        flags.set_variant_object_for_tests("x", false, json!({ "payload": { "value": "a" } }));
+        assert_eq!(flags.variant_value("x"), None);
+    }
+
+    #[test]
     fn the_marketplace_key_is_the_one_the_pages_read() {
-        // apps/ui3 discovery/lib/remoteFlags.ts: REMOTE_FLAG.marketplaceFeatures, read as `dapps-` + key.
+        // library/shop/discovery/lib/rolloutFlags.ts: REMOTE_FLAG.marketplaceFeatures, read as `dapps-` + key.
         assert_eq!(
             format!("{APP}-{MARKETPLACE_FEATURES}"),
             "dapps-shop-marketplace-features"

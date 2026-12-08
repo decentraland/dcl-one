@@ -28,7 +28,7 @@ class MessageCapture {
 }
 
 function setupEngineWithSyncTransport(name: string, isServer: boolean = false) {
-  const engine = Engine()
+  const engine = Engine(undefined, { authoritativePuts: true })
   const messageCapture = new MessageCapture()
 
   // Define required components BEFORE calling addSyncTransport
