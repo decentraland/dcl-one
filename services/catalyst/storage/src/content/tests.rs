@@ -1400,9 +1400,17 @@ async fn a_blob_removed_after_the_probe_is_written_again() {
     storage.store(HASH, data.clone()).await.unwrap();
     let path = storage.file_path(HASH).await.unwrap().unwrap();
 
-    assert!(storage.holds(&path, data.len() as u64).await);
+    assert!(matches!(
+        storage.found(&path, data.len() as u64).await.unwrap(),
+        Found::Intact
+    ));
     tokio::fs::remove_file(&path).await.unwrap();
-    assert!(!refresh_stored(&path).await, "nothing left to keep");
+    let gone = refresh_stored(set_times_to_now, &path).await.unwrap_err();
+    assert_eq!(
+        gone.kind(),
+        std::io::ErrorKind::NotFound,
+        "nothing left to keep"
+    );
 
     storage.store(HASH, data.clone()).await.unwrap();
     assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), data);
@@ -1787,5 +1795,607 @@ async fn the_sweep_reclaims_only_generated_names_on_every_tree() {
         }
     }
     assert_eq!(std::fs::read(&src).unwrap(), b"published");
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// Every existence probe opens the file: a removed file is a miss through each of them.
+#[tokio::test]
+async fn a_removed_file_is_a_miss_through_every_existence_probe() {
+    let (tmp, storage) = fresh("probe-removed").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    assert!(storage.exist(HASH).await.unwrap());
+
+    std::fs::remove_file(resolve_file_path(storage.root(), HASH).unwrap()).unwrap();
+    assert!(!storage.exist(HASH).await.unwrap());
+    assert_eq!(
+        storage.exist_multiple(&[HASH]).await.unwrap().get(HASH),
+        Some(&false)
+    );
+    assert!(!storage.touch(HASH).await.unwrap());
+    assert!(storage.file_info(HASH).await.unwrap().is_none());
+    assert!(storage.file_path(HASH).await.unwrap().is_none());
+    assert!(storage.stored_metadata(HASH).await.unwrap().is_none());
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A file the process cannot open is a fault, not a hit: the probe opens it rather than stat it,
+/// which would succeed.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_existence_probe_opens_the_file() {
+    if running_as_root() {
+        eprintln!("skipping: permissions do not bind when running as root");
+        return;
+    }
+    let (tmp, storage) = fresh("probe-opens").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    let path = resolve_file_path(storage.root(), HASH).unwrap();
+    set_mode(&path, 0o000);
+
+    assert!(std::fs::metadata(&path).is_ok(), "a stat still answers");
+    assert!(matches!(
+        storage.exist(HASH).await,
+        Err(StorageError::Io(_))
+    ));
+    assert!(storage.stored_metadata(HASH).await.is_err());
+
+    set_mode(&path, 0o644);
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn rekey_restarts_the_moved_files_age() {
+    let (tmp, storage) = fresh("rekey-age").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    age_to_two_hours(&resolve_file_path(storage.root(), HASH).unwrap());
+
+    assert!(storage.rekey(HASH, OTHER).await.unwrap());
+    let moved = resolve_file_path(storage.root(), OTHER).unwrap();
+    assert!(age_of(&moved) < std::time::Duration::from_secs(60));
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn a_file_set_aside_is_discarded_without_leftovers() {
+    let (tmp, storage) = fresh("aside-discard").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+
+    let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+    assert!(
+        !storage.exist(HASH).await.unwrap(),
+        "moved away from the id"
+    );
+    assert_eq!(std::fs::read(aside.path()).unwrap(), b"x");
+    assert_eq!(
+        staging_entries(&shard).len(),
+        2,
+        "the moved file and its owner"
+    );
+    aside.discard().await.unwrap();
+
+    assert!(!storage.exist(HASH).await.unwrap());
+    assert!(staging_entries(&shard).is_empty());
+    assert!(storage.set_aside(HASH).await.unwrap().is_none());
+    assert!(staging_entries(&shard).is_empty(), "a miss leaves no claim");
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn a_file_set_aside_is_restored_unless_the_id_was_stored_again() {
+    let (tmp, storage) = fresh("aside-restore").await;
+    storage
+        .store(HASH, Bytes::from_static(b"old"))
+        .await
+        .unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+
+    let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+    assert_eq!(aside.restore().await.unwrap(), Restored::PutBack);
+    assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), "old");
+    assert!(staging_entries(&shard).is_empty());
+
+    let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+    storage
+        .store(HASH, Bytes::from_static(b"new"))
+        .await
+        .unwrap();
+    assert_eq!(aside.restore().await.unwrap(), Restored::NewerKept);
+    assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), "new");
+    assert!(staging_entries(&shard).is_empty());
+
+    let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+    drop(aside);
+    assert_eq!(
+        storage.retrieve(HASH).await.unwrap().unwrap(),
+        "new",
+        "dropped unsettled, it goes back"
+    );
+    assert!(staging_entries(&shard).is_empty());
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A put-back the shard refuses leaves the moved file for the sweep, whether restored or dropped.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_put_back_leaves_the_moved_file_for_the_sweep() {
+    if running_as_root() {
+        return;
+    }
+    let (tmp, storage) = fresh("aside-put-back-fails").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+
+    for drop_it in [false, true] {
+        let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+        let moved = aside.path().to_path_buf();
+        set_mode(&shard, 0o555);
+        if drop_it {
+            drop(aside);
+        } else {
+            assert!(aside.restore().await.is_err());
+        }
+        set_mode(&shard, 0o755);
+
+        assert_eq!(std::fs::read(&moved).unwrap(), b"x", "the moved file stays");
+        assert_eq!(staging_entries(&shard).len(), 2, "with its owner");
+        assert!(!storage.exist(HASH).await.unwrap());
+        let sweep = crate::sweep_staging(storage.root(), std::time::Duration::ZERO);
+        assert_eq!(sweep.swept, 1, "the sweep recognizes it");
+        assert!(staging_entries(&shard).is_empty());
+        storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    }
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// Only a provably absent path is replaced: a copy that cannot be opened stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_put_back_never_replaces_a_path_it_cannot_open() {
+    if running_as_root() {
+        return;
+    }
+    let (tmp, storage) = fresh("aside-put-back-unopenable").await;
+    storage
+        .store(HASH, Bytes::from_static(b"old"))
+        .await
+        .unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+    let path = resolve_file_path(storage.root(), HASH).unwrap();
+
+    for drop_it in [false, true] {
+        let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+        let moved = aside.path().to_path_buf();
+        std::fs::write(&path, b"new").unwrap();
+        set_mode(&path, 0o000);
+        if drop_it {
+            drop(aside);
+        } else {
+            let error = aside.restore().await.unwrap_err();
+            assert!(
+                matches!(&error, StorageError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+                "{error:?}"
+            );
+        }
+        set_mode(&path, 0o644);
+
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"new",
+            "the newer copy stays"
+        );
+        assert_eq!(
+            std::fs::read(&moved).unwrap(),
+            b"old",
+            "and so does the moved one"
+        );
+        assert_eq!(staging_entries(&shard).len(), 2);
+        crate::sweep_staging(storage.root(), std::time::Duration::ZERO);
+        assert!(staging_entries(&shard).is_empty());
+        std::fs::write(&path, b"old").unwrap();
+    }
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A directory where the file was stored is no newer copy: the moved file stays for the sweep.
+#[tokio::test]
+async fn a_put_back_keeps_the_moved_file_when_a_directory_took_its_path() {
+    let (tmp, storage) = fresh("aside-put-back-directory").await;
+    storage
+        .store(HASH, Bytes::from_static(b"old"))
+        .await
+        .unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+    let path = resolve_file_path(storage.root(), HASH).unwrap();
+
+    for drop_it in [false, true] {
+        let aside = storage.set_aside(HASH).await.unwrap().unwrap();
+        let moved = aside.path().to_path_buf();
+        std::fs::create_dir(&path).unwrap();
+        if drop_it {
+            drop(aside);
+        } else {
+            assert!(aside.restore().await.is_err());
+        }
+        assert!(path.is_dir(), "the directory is left alone");
+        assert_eq!(
+            std::fs::read(&moved).unwrap(),
+            b"old",
+            "the moved file stays"
+        );
+        assert_eq!(staging_entries(&shard).len(), 2, "with its owner");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&moved, &path).unwrap();
+        crate::sweep_staging(storage.root(), std::time::Duration::ZERO);
+        assert!(staging_entries(&shard).is_empty());
+    }
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A process that dies holding a file aside leaves names the staging sweep recognizes.
+#[tokio::test]
+async fn an_abandoned_file_set_aside_is_swept() {
+    let (tmp, storage) = fresh("aside-swept").await;
+    storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    let shard = shard_dir_of(&storage, HASH);
+
+    let mut aside = storage.set_aside(HASH).await.unwrap().unwrap();
+    aside.guard.take().unwrap().abandon();
+    drop(aside);
+    assert_eq!(staging_entries(&shard).len(), 2);
+
+    let sweep = crate::sweep_staging(storage.root(), std::time::Duration::ZERO);
+    assert_eq!(
+        sweep,
+        crate::StagingSweep {
+            swept: 1,
+            unowned: 0,
+            unknown: 0
+        }
+    );
+    assert!(staging_entries(&shard).is_empty());
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A stored blob that cannot be opened fails the store: nothing is renamed over it.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_stored_blob_fails_the_store_and_is_not_replaced() {
+    use std::os::unix::fs::MetadataExt as _;
+    if running_as_root() {
+        return;
+    }
+    let (tmp, storage) = fresh("holds-unreadable").await;
+    let data = Bytes::from_static(b"held by readers");
+    storage.store(HASH, data.clone()).await.unwrap();
+    let path = storage.file_path(HASH).await.unwrap().unwrap();
+    let inode = std::fs::metadata(&path).unwrap().ino();
+    let spooled = tmp.join("spooled");
+    std::fs::write(&spooled, &data).unwrap();
+
+    set_mode(&path, 0o000);
+    assert!(matches!(
+        storage.store(HASH, data.clone()).await,
+        Err(StorageError::Io(_))
+    ));
+    assert!(matches!(
+        storage.store_file(HASH, &spooled).await,
+        Err(StorageError::Io(_))
+    ));
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+    set_mode(&path, 0o644);
+    assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), data);
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// Yields `left` bytes of `inner`, then fails every read as a file another host removed does.
+struct FailAfter<R> {
+    inner: R,
+    left: usize,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for FailAfter<R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.left == 0 {
+            return std::task::Poll::Ready(Err(std::io::Error::from_raw_os_error(libc::ESTALE)));
+        }
+        let mut room = vec![0u8; self.left.min(buf.remaining())];
+        let mut part = tokio::io::ReadBuf::new(&mut room);
+        let polled = std::pin::Pin::new(&mut self.inner).poll_read(cx, &mut part);
+        if polled.is_ready() {
+            self.left -= part.filled().len();
+            buf.put_slice(part.filled());
+        }
+        polled
+    }
+}
+
+impl<R: tokio::io::AsyncSeek + Unpin> tokio::io::AsyncSeek for FailAfter<R> {
+    fn start_seek(
+        mut self: std::pin::Pin<&mut Self>,
+        position: std::io::SeekFrom,
+    ) -> std::io::Result<()> {
+        std::pin::Pin::new(&mut self.inner).start_seek(position)
+    }
+
+    fn poll_complete(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<u64>> {
+        std::pin::Pin::new(&mut self.inner).poll_complete(cx)
+    }
+}
+
+pub(crate) fn failing(blob: &[u8], left: usize) -> OpenedContent {
+    OpenedContent::from_reader(
+        FailAfter {
+            inner: std::io::Cursor::new(blob.to_vec()),
+            left,
+        },
+        blob.len() as u64,
+    )
+}
+
+/// A read that fails mid-file fails the body: the size a route announces stays the whole file,
+/// so the transfer breaks instead of ending short and complete.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_fault_mid_file_fails_the_body_never_a_short_one() {
+    let blob = vec![7u8; 200 * 1024];
+
+    let opened = failing(&blob, 70 * 1024);
+    assert_eq!(opened.size, blob.len() as u64);
+    assert!(
+        axum::body::to_bytes(opened.into_body(Bytes::new()), usize::MAX)
+            .await
+            .is_err()
+    );
+
+    let opened = failing(&blob, 70 * 1024);
+    assert_eq!(opened.size, blob.len() as u64);
+    let body = opened
+        .into_range_body(1024, blob.len() as u64 - 1)
+        .await
+        .unwrap();
+    assert!(axum::body::to_bytes(body, usize::MAX).await.is_err());
+
+    assert!(matches!(
+        failing(&blob, 16).read_range(0, 63).await,
+        Err(StorageError::Io(e)) if e.raw_os_error() == Some(libc::ESTALE)
+    ));
+}
+
+/// A file shorter than the size its open reported is an error, not a short window.
+#[tokio::test]
+async fn a_window_past_an_early_end_of_file_is_an_error() {
+    let mut opened = OpenedContent::from_reader(std::io::Cursor::new(b"0123".to_vec()), 10);
+    assert!(matches!(
+        opened.read_range(0, 9).await,
+        Err(StorageError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof
+    ));
+    assert_eq!(&opened.read_range(0, 3).await.unwrap()[..], b"0123");
+}
+
+/// The inode at `hash`'s path.
+#[cfg(unix)]
+fn inode_of(storage: &Storage, hash: &str) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(resolve_file_path(storage.root(), hash).unwrap())
+        .unwrap()
+        .ino()
+}
+
+fn refused(_: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(libc::EACCES))
+}
+
+/// A blob already stored whose age cannot be restarted fails both stores, which may be retried,
+/// and stays the same file: a replacement would cut its readers on other hosts.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_kept_blob_whose_age_cannot_be_restarted_fails_the_store_and_stays() {
+    let (tmp, mut storage) = fresh("refresh-refused").await;
+    let data = Bytes::from_static(b"read on another host");
+    storage.store(HASH, data.clone()).await.unwrap();
+    let inode = inode_of(&storage, HASH);
+    let spooled = tmp.join("spooled");
+    std::fs::write(&spooled, &data).unwrap();
+
+    storage.set_times = refused;
+    for stored in [
+        storage.store(HASH, data.clone()).await,
+        storage.store_file(HASH, &spooled).await,
+    ] {
+        let Err(StorageError::NotRefreshed(error)) = stored else {
+            panic!("{stored:?}");
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+    assert_eq!(inode_of(&storage, HASH), inode, "never renamed over");
+    storage.set_times = set_times_to_now;
+    storage.refuse_refresh(true);
+    let refused = storage.store(HASH, data.clone()).await;
+    assert!(
+        matches!(refused, Err(StorageError::NotRefreshed(_))),
+        "{refused:?}"
+    );
+    storage.refuse_refresh(false);
+    assert!(
+        wait_for_staging_cleanup(&shard_dir_of(&storage, HASH))
+            .await
+            .is_empty()
+    );
+    storage.set_times = set_times_to_now;
+    storage.store(HASH, data.clone()).await.unwrap();
+    assert_eq!(inode_of(&storage, HASH), inode);
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A copy another writer publishes while a store stages its own is kept when intact, through
+/// both stores, with links and without (`EMLINK`, as the shared mount answers); a corrupt one
+/// (another length) is replaced, and its readers are cut.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_copy_published_meanwhile_is_kept_unless_corrupt() {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let (tmp, mut storage) = fresh("publish-race").await;
+    let data = Bytes::from_static(b"the same bytes");
+    let path = resolve_file_path(storage.root(), HASH).unwrap();
+    let spooled = tmp.join("spooled");
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(&spooled, &data).unwrap();
+    for links in [true, false] {
+        if !links {
+            storage.hard_link = |_, _| Err(std::io::Error::from_raw_os_error(libc::EMLINK));
+        }
+        for (other, kept) in [(&b"the same bytes"[..], true), (&b"short"[..], false)] {
+            for from_file in [false, true] {
+                let _ = std::fs::remove_file(&path);
+                let theirs = std::sync::Arc::new(AtomicU64::new(0));
+                let (target, body, seen) = (path.clone(), other.to_vec(), theirs.clone());
+                let hook: crate::StagingHook = std::sync::Arc::new(move |step| {
+                    if step == StagingStep::Synced {
+                        std::fs::write(&target, &body).unwrap();
+                        let inode = std::fs::metadata(&target).unwrap().ino();
+                        seen.store(inode, Ordering::SeqCst);
+                    }
+                });
+                if from_file {
+                    storage.store_file_with(HASH, &spooled, hook).await.unwrap();
+                } else {
+                    storage.store_with(HASH, data.clone(), hook).await.unwrap();
+                }
+                let case = format!("links {links}, kept {kept}, from a file {from_file}");
+                let theirs = theirs.load(Ordering::SeqCst);
+                if kept {
+                    assert_eq!(inode_of(&storage, HASH), theirs, "{case}");
+                } else {
+                    assert_ne!(inode_of(&storage, HASH), theirs, "{case}");
+                    assert_eq!(std::fs::read(&path).unwrap(), data, "{case}");
+                }
+                assert!(
+                    wait_for_staging_cleanup(&shard_dir_of(&storage, HASH))
+                        .await
+                        .is_empty(),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A publication links its staging file and never replaces what took the path first; it
+/// renames only over a corrupt file, and leaves the rename to its caller where links do not work.
+#[test]
+fn a_publication_replaces_only_when_told_or_without_links() {
+    let tmp = std::env::temp_dir().join(format!("publish-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let (staging, path) = (tmp.join("staging"), tmp.join("blob"));
+    let link: fn(&Path, &Path) -> std::io::Result<()> = |a, b| std::fs::hard_link(a, b);
+    let no_link: fn(&Path, &Path) -> std::io::Result<()> =
+        |_, _| Err(std::io::Error::from_raw_os_error(libc::EPERM));
+
+    std::fs::write(&staging, b"new").unwrap();
+    assert!(matches!(
+        publish(link, &staging, &path, false),
+        Ok(Published::Linked)
+    ));
+    assert!(staging.exists(), "left for the guard");
+    std::fs::remove_file(&staging).unwrap();
+
+    std::fs::write(&staging, b"other").unwrap();
+    assert!(matches!(
+        publish(link, &staging, &path, false),
+        Ok(Published::Taken)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    assert!(matches!(
+        publish(link, &staging, &path, true),
+        Ok(Published::Renamed)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), b"other");
+
+    std::fs::write(&staging, b"no links").unwrap();
+    assert!(matches!(
+        publish(no_link, &staging, &path, false),
+        Ok(Published::Unlinkable)
+    ));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"other",
+        "left to the caller"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A re-key onto a key already stored with the same length keeps that file and removes the old
+/// key; one of another length is replaced; and a kept file whose age cannot be restarted fails
+/// the re-key with both files in place.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rekey_keeps_an_intact_file_under_the_new_key() {
+    let (tmp, mut storage) = fresh("rekey-keep").await;
+    storage
+        .store(HASH, Bytes::from_static(b"moved"))
+        .await
+        .unwrap();
+    storage
+        .store(OTHER, Bytes::from_static(b"there"))
+        .await
+        .unwrap();
+    let there = inode_of(&storage, OTHER);
+    let dst = resolve_file_path(storage.root(), OTHER).unwrap();
+    age_to_two_hours(&dst);
+
+    storage.set_times = refused;
+    assert!(storage.rekey(HASH, OTHER).await.is_err());
+    assert!(storage.exist(HASH).await.unwrap());
+    assert_eq!(inode_of(&storage, OTHER), there);
+    storage.set_times = set_times_to_now;
+
+    assert!(storage.rekey(HASH, OTHER).await.unwrap());
+    assert!(!storage.exist(HASH).await.unwrap());
+    assert_eq!(inode_of(&storage, OTHER), there, "kept");
+    assert!(age_of(&dst) < std::time::Duration::from_secs(60));
+
+    storage
+        .store(HASH, Bytes::from_static(b"longer bytes"))
+        .await
+        .unwrap();
+    let moved = inode_of(&storage, HASH);
+    assert!(storage.rekey(HASH, OTHER).await.unwrap());
+    assert_eq!(
+        inode_of(&storage, OTHER),
+        moved,
+        "a corrupt file is replaced"
+    );
+    assert_eq!(
+        storage.retrieve(OTHER).await.unwrap().unwrap(),
+        "longer bytes"
+    );
+    assert!(!storage.exist(HASH).await.unwrap());
+    assert!(
+        !storage.rekey(HASH, OTHER).await.unwrap(),
+        "nothing to move"
+    );
+
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }

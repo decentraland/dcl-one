@@ -684,6 +684,24 @@ pub(crate) fn require_mount_point(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// The uid owning `dir` when it is not `uid`. A store keeps a blob already there by restarting
+/// its age (`utimensat`), which a blob of another uid refuses, so a tree whose root another uid
+/// owns is opened with a warning: only its blobs of another uid fail a store.
+#[cfg(unix)]
+pub(crate) fn foreign_owner(dir: &Path, uid: u32) -> std::io::Result<Option<u32>> {
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata(dir)?.uid();
+    Ok((owner != uid).then_some(owner))
+}
+
+/// The uid this process runs as.
+#[cfg(unix)]
+#[allow(unsafe_code, reason = "reads the effective uid through libc")]
+pub(crate) fn effective_uid() -> u32 {
+    // SAFETY: geteuid(2) takes no arguments and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
 fn is_mount_point(canonical: &Path) -> std::io::Result<bool> {
     let Some(parent) = canonical.parent() else {
         return Ok(true);

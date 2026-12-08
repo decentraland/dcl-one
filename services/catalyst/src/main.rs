@@ -491,12 +491,12 @@ enum StorageCommand {
     /// Moves legacy player-report evidence from the content tree to the restricted tree
     /// `STORAGE_REPORT_EVIDENCE_DIR` binds (`comms::gatekeeper::reports::migrate_legacy_evidence`):
     /// copies and verifies each file, then switches its slots; reports what it would move unless
-    /// `--apply`. The old public copies stay until `storage gc` retires the ones nothing else
-    /// names. Bind the tree on every writer first, and rerun until no candidate is left.
+    /// `--apply`. One run walks every candidate once. The old public copies stay until
+    /// `storage gc` retires the ones nothing else names. Bind the tree on every writer first.
     MigrateReportEvidence {
         #[arg(long)]
         apply: bool,
-        /// Distinct evidence files per pass.
+        /// Distinct evidence files per page.
         #[arg(long, default_value_t = 500)]
         limit: i64,
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
@@ -1443,9 +1443,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         } => {
             let pool = operator_pool(&database_url).await?;
             let storage = catalyst::settings::open_storage(&storage_settings).await?;
-            let report =
-                comms::gatekeeper::reports::migrate_legacy_evidence(&pool, &storage, limit, !apply)
-                    .await?;
+            let report = comms::gatekeeper::reports::migrate_all_legacy_evidence(
+                &pool, &storage, limit, !apply,
+            )
+            .await?;
             println!("{}", serde_json::to_string(&report)?);
             Ok(())
         }

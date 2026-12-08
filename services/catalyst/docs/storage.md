@@ -30,7 +30,47 @@ The directories must not overlap: every command that opens the store
 refuses two of them that are the same or one inside the other, so a content
 route, the gateway alias or the collector cannot reach another tree's files. When
 scratch is on another filesystem than a tree, storing a spooled part copies
-it instead of hard-linking it.
+it instead of hard-linking it. Nothing else in a tree needs a hard link: a
+store, a re-key and a put-back link where they can and otherwise probe the
+path again and rename, and a
+file moved aside for re-verification goes to a staging name by rename, and
+the staging sweep removes it if its process dies. A tree may therefore sit on
+a filesystem that refuses hard links, such as Amazon S3 Files. Existence and
+age checks open the file instead of statting the path, so an NFS client's
+attribute cache cannot report a file another host removed.
+
+The content and item-files claims, mounted by the EFS CSI driver as NFS 4.2
+with `local_lock=none`, were measured from two pods on different nodes
+([ADR, Measured mount semantics](../../../docs/adr/2026-11-24-node-volume-layout.md#measured-mount-semantics)):
+
+- a rename over a target is atomic for readers on the other pod, an exclusive
+  create succeeds on one pod only, and an exclusive `flock` excludes the other
+  pod and is released when its holder dies;
+- hard links are refused (`EMLINK`), file and directory `fsync` succeed, and a
+  file staged, synced and renamed on one pod reads on the other with a
+  matching checksum;
+- a delete or attribute change is seen by the other pod's first check, which
+  ran up to about 4 s later, so a shorter cache is not ruled out;
+- a descriptor on a file another pod deletes fails its next read with
+  `ESTALE`; only the client that unlinks a file it holds open keeps reading
+  it.
+
+So an open descriptor does not protect a read from a delete on another pod,
+nor from a rename of a new file over the path (measured: the read fails with
+`ESTALE`; setting the file's times by path does not disturb it). A store
+keeps a blob already stored with the same length in place and sets its
+modification time; it fails, and may be retried, when it cannot open the
+stored blob or set its time, rather than replace it. A store that could not
+set the time fails as `StorageError::NotRefreshed`, which every route that
+stores answers with 503 and `Retry-After: 5` (`REFRESH_RETRY_AFTER_SECS`):
+the content deploy and partial upload routes answer their own 503 with
+`Retry-After` for any store failure, and peer sync records it as a failed
+deployment it retries. Only a file of another
+length is replaced, and its readers are cut. Where links work a new blob is
+published by `link(2)`, which never replaces a copy another writer stored
+meanwhile; where they do not (`EMLINK` on these claims) the path is probed
+again right before the rename. A window read that ends before the
+file's size is an error, never a short answer.
 
 ## Commands that open the store
 
@@ -55,8 +95,10 @@ it opens the same trees.
    writes nothing without `--apply`. With `--apply` it copies each attachment
    still in the content tree, checks that the copy hashes to the recorded CID,
    and only then switches the rows naming it to the restricted tree, under the
-   store lock. A missing, withheld or mismatched file stays where it is.
-   Repeat until `candidates` is 0.
+   store lock. A missing, withheld or mismatched file stays where it is. One
+   run walks every candidate once; when `candidates` equals `missing` plus
+   `mismatched`, only files that cannot move are left, and the warnings name
+   them.
 3. Run `catalyst storage gc` without `--delete` and check that it would remove
    only the old public copies. Then run it with `--delete`. A copy that a
    public record also names, such as a poster with the same bytes, stays in
@@ -80,6 +122,13 @@ They bind directories and nothing else:
   `STORAGE_ROOT_FOLDER`'s are. Verify the backing mounts before enabling writes.
 - These settings bind content, item files and upload scratch. They do not
   configure other durable stores or establish recovery guarantees.
+- Every process that writes a tree runs as the uid that owns its blobs. A store keeps
+  a blob already there and restarts its age (`utimensat`), which a blob of
+  another uid refuses, so that store answers 503 until the blob's ownership is
+  repaired. A tree whose root another uid owns opens with a startup warning
+  naming the root, its owner and the process uid. The container
+  image runs as uid 1000, and an S3 Files access point that sets
+  `posixUser` makes every file written through it that uid's.
 - A gateway serving `/contents` from disk must mount the directory
   `STORAGE_CONTENT_DIR` names. Use `GATEWAY_CONTENT_DIR` on gateway versions
   supporting it; otherwise expose the tree as `<GATEWAY_STORAGE_ROOT>/contents`
@@ -93,15 +142,61 @@ its content copy; an evidence row keeps the copy in its recorded tree. Missing
 catalog columns refuse deletion. The periodic destination-staging sweep visits
 every bound CID tree.
 
-Before returning an internal gateway redirect, a content route records a
-database pin that retains the file for at least 60 seconds. Scheduled and
-immediate reference-based deletion honor the pin. If the pin cannot be
-recorded within one second, the route sends the file through its open handle.
-A gateway that first opens the path after the promised window can receive a
-missing-file response. The pin does not promise indefinite reopening.
+`POST /worlds-content-server/gc` deletes unless `dry_run=true`;
+`catalyst storage gc` only reports unless `--delete`. A candidate whose age
+cannot be read, during the walk or again under the store lock, is kept and
+counted as `failed`, and the pass goes on to the other candidates; a run with
+a non-zero `failed` is not a clean pass.
+
+A blob stays stored for the whole transfer that serves it. On the shared
+trees a delete by another pod fails the next read of a descriptor already
+open (`ESTALE`), so the content blob routes and the Builder's file route hold
+a database pin that scheduled and immediate reference-based deletion honor:
+
+- A body of at most 256 KiB, whole or ranged, is read into memory before the
+  response starts and needs no pin.
+- A larger body the node streams itself holds a stream pin from before its
+  first byte until the body ends or the client drops it. The node renews the
+  pin every 60 seconds; a pin whose process died expires within 5 minutes.
+- A whole-file GET behind the gateway alias is handed to nginx under a pin
+  sized for the transfer: 60 seconds plus the file's size at 64 KiB/s. A file
+  that would need more than 1 hour (about 221 MiB) is not handed over; the
+  node streams it under a stream pin.
+
+If no pin can be recorded for a body over 256 KiB within 5 seconds, the route
+answers 503 and streams nothing; a smaller file is served from memory. If the
+pin's check finds the file already deleted, the route answers 404. A deletion
+waiting for in-flight writes does not hold pins back: it tries for its lock
+and never queues for it, and under steady writes it defers. `catalyst serve`
+refuses to start on a database whose sessions are read-only (a standby, or
+`default_transaction_read_only` set), since it could record no pin.
+
+These transfers can still be cut part way:
+
+- a gateway transfer slower than 64 KiB/s on average that is still running
+  when its pin expires (the pin lives twice its window);
+- a body from a pod that could not reach the database to renew its pin for
+  more than 105 seconds, while another pod deleted the blob;
+- a gateway that first opens the path after its window;
+- a read of a blob found corrupt (another length than the one being stored),
+  which a store replaces.
+
+A cut transfer is of a blob nothing references any more, or of a corrupt one. The client receives
+fewer bytes than `Content-Length` announced, never a short complete response.
+`storage_stream_pin_lapses_total` counts stream pins that were not renewed in
+time. `storage_body_cuts_total{reason}` counts bodies the node streamed that
+ended before their last byte (`estale`, `not_found`, `other`), and the node
+logs each one with its namespace, CID, bytes sent and expected and the read
+error; a body the client drops is not counted, and a gateway transfer is not
+seen.
 
 Run `catalyst schema migrate` before starting the new binary. The additive
-object pass creates `ops.blob_handoff_pins`; no database reset is required.
+object pass creates `ops.blob_handoff_pins` with fillfactor 70; no database
+reset is required. A database that already holds the table keeps its
+fillfactor until an operator runs
+`ALTER TABLE ops.blob_handoff_pins SET (fillfactor = 70);`, which locks out no
+reader or writer and rewrites nothing (`DATABASE.md` "Blob handoff pins
+workload").
 Disable destructive collection during the upgrade until every process that
 can delete files honors the new pins. An older process does not read them.
 

@@ -842,11 +842,11 @@ async fn stage_batch_on(
 
     for file in &to_store {
         if let Err(e) = state.storage.store_file(&file.hash, &file.path).await {
-            return Err(internal(format!(
-                "partial upload: failed to persist deployment content {}: {e}",
-                file.hash
-            ))
-            .into_response());
+            return Err(super::deploy::store_failed(
+                "partial upload: failed to persist deployment content",
+                &file.hash,
+                e,
+            ));
         }
     }
     let hashes: Vec<String> = to_store.iter().map(|f| f.hash.clone()).collect();

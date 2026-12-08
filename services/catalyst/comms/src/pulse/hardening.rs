@@ -302,12 +302,15 @@ impl ReplayJournalFile {
     /// directory must already exist, and a missing journal is refused unless `continuity` asks
     /// to initialize it, which writes `initial_floor_ms` as its first record. A retained journal
     /// without a floor record is refused too, because every journal Pulse writes starts with one.
+    /// A last line without its newline is a batch a crash interrupted before its sync, so no
+    /// handshake waited on it: it is left out, and every complete line must parse. The file is
+    /// not edited here; the startup compaction rewrites it without that line.
     fn open(
         path: impl AsRef<std::path::Path>,
         continuity: ReplayContinuity,
         initial_floor_ms: i64,
     ) -> std::io::Result<(Self, ReplayEntries, i64)> {
-        use std::io::BufRead as _;
+        use std::io::Read as _;
 
         let path = path.as_ref().to_path_buf();
         let retained = continuity != ReplayContinuity::Standalone;
@@ -340,17 +343,35 @@ impl ReplayJournalFile {
                 "initialized the retained Pulse replay journal; handshakes signed at or before its floor are refused"
             );
         }
-        let readable = std::fs::OpenOptions::new()
+        let mut readable = std::fs::OpenOptions::new()
             .create(!retained)
             .read(true)
             .append(true)
             .open(&path)?;
         Self::sync_parent(&path)?;
+        let mut bytes = Vec::new();
+        readable.read_to_end(&mut bytes)?;
+        let complete = bytes
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |end| end + 1);
+        if complete < bytes.len() {
+            tracing::warn!(
+                torn_bytes = bytes.len() - complete,
+                "ignoring an unfinished last replay-journal line"
+            );
+            bytes.truncate(complete);
+        }
+        let text = String::from_utf8(bytes).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the replay journal is not valid UTF-8",
+            )
+        })?;
         let mut seen = std::collections::HashMap::new();
         let mut forgotten_through_ms = i64::MIN;
         let mut has_floor = false;
-        for line in std::io::BufReader::new(&readable).lines() {
-            let line = line?;
+        for line in text.lines() {
             if line.is_empty() {
                 continue;
             }
@@ -1796,6 +1817,56 @@ mod tests {
         let path = ReplayPath::new("malformed");
         std::fs::write(&path.0, b"not a replay record\n").unwrap();
         assert!(HandshakeReplayPolicy::durable(true, SKEW, 4, &path.0, SIGNED).is_err());
+        // A refused journal is left as found, its unfinished last line included.
+        let torn = b"not a replay record\nS\t17000";
+        std::fs::write(&path.0, torn).unwrap();
+        assert!(HandshakeReplayPolicy::durable(true, SKEW, 4, &path.0, SIGNED).is_err());
+        assert_eq!(std::fs::read(&path.0).unwrap(), torn);
+    }
+
+    /// A crash mid-append leaves a last line without its newline: startup cuts it off instead of
+    /// refusing, keeps every complete record, and later appends start on a line of their own.
+    #[test]
+    fn a_torn_last_journal_line_is_cut_off_at_startup() {
+        use std::io::Write as _;
+
+        let path = ReplayPath::new("torn");
+        let signed = SIGNED + 1;
+        {
+            let mut first = HandshakeReplayPolicy::durable(true, SKEW, 4, &path.0, SIGNED).unwrap();
+            assert_eq!(
+                first.try_admit(SIGNED, None, "0xabc", &signed.to_string()),
+                Ok(())
+            );
+        }
+        let mut journal = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path.0)
+            .unwrap();
+        journal.write_all(b"S\t17000").unwrap();
+        drop(journal);
+        let complete = {
+            let mut restarted =
+                HandshakeReplayPolicy::durable_after_restart(true, SKEW, 4, &path.0, SIGNED)
+                    .unwrap();
+            assert_eq!(
+                restarted.try_admit(SIGNED, None, "0xabc", &signed.to_string()),
+                Err(ReplayRejection::Duplicate)
+            );
+            assert_eq!(
+                restarted.try_admit(SIGNED, None, "0xdef", &signed.to_string()),
+                Ok(())
+            );
+            std::fs::read_to_string(&path.0).unwrap()
+        };
+        assert!(!complete.contains("S\t17000\n"), "{complete:?}");
+        assert!(complete.ends_with('\n'), "{complete:?}");
+        let mut again =
+            HandshakeReplayPolicy::durable_after_restart(true, SKEW, 4, &path.0, SIGNED).unwrap();
+        assert_eq!(
+            again.try_admit(SIGNED, None, "0xdef", &signed.to_string()),
+            Err(ReplayRejection::Duplicate)
+        );
     }
 
     #[test]

@@ -5,7 +5,8 @@
 //! [`GeneratorWorkVolume::verify`] refuses unless `/proc/self/mountinfo` and
 //! `statx` show the trusted work root on its own block-backed ext4 or xfs
 //! filesystem, distinct by mount and by device from every protected upload or
-//! cache directory. A different device number alone is not enough: overlay,
+//! cache directory, which must itself be on a block-backed ext4 or xfs
+//! filesystem or an NFS share (such as S3 Files). A different device number alone is not enough: overlay,
 //! tmpfs and btrfs subvolumes report their own device while sharing capacity,
 //! and a bind mount reports the device it aliases. The check proves separation
 //! as the kernel sees it; that the work filesystem is a fixed-size volume of
@@ -234,6 +235,7 @@ mod imp {
     /// Filesystems that live on one block device, so a different device
     /// number means different backing capacity.
     const BLOCK_BACKED: &[&str] = &["ext4", "xfs"];
+    const NETWORK_SHARES: &[&str] = &["nfs", "nfs4"];
 
     /// A trusted work root verified to be its own filesystem.
     #[derive(Debug)]
@@ -251,7 +253,8 @@ mod imp {
 
     impl GeneratorWorkVolume {
         /// Verifies that `work_root` is on a block-backed ext4 or xfs
-        /// filesystem apart from every directory in `protected`.
+        /// filesystem apart from every directory in `protected`, each on a
+        /// block-backed ext4 or xfs filesystem or an NFS share.
         pub fn verify(work_root: &Path, protected: &[&Path]) -> Result<Self, GeneratorWorkError> {
             if protected.is_empty() {
                 return Err(GeneratorWorkError::Unverified {
@@ -266,9 +269,9 @@ mod imp {
                     path: work_root.to_path_buf(),
                     reason,
                 })?;
-            let work = observe(work_root, &mounts)?;
+            let work = block_backed(observe(work_root, &mounts)?)?;
             for path in protected {
-                separation(&work, &observe(path, &mounts)?)?;
+                separation(&work, &protected_kind(observe(path, &mounts)?)?)?;
             }
             Ok(Self {
                 mount_id: work.mount.id,
@@ -660,22 +663,42 @@ mod imp {
                 ),
             ));
         }
+        Ok(Observed {
+            path,
+            mount: mount.clone(),
+        })
+    }
+
+    /// The work root's own filesystem must be a block-backed ext4 or xfs:
+    /// overlay, tmpfs and btrfs subvolumes report a device of their own while
+    /// sharing capacity, so only then do distinct devices prove separation.
+    fn block_backed(work: Observed) -> Result<Observed, GeneratorWorkError> {
+        let mount = &work.mount;
         if !BLOCK_BACKED.contains(&mount.fstype.as_str()) || !mount.source.starts_with("/dev/") {
-            return Err(unverified(
-                path,
-                format!(
+            return Err(GeneratorWorkError::Unverified {
+                reason: format!(
                     "{} is {} from {}, not a block-backed {}",
                     mount.mount_point.display(),
                     mount.fstype,
                     mount.source,
                     BLOCK_BACKED.join(" or ")
                 ),
-            ));
+                path: work.path,
+            });
         }
-        Ok(Observed {
-            path,
-            mount: mount.clone(),
-        })
+        Ok(work)
+    }
+
+    /// Filesystems a protected directory may be on: a block-backed ext4 or
+    /// xfs, whose device the work root's differs from, or an NFS share, which
+    /// the block-backed work root can never be. Overlay, tmpfs and btrfs
+    /// report devices of their own while sharing capacity, so they prove
+    /// nothing and are refused.
+    fn protected_kind(protected: Observed) -> Result<Observed, GeneratorWorkError> {
+        if NETWORK_SHARES.contains(&protected.mount.fstype.as_str()) {
+            return Ok(protected);
+        }
+        block_backed(protected)
     }
 
     fn separation(work: &Observed, protected: &Observed) -> Result<(), GeneratorWorkError> {
@@ -971,8 +994,8 @@ mod imp {
             #[allow(unsafe_code, reason = "closes the simulated descriptor")]
             // SAFETY: `fd` is still owned by this test.
             let _ = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+            // The shell's wording differs (dash refuses a descriptor above 9 as a syntax error).
             assert!(!out.status.success());
-            assert!(String::from_utf8_lossy(&out.stderr).contains("Bad file descriptor"));
             assert_eq!(fs::read_to_string(&path).expect("file"), "");
         }
 
@@ -1033,6 +1056,7 @@ mod imp {
 33 22 0:50 / /local/overlay rw - overlay overlay rw,lowerdir=/a,upperdir=/b,workdir=/c
 34 22 0:51 / /local/tmp rw - tmpfs tmpfs rw
 35 22 0:52 / /local/sub\\040vol rw - btrfs /dev/nvme3n1 rw
+36 22 0:53 / /shared/content rw,relatime - nfs4 127.0.0.1:/ rw
 ";
 
         fn observed(mounts: &[MountEntry], id: u64) -> Result<Observed, GeneratorWorkError> {
@@ -1043,11 +1067,25 @@ mod imp {
         #[test]
         fn mount_separation_needs_distinct_block_filesystems() {
             let mounts = parse_mountinfo(MOUNTINFO).expect("parse");
-            assert_eq!(mounts.len(), 7);
+            assert_eq!(mounts.len(), 8);
             assert_eq!(mounts[6].mount_point, Path::new("/local/sub vol"));
-            let work = observed(&mounts, 30).expect("work");
+            let work = block_backed(observed(&mounts, 30).expect("work")).expect("block");
             let uploads = observed(&mounts, 31).expect("uploads");
             assert!(separation(&work, &uploads).is_ok());
+            // A protected directory on a network share only needs its own mount.
+            let shared = protected_kind(observed(&mounts, 36).expect("shared")).expect("nfs");
+            assert!(separation(&work, &shared).is_ok());
+            assert!(matches!(
+                block_backed(shared),
+                Err(GeneratorWorkError::Unverified { .. })
+            ));
+            // Overlay, tmpfs and btrfs prove no separation on either side.
+            for id in [33, 34, 35] {
+                assert!(matches!(
+                    protected_kind(observed(&mounts, id).expect("observed")),
+                    Err(GeneratorWorkError::Unverified { .. })
+                ));
+            }
             // A bind mount of the upload filesystem has its own mount ID.
             let alias = observed(&mounts, 32).expect("alias");
             assert!(matches!(
@@ -1061,7 +1099,7 @@ mod imp {
             // Their own device numbers do not prove separate capacity.
             for id in [33, 34, 35] {
                 assert!(matches!(
-                    observed(&mounts, id),
+                    block_backed(observed(&mounts, id).expect("observed")),
                     Err(GeneratorWorkError::Unverified { .. })
                 ));
             }

@@ -2078,8 +2078,8 @@ async fn reclaim_expired(
                         crate::series::partial_cleanup_failures("storage", done.failed);
                     }
                 }
-                // Deploys kept the store lock busy: waiting again would queue them behind
-                // another exclusive request, so the run stops and the next one retries.
+                // Deploys kept the store lock busy past the wait: the run stops and the next
+                // one retries, the expired uploads' quotas taken until then.
                 Err(gc::GcError::LockTimeout) => {
                     tracing::info!(
                         uploads = held,

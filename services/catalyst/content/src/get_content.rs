@@ -92,29 +92,90 @@ pub(crate) fn x_accel_redirect_path(base: Option<&str>, hash: &str) -> Option<St
     Some(format!("{base}/{shard}/{hash}"))
 }
 
-/// Whether `key`'s path may be handed to the gateway: a handoff pin keeps the file stored for at
-/// least [`HANDOFF_WINDOW`](crate::storage::gc::handoff::HANDOFF_WINDOW) after this call
-/// ([`HandoffPins::pin`](crate::storage::gc::handoff::HandoffPins::pin)), longer than nginx takes
-/// to open an `X-Accel-Redirect` target. `false` when the file is gone by the pin's re-check or
-/// no pin could be taken in time: the caller then serves the descriptor it holds, which an
-/// unlink does not affect.
-pub(crate) async fn hand_off(state: &ContentState, key: &str) -> bool {
-    let reason = match state
-        .handoff_pins
-        .pin(&state.pool, &state.storage, key)
-        .await
-    {
-        Ok(true) => return true,
-        Ok(false) => "gone",
-        Err(error) => {
-            tracing::debug!(key, %error, "no handoff pin; serving the open file");
-            "unavailable"
-        }
+/// Whether the path of `key`, a file of `size` bytes, may be handed to the gateway: a pin keeps
+/// the file stored for [`handoff_window`](crate::storage::gc::handoff::handoff_window), the time
+/// nginx takes to open an `X-Accel-Redirect` target and send it at the slowest rate the window
+/// is sized for. [`Handoff::Gone`] when the pin's re-check finds the file unlinked.
+/// [`Handoff::Direct`] when the application serves the body itself ([`blob_body`]): a file too
+/// large for a window, or one small enough to need no pin when none was taken.
+/// [`Handoff::Refused`] when no pin was taken for a larger one, which is not served without.
+pub(crate) async fn hand_off(state: &ContentState, key: &str, size: u64) -> Handoff {
+    use crate::storage::gc::handoff::{INLINE_LIMIT, handoff_window};
+
+    let inline = size <= INLINE_LIMIT;
+    let (reason, answer) = match handoff_window(size) {
+        None => ("long", Handoff::Direct),
+        Some(window) => match state
+            .handoff_pins
+            .pin(&state.pool, &state.storage, key, window, inline)
+            .await
+        {
+            Ok(true) => return Handoff::Pinned,
+            Ok(false) => ("gone", Handoff::Gone),
+            Err(error) if inline => {
+                tracing::debug!(key, %error, "no handoff pin; serving the file from memory");
+                ("unavailable", Handoff::Direct)
+            }
+            Err(error) => {
+                tracing::warn!(key, %error, "no handoff pin; the file is not served");
+                ("refused", Handoff::Refused)
+            }
+        },
     };
     crate::metrics::HANDOFF_FALLBACKS
         .handle([reason])
         .increment(1);
-    false
+    answer
+}
+
+/// [`hand_off`]'s answer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Handoff {
+    Pinned,
+    Gone,
+    Direct,
+    Refused,
+}
+
+/// What a blob route answers when no pin keeps the file it would stream.
+pub(crate) fn unpinned() -> AppError {
+    AppError::ServiceUnavailable("the file cannot be served right now; retry".into())
+}
+
+/// The body of `key` served by the application: `range`, or the whole file after `consumed`
+/// ([`HandoffPins::body`](crate::storage::gc::handoff::HandoffPins::body)). Read whole when
+/// small, else streamed under a pin that lives as long as the body, so no unlink cuts it.
+/// `None` when the file is gone; 503 when no pin could be taken.
+pub(crate) async fn blob_body(
+    state: &ContentState,
+    key: &str,
+    opened: crate::storage::OpenedContent,
+    consumed: Bytes,
+    range: Option<(u64, u64)>,
+) -> AppResult<Option<Body>> {
+    use crate::storage::gc::{GcError, handoff::Served};
+
+    match state
+        .handoff_pins
+        .body(&state.pool, &state.storage, key, opened, consumed, range)
+        .await
+    {
+        Ok(Served::Body(body)) => Ok(Some(body)),
+        Ok(Served::Gone) => {
+            crate::metrics::HANDOFF_FALLBACKS
+                .handle(["gone"])
+                .increment(1);
+            Ok(None)
+        }
+        Err(GcError::Store(error)) => Err(error.into()),
+        Err(error) => {
+            tracing::warn!(key, %error, "no stream pin; the file is not served");
+            crate::metrics::HANDOFF_FALLBACKS
+                .handle(["refused"])
+                .increment(1);
+            Err(unpinned())
+        }
+    }
 }
 
 fn missing(hash: &str) -> AppError {
@@ -149,9 +210,8 @@ struct Mount {
 /// (services/catalyst/docs/worlds-compatibility.md): a type a browser opens as a document
 /// ([`inert`]) is `application/octet-stream`, since this mount shares the node's origin; and
 /// a head that opens a JSON object or array is `application/json`. A storage fault while sniffing
-/// answers `application/octet-stream`, as upstream's catch does, and no head, so a HEAD or ranged
-/// GET answers without reading the file again. Content is immutable by key, so an answer is kept
-/// and later reads of the file skip the sniff.
+/// is an error and is not kept: a guessed type never goes out with the key's immutable caching.
+/// Content is immutable by key, so an answer is kept and later reads of the file skip the sniff.
 async fn worlds_content_type(
     state: &ContentState,
     key: &str,
@@ -164,13 +224,7 @@ async fn worlds_content_type(
         return Ok((mime, Some(Bytes::new())));
     }
     let mut window = Window::new(opened, end);
-    let detected = match file_type(&mut window).await {
-        Ok(detected) => detected,
-        Err(error) => {
-            tracing::warn!(key, %error, "worlds content sniff failed; answering octet-stream");
-            return Ok(("application/octet-stream", None));
-        }
-    };
+    let detected = file_type(&mut window).await?;
     let head = window.into_head().await?;
     let mime = match detected {
         Some(mime) => inert(mime),
@@ -332,7 +386,9 @@ async fn serve(
             let body = if method == Method::HEAD {
                 Body::empty()
             } else {
-                opened.into_range_body(start, end).await?
+                blob_body(&state, &key, opened, Bytes::new(), Some((start, end)))
+                    .await?
+                    .ok_or_else(|| missing(&hash_id))?
             };
 
             let content_len = end - start + 1;
@@ -382,31 +438,34 @@ async fn serve(
     }
 
     if let Some(accel) = accel {
-        if hand_off(&state, &key).await {
-            base_headers.retain(|(n, _)| *n != "Content-Length");
-            let mut response = (StatusCode::OK, Body::empty()).into_response();
-            apply_headers(&mut response, &base_headers);
-            apply_headers(
-                &mut response,
-                &[
-                    ("X-Accel-Redirect", accel),
-                    ("Content-Length", "0".to_string()),
-                ],
-            );
-            return Ok(response);
+        match hand_off(&state, &key, total).await {
+            Handoff::Gone => return Err(missing(&hash_id)),
+            Handoff::Refused => return Err(unpinned()),
+            Handoff::Pinned => {
+                base_headers.retain(|(n, _)| *n != "Content-Length");
+                let mut response = (StatusCode::OK, Body::empty()).into_response();
+                apply_headers(&mut response, &base_headers);
+                apply_headers(
+                    &mut response,
+                    &[
+                        ("X-Accel-Redirect", accel),
+                        ("Content-Length", "0".to_string()),
+                    ],
+                );
+                return Ok(response);
+            }
+            // The sniff kept no head: the body starts at the file's first byte.
+            Handoff::Direct => head = Some(Bytes::new()),
         }
-        // The sniff left the reader where it stopped and kept no head.
-        head = None;
     }
 
-    // After a failed sniff the reader may be anywhere: replay the body from its start.
-    let head = match head {
-        Some(head) => head,
-        None => opened.read_range(0, SAMPLE - 1).await?,
-    };
+    // The worlds mount's sniff keeps no head either.
+    let body = blob_body(&state, &key, opened, head.unwrap_or_default(), None)
+        .await?
+        .ok_or_else(|| missing(&hash_id))?;
     let mut response = Response::builder()
         .status(StatusCode::OK)
-        .body(opened.into_body(head))
+        .body(body)
         .expect("a constant status always builds a response");
     apply_headers(&mut response, &base_headers);
     Ok(response)
@@ -604,6 +663,49 @@ mod tests {
         node.state.denylist.add(TEST_CID);
         let err = get(&node, Method::GET, None, None).await.unwrap_err();
         assert_eq!(err.into_response().status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A reader whose every read fails as a file another host removed does.
+    struct Stale;
+
+    impl tokio::io::AsyncRead for Stale {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::Error::from_raw_os_error(libc::ESTALE)))
+        }
+    }
+
+    impl tokio::io::AsyncSeek for Stale {
+        fn start_seek(self: std::pin::Pin<&mut Self>, _: std::io::SeekFrom) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn poll_complete(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<u64>> {
+            std::task::Poll::Ready(Ok(0))
+        }
+    }
+
+    /// A storage fault while the worlds mount sniffs is an error, for a HEAD as for a GET or a
+    /// range, and keeps no type: no guessed type is answered as the key's immutable one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worlds_sniff_fault_is_an_error_and_keeps_no_type() {
+        let node = TestNode::without_db("worlds-sniff-fault").await;
+        for (end, ranged) in [(4096, false), (SAMPLE, true)] {
+            let mut opened = OpenedContent::from_reader(Stale, 4096);
+            assert!(
+                worlds_content_type(&node.state, TEST_CID, &mut opened, end, ranged)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(node.state.worlds_sniffed.lock().is_empty());
     }
 
     fn header(resp: &Response, name: &str) -> Option<String> {
@@ -1190,10 +1292,11 @@ mod tests {
         );
     }
 
-    /// Without a database the redirect would hand over a path nothing protects: the open
-    /// descriptor serves the body instead, and the fallback is counted.
+    /// Without a database no pin can be taken: a body within the inline limit is read whole and
+    /// served by the application, and a larger one is refused, behind the gateway or not,
+    /// whole or ranged. Both are counted.
     #[tokio::test]
-    async fn without_a_pin_the_open_file_serves_the_body() {
+    async fn without_a_pin_only_a_body_read_whole_is_served() {
         let node = TestNode::without_db_settings("content-accel-nopin", accel_settings()).await;
         let recorder = crate::series::test_support::recorder();
         let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
@@ -1215,14 +1318,78 @@ mod tests {
         assert!(header(&resp, "x-accel-redirect").is_none());
         assert_eq!(header(&resp, "content-type").unwrap(), "image/gif");
         assert_eq!(body_of(resp).await, gif);
-        assert_eq!(
+
+        let large = Bytes::from(vec![5u8; 300 * 1024]);
+        let large_key = dcl_auth::hash_bytes_v1(&large);
+        node.store(&large_key, large.clone()).await;
+        let direct = TestNode::without_db("content-nopin").await;
+        direct.store(&large_key, large.clone()).await;
+        for (node, range) in [
+            (&node, None),
+            (&node, Some("bytes=0-299999")),
+            (&direct, None),
+        ] {
+            let refused = get_hash(node, &large_key, Method::GET, None, range).await;
+            assert!(
+                matches!(refused, Err(AppError::ServiceUnavailable(_))),
+                "{refused:?}"
+            );
+        }
+        // A window within the limit is read whole, whatever the file's size.
+        let resp = get_hash(&node, &large_key, Method::GET, None, Some("bytes=10-19"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(body_of(resp).await, large.slice(10..20));
+        let resp = get_hash(&node, &large_key, Method::HEAD, None, None)
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let counted = |reason| {
             crate::series::test_support::sample(
                 &recorder.handle().render(),
                 "content_handoff_pin_fallbacks_total",
-                &[("reason", "unavailable")]
-            ),
-            Some(2.0)
-        );
+                &[("reason", reason)],
+            )
+        };
+        assert_eq!(counted("unavailable"), Some(2.0));
+        assert_eq!(counted("refused"), Some(3.0));
+    }
+
+    /// A file too large for a handoff window is not handed over: the application streams it
+    /// under a pin of its own, which a collection meanwhile honours.
+    #[tokio::test]
+    async fn a_file_past_the_longest_window_is_streamed_under_a_pin() {
+        use crate::storage::gc::handoff::{HANDOFF_MAX_WINDOW, HANDOFF_MIN_RATE};
+        let Some(node) = accel_node("content-accel-long").await else {
+            return;
+        };
+        let past = HANDOFF_MAX_WINDOW.as_secs() * HANDOFF_MIN_RATE;
+        assert_eq!(hand_off(&node.state, TEST_CID, past).await, Handoff::Direct);
+        assert!(pin_expiry(&node, TEST_CID).await.is_none());
+
+        // A ranged GET is never handed over either.
+        let blob = Bytes::from(vec![9u8; 600 * 1024]);
+        let key = dcl_auth::hash_bytes_v1(&blob);
+        node.store(&key, blob.clone()).await;
+        let resp = get_hash(&node, &key, Method::GET, None, Some("bytes=1-"))
+            .await
+            .unwrap();
+        assert!(header(&resp, "x-accel-redirect").is_none());
+        assert_eq!(node.state.handoff_pins.streaming(), 1);
+        let options = crate::storage::gc::GcOptions {
+            dry_run: false,
+            min_age: std::time::Duration::ZERO,
+            allow_empty_reference_set: true,
+        };
+        let report =
+            crate::storage::gc::collect(&node.state.pool, &node.state.storage, &[], options)
+                .await
+                .unwrap();
+        assert_eq!(report.removed, 0, "{report:?}");
+        assert_eq!(body_of(resp).await, blob.slice(1..));
+        assert_eq!(node.state.handoff_pins.streaming(), 0);
     }
 
     #[tokio::test]
@@ -1475,7 +1642,19 @@ mod tests {
         // Room for a full scan window after every entry.
         blob.resize(blob.len() + 512 * 1024, 0);
         let blob = Bytes::from(blob);
-        let node = TestNode::without_db("content-zip-descriptors").await;
+        // The body is over the inline limit, so its stream needs a database for its pin.
+        let node = match crate::db::scratch::isolated_pool(2).await {
+            Some(pool) => {
+                TestNode::with_pool_settings(
+                    "content-zip-descriptors",
+                    pool,
+                    crate::Settings::for_tests(),
+                )
+                .await
+            }
+            None => TestNode::without_db("content-zip-descriptors").await,
+        };
+        let pinned = std::env::var_os("CATALYST_TEST_DATABASE_URL").is_some();
         node.store(TEST_CID, blob.clone()).await;
 
         let mut opened = node.state.storage.open(TEST_CID).await.unwrap().unwrap();
@@ -1484,6 +1663,9 @@ mod tests {
         let fetched = crate::file_type::Source::fetched(&window);
         assert!(fetched < 1 << 20, "fetched {fetched} bytes");
 
+        if !pinned {
+            return;
+        }
         let resp = get(&node, Method::GET, Some(""), None).await.unwrap();
         assert_eq!(header(&resp, "content-type").unwrap(), "application/zip");
         assert_eq!(body_of(resp).await, blob);

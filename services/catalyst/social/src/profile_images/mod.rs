@@ -200,7 +200,7 @@ impl Settings {
                     (godot_bin, Some(work_root))
                 }
             };
-            let workdir_root = non_empty(&raw.render_workdir)
+            let mut workdir_root = non_empty(&raw.render_workdir)
                 .unwrap_or_else(|| format!("{cache_dir}/.render-tmp"));
             let confined = if let Some(protected) = &raw.confine {
                 anyhow::ensure!(
@@ -215,6 +215,14 @@ impl Settings {
                     std::path::Path::new(&workdir_root).is_absolute(),
                     "PROFILE_IMAGES_RENDER_WORKDIR must be absolute in strict mode"
                 );
+                // Jobs must be canonical children of the root confinement verifies.
+                workdir_root = std::fs::canonicalize(&workdir_root)
+                    .with_context(|| {
+                        format!("resolving PROFILE_IMAGES_RENDER_WORKDIR {workdir_root}")
+                    })?
+                    .to_str()
+                    .context("PROFILE_IMAGES_RENDER_WORKDIR must be valid UTF-8")?
+                    .to_string();
                 let mut protected = protected.clone();
                 protected.push(PathBuf::from(&cache_dir));
                 Some(std::sync::Arc::new(

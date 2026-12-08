@@ -45,6 +45,9 @@ use super::{Namespace, Storage, StorageError};
 
 pub mod handoff;
 
+#[cfg(test)]
+mod batch_tests;
+
 pub const MIN_ORPHAN_AGE: Duration = Duration::from_secs(3600);
 
 /// Advisory lock key shared by publishes (shared) and unlink batches (exclusive).
@@ -153,25 +156,76 @@ pub async fn lock_store_exclusive_uncounted(
     timeout: Duration,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, GcError> {
     let mut tx = pool.begin().await?;
+    lock_store_exclusive_on(&mut tx, timeout).await?;
+    Ok(tx)
+}
+
+/// The first pause between two tries of [`lock_store_exclusive_on`]; it doubles up to
+/// [`EXCLUSIVE_RETRY_MAX`].
+const EXCLUSIVE_RETRY: Duration = Duration::from_millis(10);
+
+/// The longest pause between two tries of [`lock_store_exclusive_on`].
+const EXCLUSIVE_RETRY_MAX: Duration = Duration::from_millis(50);
+
+/// The statement [`lock_store_exclusive_on`] tries; [`exclusive_store_lock_tries`] finds it.
+const TRY_EXCLUSIVE: &str = "SELECT pg_try_advisory_xact_lock($1) AS store_exclusive";
+
+/// [`lock_store_exclusive_within`] in the caller's transaction, for a batch that must take
+/// another lock first (the order its writers take them in). Not counted in
+/// [`LOCK_WRITER_TIMEOUTS`]. The lock is tried, never queued for: a queued exclusive request
+/// would hold every later shared one (a pin, a writer) behind it while a writer already holds
+/// the shared side. Under steady shared traffic the caller gives up after `timeout` and defers.
+pub async fn lock_store_exclusive_on(
+    conn: &mut sqlx::PgConnection,
+    timeout: Duration,
+) -> Result<(), GcError> {
     // The batch unlinks files with the transaction idle: exempt it from the pool's idle timeout.
+    // `lock_timeout` still bounds the hold's other statements.
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT set_config('lock_timeout', '{}ms', true), \
          set_config('idle_in_transaction_session_timeout', '0', true)",
         timeout.as_millis().max(1)
     )))
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    match sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(STORE_LOCK_KEY)
-        .execute(&mut *tx)
-        .await
-    {
-        Ok(_) => Ok(tx),
-        Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("55P03") => {
-            Err(GcError::LockTimeout)
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut pause = EXCLUSIVE_RETRY;
+    loop {
+        let locked: bool = sqlx::query_scalar(TRY_EXCLUSIVE)
+            .bind(STORE_LOCK_KEY)
+            .fetch_one(&mut *conn)
+            .await?;
+        if locked {
+            return Ok(());
         }
-        Err(e) => Err(e.into()),
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Err(GcError::LockTimeout);
+        }
+        tokio::time::sleep(pause.min(left)).await;
+        pause = (pause * 2).min(EXCLUSIVE_RETRY_MAX);
     }
+}
+
+/// The transactions of `pool`'s database trying for the exclusive store lock without holding
+/// it, each as `<backend pid>/<transaction start>`: the try is never queued, so `pg_locks` does
+/// not show it.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn exclusive_store_lock_tries(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT a.pid::text || '/' || a.xact_start::text FROM pg_stat_activity a \
+         WHERE a.datname = current_database() AND a.query = $1 \
+           AND a.state IN ('active', 'idle in transaction') \
+           AND NOT EXISTS (SELECT 1 FROM pg_locks l \
+                           WHERE l.pid = a.pid AND l.locktype = 'advisory' AND l.granted \
+                             AND l.mode = 'ExclusiveLock' \
+                             AND (l.classid::bigint << 32 | l.objid::bigint) = $2)",
+    )
+    .bind(TRY_EXCLUSIVE)
+    .bind(STORE_LOCK_KEY)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
 }
 
 /// One run at a time across the fleet: `None` while another run holds it.
@@ -1085,6 +1139,17 @@ const ALL_ROWS: i64 = i32::MAX as i64;
 
 const CHUNK: usize = 2_000;
 
+/// Files one hold of the exclusive store lock re-checks and unlinks at most.
+pub const UNLINK_BATCH: usize = 200;
+
+/// How long one hold goes on starting unlinks, counted from the lock's grant: a hold ends once
+/// it has spent this long on its re-check and files or reached [`UNLINK_BATCH`], so a pin or a
+/// writer waiting for the shared side ([`handoff::BODY_PIN_WAIT`], [`SHARED_LOCK_WAIT`]) waits
+/// for about this plus the file in progress. On the shared mount an unlink was measured at
+/// about 5 ms; with an open costing as much, that is some 25 files a hold, where 200 held the
+/// lock about 2 s. Each hold re-checks at most twice what the one before settled.
+pub const UNLINK_HOLD: Duration = Duration::from_millis(250);
+
 /// Whether the stored file `id` was last written at least `min_age` before
 /// `now`; `None` when it is not stored.
 async fn aged(
@@ -1194,12 +1259,21 @@ pub async fn collect(
             let next = ids.next().await?;
             if let Some(id) = &next {
                 report.scanned += 1;
-                if let Some(aged) = aged(tree, id, now, options.min_age).await? {
-                    if aged && !fixed.contains(id) {
-                        chunk.push(id.clone());
-                    } else if fixed.contains(id) {
-                        report.references += 1;
+                match aged(tree, id, now, options.min_age).await {
+                    Ok(Some(aged)) => {
+                        if aged && !fixed.contains(id) {
+                            chunk.push(id.clone());
+                        } else if fixed.contains(id) {
+                            report.references += 1;
+                        }
                     }
+                    Ok(None) => {}
+                    // A file fault is this candidate's: it is kept and counted, the pass goes on.
+                    Err(e @ (GcError::Io(..) | GcError::Store(StorageError::Io(_)))) => {
+                        report.failed += 1;
+                        tracing::warn!(key = %id, error = %e, "blob store collector: could not read a candidate's age");
+                    }
+                    Err(e) => return Err(e),
                 }
             }
             if chunk.len() >= CHUNK || (next.is_none() && !chunk.is_empty()) {
@@ -1236,7 +1310,6 @@ async fn unlink_collected(
     min_age: Duration,
     report: &mut GcReport,
 ) -> Result<(), GcError> {
-    let storage = pins.storage;
     for batch in orphans.chunks(CHUNK) {
         // The full scan runs unlocked; the lock re-checks only what was written since.
         let fence = scene_fence(pool).await?;
@@ -1249,39 +1322,77 @@ async fn unlink_collected(
         if survivors.is_empty() {
             continue;
         }
-        let mut lock = lock_store_exclusive(pool).await?;
-        let referenced_now = referenced_since(&mut lock, pins, &survivors, fence).await?;
-        for id in survivors.iter().filter(|id| !referenced_now.contains(*id)) {
-            // A blob stored again since the walk is young again: keep it.
-            let meta = match super::resolve_file_path(storage.root(), id) {
-                Ok(path) => tokio::fs::metadata(path).await.ok(),
-                Err(_) => None,
-            };
-            let Some(meta) = meta else { continue };
-            if !meta
-                .modified()
-                .ok()
-                .and_then(|m| SystemTime::now().duration_since(m).ok())
-                .is_some_and(|age| age >= min_age)
-            {
-                report.refreshed += 1;
-                continue;
-            }
-            let size = meta.len();
-            match storage.delete_strict(id).await {
-                Ok(()) => {
-                    report.removed += 1;
-                    report.removed_bytes += size;
-                }
-                Err(e) => {
-                    report.failed += 1;
-                    tracing::warn!(key = %id, error = %e, "blob store collector: could not remove an unreferenced file");
-                }
-            }
+        let (mut rest, mut size) = (&survivors[..], UNLINK_BATCH);
+        while !rest.is_empty() {
+            let held = &rest[..rest.len().min(size)];
+            let done = unlink_held(pool, pins, held, fence, min_age, UNLINK_HOLD, report).await?;
+            rest = &rest[done..];
+            size = (done * 2).min(UNLINK_BATCH);
         }
-        lock.commit().await?;
     }
     Ok(())
+}
+
+/// One hold of the exclusive store lock: the re-check of `survivors` and their unlinks, until
+/// `budget` has gone on them. Answers how many of `survivors` it settled, at least one; the rest
+/// are the next hold's.
+async fn unlink_held(
+    pool: &PgPool,
+    pins: Pins<'_>,
+    survivors: &[String],
+    fence: i64,
+    min_age: Duration,
+    budget: Duration,
+    report: &mut GcReport,
+) -> Result<usize, GcError> {
+    let storage = pins.storage;
+    let mut lock = lock_store_exclusive(pool).await?;
+    let started = std::time::Instant::now();
+    let referenced_now = referenced_since(&mut lock, pins, survivors, fence).await?;
+    let mut settled = 0;
+    for id in survivors {
+        if settled > 0 && started.elapsed() >= budget {
+            break;
+        }
+        settled += 1;
+        if referenced_now.contains(id) {
+            continue;
+        }
+        // A blob stored again since the walk is young again: keep it.
+        // From an opened descriptor: a stat may answer from a stale attribute cache.
+        let meta = match storage.stored_metadata(id).await {
+            Ok(Some(meta)) => meta,
+            Ok(None) => continue,
+            Err(e) => {
+                // Kept, but counted: a pass during an outage is not a clean run.
+                report.failed += 1;
+                tracing::warn!(key = %id, error = %e, "blob store collector: could not recheck a candidate's age");
+                continue;
+            }
+        };
+        if !meta
+            .modified()
+            .ok()
+            .and_then(|m| SystemTime::now().duration_since(m).ok())
+            .is_some_and(|age| age >= min_age)
+        {
+            report.refreshed += 1;
+            continue;
+        }
+        let size = meta.len();
+        match storage.delete_strict(id).await {
+            Ok(()) => {
+                report.removed += 1;
+                report.removed_bytes += size;
+            }
+            Err(e) => {
+                report.failed += 1;
+                tracing::warn!(key = %id, error = %e, "blob store collector: could not remove an unreferenced file");
+            }
+        }
+    }
+    lock.commit().await?;
+    Ok(settled)
 }
 
 #[cfg(test)]
@@ -2221,6 +2332,82 @@ mod tests {
         assert_eq!((report.removed, report.refreshed), (1, 1));
         assert!(!storage.exist(&keys[0]).await.unwrap());
         assert!(storage.exist(&keys[1]).await.unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A candidate whose age cannot be read during the walk is counted as failed and the pass
+    /// still collects the others.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_age_fault_fails_its_candidate_and_the_pass_goes_on() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("catalyst-gc-{}", uuid::Uuid::new_v4().simple()));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let mut keys = Vec::new();
+        for i in 0..4 {
+            let bytes = format!("age fault {i} {}", uuid::Uuid::new_v4()).into_bytes();
+            let key = crate::auth::hash::hash_bytes_v1(&bytes);
+            storage.store(&key, Bytes::from(bytes)).await.unwrap();
+            keys.push(key);
+        }
+        // A link to itself fails the open for any user, root included, and is still listed.
+        let path = storage.file_path(&keys[0]).await.unwrap().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        let report = collect(
+            &pool,
+            &storage,
+            &[],
+            GcOptions {
+                dry_run: false,
+                min_age: Duration::ZERO,
+                allow_empty_reference_set: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((report.scanned, report.removed, report.failed), (4, 3, 1));
+        assert!(path.symlink_metadata().is_ok());
+        for key in &keys[1..] {
+            assert!(!storage.exist(key).await.unwrap());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A candidate whose locked recheck cannot open the file is kept and counted as failed.
+    #[tokio::test]
+    async fn a_recheck_fault_keeps_the_candidate_and_counts_it_failed() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("catalyst-gc-{}", uuid::Uuid::new_v4().simple()));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let bytes = b"recheck fault";
+        let key = crate::auth::hash::hash_bytes_v1(bytes);
+        storage
+            .store(&key, Bytes::from(bytes.to_vec()))
+            .await
+            .unwrap();
+        let path = storage.file_path(&key).await.unwrap().unwrap();
+        // A directory at the blob's path fails the open for any user, root included.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let mut report = GcReport::default();
+        unlink_collected(
+            &pool,
+            Pins::new(&storage, &[]),
+            std::slice::from_ref(&key),
+            Duration::ZERO,
+            &mut report,
+        )
+        .await
+        .unwrap();
+        assert_eq!((report.removed, report.refreshed, report.failed), (0, 0, 1));
+        assert!(path.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

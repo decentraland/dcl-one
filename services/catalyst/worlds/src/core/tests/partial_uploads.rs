@@ -1520,6 +1520,20 @@ async fn backend_pid(conn: &mut sqlx::PgConnection) -> i32 {
 }
 
 /// Waits until `n` backends running a statement that contains `fragment` wait on `blocker`; their ids.
+/// Waits until a cleanup tries for the exclusive store lock, which it never queues for.
+async fn trying_exclusive(pool: &PgPool) {
+    for _ in 0..200 {
+        if !catalyst_storage::gc::exclusive_store_lock_tries(pool)
+            .await
+            .is_empty()
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("no cleanup tried for the exclusive store lock");
+}
+
 async fn blocked_by(pool: &PgPool, blocker: i32, fragment: &str, n: usize) -> Vec<i32> {
     waiting_on(pool, blocker, &[fragment], false, n).await
 }
@@ -2179,10 +2193,10 @@ async fn an_upload_expiring_while_it_completes_is_reclaimed_by_a_concurrent_clea
         .unwrap();
     let holder = backend_pid(&mut held).await;
     let racer = async {
-        let publish = blocked_by(&f.pool, holder, "SELECT owner FROM worlds.worlds", 1).await;
+        blocked_by(&f.pool, holder, "SELECT owner FROM worlds.worlds", 1).await;
         age_upload(&f, &u, std::time::Duration::from_secs(2 * 3600)).await;
         let (report, ()) = tokio::join!(partial::delete_expired_uploads(&f.state), async {
-            blocked_by(&f.pool, publish[0], "pg_advisory_xact_lock($1)", 1).await;
+            trying_exclusive(&f.pool).await;
             held.commit().await.unwrap();
         });
         report
@@ -2215,9 +2229,8 @@ async fn the_cleanup_keeps_a_file_a_row_names_once_its_run_began() {
     catalyst_storage::gc::lock_store_shared(&mut held)
         .await
         .unwrap();
-    let holder = backend_pid(&mut held).await;
     let (report, ()) = tokio::join!(partial::delete_expired_uploads(&f.state), async {
-        blocked_by(&f.pool, holder, "pg_advisory_xact_lock($1)", 1).await;
+        trying_exclusive(&f.pool).await;
         // A content-tree reference: only those keep this tree's copy.
         sqlx::query(
             "INSERT INTO content.snapshots (hash, init_timestamp, end_timestamp, replaced_hashes, \

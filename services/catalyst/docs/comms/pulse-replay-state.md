@@ -28,7 +28,10 @@ startup also fails when:
 - `journal.tsv` is missing;
 - the journal has no floor record. Every journal Pulse writes starts with one,
   so an empty or truncated file is not trusted;
-- the journal is malformed or holds more entries than the configured capacity;
+- a complete line of the journal is malformed, or it holds more entries than
+  the configured capacity. A last line without its newline is a write a crash
+  interrupted before its sync, which no handshake waited on: Pulse ignores it,
+  and its startup compaction rewrites the journal without it;
 - another process holds the journal's lock.
 
 These checks show that a journal Pulse wrote is present. They do not show that

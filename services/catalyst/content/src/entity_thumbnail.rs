@@ -34,7 +34,9 @@ use super::file_type::Window;
 use super::formatters::{
     ParsedRange, check_not_modified, content_file_headers, parse_range_header,
 };
-use super::get_content::{content_type, hand_off, set_content_type, x_accel_redirect_path};
+use super::get_content::{
+    Handoff, blob_body, content_type, hand_off, set_content_type, unpinned, x_accel_redirect_path,
+};
 use super::query_params::{parse_query_string, qs_get_string};
 use super::read_through::active_entity_docs;
 use super::{ContentState, SharedState};
@@ -236,7 +238,9 @@ async fn serve_content_blob(
             let body = if *method == Method::HEAD {
                 Body::empty()
             } else {
-                opened.into_range_body(start, end).await?
+                blob_body(state, hash, opened, Bytes::new(), Some((start, end)))
+                    .await?
+                    .ok_or_else(|| AppError::not_found(missing))?
             };
             let mut response = (StatusCode::PARTIAL_CONTENT, body).into_response();
             apply(&mut response, &base_headers);
@@ -255,25 +259,36 @@ async fn serve_content_blob(
                 &mut base_headers,
                 content_type(state, hash, &mut window).await?,
             );
-            // Without a handoff pin the open descriptor serves the body below.
-            if let Some(accel) =
-                x_accel_redirect_path(state.settings.storage_x_accel_base.as_deref(), hash)
-                && hand_off(state, hash).await
-            {
-                base_headers.retain(|(n, _)| *n != "Content-Length");
-                let mut response = (StatusCode::OK, Body::empty()).into_response();
-                apply(&mut response, &base_headers);
-                apply(
-                    &mut response,
-                    &[("X-Accel-Redirect", accel), ("Content-Length", "0".into())],
-                );
-                return Ok(response);
+            // A HEAD hands nothing over, so it pins nothing.
+            let handed =
+                match x_accel_redirect_path(state.settings.storage_x_accel_base.as_deref(), hash) {
+                    Some(accel) if *method != Method::HEAD => {
+                        Some((accel, hand_off(state, hash, total).await))
+                    }
+                    _ => None,
+                };
+            match handed {
+                Some((_, Handoff::Gone)) => return Err(AppError::not_found(missing)),
+                Some((_, Handoff::Refused)) => return Err(unpinned()),
+                Some((accel, Handoff::Pinned)) => {
+                    base_headers.retain(|(n, _)| *n != "Content-Length");
+                    let mut response = (StatusCode::OK, Body::empty()).into_response();
+                    apply(&mut response, &base_headers);
+                    apply(
+                        &mut response,
+                        &[("X-Accel-Redirect", accel), ("Content-Length", "0".into())],
+                    );
+                    return Ok(response);
+                }
+                Some((_, Handoff::Direct)) | None => {}
             }
             let body = if *method == Method::HEAD {
                 Body::empty()
             } else {
                 let head = window.into_head().await?;
-                opened.into_body(head)
+                blob_body(state, hash, opened, head, None)
+                    .await?
+                    .ok_or_else(|| AppError::not_found(missing))?
             };
             let mut response = (StatusCode::OK, body).into_response();
             apply(&mut response, &base_headers);
@@ -945,6 +960,22 @@ mod tests {
         };
         let node = TestNode::with_pool_settings("blob-accel-pin", pool, settings).await;
         node.store(&key, blob.clone()).await;
+        // A HEAD hands nothing over and pins nothing.
+        let head = serve_content_blob(
+            &node.state,
+            &node.state.storage.check(&key).await.unwrap().unwrap(),
+            &Method::HEAD,
+            &HeaderMap::new(),
+            "missing",
+        )
+        .await
+        .unwrap();
+        assert!(head.headers().get("x-accel-redirect").is_none());
+        let pins: i64 = sqlx::query_scalar("SELECT count(*) FROM ops.blob_handoff_pins")
+            .fetch_one(&node.state.pool)
+            .await
+            .unwrap();
+        assert_eq!(pins, 0, "a HEAD takes no pin");
         let (accel, body) = serve(&node).await;
         assert!(accel.is_some_and(|path| path.ends_with(&key)));
         assert!(body.is_empty());
@@ -957,6 +988,46 @@ mod tests {
         .await
         .unwrap();
         assert!(pinned);
+    }
+
+    /// A blob the pin's re-check finds unlinked after the request opened it is a miss: the
+    /// descriptor is not streamed.
+    #[tokio::test]
+    async fn a_blob_gone_by_its_handoff_pin_is_a_miss() {
+        use crate::tests::support::TestNode;
+        let mut settings = crate::Settings::for_tests();
+        settings.storage_x_accel_base = Some("/__protected_storage".into());
+        let blob = Bytes::from_static(b"GIF89a opened, then unlinked");
+        let key = dcl_auth::hash_bytes_v1(&blob);
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let node = TestNode::with_pool_settings("blob-accel-gone", pool, settings).await;
+        // The descriptor comes from a tree that holds the blob; the pin re-checks the node's.
+        let held = TestNode::without_db("blob-accel-gone-held").await;
+        held.store(&key, blob).await;
+        let checked = held.state.storage.check(&key).await.unwrap().unwrap();
+        assert_eq!(hand_off(&node.state, &key, 28).await, Handoff::Gone);
+        let err = serve_content_blob(
+            &node.state,
+            &checked,
+            &Method::GET,
+            &HeaderMap::new(),
+            "missing",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)), "{err}");
+        let head = serve_content_blob(
+            &node.state,
+            &checked,
+            &Method::HEAD,
+            &HeaderMap::new(),
+            "missing",
+        )
+        .await
+        .unwrap();
+        assert_eq!(head.status(), StatusCode::OK, "a HEAD asks no pin");
     }
 
     #[tokio::test]

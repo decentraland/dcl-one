@@ -187,6 +187,16 @@ pub async fn connect_pool(url: &str, settings: &PoolSettings) -> Result<PgPool, 
         .map_err(PoolError::Connect)
 }
 
+/// Whether `pool`'s sessions start read-only (`transaction_read_only`): a hot
+/// standby, or `default_transaction_read_only` set in the URL, the role or the
+/// database.
+pub async fn sessions_read_only(pool: &PgPool) -> sqlx::Result<bool> {
+    let setting: String = sqlx::query_scalar("SELECT current_setting('transaction_read_only')")
+        .fetch_one(pool)
+        .await?;
+    Ok(setting == "on")
+}
+
 /// How many connections the server admits to this role on this database: its
 /// `max_connections` less the slots it reserves, capped by the role's and the
 /// database's own limits where one is set. A pooler in front has its own
@@ -1182,6 +1192,26 @@ mod tests {
         for mode in [PgSslMode::Disable, PgSslMode::Allow, PgSslMode::VerifyFull] {
             refuse_weakened_tls(mode, None, true).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_pool_whose_sessions_start_read_only_is_told() {
+        let Ok(base) = std::env::var("CATALYST_TEST_DATABASE_URL") else {
+            return;
+        };
+        let settings = PoolSettings {
+            max_connections: 1,
+            ..Default::default()
+        };
+        let writable = connect_pool(&base, &settings).await.unwrap();
+        assert!(!sessions_read_only(&writable).await.unwrap());
+        writable.close().await;
+        let mut url = url::Url::parse(&base).unwrap();
+        url.query_pairs_mut()
+            .append_pair("options", "-c default_transaction_read_only=on");
+        let read_only = connect_pool(url.as_str(), &settings).await.unwrap();
+        assert!(sessions_read_only(&read_only).await.unwrap());
+        read_only.close().await;
     }
 
     #[tokio::test]

@@ -754,7 +754,8 @@ async fn claim_slot(
 /// Stores `body` in the slot once. Only the call that claimed the slot
 /// writes to the store, in a task of its own, so a client that goes away
 /// does not leave a claim without its bytes; when the store fails the claim
-/// is cleared and the slot takes a `PUT` again. So the store holds at most
+/// is cleared, with the tree it recorded (an older writer that reuses the
+/// slot does not set one), and the slot takes a `PUT` again. So the store holds at most
 /// one body for a slot, of the size the node's bound counted. The bytes go
 /// to the tree the slot records, never to another.
 async fn store_once(
@@ -782,16 +783,19 @@ async fn store_once(
     }
     crate::shared::task::spawn_with(async move {
         let stored = match state.tree_of(&slot_tree) {
-            Ok(tree) => tree.store(&hash, body).await.map_err(|e| e.to_string()),
-            Err(_) => Err(format!("the {slot_tree} tree is not bound")),
+            Ok(tree) => tree.store(&hash, body).await.map_err(|e| {
+                let retry = matches!(e, catalyst_storage::StorageError::NotRefreshed(_));
+                (e.to_string(), retry)
+            }),
+            Err(_) => Err((format!("the {slot_tree} tree is not bound"), false)),
         };
-        let Err(error) = stored else {
+        let Err((error, retry)) = stored else {
             return Ok(());
         };
         tracing::error!(%error, "storing report evidence");
         let cleared = sqlx::query(
             "UPDATE social.player_report_evidence \
-             SET content_hash = NULL, uploaded_at = NULL \
+             SET content_hash = NULL, uploaded_at = NULL, storage_namespace = DEFAULT \
              WHERE report_id = $1 AND evidence_key = $2 AND content_hash = $3",
         )
         .bind(id)
@@ -802,7 +806,14 @@ async fn store_once(
         if let Err(error) = cleared {
             tracing::error!(%error, "clearing the claim of a report evidence slot");
         }
-        Err(internal())
+        Err(if retry {
+            ApiError::retry_later(
+                "The evidence store is busy; retry shortly",
+                catalyst_storage::REFRESH_RETRY_AFTER_SECS,
+            )
+        } else {
+            internal()
+        })
     })
     .await
     .unwrap_or_else(|_| Err(internal()))
@@ -1200,22 +1211,55 @@ pub struct EvidenceMigration {
     /// Hashes whose content copy, or the copy written to the restricted tree, does not hash to
     /// the slot's hash: left as they are.
     pub mismatched: usize,
+    /// The last hash of a full page, where the next page starts; `None` once the walk is done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<String>,
+}
+
+/// [`migrate_legacy_evidence`] over every candidate, `page` hashes at a time, once each: the
+/// counts are the walk's sums. Hashes left in place (`missing`, `mismatched`) do not hold the
+/// walk back; a later run tries them again.
+pub async fn migrate_all_legacy_evidence(
+    pool: &PgPool,
+    storage: &Storage,
+    page: i64,
+    dry_run: bool,
+) -> anyhow::Result<EvidenceMigration> {
+    let mut total = EvidenceMigration {
+        dry_run,
+        ..EvidenceMigration::default()
+    };
+    let mut after = None;
+    loop {
+        let pass = migrate_legacy_evidence(pool, storage, page, after.as_deref(), dry_run).await?;
+        total.candidates += pass.candidates;
+        total.switched += pass.switched;
+        total.missing += pass.missing;
+        total.mismatched += pass.mismatched;
+        match pass.next_after {
+            Some(next) => after = Some(next),
+            None => return Ok(total),
+        }
+    }
 }
 
 /// Moves legacy evidence (slots naming the content tree) to the restricted tree, at most
-/// `limit` distinct hashes a pass: reads each content copy, checks that its bytes hash to the
+/// `limit` distinct hashes a pass, those past `after` in hash order: reads each content copy, checks that its bytes hash to the
 /// slot's hash, writes it to the restricted tree, reads that copy back and checks it again, then
 /// switches every slot naming that hash in the content tree, under the store's shared lock
 /// after confirming the restricted copy is there, so the collector either ran before the check
 /// or sees the switched rows. Nothing is deleted: the content tree's collector retires the old
 /// copy once no other content reference (a public file of the same bytes) keeps it. A copy that
-/// is missing, withheld or does not verify keeps its slots on the content tree. Rerun until
-/// `candidates` is 0, after every writer binds the restricted tree; a writer without it still
-/// writes legacy slots, which a later pass moves. `dry_run` reads and verifies without writing.
+/// is missing, withheld or does not verify keeps its slots on the content tree; pass the
+/// answer's `next_after` to read the next page, so those never fill a page
+/// ([`migrate_all_legacy_evidence`] walks every page). Run after every writer binds the
+/// restricted tree; a writer without it still writes legacy slots, which a later run moves.
+/// `dry_run` reads and verifies without writing.
 pub async fn migrate_legacy_evidence(
     pool: &PgPool,
     storage: &Storage,
     limit: i64,
+    after: Option<&str>,
     dry_run: bool,
 ) -> anyhow::Result<EvidenceMigration> {
     use anyhow::Context;
@@ -1229,14 +1273,18 @@ pub async fn migrate_legacy_evidence(
     let hashes: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT content_hash FROM social.player_report_evidence \
          WHERE storage_namespace = 'content' AND content_hash IS NOT NULL \
+           AND ($2::text IS NULL OR content_hash > $2) \
          ORDER BY content_hash LIMIT $1",
     )
     .bind(limit.max(1))
+    .bind(after)
     .fetch_all(pool)
     .await?;
+    let full = i64::try_from(hashes.len()).unwrap_or(i64::MAX) >= limit.max(1);
     let mut report = EvidenceMigration {
         dry_run,
         candidates: hashes.len(),
+        next_after: if full { hashes.last().cloned() } else { None },
         ..EvidenceMigration::default()
     };
     for hash in hashes {
@@ -1665,6 +1713,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Evidence whose bytes the tree already holds but cannot keep answers 503 with
+    /// `Retry-After` and frees its slot, which then takes the same `PUT`.
+    #[tokio::test]
+    async fn evidence_whose_stored_copy_cannot_be_kept_is_retried_later() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let dir = scratch_dir("evidence-not-refreshed");
+        let storage = restricted_store(&dir).await;
+        let restricted = storage.report_evidence().unwrap().clone();
+        let hash = crate::auth::hash_bytes_v1(PNG);
+        restricted
+            .store(&hash, Bytes::from_static(PNG))
+            .await
+            .unwrap();
+        let app = app_on(pool.clone(), storage.clone());
+        let key = random_key();
+        let (report_id, _, upload_path) = presign_one(&app, &key).await;
+
+        restricted.refuse_refresh(true);
+        let mut request = Request::put(format!("{MOUNT}{upload_path}"))
+            .header("content-type", "image/png")
+            .body(Body::from(PNG))
+            .unwrap();
+        request
+            .headers_mut()
+            .extend(signed_at_mount(&key, "put", &upload_path).await);
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers()[axum::http::header::RETRY_AFTER],
+            catalyst_storage::REFRESH_RETRY_AFTER_SECS
+                .to_string()
+                .as_str()
+        );
+        assert_eq!(content_hash_of(&pool, &report_id).await, None, "slot freed");
+
+        restricted.refuse_refresh(false);
+        let status = put_from(&app, &key, &upload_path, "203.0.113.49", PNG).await;
+        assert_eq!(status, StatusCode::OK);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Once the content tree moved to a mount of its own, evidence without a restricted tree is
     /// refused instead of being published into the public tree.
     #[tokio::test]
@@ -1748,13 +1840,13 @@ mod tests {
         }
 
         assert!(
-            migrate_legacy_evidence(&pool, &legacy, 10, true)
+            migrate_legacy_evidence(&pool, &legacy, 10, None, true)
                 .await
                 .is_err(),
             "no restricted tree is bound"
         );
         let storage = restricted_store(&dir).await;
-        let dry = migrate_legacy_evidence(&pool, &storage, 10, true)
+        let dry = migrate_legacy_evidence(&pool, &storage, 10, None, true)
             .await
             .unwrap();
         assert_eq!(
@@ -1765,13 +1857,14 @@ mod tests {
                 switched: 1,
                 missing: 1,
                 mismatched: 1,
+                next_after: None,
             }
         );
         assert_eq!(tree_of_report(&pool, &report_id).await, "content");
         let restricted = storage.report_evidence().unwrap();
         assert!(!restricted.exist(&hash).await.unwrap());
 
-        let applied = migrate_legacy_evidence(&pool, &storage, 10, false)
+        let applied = migrate_legacy_evidence(&pool, &storage, 10, None, false)
             .await
             .unwrap();
         assert_eq!(
@@ -1793,10 +1886,36 @@ mod tests {
         .await;
         assert_eq!((status, body.as_slice()), (StatusCode::OK, PNG));
 
-        let again = migrate_legacy_evidence(&pool, &storage, 10, false)
+        let again = migrate_legacy_evidence(&pool, &storage, 10, None, false)
             .await
             .unwrap();
         assert_eq!((again.candidates, again.switched), (2, 0));
+        // Pages of one walk past the two left in place instead of returning them first.
+        let first = migrate_legacy_evidence(&pool, &storage, 1, None, true)
+            .await
+            .unwrap();
+        assert_eq!(first.candidates, 1);
+        let after = first
+            .next_after
+            .clone()
+            .expect("a full page names the next");
+        let second = migrate_legacy_evidence(&pool, &storage, 1, Some(&after), true)
+            .await
+            .unwrap();
+        assert_eq!(second.candidates, 1);
+        assert_ne!(second.next_after.as_deref(), Some(after.as_str()));
+        let walk = migrate_all_legacy_evidence(&pool, &storage, 1, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                walk.candidates,
+                walk.missing,
+                walk.mismatched,
+                walk.next_after
+            ),
+            (2, 1, 1, None)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

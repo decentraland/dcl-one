@@ -1222,7 +1222,12 @@ async fn an_unconfined_render_runs_in_its_work_directory() {
     );
     assert!(workdir.join(format!("{entity}_face.png")).exists());
     let env = std::fs::read_to_string(workdir.join("env")).unwrap();
-    assert!(env.starts_with(&format!("{}|", workdir.display())), "{env}");
+    // The child prints its resolved directory; a temp dir can sit behind a symlink.
+    let resolved = workdir.canonicalize().unwrap();
+    assert!(
+        env.starts_with(&format!("{}|", resolved.display())),
+        "{env}"
+    );
 }
 
 /// A confined render runs in a fresh job on the verified work volume: its

@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-11-24
-- Revised: 2026-12-07
+- Revised: 2026-12-08
 
 ## Context
 
@@ -87,7 +87,10 @@ MLS payload with its owner before assigning it to a restricted tree.
   destination shard, syncs it, then renames it into place within that
   filesystem. A CID names its bytes, so concurrent writers of one CID place
   the same bytes. An ordinary publish keeps an existing file of the same length and refreshes its modification
-  time; it does not re-verify the existing bytes. A corrupt-file repair
+  time, and fails rather than replace it when the refresh fails; it does not re-verify the
+  existing bytes. A new file is placed by `link(2)` where the filesystem has links, so a copy
+  another writer placed first is kept, and otherwise by a rename right after a second probe.
+  Only a file of another length is replaced. A corrupt-file repair
   verifies the replacement and coordinates with the collector. The
   remote-deploy eviction of a corrupt entity file, which renames it aside and
   unlinks it today, moves to the storage handle.
@@ -296,6 +299,37 @@ MLS payload with its owner before assigning it to a restricted tree.
   multi-active replay authority requires a separate design.
   [Journal](../../services/catalyst/comms/src/pulse/hardening.rs)
 
+### Measured mount semantics
+
+Two pods on different nodes ran one probe against the content claim and the
+item-files claim, each mounted by the EFS CSI driver as NFS 4.2 with
+`local_lock=none`. On both claims:
+
+- **Rename.** A rename over an existing target is atomic for a reader on the
+  other pod: it reads the old file or the whole new one, never a torn one.
+- **Exclusive create.** A create that must not find the file (`O_EXCL`)
+  succeeds on exactly one pod.
+- **File locks.** An exclusive `flock` excludes the other pod and is released
+  when its holder dies.
+- **Hard links.** `link(2)` is refused with `EMLINK`.
+- **Durability calls.** `fsync` of a file and of a directory both succeed. A
+  file staged, synced and renamed on one pod is read on the other with a
+  matching checksum.
+- **Visibility.** A delete and an attribute change made on one pod are seen by
+  the other pod's first check. Those checks ran up to about 4 s after the
+  change, so an attribute or lookup cache shorter than that is not ruled out.
+  No lookup answered from a cached miss was observed, so the rule that a
+  directory listing is fresh when a lookup is stale was not exercised.
+- **Open descriptors.** A descriptor one pod holds on a file the other pod
+  deletes fails its next read with `ESTALE`. Only the client that unlinks a
+  file it holds open keeps reading it. A descriptor fails its next read with
+  `ESTALE` also when the other pod renames a new file over the path, with the
+  same bytes or other ones; setting the file's times by path does not disturb
+  it. An unlink takes about 5 ms (200 files with one `rm`: 931 ms at 4 KiB,
+  1,076 ms at 1 MiB), and a directory `fsync` 3 ms.
+
+The asset-bundle and imposter mounts are not deployed and are not measured.
+
 ### Garbage collection and active use
 
 Blob GC may unlink only from registered CID trees. Each tree declares the
@@ -320,13 +354,51 @@ fixtures. Fail closed if a required mount, reference source or pin set cannot
 be verified. Recheck reachability under the writer/collector lock on the
 actual deletion pass even after a successful dry run.
 
-A download may outlive the last database reference. Serve an active response
-from an opened handle whose lifetime covers the transfer. Whether a read on
-one pod survives a delete or replacement on another pod is unmeasured on S3
-Files: NFS keeps an unlinked file readable only for the client that deleted
-it. Until it is measured, retain a pin for active reads of a shared tree. If a
-consumer must open the path later, as with a gateway handoff or a promised
-resume window, retain a reference or bounded pin through that window. An
+A download may outlive the last database reference. An opened handle does
+not cover the transfer on a shared tree: a read on one pod fails with
+`ESTALE` once another pod deletes the file or renames a new file over it
+([Measured mount semantics](#measured-mount-semantics)). So a blob is
+pinned for the whole transfer, and every unlink under the exclusive store
+lock keeps a pinned file
+([pins](../../services/catalyst/storage/src/gc/handoff.rs)):
+
+- A body of at most 256 KiB is read whole before the response starts. No
+  descriptor outlives the read, so it needs no pin.
+- A larger body the node streams holds a stream pin: taken under the shared
+  store lock before the first byte, with the file opened again under it,
+  renewed every 60 s while the body lives and left to expire, within 5
+  minutes, once the body ends, the client drops it or the pod dies. A renewal
+  extends only a row with 30 s of life left and is cut after 10 s, so an
+  unlink check reads the renewed row or the old one while it is still live.
+  A failed renewal is tried again every 15 s; a pod that cannot renew for
+  105 s or less lapses no pin. A lapsed key is counted and logged once, and
+  every renewal that reaches the database writes its row again until that
+  write succeeds.
+- An unlink never makes a pin wait while it is itself waiting: its exclusive
+  lock is tried every 10 to 50 ms up to its wait and never queued, since a
+  queued exclusive request holds every later shared request behind it while
+  a writer holds the shared side. A taker that runs out defers.
+- A path handed to the gateway is pinned for 60 s plus the file's size at
+  64 KiB/s, since the node cannot see the gateway finish. A file that would
+  need more than 1 hour is streamed by the node under a stream pin instead.
+- Without a pin a body over 256 KiB is not served: the route answers 503.
+  The database a pod cannot reach may be reachable from the collector's pod,
+  and a collector past its reference read unlinks without the database. A
+  pin whose check finds the file already gone answers 404. `serve` refuses to
+  start when its database sessions are read-only, where no pin can be taken.
+- A store keeps a blob already there and restarts its age, which needs the
+  blob's ownership, so every process writing a tree runs as the uid that owns
+  its blobs. A store whose restart fails is refused as retryable: the route
+  answers 503 with `Retry-After: 5`, and peer sync retries the deployment. A tree whose root another uid owns (a volume root owned by root
+  with an `fsGroup`) opens with a startup warning. A deployment runs every
+  process that mounts a tree as one uid, and an S3 Files access point that
+  sets `posixUser` gives every file written through it that uid; whose a
+  file the file system imports again from the bucket after its copy expired
+  is not measured.
+
+Every expiry is set and compared on the database clock. What the pins leave
+is listed under [Blob pins: tests and open items](#blob-pins-tests-and-open-items). A promised
+resume window needs a reference or a bounded pin through that window. An
 ordinary CID lookup after the last reference is collected may return 404. For
 in-flight uploads and renders, the sweeper must check ownership or use an
 enforced maximum lifetime shorter than its stale threshold, including
@@ -342,6 +414,82 @@ cleanup in the new layout.
 [Collector](../../services/catalyst/storage/src/gc.rs) ·
 [Staging sweep](../../services/catalyst/src/serve.rs) ·
 [Upload spool cleanup](../../services/catalyst/storage/src/upload_spool.rs)
+
+### Blob pins: tests and open items
+
+These tests exercise the pin rules of
+[Garbage collection and active use](#garbage-collection-and-active-use). They
+run against a local filesystem; the ones that use PostgreSQL run against a
+scratch database and are skipped without `CATALYST_TEST_DATABASE_URL`.
+
+| Rule | Tests |
+| --- | --- |
+| A blob stays stored while a body of it is streamed: a collection on another process keeps it, the client reads every byte, and the pin goes when the body ends or is dropped | `a_collection_on_another_process_leaves_a_blob_being_streamed`, `a_dropped_body_lets_its_pin_expire`, `a_download_on_one_process_outlives_a_collection_on_the_other`, `a_large_file_is_streamed_under_a_pin_of_its_tree`, `a_file_past_the_longest_window_is_streamed_under_a_pin` |
+| A dead reader's pin expires; a renewal extends only a row with its margin left; a lapse is counted once and not for a failed pass, and its row is written again by every pass that reaches the database until a write succeeds, after an outage too | `a_dead_readers_pin_expires`, `a_renewal_extends_only_a_row_with_its_margin_left`, `a_lapse_is_counted_once_and_written_until_a_write_counts`, `a_key_lapsed_in_an_outage_is_written_again_by_the_next_good_pass`, `a_failed_rewrite_of_a_lapsed_key_is_tried_again` |
+| A handoff pin follows the file's size | `a_handoff_window_grows_with_the_file_up_to_its_cap`, `a_large_handoff_is_pinned_for_its_transfer`, `a_redirected_file_outlives_a_collection_until_its_pin_expires`, `a_handoff_pin_on_one_process_holds_off_collection_on_the_other` |
+| No pin, no stream: a small body is read whole, a larger one answers 503, a file gone answers 404 | `without_a_pin_only_a_body_read_whole_is_served` (storage and content), `a_body_whose_file_is_gone_is_a_miss`, `a_blob_gone_by_its_handoff_pin_is_a_miss`, `a_stream_pin_waits_behind_an_unlink_batch` |
+| A pass over more than one batch unlinks every orphan hold by hold; an exclusive taker that is only trying holds no pin back, and every hold re-reads the pins and keeps the pinned blob; on a slow disk a hold ends after its time bound | `a_pass_over_more_than_one_batch_unlinks_them_all_hold_by_hold`, `a_stream_pin_is_not_held_up_by_an_exclusive_taker_waiting_on_a_writer`, `a_stream_pin_is_not_queued_behind_a_pass_and_holds_its_blob_against_it`, `a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold` |
+| The server ends a renewal past its cut and a pin given up, so neither keeps a lock; a queued pin past its wait is a lock timeout | `a_renewal_held_past_its_cut_ends_in_the_server`, `a_pin_given_up_holds_no_store_lock`, `a_queued_pin_past_its_lock_wait_is_a_lock_timeout` |
+| A store, a re-key and a put-back never replace an intact blob: a failed time refresh fails the store, a copy published meanwhile is kept with links and without, only a corrupt file is replaced; a tree another uid owns opens with a warning | `a_kept_blob_whose_age_cannot_be_restarted_fails_the_store_and_stays`, `a_copy_published_meanwhile_is_kept_unless_corrupt`, `a_publication_replaces_only_when_told_or_without_links`, `a_rekey_keeps_an_intact_file_under_the_new_key`, `a_tree_of_another_uid_is_reported` |
+| A store whose kept blob's age cannot be restarted answers 503 with `Retry-After` on every route that stores, and peer sync retries it | `a_store_that_could_not_keep_its_blob_is_retried_later` (content, builder, worlds), `an_upload_whose_stored_image_cannot_be_kept_is_retried_later` (camera reel), `evidence_whose_stored_copy_cannot_be_kept_is_retried_later`, `a_retry_later_answers_its_own_wait` (player reports), `a_stored_blob_that_could_not_be_kept_is_retried` (peer sync) |
+| `serve` refuses read-only database sessions | `a_pool_whose_sessions_start_read_only_is_told` |
+| The pins keep no index on `expires_at`: the step drops one a database holds, and the sweep takes expired rows without it | `the_expiry_index_step_drops_the_index_and_keeps_the_rows`, `the_sweep_deletes_expired_pins_only`, `sweep_without_expiry_index` (measurement, ignored) |
+
+| Parameter | Value | Held by |
+| --- | --- | --- |
+| Blob body read whole instead of pinned | at most 256 KiB | `INLINE_LIMIT` |
+| Stream pin: row life, renewal interval, life a renewal requires; renewal cut by the server after, retried after | 5 minutes, 60 s, 30 s; 10 s, 15 s | `STREAM_LIFETIME`, `STREAM_RENEW_INTERVAL`, `STREAM_RENEW_MARGIN`, `StreamTiming` |
+| Handoff pin window: fixed part, assumed slowest transfer, cap | 60 s, 64 KiB/s, 1 hour (a file of about 221 MiB); the row lives twice its window | `HANDOFF_WINDOW`, `HANDOFF_MIN_RATE`, `HANDOFF_MAX_WINDOW` |
+| Wait for a pin: a body over the inline limit, a smaller file | 5 s, 1 s with the lock tried once | `BODY_PIN_WAIT`, `PIN_WAIT` |
+| Pins one process takes at once; one hold of the exclusive store lock: files at most, time spent | 8; 200, 250 ms from the lock's grant | `PIN_CONCURRENCY`, `UNLINK_BATCH`, `UNLINK_HOLD` |
+| Expired-pin sweep: interval, rows a batch, batches a pass; index on `expires_at` | 10 minutes, 5,000, 20; none | `SWEEP_INTERVAL`, `SWEEP_BATCH`, `MAX_BATCHES` |
+| Pin table fillfactor | 70 | `ops.blob_handoff_pins` in `schemas/60_ops.sql`; an existing table by the operator's `ALTER TABLE` (`DATABASE.md` "Blob handoff pins workload") |
+| `Retry-After` of a store whose kept blob's age could not be restarted | 5 s | `REFRESH_RETRY_AFTER_SECS` |
+| Exclusive store lock: tried every, up to (the collector's) | 10 ms doubling to 50 ms, 30 s | `EXCLUSIVE_RETRY`, `EXCLUSIVE_RETRY_MAX`, `STORE_LOCK_TIMEOUT` |
+
+Not yet verified:
+
+- **Caches shorter than about 4 s.** The probe's cross-pod checks ran up to
+  about 4 s after each change. Whether a lookup or attribute is served from a
+  cache for a shorter time is not measured.
+- **A descriptor across a replacement.** On the content and item-files claims
+  a descriptor fails with `ESTALE` across a rename of a new file over the path,
+  as across a delete ([Measured mount semantics](#measured-mount-semantics)),
+  and the code treats both alike. On any other mount neither is measured.
+- **Read faults of other origins.** The measured fault is a read on a
+  descriptor of a file another pod deleted. Whether an open on the shared trees
+  returns `ESTALE`, how often, and whether reads of a healthy file fail
+  transiently are not measured; the tests inject the error.
+- **Owner of a re-imported blob.** On S3 Files a file's copy expires a day
+  after its last access and is imported again from the bucket on the next
+  one; whether the imported file keeps the uid it was written with is not
+  measured. A blob imported under another uid fails every store that keeps
+  it.
+- **Unlinks under steady writes.** An exclusive taker of the store lock tries
+  for it and never queues, so writers that keep the shared side held without
+  a gap defer every unlink; collection then waits for a quiet moment. No
+  measurement yet shows how often a deferral happens.
+
+Open:
+
+- **A blob transfer cut on another pod: what the pins leave.** The pins of
+  [Garbage collection and active use](#garbage-collection-and-active-use)
+  keep a blob for its transfer except in these cases: a gateway transfer
+  slower than 64 KiB/s on average that is still running when its row expires
+  (twice its window); a body whose pod could not renew its pin for more than
+  105 s while another pod's unlink ran; a gateway that opens the path after its window. A descriptor on a blob
+  another pod replaces by renaming a new file over it fails the same way
+  (measured), and no pin addresses it: a store replaces only a file of another
+  length (corrupt), and on a filesystem without links two writers of one CID
+  can still replace each other's copy in the instant between a probe and a
+  rename. In each case
+  the client sees a transfer that ends before its `Content-Length`, never a
+  short complete body.
+- **The pins on the deployed mount.** The pin tests run on a local
+  filesystem, where an unlinked file stays readable: they assert that the
+  collector keeps the file, not that a read on another pod succeeds. Behind an
+  unlink hold a pin waits about the hold's 250 ms bound plus one file
+  (measured locally at 270 ms with 20 ms unlinks).
 
 ## Rollout and recovery
 
@@ -417,7 +565,9 @@ cleanup in the new layout.
   with a reference in only one. Race publication against deletion, remove the
   last reference during a download on another pod, and delay the gateway
   open. Verify the transfer and any promised reopen succeed, the orphan is
-  collected, and each copy follows its own references. Run cleanup during a
+  collected, and each copy follows its own references. The download is one
+  the pins cover: a body the node streams, or a gateway transfer that keeps
+  at least 64 KiB/s. Run cleanup during a
   slow upload and render and verify both finish. Include a missing mount and
   an unavailable reference source and verify deletion is refused for the
   affected tree.

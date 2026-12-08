@@ -1083,9 +1083,11 @@ CREATE INDEX abgen_conversion_failed_idx ON ops.abgen_conversion USING btree (en
 -- later (GREATEST); every unlink check under the exclusive lock reads the live
 -- rows of its keys (`= ANY`, primary key) and keeps them. The database clock
 -- supplies the time, as in `rate_limit_buckets`, so every replica and the
--- collector share it. The sweep deletes expired rows in batches through the
--- index. No FK: `cid` names a file, not a row. Logged, so a crash or a
--- failover keeps the pins a collector on the recovered primary must honor.
+-- collector share it. The sweep deletes expired rows in batches of a
+-- sequential scan: no index holds `expires_at`, which every renewal changes. No
+-- FK: `cid` names a file, not a row. Logged, so a crash or a failover keeps the
+-- pins a collector on the recovered primary must honor. Fillfactor 70 leaves
+-- each page room for the new versions a renewal writes (HOT updates).
 CREATE TABLE ops.blob_handoff_pins (
     namespace text NOT NULL,
     cid text NOT NULL,
@@ -1093,8 +1095,7 @@ CREATE TABLE ops.blob_handoff_pins (
     CONSTRAINT blob_handoff_pins_pkey PRIMARY KEY (namespace, cid),
     CONSTRAINT blob_handoff_pins_namespace_check CHECK (length(namespace) BETWEEN 1 AND 64),
     CONSTRAINT blob_handoff_pins_cid_check CHECK (length(cid) BETWEEN 1 AND 128)
-);
-CREATE INDEX blob_handoff_pins_expires_at_idx ON ops.blob_handoff_pins (expires_at);
+) WITH (fillfactor = 70);
 -- ==== end section: ops ====
 
 -- Seasonal goal rewards are MANA wei, independent of the paid USD ledger.

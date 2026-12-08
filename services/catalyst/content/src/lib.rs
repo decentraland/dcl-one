@@ -679,8 +679,8 @@ pub struct ContentState {
     /// a range. Clients choose the ranges, so they are kept apart from [`Self::sniffed`].
     pub(crate) sniffed_ranges:
         parking_lot::Mutex<hashlink::LruCache<(String, u64, u64), &'static str>>,
-    /// The handoff pins this process took for the `X-Accel-Redirect` answers of the blob routes
-    /// ([`get_content::hand_off`]).
+    /// The pins of the blob routes: the paths this process handed to the gateway
+    /// ([`get_content::hand_off`]) and the bodies it is streaming ([`get_content::blob_body`]).
     pub handoff_pins: crate::storage::gc::handoff::HandoffPins,
 }
 

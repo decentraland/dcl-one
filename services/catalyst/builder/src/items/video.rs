@@ -515,7 +515,7 @@ impl ItemsComponent {
             self.blobs
                 .store_file(&video.hash, video.claim.path())
                 .await
-                .map_err(|e| ApiError::internal(format!("storing {}: {e}", video.hash)))?;
+                .map_err(|e| super::upload::stored_failed(&video.hash, e))?;
         }
         let mut tx = self.pool.begin().await?;
         let view = chain_state::for_decision(&mut tx, &self.clock, self.network.chain_id).await?;

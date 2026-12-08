@@ -60,7 +60,9 @@ the data and its operations.
    (`SET (autovacuum_… = …)`, `RESET (…)`; a SHARE UPDATE EXCLUSIVE lock, no
    row touched) to what the table's `WITH (…)` declares; any other storage
    parameter is refused. `catalyst schema status` does not compare storage
-   parameters, the upgrade test does.
+   parameters, the upgrade test does. A parameter no step may set
+   (`fillfactor`) reaches an existing table by an operator's documented
+   `ALTER TABLE`, as in "Blob handoff pins workload".
    A changed body of a hash-named function (`content.deploy_entity_<hash>`,
    `content.unpublish_scene_<hash>`, `social.world_authorization_started_<hash>`,
    `social.world_secret_refund_<hash>`, the `explore.*_<hash>` functions the
@@ -654,56 +656,193 @@ importer does not read or write it.
 
 ## Blob handoff pins workload
 
-A blob route behind the gateway (`GET /contents/{hash}`, the worlds mount and the
-item thumbnail and image routes) answers a whole-file GET with an
-`X-Accel-Redirect` and no body; nginx opens the path once it reads that answer.
-`ops.blob_handoff_pins` keeps the file stored meanwhile
-(`storage/src/gc/handoff.rs`):
+A blob route (`GET /contents/{hash}`, the worlds mount, the item thumbnail and
+image routes, the Builder's `/v1/storage/contents/{hash}`) serves a file of a
+tree the collector unlinks from. On the shared mount a delete by another pod
+fails the next read of a descriptor already open (`ESTALE`), so a file must
+stay stored until the transfer's last byte. `ops.blob_handoff_pins` keeps it
+(`storage/src/gc/handoff.rs`). Invariants: no unlink check misses a pin
+committed before it took the exclusive store lock; a response body is never
+streamed from disk without a pin; a pin whose holder died expires by the
+database clock.
 
-- **The pin.** Before answering with the redirect, the route takes the store's
-  shared advisory lock (`lock_store_shared_within`), re-checks that the file is
-  stored, and upserts `(namespace, cid)` with `expires_at` = database clock + 120
-  s, never moving an expiry earlier (`GREATEST`), in one transaction. The whole
-  pin, pool wait included, has 1 s. A process remembers the pins it took and
-  writes again only when its pin covers less than the 60 s handoff window, so a
-  blob served often costs one write per process per minute. A HEAD or a ranged
-  GET hands nothing over and pins nothing.
-- **The fallback.** A pin not taken in time (no connection, an unlink batch
-  holding the exclusive lock, a database fault, a database without the table)
-  or a file gone by the re-check makes the route stream the descriptor it
-  already holds, as a node without the gateway does, and counts
-  `content_handoff_pin_fallbacks_total{reason}` (`unavailable`, `gone`).
+- **A body of at most 256 KiB** (whole or ranged) is read whole before the
+  response starts and takes no pin and no statement. A read an unlink cut
+  answers 404.
+- **The pin.** One transaction, whose statements and idle wait the server
+  ends 1 s past the pin's lock wait, so a pin its caller gave up holds no
+  store lock: the store's shared advisory lock, a re-check that the file is
+  stored, and an upsert of `(namespace, cid)` with
+  `expires_at` = database clock + the row's life, never moving an expiry
+  earlier (`GREATEST`). A file gone by the re-check answers 404. A process
+  takes at most 8 pins at once and remembers the ones it took, so a blob
+  served often costs one write per process per window, not one per request.
+- **A stream pin** covers a larger body the node streams itself (a ranged GET,
+  a node without the gateway alias, a file too large to hand over, a Builder
+  file). Its row lives 5 minutes; a row with at least 4 minutes left is reused.
+  The file is opened again under the pin. One task per process renews the rows
+  of the bodies still alive every 60 s, in one statement: an `UPDATE` joined
+  to `unnest` of the keys, in key order, that extends only rows with more
+  than 30 s left. It runs in its own transaction, whose
+  `statement_timeout` and `idle_in_transaction_session_timeout` are 10 s, so
+  the server ends the statement or an unsent commit within 20 s and an unlink
+  check reads either the renewed row or the old one, still live at its
+  `now()`. A renewal that
+  failed is tried again every 15 s. A key whose row a renewal found short of
+  those 30 s, or whose row expired with no renewal, has lapsed:
+  `storage_stream_pin_lapses_total` counts it and the node logs it once per
+  lapse, and every renewal pass that reaches the database upserts its row
+  again until an upsert succeeds (a failed one is tried again 15 s later). A
+  process that cannot renew for 105 s or less lapses no pin. A body that ends or
+  is dropped stops being renewed; its row, like a dead process's, expires
+  within 5 minutes. A body whose read fails or whose file ends before its last
+  byte is logged once and counted in `storage_body_cuts_total{reason}`
+  (`estale`, `not_found`, `other`); a body the client drops is not.
+- **A handoff pin** covers a whole-file GET behind the gateway, answered with
+  an `X-Accel-Redirect` and no body. The node cannot see nginx finish, so the
+  pin's window is 60 s plus the file's size at 64 KiB/s, and its row lives
+  twice that. A file whose window would pass 1 hour (about 221 MiB) is not
+  handed over: the node streams it under a stream pin. A HEAD pins nothing.
+- **No pin, no stream.** A pin for a body over 256 KiB waits up to 5 s in all
+  for a slot, a connection and the shared lock behind an unlink hold, which
+  ends after 250 ms of re-check and unlinks or 200 files (`UNLINK_HOLD`,
+  `UNLINK_BATCH`). It never waits behind an exclusive taker that is only
+  waiting: every exclusive taker of the store lock (the collector's holds, a
+  writer's reclaim of the blobs it staged, the history prune, the eviction of a
+  refused or corrupt read-through copy, the replacement of a community's
+  federated content, the expiry of a partial upload) tries
+  `pg_try_advisory_xact_lock` every 10 to 50 ms up to its own wait (30 s for
+  the collector) and never queues, because a queued exclusive request holds
+  every later shared request behind it while a writer holds the shared side.
+  One that runs out defers to its next run: under steady shared traffic
+  unlinks are delayed, and an expired partial upload keeps its reserved
+  bytes until its cleanup gets the lock; no taker must run at a given time. When a pin is
+  still not taken (no connection, a database fault,
+  a database without the table) the route answers 503: a database this pod
+  cannot reach says nothing about the one the collector reaches, and a
+  collector past its reference read unlinks without it. A file within 256 KiB
+  does not wait (1 s, the lock tried once) and is served from memory instead.
+  `content_handoff_pin_fallbacks_total{reason}` counts `unavailable` (served
+  from memory), `refused` (503), `gone` (404) and `long` (streamed instead of
+  handed over).
 - **The unlinks.** Every reference check an unlink runs under the exclusive lock
   (`referenced_among_on`, `referenced_rows_among_on`, `referenced_rows_among_in`
   and the collector's and staged-blob reclaim's locked re-check) also reads the
   live pins of its keys: `namespace = ANY($1) AND cid = ANY($2) AND expires_at >
-  now()`, served by the primary key. The lock orders a pin and an unlink: either
-  the pin's re-check finds the file gone, or the unlink sees the committed pin.
-  A pinned file an unlink skips stays for the collector, which takes it once the
-  pin has expired and no row names it. If the table is missing, every check
-  fails, so nothing is unlinked. The charge for published content
-  (`published_among`) does not read pins.
+  now()`, served by the primary key. `now()` is the start of the transaction
+  that then takes the lock, never later than the unlink. The lock orders a pin
+  and an unlink: either the pin's re-check finds the file gone, or the unlink
+  sees the committed pin. A pinned file an unlink skips stays for the
+  collector, which takes it once the pin has expired and no row names it. If
+  the table is missing, every check fails, so nothing is unlinked. The charge
+  for published content (`published_among`) does not read pins.
 - **The sweep.** The leased `storage-handoff-pin-sweep` job deletes expired rows
   every 10 minutes, up to 20 batches of 5,000 a pass, skipping rows a pin holds
-  locked and re-checking the expiry on the locked row. The table holds about the
-  distinct blobs redirected in the last 12 minutes (the 2 minutes a row lives and
-  the sweep interval).
-- **The promise is bounded.** The file stays at least 60 s after the pin. nginx
-  opens a redirect target as soon as it reads the response headers and keeps the
-  descriptor for the transfer, so the window covers a stalled gateway or
-  connection, not a slow client. A gateway that opens the path later may find it
-  gone and answers 404, as before pins existed; the client's retry reaches the
-  route, which checks again.
+  locked and re-checking the expiry on the locked row. A batch takes expired
+  rows in no order from a sequential scan: no index holds `expires_at`, which
+  every renewal changes. The table holds about
+  the distinct blobs over 256 KiB being streamed and those handed over in the
+  last two windows and one sweep interval (14 minutes for a small file, 2 hours
+  10 minutes for the largest).
+- **What is not covered.** A gateway transfer slower than 64 KiB/s on average
+  that is still running when its row expires; a body whose process could not
+  renew for more than 105 s while another pod's unlink ran; a gateway that opens the path after its window; a blob a
+  store replaces by renaming a new file over it. Each is a transfer that ends
+  before its `Content-Length`.
+- **What takes no pin.** A buffered read (`retrieve`, `read_range`) holds no
+  descriptor past its answer. The outbound stream of a deployment's files to
+  the upstream (`content/src/forward.rs`) reads blobs the deployment's rows
+  name, and a failed send is retried. The eviction of a corrupt entity file
+  reads no pin: the bytes it unlinks failed their check.
+
+Every expiry and comparison uses the database clock. A process's memory of a
+pin is counted on its monotonic clock from before the statement and reused
+only with a window to spare, so it holds while that clock runs no slower than
+half the database's.
 
 Measured on PostgreSQL 18 with 200,000 rows, half of them expired: the unlink
 check for 2,000 keys reads the primary key in 16 ms (963 of them live);
-one pin upsert takes 0.12 ms; one sweep batch of 5,000 takes 47 ms (a hash semi
-join over the table; the inner select reads `blob_handoff_pins_expires_at_idx`).
-The rows are logged, so a crash or a failover keeps the pins the collector on the
-recovered primary must honor. There is no foreign key: `cid` names a file, not a
-row. The table arrives through the additive object pass, with no step and no
-reset; an older binary neither writes nor reads it, so a rolling deploy unlinks
-without pins until every replica runs the new one.
+one pin upsert takes 0.12 ms.
+On a laptop with local PostgreSQL 18 and an SSD, one renewal statement takes
+about 0.3 ms for 1 key, 11 to 15 ms for 1,000, 200 to 280 ms for 10,000 and
+1.3 to 1.8 s for 50,000 (a sequential scan and a hash join). A pin transaction takes
+0.3 to 0.5 ms at the median and 0.7 to 2.5 ms at p99 alone, and 0.7 to 1.0 ms
+and 3 to 8 ms with 8 takers. A hold of 200 local unlinks holds the lock 23 to
+56 ms. On the shared mount an unlink takes about 5 ms, so a hold is bounded by
+time: a pin waits about 270 ms behind one.
+
+The sweep and the renewals were measured on the same laptop, PostgreSQL 18
+with 128 MB of shared buffers and the table cached, with the expired rows
+spread over the heap and the sweep run after 10 renewal passes over the live
+rows. Without an index on `expires_at` a sweep must stay under 100 ms a batch
+and 1 s a pass at 50,000 rows, with the renewals and the collector's pin reads
+beside it no slower than alone. Without the index:
+
+| Rows | Expired | Batches | Pass alone | Worst batch | Pass beside renewals and the collector | Collector hold beside it, p50 / max |
+|---|---|---|---|---|---|---|
+| 10,000 | 10% | 1 | 9 ms | 9 ms | 4 ms | 3.4 / 4.4 ms |
+| 10,000 | 50% | 2 | 9 ms | 7 ms | 6 ms | 3.5 / 4.4 ms |
+| 10,000 | 100% | 3 | 14 ms | 8 ms | 10 ms | 3.0 / 3.2 ms |
+| 50,000 | 10% | 2 | 31 ms | 17 ms | 21 ms | 3.4 / 4.8 ms |
+| 50,000 | 50% | 6 | 85 ms | 18 ms | 57 ms | 3.5 / 4.2 ms |
+| 50,000 | 100% | 11 | 88 ms | 12 ms | 92 ms | 3.1 / 3.8 ms |
+
+Taking the oldest rows first (`ORDER BY expires_at`) costs more without the
+index: each batch sorts every expired row, an external merge of 4.7 MB at
+50,000 expired rows, and that pass takes 168 ms (worst batch 31 ms); through
+the index the ordered passes take 7 to 100 ms. So a batch takes expired rows
+in no order. A batch is a `Limit` over a
+sequential scan of the expired rows, hash-joined to a second scan for the
+delete: at 50,000 rows, 10% expired, after the renewals, one batch reads 6,656
+heap pages for the delete's scan (17,324 buffers in all) in 46 ms under
+`EXPLAIN (ANALYZE, BUFFERS)`. A renewal pass beside a sweep pass is no slower
+than one alone. These are single runs at revision `3ab7bfb51a` on an Apple
+silicon laptop while other builds loaded it; no p95 or p99 was taken, and
+`EXPLAIN` ran without `WAL` and `SETTINGS`.
+
+A renewal updates every live row of a page in one statement, so a new row
+version stays on its page (a HOT update) only while no index holds
+`expires_at` and the page has room. Ten renewal passes at 50,000 rows, 10%
+expired (45,000 keys):
+
+| Layout | HOT updates | Heap after | Indexes after | Renewal p50 |
+|---|---|---|---|---|
+| Index on `expires_at`, fillfactor 100 | 0% | 52 MiB | 20 MiB | 1.6 s |
+| No index, fillfactor 100 | 0.2% | 52 MiB | 9.2 MiB | 1.5 s |
+| No index, fillfactor 70 | 88% | 15.5 MiB | 4.8 MiB | 0.9 s |
+| No index, fillfactor 50 | 100% | 10.6 MiB | 4.6 MiB | 0.8 s |
+
+At 50% expired (25,000 keys) the shares are 0%, 0.1%, 97% and 100%. The
+passes ran back to back with no autovacuum between them (one ran in the 70%
+layout at 10% expired), so the heap sizes are those of pruning alone.
+
+The table has fillfactor 70 (`WITH (fillfactor = 70)` in `schemas/60_ops.sql`),
+which a new database and a database whose table the object pass creates get.
+No schema step sets it (a step sets only autovacuum storage parameters), and
+`catalyst schema migrate`, `catalyst schema status` and `serve` accept a table
+at another fillfactor. On a database that already holds the table, an operator
+runs once:
+
+```sql
+ALTER TABLE ops.blob_handoff_pins SET (fillfactor = 70);
+```
+
+The statement takes a SHARE UPDATE EXCLUSIVE lock and rewrites nothing, so
+pins and unlink checks proceed beside it. It governs where later row versions
+are placed: a page already full stays full until its rows are renewed onto
+other pages or expire and are swept, so the table reaches the new layout
+through its own turnover (not measured). A rewrite (`VACUUM FULL`, which
+takes an ACCESS EXCLUSIVE lock and blocks every pin and unlink check, or
+`pg_repack`) applies it to the existing pages at once and is optional.
+
+The rows are logged, so a crash or a failover keeps the pins the collector on the recovered primary must honor; `catalyst serve` refuses to
+start when its sessions are read-only (`transaction_read_only` on: a standby,
+or `default_transaction_read_only` in `DATABASE_URL`), since every body over
+256 KiB needs a pin. There is no foreign key:
+`cid` names a file, not a row. The table arrives through the additive object
+pass, with no reset; step `0133_blob_handoff_pins_expiry_index` drops the
+index on `expires_at` where a database holds one. An older binary neither writes nor reads it,
+so a rolling deploy unlinks without pins until every replica runs the new one.
 
 ## Remote content deny lists
 
@@ -843,8 +982,11 @@ refused or undecided read-through copy is unlinked only if no reference
 names it (its own `content.failed_deployments` rows aside, since a retry
 fetches the entity again), and a corrupt entity file is moved aside and its
 moved bytes re-verified there before they are unlinked (a valid moved copy
-goes back unless a newer one took the path), so a valid copy another
-process stores without the lock meanwhile stays. After a corrupt-file
+goes back unless a newer regular file took the path; any other entry there is
+an error, and the moved file stays under its staging name), so a valid copy another
+process stores without the lock meanwhile stays. The storage handle makes
+that move (`Storage::set_aside`): a rename to a claimed staging name, never a
+hard link, which the staging sweep removes if the process dies holding it. After a corrupt-file
 eviction finds the lock busy, its process leaves that entity's file for 5
 minutes. So neither removes a valid entity
 file of a deployment another process committed, and a sync leader that buffered
@@ -871,12 +1013,30 @@ import, community thumbnails and contents, MLS blobs, cached profile images,
 worlds settings thumbnails, event posters, outfit thumbnails and the snapshot
 generator's window files (stored first, then checked again with the
 `content.snapshots` row, the shared side taken after the snapshot rows lock so
-a wait behind the deleter repair holds no store lock). One collector run at a
-time holds the run lock across the fleet; `POST /gc` answers busy and
-`catalyst storage gc` exits with an error while another run holds it. A worlds mirror pass re-checks the blobs its rows name under
+a wait behind the deleter repair holds no store lock). The snapshot
+generator's re-key of a window whose file does not hash to its row takes the
+snapshot rows lock, moves the row, then takes the shared side (at most 5 s),
+renames the file and restarts its age, all in one transaction. A failed commit
+or a crash after the rename leaves the row naming a missing file; the file is
+not renamed back, since a failed commit may have committed, and the next pass
+finds no file under the row's hash and generates the window again. One collector run at a
+time holds the run lock across the fleet; `POST /gc` (also
+`POST /worlds-content-server/gc`) answers busy and
+`catalyst storage gc` exits with an error while another run holds it. The
+route deletes unless `dry_run=true`; the command only reports unless
+`--delete`. A worlds mirror pass re-checks the blobs its rows name under
 the shared side and fails when one is gone, for the next pass to fetch
-again. Camera-reel uploads and player report evidence commit their row
-before storing the blob, so an unlink batch's reference read keeps it.
+again. A camera-reel upload inserts its row first, under the owner's
+advisory lock that gates the photo limit, then takes the shared side (at
+most 5 s, then 503), stores both blobs (a blob already stored with the same
+length is kept and its age restarted) and commits the row with the owner's
+lock still held. Player report evidence commits its row before storing the
+blob, so an unlink batch's reference read keeps it. Every existence and age
+check these writers and the collector make under the store lock opens the
+file and reads the descriptor's metadata, because an NFS client can answer
+a path `stat` from its attribute cache after another host removed the file.
+A candidate whose age the collector cannot read again under the lock is kept
+and counted in the run's `failed`.
 
 `worlds.thumbnail_aliases` records one immutable SHA-256-to-CID mapping for
 each distinct mirrored thumbnail that the raw-leaf CID cannot name, including
@@ -11003,8 +11163,9 @@ rows and the restricted copy only on `report-evidence` rows, so a public copy
 of the same bytes lives by its own references; a catalog that names no tree
 counts every row. The collector refuses every tree while the column is
 missing. `catalyst storage migrate-report-evidence` moves legacy rows: per
-distinct `content_hash` (one range read of `content` rows, `LIMIT` a pass, at
-a few reports a day), it copies the content file to the restricted tree,
+distinct `content_hash` (range reads of `content` rows in hash order, a page
+of `LIMIT` past the last hash of the previous page, so hashes left in place do
+not refill the next page; at a few reports a day), it copies the content file to the restricted tree,
 checks both copies hash to the key, takes the store's shared lock, confirms
 the restricted copy and updates the rows of that hash in one statement
 (`WHERE content_hash = $1 AND storage_namespace = 'content'`; no index: the

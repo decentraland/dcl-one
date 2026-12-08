@@ -34,7 +34,7 @@ pub(crate) const EVICTION_LOCK_TIMEOUTS: CounterFamily<1> = CounterFamily::new(
 
 pub(crate) const HANDOFF_FALLBACKS: CounterFamily<1> = CounterFamily::new(
     "content_handoff_pin_fallbacks_total",
-    "Blob answers served by the app instead of the gateway because no handoff pin was taken, by reason.",
+    "Blob requests that were not handed to the gateway or not served for want of a pin, by reason.",
     None,
     &["reason"],
 );

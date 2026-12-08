@@ -410,3 +410,18 @@ async fn from_config_opens_the_legacy_layout() {
     );
     let _ = tokio::fs::remove_dir_all(&root).await;
 }
+
+/// A tree another uid owns is reported for the open's warning; one this process owns is not.
+#[cfg(unix)]
+#[test]
+fn a_tree_of_another_uid_is_reported() {
+    let root = temp("owner");
+    std::fs::create_dir_all(&root).unwrap();
+    let uid = effective_uid();
+    assert_eq!(foreign_owner(&root, uid).unwrap(), None);
+    assert_eq!(
+        foreign_owner(&root, uid.wrapping_add(1)).unwrap(),
+        Some(uid)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

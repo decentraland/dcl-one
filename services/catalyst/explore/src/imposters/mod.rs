@@ -197,6 +197,8 @@ impl Settings {
                 );
             }
         }
+        // Strict confinement's jobs must be canonical children of the root it verified.
+        let mut bake_dir = raw.bake_dir.clone();
         let bake = if raw.bake.enabled {
             let server = non_empty(&raw.bake.impost_server)
                 .context("BVIMPOSTERS_IMPOST_SERVER (the realm the renderer loads) is required with BVIMPOSTERS_BAKE_ENABLED")?;
@@ -209,12 +211,15 @@ impl Settings {
                     .bake_dir
                     .as_ref()
                     .context("GENERATOR_CONFINEMENT=strict requires IMPOSTER_BAKES_DIR")?;
+                let root = std::fs::canonicalize(root)
+                    .with_context(|| format!("resolving IMPOSTER_BAKES_DIR {}", root.display()))?;
+                bake_dir = Some(root.clone());
                 let mut protected = protected.clone();
                 protected.push(store_root.clone());
                 protected.extend(raw.publication_dir.iter().cloned());
                 Some(Arc::new(
                     crate::shared::generator_work::open_confined(
-                        root,
+                        &root,
                         &protected,
                         crate::shared::generator_work::GpuAccess::CharDevices,
                     )
@@ -253,7 +258,7 @@ impl Settings {
             ),
             upstream,
             publication_dir: raw.publication_dir,
-            bake_dir: raw.bake_dir,
+            bake_dir,
             bake,
             bake_max_failures: raw
                 .bake

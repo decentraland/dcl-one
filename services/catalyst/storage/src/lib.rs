@@ -46,6 +46,8 @@ pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     COPY_FALLBACKS.descriptor,
     SPOOL_CLEANUP_FAILURES.descriptor,
     gc::LOCK_WRITER_TIMEOUTS.descriptor,
+    gc::handoff::STREAM_PIN_LAPSES.descriptor,
+    gc::handoff::BODY_CUTS.descriptor,
 ];
 
 mod denylist;
@@ -54,7 +56,9 @@ pub mod gc;
 pub mod namespace;
 pub mod upload_spool;
 
-pub use content::{CheckedContent, FileInfo, OpenedContent, Storage, store_file_copy_fallbacks};
+pub use content::{
+    CheckedContent, FileInfo, OpenedContent, Restored, SetAside, Storage, store_file_copy_fallbacks,
+};
 pub use denylist::Denylist;
 pub use file_ids::FileIds;
 pub use namespace::{Namespace, StorageLayout, TreeBinding};
@@ -73,12 +77,21 @@ pub enum StorageError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// A blob already stored whose modified time could not be set to now: the store neither kept
+    /// nor replaced it, and a later try may succeed. Routes answer 503 with
+    /// `Retry-After: `[`REFRESH_RETRY_AFTER_SECS`].
+    #[error("a stored blob's age was not restarted, so it was not stored again: {0}")]
+    NotRefreshed(std::io::Error),
+
     #[error("path traversal detected: file id {0:?} would escape the storage root")]
     PathTraversal(String),
 
     #[error("invalid content id {0:?}: must be a canonical CIDv0 or CIDv1")]
     InvalidId(String),
 }
+
+/// The `Retry-After` (seconds) of a store refused with [`StorageError::NotRefreshed`].
+pub const REFRESH_RETRY_AFTER_SECS: u64 = 5;
 
 pub fn hex_prefix(id: &str) -> String {
     let mut hasher = Sha1::new();
@@ -226,26 +239,17 @@ impl KnownShards {
     }
 }
 
-/// Miss only when the file provably cannot exist; every other stat error is a fault.
+/// Miss only when the file provably cannot exist; every other error is a fault.
+///
+/// Opens the file and reads the descriptor's metadata rather than statting the path: on a tree
+/// several hosts share over NFS, a client can answer a `stat` from its attribute cache after
+/// another host removed the file, while an open revalidates with the server. Every existence or
+/// age check that decides a reference or an unlink goes through here or [`open_for_read`].
 pub(crate) async fn stat_for_read(
     known: &KnownShards,
     path: &Path,
 ) -> Result<Option<std::fs::Metadata>, StorageError> {
-    match tokio::fs::metadata(path).await {
-        Ok(meta) if meta.is_file() => {
-            known.remember_parent(path);
-            Ok(Some(meta))
-        }
-        Ok(_) => {
-            known.remember_parent(path);
-            warn!(path = %path.display(), "storage path is not a regular file");
-            Err(StorageError::Io(std::io::Error::other(
-                "storage path is not a regular file",
-            )))
-        }
-        Err(e) if is_provably_absent(&e) => classify_absence(known, path, e).await,
-        Err(e) => Err(e.into()),
-    }
+    Ok(open_for_read(known, path).await?.map(|(_, meta)| meta))
 }
 
 fn is_provably_absent(e: &std::io::Error) -> bool {
@@ -265,7 +269,7 @@ fn is_provably_absent(e: &std::io::Error) -> bool {
     }
 }
 
-/// Opens a file for reading under the SAME miss-vs-fault decision as [`stat_for_read`].
+/// Opens a file for reading: a miss only when the file provably cannot exist.
 ///
 /// One decision, not two: a caller that stats and then opens has to invent an answer for an `ENOENT`
 /// the stat said could not happen, and the available answer is `Ok(None)` -- reporting a file that
@@ -303,7 +307,7 @@ pub(crate) async fn open_for_read(
 
 /// Decides whether a file that is not there is an ordinary miss or a damaged store.
 ///
-/// Costs one syscall, and only after a stat has already failed -- hits, the hot path, are untouched.
+/// Costs one syscall, and only after an open has already failed -- hits, the hot path, are untouched.
 /// A second is spent only when the shard itself is missing, the branch that has to tell "nothing was
 /// ever stored here" from "the tree was destroyed".
 ///
@@ -447,7 +451,7 @@ pub(crate) enum StagingStep {
     Locked,
     /// The staging file exists under its name with its bytes, not yet synced.
     Exposed,
-    /// The staging file is synced; the rename that publishes it comes next.
+    /// The staging file is synced; the link or rename that publishes it comes next.
     Synced,
 }
 
@@ -515,6 +519,11 @@ impl StagingGuard {
     /// The rename committed the bytes, so there is no staging file left to remove.
     pub fn disarm(&mut self) {
         self.staged = false;
+    }
+
+    /// Lets the lock go and leaves both files, as a writer that died would.
+    pub(crate) fn abandon(mut self) {
+        self.lock.take();
     }
 }
 
