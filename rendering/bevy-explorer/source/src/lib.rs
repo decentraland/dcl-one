@@ -869,6 +869,8 @@ impl DecentralandApp {
         });
         app.add_plugins(debug_panel::MemoryDebugPanelPlugin);
 
+        // after every plugin: editing a missing schedule creates it, and `StatesPlugin` sets up
+        // `StateTransition` only when it is missing
         run_small_schedules_in_order(&mut app);
 
         app
@@ -879,18 +881,29 @@ impl DecentralandApp {
 /// runs the schedule (the engine worker on the web). Most of their systems take microseconds, and
 /// handing each to a compute thread and waiting for it costs more than running it. `PostUpdate`
 /// stays multi-threaded: its systems (transform propagation, visibility) are large enough to gain
-/// from the compute threads.
+/// from the compute threads. The schedules bevy runs inside the frame, for state transitions and
+/// for the fixed timestep, are as small.
 fn run_small_schedules_in_order(app: &mut App) {
     use bevy::{
-        app::{RunFixedMainLoop, SpawnScene},
+        app::{
+            FixedFirst, FixedLast, FixedPostUpdate, FixedPreUpdate, FixedUpdate, RunFixedMainLoop,
+            SpawnScene,
+        },
         ecs::schedule::{ExecutorKind, Schedule},
+        state::state::StateTransition,
     };
 
     let in_order = |schedule: &mut Schedule| {
         schedule.set_executor_kind(ExecutorKind::SingleThreaded);
     };
     app.edit_schedule(PreUpdate, in_order)
+        .edit_schedule(StateTransition, in_order)
         .edit_schedule(RunFixedMainLoop, in_order)
+        .edit_schedule(FixedFirst, in_order)
+        .edit_schedule(FixedPreUpdate, in_order)
+        .edit_schedule(FixedUpdate, in_order)
+        .edit_schedule(FixedPostUpdate, in_order)
+        .edit_schedule(FixedLast, in_order)
         .edit_schedule(Update, in_order)
         .edit_schedule(SpawnScene, in_order)
         .edit_schedule(Last, in_order);
@@ -1235,6 +1248,44 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    #[test]
+    fn a_state_change_exits_then_enters_with_the_small_schedules_in_order() {
+        use bevy::state::app::StatesPlugin;
+
+        #[derive(States, Debug, Default, Clone, PartialEq, Eq, Hash)]
+        enum Door {
+            #[default]
+            Shut,
+            Open,
+        }
+
+        #[derive(Resource, Default)]
+        struct Steps(Vec<&'static str>);
+
+        let mut app = App::new();
+        app.add_plugins(StatesPlugin)
+            .init_state::<Door>()
+            .init_resource::<Steps>()
+            .add_systems(OnExit(Door::Shut), |mut steps: ResMut<Steps>| {
+                steps.0.push("left shut")
+            })
+            .add_systems(OnEnter(Door::Open), |mut steps: ResMut<Steps>| {
+                steps.0.push("entered open")
+            });
+        run_small_schedules_in_order(&mut app);
+
+        app.world_mut()
+            .resource_mut::<NextState<Door>>()
+            .set(Door::Open);
+        app.update();
+
+        assert_eq!(app.world().resource::<State<Door>>().get(), &Door::Open);
+        assert_eq!(
+            app.world().resource::<Steps>().0,
+            ["left shut", "entered open"]
+        );
+    }
 
     #[test]
     fn the_settings_flags_hold_for_the_run_and_are_never_saved() {
