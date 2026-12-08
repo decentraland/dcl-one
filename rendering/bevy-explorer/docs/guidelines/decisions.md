@@ -369,11 +369,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     press and "Press [T] to stop speaking" otherwise, with the bound key's label. It follows
     the mic state poll, so it can trail the key by up to 1 s.
   - Don't start a call's mic from a stored setting. It goes up on the call's first connect for
-    whoever may speak (both sides of a private call, a stream's speakers). Don't turn it back on
+    both sides of a private call and a community speaker whose room metadata allows it. Don't turn it back on
     after a re-dial: what the user chose since then stands.
   - Don't keep a muted mic's track published. Muting unpublishes it, so no audio leaves a muted
     user. In a stream `MuteSpeakerFromCommunityVoiceChat` is still sent, so every client shows the
     same state (a focus pause is the exception, below).
+  - Don't leave a speaker's mic up when a moderator mutes it. The gatekeeper's mute only sets
+    `muted` in the speaker's room metadata and leaves the track published, so this client takes
+    the mic down and keeps it down across a re-dial. A speaker who raises the mic gives the
+    room two seconds to reflect the unmute. If the room still shows the speaker muted at the
+    deadline, the mic goes down again. Demotion takes effect immediately. `decentraland/unity-explorer` at
+    `9bc94865ce347f29ae47f5db907d7fa57603e42c` only shows the muted icon, so a speaker it runs
+    keeps publishing.
   - Don't play calls at the nearby-voice volume. Calls and community voice streams follow
     `Voice Chat Volume` and nearby players `Voice Volume`, both scaled by `Master`.
   - Don't rebuild a microphone route to change its input. On the web, Settings › Sounds ›
@@ -1603,6 +1610,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
+  local player's full-body emote while the movement scene's animation is not idle (moving, in
+  the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s
+  ends unplayed (`EMOTE_HOLD_LIMIT_SECS`). The limit counts game (virtual) time from the frame
+  the hold starts, not from the request's arrival. 1.5 s covers a full jump at the default
+  jump height: the animation stays non-idle until the landing has blended into locomotion,
+  0.95 s after the take-off for a jump key released on its first frame, 1.07 s for one held
+  0.1 s and 1.37 s at full height, so a request at the take-off plays after the landing. Only
+  played emotes are broadcast, and remote players' requests wait with no limit. Kept differences:
+  - Unity drops a scene's waiting emote at once on movement or jump input. Here it plays when
+    the animation turns idle within 1.5 s of the hold starting: a stop from a walk takes about
+    0.13 s to turn idle, so a player who stops within about 1.35 s still sees it. A scene's
+    request at a jump's take-off plays after the landing too.
+  - Unity holds a scene's emote requested in the air with no input until the landing, and the
+    player's own emote until they stand, however long. Here a fall, a glide or a walk that
+    keeps the animation non-idle for 1.5 s ends either. So does a jump that a scene raises
+    (`jump_height`, `run_jump_height`) or a double jump, when it keeps the animation non-idle
+    past 1.5 s from the take-off; Unity plays the player's own emote after the landing.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left
@@ -1613,6 +1638,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
+  on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
+  0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)
+  are those of the gait the keys ask for, as in unity-explorer, or during a timed
+  `movePlayerTo` the gait of its speed (see "A timed `movePlayerTo` is the engine's move"
+  below), so right after a gait change the clip still playing steps at the new gait's interval.
+  The interval counts between the marks, not the frames that hear them, so every foot that lands
+  steps at 20 to 60 fps and on uneven 8 and 45 ms frames, the rates its tests cover. Kept
+  differences:
+  - It reads the marks of the one clip it plays; unity-explorer fires the step events of every
+    clip in the blend and its interval collapses them, so both hear one step per foot.
+  - The jump and landing sounds have no interval; unity-explorer gives them 0.25 s.
+  - An avatar the engine animates itself, with no scene animation, keeps the engine's marks
+    (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s of its 1 s clip, run 0.21 and
+    0.54 s of its 0.667 s clip), so such an avatar steps at other times than the local player.
 - **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
   With a `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
@@ -1637,7 +1677,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - No key is held during the move, so its horizontal speed picks the gait (`engineMoveGait`,
     `movement-scene/src/animation-parameters.ts`): walk up to 4 m/s, jog above 4 m/s, run above
     9.5 m/s, and idle for a move with no horizontal speed. The gait and the speed then pick the
-    clip as they do under the keys, so a jog short of 6 m/s shows Walk.
+    clip as they do under the keys, so a jog short of 6 m/s shows Walk, and the gait picks the
+    footsteps' sounds and least interval as the keys' gait does.
   - The scene reports its animation as not idle for the whole move, whatever its speed, a move
     straight up or down and one to where the avatar stands included
     (`movement-scene/src/emote.ts`). A full-body emote ends when the move starts, and one

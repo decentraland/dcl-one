@@ -11,69 +11,25 @@ import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
-import { AnimationParameters, emoteWaits, engineMoveGait, LocomotionClip } from './animation-parameters';
+import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
+import { AvatarSounds, SOUND_FILES } from './sounds';
 
-// Avatar-bus audio clip pools published via MovementAnimation.sounds. Engine
-// plays each listed clip once per frame on the avatar's local audio bus — the
-// `sounds` field is single-frame fire-and-forget, so we only include it on the
-// tick the event actually fires. Timings and variant pools mirror the native
-// built-ins in `crates/collectibles/src/emotes.rs` so this scene-driven path
-// behaves the same as the velocity-based fallback.
-const WALK_STEP_SOUNDS = [
-  'assets/sounds/avatar/avatar_footstep_walk01.wav',
-  'assets/sounds/avatar/avatar_footstep_walk02.wav',
-  'assets/sounds/avatar/avatar_footstep_walk03.wav',
-  'assets/sounds/avatar/avatar_footstep_walk04.wav',
-  'assets/sounds/avatar/avatar_footstep_walk05.wav',
-  'assets/sounds/avatar/avatar_footstep_walk06.wav',
-  'assets/sounds/avatar/avatar_footstep_walk07.wav',
-  'assets/sounds/avatar/avatar_footstep_walk08.wav',
+// Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
+// engine keeps each loaded file while that AssetLoad exists, so for the scene's lifetime: otherwise the first use of a
+// clip hitches while its GLB streams in (most visible on the first jump/glide of a session), and the first play of a
+// sound starts late.
+export const PRELOAD_ASSETS: string[] = [
+  ...Object.keys(CHARACTER_ANIMATOR.clips),
+  ...SOUND_FILES,
 ];
-const RUN_STEP_SOUNDS = [
-  'assets/sounds/avatar/avatar_footstep_run01.wav',
-  'assets/sounds/avatar/avatar_footstep_run02.wav',
-  'assets/sounds/avatar/avatar_footstep_run03.wav',
-  'assets/sounds/avatar/avatar_footstep_run04.wav',
-  'assets/sounds/avatar/avatar_footstep_run05.wav',
-  'assets/sounds/avatar/avatar_footstep_run06.wav',
-  'assets/sounds/avatar/avatar_footstep_run07.wav',
-  'assets/sounds/avatar/avatar_footstep_run08.wav',
-];
-const JUMP_SOUNDS = [
-  'assets/sounds/avatar/avatar_footstep_jump01.wav',
-  'assets/sounds/avatar/avatar_footstep_jump02.wav',
-  'assets/sounds/avatar/avatar_footstep_jump03.wav',
-];
-const LAND_SOUNDS = [
-  'assets/sounds/avatar/avatar_footstep_land01.wav',
-  'assets/sounds/avatar/avatar_footstep_land02.wav',
-];
-
-function pickRandom(pool: string[]): string {
-  return pool[Math.floor(Math.random() * pool.length)];
-}
-
-// Clip-relative playback times (seconds) at which the walk/run loops trigger
-// a footstep. Native config: walk.(0.41, 0.91), run.(0.21, 0.54).
-const WALK_STEP_TIMES = [0.41, 0.91];
-const RUN_STEP_TIMES = [0.21, 0.54];
-const FOOTSTEPS: Record<string, [number[], string[]]> = {
-  [LOCOMOTION.walk]: [WALK_STEP_TIMES, WALK_STEP_SOUNDS],
-  [LOCOMOTION.jog]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
-  [LOCOMOTION.run]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
-};
-
-// Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
-// clip hitches while its GLB streams in (most visible on the first jump/glide of a session).
-const PRELOAD_CLIPS: string[] = Object.keys(CHARACTER_ANIMATOR.clips);
 
 // export all the functions required to make the scene work
 export * from '@dcl/sdk'
 
 // setup
 export function main() {
-  // Pre-load every movement clip up front so playback never hitches on first use.
-  AssetLoad.create(engine.addEntity(), { assets: PRELOAD_CLIPS });
+  // Pre-load every movement clip and sound up front so playback never hitches or starts late on first use.
+  AssetLoad.create(engine.addEntity(), { assets: PRELOAD_ASSETS });
 
   initGroundRaycast();
   initStepCasts();
@@ -155,24 +111,17 @@ function initFrame() {
     && Vector3.distanceSquared(prevPlayerPosition, playerPosition) > 1e-8;
 }
 
-// Max Y reached while airborne; reset on landing. Used to gate the landing
-// sound to drops of >0.5m so stepping off a small curb stays silent.
-var maxUngroundedY = -Infinity;
-var wasJumpingOrFalling = false;
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.
 var activeAnimationState: AvatarAnimationState | undefined = undefined;
-// Last-observed playback phase of the currently-active scene animation, used to
-// detect when the clip wrapped past a footstep trigger time since the previous
-// frame. Keyed per src so switching clip resets tracking.
-var prevSoundTrackedSrc: string | undefined = undefined;
-var prevSoundTrackedTime: number = 0;
 
 // --- Animation state ---
 // The avatar animator's parameters from the movement model (animation-parameters.ts), and its base layer
 // (character-animator.ts), advanced once per tick from them.
 const animationParameters = new AnimationParameters();
 const animator = new Animator(CHARACTER_ANIMATOR);
+// The movement sounds (sounds.ts), from the same tick.
+const avatarSounds = new AvatarSounds();
 
 // --- Glide turn rate ---
 // Smoothed avatar turn rate (deg/s), used to pick the left/right glide lean.
@@ -209,47 +158,16 @@ function glidePoseAnimation(horizontalSpeed: number, entered: boolean): Movement
   };
 }
 
-// Detects whether the clip's playback time crossed any of the given trigger
-// timestamps (in seconds) while playing forward between `prev` and `cur`.
-// Backward motion (a playback time that goes back without a loop) is
-// ignored so a scrubbing clip can't fire a storm of sounds. A genuine loop
-// wrap is distinguished from backward play by requiring the apparent reverse
-// jump to span more than half the clip.
-function stepTriggered(prev: number, cur: number, duration: number, triggers: number[]): boolean {
-  if (cur === prev) return false;
-  const isLoopWrap = cur < prev && duration > 0 && prev - cur > duration * 0.5;
-  if (cur < prev && !isLoopWrap) return false;
-  for (const t of triggers) {
-    if (isLoopWrap) {
-      if (t > prev || t <= cur) return true;
-    } else if (t > prev && t <= cur) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function selectAnimation(): MovementAnimation {
   const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
-  // No key drives a move the engine makes itself: its own speed picks the gait.
-  const engineSpeed = engineMoveVelocity === undefined ? undefined : Math.hypot(engineMoveVelocity.x, engineMoveVelocity.z);
-  const { params, jumpingOrFalling, newJump, locomotion } = animationParameters.update({
-    gait: engineSpeed === undefined ? gait : engineMoveGait(engineSpeed),
-    horizontalSpeed: engineSpeed ?? moveSpeed,
+  const engineMoveSpeed = engineMoveVelocity === undefined ? undefined : Math.hypot(engineMoveVelocity.x, engineMoveVelocity.z);
+  const { params, jumpingOrFalling, newJump, locomotion, gait: animatedGait } = animationParameters.update({
+    gait, horizontalSpeed: moveSpeed, engineMoveSpeed,
     verticalSpeed: velocity.y, grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
     glideProp,
     // the model may count the touchdown a frame after this one: landingStuns() tells it before
     stunned: stunned() || landingStuns(),
   }, tickTime, activeAnimationState, stepTime);
-
-  if (jumpingOrFalling) {
-    maxUngroundedY = Math.max(maxUngroundedY, playerPosition.y);
-  }
-  // Ungrounded -> grounded transition: the frame the landing sound may fire.
-  const justLanded = wasJumpingOrFalling && !jumpingOrFalling;
-  wasJumpingOrFalling = jumpingOrFalling;
-  const drop = maxUngroundedY - playerPosition.y;
-  if (justLanded) maxUngroundedY = -Infinity;
 
   const pose = animator.update(params, tickTime);
   const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(locomotion)
@@ -261,18 +179,16 @@ function selectAnimation(): MovementAnimation {
   }
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
-  const sounds = [
-    ...(newJump ? [pickRandom(JUMP_SOUNDS)] : []),
-    ...(justLanded && drop > 0.5 ? [pickRandom(LAND_SOUNDS)] : []),
-  ];
-  if (sounds.length > 0) animation.sounds = [...(animation.sounds ?? []), ...sounds];
+  animation.sounds = avatarSounds.update({
+    time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
+    moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y,
+  });
   return animation;
 }
 
 // The clip, its speed, its start and its cross-fade come from the animation parameters, so the ground and the jump
 // states classify the gait alike.
 function locomotionAnimation({ src, speed, playbackTime, transitionSeconds }: LocomotionClip): MovementAnimation {
-  const steps = FOOTSTEPS[src];
   return {
     src,
     speed,
@@ -280,25 +196,8 @@ function locomotionAnimation({ src, speed, playbackTime, transitionSeconds }: Lo
     idle: src === LOCOMOTION.idle,
     transitionSeconds,
     playbackTime,
-    sounds: steps !== undefined ? footstepsFor(src, steps[0], steps[1], playbackTime) : [],
+    sounds: [],
   };
-}
-
-// Detects a footstep trigger crossing for the currently-playing clip. Returns a
-// single-frame sounds list (or empty) so remote clients see each step as an
-// independent transition. A clip that starts part way, at `start` s, counts its steps from there.
-function footstepsFor(src: string, triggers: number[], pool: string[], start = 0): string[] {
-  const s = activeAnimationState;
-  if (s === undefined || s.src !== src) {
-    prevSoundTrackedSrc = src;
-    prevSoundTrackedTime = start;
-    return [];
-  }
-  const cur = s.playbackTime;
-  const prev = prevSoundTrackedSrc === src ? prevSoundTrackedTime : cur;
-  prevSoundTrackedSrc = src;
-  prevSoundTrackedTime = cur;
-  return stepTriggered(prev, cur, s.duration, triggers) ? [pickRandom(pool)] : [];
 }
 
 function writeMovement() {

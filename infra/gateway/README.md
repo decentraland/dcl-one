@@ -57,6 +57,13 @@ one client (a trusted proxy's `X-Real-IP` or a public peer), its network. Behind
 an unlisted private gateway only the wallet limit applies, and fresh wallets cost
 nothing, so set `HTTP_TRUSTED_PROXY_CIDRS` to keep the per-network report limit.
 
+The transaction relay's per-client burst limit (`RATE_LIMIT_MAX_REQUESTS` per
+`RATE_LIMIT_WINDOW_MS`, 30 a minute by default) applies the same rule: only a
+public peer or a trusted proxy's public `X-Real-IP` names a client. Behind an
+unlisted private gateway, without a peer address, or when the trusted proxy
+forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies;
+the API logs one warning naming `HTTP_TRUSTED_PROXY_CIDRS`.
+
 Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, the node uses its bind address (for example `http://0.0.0.0:<port>`), which is only a local fallback and cannot provide public image or notification links. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
 
 ```sh
@@ -74,6 +81,7 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_HOST_ALIASES` | empty | Extra apex hosts |
 | `GATEWAY_APIS_UPSTREAMS` | `apis:5210` | API destinations |
 | `GATEWAY_SITES_UPSTREAMS` | `sites:5212` | Sites destinations |
+| `GATEWAY_SCENE_INSIGHTS_UPSTREAMS` | empty | Scene insights API destinations (its port 5000); empty leaves `/multiplayer-scenes-insights-service/` and its host unrouted |
 | `GATEWAY_ADMIN_CIDRS` | empty | Operator networks; empty denies all |
 | `GATEWAY_TRUSTED_PROXY_CIDRS` | empty | Proxies trusted for client IP and scheme |
 | `GATEWAY_READ_RATE` | `100` | Requests per second per client outside the content, storage, worlds and deploy zones |
@@ -107,8 +115,7 @@ paths credits-server itself serves under `/credits` (the bare `/credits`,
 `/credits` mount. `/credits/iap/...` is prefixed the same way for parity,
 though the node does not serve it yet.
 Any other `/credits/...` path is taken as already prefixed: Stripe's
-`/credits/webhook`, and the node's own `/credits/packs/{sku}/...` and
-`/credits/checkout/{id}`. A scene builds a service
+`/credits/webhook`, and the node's own `/credits/packs/{sku}/...`. A scene builds a service
 URL from its realm base URL, so the realm hosts `worlds-content-server`,
 `realm-provider` and `realm-provider-ea` leave a path under `/comms-gatekeeper/`
 or `/cast-presenter-service/` unprefixed; no service of these hosts has such a path.

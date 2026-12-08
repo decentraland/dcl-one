@@ -38,7 +38,7 @@ import {
   type ShopOperation
 } from './shopProtocol'
 import { CREDITS_EVENT, CREDITS_METHODS, CREDITS_PROTOCOL, isCreditsEvent, parseCreditsCapabilities } from './creditsProtocol'
-import { readBalance } from './balance'
+import { readBalance, readManaBalance } from './balance'
 import { inWorldCart } from './cartStore'
 import type { CheckoutSnapshot, ReconcileEdit, ReconcileStart } from '@shop/cart/inWorld'
 import type { PressedWith } from './ui/pressedWith'
@@ -125,10 +125,23 @@ export const purchaseQueries = {
       staleTime: 30_000,
       enabled: inShell
     }),
+  /** The Credits alone, so the header's Credits never wait on the chain. */
   balance: (buyer: string | null) =>
     queryOptions({
       queryKey: ['shop', 'credits', buyer] as const,
       queryFn: readBalance,
+      staleTime: 30_000,
+      enabled: inShell && buyer != null
+    }),
+  /**
+   * The MANA the buyer holds, as the header shows it beside the Credits: its own read, from the chain, with no Credits
+   * read, so neither waits on nor fails with the other. Under the Credits' key, so whatever reads the Credits again (a
+   * purchase, a pack's Credits granted) reads it again too.
+   */
+  mana: (buyer: string | null) =>
+    queryOptions({
+      queryKey: ['shop', 'credits', buyer, 'mana'] as const,
+      queryFn: readManaBalance,
       staleTime: 30_000,
       enabled: inShell && buyer != null
     }),
@@ -160,11 +173,30 @@ export function useCreditsBalance(buyer: string | null): number | undefined {
 export const MIN_SHOWN_MANA_WEI = 10n ** 16n
 
 /**
- * The MANA the buyer holds, in wei, read with the Credits balance; undefined where the shell names none (a buyer
- * not shown MANA, a read that failed) and for a balance under MIN_SHOWN_MANA_WEI.
+ * The MANA the buyer holds on the chain the Shop settles on, in wei, read for a self-custody wallet (purchaseQueries'
+ * `mana`); undefined where the shell names none (another wallet, a read that failed), until it answers, and for a
+ * balance under MIN_SHOWN_MANA_WEI, so the header shows it only while the buyer holds some.
  */
 export function useManaBalance(buyer: string | null): ManaWei | undefined {
-  const mana = useQuery(purchaseQueries.balance(buyer)).data?.mana
+  return shownMana(useQuery(purchaseQueries.mana(buyer)).data?.mana)
+}
+
+/** The buyer's Ethereum MANA as the header takes it: whether it was read at all, and what of it is shown. */
+export interface EthereumManaBalance {
+  /** The shell named a balance (a self-custody wallet's, read in time): none for a managed wallet or a failed read. */
+  read: boolean
+  /** That balance in wei, as the header shows it: undefined under MIN_SHOWN_MANA_WEI (zero included) or unread. */
+  mana: ManaWei | undefined
+}
+
+/** The MANA the buyer holds on Ethereum, read for a self-custody wallet (purchaseQueries' `mana`, EthereumManaBalance). */
+export function useEthereumManaBalance(buyer: string | null): EthereumManaBalance {
+  const sent = useQuery(purchaseQueries.mana(buyer)).data?.ethereumMana
+  return { read: typeof sent === 'string' && UINT.test(sent), mana: shownMana(sent) }
+}
+
+/** A balance the shell sent, as the header shows it: wei, or undefined when malformed or under MIN_SHOWN_MANA_WEI. */
+function shownMana(mana: unknown): ManaWei | undefined {
   if (typeof mana !== 'string' || !UINT.test(mana)) return undefined
   const wei = BigInt(mana)
   return wei >= MIN_SHOWN_MANA_WEI ? (wei as ManaWei) : undefined
@@ -372,6 +404,8 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
         // A NAME's: no items left the cart or the listings, and a simulation spent nothing.
         if (op.mode === 'live' && op.state === 'succeeded' && once(`${op.operation}:succeeded`)) {
           void queryClient.invalidateQueries({ queryKey: ['shop', 'names', 'availability', 1, op.name.toLowerCase()] })
+          // Its MANA (or Credits) left the buyer's balance.
+          void queryClient.invalidateQueries({ queryKey: ['shop', 'credits'] })
         }
         if (op.mode === 'simulation' && op.next === 'previewName' && once(`${op.operation}:previewName`)) nameActions.current.onPreviewName?.(op.name, op.buyer)
         // Not deduplicated here: the page takes a Credits pick once, for the review it belongs to, whoever else sends one.
