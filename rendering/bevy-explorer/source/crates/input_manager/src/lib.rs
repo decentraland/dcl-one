@@ -178,13 +178,15 @@ impl Plugin for InputManagerPlugin {
             )
                 .after(bevy::input::InputSystem),
         );
-        // after the frame's keys, the modifier suppression and the HUD's focus are settled, and
-        // before anything in `Update` reads the walk state
+        // after the frame's keys, the modifier suppression, the frame's analog values (a walk
+        // key bound to a stick or a trigger) and the HUD's focus are settled, and before anything
+        // in `Update` reads the walk state
         app.add_systems(
             PreUpdate,
             walk::update_walk_toggle
                 .after(bevy::input::InputSystem)
                 .after(handle_modifier_keys)
+                .after(update_deltas)
                 .after(handle_set_ui_focus),
         );
 
@@ -417,13 +419,12 @@ impl InputManager<'_, '_> {
         }
     }
 
-    /// Whether the player walks: the walk key held, or toggled on by a tap ([`WalkToggle`]).
-    /// Without the toggle, the key held at `priority`.
+    /// Whether the player walks: walking toggled on or held ([`WalkToggle`], read at the scene
+    /// level), or the walk key held at `priority`, which a reader above scenes (photo mode at
+    /// `Ui`) still sees while the toggle does not.
     pub fn walking(&self, priority: InputPriority) -> bool {
-        match &self.walk {
-            Some(walk) => walk.active(),
-            None => self.is_down(CommonInputAction::IaWalk, priority),
-        }
+        self.walk.as_deref().is_some_and(WalkToggle::active)
+            || self.is_down(CommonInputAction::IaWalk, priority)
     }
 
     pub fn get_analog(&self, set: InputDirectionalSet, priority: InputPriority) -> Vec2 {
@@ -524,7 +525,10 @@ impl InputManager<'_, '_> {
                 }
             })
             .filter(move |ia| walk.is_none() || **ia != CommonInputAction::IaWalk)
-            .chain(walk.filter(|w| w.started()).map(|_| &CommonInputAction::IaWalk))
+            .chain(
+                walk.filter(|w| w.started())
+                    .map(|_| &CommonInputAction::IaWalk),
+            )
     }
 
     pub fn iter_scene_just_up(&self) -> impl Iterator<Item = &CommonInputAction> {
@@ -554,7 +558,10 @@ impl InputManager<'_, '_> {
                 }
             })
             .filter(move |ia| walk.is_none() || **ia != CommonInputAction::IaWalk)
-            .chain(walk.filter(|w| w.stopped()).map(|_| &CommonInputAction::IaWalk))
+            .chain(
+                walk.filter(|w| w.stopped())
+                    .map(|_| &CommonInputAction::IaWalk),
+            )
     }
 }
 

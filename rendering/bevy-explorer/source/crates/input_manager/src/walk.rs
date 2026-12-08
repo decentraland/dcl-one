@@ -15,10 +15,12 @@ use crate::{
     InputManager, InputPriority,
 };
 
-/// The level the walk key is read at: a HUD surface (a menu, photo mode) leaves it working, and a
-/// text field that holds the keyboard (`UiText`, `TextEntry`) keeps it, so typing Ctrl+C there
-/// does not toggle walking.
-pub const WALK_PRIORITY: InputPriority = InputPriority::Ui;
+/// The level the walk key is read at: the level scenes read it at, so whatever holds input above
+/// scenes keeps the key from the toggle as it keeps it from scenes. A HUD surface (a menu, photo
+/// mode) or a text field (Ctrl+C typed in chat) neither toggles walking nor sends scenes the
+/// walk key; walking toggled on before stays on. Photo mode still slows its camera while the key
+/// is held ([`InputManager::walking`]).
+pub const WALK_PRIORITY: InputPriority = InputPriority::Scene;
 
 #[derive(Resource, Default, Debug)]
 pub struct WalkToggle {
@@ -103,7 +105,8 @@ mod tests {
                 .init_resource::<Seen>()
                 .add_systems(Update, (update_walk_toggle, read).chain());
             assert!(
-                app.world().resource::<InputMap>().inputs[&Action::Scene(CommonInputAction::IaWalk)]
+                app.world().resource::<InputMap>().inputs
+                    [&Action::Scene(CommonInputAction::IaWalk)]
                     .contains(&InputIdentifier::Key(KeyCode::ControlLeft)),
                 "left Ctrl walks by default"
             );
@@ -168,7 +171,11 @@ mod tests {
         rig.frame(100);
         rig.press();
         rig.frame(16);
-        assert_eq!(rig.seen(), (1, 0, true), "the second press sends no second down");
+        assert_eq!(
+            rig.seen(),
+            (1, 0, true),
+            "the second press sends no second down"
+        );
         rig.release();
         rig.frame(100);
         assert_eq!(rig.seen(), (1, 1, false));
@@ -225,15 +232,39 @@ mod tests {
         assert_eq!(rig.seen(), (0, 0, false), "Ctrl+C typed in chat");
     }
 
+    /// A menu or photo mode holds input above scenes.
+    fn hud_surface(rig: &mut Rig, open: bool) {
+        let mut priorities = rig.0.world_mut().resource_mut::<InputPriorities>();
+        if open {
+            priorities.reserve(InputType::All, InputPriority::Ui);
+        } else {
+            priorities.release(InputType::All, InputPriority::Ui);
+        }
+    }
+
     #[test]
-    fn a_hud_surface_leaves_the_key_working() {
+    fn a_hud_surface_keeps_the_key_from_the_toggle_and_from_scenes() {
         let mut rig = Rig::new();
-        // a menu or photo mode holds input above scenes
-        rig.0
-            .world_mut()
-            .resource_mut::<InputPriorities>()
-            .reserve(InputType::All, InputPriority::Ui);
+        hud_surface(&mut rig, true);
+        rig.press();
+        rig.frame(16);
+        assert_eq!(rig.seen(), (0, 0, true), "photo mode sees the key held");
+        rig.release();
+        rig.frame(100);
+        assert_eq!(rig.seen(), (0, 0, false), "the tap toggled nothing");
+    }
+
+    #[test]
+    fn walking_toggled_on_stays_on_under_a_hud_surface() {
+        let mut rig = Rig::new();
         rig.tap();
-        assert_eq!(rig.seen(), (1, 0, true));
+        rig.frame(100);
+        hud_surface(&mut rig, true);
+        rig.tap();
+        rig.frame(100);
+        assert_eq!(rig.seen(), (1, 0, true), "Ctrl+C in a HUD panel");
+        hud_surface(&mut rig, false);
+        rig.tap();
+        assert_eq!(rig.seen(), (1, 1, false));
     }
 }
