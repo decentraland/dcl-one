@@ -983,10 +983,11 @@ mod tests {
             run(&mut controller, &mut now, until, ramp);
             assert!(now < 600.0, "no second descent");
         }
-        // 20 ms is 20% over the target on the kept rung's own reading and on the next
+        // 20 ms is 20% over the target on the kept rung's own reading and on the next; the
+        // keep is seen up to 0.1 s after it happened
         let waited = now - kept_at;
         assert!(
-            (WINDOW_SECONDS..WINDOW_SECONDS + 3.0).contains(&waited),
+            (WINDOW_SECONDS - 0.2..WINDOW_SECONDS + 3.0).contains(&waited),
             "descended again after {waited:.1} s"
         );
     }
