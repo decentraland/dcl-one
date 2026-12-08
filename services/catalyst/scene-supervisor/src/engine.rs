@@ -308,6 +308,7 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
             index: incarnation,
             starts: &starts,
             counted: false,
+            rpc_reply_pressure: [false; 2],
         };
         let alive = read_lines(stdout, |line| route(line, &mut run, sink, events));
         // drop our end of ctl.in before the next run can open it, so its buffer goes too
@@ -499,6 +500,7 @@ struct Incarnation<'a> {
     index: u64,
     starts: &'a Starts,
     counted: bool,
+    rpc_reply_pressure: [bool; 2],
 }
 
 impl Incarnation<'_> {
@@ -527,6 +529,28 @@ fn route(
     let incarnation = run.index;
     match protocol::classify(line) {
         Line::Control(raw) => match Event::parse(raw) {
+            Some(Event::RpcReplyPressure {
+                threshold,
+                open_reply_channels,
+            }) => {
+                let (index, label) = match threshold {
+                    61_440 => (0, "61440"),
+                    65_536 => (1, "65536"),
+                    _ => return true,
+                };
+                if run.counted
+                    && open_reply_channels >= threshold
+                    && !std::mem::replace(&mut run.rpc_reply_pressure[index], true)
+                {
+                    metrics::rpc_reply_pressure(label);
+                    tracing::warn!(
+                        threshold,
+                        open_reply_channels,
+                        "scene host RPC reply pressure"
+                    );
+                }
+                true
+            }
             Some(event) => {
                 if let Some(engine_start) = run.count(&event) {
                     sink.engine_started(engine_start);
@@ -658,6 +682,7 @@ mod tests {
             index: 7,
             starts: &starts,
             counted: false,
+            rpc_reply_pressure: [false; 2],
         };
         // an engine still exiting reports, but never starts
         assert!(route(
@@ -698,6 +723,59 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rpc_reply_pressure_is_counted_once_per_threshold_after_starting() {
+        let recorder = metrics::test_recorder();
+        let handle = recorder.handle();
+        dcl_metrics::with_local_recorder(&recorder, || {
+            let dir = std::env::temp_dir().join(format!("ssv-pressure-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let starts = Starts::new(dir.join("engine-starts"));
+            let sink = Counted::default();
+            let (tx, mut rx) = mpsc::channel(8);
+            let mut run = Incarnation {
+                index: 1,
+                starts: &starts,
+                counted: false,
+                rpc_reply_pressure: [false; 2],
+            };
+            let ordinary = r#"@bevy-ctl {"type":"rpc-reply-pressure","threshold":61440,"openReplyChannels":61443}"#;
+            let host = r#"@bevy-ctl {"type":"rpc-reply-pressure","threshold":65536,"openReplyChannels":65536}"#;
+            let below = r#"@bevy-ctl {"type":"rpc-reply-pressure","threshold":61440,"openReplyChannels":61439}"#;
+            let other = r#"@bevy-ctl {"type":"rpc-reply-pressure","threshold":4096,"openReplyChannels":65536}"#;
+            assert!(route(ordinary, &mut run, &sink, &tx));
+            assert!(
+                !handle
+                    .render()
+                    .contains("scene_supervisor_rpc_reply_pressure_reports_total")
+            );
+            assert!(route(
+                r#"@bevy-ctl {"type":"starting"}"#,
+                &mut run,
+                &sink,
+                &tx
+            ));
+            assert!(route(below, &mut run, &sink, &tx));
+            assert!(route(other, &mut run, &sink, &tx));
+            for pressure in [ordinary, ordinary, host, host] {
+                assert!(route(pressure, &mut run, &sink, &tx));
+            }
+
+            let scrape = handle.render();
+            assert!(scrape.contains(
+                r#"scene_supervisor_rpc_reply_pressure_reports_total{threshold="61440"} 1"#
+            ));
+            assert!(scrape.contains(
+                r#"scene_supervisor_rpc_reply_pressure_reports_total{threshold="65536"} 1"#
+            ));
+            assert!(!scrape.contains(r#"threshold="4096""#));
+            assert!(matches!(rx.try_recv(), Ok(BridgeEvent::Started { .. })));
+            assert!(matches!(rx.try_recv(), Ok(BridgeEvent::Control { .. })));
+            assert!(rx.try_recv().is_err());
+            std::fs::remove_dir_all(dir).unwrap();
+        });
     }
 
     #[test]

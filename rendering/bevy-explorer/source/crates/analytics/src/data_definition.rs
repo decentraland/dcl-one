@@ -187,6 +187,10 @@ pub enum SegmentEvent {
         kind: &'static str,
         reason: &'static str,
     },
+    SceneHostRpcReplyPressure {
+        threshold: usize,
+        open_reply_channels: usize,
+    },
     /// An event the host page reports through `/track`: its name, properties and time as sent.
     Page {
         name: String,
@@ -355,6 +359,16 @@ impl SegmentEvent {
             SegmentEvent::LoadingError { kind, reason } => (
                 "loading_error",
                 Ok(serde_json::json!({ "type": kind, "message": reason })),
+            ),
+            SegmentEvent::SceneHostRpcReplyPressure {
+                threshold,
+                open_reply_channels,
+            } => (
+                "Explorer Scene Host RPC Reply Pressure",
+                Ok(serde_json::json!({
+                    "threshold": threshold,
+                    "open_reply_channels": open_reply_channels,
+                })),
             ),
             SegmentEvent::Page { .. } => return None,
         };
@@ -840,6 +854,21 @@ mod tests {
         common.realm = "https://peer.decentraland.org/".into();
         common.auth_chain = Some(r#"[{"type":"SIGNER","payload":"0xabc","signature":""}]"#.into());
         common
+    }
+
+    #[test]
+    fn scene_host_rpc_reply_pressure_has_only_pressure_specific_counts() {
+        let event = SegmentEvent::SceneHostRpcReplyPressure {
+            threshold: 61_440,
+            open_reply_channels: 61_442,
+        };
+        assert_eq!(
+            event.name_and_properties(),
+            Some((
+                "Explorer Scene Host RPC Reply Pressure".to_owned(),
+                serde_json::json!({ "threshold": 61_440, "open_reply_channels": 61_442 }),
+            ))
+        );
     }
 
     #[test]

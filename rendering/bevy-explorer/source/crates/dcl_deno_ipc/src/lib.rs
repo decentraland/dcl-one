@@ -27,7 +27,7 @@ use std::{
     cell::RefCell,
     process::Stdio,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         RwLock,
     },
     time::Duration,
@@ -47,6 +47,56 @@ pub const KILL_GRACE_PERIOD: Duration = Duration::from_secs(5);
 // a frame's buffer starts at most this large and grows only as its bytes arrive
 const FRAME_PREALLOCATION_BYTES: u64 = 1024 * 1024;
 const STARTUP_STDERR_DRAIN: Duration = Duration::from_secs(1);
+
+// Diagnostic comparison points for the proposed shared and total channel budgets.
+static REPLY_PRESSURE: [ReplyPressure; 2] =
+    [ReplyPressure::new(61_440), ReplyPressure::new(65_536)];
+
+struct ReplyPressure {
+    threshold: usize,
+    first_open_count: AtomicUsize,
+}
+
+impl ReplyPressure {
+    const UNSEEN: usize = 0;
+    const REPORTED: usize = 1;
+
+    const fn new(threshold: usize) -> Self {
+        Self {
+            threshold,
+            first_open_count: AtomicUsize::new(Self::UNSEEN),
+        }
+    }
+
+    fn observe(&self, open_reply_channels: usize) {
+        if open_reply_channels >= self.threshold
+            && self.first_open_count.load(Ordering::Relaxed) == Self::UNSEEN
+        {
+            let _ = self.first_open_count.compare_exchange(
+                Self::UNSEEN,
+                open_reply_channels,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    fn take(&self) -> Option<usize> {
+        self.first_open_count
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                (count >= self.threshold).then_some(Self::REPORTED)
+            })
+            .ok()
+    }
+}
+
+/// First observed open-channel count at each threshold, once per engine process.
+/// Each count is for one host connection, including its system scene when present.
+pub fn take_rpc_reply_pressure() -> impl Iterator<Item = (usize, usize)> {
+    REPLY_PRESSURE
+        .iter()
+        .filter_map(|pressure| pressure.take().map(|count| (pressure.threshold, count)))
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct NewSceneInfo {
@@ -330,8 +380,87 @@ async fn run_host_connection(
 
 #[cfg(test)]
 mod endpoint_tests {
-    use super::ipc_socket_name;
+    use super::*;
+    use common::rpc::{RequestContext, RpcStreamSender, SCENE_IPC_CONTEXT};
+
+    #[test]
+    fn reply_pressure_keeps_the_first_crossing_until_reported() {
+        let pressure = ReplyPressure::new(61_440);
+        pressure.observe(61_439);
+        assert_eq!(pressure.take(), None);
+
+        pressure.observe(61_440);
+        pressure.observe(65_536);
+        pressure.observe(0);
+        assert_eq!(pressure.take(), Some(61_440));
+
+        pressure.observe(65_536);
+        assert_eq!(pressure.take(), None);
+    }
     use std::collections::HashSet;
+
+    #[tokio::test]
+    async fn decoded_reply_registrations_count_until_the_host_closes_them() {
+        let (close_sender, _close_receiver) = tokio::sync::mpsc::unbounded_channel();
+        SCENE_IPC_CONTEXT.set(Some(RequestContext {
+            registry: Default::default(),
+            close_sender,
+            next_id: 0,
+        }));
+        let (ipc_router, _ipc_receiver) = tokio::sync::mpsc::unbounded_channel();
+        ENGINE_IPC_CONTEXT.set(Some(ResponseContext {
+            ipc_channel_registry: Default::default(),
+            ipc_router,
+            max_channels: None,
+            parent_token: None,
+        }));
+        let (system_sender, _system_receiver) = tokio::sync::mpsc::unbounded_channel();
+        SYSTEM_API_SENDER.set(Some(system_sender));
+
+        let pressure = [ReplyPressure::new(2)];
+        let mut frames = Vec::new();
+        let (first, _first_receiver) = RpcStreamSender::channel();
+        write_msg(
+            &mut frames,
+            &SceneToEngine::SystemApi(SystemApi::GetAnalyticsEventStream(first)),
+        )
+        .await
+        .unwrap();
+        write_msg(
+            &mut frames,
+            &SceneToEngine::IpcMessage(1, IpcMessage::Closed),
+        )
+        .await
+        .unwrap();
+        let (second, _second_receiver) = RpcStreamSender::channel();
+        write_msg(
+            &mut frames,
+            &SceneToEngine::SystemApi(SystemApi::GetAnalyticsEventStream(second)),
+        )
+        .await
+        .unwrap();
+        read_host_frames(frames.as_slice(), &pressure)
+            .await
+            .unwrap();
+        assert_eq!(pressure[0].take(), None);
+
+        frames.clear();
+        let (third, _third_receiver) = RpcStreamSender::channel();
+        write_msg(
+            &mut frames,
+            &SceneToEngine::SystemApi(SystemApi::GetAnalyticsEventStream(third)),
+        )
+        .await
+        .unwrap();
+        read_host_frames(frames.as_slice(), &pressure)
+            .await
+            .unwrap();
+        assert_eq!(pressure[0].take(), Some(2));
+
+        SYSTEM_API_SENDER.set(None);
+        ENGINE_IPC_CONTEXT.set(None);
+        SCENE_IPC_CONTEXT.set(None);
+    }
 
     #[test]
     fn concurrent_runtimes_have_distinct_endpoints() {
@@ -495,11 +624,25 @@ async fn read_frame(stream: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<Opt
     Ok(Some(buffer))
 }
 
-pub async fn renderer_ipc_in(mut stream: impl AsyncRead + Unpin) -> anyhow::Result<()> {
+pub async fn renderer_ipc_in(stream: impl AsyncRead + Unpin) -> anyhow::Result<()> {
+    read_host_frames(stream, &REPLY_PRESSURE).await
+}
+
+async fn read_host_frames(
+    mut stream: impl AsyncRead + Unpin,
+    reply_pressure: &[ReplyPressure],
+) -> anyhow::Result<()> {
     while let Some(buffer) = read_frame(&mut stream).await? {
         // The library depth bound accommodates scene JSON and the IPC envelope.
         let msg: SceneToEngine = rmp_serde::from_slice(&buffer)
             .map_err(|e| anyhow!("undecodable frame of {} bytes: {e}", buffer.len()))?;
+        // Reply senders register during decode. Existing local and remote close paths
+        // remove them from this same connection registry.
+        let open_reply_channels = ENGINE_IPC_CONTEXT
+            .with_borrow(|ctx| ctx.as_ref().map_or(0, |ctx| ctx.ipc_channel_registry.len()));
+        for pressure in reply_pressure {
+            pressure.observe(open_reply_channels);
+        }
 
         match msg {
             SceneToEngine::SceneResponse(id, scene_response) => RENDERER_SENDER.with(|sender| {
