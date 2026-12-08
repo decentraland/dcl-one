@@ -10745,7 +10745,7 @@ Workload: one read of `explore.place` per pass: the id, `raw.entity_id`, base
 parcel, footprint and `fetched_at` of every content-derived row (a filter over
 the catalogue with no index, sorted: 110 ms for 26 000 derived rows among
 52 000 of 1 kB on a development machine), held in memory for the pass, tens of
-thousands of short strings. A lookup by entity for each page instead filtered
+thousands of short strings. A lookup by entity for each page would filter
 the whole catalogue a page at a time, 540 ms per page of 1000 on the same
 table. A scene bound to a row reads nothing else. A scene with no row bound to
 it goes further, per step and for at most 64 steps: one read of
@@ -10767,9 +10767,13 @@ Invariants:
   continues nothing). It takes the id of the first row found on the way: a row
   bound to that scene, or a row without `raw.entity_id` under the base-parcel
   id of that scene and last written after this node stored it
-  (`local_timestamp <= fetched_at`). Such a row was written before rows named
-  their entity; it is the place of the scene that stood there then, and keeps
-  its id.
+  (`local_timestamp <= fetched_at`). Such a row is the place of the scene that
+  stood on that parcel when it was last written, and keeps its id.
+- Content records the nearest successor of a replaced scene, and same-place
+  scenes overlap, so a step seldom has several same-place scenes to choose
+  from. When it has, the one a row is bound to is the place; otherwise the
+  newest in content's order (`entity_timestamp`, then lowercase `entity_id`),
+  never the order this node stored them in.
 - A chain that ends at a scene with no same-place replaced scene on record,
   and no row to continue (next point), is a new place: UUIDv5 (URL namespace)
   of that scene's entity id.
@@ -10805,10 +10809,35 @@ Invariants:
   parcels. When the two are not the same place and the standing scene has no
   row yet, it is a new place, while Places keeps the place.
 - The row a place leaves behind (a scene replaced by a different place) is
-  removed by the pass's prune, as before. A mirrored row is never overwritten:
+  removed by the pass's prune. A mirrored row is never overwritten:
   a derived scene whose id a mirrored row holds writes nothing.
 - A node that never held a place's replaced deployments and has no row for it
   derives the id of the oldest deployment it holds.
+
+Ids depend on the rows as well as on content. A pass that finds no row for a
+place derives the id content alone gives it: that is the case after the
+derived rows are deleted, which `mirror::retire_derived` does when a places
+mirror pass completes (it keeps the rows of this node's own scenes,
+`origin = 'local'`), so a node that turns the mirror on and later off derives
+its rows again. Derived again, a place gets the id the passes gave it one
+redeployment at a time, in one page or many, unless one of the cases below
+holds. In those it gets another id, and favourites and likes keyed by the old
+one, and links under it other than a base-parcel id, no longer find it.
+
+- The history prune removed scenes of its chain: it gets the id of the oldest
+  scene of the chain content still holds. On a node with
+  `CONTENT_HISTORY_PRUNE_ENABLED`, that is any place redeployed longer ago than
+  the grace period, except the scenes of this node, which the prune keeps.
+- Content holds more than 64 same-place steps of its chain: it gets the id of
+  the scene 64 steps back from the standing one.
+- A deployment that arrived late changed its chain after a pass bound the
+  row. One older than the standing scene and not the same place takes the
+  standing scene's predecessor: the standing scene is a new place. One older
+  than the chain's first scene and the same place as it becomes that scene's
+  predecessor: the place gets the late deployment's id.
+- A step had several same-place scenes and a row was bound to one that is not
+  the newest in content's order.
+- Its row has no `raw.entity_id` and is keyed by its base parcel.
 
 ## Place curation overlays
 

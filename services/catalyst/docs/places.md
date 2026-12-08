@@ -58,6 +58,8 @@ A place takes its id from the deployment that creates it and keeps it while each
 
 Ids that exist are kept: a mirrored or imported place keeps the id the old places service gave it, and a row this node keyed by its base parcel keeps that id until a different place replaces it. A link under a base-parcel id resolves to the place standing on that parcel. A node derives an id only for a place it sees created, so a place that exists in the old service keeps its id here only through the mirror or an import. A derived scene does not take over a mirrored or imported row: a node that derives beside the mirror still lists its own scenes next to the mirrored ones when their ids differ, and turning the mirror off needs that adoption step first.
 
+A derived id also depends on the row the node already holds for the place. A completed mirror pass deletes the rows derived from peers' scenes, so a node that turns the mirror on and later off derives them again, from content alone. A place then gets another id when the content history prune (`CONTENT_HISTORY_PRUNE_ENABLED`) removed scenes of its history, and in the other cases `DATABASE.md` "Genesis place ids" lists; favourites and likes keyed by its old id no longer find it.
+
 The two services can still disagree on a place both saw created:
 
 - A place an operator disabled here keeps its row, and its id, through a redeployment, so redeploying does not shed the disable (`explore.place_moderation` is keyed by the id). The old service continues only an enabled place: a redeployment over one it disabled is a new place there.
