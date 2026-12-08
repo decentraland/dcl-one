@@ -26,7 +26,20 @@
 // cancelling a sent request.
 import assert from 'node:assert/strict'
 import { closeToRest, spec, until, type Explorer, type Selector } from '../driver/index.ts'
-import { cardSelector, closePage, openFromRail, withoutInitial } from './pages.ts'
+import { closePage, openFromRail } from './pages.ts'
+
+/** A community card's name without the initial its cover shows for an image that did not load,
+ *  which shows only once the image fails: the initial is dropped when the next word starts with it. */
+function withoutInitial(cardName: string): string {
+  const words = cardName.split(' ')
+  if (words.length > 1 && words[0]!.length === 1 && words[1]!.toLowerCase().startsWith(words[0]!.toLowerCase())) words.shift()
+  return words.join(' ')
+}
+
+/** The community card a name read earlier (`withoutInitial`) names, with or without its initial. */
+function cardSelector(card: string): Selector {
+  return { name: card, role: 'button', exact: false }
+}
 
 const scenario = spec(import.meta.url)
 
