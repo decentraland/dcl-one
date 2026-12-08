@@ -216,6 +216,13 @@ describe("the Transak order read", () => {
     expect(await fetchTransakOrder("order-1", order(node))).toMatchObject({ status: "COMPLETED", transactionHash: "0xabc", errorMessage: null });
   });
 
+  it("keeps the MANA amount and the network only when they hold what can be shown", async () => {
+    const read = (data: Record<string, unknown>) => fetchTransakOrder("order-1", order({ ok: true, data: { meta: { orderId: "order-1" }, data: { id: "order-1", status: "PROCESSING", ...data } } }));
+    expect(await read({ cryptoAmount: 512.5, network: "polygon" })).toEqual({ status: "PROCESSING", cryptoAmount: 512.5, network: "polygon" });
+    for (const cryptoAmount of [0, -1, Number.NaN, "512.5", null]) expect((await read({ cryptoAmount })).cryptoAmount).toBeUndefined();
+    for (const network of ["matic", "bsc", "", null, 1]) expect((await read({ network })).network).toBeUndefined();
+  });
+
   it("still reads a single envelope, and refuses a reply with no status", async () => {
     expect(await fetchTransakOrder("order-1", order({ ok: true, data: { id: "order-1", status: "PROCESSING" } }))).toMatchObject({ status: "PROCESSING" });
     await expect(fetchTransakOrder("order-1", order({ ok: true, data: { meta: { orderId: "order-1" } } }))).rejects.toThrow("no status");

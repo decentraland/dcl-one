@@ -212,3 +212,24 @@ describe('when another variant is given a tone or a size', () => {
     expect(tag).not.toHaveAttribute('data-size')
   })
 })
+
+describe('when it is a generic label', () => {
+  it('shows the text on the light surface in primary text by default', () => {
+    render(<Tag variant="label">Processing</Tag>)
+    const tag = screen.getByText('Processing').closest('[data-variant="label"]')
+    expect(tag).toHaveAttribute('data-container', 'light')
+    expect(tag).toHaveAttribute('data-emphasis', 'primary')
+    expect(tag).not.toHaveAttribute('data-tone')
+  })
+
+  it('takes the dark or no surface and the secondary text', () => {
+    render(
+      <Tag variant="label" container="dark" emphasis="secondary">
+        Pending
+      </Tag>
+    )
+    const tag = screen.getByText('Pending').closest('[data-variant="label"]')
+    expect(tag).toHaveAttribute('data-container', 'dark')
+    expect(tag).toHaveAttribute('data-emphasis', 'secondary')
+  })
+})
