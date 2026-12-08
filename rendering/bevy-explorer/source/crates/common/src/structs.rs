@@ -2801,6 +2801,11 @@ pub enum ReturnedToWorld {
 #[derive(Resource)]
 pub struct WorldHold;
 
+/// The parcels the player is kept on (`--bounds` / `?bounds=`): invisible walls stand along the
+/// edges of the set (visuals::bounds). Absent = no walls.
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub struct PlayerBounds(pub Vec<IVec2>);
+
 pub struct StartupScene {
     pub source: String,
     pub super_user: bool,

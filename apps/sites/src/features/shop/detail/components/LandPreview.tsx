@@ -1,12 +1,15 @@
-// Figma `land-preview` (view=map) on the LAND page: the LAND on the map, the map controls (full screen, zoom, back to
-// the LAND), its coordinates with a copy button, and Jump In. The Map View / Scene View switch comes with Scene View.
+// Figma `land-preview` on the LAND page: the LAND on the map (view=map) or in the web Explorer (view=scene), the
+// controls (full screen; on the map, zoom and back to the LAND), its coordinates with a copy button, and Jump In.
+// Scene View loads only when chosen, and a phone has the map only.
 import { useEffect, useRef, useState } from "react";
 
-import { Button, CopyFeedback, GeneralCopy, GeneralExpand, GeneralNavigation, GeneralZoomIn, GeneralZoomOut, JumpInCTA, Tag } from "@dcl/one-ui";
+import { Button, CopyFeedback, GeneralCopy, GeneralExpand, GeneralMapPin, GeneralNavigation, GeneralScenes, GeneralZoomIn, GeneralZoomOut, JumpInCTA, Tag } from "@dcl/one-ui";
 import type { Tiles } from "@shop/land/tiles";
 import LandAtlas from "./LandAtlas";
 
 const ZOOMS = [1, 1.5, 2.25, 3.4] as const;
+/** A phone (landpdp.css): the map only. */
+const PHONE = "(max-width: 600px)";
 
 type Coord = { x: number; y: number };
 
@@ -21,11 +24,30 @@ export type LandPreviewProps = {
   coordinates: Coord | null;
   /** Where Jump In leads; none hides it (a dissolved estate). */
   jumpInHref: string | null;
+  /** The web Explorer's page Scene View frames (`sceneViewHref`); none, or a phone, leaves the map alone. */
+  sceneHref?: string | null;
   dissolved?: boolean;
 };
 
-export default function LandPreview({ tiles, parcels, estateId, chainId, name, coordinates, jumpInHref, dissolved = false }: LandPreviewProps) {
+/** Whether the page is wider than a phone; false until it is known in the browser. */
+function useWiderThanPhone(): boolean {
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const phone = window.matchMedia(PHONE);
+    const update = () => setWide(!phone.matches);
+    update();
+    phone.addEventListener("change", update);
+    return () => phone.removeEventListener("change", update);
+  }, []);
+  return wide;
+}
+
+export default function LandPreview({ tiles, parcels, estateId, chainId, name, coordinates, jumpInHref, sceneHref = null, dissolved = false }: LandPreviewProps) {
   const frame = useRef<HTMLDivElement | null>(null);
+  const [view, setView] = useState<"map" | "scene">("map");
+  const canScene = useWiderThanPhone() && sceneHref != null;
+  const scene = canScene && view === "scene";
   const [zoom, setZoom] = useState(0);
   // A new key draws the map again on the LAND: "back to the LAND" after a drag.
   const [home, setHome] = useState(0);
@@ -44,8 +66,16 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
   };
 
   return (
-    <div ref={frame} className="shop-landpdp__preview" data-testid="land-preview">
-      {tiles ? (
+    <div ref={frame} className="shop-landpdp__preview" data-testid="land-preview" data-view={scene ? "scene" : "map"}>
+      {scene ? (
+        <iframe
+          className="shop-landpdp__map shop-landpdp__scene"
+          title={`${name} in Decentraland`}
+          src={sceneHref}
+          allow="fullscreen; autoplay; clipboard-write; gamepad"
+          data-testid="land-scene"
+        />
+      ) : tiles ? (
         <LandAtlas key={home} className="shop-landpdp__map" tiles={tiles} selection={parcels} estateId={estateId} chainId={chainId} label={`Map of ${name}`} zoom={ZOOMS[zoom]} />
       ) : (
         <div className="shop-landpdp__map" aria-busy="true" aria-label={`Map of ${name}`} />
@@ -55,21 +85,38 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
           <div>This Estate has been dissolved</div>
         </div>
       ) : null}
-      <div className="shop-landpdp__controls" role="group" aria-label="Map controls">
+      {canScene ? (
+        <div className="shop-landpdp__views" role="group" aria-label="View">
+          <button type="button" aria-pressed={!scene} onClick={() => setView("map")}>
+            <GeneralMapPin size={16} aria-hidden="true" />
+            Map View
+          </button>
+          <button type="button" aria-pressed={scene} onClick={() => setView("scene")}>
+            <GeneralScenes size={16} aria-hidden="true" />
+            Scene View
+          </button>
+        </div>
+      ) : null}
+      <div className="shop-landpdp__controls" role="group" aria-label={scene ? "Scene controls" : "Map controls"}>
         {canFullScreen ? (
           <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Full screen" title="Full screen" onClick={fullScreen}>
             <GeneralExpand aria-hidden="true" />
           </Button>
         ) : null}
-        <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Zoom in" title="Zoom in" disabled={zoom >= ZOOMS.length - 1} onClick={() => setZoom((z) => Math.min(ZOOMS.length - 1, z + 1))}>
-          <GeneralZoomIn aria-hidden="true" />
-        </Button>
-        <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Zoom out" title="Zoom out" disabled={zoom === 0} onClick={() => setZoom((z) => Math.max(0, z - 1))}>
-          <GeneralZoomOut aria-hidden="true" />
-        </Button>
-        <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Back to this LAND" title="Back to this LAND" onClick={() => setHome((h) => h + 1)}>
-          <GeneralNavigation aria-hidden="true" />
-        </Button>
+        {/* the Explorer has its own camera: the map's zoom and way back don't apply to it */}
+        {scene ? null : (
+          <>
+            <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Zoom in" title="Zoom in" disabled={zoom >= ZOOMS.length - 1} onClick={() => setZoom((z) => Math.min(ZOOMS.length - 1, z + 1))}>
+              <GeneralZoomIn aria-hidden="true" />
+            </Button>
+            <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Zoom out" title="Zoom out" disabled={zoom === 0} onClick={() => setZoom((z) => Math.max(0, z - 1))}>
+              <GeneralZoomOut aria-hidden="true" />
+            </Button>
+            <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Back to this LAND" title="Back to this LAND" onClick={() => setHome((h) => h + 1)}>
+              <GeneralNavigation aria-hidden="true" />
+            </Button>
+          </>
+        )}
       </div>
       {coordsText && coordinates ? (
         <div className="shop-landpdp__coords">

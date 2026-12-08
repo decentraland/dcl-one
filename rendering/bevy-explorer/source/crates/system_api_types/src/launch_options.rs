@@ -198,6 +198,12 @@ pub struct ClientOptions {
     #[arg(long, help_heading = HOST)]
     pub hold_world: bool,
 
+    /// Keep the player on these parcels, `x,y;x,y;…` (a LAND or an estate): invisible walls stand
+    /// along the edges of the set. For a page that shows one LAND, such as the web Shop's scene
+    /// view; a link may set it, since it only holds the player back. Absent = no walls
+    #[arg(long, value_name = "x,y;…", allow_hyphen_values = true, help_heading = HOST)]
+    pub bounds: Option<String>,
+
     /// The host page's analytics session id (one per page load), so engine and page events
     /// share a session; absent = the engine mints one
     #[arg(long, value_name = "uuid", help_heading = HOST)]
@@ -244,6 +250,29 @@ fn parse_crowd(value: &str) -> Result<usize, String> {
         .parse::<usize>()
         .map_err(|_| format!("expected a number of avatars, got '{value}'"))
         .and_then(crowd)
+}
+
+/// The most parcels `--bounds` takes: the largest estates are a few hundred.
+pub const BOUNDS_MAX_PARCELS: usize = 4096;
+
+/// `--bounds`'s parcels, each once, in the order given: `x,y` pairs separated by `;`, with no
+/// empty entries and at most [`BOUNDS_MAX_PARCELS`] of them.
+pub fn parse_bounds(value: &str) -> Result<Vec<[i32; 2]>, String> {
+    let mut parcels: Vec<[i32; 2]> = Vec::new();
+    for entry in value.split(';') {
+        let pair = entry
+            .trim()
+            .split_once(',')
+            .and_then(|(x, y)| Some([x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?]))
+            .ok_or_else(|| format!("expected parcels as x,y;x,y, got '{entry}'"))?;
+        if !parcels.contains(&pair) {
+            parcels.push(pair);
+        }
+        if parcels.len() > BOUNDS_MAX_PARCELS {
+            return Err(format!("expected at most {BOUNDS_MAX_PARCELS} parcels"));
+        }
+    }
+    Ok(parcels)
 }
 
 /// The web page's `engine_run` options: both structs as ONE flat object, which is also what the
@@ -506,5 +535,22 @@ mod tests {
             json.get("places").is_some(),
             "every service key is echoed (as null when unset)"
         );
+    }
+
+    #[test]
+    fn bounds_are_parcel_pairs_each_taken_once() {
+        assert_eq!(
+            parse_bounds("-37,-108; -36,-108;-37,-108").unwrap(),
+            vec![[-37, -108], [-36, -108]]
+        );
+        assert_eq!(parse_bounds("0,0").unwrap(), vec![[0, 0]]);
+        for bad in ["", "1", "1,", "1,2;", "a,b", "1,2,3", "1;2"] {
+            assert!(parse_bounds(bad).is_err(), "{bad}");
+        }
+        let many = (0..=BOUNDS_MAX_PARCELS as i32)
+            .map(|x| format!("{x},0"))
+            .collect::<Vec<_>>()
+            .join(";");
+        assert!(parse_bounds(&many).is_err());
     }
 }

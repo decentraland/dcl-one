@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod bounds;
 mod coast;
 mod day_night;
 mod debug_panel;
@@ -50,6 +51,7 @@ use common::{
 use console::DoAddConsoleCommand;
 
 use crate::{
+    bounds::BoundsPlugin,
     coast::CoastPlugin,
     day_night::{day_fraction, DayNightPlugin},
     grass::GrassPlugin,
@@ -80,6 +82,7 @@ impl Plugin for VisualsPlugin {
             .add_plugins(TerrainPlugin)
             .add_plugins(GrassPlugin)
             .add_plugins(CoastPlugin)
+            .add_plugins(BoundsPlugin)
             .add_plugins((LandscapeTreesPlugin, SolidsPlugin))
             .add_systems(
                 Update,

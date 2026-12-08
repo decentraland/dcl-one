@@ -96,3 +96,56 @@ describe("the LAND preview", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Could not copy the coordinates");
   });
 });
+
+describe("Scene View", () => {
+  const SCENE = "/play/?hud=0&position=12%2C-4&bounds=12%2C-4&guest=1";
+  /** A browser whose page is a phone, or wider. */
+  function screenIs(phone: boolean) {
+    stub(window, "matchMedia", (query: string) => ({ matches: phone && query.includes("max-width"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  }
+  async function renderWith(sceneHref: string | null) {
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <LandPreview tiles={tiles} parcels={[{ x: 12, y: -4 }]} estateId={null} chainId={1} name="Corner Lot" coordinates={{ x: 12, y: -4 }} jumpInHref="/play/?position=12,-4" sceneHref={sceneHref} />
+        </MemoryRouter>,
+      );
+    });
+  }
+
+  it("loads the LAND in the Explorer only once chosen, and goes back to the map", async () => {
+    screenIs(false);
+    await renderWith(SCENE);
+    expect(screen.queryByTestId("land-scene")).toBeNull();
+    const map = screen.getByRole("button", { name: "Map View" });
+    const scene = screen.getByRole("button", { name: "Scene View" });
+    expect(map).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(scene);
+    const frame = screen.getByTestId("land-scene");
+    expect(frame).toHaveAttribute("src", SCENE);
+    expect(frame).toHaveAttribute("title", "Corner Lot in Decentraland");
+    expect(scene).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByTestId("land-atlas")).toBeNull();
+    // the Explorer has its own camera: no map zoom or way back, the coordinates and Jump In stay
+    expect(screen.queryByRole("button", { name: "Zoom in" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back to this LAND" })).toBeNull();
+    expect(screen.getByTestId("land-coordinates")).toHaveTextContent("12, -4");
+    expect(screen.getByTestId("land-jump-in")).toBeInTheDocument();
+
+    fireEvent.click(map);
+    expect(screen.queryByTestId("land-scene")).toBeNull();
+    expect(screen.getByTestId("land-atlas")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Zoom in" })).toBeInTheDocument();
+  });
+
+  it("keeps a phone, and a LAND with no scene to show, on the map", async () => {
+    screenIs(true);
+    await renderWith(SCENE);
+    expect(screen.queryByRole("group", { name: "View" })).toBeNull();
+    document.body.innerHTML = "";
+    screenIs(false);
+    await renderWith(null);
+    expect(screen.queryByRole("group", { name: "View" })).toBeNull();
+  });
+});

@@ -82,6 +82,19 @@ export function jumpInHref(x: number, y: number): string {
   return `/play/?position=${x},${y}`;
 }
 
+/**
+ * The web Explorer page Scene View frames: the engine alone (`hud=0`) on the LAND's first parcel, walled in to its
+ * parcels (`bounds`). A visitor who is signed in enters with their own avatar, the stored sign-in the Explorer reuses
+ * by itself; one who is not enters as a guest (`guest=1`), since a page with no HUD has no sign-in screen.
+ */
+export function sceneViewHref(parcels: readonly { x: number; y: number }[], signedIn: boolean): string | null {
+  const first = parcels[0];
+  if (!first) return null;
+  const q = new URLSearchParams({ hud: "0", position: `${first.x},${first.y}`, bounds: parcels.map((p) => `${p.x},${p.y}`).join(";") });
+  if (!signedIn) q.set("guest", "1");
+  return `/play/?${q.toString()}`;
+}
+
 const DESCRIPTION_MAX = 148;
 const PARCELS_ONE_ROW = 11;
 
@@ -205,6 +218,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
           name={nft.name}
           coordinates={dissolved ? null : coordinates}
           jumpInHref={coordinates && !dissolved ? jumpInHref(coordinates.x, coordinates.y) : null}
+          sceneHref={dissolved ? null : sceneViewHref(parcels, account != null)}
           dissolved={dissolved}
         />
         <div className="shop-landpdp__info">

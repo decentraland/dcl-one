@@ -3,7 +3,7 @@ import "../../test-setup";
 import { describe, expect, it } from "vitest";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
-import { withOpenOrder } from "./LandBranch";
+import { sceneViewHref, withOpenOrder } from "./LandBranch";
 import { tradeManaPrice } from "./LandTradeBuy";
 import type { Trade } from "../../market/lib/trades";
 
@@ -54,5 +54,23 @@ describe("tradeManaPrice", () => {
     const trade = { received: [{ assetType: 1, amount: "160000000000000000000000" }] } as unknown as Trade;
     expect(tradeManaPrice(trade)).toBe(160000000000000000000000n);
     expect(tradeManaPrice({ received: [] } as unknown as Trade)).toBeNull();
+  });
+});
+
+describe("sceneViewHref", () => {
+  it("frames the engine alone on the LAND's first parcel, walled in to all its parcels", () => {
+    const href = sceneViewHref([{ x: -37, y: -108 }, { x: -36, y: -108 }], true)!;
+    const url = new URL(href, "https://example.test");
+    expect(url.pathname).toBe("/play/");
+    expect(url.searchParams.get("hud")).toBe("0");
+    expect(url.searchParams.get("position")).toBe("-37,-108");
+    expect(url.searchParams.get("bounds")).toBe("-37,-108;-36,-108");
+    // signed in: the Explorer reuses the stored sign-in, so the visitor's own avatar
+    expect(url.searchParams.has("guest")).toBe(false);
+  });
+
+  it("enters as a guest without a sign-in, and frames nothing without parcels", () => {
+    expect(new URL(sceneViewHref([{ x: 1, y: 2 }], false)!, "https://example.test").searchParams.get("guest")).toBe("1");
+    expect(sceneViewHref([], true)).toBeNull();
   });
 });
