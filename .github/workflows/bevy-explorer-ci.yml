@@ -457,6 +457,7 @@ jobs:
           grep -Fx 'test terrain::tests::soft_shadow_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test grass::tests::grass_wind_compiles ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test skinned_pipelines_test::skinned_meshes_draw_with_computed_skin_matrices ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
+          grep -Fx 'test post_processing_pipelines_test::post_processing_variants_compile_and_draw ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
       - name: Test imposter shader switching
         if: runner.os == 'Linux'
         env:

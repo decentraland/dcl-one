@@ -116,14 +116,6 @@ pub struct ContentConfig {
     #[arg(long, env = "SYNC_PROFILE_MAX_AGE_DAYS", default_value_t = 365)]
     pub sync_profile_max_age_days: u32,
 
-    /// Bloom filter capacity for the already-deployed probe.
-    #[arg(
-        long,
-        env = "BLOOM_FILTER_EXPECTED_ELEMENTS",
-        default_value_t = 10_000_000
-    )]
-    pub bloom_filter_expected_elements: usize,
-
     /// Run the failed-deployments retry loop beside the sync worker.
     #[arg(long, env = "RETRY_FAILED_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub retry_failed_enabled: bool,
@@ -791,7 +783,6 @@ mod tests {
         assert_eq!(c.content.sync_flush_concurrency, 8);
         assert_eq!(c.content.sync_inflight_bytes_max, 1024 * 1024 * 1024);
         assert_eq!(c.content.sync_flush_backlog_max, 4096);
-        assert_eq!(c.content.bloom_filter_expected_elements, 10_000_000);
         assert_eq!(c.content.sync_profile_max_age_days, 365);
         assert!(!c.content.read_through_enabled);
         assert_eq!(

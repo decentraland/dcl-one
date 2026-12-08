@@ -6,10 +6,10 @@
 // UNIQUE NAME: the design's names-hero (the visitor's avatar under the nametag the typed NAME fills, the NAME field and
 // CLAIM NAME) over "Why buy a NAME?". This page checks the NAME and opens the purchase; the library draws it.
 import { useEffect, useMemo, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
-import { Button, GeneralExternalLink, ShopNamesHero, ShopNamesWhy } from "@dcl/one-ui";
+import { ShopNamesHero, ShopNamesWhy } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { creditsCeil } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
@@ -18,7 +18,8 @@ import { useLandWallet } from "../land/useLandWallet";
 import { quoteNameCredits } from "@shop/names/api";
 import { readBannedNames } from "./reads";
 import NameBuyModal, { type NameBuyModalProps } from "./NameBuyModal";
-import { NAME_CHECK_DEBOUNCE_MS, NAME_INVALID_TEXT, NAME_MAX_LENGTH, NAME_MIN_LENGTH, sanitizeNameInput, validateName } from "./names";
+import { NAME_CHECK_DEBOUNCE_MS, NAME_INVALID_TEXT, NAME_MAX_LENGTH, sanitizeNameInput, validateName } from "./names";
+import { NAME_TAKEN_TEXT, nameClaimLine } from "./claimLine";
 import { useOfferSource } from "../detail/offers";
 import { interimNameOffer, NameAlreadyRegisteredError, nameLabel, seamNameOffer, type NameOfferSource } from "./offer";
 import { takeNameResume } from "./resume";
@@ -161,40 +162,10 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
     setModalOpen(true);
   };
 
-  const takenish = status.kind === "taken" || status.kind === "banned";
-  const shownPrice = takenish ? null : (priceCredits ?? basePrice);
-  const claimLabel = priceCredits !== null ? `Claim name for ${priceCredits} Credits` : "Claim name";
-  const shortIdle = status.kind === "idle" && value.length > 0 && value.length < NAME_MIN_LENGTH;
-  const message =
-    status.kind === "banned" ? (
-      <span>This NAME is not available.</span>
-    ) : status.kind === "taken" ? (
-      // An offer to the owner is a Marketplace bid (market/access.tsx); without it, only another NAME.
-      marketplace ? (
-        <>
-          <span>This NAME is taken. Choose another NAME or make an offer to the owner.</span>
-          <Link className="shop-names__offer" to={resaleHref(value)}>
-            Make offer
-            <GeneralExternalLink size={16} aria-hidden="true" />
-          </Link>
-        </>
-      ) : (
-        <span>This NAME is taken. Choose another NAME.</span>
-      )
-    ) : status.kind === "checking" ? (
-      <span>Checking availability…</span>
-    ) : status.kind === "invalid" ? (
-      <span>{status.text}</span>
-    ) : shortIdle ? (
-      <span>Names must be at least {NAME_MIN_LENGTH} characters.</span>
-    ) : status.kind === "error" ? (
-      <>
-        <span>We couldn’t check that NAME right now.</span>
-        <Button size="sm" variant="outline" onClick={() => setRetry((r) => r + 1)}>
-          Try again
-        </Button>
-      </>
-    ) : undefined;
+  // A NAME that can't be claimed keeps the registration price on its disabled CLAIM NAME, as the design draws it.
+  const shownPrice = priceCredits ?? basePrice;
+  const claimLabel = shownPrice !== null ? `Claim name for ${shownPrice} Credits` : "Claim name";
+  const line = nameClaimLine(status, value, { marketplace, resaleHref: resaleHref(value), retry: () => setRetry((r) => r + 1) });
 
   return (
     <div className="shop-names__claim" data-testid="names-page">
@@ -208,8 +179,8 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
         canClaim={canClaim}
         onClaim={claim}
         claimLabel={claimLabel}
-        invalid={takenish}
-        message={message}
+        {...line}
+        reserve={NAME_TAKEN_TEXT}
         announcement={
           status.kind === "available" ? (
             <>
