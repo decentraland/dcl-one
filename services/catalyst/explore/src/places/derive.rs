@@ -858,9 +858,10 @@ fn same_place<'a>(scene: &Scene, replaced: &'a [Scene]) -> Vec<&'a Scene> {
 /// ([`same_place`]), and inherits the first row found on the way. A chain that
 /// ends with no row is a new place, whose id is derived from the deployment
 /// that started it ([`super::deployment_place_id`]), as Places derives it.
-/// Content may no longer hold what a scene replaced (the history prune): a
-/// chain that ends there continues the row on its base parcel or footprint
-/// whose entity content no longer accounts for.
+/// Content may no longer hold the scene a place continued from (the history
+/// prune): a chain that ends with no same-place predecessor on record
+/// continues the row on its base parcel or footprint whose entity content no
+/// longer accounts for.
 /// Content records the nearest successor on a replaced scene, whatever order
 /// deployments arrive in: one that arrives late with an older timestamp takes
 /// the recorded predecessor of the scene standing on its parcels. When the two
@@ -904,17 +905,14 @@ async fn assign_ids(
         if open.is_empty() {
             break;
         }
-        // Per replacing deployment: the scenes that can continue as a place,
-        // and whether content holds any scene it replaced at all.
+        // Per replacing deployment: the scenes that can continue as a place.
         let mut replaced: HashMap<i32, Vec<Scene>> = HashMap::new();
-        let mut recorded: HashSet<i32> = HashSet::new();
         for row in sqlx::query(REPLACED_SCENES)
             .bind(open.iter().map(|&i| at[i].deployment).collect::<Vec<_>>())
             .fetch_all(pool)
             .await?
         {
             let successor: i32 = row.try_get("successor")?;
-            recorded.insert(successor);
             if row.try_get("unpublished")? {
                 continue;
             }
@@ -947,13 +945,14 @@ async fn assign_ids(
                 (i, old.map(|old| (*old).clone()))
             })
             .collect();
-        // A scene content holds no predecessor of is the first on its
-        // parcels, or the history prune removed what it replaced. In the
+        // A scene content holds no same-place predecessor of starts a place,
+        // or the history prune removed the one it replaced (it keeps a local
+        // scene, so other replaced scenes can still be on record). In the
         // second case the row it continues is still there, bound to an entity
         // content no longer accounts for.
         let orphans: Vec<String> = steps
             .iter()
-            .filter(|(i, earlier)| earlier.is_none() && !recorded.contains(&at[*i].deployment))
+            .filter(|(_, earlier)| earlier.is_none())
             .filter_map(|(i, _)| rows.continued_by(&at[*i]))
             .map(|(_, entity)| entity.clone())
             .collect();
@@ -979,9 +978,6 @@ async fn assign_ids(
                     tracing::warn!(entity = %scenes[i].entity, "place lineage cut at its length bound");
                     Some(own())
                 }
-                // Content holds scenes this one replaced and none is the same
-                // place: a new place.
-                None if recorded.contains(&at[i].deployment) => Some(own()),
                 None => Some(
                     rows.continued_by(&at[i])
                         .filter(|(_, entity)| !accounted.contains(entity))
@@ -2950,8 +2946,8 @@ mod tests {
 
     /// The history prune removed the scene a row is bound to before a pass
     /// saw its redeployment: the place on that base parcel, or with that
-    /// footprint under a moved base, keeps its id. A scene that replaced a
-    /// recorded different place does not take a row over.
+    /// footprint under a moved base, keeps its id. A row whose scene content
+    /// still accounts for is not taken over.
     #[tokio::test]
     async fn a_place_keeps_its_id_when_content_dropped_the_replaced_scene() {
         let Some(db) =
@@ -3028,6 +3024,52 @@ mod tests {
                 (born("bafyi"), "9,8".into(), "bafyi".into()),
                 (born("bafyj"), "9,9".into(), "bafyj".into()),
             ]
+        );
+        db.drop().await;
+    }
+
+    /// The history prune keeps a local scene, so a redeployment can find one
+    /// replaced scene on record, a different place, while the scene of its own
+    /// place is gone: it still keeps its place's id.
+    #[tokio::test]
+    async fn a_place_keeps_its_id_when_only_an_unrelated_replaced_scene_is_left() {
+        let Some(db) =
+            crate::db::scratch::OwnedDatabase::new("lineage6", crate::db::scratch::Schema::Full, 2)
+                .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let a = scene(&pool, "bafya", "11,11", &["11,11"], None).await;
+        let c = scene(&pool, "bafyc", "11,12", &["11,12", "11,13"], None).await;
+        sqlx::query(
+            "INSERT INTO content.local_entities (entity_id, signer) VALUES ('bafyc', '0xabc')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pass(&pool, None).await;
+        assert_eq!(
+            places(&pool).await,
+            [
+                (born("bafya"), "11,11".into(), "bafya".into()),
+                (born("bafyc"), "11,12".into(), "bafyc".into()),
+            ]
+        );
+
+        // The peer's scene replaces both, and the prune removes the peer's
+        // replaced scene before a pass runs.
+        let b = scene(&pool, "bafyb", "11,11", &["11,11", "11,12"], None).await;
+        supersede(&pool, a, Some(b)).await;
+        supersede(&pool, c, Some(b)).await;
+        sqlx::query("DELETE FROM content.deployments WHERE entity_id = 'bafya'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pass(&pool, None).await;
+        assert_eq!(
+            places(&pool).await,
+            [(born("bafya"), "11,11".into(), "bafyb".into())]
         );
         db.drop().await;
     }

@@ -10750,9 +10750,9 @@ the whole catalogue a page at a time, 540 ms per page of 1000 on the same
 table. A scene bound to a row reads nothing else. A scene with no row bound to
 it goes further, per step and for at most 64 steps: one read of
 `content.deployments` for the scenes it replaced
-(`deleter_deployment = ANY(...)`), and, for a scene with none on record, one
-read of `content.deployments` by the `entity_id` of the rows its base parcel
-or footprint could continue. That is a scene new to the catalogue, and also,
+(`deleter_deployment = ANY(...)`), and, for a scene with none of the same
+place on record, one read of `content.deployments` by the `entity_id` of the
+rows its base parcel or footprint could continue. That is a scene new to the catalogue, and also,
 on every pass while it lasts, a scene whose row a pass could not write: its
 derived id belongs to a mirrored or imported row, or its `scene.json` cannot
 be read and it has no row yet.
@@ -10769,11 +10769,14 @@ Invariants:
   (`local_timestamp <= fetched_at`). Such a row was written before rows named
   their entity; it is the place of the scene that stood there then, and keeps
   its id.
-- A chain that ends at a scene which replaced recorded scenes, none the same
-  place, is a new place: UUIDv5 (URL namespace) of that scene's entity id.
+- A chain that ends at a scene with no same-place replaced scene on record,
+  and no row to continue (next point), is a new place: UUIDv5 (URL namespace)
+  of that scene's entity id.
 - The history prune (`content-history-prune`) deletes replaced deployments
-  after its grace period, so a chain can end at a scene with no replaced scene
-  on record while its place has a row. That scene continues the bound row on
+  after its grace period, so a chain can end at a scene with no same-place
+  replaced scene on record while its place has a row. Other scenes it
+  replaced can still be on record: the prune keeps a local scene and the rows
+  one superseded. That scene continues the bound row on
   its base parcel, else the one with its exact footprint, when content no
   longer accounts for the row's entity (the entity is gone, or the deployment
   that replaced it is). With no such row it is a new place. A row whose entity
@@ -10792,8 +10795,9 @@ Invariants:
 - When the history prune removed a scene that a place elsewhere replaced
   before any pass saw the replacement (the derive job stopped for longer than
   the grace period), its row is bound to a scene content no longer accounts
-  for, and a later scene on that base parcel or footprint continues it. Places
-  creates a new place there.
+  for, and a later scene on that base parcel or footprint continues it, also
+  when that scene replaced the place that had taken the parcels and content
+  still holds that one. Places creates a new place there.
 - Content records the nearest successor on a replaced scene, whatever order
   deployments arrive in, so a deployment that arrives late with an older
   timestamp takes the recorded predecessor of the scene standing on its
