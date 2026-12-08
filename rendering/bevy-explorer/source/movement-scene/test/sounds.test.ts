@@ -457,37 +457,44 @@ test('no slide sound in a fall loop or any clip other than the slide', () => {
   assert.deepEqual(elsewhere.map((h) => `${h.state} ${name(h.clip ?? '')}`), [])
 })
 
-test('the slide counts its marks afresh each time it takes over: silent as it starts, then its first mark after the start', () => {
+test('the slide counts its marks afresh each time it takes over, with the engine\'s report up to two ticks late: silent as it starts, then its first mark after the start', () => {
   // Down: the fall loop, the slide, back to the loop, and the slide again. The second slide starts later in the clip than
-  // the first left it, so a count carried over from the first would sound the mark between the two.
-  const scene = new Scene()
-  for (let i = 0; i < 30; i++) scene.tick(model())
-  for (let i = 0; i < 30; i++) scene.tick(model({ grounded: false, verticalSpeed: DOWN_SPEED }))
-  for (let i = 0; i < 44; i++) scene.tick(sliding(DOWN_SPEED))
-  for (let i = 0; i < 12; i++) scene.tick(model({ grounded: false, verticalSpeed: DOWN_SPEED }))
-  for (let i = 0; i < 40; i++) scene.tick(sliding(DOWN_SPEED))
-  for (let i = 0; i < 20; i++) scene.tick(model({ grounded: false, verticalSpeed: DOWN_SPEED }))
-  assert.equal(scene.animator.state, 'Down')
-  const entries = scene.heard.filter((h, k) => h.clip === SLIDE && k > 0 && scene.heard[k - 1].clip !== SLIDE)
-  assert.equal(entries.length, 2, 'the slide takes over twice')
-  for (const entry of entries) {
-    assert.deepEqual(scrapes(entry), [], 'nothing sounds on the tick the slide starts')
-    const start = entry.start
-    assert.ok(start !== undefined && start > 0, `the slide starts part way, at ${start}`)
-    const after = scene.heard.slice(scene.heard.indexOf(entry) + 1)
-    const first = after.find((h) => scrapes(h).length > 0)
-    assert.ok(first !== undefined && first.played?.src === SLIDE)
-    // the first mark after the start, or the loop's first one past its end
-    const mark = SLIDE_MARKS.find((m) => m > start) ?? SLIDE_MARKS[0]
-    const t = first.played!.playbackTime
-    assert.ok(t >= mark - 1e-6 && t < mark + DT * first.played!.speed + 1e-6,
-      `from ${start.toFixed(3)} s the first sound is heard at ${t.toFixed(3)} s of the slide, the first mark after the start ` +
-      `${mark.toFixed(3)} s`)
+  // the first left it, so a count carried over from the first would sound the mark between the two. With the report
+  // late, the ticks after a takeover still read the fall loop and publish no start: the slide keeps the start it was
+  // published at, so a mark before that start stays silent.
+  for (const lag of [0, 1, 2]) {
+    const at = lag === 0 ? 'the report on time' : `the report ${lag === 1 ? 'a tick' : `${lag} ticks`} late`
+    const scene = new Scene(lag)
+    for (let i = 0; i < 30; i++) scene.tick(model())
+    for (let i = 0; i < 30; i++) scene.tick(model({ grounded: false, verticalSpeed: DOWN_SPEED }))
+    for (let i = 0; i < 44; i++) scene.tick(sliding(DOWN_SPEED))
+    for (let i = 0; i < 12; i++) scene.tick(model({ grounded: false, verticalSpeed: DOWN_SPEED }))
+    for (let i = 0; i < 40; i++) scene.tick(sliding(DOWN_SPEED))
+    for (let i = 0; i < 20; i++) scene.tick(model({ grounded: false, verticalSpeed: DOWN_SPEED }))
+    assert.equal(scene.animator.state, 'Down')
+    const entries = scene.heard.filter((h, k) => h.clip === SLIDE && k > 0 && scene.heard[k - 1].clip !== SLIDE)
+    assert.equal(entries.length, 2, `${at}: the slide takes over twice`)
+    for (const entry of entries) {
+      assert.deepEqual(scrapes(entry), [], `${at}: nothing sounds on the tick the slide starts`)
+      const start = entry.start
+      assert.ok(start !== undefined && start > 0, `${at}: the slide starts part way, at ${start}`)
+      const after = scene.heard.slice(scene.heard.indexOf(entry) + 1)
+      assert.ok(after.slice(0, lag).every((h) => h.start === undefined && h.played?.src !== SLIDE),
+        `${at}: the ticks after the takeover publish no start and read the fall loop`)
+      const first = after.find((h) => scrapes(h).length > 0)
+      assert.ok(first !== undefined && first.played?.src === SLIDE, `${at}: the slide sounds`)
+      // the first mark after the start, or the loop's first one past its end
+      const mark = SLIDE_MARKS.find((m) => m > start) ?? SLIDE_MARKS[0]
+      const t = first.played!.playbackTime
+      assert.ok(t >= mark - 1e-6 && t < mark + DT * first.played!.speed + 1e-6,
+        `${at}: from ${start.toFixed(3)} s the first sound is heard at ${t.toFixed(3)} s of the slide, the first mark ` +
+        `after the start ${mark.toFixed(3)} s`)
+    }
+    // the fall loop the slide gives way to is silent
+    const back = scene.heard.filter((h, k) => h.clip !== SLIDE && k > 0 && scene.heard[k - 1].clip === SLIDE)
+    assert.equal(back.length, 2, `${at}: the slide gives way twice`)
+    for (const h of back) assert.deepEqual(scrapes(h), [])
   }
-  // the fall loop the slide gives way to is silent
-  const back = scene.heard.filter((h, k) => h.clip !== SLIDE && k > 0 && scene.heard[k - 1].clip === SLIDE)
-  assert.equal(back.length, 2, 'the slide gives way twice')
-  for (const h of back) assert.deepEqual(scrapes(h), [])
 })
 
 test('a slide that starts on a mark is silent until its next one, and a report exactly on a mark sounds it once', () => {
@@ -518,6 +525,37 @@ test('a slide that starts on a mark is silent until its next one, and a report e
   // a report that loops back to exactly 0 lands on frame 0's mark: heard on it, not again on the next
   assert.equal(sinceMarkCrossed(0.6, 0, SLIDE_LENGTH, SLIDE_MARKS), 0)
   assert.deepEqual(slide(frame30, [0.6, 0, DT, 2 * DT]), [[2]])
+})
+
+test('a slide resumed after a fall loop counts its marks from its own start, not from where the first slide was left', () => {
+  // the slide is tracked at `left`, gives way to the fall loop for two ticks (the first still reading the slide's
+  // report), then takes over again from its first frame with no start, over a report of the loop; the engine's first
+  // report of it is at `resumed`. Past frame 30 a count carried over from `left` would read a loop wrap and sound frame
+  // 0's mark; past frame 20 it would read backward play and miss frame 10's.
+  const fallLoop = Object.keys(CHARACTER_ANIMATOR.clips).find((c) => /Fall_Loop/.test(c))!
+  const report = (src: string, playbackTime: number): PlayedClip => (
+    { src, speed: 1, playbackTime, duration: CHARACTER_ANIMATOR.clips[src].length })
+  const [, frame10, frame20, frame30] = SLIDE_MARKS
+  for (const [left, resumed, sounds] of [[frame30 + DT, 2 * DT, 0], [frame20 + 2 * DT, frame10 + DT, 1]]) {
+    const at = `left at ${left.toFixed(3)} s, resumed at ${resumed.toFixed(3)} s`
+    const avatar = new AvatarSounds(() => 0)
+    const pose = { state: 'Down', scene: 'fall', speed: 1, loop: true, blend: 0, entered: false }
+    let time = 0
+    const tick = (src: string, played: PlayedClip) => {
+      time += DT
+      return avatar.update({
+        time, pose, locomotion: { src: LOCOMOTION.idle, speed: 1, transitionSeconds: 0 },
+        fall: { src, speed: 1, playbackTime: undefined, transitionSeconds: 0 }, start: undefined, played, gait: 'idle',
+        moveBlend: 0, jumpingOrFalling: true, newJump: false, height: 0, glideProp: GlideProp.CLOSED,
+      }).length
+    }
+    tick(SLIDE, report(SLIDE, left))
+    tick(fallLoop, report(SLIDE, left + DT))
+    tick(fallLoop, report(fallLoop, DT))
+    assert.equal(tick(SLIDE, report(fallLoop, 2 * DT)), 0, `${at}: nothing sounds as the slide takes over again`)
+    assert.equal(tick(SLIDE, report(SLIDE, resumed)), sounds, `${at}: the marks the slide crossed from its first frame`)
+    assert.equal(tick(SLIDE, report(SLIDE, resumed + DT)), 0, `${at}: no more until its next mark`)
+  }
 })
 
 test('a fall that starts with the slide leading plays the slide from the start: silent as it starts, four to a loop', () => {

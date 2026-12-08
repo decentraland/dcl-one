@@ -166,10 +166,11 @@ export class AvatarSounds {
       const since = start !== undefined && played?.src === src && this.trackedSrc === src
         ? sinceMarkCrossed(this.trackedTime, played.playbackTime, played.duration, marks) : undefined;
       // A tick publishes `start` only as it takes up its clip, so the ticks after it keep that start until the engine
-      // reports the clip, rather than count from 0. A pose without marks ends the tracked clip (update), so a return to
-      // the clip never keeps a time from before it. When the engine reports another clip or none for some ticks while
-      // the clip stays published (an emote, a gap in the reports), the time kept may be stale: once the reports resume,
-      // at most one mark is lost, or one is dated from the wrong mark through the loop wrap's guess.
+      // reports the clip, rather than count from 0. A pose with neither step marks nor the slide's ends the tracked clip
+      // (update), so a return to the clip never keeps a time from before it. When the engine reports another clip or
+      // none for some ticks while the clip stays published (an emote, a gap in the reports), the time kept may be stale:
+      // once the reports resume, at most one mark is lost, or one is dated from the wrong mark through the loop wrap's
+      // guess.
       if (start !== undefined || this.trackedSrc !== src) {
         this.trackedSrc = src;
         this.trackedTime = start ?? 0;
