@@ -1,6 +1,7 @@
 // The shell's side of the chords the browser keeps (shell/keyGuard.ts): the question armed while the app says a
-// bound modifier is held, the bound keys locked in fullscreen and unlocked after, and the engine's way out of
-// fullscreen. The document's fullscreen and navigator.keyboard are faked: jsdom has neither.
+// bound modifier is held and the word to the app when the player stays, the bound keys and Escape locked in
+// fullscreen and unlocked after, and the engine's way out of fullscreen. The document's fullscreen and
+// navigator.keyboard are faked: jsdom has neither.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createShellKeyGuard, type KeyboardLock } from '../shell/keyGuard'
@@ -22,11 +23,11 @@ function rig(lockResult: Promise<void> = Promise.resolve()) {
   const keyboard = { lock: vi.fn((_codes?: string[]) => lockResult), unlock: vi.fn() } satisfies KeyboardLock
   const post = vi.fn()
   const guard = createShellKeyGuard({ post, doc: doc as unknown as Document, keyboard })
-  const told = (): boolean[] => post.mock.calls.map(([m]) => (m as { locked: boolean }).locked)
-  return { doc, keyboard, post, guard, told }
+  return { doc, keyboard, post, guard }
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -45,18 +46,43 @@ describe('the question before the page goes', () => {
     guard.modifier('yes')
     expect(guard.armed()).toBe(false)
   })
+
+  it('tells the app when the page is still here a moment after it asked: the player stayed', () => {
+    vi.useFakeTimers()
+    const { guard, post } = rig()
+    guard.asked()
+    vi.advanceTimersByTime(999)
+    expect(post).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(post).toHaveBeenCalledWith({ type: 'bevy-shell:browser-chord' })
+  })
+
+  it('tells the app once for questions in a row', () => {
+    vi.useFakeTimers()
+    const { guard, post } = rig()
+    guard.asked()
+    vi.advanceTimersByTime(500)
+    guard.asked()
+    vi.advanceTimersByTime(5000)
+    expect(post).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('the keyboard lock in fullscreen', () => {
-  it('locks the bound keys when the page goes fullscreen, tells the app, and unlocks after', async () => {
-    const { doc, keyboard, guard, told } = rig()
+  it('locks the bound keys when the page goes fullscreen and unlocks after', () => {
+    const { doc, keyboard, guard } = rig()
     guard.bindings(['ControlLeft', 'Escape', 'KeyW'])
     doc.enter(true)
     expect(keyboard.lock).toHaveBeenCalledWith(['ControlLeft', 'Escape', 'KeyW'])
-    await vi.waitFor(() => expect(told()).toEqual([true]))
     doc.enter(false)
     expect(keyboard.unlock).toHaveBeenCalled()
-    expect(told()).toEqual([true, false])
+  })
+
+  it('locks Escape whatever Cancel is bound to: a single Escape no longer leaves fullscreen, the engine decides', () => {
+    const { doc, keyboard, guard } = rig()
+    guard.bindings(['ControlLeft', 'KeyQ', 'KeyW'])
+    doc.enter(true)
+    expect(keyboard.lock).toHaveBeenCalledWith(['ControlLeft', 'KeyQ', 'KeyW', 'Escape'])
   })
 
   it('locks again when the bindings change in fullscreen', () => {
@@ -64,7 +90,7 @@ describe('the keyboard lock in fullscreen', () => {
     guard.bindings(['KeyW'])
     doc.enter(true)
     guard.bindings(['KeyW', 'KeyQ'])
-    expect(keyboard.lock).toHaveBeenLastCalledWith(['KeyW', 'KeyQ'])
+    expect(keyboard.lock).toHaveBeenLastCalledWith(['KeyW', 'KeyQ', 'Escape'])
   })
 
   it('does not lock before the bound keys arrive: no list would lock every key', () => {
@@ -86,13 +112,12 @@ describe('the keyboard lock in fullscreen', () => {
     expect(keyboard.lock).toHaveBeenCalledWith(['KeyW', 'Escape'])
   })
 
-  it('tells the app nothing is locked when the browser refuses the lock', async () => {
+  it('warns when the browser refuses the lock', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const { doc, guard, post } = rig(Promise.reject(new Error('not top-level')))
+    const { doc, guard } = rig(Promise.reject(new Error('not top-level')))
     guard.bindings(['KeyW'])
     doc.enter(true)
     await vi.waitFor(() => expect(console.warn).toHaveBeenCalled())
-    expect(post).not.toHaveBeenCalled()
   })
 })
 

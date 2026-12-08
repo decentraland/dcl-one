@@ -454,9 +454,10 @@ window.set_url_params = (optionsJson) => {
 }
 
 // ---- F11 fullscreen (ported from the old page) ---------------------------------------------------
-// The canvas goes fullscreen, not the browser window: inside the web shell the shell then locks the
-// bound keys (navigator.keyboard.lock, top-level only), so Ctrl+W and the other chords the browser
-// keeps reach the engine.
+// The canvas goes fullscreen, not the browser window. There the browser keeps only its fullscreen
+// keys, so Ctrl+W and the other chords it keeps in a window reach the engine, and inside the web
+// shell the shell locks the bound keys and Escape (navigator.keyboard.lock, top-level only), so
+// Escape reaches the engine too.
 window.addEventListener('keydown', (event) => {
   if (event.key === 'F11' || event.code === 'F11') {
     event.preventDefault()

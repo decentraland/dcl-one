@@ -15426,7 +15426,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
-      "sha256": "dcde5e72d2a4428720fae7340b256bcbba604047c06f98b8f28458913974cb39"
+      "sha256": "47f4c093a5c1fccc7f9bbad34e35f84a9444985a4ee162f004dd34187b7d368b"
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.module.css",
@@ -16850,7 +16850,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
-      "sha256": "d9046b2c24a4e33a3e93fe01d360475a7b3a1dcdc11ac514cd69a09dca96e515"
+      "sha256": "0f916039bdf81a6f69d0e6269ba46c41c26c760c3ae2b5d36c3b0270cadb3ef5"
     },
     {
       "path": "library/ui/apps/hud/test/cancelKey.test.ts",

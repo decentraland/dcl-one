@@ -3,16 +3,12 @@ import { act, render, screen } from '@testing-library/react'
 import { dismissToast, ToastHost } from '../design'
 import { setBindingsSnapshot } from '../lib/bindingLabels'
 import type { BindingEntry } from '@explorer-core/engine/protocol'
-import {
-  boundKeyCodes,
-  keptChord,
-  showBrowserChordToast,
-  startBrowserKeyGuard,
-  type BrowserChord
-} from '../features/browserKeys/browserKeyGuard'
+import { boundKeyCodes, showBrowserChordToast, startBrowserKeyGuard, type BrowserChord } from '../features/browserKeys/browserKeyGuard'
 
 // The app page's side of the chords the browser keeps (features/browserKeys/browserKeyGuard.tsx): what it tells the
-// shell (the bound keys, a bound Ctrl or Cmd held) and the notice after a kept chord, once the player is back.
+// shell (the bound keys, a bound Ctrl or Cmd held) and the notice after a kept chord, once the player is back. A kept
+// chord never reaches the page: the notice follows the shell's word that the player stayed after its question
+// (Ctrl+W), or the page going hidden or losing the focus with the bound modifier held (Ctrl+T, Ctrl+Tab).
 
 const WALK_ON_CTRL: BindingEntry[] = [
   [{ Scene: 'IaForward' }, ['KeyW', 'GamepadLeft Up']],
@@ -96,59 +92,86 @@ describe('what the shell hears', () => {
 })
 
 describe('the notice after a kept chord', () => {
-  it('comes once the page is still here a moment after Ctrl+W: the player cancelled the leave', () => {
+  const focus = vi.fn(() => true)
+  beforeEach(() => {
+    vi.mocked(document.hasFocus).mockImplementation(focus)
+    focus.mockReturnValue(true)
+  })
+  /** The page loses the focus to the browser or another window, and gets it back. */
+  const leaveFocus = (): void => {
+    focus.mockReturnValue(false)
+    window.dispatchEvent(new Event('blur'))
+  }
+  const regainFocus = (): void => {
+    focus.mockReturnValue(true)
+    window.dispatchEvent(new Event('focus'))
+  }
+
+  it('comes when the shell says the player stayed after the question a held Ctrl armed (Ctrl+W)', () => {
     key('keydown', 'ControlLeft', { ctrlKey: true })
-    key('keydown', 'KeyW', { ctrlKey: true })
-    key('keydown', 'KeyW', { ctrlKey: true, repeat: true })
-    expect(rig.toasts).toEqual([])
-    vi.advanceTimersByTime(1000)
-    expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', key: 'KeyW' }])
+    // the question takes the focus from the page
+    leaveFocus()
+    regainFocus()
+    rig.shell({ type: 'bevy-shell:browser-chord' })
+    expect(rig.toasts.at(-1)).toEqual({ modifier: 'ControlLeft', leave: true })
   })
 
-  it('waits for the player to come back to the tab after Ctrl+T', () => {
-    setBindingsSnapshot([...WALK_ON_CTRL, [{ Scene: 'IaAction3' }, ['KeyT']]])
-    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  it('waits for the player to be back on the page when the shell says it', () => {
     key('keydown', 'ControlLeft', { ctrlKey: true })
-    key('keydown', 'KeyT', { ctrlKey: true })
+    leaveFocus()
+    rig.shell({ type: 'bevy-shell:browser-chord' })
+    expect(rig.toasts).toEqual([])
+    regainFocus()
+    expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', leave: true }])
+  })
+
+  it('comes once the player is back after the page lost the focus with the bound Ctrl held (Ctrl+N)', () => {
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    leaveFocus()
     vi.advanceTimersByTime(5000)
     expect(rig.toasts).toEqual([])
-    hidden.mockReturnValue('visible')
-    document.dispatchEvent(new Event('visibilitychange'))
-    expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', key: 'KeyT' }])
+    regainFocus()
+    expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', leave: false }])
   })
 
-  it('does not come for a chord whose key is not bound', () => {
+  it('comes once the page is shown again after it was hidden with the bound Ctrl held (Ctrl+T)', () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     key('keydown', 'ControlLeft', { ctrlKey: true })
-    key('keydown', 'KeyT', { ctrlKey: true })
-    vi.advanceTimersByTime(1000)
-    expect(rig.toasts).toEqual([])
+    document.dispatchEvent(new Event('visibilitychange'))
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', leave: false }])
   })
 
-  it('does not come while the shell has the keys locked: the chord reached the engine', () => {
-    rig.shell({ type: 'bevy-shell:keyboard-lock', locked: true })
+  it('does not come from a keydown: the page hears no kept chord, and one it hears was not kept', () => {
     key('keydown', 'ControlLeft', { ctrlKey: true })
     key('keydown', 'KeyW', { ctrlKey: true })
-    vi.advanceTimersByTime(1000)
+    vi.advanceTimersByTime(5000)
     expect(rig.toasts).toEqual([])
+  })
+
+  it('does not come when the focus goes with nothing bound held', () => {
+    setBindingsSnapshot(WALK_ON_C)
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    leaveFocus()
+    regainFocus()
+    expect(rig.toasts).toEqual([])
+  })
+
+  it('does not come when the focus goes in fullscreen, where the chords reach the page', () => {
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => document.body })
+    try {
+      key('keydown', 'ControlLeft', { ctrlKey: true })
+      leaveFocus()
+      regainFocus()
+      expect(rig.toasts).toEqual([])
+    } finally {
+      delete (document as { fullscreenElement?: unknown }).fullscreenElement
+    }
   })
 })
 
-describe('the chords the browser keeps', () => {
-  const bound = new Set(['ControlLeft', 'MetaLeft', 'KeyW', 'Tab', 'Digit1', 'F4'])
-  it.each([
-    ['KeyW', 'ControlLeft', false, true],
-    ['Tab', 'ControlLeft', false, true],
-    ['F4', 'ControlLeft', false, true],
-    ['Digit1', 'ControlLeft', false, false],
-    ['KeyW', 'MetaLeft', false, false],
-    ['KeyW', 'MetaLeft', true, true],
-    ['KeyW', 'ControlLeft', true, false],
-    ['Tab', 'ControlLeft', true, true],
-    ['F4', 'ControlLeft', true, false]
-  ])('%s with %s held (Mac: %s) is kept: %s', (code, modifier, mac, kept) => {
-    expect(keptChord(code, new Set([modifier]), bound, mac) != null).toBe(kept)
-  })
-
+describe('the bound keys', () => {
   it('bound keys only: a pad or a stick binding has no code', () => {
     expect(boundKeyCodes({ bindings: [[{ Scene: 'IaJump' }, ['Gamepad North', 'MouseWheel Up', 'Mouse Left']]], layout: null })).toEqual([])
   })
@@ -161,15 +184,23 @@ describe('the notice’s words', () => {
 
   it('tells how to walk without the chord when the modifier is the walk key', () => {
     render(<ToastHost />)
-    act(() => showBrowserChordToast({ modifier: 'ControlLeft', key: 'KeyW' }))
+    act(() => showBrowserChordToast({ modifier: 'ControlLeft', leave: true }))
     expect(screen.getByRole('status').textContent).toBe(
       'The browser catches Ctrl+W. Tap Ctrl to toggle walk, or press F11 for fullscreen to hold it.'
     )
   })
 
+  it('names the browser’s other shortcuts when the chord took the player away', () => {
+    render(<ToastHost />)
+    act(() => showBrowserChordToast({ modifier: 'ControlLeft', leave: false }))
+    expect(screen.getByRole('status').textContent).toBe(
+      'The browser catches Ctrl+T and other Ctrl shortcuts. Tap Ctrl to toggle walk, or press F11 for fullscreen to hold it.'
+    )
+  })
+
   it('points to fullscreen alone for another modifier', () => {
     render(<ToastHost />)
-    act(() => showBrowserChordToast({ modifier: 'MetaLeft', key: 'KeyW' }))
+    act(() => showBrowserChordToast({ modifier: 'MetaLeft', leave: true }))
     expect(screen.getByRole('status').textContent).toBe('The browser catches Cmd+W. Press F11 for fullscreen to use it.')
   })
 })

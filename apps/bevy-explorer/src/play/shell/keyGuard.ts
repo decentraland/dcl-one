@@ -1,12 +1,17 @@
 // The shell's side of the chords the browser keeps from the page. The walk key is left Ctrl and
-// forward is W, and Ctrl+W closes the tab: a page cannot stop it (preventDefault is ignored), so
-// while the app says a bound Ctrl or Cmd is held (bevy-shell:modifier) the page asks before it goes,
-// and a mouse close or a reload at any other time stays silent. In fullscreen the bound keys are
-// locked (navigator.keyboard.lock, which only the top-level page may call), so Ctrl+W, Ctrl+T and
-// the rest reach the engine instead; then the browser no longer leaves fullscreen on Escape either,
-// and the engine asks for it (bevy-shell:exit-fullscreen) when the player's Cancel found nothing
-// to close. The app (library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx) sends the bound
-// keys and the hold, and shows its notice after a kept chord unless the keys are locked.
+// forward is W, and Ctrl+W closes the tab: a page cannot stop it (preventDefault is ignored, and the
+// page never even hears the W), so while the app says a bound Ctrl or Cmd is held
+// (bevy-shell:modifier) the page asks before it goes, and a mouse close or a reload at any other
+// time stays silent. When that question came and the page is still here a moment later, the player
+// stayed, and the app is told (bevy-shell:browser-chord) so it can say what happened.
+//
+// In fullscreen Chrome keeps only its own fullscreen keys, so Ctrl+W and the rest already reach the
+// engine. There the bound keys and Escape are locked (navigator.keyboard.lock, which only the
+// top-level page may call) so that Escape does too: the browser no longer leaves fullscreen on a
+// single Escape (holding it does), and the engine asks for it (bevy-shell:exit-fullscreen) when the
+// player's Cancel found nothing to close. Escape is locked whatever Cancel is bound to: the engine
+// decides what it does, and F11 leaves fullscreen as well. The app
+// (library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx) sends the bound keys and the hold.
 
 /** navigator.keyboard's lock (Chromium only). */
 export interface KeyboardLock {
@@ -21,15 +26,19 @@ export interface ShellKeyGuard {
   modifier(held: unknown): void
   /** The page asks before it goes for this: a bound modifier is held. */
   armed(): boolean
+  /** The page asked before it went because of the hold: the app hears of it if the page stays. */
+  asked(): void
   /** The engine's Cancel found the cursor free and nothing to close (bevy-shell:exit-fullscreen). */
   exitFullscreen(): void
 }
 
 export interface ShellKeyGuardOptions {
   /** Posts to the app's frame. */
-  post: (message: { type: string; locked: boolean }) => void
+  post: (message: { type: string }) => void
   doc?: Document
   keyboard?: KeyboardLock | undefined
+  /** How long after the question the page must still be here: a closed tab never tells the app. */
+  delayMs?: number
 }
 
 /** A KeyboardEvent code: letters and digits only. */
@@ -39,33 +48,24 @@ const MAX_CODES = 256
 export function createShellKeyGuard({
   post,
   doc = document,
-  keyboard = (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard
+  keyboard = (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard,
+  delayMs = 1000
 }: ShellKeyGuardOptions): ShellKeyGuard {
   let codes: string[] = []
   let held = false
-  let locked = false
+  let stayed: ReturnType<typeof setTimeout> | null = null
 
-  const tell = (now: boolean): void => {
-    if (now === locked) return
-    locked = now
-    post({ type: 'bevy-shell:keyboard-lock', locked })
-  }
-  // Locks the bound keys while the page is fullscreen. No codes would lock every key, so the lock
-  // waits for the app's list.
+  // Locks the bound keys and Escape while the page is fullscreen. No codes would lock every key, so
+  // the lock waits for the app's list.
   const relock = (): void => {
     if (!keyboard) return
     if (doc.fullscreenElement == null || codes.length === 0) {
       keyboard.unlock()
-      tell(false)
       return
     }
-    keyboard.lock(codes).then(
-      () => tell(doc.fullscreenElement != null),
-      (error: unknown) => {
-        console.warn('[shell] the keyboard lock was refused:', error)
-        tell(false)
-      }
-    )
+    keyboard.lock(codes.includes('Escape') ? codes : [...codes, 'Escape']).catch((error: unknown) => {
+      console.warn('[shell] the keyboard lock was refused:', error)
+    })
   }
   doc.addEventListener('fullscreenchange', relock)
 
@@ -81,6 +81,13 @@ export function createShellKeyGuard({
       held = value === true
     },
     armed: () => held,
+    asked() {
+      if (stayed != null) clearTimeout(stayed)
+      stayed = setTimeout(() => {
+        stayed = null
+        post({ type: 'bevy-shell:browser-chord' })
+      }, delayMs)
+    },
     exitFullscreen() {
       if (doc.fullscreenElement != null) void doc.exitFullscreen().catch(() => {})
     }

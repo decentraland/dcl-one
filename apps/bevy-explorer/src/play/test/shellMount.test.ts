@@ -164,6 +164,23 @@ describe('the question before the page goes', () => {
     expect(asks()).toBe(false)
   })
 
+  it('tells the app when the player stays after a question the held Ctrl armed, and not after a session’s', async () => {
+    const moment = (): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, 1100))
+    // the question of the test before, with its Ctrl held, has had its moment
+    await moment()
+    const posted = vi.spyOn(app, 'postMessage').mockImplementation(() => {})
+    const told = (): number => posted.mock.calls.filter(([m]) => (m as { type?: string }).type === 'bevy-shell:browser-chord').length
+    sessionLive(true)
+    expect(asks()).toBe(true)
+    await moment()
+    expect(told()).toBe(0)
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:modifier', held: true }, origin: location.origin, source: app }))
+    expect(asks()).toBe(true)
+    await vi.waitFor(() => expect(told()).toBe(1), { timeout: 3000 })
+    expect(posted).toHaveBeenCalledWith({ type: 'bevy-shell:browser-chord' }, location.origin)
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:modifier', held: false }, origin: location.origin, source: app }))
+  })
+
   it('does not come on the page’s own exit, and comes again when Back shows the page as it was left', () => {
     sessionLive(true)
     vi.spyOn(window, 'close').mockImplementation(() => {})

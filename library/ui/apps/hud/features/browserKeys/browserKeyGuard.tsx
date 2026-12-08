@@ -4,12 +4,14 @@
 // before the page goes then (apps/bevy-explorer/src/play/shell/keyGuard.ts) and locks the bound keys
 // in fullscreen. After a kept chord the HUD says what happened, once the player is back on the page.
 //
-// The chords are the ones Chrome reserves (Chromium chrome/browser/ui/accelerator_table.cc,
-// kReservedCommandIds, with their accelerators there): close tab (W, and F4 with Ctrl), close
-// window (Shift+W), new tab (T), restore tab (Shift+T), new window (N), new incognito window
-// (Shift+N), next and previous tab (Tab and Shift+Tab, PageDown and PageUp, with Ctrl only). The
-// platform accelerator is Ctrl, Cmd on a Mac. Ctrl+1..9 picks a tab but is not reserved: the page
-// keeps it. In fullscreen (the shell's keyboard lock) none of them reaches the browser.
+// A kept chord never reaches the page: Chrome takes the ones it reserves (Chromium
+// chrome/browser/ui/accelerator_table.cc, kReservedCommandIds: close tab or window, new tab or
+// window, next and previous tab) before the page sees the keydown. So the notice follows what the
+// chord did instead. Ctrl+W, Ctrl+Shift+W and Ctrl+F4 go to leave the page: the shell asks first and,
+// when the page is still here a moment later, says so (bevy-shell:browser-chord). Ctrl+T, Ctrl+N and
+// Ctrl+Tab take the player to another tab or window: the page is hidden or loses the focus with the
+// bound modifier held. In fullscreen Chrome keeps only its fullscreen keys, so the chords reach the
+// page and no notice comes.
 
 import { KeyCap } from '@dcl/one-ui'
 import { showToast } from '../../design'
@@ -38,35 +40,12 @@ const META = new Set(['MetaLeft', 'MetaRight'])
 /** The modifiers whose hold arms the shell's question: Ctrl, and Cmd on a Mac. */
 const GUARD_MODIFIERS = new Set([...CTRL, ...META])
 
-/** A kept chord's key: with the platform accelerator (Ctrl, Cmd on a Mac), or with Ctrl on every platform. */
-const RESERVED: Record<string, 'platform' | 'ctrl'> = {
-  KeyW: 'platform',
-  KeyT: 'platform',
-  KeyN: 'platform',
-  Tab: 'ctrl',
-  PageUp: 'ctrl',
-  PageDown: 'ctrl',
-  F4: 'ctrl'
-}
-
 export interface BrowserChord {
-  /** the held modifier's code */
+  /** the bound modifier the player held */
   modifier: string
-  /** the chord's key code */
-  key: string
+  /** the chord went to leave the page (Ctrl+W) and the player stayed, rather than to another tab or window */
+  leave: boolean
 }
-
-/** The kept chord this keydown makes with the held modifiers, when its key and its modifier are both bound. */
-export function keptChord(code: string, held: ReadonlySet<string>, bound: ReadonlySet<string>, mac: boolean): BrowserChord | null {
-  const needs = RESERVED[code]
-  if (needs == null || !bound.has(code) || (mac && code === 'F4')) return null
-  const platform = mac ? META : CTRL
-  const modifiers = needs === 'platform' ? platform : CTRL
-  const modifier = [...held].find((m) => modifiers.has(m) && bound.has(m))
-  return modifier != null ? { modifier, key: code } : null
-}
-
-const isMac = (): boolean => /Mac/.test(navigator.platform)
 
 const MODIFIER_LABELS: Record<string, string> = { ControlLeft: 'Ctrl', ControlRight: 'Ctrl', MetaLeft: 'Cmd', MetaRight: 'Cmd' }
 
@@ -74,11 +53,18 @@ const MODIFIER_LABELS: Record<string, string> = { ControlLeft: 'Ctrl', ControlRi
 export function showBrowserChordToast(chord: BrowserChord): void {
   const snap = getBindingsSnapshot()
   const modifier = MODIFIER_LABELS[chord.modifier] ?? labelForInput(snap, chord.modifier)
-  const key = labelForInput(snap, chord.key)
   const walks = bindingsForAction(snap, { Scene: 'IaWalk' }).map(domCode).includes(chord.modifier)
   showToast(
     <span>
-      The browser catches <KeyCap label={modifier} />+<KeyCap label={key} />.{' '}
+      {chord.leave ? (
+        <>
+          The browser catches <KeyCap label={modifier} />+<KeyCap label="W" />.{' '}
+        </>
+      ) : (
+        <>
+          The browser catches <KeyCap label={modifier} />+<KeyCap label="T" /> and other <KeyCap label={modifier} /> shortcuts.{' '}
+        </>
+      )}
       {walks ? (
         <>
           Tap <KeyCap label={modifier} /> to toggle walk, or press <KeyCap label="F11" /> for fullscreen to hold it.
@@ -97,27 +83,26 @@ export interface BrowserKeyGuardOptions {
   post?: (message: { type: string; [key: string]: unknown }) => void
   listen?: typeof onShellMessage
   toast?: (chord: BrowserChord) => void
-  /** How long after a kept chord the page must still be here before the notice: a closed tab never shows it. */
-  delayMs?: number
 }
 
 /** Starts relaying the bound keys and the bound modifier's hold to the shell, and the notice after a kept chord. Returns the stop. */
 export function startBrowserKeyGuard({
   post = postToShell,
   listen = onShellMessage,
-  toast = showBrowserChordToast,
-  delayMs = 1000
+  toast = showBrowserChordToast
 }: BrowserKeyGuardOptions = {}): () => void {
   let codes = ''
   let bound = new Set<string>()
   const held = new Set<string>()
   let armed = false
-  let locked = false
-  let timer: ReturnType<typeof setTimeout> | null = null
+  // the bound modifier last held: the shell's word comes after the page heard it let go
+  let lastModifier = 'ControlLeft'
   let waiting: BrowserChord | null = null
 
   const sync = (): void => {
-    const next = [...held].some((m) => bound.has(m))
+    const holding = [...held].find((m) => bound.has(m))
+    if (holding != null) lastModifier = holding
+    const next = holding != null
     if (next === armed) return
     armed = next
     post({ type: 'bevy-shell:modifier', held: armed })
@@ -138,48 +123,48 @@ export function startBrowserKeyGuard({
     waiting = null
     toast(chord)
   }
+  // the page went from the player with the bound modifier held: a chord took them to another tab
+  // or window. Not in fullscreen, where the chords reach the page
+  const away = (): void => {
+    if (armed && document.fullscreenElement == null && waiting == null) waiting = { modifier: lastModifier, leave: false }
+  }
 
   const onKey = (e: KeyboardEvent): void => {
-    if (GUARD_MODIFIERS.has(e.code)) {
-      if (e.type === 'keydown') held.add(e.code)
-      else held.delete(e.code)
-      sync()
-      return
-    }
-    if (e.type !== 'keydown' || e.repeat || locked) return
-    const chord = keptChord(e.code, held, bound, isMac())
-    if (chord == null) return
-    if (timer != null) clearTimeout(timer)
-    timer = setTimeout(() => {
-      timer = null
-      waiting = chord
-      showWhenBack()
-    }, delayMs)
+    if (!GUARD_MODIFIERS.has(e.code)) return
+    if (e.type === 'keydown') held.add(e.code)
+    else held.delete(e.code)
+    sync()
   }
   // a keyup the page never hears (the browser took the chord, another window took the focus)
   const onBlur = (): void => {
+    away()
     held.clear()
     sync()
+  }
+  const onVisibility = (): void => {
+    if (document.visibilityState === 'hidden') away()
+    else showWhenBack()
   }
 
   relayBindings()
   const offBindings = onBindingsChange(relayBindings)
-  const offLock = listen('bevy-shell:keyboard-lock', (m) => {
-    locked = m.locked === true
+  // the shell asked before the page went while the modifier was held, and the page is still here
+  const offLeave = listen('bevy-shell:browser-chord', () => {
+    waiting = { modifier: lastModifier, leave: true }
+    showWhenBack()
   })
   window.addEventListener('keydown', onKey, true)
   window.addEventListener('keyup', onKey, true)
   window.addEventListener('blur', onBlur)
   window.addEventListener('focus', showWhenBack)
-  document.addEventListener('visibilitychange', showWhenBack)
+  document.addEventListener('visibilitychange', onVisibility)
   return () => {
     offBindings()
-    offLock()
-    if (timer != null) clearTimeout(timer)
+    offLeave()
     window.removeEventListener('keydown', onKey, true)
     window.removeEventListener('keyup', onKey, true)
     window.removeEventListener('blur', onBlur)
     window.removeEventListener('focus', showWhenBack)
-    document.removeEventListener('visibilitychange', showWhenBack)
+    document.removeEventListener('visibilitychange', onVisibility)
   }
 }
