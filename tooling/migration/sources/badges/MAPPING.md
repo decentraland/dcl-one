@@ -184,14 +184,16 @@ milliseconds. The node's sales job deduplicates on the same lists
    seconds). If the transaction is not found, take the last block at or
    before the time instead: the greatest `block_number` over the same three
    tables with `block_time <= sale_at_ms / 1000`.
-5. **Subtract the margin.** `LAST_COVERED_BLOCK` is that block minus 150
-   (about five minutes of Polygon blocks). The margin covers sales later in
-   the same block, which the seed counts as processed, and events the queue
-   delivered out of order around the stop. Erring early is safe: a purchase
+5. **Subtract the margin.** `LAST_COVERED_BLOCK` is that block minus 1800
+   (about one hour of Polygon blocks). Seeding early is safe: a purchase
    counted on both sides is counted once, because the imported progress
-   keeps its transaction hash. Erring late loses the skipped sales for good.
-   The one exception is a legacy marketplace order indexed without a
-   transaction hash. The node keys it by its chain position
+   keeps its transaction hash. Seeding late loses the skipped sales for
+   good. So the margin is wide enough to cover sales later in the same
+   block, which the seed counts as processed, events the queue delivered
+   out of order around the stop, events-notifier's lag behind the chain,
+   and a queue that had not drained when the processor stopped, which no
+   repository shows. The one exception is a legacy marketplace order
+   indexed without a transaction hash. The node keys it by its chain position
    (`nft_event:matic:<block>:<log index>`), so it would be counted again.
    Count those rows:
 
@@ -201,8 +203,10 @@ milliseconds. The node's sales job deduplicates on the same lists
      AND block_number > :'last_covered_block';
    ```
 
-   Zero means the margin double-counts nothing. Otherwise, record the count
-   with the cutover; those buyers may gain one extra step each.
+   Zero means the margin double-counts nothing. Otherwise, review those
+   rows before seeding: each could be counted twice, giving its buyer one
+   extra step. The operator may narrow the margin. Record the count with
+   the cutover; the dcl.dev rehearsal (#3118) records it too.
 
 Record the transaction hash, the sale time, the events-notifier cursor and
 the resulting block with the cutover. dcl.dev rehearses this recipe (#3118).
