@@ -159,6 +159,12 @@ export function serveStatic(prefix: string, dirFromConfig: string): Plugin {
           return res.end('not found')
         }
         for (const [k, v] of Object.entries(crossOriginIsolation)) res.setHeader(k, v)
+        if (file.endsWith(`${sep}sandbox_worker.bundle.js`)) {
+          res.setHeader(
+            'Content-Security-Policy',
+            "default-src 'none'; script-src 'unsafe-eval' 'wasm-unsafe-eval'; connect-src http: https: ws: wss: data: blob:"
+          )
+        }
         res.setHeader('Content-Type', MIME[extname(file).toLowerCase()] ?? 'application/octet-stream')
         res.setHeader('Content-Length', stat.size)
         createReadStream(file).pipe(res)

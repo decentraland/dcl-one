@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { contentEtag, dropEtag } from "./content-etag.mts";
+import { SANDBOX_POLICY, setSandboxPolicyHeader } from "./sandbox-policy.mts";
 
 const serve = createRequire(createRequire(import.meta.url).resolve("@react-router/serve/package.json"));
 const express = serve("express");
@@ -21,15 +22,16 @@ let origin: string;
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "serve-static-"));
-  mkdirSync(join(root, "play"));
+  mkdirSync(join(root, "play/engine"), { recursive: true });
   writeFileSync(join(root, "play/build.js"), GLUE);
+  writeFileSync(join(root, "play/engine/sandbox_worker.bundle.js"), GLUE);
   utimesSync(join(root, "play/build.js"), new Date(1000), new Date(1000));
   const app = express();
   mkdirSync(join(root, ".well-known"));
   writeFileSync(join(root, ".well-known/build.json"), GLUE);
   utimesSync(join(root, ".well-known/build.json"), new Date(1000), new Date(1000));
   // As main.mts mounts them.
-  const revalidated = { etag: false, lastModified: false };
+  const revalidated = { etag: false, lastModified: false, setHeaders: setSandboxPolicyHeader };
   app.use("/", contentEtag(root), express.static(root, revalidated), dropEtag);
   const wellKnown = join(root, ".well-known");
   app.use("/.well-known", contentEtag(wellKnown), express.static(wellKnown, revalidated), dropEtag);
@@ -108,5 +110,14 @@ describe("the static handler behind contentEtag", () => {
     const routed = await fetch(`${origin}/play/missing.js`);
     expect(await routed.json()).toEqual({ route: true });
     expect(routed.headers.get("etag")).not.toMatch(/^W\/"[0-9a-f]{32}"$/);
+  });
+
+  it("sends the sandbox worker Content-Security-Policy on sandbox_worker.bundle.js only", async () => {
+    const worker = await fetch(`${origin}/play/engine/sandbox_worker.bundle.js`);
+    expect(worker.status).toBe(200);
+    expect(worker.headers.get("content-security-policy")).toBe(SANDBOX_POLICY);
+
+    const other = await fetch(`${origin}/play/build.js`);
+    expect(other.headers.get("content-security-policy")).toBeNull();
   });
 });

@@ -177,9 +177,12 @@ addEventListener('message', async (e: MessageEvent) => {
 })
 
 // The service worker gives app.html its isolation header and strips the host's COEP from this
-// page (deploy/web/service_worker.js). A first visit or a hard reload bypasses it, and an earlier
-// version's worker isolates this page, so reload ONCE when the current one is active; the flag
-// stops a broken worker from reload-looping. Until then the app is not mounted.
+// page (deploy/web/service_worker.js). When the server already delivered this page unisolated
+// (no COEP on the shell, Document-Isolation-Policy on app.html, and CSP on sandbox_worker.bundle.js),
+// mount app.html immediately and register the worker in the background without a cold reload.
+// When this page IS cross-origin isolated (a legacy host's COEP or an earlier version's worker),
+// reload ONCE when the current worker is active; the flag stops a broken worker from
+// reload-looping. Until then the app is not mounted.
 const FLAG = 'coi_sw_reloaded'
 if (outOfScope) {
   // leaving for the in-scope url
@@ -189,9 +192,7 @@ if (outOfScope) {
 } else if (!('serviceWorker' in navigator)) {
   start()
 } else {
-  // whether THIS load went through the current worker: one that claims the page mid-load
-  // (clients.claim on a first visit) didn't rewrite its headers, so it still needs the reload
-  const ready = navigator.serviceWorker.controller != null && !crossOriginIsolated
+  const ready = !crossOriginIsolated
   if (ready) {
     sessionStorage.removeItem(FLAG)
     mount()
@@ -209,7 +210,7 @@ if (outOfScope) {
           start()
         } else {
           sessionStorage.setItem(FLAG, 'true')
-          location.reload()
+          reloadPage()
         }
       }
       // a new worker (a first visit, or an update to an earlier version's) takes over once active

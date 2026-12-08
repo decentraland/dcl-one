@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { contentEtag, dropEtag } from "./content-etag.mts";
+import { setSandboxPolicyHeader } from "./sandbox-policy.mts";
 
 process.env.NODE_ENV = process.env.NODE_ENV ?? "production";
 
@@ -48,10 +49,13 @@ const mount = mountPath(build.publicPath);
 const app = express();
 app.disable("x-powered-by");
 app.use(compression());
-app.use(path.posix.join(mount, "assets"), express.static(path.join(client, "assets"), { immutable: true, maxAge: "1y" }));
+app.use(
+  path.posix.join(mount, "assets"),
+  express.static(path.join(client, "assets"), { immutable: true, maxAge: "1y", setHeaders: setSandboxPolicyHeader }),
+);
 // The revalidated files: validated by their bytes alone, so without the packaged build's one date
 // and without the static handler's own validator of size and time.
-const revalidated = { etag: false, lastModified: false };
+const revalidated = { etag: false, lastModified: false, setHeaders: setSandboxPolicyHeader };
 const validators = contentEtag(client);
 app.use(mount, validators, express.static(client, revalidated), dropEtag);
 app.use(express.static("public", { maxAge: "1h" }));
