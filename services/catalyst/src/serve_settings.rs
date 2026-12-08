@@ -188,6 +188,7 @@ pub(super) fn builder_settings(config: &Config) -> anyhow::Result<builder::Setti
         public_url: config.node.public_url.clone(),
         builder_server_url: config.create.builder_server_url.clone(),
         validator_secret: config.create.wearable_validator_callback_secret.clone(),
+        preview_grant_secret: config.create.builder_preview_grant_secret.clone(),
         cors_origin: config.create.cors_origin.clone(),
         cors_method: config.create.cors_method.clone(),
         unpublished_max_bytes: config.create.builder_unpublished_max_bytes,

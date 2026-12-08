@@ -78,6 +78,7 @@ use crate::curation::ITEM_CURATED;
 use crate::http::{ApiError, Subject};
 use crate::items::urn::ThirdPartyItemUrn;
 use crate::kept::Since;
+use crate::preview_grant::Grant;
 use crate::shared::signed_fetch::Signer;
 use crate::third_parties::{self, Registry, has_manager};
 use crate::{SharedState, State};
@@ -1010,17 +1011,62 @@ pub async fn collection_items(
     raw: &str,
     status: Option<&str>,
 ) -> Result<CollectionRead, ApiError> {
+    let listed = listed_collection(state, signer, raw).await;
+    if let Some(status) = status.filter(|s| !CURATION_STATUSES.contains(s))
+        && listed.is_ok()
+    {
+        return Err(ApiError::bad_request("Invalid Status provided")
+            .with_data(json!({ "id": raw, "status": status })));
+    }
+    let (c, id) = match listed? {
+        Listed::OwnDraft(read) => return Ok(read),
+        Listed::Found(c, id) => (c, id),
+    };
+    let s = signer.as_str();
+    collection_read(state, &c, id, s)
+        .await?
+        .ok_or_else(|| ApiError::forbidden("Unauthorized").with_data(json!({ "eth_address": s })))
+}
+
+/// `GET /v1/collections/:idOrContractAddress/preview-grant`: who
+/// [`collection_items`] admits, except a signer whose only standing on a
+/// collection not yet submitted for review is the committee, which a grant
+/// would open no file for ([`read_file`] gives the committee only published
+/// files). A signer with no role on such a collection is refused with 403
+/// without a committee read, so where the listing answers 503 while the
+/// committee can't tell, this answers 403; otherwise the listing's errors.
+pub async fn preview_grant(
+    state: &SharedState,
+    signer: &Signer,
+    raw: &str,
+) -> Result<CollectionRead, ApiError> {
+    let (c, id) = match listed_collection(state, signer, raw).await? {
+        Listed::OwnDraft(read) => return Ok(read),
+        Listed::Found(c, id) => (c, id),
+    };
+    let s = signer.as_str();
+    let refused = || ApiError::forbidden("Unauthorized").with_data(json!({ "eth_address": s }));
+    if !c.published && !c.role(s) {
+        return Err(refused());
+    }
+    collection_read(state, &c, id, s).await?.ok_or_else(refused)
+}
+
+enum Listed {
+    /// The signer's own draft, read from a stale copy.
+    OwnDraft(CollectionRead),
+    Found(Collection, Uuid),
+}
+
+/// The collection a listing names by id or contract address.
+async fn listed_collection(
+    state: &SharedState,
+    signer: &Signer,
+    raw: &str,
+) -> Result<Listed, ApiError> {
     let registry = match Uuid::parse_str(raw) {
         Ok(id) => registry_for(state, Since::read(), &[id], &[]).await?,
         Err(_) => None,
-    };
-    let invalid_status = || {
-        status
-            .filter(|s| !CURATION_STATUSES.contains(s))
-            .map(|status| {
-                ApiError::bad_request("Invalid Status provided")
-                    .with_data(json!({ "id": raw, "status": status }))
-            })
     };
     let chain = state.items.network.chain_id;
     let mut conn = state.items.pool().acquire().await?;
@@ -1041,14 +1087,11 @@ pub async fn collection_items(
             )
             .await?
             {
-                Some(programmatic) => invalid_status().map_or(
-                    Ok(CollectionRead {
-                        id,
-                        full: true,
-                        programmatic,
-                    }),
-                    Err,
-                ),
+                Some(programmatic) => Ok(Listed::OwnDraft(CollectionRead {
+                    id,
+                    full: true,
+                    programmatic,
+                })),
                 None => Err(stale),
             };
         }
@@ -1079,13 +1122,7 @@ pub async fn collection_items(
         .await?
         .ok_or_else(|| not_found(id, COLLECTIONS))?;
     drop(conn);
-    if let Some(invalid) = invalid_status() {
-        return Err(invalid);
-    }
-    let s = signer.as_str();
-    collection_read(state, &c, id, s)
-        .await?
-        .ok_or_else(|| ApiError::forbidden("Unauthorized").with_data(json!({ "eth_address": s })))
+    Ok(Listed::Found(c, id))
 }
 
 /// `GET /v1/items/:id`: any signer reads a minted item of a published
@@ -2595,6 +2632,13 @@ pub(crate) async fn unpublished(
         .unwrap_or_default())
 }
 
+/// Whether an item of the collection `$2` names the hash `$1` in its
+/// contents (an `item_contents` index led by `hash`) or as its video
+/// (`items_video_idx`).
+pub(crate) const GRANTED_FILE: &str = "SELECT EXISTS (SELECT 1 FROM builder.item_contents ic \
+       JOIN builder.items i ON i.id = ic.item_id WHERE ic.hash = $1 AND i.collection_id = $2) \
+     OR EXISTS (SELECT 1 FROM builder.items WHERE video = $1 AND collection_id = $2)";
+
 /// [`FILE_READ`] with the published rule of [`chain_state::published_by_any_pass`].
 pub(crate) fn file_read_sql() -> String {
     FILE_READ.replace("{public}", &public_file_sql("$1"))
@@ -2624,10 +2668,52 @@ pub async fn read_file(
     if !dcl_auth::is_canonical_cid(hash) || state.denylist.contains(hash) {
         return Ok(None);
     }
+    let signer = signer.map(Signer::as_str);
+    Ok(file_decision(state, signer, hash).await?.then(|| FileRead {
+        hash: hash.to_string(),
+        public: signer.is_none(),
+    }))
+}
+
+/// `GET /v1/storage/preview/:grant/contents/:hash`: what [`read_file`]
+/// answers the grant's signer, and only while an item of the granted
+/// collection names `hash` in its contents or as its video ([`GRANTED_FILE`]).
+/// Never public.
+pub async fn read_granted_file(
+    state: &SharedState,
+    grant: &Grant,
+    hash: &str,
+) -> Result<Option<FileRead>, ApiError> {
+    if !dcl_auth::is_canonical_cid(hash) || state.denylist.contains(hash) {
+        return Ok(None);
+    }
+    // Planned per call: a cached generic plan always walks every item naming
+    // the hash, even when the granted collection is the smaller side.
+    let named: bool = sqlx::query_scalar(GRANTED_FILE)
+        .persistent(false)
+        .bind(hash)
+        .bind(grant.collection())
+        .fetch_one(state.items.pool())
+        .await?;
+    if !named || !file_decision(state, Some(grant.signer()), hash).await? {
+        return Ok(None);
+    }
+    Ok(Some(FileRead {
+        hash: hash.to_string(),
+        public: false,
+    }))
+}
+
+/// [`FILE_READ`]'s decision for `signer` (`None`: unsigned).
+async fn file_decision(
+    state: &SharedState,
+    signer: Option<&str>,
+    hash: &str,
+) -> Result<bool, ApiError> {
     let since = Since::read();
     let (public, own, named): FileAnswer = sqlx::query_as(sqlx::AssertSqlSafe(file_read_sql()))
         .bind(hash)
-        .bind(signer.map(Signer::as_str))
+        .bind(signer)
         .bind(FILE_PROVIDERS)
         .fetch_one(state.items.pool())
         .await?;
@@ -2638,16 +2724,13 @@ pub async fn read_file(
                 named.0.iter().any(|(provider, listed)| {
                     has_manager(
                         &provider_managers(Some(&registry), provider, listed.as_deref()),
-                        signer.as_str(),
+                        signer,
                     )
                 })
             }
             _ => false,
         };
-    Ok((public || readable).then(|| FileRead {
-        hash: hash.to_string(),
-        public: signer.is_none(),
-    }))
+    Ok(public || readable)
 }
 
 /// `GET /v1/published-collections/:address/items/:id/utility` and `GET

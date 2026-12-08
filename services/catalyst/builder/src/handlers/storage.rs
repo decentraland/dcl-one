@@ -1,10 +1,13 @@
 //! `GET`/`HEAD /v1/storage/contents/{hash}` and its `exists` check: an item
-//! file by hash, to anyone once published and to its signers before.
+//! file by hash, to anyone once published and to its signers before; and
+//! `GET`/`HEAD /v1/storage/preview/{grant}/contents/{hash}`, the same file to
+//! the holder of a preview grant ([`crate::preview_grant`]).
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
@@ -13,6 +16,7 @@ use crate::access::{self, FileRead};
 use crate::auth::MaybeSigned;
 use crate::content::formatters::{ParsedRange, parse_range_header};
 use crate::http::ApiError;
+use crate::preview_grant;
 use crate::storage::OpenedContent;
 
 const PUBLIC: &str = "public,max-age=31536000,immutable";
@@ -98,6 +102,67 @@ pub async fn get_storage_content(
         Ok(None) => refused(),
         Err(error) => error.into_response(),
     }
+}
+
+/// The path prefix of [`get_granted_content`] inside either mount.
+const GRANTED_PREFIX: &str = "/v1/storage/preview/";
+
+/// `GET` and `HEAD /v1/storage/preview/:grant/contents/:hash`: a file
+/// [`access::read_granted_file`] opens for the grant's signer; a grant that
+/// doesn't verify answers 401 whatever the hash.
+pub async fn get_granted_content(
+    State(state): State<SharedState>,
+    Path((token, hash)): Path<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let verified = state
+        .settings
+        .preview_grant_secret
+        .as_ref()
+        .ok_or(preview_grant::Refusal::Invalid)
+        .and_then(|secret| preview_grant::verify(secret, &token, state.now()));
+    let grant = match verified {
+        Ok(grant) => grant,
+        Err(preview_grant::Refusal::Expired) => {
+            return ApiError::unauthenticated("Expired grant").into_response();
+        }
+        Err(preview_grant::Refusal::Invalid) => {
+            return ApiError::unauthenticated("Invalid grant").into_response();
+        }
+    };
+    if let Err(error) = crate::limits::spend_wallet(&state, grant.signer(), &method) {
+        return error.into_response();
+    }
+    let read = match access::read_granted_file(&state, &grant, &hash).await {
+        Ok(Some(read)) => read,
+        Ok(None) => return refused(),
+        Err(error) => return error.into_response(),
+    };
+    match state.items.open_file(&read).await {
+        Ok(Some(opened)) => serve(opened, &read, &method, &headers)
+            .await
+            .unwrap_or_else(IntoResponse::into_response),
+        Ok(None) => refused(),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// Every answer on the granted route, the router's and the source limiter's
+/// included, is kept by no cache and sends no referrer: its URL carries the
+/// grant.
+pub async fn granted_headers(request: Request, next: Next) -> Response {
+    let granted = request.uri().path().starts_with(GRANTED_PREFIX);
+    let mut response = next.run(request).await;
+    if granted {
+        let headers = response.headers_mut();
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(PRIVATE));
+        headers.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+    }
+    response
 }
 
 async fn serve(

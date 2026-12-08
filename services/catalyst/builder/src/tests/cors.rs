@@ -4,7 +4,8 @@
 //! not; a preflight is answered before authentication, the database and the
 //! request budgets; a signed request is answered as it would be without an
 //! `Origin`, since signatures, not origins, authorize; and the public file
-//! route answers every origin, as the Marketplace and players read it.
+//! route answers every origin, as the Marketplace and players read it, while
+//! the preview grant routes keep the listed origins.
 //! Every node here has a pool that never connects.
 
 use std::sync::Arc;
@@ -102,6 +103,15 @@ fn listed_routes(id: Uuid) -> Vec<(&'static str, String)> {
         ("POST", format!("/v1/collections/{id}/publication")),
         ("GET", format!("/v1/storage/contents/{HASH}/exists")),
         ("POST", "/v1/newsletter".to_string()),
+        ("GET", format!("/v1/collections/{id}/preview-grant")),
+        (
+            "GET",
+            format!("/v1/storage/preview/v1.e30.AAAA/contents/{HASH}"),
+        ),
+        (
+            "HEAD",
+            format!("/v1/storage/preview/v1.e30.AAAA/contents/{HASH}"),
+        ),
     ]
 }
 
@@ -178,6 +188,16 @@ async fn a_preflight_is_answered_before_authentication_the_database_and_any_budg
         for (path, method, headers) in [
             (format!("{mount}/v1/items/{id}"), "PUT", signed),
             (format!("{mount}/v1/collections/{id}"), "GET", signed),
+            (
+                format!("{mount}/v1/collections/{id}/preview-grant"),
+                "GET",
+                signed,
+            ),
+            (
+                format!("{mount}/v1/storage/preview/v1.e30.AAAA/contents/{HASH}"),
+                "GET",
+                "range",
+            ),
             (format!("{mount}/v1/items/{id}/files"), "POST", signed),
             (
                 format!("{mount}/v1/collections/{id}/publication"),

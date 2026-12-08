@@ -167,8 +167,8 @@ def message_router_key():
 def missing_settings(config):
     """The generated settings `config` lacks: the LiveKit pair, the moderator token the API checks and Pulse
     polls its ban snapshots with (`catalyst secrets init` derives the same pair for a deployment), the
-    LiveKit Ingress port block, the password LiveKit and the ingress use for Valkey and the key the
-    message router signs its token requests with."""
+    LiveKit Ingress port block, the password LiveKit and the ingress use for Valkey, the key the
+    message router signs its token requests with and the key the builder signs preview grants with."""
     added = {}
     if 'LIVEKIT_API_SECRET' not in config:
         added.update(livekit_credentials())
@@ -180,6 +180,8 @@ def missing_settings(config):
         added['VALKEY_PASSWORD'] = secrets.token_hex(32)
     if 'MESSAGE_ROUTER_KEY' not in config:
         added['MESSAGE_ROUTER_KEY'] = message_router_key()
+    if 'BUILDER_PREVIEW_GRANT_SECRET' not in config:
+        added['BUILDER_PREVIEW_GRANT_SECRET'] = secrets.token_hex(32)
     return added
 
 
@@ -623,6 +625,7 @@ def runtime_env(config, refuse_exposed_relayer=True):
         'BVIMPOSTERS_STORE_ROOT': str(STATE / 'imposters'),
         'BVIMPOSTERS_STORE_MAX_BYTES': '134217728',
         'SESSION_SECRET': config['SESSION_SECRET'], 'ENCRYPTION_KEY': config['ENCRYPTION_KEY'],
+        'BUILDER_PREVIEW_GRANT_SECRET': config['BUILDER_PREVIEW_GRANT_SECRET'],
         'HOST': '127.0.0.1', 'PORT': str(base + 2),
         'CATALYST_URL': f'http://127.0.0.1:{base}',
         'DCL_CATALYST_PROXY_TARGET': f'http://127.0.0.1:{base}',
