@@ -30,7 +30,10 @@ describe('buyManaAmount', () => {
     expect(buyManaAmount('50')).toBe(50)
     expect(buyManaAmount(' 12.5 ')).toBe(12.5)
     expect(buyManaAmount('75.50')).toBe(75.5)
-    for (const text of ['', '0', '0.00', '-3', 'abc', '1e400', '1e3', '1e-9', '0x64', '1.234', '1,000', '+5', '75.', 'Infinity'])
+    expect(buyManaAmount('.5')).toBe(0.5)
+    expect(buyManaAmount('007')).toBe(7)
+    expect(buyManaAmount('  75  ')).toBe(75)
+    for (const text of ['', ' ', '0', '0.00', '-3', 'abc', '1e400', '1e3', '1e-9', '0x64', '1.234', '1,000', '+5', '1.', '.', '12345678', 'Infinity'])
       expect(buyManaAmount(text)).toBeNull()
   })
 })
@@ -67,13 +70,20 @@ describe('ShopBuyManaDialog', () => {
           fireEvent.change(field, { target: { value: text } })
           expect(field).toHaveValue(text)
         }
+        expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+        for (const preset of ['$50', '$100', '$250']) expect(screen.getByRole('button', { name: preset })).toHaveAttribute('aria-pressed', 'false')
       }
-      expect(screen.getByRole('button', { name: '$100' })).toHaveAttribute('aria-pressed', 'false')
       fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
       expect(onContinue).toHaveBeenCalledTimes(1)
+      // A preset after typing: the field empties and the preset is pressed.
       fireEvent.click(screen.getByRole('button', { name: '$250' }))
       expect(field).toHaveValue('')
       expect(screen.getByRole('button', { name: '$250' })).toHaveAttribute('aria-pressed', 'true')
+      // Typing after a preset: the field shows the text from its first character, and the preset lets go.
+      fireEvent.change(field, { target: { value: '5' } })
+      expect(field).toHaveValue('5')
+      expect(screen.getByRole('button', { name: '$250' })).toHaveAttribute('aria-pressed', 'false')
+      expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
     })
 
     it('should say what an amount looks like when the text cannot become one, but not while the cents are coming', () => {

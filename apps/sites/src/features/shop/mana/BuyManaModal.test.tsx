@@ -41,6 +41,8 @@ function stub(answers: { widget?: Answer; orders?: Answer[] }) {
             ? (orders.length > 1 ? orders.shift() : orders[0])
             : undefined;
       if (!answer) throw new Error(`Unexpected request: ${path}`);
+      // Status 0: the request never reached the node.
+      if (answer.status === 0) throw new TypeError("Failed to fetch");
       return { status: answer.status, body: JSON.stringify(answer.body) };
     },
   });
@@ -228,6 +230,51 @@ describe("BuyManaModal", () => {
     show();
     await openWidget();
     widgetSays("TRANSAK_ORDER_CREATED", { id: "o-8", status: "AWAITING_PAYMENT_FROM_USER", network: "polygon" });
+    widgetSays("TRANSAK_WIDGET_CLOSE");
+    expect(await screen.findByRole("heading", { name: "Your MANA is on its way" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("shows the delivery when the read on close finds the order already completed", async () => {
+    const { client } = stub({
+      widget: { status: 200, body: { ok: true, data: WIDGET } },
+      orders: [{ status: 200, body: nodeOrder({ id: "o-9", status: "COMPLETED", transactionHash: HASH }) }],
+    });
+    clients.signed = client;
+    show();
+    await openWidget();
+    widgetSays("TRANSAK_ORDER_CREATED", { id: "o-9", status: "AWAITING_PAYMENT_FROM_USER", cryptoAmount: 40, network: "polygon" });
+    widgetSays("TRANSAK_WIDGET_CLOSE");
+    expect(await screen.findByRole("heading", { name: "Your MANA arrived" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("stops checking, never offering Continue, when the node doesn't know the order on close", async () => {
+    const { client } = stub({
+      widget: { status: 200, body: { ok: true, data: WIDGET } },
+      orders: [{ status: 404, body: { error: "Not Found" } }],
+    });
+    clients.signed = client;
+    show();
+    await openWidget();
+    widgetSays("TRANSAK_ORDER_CREATED", { id: "o-10", status: "AWAITING_PAYMENT_FROM_USER", network: "polygon" });
+    widgetSays("TRANSAK_WIDGET_CLOSE");
+    expect(await screen.findByRole("heading", { name: "We stopped checking this order" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("follows the order when the read on close never reaches the node", async () => {
+    const { client } = stub({
+      widget: { status: 200, body: { ok: true, data: WIDGET } },
+      orders: [
+        { status: 0, body: null },
+        { status: 200, body: nodeOrder({ id: "o-11", status: "PROCESSING" }) },
+      ],
+    });
+    clients.signed = client;
+    show();
+    await openWidget();
+    widgetSays("TRANSAK_ORDER_CREATED", { id: "o-11", status: "AWAITING_PAYMENT_FROM_USER", network: "polygon" });
     widgetSays("TRANSAK_WIDGET_CLOSE");
     expect(await screen.findByRole("heading", { name: "Your MANA is on its way" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();

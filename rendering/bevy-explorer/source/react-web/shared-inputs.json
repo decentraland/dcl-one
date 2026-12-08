@@ -17754,7 +17754,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "sha256": "d981b6f1731bdab24cc796004ac9b7bb402486a2607caf2ed751eb2c0529915a"
+      "sha256": "bb68627782239c1ffbbacb44ec7c70735f2a133bb832651031a0073192b13ae7"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyStatus.module.css",

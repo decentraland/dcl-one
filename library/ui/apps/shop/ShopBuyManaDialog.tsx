@@ -70,12 +70,18 @@ const NETWORKS: readonly { network: ShopBuyManaNetwork; label: string; note: str
 
 const NETWORK_NAME: Record<ShopBuyManaNetwork, string> = { ethereum: 'Ethereum', polygon: 'Polygon' }
 
-/** An amount in dollars as typed: digits, then at most two decimals. No sign, exponent, hex or thousands separator. */
-const DOLLARS = /^\d{1,7}(\.\d{1,2})?$/
-/** What a field may hold on the way to one: `75.` while the cents are still to come. */
+/**
+ * An amount in dollars as typed, around any spaces: up to 7 digits, then at most two decimals (`75`, `75.5`, `75.50`,
+ * `007`), or the decimals alone (`.5`). No sign, exponent, hex or thousands separator.
+ */
+const DOLLARS = /^(\d{1,7}(\.\d{1,2})?|\.\d{1,2})$/
+/** What a field may hold on the way to one (`75.`, `.`), which shows no error yet. */
 const DOLLARS_TYPING = /^\d{0,7}(\.\d{0,2})?$/
 
-/** A typed amount in USD, or null while it isn't one (empty, zero, or not a plain dollar amount). */
+/**
+ * A typed amount in USD, or null while it isn't one: empty, not a plain dollar amount (`1e3`, `0x64`, `-5`, `1.234`),
+ * cut short (`75.`), or zero (`0`, `0.00`).
+ */
 export function buyManaAmount(text: string): number | null {
   const trimmed = text.trim()
   if (!DOLLARS.test(trimmed)) return null
