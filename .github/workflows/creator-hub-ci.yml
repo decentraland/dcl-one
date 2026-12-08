@@ -90,6 +90,11 @@ jobs:
             tooling
             apps/creator-hub/packages/inspector/test/e2e
             apps/creator-hub/packages/creator-hub/renderer
+            apps/creator-hub/packages/creator-hub/e2e
+            apps/creator-hub/packages/creator-hub/shared
+            library/ui
+            library/shop
+            library/web-core
       - name: Test the e2e selection
         run: python3 -m unittest discover -s tooling/tests -p test_creator_hub_ci.py
       - name: Which e2e does this change require?
@@ -265,7 +270,7 @@ jobs:
         run: |
           case "$RESULT" in
             success) state=success description=Passed ;;
-            cancelled) state=error description='Cancelled: run the workflow again' ;;
+            cancelled) state=error description='Cancelled or timed out' ;;
             skipped) state=error description='Not run: an earlier job failed' ;;
             *) state=failure description="Failed ($RESULT)" ;;
           esac

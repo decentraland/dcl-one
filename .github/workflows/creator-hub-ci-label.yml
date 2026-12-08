@@ -17,6 +17,7 @@ jobs:
     permissions:
       actions: write
       pull-requests: read
+      statuses: read
     steps:
       - name: Run Creator Hub CI again on the pull request's head
         env:
@@ -36,6 +37,12 @@ jobs:
             exit 0
           fi
           if [ "$status" != completed ]; then
+            planned=$(gh api "repos/$GH_REPO/commits/$HEAD/statuses" \
+              --jq '[.[] | select(.context == "Creator Hub e2e")][0].description // ""')
+            if [[ "$planned" == Running* ]]; then
+              echo "::notice::Creator Hub / CI run $id already read the label and is running the e2e."
+              exit 0
+            fi
             gh run cancel "$id" || true
             gh run watch "$id" --interval 10 > /dev/null || true
           fi

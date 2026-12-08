@@ -49,18 +49,14 @@
   ],
   "inspector": {
     "e2e": "apps/creator-hub/packages/inspector/test/e2e",
-    "source": [
-      "apps/creator-hub/packages/inspector/src/**",
-      "apps/creator-hub/packages/asset-packs/src/**",
-      "apps/creator-hub/packages/creator-hub/renderer/src/atoms/**",
-      "library/ui/components/Tooltip/**"
-    ],
     "all": [
       "apps/creator-hub/packages/inspector/**",
       "apps/creator-hub/packages/asset-packs/**",
       "apps/creator-hub/scripts/serve-static.js",
       "library/ui/package.json",
-      "library/ui/foundations/**"
+      "library/ui/foundations/**",
+      "apps/creator-hub/packages/creator-hub/renderer/src/atoms/**",
+      "library/ui/components/Tooltip/**"
     ]
   },
   "creator-hub-live": [
@@ -81,7 +77,9 @@
     "apps/creator-hub/packages/creator-hub/playwright.config.ts",
     "apps/creator-hub/packages/creator-hub/e2e/helpers/auth-identity.ts",
     "apps/creator-hub/packages/creator-hub/e2e/helpers/wallet-setup.ts",
-    "apps/creator-hub/packages/creator-hub/e2e/helpers/subgraph.ts"
+    "apps/creator-hub/packages/creator-hub/e2e/helpers/subgraph.ts",
+    "apps/creator-hub/packages/creator-hub/e2e/helpers/auth-mocks.ts",
+    "apps/creator-hub/packages/creator-hub/shared/paths.ts"
   ],
   "creator-hub-offline": [
     "apps/creator-hub/packages/creator-hub/**",

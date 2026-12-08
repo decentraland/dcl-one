@@ -16,7 +16,6 @@ INSPECTOR = 'apps/creator-hub/packages/inspector/'
 E2E = INSPECTOR + 'test/e2e/'
 CH = 'apps/creator-hub/packages/creator-hub/'
 HIERARCHY_TSX = INSPECTOR + 'src/components/Hierarchy/Hierarchy.tsx'
-HIERARCHY_SPECS = ['test/e2e/Hierarchy.spec.ts', 'test/e2e/HierarchyAutoScroll.spec.ts']
 ALL_SPECS = sorted('test/e2e/' + path.name for path in (ROOT / E2E).glob('*.spec.ts'))
 
 
@@ -24,17 +23,16 @@ def selection(live=True):
     return {**ci.load_selection(), 'live': live}
 
 
-def resolve(*changed, impact=None, live=True):
-    return ci.resolve(list(changed), selection(live), impact, ci.e2e_importers())
+def resolve(*changed, live=True):
+    return ci.resolve(list(changed), selection(live), ci.e2e_importers())
 
 
 PUSHED_AT = '2026-11-24T12:00:00Z'
 
 
-def pull_request(*changed, labels=(), action='opened', labelled_at=None, event_at=PUSHED_AT, impact=None,
-                 read_labels=None):
+def pull_request(*changed, labels=(), action='opened', labelled_at=None, event_at=PUSHED_AT, read_labels=None):
     return ci.plan('pull_request', action, list(changed), read_labels or (lambda: (list(labels), labelled_at)),
-                   selection(), impact, ci.e2e_importers(), event_at=event_at)
+                   selection(), ci.e2e_importers(), event_at=event_at)
 
 
 def unreadable_labels():
@@ -65,21 +63,11 @@ class SelectionTest(unittest.TestCase):
                       'apps/creator-hub/docs/testing.md')
         self.assertEqual((got.inspector, got.offline, got.live), (set(), False, False))
 
-    def test_inspector_source_runs_the_specs_the_impact_map_names(self):
-        got = resolve(HIERARCHY_TSX, impact={HIERARCHY_TSX: HIERARCHY_SPECS})
-        self.assertEqual((got.inspector, got.offline), (set(HIERARCHY_SPECS), False))
-
-    def test_inspector_source_no_spec_executes_requires_no_inspector_e2e(self):
-        path = INSPECTOR + 'src/components/WearablePreview/WearablePreview.tsx'
-        self.assertEqual(resolve(path, impact={path: []}).inspector, set())
-
-    def test_inspector_source_missing_from_the_map_runs_the_whole_suite(self):
-        self.assertEqual(resolve(HIERARCHY_TSX, impact={}).inspector, ci.ALL)
-        self.assertEqual(resolve(HIERARCHY_TSX, impact=None).inspector, ci.ALL)
-
-    def test_a_map_naming_a_deleted_spec_runs_the_whole_suite(self):
-        got = resolve(HIERARCHY_TSX, impact={HIERARCHY_TSX: ['test/e2e/Gone.spec.ts']})
-        self.assertEqual(got.inspector, ci.ALL)
+    def test_inspector_source_requires_its_whole_suite_and_the_offline_suite_that_loads_it(self):
+        for path in (HIERARCHY_TSX, 'apps/creator-hub/packages/asset-packs/src/definitions.ts'):
+            with self.subTest(path=path):
+                got = resolve(path)
+                self.assertEqual((got.inspector, got.offline, got.live), (ci.ALL, True, False))
 
     def test_a_spec_runs_itself(self):
         self.assertEqual(resolve(E2E + 'Transform.spec.ts').inspector, {'test/e2e/Transform.spec.ts'})
@@ -157,7 +145,7 @@ class SelectionTest(unittest.TestCase):
     def test_a_component_shared_by_both_bundles_requires_both_suites(self):
         for path in (CH + 'renderer/src/atoms/Alert.tsx', 'library/ui/components/Tooltip/Tooltip.tsx'):
             with self.subTest(path=path):
-                got = resolve(path, impact=None)
+                got = resolve(path)
                 self.assertEqual((got.inspector, got.offline), (ci.ALL, True))
 
     def test_the_shared_library_manifest_requires_both_suites(self):
@@ -230,7 +218,7 @@ class PlanTest(unittest.TestCase):
             with self.subTest(name=name):
                 path = E2E + name.removeprefix('test/e2e/')
                 out = ci.plan('pull_request', 'opened', [path], lambda: (['ci:creator-hub-e2e'], None),
-                              selection(), None, {path: {name}})
+                              selection(), {path: {name}})
                 self.assertEqual((out['inspector'], out['inspector-specs']), ('true', ''))
 
     def test_no_output_carries_a_newline_from_a_file_name(self):
@@ -250,13 +238,13 @@ class PlanTest(unittest.TestCase):
     def test_main_runs_everything(self):
         for event in ('push', 'workflow_dispatch'):
             with self.subTest(event=event):
-                out = ci.plan(event, '', [], labels_never_read, selection(), None, ci.e2e_importers())
+                out = ci.plan(event, '', [], labels_never_read, selection(), ci.e2e_importers())
                 self.assertEqual((out['creator-hub'], out['run'], out['inspector'], out['inspector-specs'],
                                   out['creator-hub-offline'], out['creator-hub-live']),
                                  ('true', 'true', 'true', '', 'true', 'true'))
 
     def test_with_live_off_main_runs_every_suite_but_live(self):
-        out = ci.plan('push', '', [], labels_never_read, selection(live=False), None, ci.e2e_importers())
+        out = ci.plan('push', '', [], labels_never_read, selection(live=False), ci.e2e_importers())
         self.assertEqual((out['inspector'], out['creator-hub-offline'], out['creator-hub-live']),
                          ('true', 'true', 'false'))
 
@@ -311,6 +299,27 @@ class SelectionFileTest(unittest.TestCase):
                     pending.append(found)
                     with self.subTest(imported=found.relative_to(ROOT).as_posix(), by=source.name):
                         self.assertIn(found, project)
+        self.assertTrue(any(ROOT / 'library' in path.parents for path in seen), 'no library file reached')
+
+    def test_every_file_the_live_specs_import_requires_the_live_suite(self):
+        e2e = ROOT / CH / 'e2e'
+        pending = [*(e2e / 'setup').rglob('*.ts'), *(spec for spec in (e2e / 'specs').glob('*.spec.ts')
+                                                    if "'@live'" in spec.read_text())]
+        self.assertTrue(pending)
+        seen = set(pending)
+        while pending:
+            source = pending.pop()
+            with self.subTest(file=source.relative_to(ROOT).as_posix()):
+                got = resolve(source.relative_to(ROOT).as_posix())
+                self.assertTrue(got.live)
+            for spec in re.findall(r"""(?:from|import)\s*\(?\s*['"](\.[^'"]*)['"]""", source.read_text()):
+                base = source.parent / spec
+                found = next((candidate.resolve() for candidate in
+                              (base, *(Path(f'{base}{suffix}') for suffix in ('.ts', '.tsx', '/index.ts')))
+                              if candidate.is_file() and candidate.suffix in ('.ts', '.tsx')), None)
+                if found and found not in seen:
+                    seen.add(found)
+                    pending.append(found)
 
     def test_the_push_filter_lists_exactly_the_creator_hub_paths(self):
         workflow = (ROOT / '.github/workflows/creator-hub-ci.yml').read_text()

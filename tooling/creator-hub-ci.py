@@ -38,8 +38,7 @@ def patterns(selection):
     """Every glob list in the selection file, named."""
     inspector = selection['inspector']
     return [('creator-hub', selection['creator-hub']), ('skip', selection['skip']),
-            ('every-suite', selection['every-suite']), ('inspector.source', inspector['source']),
-            ('inspector.all', inspector['all']), ('creator-hub-live', selection['creator-hub-live']),
+            ('every-suite', selection['every-suite']), ('inspector.all', inspector['all']), ('creator-hub-live', selection['creator-hub-live']),
             ('creator-hub-offline', selection['creator-hub-offline'])]
 
 
@@ -75,25 +74,17 @@ def e2e_importers(selection=None):
     return importers
 
 
-def _inspector(path, selection, impact, importers):
+def _inspector(path, selection, importers):
     if path in importers:
         return set(importers[path]), 'e2e import'
     if path.startswith(selection['inspector']['e2e'] + '/'):
         return ALL, 'e2e file no spec imports'
-    if matches(path, selection['inspector']['source']):
-        if impact is None or path not in impact:
-            return ALL, 'not in the impact map'
-        specs = set(impact[path])
-        known = {spec for names in importers.values() for spec in names}
-        if not specs <= known:
-            return ALL, 'impact map names a missing spec'
-        return specs, 'impact map'
     if matches(path, selection['inspector']['all']):
         return ALL, 'inspector bundle input'
     return set(), ''
 
 
-def resolve(changed, selection, impact, importers):
+def resolve(changed, selection, importers):
     """What the changed files require of each suite, with one summary row per file."""
     required = Required()
     for path in changed:
@@ -107,7 +98,7 @@ def resolve(changed, selection, impact, importers):
         if matches(path, selection['every-suite']):
             inspector, reason, offline, live = ALL, 'every suite', True, True
         else:
-            inspector, reason = _inspector(path, selection, impact, importers)
+            inspector, reason = _inspector(path, selection, importers)
             live = matches(path, selection['creator-hub-live'])
             offline = live or reason == 'inspector bundle input' or matches(path, selection['creator-hub-offline'])
         live = live and selection['live']
@@ -154,7 +145,7 @@ def _read(read_labels):
         return [], None
 
 
-def plan(event, action, changed, read_labels, selection, impact, importers, event_at=None):
+def plan(event, action, changed, read_labels, selection, importers, event_at=None):
     """Outputs for the workflow: what to run and what the `Creator Hub e2e` status says.
 
     `read_labels()` returns the labels and when the e2e label was added; it is called only when
@@ -167,7 +158,7 @@ def plan(event, action, changed, read_labels, selection, impact, importers, even
                 'inspector-specs': '', 'creator-hub-offline': 'true',
                 'creator-hub-live': 'true' if selection['live'] else 'false',
                 'remove-label': 'false', 'state': 'pending', 'description': 'Running every suite', 'rows': []}
-    required = resolve(changed, selection, impact, importers)
+    required = resolve(changed, selection, importers)
     labels, labelled_at = _read(read_labels) if required.creator_hub else ([], None)
     stale = label in labels and action in ('synchronize', 'reopened') and not _added_after(labelled_at, event_at)
     labelled = label in labels and not stale
@@ -198,9 +189,9 @@ def _changed(base, head):
 
 
 def _labels(repo, number):
-    out = subprocess.check_output(['gh', 'api', f'repos/{repo}/issues/{number}/labels', '--jq', '.[].name'],
-                                  text=True)
-    return out.split()
+    out = subprocess.check_output(['gh', 'api', '--paginate', f'repos/{repo}/issues/{number}/labels', '--jq',
+                                   '.[].name'], text=True)
+    return out.splitlines()
 
 
 def _labelled_at(repo, number, label):
@@ -213,12 +204,10 @@ def _labelled_at(repo, number, label):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['plan'])
-    parser.add_argument('--impact-map', type=Path, help='JSON map of source file to the specs that execute it')
     args = parser.parse_args()
     env = os.environ
     event = env['GITHUB_EVENT_NAME']
     pull_request = event == 'pull_request'
-    impact = json.loads(args.impact_map.read_text()) if args.impact_map and args.impact_map.is_file() else None
     selection = load_selection()
     def read_labels():
         labels = _labels(env['GITHUB_REPOSITORY'], env['PR'])
@@ -226,7 +215,7 @@ def main():
         return labels, _labelled_at(env['GITHUB_REPOSITORY'], env['PR'], label) if label in labels else None
 
     out = plan(event, env.get('ACTION', ''), _changed(env['BASE'], env['HEAD']) if pull_request else [],
-               read_labels, selection, impact, e2e_importers(selection), event_at=env.get('EVENT_AT'))
+               read_labels, selection, e2e_importers(selection), event_at=env.get('EVENT_AT'))
     rows = out.pop('rows')
     with open(env['GITHUB_OUTPUT'], 'a') as output:
         output.writelines(f'{key}={value}\n' for key, value in out.items())
