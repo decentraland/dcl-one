@@ -387,7 +387,7 @@ describe('in-world shop', () => {
     expect(screen.getByRole('button', { name: 'Filters' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Sort by/ })).toBeInTheDocument()
     // favourites have nothing to search
-    await openTab('Favourites')
+    await userEvent.click(screen.getByRole('tab', { name: 'Favourites' }))
     expect(screen.queryByPlaceholderText(/^Search/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull()
   })
