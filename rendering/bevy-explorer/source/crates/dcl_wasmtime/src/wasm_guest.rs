@@ -94,6 +94,8 @@ struct Sampler {
     last: Instant,
 }
 
+// R14 exception: writes the guest profile when the guest goes. It only exists in tests run with
+// `DCL_GUEST_PROFILE` set.
 impl Drop for Sampler {
     fn drop(&mut self) {
         let written = std::fs::File::create(&self.path)

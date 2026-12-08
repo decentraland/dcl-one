@@ -2226,7 +2226,7 @@ export interface MapPlayer {
   z: number
 }
 
-/** The Skybox menu opens or closes; while it is open the scene reports the time of day, at once
+/** The minimap's Night/Day footer shows or goes; while it shows the scene reports the time of day, at once
  *  and then once a second. */
 export interface WatchSkyTimeRequest {
   kind: 'watchSkyTime'
@@ -2887,7 +2887,7 @@ export type SceneToPage =
   | WorldAccessMessage
   | FeatureFlagsMessage
   | { kind: 'connectivity'; state: ConnectivitySnapshot }
-  /** The time of day for the Skybox menu, while the page watches it (`watchSkyTime`). */
+  /** The time of day for the minimap's Night/Day footer, while the page watches it (`watchSkyTime`). */
   | { kind: 'skyTime'; state: SkyTime }
   | { kind: 'connectivityRetry'; requestId: string; error?: string }
   | BridgeUnavailableMessage

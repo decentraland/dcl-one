@@ -683,6 +683,24 @@ export const cardEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'price-start',
+        title: 'Price leading its row',
+        note: 'priceAlign="start", as the NAMEs card draws it (no tags before the price).',
+        render: () => (
+          <div className={layout.cards}>
+            <ShopCard
+              variant="catalogue"
+              name="nacho.dcl.eth"
+              placeholder={<BackpackUpperBody size={48} aria-hidden="true" />}
+              subtitle="Decentraland Name"
+              price={<ShopCardPrice kind="mana" amount="250" network="ethereum" />}
+              priceAlign="start"
+              href="#item"
+            />
+          </div>
+        )
+      },
+      {
         id: 'catalogue',
         title: 'Catalogue variant and toggle selection',
         render: () => (

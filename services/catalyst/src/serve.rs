@@ -241,6 +241,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .await
     .context("connecting to DATABASE_URL")?;
     db::bootstrap(&pool).await?;
+    crate::settings::warn_over_pg_budget(&config, &pool, config.node.serve_pg_connections()).await;
     let self_hosts = content::own_hosts(&config);
     let market_settings = crate::settings::market_settings(&config, &self_hosts)?;
     worlds::rooms::ensure_world_scene_ban_release(&pool).await?;
@@ -1078,6 +1079,15 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     stage5_ops
         .credits
         .attach_publications(Arc::new(adapters::BuilderPublications(builder.clone())));
+    stage5_ops
+        .credits
+        .credits
+        .attach_scene_evidence(Arc::new(adapters::SceneRewardEvidence {
+            land: land.clone(),
+            names: market.authorizing_names.clone(),
+            world_names: worlds.names.clone(),
+            denylist: content.denylist.clone(),
+        }));
 
     // The worlds permission core: ONE instance for the worlds product
     // surface, the storage routes, the scene host, archipelago's ban check
@@ -1477,6 +1487,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         stage5.scene_host.clone(),
     );
     social.media.spawn_jobs(&jobs);
+    social.profile_images.spawn_jobs(&jobs);
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);
     if presence_badges {
@@ -1559,15 +1570,21 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         Some(settings) => Some(
             worker::start(
                 settings,
-                db::connect_pool(
-                    &config.node.database_url,
-                    &db::PoolSettings {
-                        max_connections: config.node.sync_pool_size(),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .context("connecting the sync pool to DATABASE_URL")?,
+                if config.node.opens_sync_pool() {
+                    db::connect_pool(
+                        &config.node.database_url,
+                        &db::PoolSettings {
+                            max_connections: config.node.sync_pool_size(),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .context("connecting the sync pool to DATABASE_URL")?
+                } else {
+                    // FLEET_JOBS_ENABLED=false: the sync job stands down here, so
+                    // it gets no pool of its own.
+                    pool.clone()
+                },
                 storage.clone(),
                 sync_status,
                 sync_http.clone(),
@@ -1584,14 +1601,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                  development only, never a readiness signal"
             );
             worker::serve_unsynced(&config, &sync_status);
-            worker::spawn_startup_repair(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone());
             None
         }
         None => {
             tracing::info!(
                 "SYNC_ENABLED=false: no sync worker; the node reports the sync leader's state from the database, Bootstrapping until one has written it"
             );
-            worker::spawn_startup_repair(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone());
             None
         }
     };

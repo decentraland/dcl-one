@@ -61,6 +61,8 @@
     --action-gap: var(--dcl-space-12);
     --dcl-place-reveal: 0;
     position: relative;
+    /* Keeps the cover link and the revealed actions (z-index 2 and 3) inside the card, under the host's rail arrows. */
+    isolation: isolate;
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -540,6 +542,7 @@
      Sizes are cqw of the reference's 405.25 px card, each capped at its design px. */
   .liveCard {
     position: relative;
+    isolation: isolate;
     display: flex;
     flex-direction: column;
     width: 100%;

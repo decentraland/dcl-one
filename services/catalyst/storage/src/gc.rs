@@ -234,6 +234,14 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
          item names an uploaded file",
     ),
     (
+        "social.profile_image_jobs.entity_id",
+        "the profile a job draws; the worker reads its content.deployments row, never the entity file",
+    ),
+    (
+        "social.profile_image_jobs.avatar_hash",
+        "a digest of the avatar's look, which names no stored bytes",
+    ),
+    (
         "content.processed_snapshots.hash",
         "a peer snapshot processing receipt; the peer snapshot file is temporary",
     ),
@@ -338,7 +346,10 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "the entity hashes of the items a validator claim named: a record of what it judged",
     ),
     ("shop.items.image", "a URL"),
-    ("shop.item_offer.image", "a URL: its item's shop.items.image"),
+    (
+        "shop.item_offer.image",
+        "a URL: its item's shop.items.image",
+    ),
     (
         "shop.items.content_hash",
         "the subgraph's copy of an item's entity hash",
