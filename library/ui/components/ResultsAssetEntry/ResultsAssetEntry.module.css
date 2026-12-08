@@ -37,10 +37,6 @@
     background: transparent;
   }
 
-  .thumb .image img {
-    object-fit: contain;
-  }
-
   .text {
     display: grid;
     gap: var(--dcl-space-4);

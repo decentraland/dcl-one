@@ -121,6 +121,13 @@ describe('ResultsAssetEntry', () => {
     })
   })
 
+  describe('when the image is drawn', () => {
+    it('should show the whole item, not a crop', () => {
+      const { container } = render(<ResultsAssetEntry name="Shark" image="https://example.com/a.png" />)
+      expect(container.querySelector('[data-fit]')).toHaveAttribute('data-fit', 'contain')
+    })
+  })
+
   describe('when the product is not given', () => {
     it('should default to white', () => {
       const { container } = render(<ResultsAssetEntry name="Shark" />)
@@ -137,6 +144,16 @@ describe('ResultsAssetEntry', () => {
           ...readFileSync(join(entry.parentPath, entry.name), 'utf8').matchAll(/(--dcl-[\w-]+)\s*:/g)
         ])
         .map((match) => match[1])
+    )
+
+    it.each(['white', 'semiTransparent'])(
+      'should draw the %s hover for a pointer and for an active option',
+      (product) => {
+        const rule = new RegExp(
+          String.raw`:is\(\[data-active\], \[aria-selected='true'\]\) > \.root\[data-product='${product}'\],\s*\.root\[data-product='${product}'\]:hover\s*\{\s*background:`
+        )
+        expect(css).toMatch(rule)
+      }
     )
 
     it('should name only tokens the foundations define', () => {

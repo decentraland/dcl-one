@@ -294,4 +294,18 @@ describe('CardImage', () => {
       })
     })
   })
+
+  describe('when the image should show whole', () => {
+    it('should mark the box to contain the image', () => {
+      const { container } = render(<CardImage src="/poster.webp" alt="" fit="contain" />)
+      expect(container.firstElementChild).toHaveAttribute('data-fit', 'contain')
+    })
+  })
+
+  describe('when no fit is given', () => {
+    it('should leave the default crop unmarked', () => {
+      const { container } = render(<CardImage src="/poster.webp" alt="" />)
+      expect(container.firstElementChild).not.toHaveAttribute('data-fit')
+    })
+  })
 })

@@ -55,7 +55,7 @@ export function ResultsAssetEntry({
         data-rarity={rarity}
         style={light ? ({ '--results-asset-light': light } as CSSProperties) : undefined}
       >
-        <CardImage src={image} alt="" className={styles.image} />
+        <CardImage src={image} alt="" fit="contain" className={styles.image} />
       </span>
       <span className={styles.text}>
         <span className={`${styles.name} ${textClasses.bodyMd}`} title={name}>
