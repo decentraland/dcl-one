@@ -1957,9 +1957,10 @@ fn start_full_body<'p>(
     }
     let duration = Duration::from_secs_f32(transition_seconds);
     match resumed {
-        // its share of what the other stopped emotes leave
+        // its share of what the other stopped emotes, the ending one among them, leave
         Some(resumed) => {
-            let share = resumed.share / (1.0 - stopped.share());
+            let others = stopped.share() + ending.as_ref().map_or(0.0, |ending| ending.share);
+            let share = resumed.share / (1.0 - others);
             transitions.play_from(player, clip, duration, share)
         }
         None => transitions.play(player, clip, duration),
@@ -4367,6 +4368,28 @@ mod emote_exit_tests {
             harness.assert_share(CLAP, (clap - fade).max(0.0));
         }
         assert!(!harness.has_stopped(), "both have gone");
+    }
+
+    #[test]
+    fn a_stopped_emote_resumed_by_the_clip_that_ends_another_keeps_its_share() {
+        let mut harness = Harness::emoting();
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND));
+        harness.step(FRAME);
+        harness.scene_plays(scene_clip(IDLE, true, true, WALK_BLEND));
+        harness.step(FRAME);
+        harness.emote(CLAP, 2);
+        harness.step(FRAME);
+        harness.step(FRAME);
+        let (wave, clap) = (harness.share_of(WAVE), harness.share_of(CLAP));
+
+        // the scene's next clip is the wave fading out: it ends the clap and resumes the wave
+        // from its share of what the clap, now stopped, leaves
+        harness.scene_plays(scene_clip(WAVE, true, false, WALK_BLEND));
+        harness.step(FRAME);
+        let clap_after = clap - FRAME / EMOTE_STOP_FADE_SECS;
+        let resumed = wave / (1.0 - clap) + FRAME / WALK_BLEND;
+        harness.assert_share(CLAP, clap_after);
+        harness.assert_share(WAVE, (1.0 - clap_after) * resumed);
     }
 
     #[test]
