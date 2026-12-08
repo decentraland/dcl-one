@@ -149,7 +149,8 @@ fn a_scene_on_a_sandboxed_host_can_still_fetch_and_open_a_websocket() {
         None,
         Vec3::ZERO,
         dcl_types::SceneWake::default(),
-    );
+    )
+    .expect("queue the scene on its sandboxed host");
 
     // the engine's side: grant each permission and answer each update
     let deadline = Instant::now() + TIMEOUT;
