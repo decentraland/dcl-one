@@ -15,7 +15,8 @@ import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type 
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
 import { listenForShellCommerce, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
 import { useStoredProfile } from '../login/useStoredProfile'
-import { inShell, postToShell } from '@explorer-core/lib/shell'
+import { walletLoginFailure } from './walletLoginError'
+import { inShell, onShellMessage, postToShell } from '@explorer-core/lib/shell'
 import { storedLoginType, type LoginType } from '@explorer-core/features/session/sessionAnalytics'
 import type { InteractableArea } from '../../lib/hudInset'
 import type { FatalError } from '@explorer-core/features/error/fatalError'
@@ -610,12 +611,15 @@ export interface ShopState {
   request?: ShopRequestMessage | null
 }
 
-// Unity's sidebar Skybox menu: time of day, driven through the engine's `/time <hours> <speed>`.
+// Unity's minimap Night/Day footer: time of day, driven through the engine's `/time <hours> <speed>`.
+/** The minimap's Night/Day footer: the time of day, and the Auto switch and slider it opens. */
 export interface SkyboxState {
+  /** The footer's switch and slider are shown. */
   open: boolean
+  /** Show or hide them, leaving every panel as it is: they belong to the minimap. */
   toggle: () => void
-  /** Close the menu alone, leaving the chat and the other panels as they are (an outside press). */
-  close: () => void
+  /** Ask the engine for the time of day while the footer shows it; returns the way to stop. */
+  watch: () => () => void
   /** Hour of day shown on the slider, 0–24. */
   hours: number
   /** The sky follows the engine's day cycle; the slider is locked while on. */
@@ -2457,17 +2461,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setEmotes(msg.emotes)
           break
         case 'skyTime': {
-          // read before the engine applied what this menu just sent
+          // read before the engine applied what the footer just sent
           if (Date.now() - skyboxSentAt.current < SKYBOX_SETTLE_MS) break
           const { hours, locked, speed, followsClock } = msg.state
           setSkyboxSceneLocked(locked)
           setSkyboxProgressingState(speed !== 0)
           if (speed !== 0) skyboxDaySpeed.current = speed
-          // The menu shows the time the sky shows, except an hour the player dragged a stopped
+          // The footer shows the time the sky shows, except an hour the player dragged a stopped
           // clock to: the sky is still on its way there.
           const playersClock = followsClock && speed === 0 && !locked
           if (!playersClock) skyboxDragged.current = false
-          if (!skyboxDragged.current) setSkyboxHoursState(hours)
+          // to the minute, as the footer shows it: a report within the same minute renders nothing
+          if (!skyboxDragged.current) setSkyboxHoursState(Math.round(hours * 60) / 60)
           break
         }
         case 'mic':
@@ -3438,7 +3443,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
 
   // Toggle one exclusive panel (closing chat + all others); optionally run onOpen.
   // All exclusive (one-at-a-time) panel setters. Toggling one closes chat + the rest.
-  const panelSetters = [setFriendsOpen, setSettingsOpen, setProfileOpen, setNotificationsOpen, setEmotesOpen, setBackpackOpen, setCommunitiesOpen, setMapOpen, setPlacesOpen, setEventsOpen, setShopOpen, setGalleryOpen, setCreateOpen, setSkyboxOpen]
+  const panelSetters = [setFriendsOpen, setSettingsOpen, setProfileOpen, setNotificationsOpen, setEmotesOpen, setBackpackOpen, setCommunitiesOpen, setMapOpen, setPlacesOpen, setEventsOpen, setShopOpen, setGalleryOpen, setCreateOpen]
   const exclusive = useCallback(
     (setSelf: React.Dispatch<React.SetStateAction<boolean>>, onOpen?: () => void) => {
       setChatOpen(false)
@@ -3675,11 +3680,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // performs the one layered close (topmost popup, else open panels) for keyboard and
   // gamepad alike. No DOM cancel handling here; see the pre-world fallback further down.
   const anyPanelOpen =
-    menuPageOpen || friendsOpen || profileOpen || notificationsOpen || emotesOpen || skyboxOpen
+    menuPageOpen || friendsOpen || profileOpen || notificationsOpen || emotesOpen
   // Everything that can sit over the in-world lobby: Cancel closes these before the lobby.
   const anyPanelOpenExceptLobby =
     settingsOpen || backpackOpen || communitiesOpen || mapOpen || placesOpen || eventsOpen || shopOpen || galleryOpen ||
-    friendsOpen || profileOpen || notificationsOpen || emotesOpen || skyboxOpen
+    friendsOpen || profileOpen || notificationsOpen || emotesOpen
   const toggleFriends = useCallback(() => exclusive(setFriendsOpen), [exclusive])
   const closeFriends = useCallback(() => setFriendsOpen(false), [])
   const friendsVisitReported = useRef(false)
@@ -3806,8 +3811,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       ?.command?.(`/time ${hours.toFixed(2)} ${speed}`)
       .catch((e: unknown) => console.warn('[hud] /time failed:', e))
   }, [])
-  const toggleSkybox = useCallback(() => exclusive(setSkyboxOpen), [exclusive])
-  const closeSkybox = useCallback(() => setSkyboxOpen(false), [])
+  const toggleSkybox = useCallback(() => setSkyboxOpen((o) => !o), [])
+  // How many footers show the time of day: the engine reports it while one does.
+  const [skyWatchers, setSkyWatchers] = useState(0)
+  const watchSky = useCallback(() => {
+    setSkyWatchers((n) => n + 1)
+    return () => setSkyWatchers((n) => n - 1)
+  }, [])
+  const watchingSky = skyWatchers > 0
   const setSkyboxHours = useCallback(
     (hours: number) => {
       setSkyboxHoursState(hours)
@@ -3820,17 +3831,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const setSkyboxProgressing = useCallback(
     (on: boolean) => {
       setSkyboxProgressingState(on)
-      // Off freezes the clock at the hour shown, which follows the engine while the menu is open.
+      // Off freezes the clock at the hour shown, which follows the engine while the footer shows it.
       setClock(skyboxHours, on ? skyboxDaySpeed.current : 0)
     },
     [skyboxHours, setClock]
   )
-  // While the menu is open the engine reports the time of day: at once, then once a second.
+  // While a footer shows the time of day the engine reports it: at once, then once a second.
   useEffect(() => {
-    if (!skyboxOpen) return
-    skyboxDragged.current = false
+    if (!watchingSky) return
     driverRef.current?.send({ kind: 'watchSkyTime', on: true })
     return () => driverRef.current?.send({ kind: 'watchSkyTime', on: false })
+  }, [watchingSky])
+  // the slider follows the engine again each time it is shown
+  useEffect(() => {
+    if (skyboxOpen) skyboxDragged.current = false
   }, [skyboxOpen])
   const toggleGallery = useCallback(() => exclusive(setGalleryOpen), [exclusive])
   const setPhotoModeEnabled = useCallback((enable: boolean, source: PhotoModeSource) => {
@@ -5364,10 +5378,23 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     window.addEventListener('pageshow', shown)
     return () => window.removeEventListener('pageshow', shown)
   }, [])
+  // Where its origin has no sign-in page the shell signs in with the browser wallet instead of
+  // leaving, and loads the page again once signed in. It answers only when that came to nothing,
+  // a wallet that never answered included: the methods are offered again.
+  useEffect(() => {
+    if (!inShell) return
+    return onShellMessage('bevy-shell:auth-login-failed', (m) => {
+      const failure = walletLoginFailure(m.code)
+      leavingForAuth.current = false
+      screenViewed('AUTH_ERROR', { error: `wallet sign-in: ${failure.code}` })
+      showToast(failure.message, { tone: 'error' })
+    })
+  }, [])
 
   // Fresh sign-in (or signing in with a different account). Web: bounce to the same-domain
   // auth site, which writes the identity back to this origin's localStorage and redirects
-  // here. Native (the driver has loginNew): that redirect would resolve against cef:// and
+  // here; on an origin without that site the shell signs in with the browser wallet itself.
+  // Native (the driver has loginNew): that redirect would resolve against cef:// and
   // 404 into the asset server — instead run the engine's remote-wallet flow, which opens the
   // auth site in the user's EXTERNAL browser and streams back a verification code to show.
   // The auth runs now (not deferred like Jump in — it needs the user at the code panel);
@@ -6059,7 +6086,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     skybox: {
       open: skyboxOpen,
       toggle: toggleSkybox,
-      close: closeSkybox,
+      watch: watchSky,
       hours: skyboxHours,
       progressing: skyboxProgressing,
       sceneLocked: skyboxSceneLocked,

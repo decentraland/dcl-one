@@ -17,9 +17,10 @@ export type SearchBarProps = {
   /**
    * Not in Figma. `hud` is the Explorer HUD's field: a pill whose whole box focuses the input, in a `dark` or a
    * `light` `variant` and an `md` or a 36px `sm` `fieldSize`. `pill` is the Sites field
-   * with a black wash and room for its leading icon.
+   * with a black wash and room for its leading icon. `semiTransparent` is Figma's searchbar-semi-transparent
+   * (product=web) as the Shop's results bar draws it: 48px, with a 30px leading icon.
    */
-  appearance?: 'default' | 'hud' | 'pill'
+  appearance?: 'default' | 'hud' | 'pill' | 'semiTransparent'
   /** `hud` only. `light` is an off-white field with dark ink. */
   variant?: 'dark' | 'light'
   /** `hud` only. `sm` is a 36px field as wide as its container. */
@@ -47,7 +48,7 @@ export function SearchBar({
   return (
     <Root
       className={[hud ? styles.hud : styles.root, className].filter(Boolean).join(' ')}
-      data-appearance={appearance === 'pill' ? appearance : undefined}
+      data-appearance={appearance === 'pill' || appearance === 'semiTransparent' ? appearance : undefined}
       data-leading={!hud && leading != null ? '' : undefined}
       data-variant={hud ? variant : undefined}
       data-size={hud ? fieldSize : undefined}

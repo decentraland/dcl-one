@@ -406,7 +406,7 @@ const level = (name: string, category: string, value: number, max = 100, min = 0
 const ON_OFF = ['Off', 'On']
 // Stateful so the mock's controls actually move when changed (setSetting → re-emit). The rows, their
 // names, order and values are the reference client's settings pages (Graphics, Sounds, Controls,
-// Chat); 'Master Volume' and 'Voice Volume' keep the engine's names, which the rail's Volume
+// Chat); the volumes keep the engine's names (`volume_settings.rs`), which the rail's Audio
 // popover and the nearby-voice panel read.
 const HEAR_NEARBY_VOICE_SETTING = 'Hear Nearby Voice'
 const hearsNearbyVoice = (): boolean => mockSettings.find((s) => s.name === HEAR_NEARBY_VOICE_SETTING)?.value !== 0
@@ -434,9 +434,9 @@ const mockSettings: Setting[] = [
   choice('Play current scene streams only', 'graphics', ON_OFF, 0),
   choice('Jiggle Bones', 'graphics', ON_OFF, 1),
   level('Master Volume', 'audio', 100),
-  level('In-World Music & SFX', 'audio', 100),
-  level('UI SFX', 'audio', 100),
-  level('Avatar & Emotes SFX', 'audio', 100),
+  { ...level('Scene Volume', 'audio', 100), description: 'The volume of music and sound effects played by scenes in the world.' },
+  { ...level('System Volume', 'audio', 100), description: 'The volume of interface sounds: menu buttons, chat pings and call alerts.' },
+  { ...level('Avatar Volume', 'audio', 100), description: 'The volume of avatar emotes and footsteps.' },
   { ...level('Streaming Volume', 'audio', 100), description: 'The volume of videos, audio streams and livestreams played by scenes in the world.' },
   choice(HEAR_NEARBY_VOICE_SETTING, 'audio', ON_OFF, 1),
   { ...level('Voice Volume', 'audio', 100), description: "The volume of nearby players' voices." },
@@ -1233,7 +1233,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
 
     if (msg.kind === 'watchSkyTime') {
-      // ?mocksky=1 → a scene holds the time of day at 22:00, so the Skybox menu shows locked.
+      // ?mocksky=1 → a scene holds the time of day at 22:00, so the Night/Day controls show locked.
       const held = new URLSearchParams(location.search).get('mocksky') === '1'
       if (msg.on) reply({ kind: 'skyTime', state: held ? { hours: 22, locked: true, speed: 12, followsClock: false } : { hours: 10, locked: false, speed: 12, followsClock: true } })
       return

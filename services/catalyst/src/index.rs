@@ -24,6 +24,16 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     .await
     .context("connecting index worker to DATABASE_URL")?;
     db::bootstrap(&pool).await?;
+    // The API processes' budget is theirs to report; this one checks its own.
+    if let Ok(admitted) = db::connection_limit(&pool).await
+        && config.node.index_pg_connections() > admitted
+    {
+        tracing::warn!(
+            own = config.node.index_pg_connections(),
+            admitted,
+            "catalyst index can open more PostgreSQL connections than the server admits; lower PG_POOL_SIZE or raise max_connections"
+        );
+    }
     let http = http::Outbound::new(http::HttpClientCfg::serve(
         config.content.connections_max_idle,
     ))?;
@@ -142,7 +152,9 @@ pub(crate) mod tests {
         let rendered = recorder.handle().render();
         assert!(
             rendered.contains("# HELP catalyst_trade_listing_drain_seconds ")
-                && rendered.contains("catalyst_trade_listing_drain_seconds_bucket{network=\"matic\",le=\"0.25\"} 1")
+                && rendered.contains(
+                    "catalyst_trade_listing_drain_seconds_bucket{network=\"matic\",le=\"0.25\"} 1"
+                )
                 && rendered.contains("# HELP catalyst_trade_listing_drain_failures_total "),
             "{rendered}"
         );

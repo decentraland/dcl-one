@@ -3276,7 +3276,9 @@ async fn a_stalled_file_upload_gives_its_place_to_a_creator_that_sends() {
     };
     let collection = smart_wearable_of(&node, WALLET_KEYS[0], &mp4("stalled files")).await;
     let item = item_of(&node, collection).await;
-    let (body, _) = counted(b"--videoboundary\r\n".to_vec(), 0, vec![], true);
+    let held = vec![5u8; 1024];
+    let whole = form(&[(&hash(&held), Some("blob"), &held)]);
+    let (body, _) = counted(whole[..headers_end(&whole) + 40].to_vec(), 0, vec![], true);
     let stalled = tokio::spawn({
         let app = node.app.clone();
         async move {
@@ -3285,8 +3287,9 @@ async fn a_stalled_file_upload_gives_its_place_to_a_creator_that_sends() {
             answer(app.oneshot(request).await.unwrap()).await
         }
     });
-    until("the stalled upload's place", || {
-        node.state.file_uploads.in_flight() == 1
+    until("the stalled upload's place and first bytes", || {
+        let uploads = &node.state.file_uploads;
+        (uploads.in_flight(), uploads.receiving()) == (1, 1)
     })
     .await;
     let (status, body, _) = tiny_files(&node, WALLET_KEYS[1], "198.51.100.81", 2, "creator").await;
