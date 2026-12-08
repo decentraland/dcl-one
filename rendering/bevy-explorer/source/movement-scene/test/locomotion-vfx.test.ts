@@ -116,6 +116,36 @@ test('an air jump whose press step reaches the ground never launches and starts 
   }
 })
 
+// A walk off an edge, `first` ticks in the air and an air jump's press; a tick of its held height, then the ground meets
+// the avatar there, before the launch; a walk off the edge again, `second` ticks in the air and another press.
+function airJumpsAcrossGround(first: number, second: number): { rings: number[]; launched: boolean } {
+  const player = new EventPlayer()
+  player.ticks(30, true)
+  player.s.ground = player.s.y - 1
+  player.ticks(first, false)
+  player.press()
+  player.tick(false)
+  player.release()
+  player.tick(false)
+  player.tick(true)
+  const launched = player.s.airLaunchT !== initialVState().airLaunchT
+  player.ticks(second, false)
+  player.press()
+  player.tick(false)
+  player.release()
+  player.ticks(5, false)
+  return { rings: player.ticksOf('airJump'), launched }
+}
+
+test("air jumps' rings come as close as the cooldown, one an airtime though there is: ground under the held height ends it", () => {
+  const second = Array.from({ length: 60 }, (_, air) => air).find((air) => airJumpsAcrossGround(12, air).rings.length === 2)
+  assert.ok(second !== undefined, 'a second air jump in the next airtime')
+  const { rings: [a, b], launched } = airJumpsAcrossGround(12, second)
+  assert.equal(launched, false, 'the ground cancels the first air jump before its launch')
+  const gap = (b - a) * DT
+  assert.ok(gap >= AIR_JUMP_COOLDOWN && gap < AIR_JUMP_COOLDOWN + DT, `the rings ${gap} s apart`)
+})
+
 // The jump and landing sounds, as the scene lists them.
 const JUMP_SOUND = /^avatar_footstep_jump0[1-3]\.wav$/
 const LAND_SOUND = /^avatar_footstep_land0[12]\.wav$/
@@ -343,13 +373,28 @@ test('slotsFor holds every burst of events as often as their interval allows, on
   assert.equal(slotsFor(0.6, AIR_JUMP_COOLDOWN, MAX_TICK_TIME), 4, 'a longer lifetime takes more slots')
 })
 
+// The bursts a pool of `size` slots drops over 20 s for events made as often as `interval` allows by a clock that runs
+// within the ticks of `tick()` s, each burst on the tick its event falls in, from each of 25 starts within a tick.
+function droppedWithin(size: number, lifetime: number, interval: number, tick: () => number): number {
+  let dropped = 0
+  for (let start = 0; start < 0.25; start += 0.01) {
+    const pool = new BurstPool(size, lifetime)
+    let next = start
+    for (let now = 0; now < 20;) {
+      now += tick()
+      pool.tick(now)
+      for (; next <= now; next += interval) if (pool.claim(now) === undefined) dropped += 1
+    }
+  }
+  return dropped
+}
+
 test("the ring's pool holds every air jump, and the dust's every jump and landing, on any ticks up to their longest", () => {
-  // two slots hold the air jumps while their cooldown is longer than a tick and than the ring's lifetime
-  assert.equal(RING.poolSize, 2)
-  assert.ok(AIR_JUMP_COOLDOWN > MAX_TICK_TIME && AIR_JUMP_COOLDOWN >= RING.particles.lifetime!)
-  const ring = (size: number, tick: () => number) => droppedBy(size, RING.particles.lifetime!, AIR_JUMP_COOLDOWN, tick)
+  // air jumps as close as their cooldown by the model's clock, each ring on the tick its press falls in
+  const ring = (size: number, tick: () => number) => droppedWithin(size, RING.particles.lifetime!, AIR_JUMP_COOLDOWN, tick)
   for (const tick of ticksUpTo(MAX_TICK_TIME)) assert.equal(ring(RING.poolSize, tick), 0, 'air jumps')
-  assert.ok(ring(RING.poolSize - 1, () => MAX_TICK_TIME) > 0, 'a slot fewer drops some')
+  assert.equal(RING.poolSize % RING_SIDES, 0, "whole rounds of the ring's sides")
+  assert.ok(ring(RING.poolSize - RING_SIDES, () => MAX_TICK_TIME) > 0, 'a round fewer drops some')
   const dust = (size: number, tick: () => number) => droppedBy(size, DUST.particles.lifetime!, DUST_INTERVAL, tick, 2)
   for (const tick of ticksUpTo(DUST_TICK)) assert.equal(dust(DUST.poolSize, tick), 0, 'a jump and a landing on each tick')
   assert.ok(dust(DUST.poolSize - 1, bunched(DUST_TICK)) > 0, 'a slot fewer drops some')

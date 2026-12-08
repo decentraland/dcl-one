@@ -128,13 +128,15 @@ after another, the two feet, and a step's walk, jog and run puffs show different
 colour multiplies the sheet. They stay where they were thrown (world space).
 
 Each burst effect has a fixed pool of emitters, sized so that no event is dropped on ticks up to
-the longest each allows (`slotsFor`; the ring's two, one for each of its sides, as an air jump's
-cooldown is longer than a tick and than the ring's life). The jump, landing and ring emitters are
-children of the player's entity at its feet, so the engine plays each burst where the avatar is on
-that frame, not where the scene last saw it. An emitter waits stopped, which costs the engine
-nothing; an event plays its one burst. Once the particles are gone it stops, and it stays stopped
-for two ticks so the engine sees the stop before the next play. An event that finds every emitter
-of its pool busy is dropped.
+the longest each allows (`slotsFor`). Air jumps can come as close as their cooldown: ground that
+meets the avatar while an air jump holds its height ends that airtime before the launch, and the
+next airtime can begin with a walk off an edge. The model steps within a tick, so the ring's pool
+also covers two rings on ticks a tick closer than the cooldown, and holds whole rounds of the
+ring's two sides. The jump, landing and ring emitters are children of the player's entity at its
+feet, so the engine plays each burst where the avatar is on that frame, not where the scene last
+saw it. An emitter waits stopped, which costs the engine nothing; an event plays its one burst.
+Once the particles are gone it stops, and it stays stopped for two ticks so the engine sees the
+stop before the next play. An event that finds every emitter of its pool busy is dropped.
 
 Each wind streak is a particle turned along its travel (`faceTravelDirection`), its texture,
 `assets/textures/streak.png`, a thin line down the middle of its square, clear at its ends. The
