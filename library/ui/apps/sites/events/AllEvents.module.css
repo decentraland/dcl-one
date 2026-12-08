@@ -26,6 +26,20 @@
   scroll-margin-top: 96px;
 }
 
+/* The title or the views, with the host's filters at the end of the row; stacked and centred on phones. */
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--dcl-space-16);
+}
+
+.controls {
+  display: flex;
+  margin-left: auto;
+}
+
 /* Source's pill tabs: 16px apart, 28px above the panel; centred on phones. */
 .tabs {
   margin-bottom: 28px;
@@ -39,6 +53,17 @@
   .tabs {
     justify-content: center;
     margin-bottom: var(--dcl-space-16);
+  }
+
+  .header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  .controls {
+    justify-content: center;
+    margin: 0 0 var(--dcl-space-16);
   }
 }
 
@@ -89,6 +114,17 @@
   display: grid;
   grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
   gap: var(--dcl-space-16);
+}
+
+.dayColumn {
+  position: relative;
+  min-width: 0;
+}
+
+.columnThumb {
+  top: var(--dcl-space-8);
+  right: var(--dcl-space-4);
+  bottom: var(--dcl-space-8);
 }
 
 .column {

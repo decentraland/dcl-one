@@ -4,7 +4,7 @@ bevy-explorer builds bevy from upstream bevy 0.16.1 plus our changes. The reposi
 upstream commit and one patch file per change in `rendering/bevy-explorer/patches/bevy`, and
 Cargo takes the patched source as a commit of this repository (ADRs:
 [patches](../../../../docs/adr/2026-11-14-explorer-sources-as-patches.md),
-[commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Eighteen
+[commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Sixteen
 other sources are tracked the same way; this page is only about bevy, because that is where
 behaviour differs from stock and where a reader who knows bevy will otherwise be wrong.
 
@@ -65,6 +65,10 @@ across workers:
 - The DoF gather weights each sample by the ratio of its circle of confusion to the gathering
   pixel's, so sharp neighbours don't smear into a blurred pixel. Earlier: distant-only blur and
   alpha blending in the DoF shader.
+- `DepthOfField::linear_ramp` mixes the thin-lens circle of confusion (0) with a linear ramp (1)
+  from no blur at `focal_distance` to `max_circle_of_confusion_diameter` at `max_depth`. The lens
+  reaches most of its blur within a few focal distances, so a far `max_depth` barely changes it;
+  scenes' `PBPostProcessing` focus end needs the ramp to mean where the blur is reached.
 - Per-asset write ticks in `RenderAssets` so entities respecialize when a prepared asset is
   swapped render-world-only (fallback material to real, deferred mesh re-upload).
 - `Transparent3d` sorts by euclidean distance from the camera rather than view-space z.
@@ -125,11 +129,29 @@ across workers:
 - `sectional_color_grading` fades the shadows section into the midtones over the level margin.
   Stock bevy gives that fade to the highlights, so the shadows section ends at a hard step, and a
   shadows gain darkens the pixels just above it: a dark rim along every shadow edge.
+- `ColorGradingGlobal::untonemapped_mix` blends the color before the curve into the curve's
+  output (0 is the curve alone, 1 no curve), so a camera can fade between a curve and
+  `Tonemapping::None`. With `Tonemapping::None` the tonemapping pass still runs while the color
+  grading is not the identity (`ColorGrading::is_identity`); stock bevy skips the pass, and with
+  it exposure and grading. The explorer uses both for scenes' `PBPostProcessing`.
+- A view keeps drawing with its last ready tonemapping pipeline, and that pipeline's curve's
+  lookup table, while the variant for a new key (curve, dither, or a grading flag such as
+  `HUE_ROTATE`) compiles. Stock bevy skips the pass until then, so the first hue shift or white
+  balance showed a few frames with no curve and no grading.
+- `rgb_to_hsv` gives a grey hue 0. Stock bevy divides by a chroma of 0, and the NaN reaches the
+  image wherever a GPU's `min`/`max` keep it.
 
 ## glTF and images
 
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
+- `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
+  the asset path of each image a glTF references by uri, from the settings the glTF loads it
+  with (`GltfImageSettings`: colour space, sampler, asset usage). An asset path holds one asset
+  with the settings of its first load, so the explorer gives each set of settings a path of its
+  own (`ipfs::ipfs_path::gltf_image_path`): two glTFs that use one image file with different
+  samplers draw each with its own. Loading the image and naming it for a material take the path
+  from one function (`GltfUris::image`). Without the hook the resolved path is used.
 - `KHR_texture_basisu`, `EXT_texture_webp` and `MSFT_texture_dds` are supported: `gltf`'s
   `allow_empty_texture` feature lets a file that requires basisu or dds (and textures with no
   `source`) through, and the loader tolerates a required webp, the one validation error `gltf`
@@ -289,6 +311,10 @@ across workers:
 - `CameraCursorPosition` on a camera gives UI picking a per-camera cursor, for render-to-texture
   UI; cursor positions are in physical coordinates.
 - `Interaction::Pressed` is dropped when the pointer leaves the node.
+- Layout runs on taffy 0.7.7 plus the series in `rendering/bevy-explorer/patches/taffy`, a
+  backport of upstream DioxusLabs/taffy#1152: a flex container sized by its content counts a
+  non-shrinking child's negative main-axis margin as a negative length, so its width is the sum
+  of its children's outer widths. Drop the series when bevy moves to taffy >= 0.14.
 
 ## Visibility and small changes
 

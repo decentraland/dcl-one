@@ -61,6 +61,7 @@ export function EmotesWheel({
               key={num}
               role="button"
               aria-label={`Emote slot ${num}${emote ? `: ${emote.name}` : ''}`}
+              data-ui-sound={emote ? undefined : 'off'}
               className={`${styles.slotPos} ${hover === num ? styles.slotHover : ''} ${emote ? '' : styles.slotEmpty}`.trim()}
               style={{ left: `${cx}px`, top: `${cy}px` }}
               onMouseEnter={() => emote && setHover(num)}

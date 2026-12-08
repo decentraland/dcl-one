@@ -19,8 +19,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ShadeSH9` raw. Avatars in shade sit about 4% above a white world surface; that matches Unity
   and is not to be removed.
 - **Without the sky envmap, toon avatars take the view's flat ambient.** Such a view (the
-  Backpack preview, a photo booth) has no Trilight ambient. The Backpack is lit flat; a booth
-  carries a one-light-unit key light, or its avatars would sit at the night floor.
+  Backpack preview, a photo booth) has no Trilight ambient. The Backpack is lit flat, and so are
+  the pictures `avatar_render` takes: a booth has no light of its own, and the cameras that
+  render it carry the flat ambient.
 - **Face features are lit by the ambient alone.** As Unity's facial shader: no sun and no bands,
   so they are brighter than the body at noon and darker at night. A view without the sky envmap
   takes the noon horizon colour, since its flat ambient would light them twentyfold. They keep
@@ -37,19 +38,29 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   line never covers a mesh's emission, so a glowing mesh glows to its edge.
 - **A hovered avatar glows through the shared highlight pass.** Unity's colour, opacity, width
   and 0.1 s fade, through the pass scene entities use, so the glow shows through what stands in
-  front and ignores the camera dither and the ghost reveal. Kept differences: every opaque or
-  alpha-tested mesh under the player glows, an emote's props included, where Unity lists the
-  wearables only; an avatar shown with `ShowOnlyWearables` glows like any other.
+  front and ignores the camera dither and the ghost reveal. The avatar's opaque and alpha-tested
+  meshes glow, except those of a wearable with `outlineCompatible: false`; as in Unity, an
+  emote's props do not. Kept difference: an avatar shown with `ShowOnlyWearables` glows like any
+  other.
+- **An emote's props fade with the avatar's body.** A prop is drawn with scene materials that
+  carry its avatar's camera dither, so it fades under the same switch as the body (each mesh's
+  dither centres on that mesh's own origin): a remote player's or a scene-placed avatar's prop
+  fades when the camera comes close, and the player's own prop, like the player's own body,
+  never does. A scene-placed avatar's prop is clipped by its scene as the body is. Unity fades
+  the wearables only and leaves a prop opaque. As in Unity, a prop takes no toon shading, no
+  outline and no hover glow. The stop that keeps the avatar's hover glow off a prop also keeps
+  off a scene's own pointer-hover highlight, so a scene-placed `AvatarShape` the scene highlights
+  glows without its prop.
 - **Day and night (#1467).** The time of the scene the player stands in holds the sky: over
   the running clock, over a time set from the HUD and over `/time`, which still move the clock
-  and show once no scene sets the time. The HUD's Skybox menu is locked meanwhile and says
-  why. The "Allow overriding scene controls" setting (off by default) unlocks it: the scene's
+  and show once no scene sets the time. The minimap's Night/Day controls are locked
+  meanwhile. The "Allow overriding scene controls" setting (off by default) unlocks it: the scene's
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
-  when the scene changes it) or when the clock runs again, the menu's Auto included. No
+  when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
   override is kept for a scene. `~system/Runtime.getWorldTime` tells every scene, next to the
   time, whether a scene holds it, the clock's speed and whether the clock sets the sky, so
-  that the menu and a scene that shows the time of day read one source. Two exceptions.
+  that the minimap and a scene that shows the time of day read one source. Two exceptions.
   `/time --force` beats a
   scene's time whatever the setting, until the next `/time` that sets a time or a speed: the
   scene editor lights a stopped scene with it. A portable's time comes after the scene's, wins
@@ -286,12 +297,30 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     release closes it. In a call, a press shorter than 0.5 s leaves the mic open and a longer one
     is push-to-talk. A press while the mic is open closes it on release. A community listener's
     `T` does nothing, since a listener can't speak.
+  - With Hear others off in the nearby voice popover, nearby voice is off by the player's choice:
+    the `Microphone` key and Speak open nothing, nothing tells the player so, and a mic that was
+    open closes without the mic off sound. In a scene that turns nearby voice off, the press is
+    still the scene's refusal, with its toast. The call mic is unaffected. The choice is the
+    engine's `Hear Nearby Voice` audio setting, saved with the rest and also listed in Settings;
+    the popover switch writes it. Don't keep a copy in the HUD or mute by zeroing Voice Volume.
+  - A nearby mic the `Microphone` key opened plays the mic on/off sounds at 0.2 of the System
+    volume, so quick presses stay quiet; one Speak opened, and a call's, play them in full.
+  - While the nearby mic is open the popover says "Release [T] to stop speaking" during a key
+    press and "Press [T] to stop speaking" otherwise, with the bound key's label. It follows
+    the mic state poll, so it can trail the key by up to 1 s.
   - Don't start a call's mic from a stored setting. It goes up on the call's first connect for
-    whoever may speak (both sides of a private call, a stream's speakers). Don't turn it back on
+    both sides of a private call and a community speaker whose room metadata allows it. Don't turn it back on
     after a re-dial: what the user chose since then stands.
   - Don't keep a muted mic's track published. Muting unpublishes it, so no audio leaves a muted
     user. In a stream `MuteSpeakerFromCommunityVoiceChat` is still sent, so every client shows the
     same state (a focus pause is the exception, below).
+  - Don't leave a speaker's mic up when a moderator mutes it. The gatekeeper's mute only sets
+    `muted` in the speaker's room metadata and leaves the track published, so this client takes
+    the mic down and keeps it down across a re-dial. A speaker who raises the mic gives the
+    room two seconds to reflect the unmute. If the room still shows the speaker muted at the
+    deadline, the mic goes down again. Demotion takes effect immediately. `decentraland/unity-explorer` at
+    `9bc94865ce347f29ae47f5db907d7fa57603e42c` only shows the muted icon, so a speaker it runs
+    keeps publishing.
   - Don't play calls at the nearby-voice volume. Calls and community voice streams follow
     `Voice Chat Volume` and nearby players `Voice Volume`, both scaled by `Master`.
   - Don't rebuild a microphone route to change its input. On the web, Settings › Sounds ›
@@ -355,6 +384,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     unaffected.
   - Don't offer Speak there: the nearby voice popover still opens, with Speak disabled and the same
     hint, so hearing and volume stay adjustable; the minimap header lists "Nearby voice disabled".
+    A ban that turns it off is marked there too ("The minimap marks a scene or world ban").
   - A scene room that refuses the player as banned (a platform, world or scene ban, as
     `SceneAdmission` reads the refusal) turns nearby voice off the same way. The room asks again
     every 15 s, since an unban reaches only the players inside it; an admission, or a new scene,
@@ -585,7 +615,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   social reconnect until the next snapshot (unity-explorer also resets only on the next
   `GetBlockingStatus`). The platform ban is read from the gatekeeper's public, unsigned
   `GET /users/{address}/bans` (unity-explorer signs the same request, which the endpoint does
-  not need), on sign-in, on a realm change, on `/ban_block_refresh` and, as a periodic chance to
+  not need), on sign-in, on a realm change, on `/ban_block_refresh`, when the HUD asks
+  (`SystemApi::CheckPlatformBan`, answered with the status once a check started after the
+  request ends; that check waits out any `Retry-After`, and the HUD takes a wait past its 30 s
+  call timeout as no answer) and, as a periodic chance to
   notice a ban while the client idles, every 300 s (unity-explorer checks at start-up only; no
   push reaches an idle client here, and the period promises no freshness, as a failed check
   fails open, as there, and the state says so instead of guessing; a failed check keeps a ban
@@ -634,10 +667,45 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   requests fresh admission; other room types retain their existing denial behavior. Preview,
   local and headless scene lifecycles are exempt from local-player unloading. Teleport arrival
   onto a refused parcel completes without waiting for the deliberately absent scene root.
-  Unloading is a deliberate divergence from Unity Explorer's minimap ban mark: it prevents
-  refused scene scripts from running while the player is nearby. A later platform refusal is
+  A ban here takes from both clients: Unity Explorer's minimap mark and closed scene room, and
+  an unloaded scene, which Unity Explorer keeps on screen. Unloading is the deliberate
+  divergence: an owner who bans a player keeps the place from them, and refused scene scripts
+  do not run while the player is nearby. The place goes whole: a refused scene has no near or
+  far stand-in (`scene_lod`), which would otherwise show its models and block the player for as
+  long as the ban stands, and the avatars of the remote players standing on its parcels are
+  hidden, nametag included (`PlayerModifiers::hide`, set in the per-player walk of
+  `update_avatar_modifier_area`), since they reach the client through the island and not
+  through the room that refused it; Unity Explorer shows both. A player who walks out of the
+  scene shows again. Only the avatar is hidden: those players still show on the map's People
+  layer, and their avatar still answers the pointer for scenes, though it offers no passport.
+  The gatekeeper keeps the banned player out of the scene room, and the island still carries
+  them both ways. Standing in the scene, the banned player hears no one, since the refusal
+  turns nearby voice off ("A scene can turn nearby voice off"), and still reads the Nearby
+  chat of the players in it; from a neighbouring parcel, where nearby voice is on again, they
+  hear the scene's players without seeing them. The clients in the scene drop the banned
+  player's voice and chat by the room's ban list (`is_addr_banned_in_scene`,
+  `BlockedOrBanned`). Imposter tiles, drawn from 100 m, still include a refused
+  scene: they are baked across scenes. The ban is learnt only from the refusal of the scene
+  the player stands on, so a banned player still sees the scene from a neighbouring parcel until
+  they first step onto it in each wallet and realm session. A later platform refusal is
   reported independently of the retained scene/world ban, so device bans reach platform status
   even while the user stays on a scene that already refused them.
+- **The minimap marks a scene or world ban.** While `SceneAdmission` reads the current scene's
+  refusal as a scene or world ban, `ban_block` streams its scope to the HUD
+  (`GetSceneBanStream`) and the minimap header shows a mark named "Banned from this scene" (or
+  "world") beside the scene restrictions, so a ban reads apart from a scene that turns nearby
+  voice off. The mark follows the current scene: it goes on a neighbouring parcel, returns with
+  the retained refusal and leaves on a fresh admission. Once the world shows, a notice says why
+  for 10 s each time the mark appears, as unity-explorer's tooltip does
+  (`SHOW_BANNED_TOOLTIP_DELAY_SEC`), and not again while it stands. The scene room the
+  refusal keeps selected reads as denied, which the multiplayer status leaves out while the
+  ban stands, so the notice is not covered by a second, vaguer one.
+  Differences: the notice is a toast, since the minimap here can be hidden and unity-explorer's
+  cannot; its text says the scene stays unloaded, which unity-explorer's does not ("You will not
+  be visible to others in this scene or be able to participate in the Nearby chat"); a world ban
+  has its own wording; the mark needs no `alfa-banned-users-from-scene` flag. A platform ban
+  shows no mark: it has its blocking notice. The text is not adapted for preview and local
+  scenes, which are exempt from unloading.
 - **Realm entry refused during a platform ban.** The realm change reads `PlatformBanStatus`
   (`common::platform_ban`) and, while a platform ban is known, refuses every request ("You are
   banned from Decentraland"), so the lobby's pick, a link held for the
@@ -648,8 +716,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   picker or loader with a blocking notice that a sign-out or a "not banned" answer closes, and a
   ban answered during the first entry keeps it open over the world (B1); a refused in-world
   travel shows the same notice, dismissible, and the player stays put (B5). A ban learnt after the
-  first world entry opens nothing until a travel is refused, and an open notice words the period
-  again each minute. Differences from
+  first world entry opens nothing until a travel is refused or the player clicks the ban's
+  notification: the click has the engine check again, and the blocking notice opens only while
+  the ban still stands, so a notification kept after the ban was lifted opens nothing. A ban
+  warning's notification opens Support, and a lifted ban's leads nowhere. An open notice words
+  the period again each minute. Differences from
   unity-explorer, which checks once in its login flow and ends on a terminal blocked screen with
   Exit and Support:
   - Entering does not wait for the first check: an unknown or failed check lets the player in,
@@ -659,11 +730,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     refusal of the scene adapter then applies.
   - In-world realm changes are refused too, which unity-explorer does not check.
   - Sign Out instead of Exit: the web has no application to exit.
+  - A notification's re-check that fails keeps a ban already known and opens the notice;
+    unity-explorer takes a failed request as not banned and opens nothing.
   - The notice words the period as unity-explorer does (hours under a day, else days, rounded
     up) and adds the ban's custom message.
 - **Pulse only.** unity-explorer falls back to LiveKit-only after five failed start-up attempts,
   through dual-transport proxies and LiveKit broadcast targeting. Here Pulse is the only
   avatar-state transport and none of that exists, so a retryable failure is retried without limit.
+  Movement and emotes go to Pulse alone, with no copy to a scene's `authoritative-server`: a
+  server of this engine reads avatar state from Pulse and drops it from byte transports
+  (`global_crdt.rs`). Profile announcements still go to that participant on every LiveKit room
+  as well, because the server consumes them there (`lib.rs` `Broadcast::copy_to_auth_server`).
   When a peer's Pulse membership ends, its avatar and nametag disappear, its avatar collider is
   removed, and it leaves Nearby and the map's People layer. Overlapping SDK player triggers see
   an exit when the collider is removed and an enter if it overlaps again on rejoin. Peers can
@@ -783,6 +860,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
   first-person camera then comes back with the aim it had when the player last left first person.
   Here the camera has one aim, so first person looks along the heading and pitch the drone had.
+- **A scene camera transition takes at most 60 s.** A virtual camera's `defaultTransition` time,
+  or the time its speed gives over the distance, is capped at 60 s; a time or speed of 0, a
+  negative or a value that is not a finite number is instant. Unity applies neither. Without the
+  cap an infinite or very long time kept the camera and its post-processing blend from ever
+  reaching the virtual camera; a scene that wants a slower move animates the virtual camera's
+  entity.
 - **The Camera Zoom sensitivity setting scales photo mode only.** The player camera reads which
   way the wheel turned, not how far, so the setting has nothing to scale there.
 - **Photo mode follows the engine's cursor convention.** unity-explorer's in-world camera has its
@@ -918,10 +1001,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `requiredPermissions` declares, and refuses what it did not declare. Here a smart wearable is a
   portable like any other: each restricted action goes through the stored rules and the per-use
   prompt, which shows what is being done (the URL to open, the realm to change to). So
-  `requiredPermissions` is ignored, and nothing is asked before the scene starts. On native,
-  `fetch` and WebSocket are asked per use like the rest (`dcl_deno`); on web they are not
-  permission-gated for any scene. WebSocket handshakes use the browser's WebSocket transport.
-  The sandbox's Content Security Policy blocks module loads.
+  `requiredPermissions` is ignored, and nothing is asked before the scene starts. `fetch`
+  and WebSocket go through the same path per use on both platforms, and are allowed unless
+  the player has stored another rule. The exception is a web page opened with `sceneJs`,
+  which runs scenes in the worker's own engine and asks for neither. On web, WebSocket
+  handshakes use the browser's WebSocket transport. The sandbox's Content Security Policy
+  blocks module loads.
 - **`portableExperiences: disabled` pauses every listed portable.** unity-explorer unloads smart
   wearables while the player stands in a scene that disables portable experiences and loads them
   again on leaving. Here every portable the player can see (not startup ones, not the HUD's scene)
@@ -997,6 +1082,26 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   transfer started; closing before the wallet signed reports `canceled_gift`. The shell cannot
   reach analytics, so it tells the HUD how each transfer went and the HUD reports it. The sent and
   received popups play unity-explorer's gift sound; its sound for the gift toast is not ported.
+- **The HUD's controls sound by what they are, not one by one.** A rule on the HUD's root
+  (`library/ui/apps/hud/features/sound/uiSounds.ts`) gives every button a highlight and a press,
+  a button named "Close…" or "Dismiss…" the softer press, a tab its own press, a switch its on
+  and off, a menu's button the menu opening and a slider its step; unity-explorer assigns a clip
+  to each control. The clips, volumes and pitch ranges are unity-explorer's. The differences:
+  - Every control sounds once. unity-explorer leaves some silent (the camera reel's buttons) and
+    plays some twice (the profile widget in its menu, which carries two sounding components).
+  - One press clip serves the generic press and the tab's: unity-explorer's two are the same
+    sound in two sample formats. The tab's has no pitch variation, as there.
+  - An emote slot highlights with the buttons' pitch range (0.05); unity-explorer gives it 0.069.
+  - A slider step repeats at most every 100 ms, so a fast drag does not restart the clip on
+    every value; unity-explorer has no floor.
+  - A menu's toggle row or a dropdown option taken from the keyboard is silent: no click reaches
+    the rule. A button pressed from the keyboard sounds.
+  - The sign-in screens are silent until the bridge scene, which plays the clips, is running.
+  - The full-screen pages share one opening and one closing sound, from the first page opening
+    to the last closing; going between pages is the page list's tab press alone.
+  - The debug panel's controls and the scene editor's are silent.
+  - Not ported: the backpack's equip and unequip sounds, the map's hover, click and zoom sounds,
+    the notification toasts' sounds and the search fields' typing sound.
 - **The gift tile's corner glyph is the generic one.** The shell's "Preparing Gift for" tile shows
   the marketplace index's item category (wearable or emote), not the item's own.
 - **The Credits balance shows on `/play` only, and not for a guest.** The lobby's top bar and the
@@ -1014,8 +1119,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a minute, then every 10 s for ten more), and closing the dialog stops nothing: a payment made
   after is still granted, and the balance is read again. Two differences: an unknown pack says to
   reload the page, not to restart the client, and an order the watch never saw paid says no
-  payment was seen yet, where unity-explorer keeps its waiting step. Its analytics events are not
-  reported.
+  payment was seen yet, where unity-explorer keeps its waiting step. The signed-in HUD reports
+  aggregate top-up stages from the shell through the consent-gated engine. A poll timeout
+  leaves the outcome unknown. A grant requires provider evidence. Closing the waiting dialog
+  records a background handoff, and a later confirmed grant can still count. See the
+  [Explorer analytics event map](../../source/crates/analytics/parity.md).
 - **The Shop's header shows MANA only to a buyer who can pay in it.** Beside the Credits, the
   header shows the MANA the buyer holds on the chain the Shop settles on, to two decimals and
   never rounded up, and none under 0.01 MANA or when the read fails, as unity-explorer's does.
@@ -1165,10 +1273,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Events page: analytics.** unity-explorer reports `event_card_clicked` from calendar cards
   only and nothing for an open from the sidebar; here a day view's cards report it too, and the
   sidebar reports `events_section_opened` with `source: sidebar`.
-- **Place detail: no analytics for home or navigation.** unity-explorer reports
-  `place_set_as_home` and `place_navigation_started` from its place detail, and
-  `home_position_set` whenever home changes; this explorer reports none of them, from the place
-  detail or the map.
+- **Place detail analytics.** The HUD emits `place_set_as_home` after dispatching a valid pin
+  request. This count includes requests the engine subsequently refuses. Use the engine's
+  `home_position_set` to count confirmed changes to the signed-in account's saved pin from either
+  the place detail or the map. `place_navigation_started` counts navigation to a resolved parcel.
 - **Events page: no "error loading friends" or "My Communities" toast.** The friends list and
   the member-of list reach the HUD as snapshots with no failure signal, so there is nothing to
   report; cards show friends and community marks once the lists are there.
@@ -1468,12 +1576,44 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     glider exists only in the clips.
   - Up keeps the jump's start clip instead of the rise loops, which never lead in Unity either:
     the next state interrupts the cross-fade into Up on the next update.
-  - No slide while falling (the movement model has no slope sliding), and the double jump
-    clips do not loop: the air jump leaves at 0.778 of its clip.
+  - The double jump clips do not loop: the air jump leaves at 0.778 of its clip.
+  - Sliding down a steep face plays one clip instead of weights. In Unity, Down and Long Fall
+    are trees that `SlideBlend` weighs between the fall loop and Slide. Here Down's tree holds
+    only the fall loops and the scene plays Slide over it; Long Fall's tree keeps Slide as a
+    child. Either state plays one clip: it starts on the one the slide blend leads, turns to
+    Slide once the blend reaches 0.6 and back to the fall loop below 0.4, so a contact with the
+    face that comes and goes keeps one clip, where Unity moves the weights each frame.
+  - The slide blend is set to 0 once it falls to 0.01 or less, and only then. Unity sets any
+    value of 0.01 or less to 0, on the way up too, so at frames of 1/700 s or shorter its
+    blend never leaves 0 and the slide never plays.
+  - While a jump rises the avatar is on no steep face for the animation, though the capsule
+    may still touch the face it leaves: a jump from a face the avatar was stuck on starts in the
+    air. In Unity a jump ends the ground contact that its steep face needs.
+  - On a steep face the animation reads the movement model's vertical speed, as Unity reads its
+    gravity speed and pushes; off one, the speed the scene sends. Stuck there, the reply presses
+    down the face while the model stands still, and that press would read as a fall.
   - A requested emote also waits while a jump state is being blended into; Unity reads only the
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
+  local player's full-body emote while the movement scene's animation is not idle (moving, in
+  the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s
+  ends unplayed (`EMOTE_HOLD_LIMIT_SECS`). The limit counts game (virtual) time from the frame
+  the hold starts, not from the request's arrival. 1.5 s covers a full jump at the default
+  jump height: the animation stays non-idle until the landing has blended into locomotion,
+  0.95 s after the take-off for a jump key released on its first frame, 1.07 s for one held
+  0.1 s and 1.37 s at full height, so a request at the take-off plays after the landing. Only
+  played emotes are broadcast, and remote players' requests wait with no limit. Kept differences:
+  - Unity drops a scene's waiting emote at once on movement or jump input. Here it plays when
+    the animation turns idle within 1.5 s of the hold starting: a stop from a walk takes about
+    0.13 s to turn idle, so a player who stops within about 1.35 s still sees it. A scene's
+    request at a jump's take-off plays after the landing too.
+  - Unity holds a scene's emote requested in the air with no input until the landing, and the
+    player's own emote until they stand, however long. Here a fall, a glide or a walk that
+    keeps the animation non-idle for 1.5 s ends either. So does a jump that a scene raises
+    (`jump_height`, `run_jump_height`) or a double jump, when it keeps the animation non-idle
+    past 1.5 s from the take-off; Unity plays the player's own emote after the landing.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left
@@ -1484,10 +1624,111 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **The lobby backgrounds are listed Game World first.** Unity lists Halloween 2026 first, and
+  the first entry is the default whenever the `alfa-lobby-backgrounds` feature flag names none.
+  Here Game World is first (`LOBBY_STAGE_PRESETS` in `library/explorer-core/engine/lobbyStage.ts`),
+  so a session without the flag, or whose flag gives no default on offer, opens on Game World
+  instead of Halloween. The `config` variant must also be enabled for its payload to count, as
+  for every flag payload this client reads (`FeatureFlags::payload`); Unity asks only for the
+  variant's name. The flag's rule is otherwise Unity's: the `config` variant's JSON payload,
+  `available` kept in the client's own order, `default` moved first, names matched exactly. See the
+  [decision record](../../../../docs/adr/2026-12-02-lobby-backgrounds-flag.md).
+- **The lobby stage waits for the feature flags.** Unity has its flags before its lobby is
+  built. Here the flags are read without holding the start up, so the system scene draws no
+  stage until the engine has answered with the flag that names the looks on offer (a 5 second
+  read at most), and the HUD's stand-in shows the look remembered from the session before, or
+  no backdrop picture on a first start.
+- **The Holidays props are placed again on a wide frame.** The stage's backdrop is fitted to the
+  frame's width while its props keep their size in the frame's height, so on a frame wider than
+  about 1.89:1 the props slide over the backdrop's picture: on a maximised browser window the
+  Holidays fireplace stood on the painted curtains. Unity fits the same way and has no limit.
+  A look with `seat_props` (`lobby_stage::presets`; Holidays alone) has each prop moved along
+  the floor and resized past that shape (`lobby_stage::seat`), so it stands as far from the
+  frame's centre line and below its top edge, and looks as large, as in a 1.89:1 frame of the
+  same width. A prop is not brought nearer than 0.8 m behind the avatar, past the podium's back
+  edge: the presents stop there at the size they would have had nearer, a little higher and
+  smaller than in that frame. The camera, the avatar and the podium are untouched, and the other
+  looks keep their props where they are.
+- **The Holidays props take 30% of the lobby view's ambient light.** The lobby camera's flat
+  ambient is set for the avatar. Under all of it the Christmas tree's shaded boughs and the
+  fireplace's bricks came out pale next to Unity's, whose stage shows little ambient on them. The
+  look's `prop_ambient` (`lobby_stage::presets`) scales the ambient its props take, through the
+  stage's own prop material (`lobby_prop.wgsl`); 0.3 brings the bricks and the darker leaves to
+  Unity's values. The avatar, the podium and the floor keep the whole ambient, and the other looks
+  keep theirs at 1.
+- **The lobby vignette's oval is measured from the top of the frame.** Unity's vignette shader
+  writes frame positions as they are, and its stage is drawn into a texture, which turns the
+  frame upside down for that pass: the protected oval sits near the top of what the player sees,
+  so the sky above the avatar stays bright and the bottom darkens across its width.
+  `lobby_vignette.wgsl` measures the oval's centre and reaches from the top for the same picture.
+- **The Holidays fire is drawn by one shader, not by the engine's particle systems.** Unity runs
+  nine particle systems for the hearth's glow, flames and sparks and the six candle flames. The
+  engine's own (`crates/particle_system`) belong to scenes: an emitter needs a scene entity
+  (`ContainerEntity`) under a scene's `RendererSceneContext`, and only the scenes the player
+  stands in are simulated. The stage's entities belong to no scene, so they cannot hold one.
+  Here each is a mesh of one quad per particle moved by the frame's time (`lobby_fire.wgsl`),
+  with Unity's rate, lifetime, speed, size, lift and its size, colour and opacity over life. The
+  turbulence
+  is a scrolling value noise sampled where the particle is, not Unity's noise module integrated
+  over its path, and the particles do not spin, so the flames' motion differs in detail.
+- **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
+  on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
+  0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)
+  are those of the gait the keys ask for, as in unity-explorer, or during a timed
+  `movePlayerTo` the gait of its speed (see "A timed `movePlayerTo` is the engine's move"
+  below), so right after a gait change the clip still playing steps at the new gait's interval.
+  The interval counts between the marks, not the frames that hear them, so every foot that lands
+  steps at 20 to 60 fps and on uneven 8 and 45 ms frames, the rates its tests cover. Kept
+  differences:
+  - It reads the marks of the one clip it plays; unity-explorer fires the step events of every
+    clip in the blend and its interval collapses them, so both hear one step per foot.
+  - The jump and landing sounds have no interval; unity-explorer gives them 0.25 s.
+  - An avatar the engine animates itself, with no scene animation, keeps the engine's marks
+    (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s of its 1 s clip, run 0.21 and
+    0.54 s of its 0.667 s clip), so such an avatar steps at other times than the local player.
+- **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
+  With a `duration` the engine carries the avatar along a straight line at a constant speed
+  (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
+  move and turns to `avatarTarget` on arrival, each at once and not at the pace of "The local
+  player turns toward its heading at the same pace at every frame rate"; a cancelled move never
+  turns to it, and a move straight up or down keeps the facing it had. While the move holds
+  `suppress_avatar_physics` the controller scene's velocity and orientation are ignored, and the
+  move writes the avatar's horizontal velocity, which is what other clients are sent. It is at
+  most 50 m/s, the cap on a scene's own velocity (`MAX_SCENE_SPEED`); a faster move still
+  arrives on time. The move sets the velocity to zero when it arrives, is cancelled or is
+  replaced. The move is the scene's, not the player's: it does not count toward the "First Move
+  In World" event (`crates/analytics/src/in_world.rs`).
+  - The animation and the emotes stay the movement scene's, as for a walk, through the table of
+    "The local player's animation states (#2576)". On each frame of the move the engine reports
+    the velocity it applies, the rise included and capped like the horizontal part, as
+    `actual_velocity` of `AvatarMovementInfo` with no `requested_velocity`. Only such a move
+    reports that pair: a moving platform's carry and a teleport report neither, so an emote
+    plays on a platform as before.
+  - The scene keeps that velocity out of its movement models (`movement-scene/src/index.ts`),
+    so it publishes none of it. A velocity the controller publishes during the move cancels the
+    move, which is how a key press ends it.
+  - No key is held during the move, so its horizontal speed picks the gait (`engineMoveGait`,
+    `movement-scene/src/animation-parameters.ts`): walk up to 4 m/s, jog above 4 m/s, run above
+    9.5 m/s, and idle for a move with no horizontal speed. The gait and the speed then pick the
+    clip as they do under the keys, so a jog short of 6 m/s shows Walk, and the gait picks the
+    footsteps' sounds and least interval as the keys' gait does.
+  - The scene reports its animation as not idle for the whole move, whatever its speed, a move
+    straight up or down and one to where the avatar stands included
+    (`movement-scene/src/emote.ts`). A full-body emote ends when the move starts, and one
+    triggered during the move plays on arrival, as with a walk.
+  - The scene holds the grounded state it had while the engine moves the avatar
+    (`movement-scene/src/vertical.ts`), so a move that lifts a standing avatar plays its gait
+    and not the fall.
+  - Compatibility with unity-explorer: it picks walk, jog and run above the same speeds, and on
+    either client a scene cannot hold a full-body pose for the ride with `triggerSceneEmote`.
+    Kept difference from unity-explorer, which eases the position with a smoothstep and picks
+    the gait from each frame's speed: the speed here is constant, so one gait plays for the
+    whole move.
 - **Scene pushes and gravity make one vertical speed.** In the movement scene
   (`movement-scene/src/vertical.ts`) impulses, forces and gravity add into one ballistic speed.
   While it rises it fades with a 0.55 s time constant; a fall does not fade. The pushes' part is
-  capped at 50 m/s over gravity's, and the speed sent at 50 m/s. While gliding the whole
+  capped at 50 m/s over gravity's, and the speed sent at 50 m/s horizontally and 50 m/s
+  vertically, apart. While gliding the whole
   vertical speed, up and down, fades toward the sink speed (`gliding_falling_speed`) with time
   constant sink / g. The engine sums a tick's impulses and forces into one push: the part of it
   up to g over the tick acts across the frame against gravity, as a force would, and only the
@@ -1506,8 +1747,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     lands the ground stops the fall first, so a pad whose trigger fires on contact launches
     alike at any landing speed, and one whose trigger fires above the surface does not (it
     varies in unity-explorer too).
-  - The 50 m/s cap on the speed sent is the only limit on a fall, so a free fall speeds up for
-    5 s, and horizontal knockbacks up to 50 m/s get through.
+  - The movement scene caps the speed it sends at 50 m/s horizontally and 50 m/s vertically,
+    apart. A fall, the player's own and the pushes' together, stops speeding up at the same
+    50 m/s, after 5 s from rest, so the model falls as far as the avatar at any sideways speed.
+    Gravity that a push balances is not part of that fall. Horizontal knockbacks up to 50 m/s
+    get through, during a fall too, so the player can move at about 71 m/s in all. An angled
+    push over 50 m/s keeps each part up to 50 m/s: a 60 m/s push at 45° sends about 42 m/s up,
+    where a cap on the whole speed would send about 35, and the model and the avatar agree on it.
     unity-explorer limits neither a fall nor the speed sent.
   - A steady upward force up to g takes that much of gravity, so at g the player holds its
     speed. Over g it lifts the player and settles at (F − g) × 0.55 m/s.
@@ -1519,6 +1765,130 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
   Don't copy the fall cancel or the 4× gravity on forces: a net upward acceleration should
   mirror the same net downward one.
+- **The local player slides down a face too steep to stand on, and walks or falls off the edge
+  of a step or a ledge.**
+  The movement scene (`movement-scene/src/slope.ts`) finds the face from two ground casts: the
+  capsule rests on a face steeper than 46.5°, and the ray down from the centre finds that face,
+  another one too steep to stand on, or nothing where a face that steep is out of its reach.
+  Down the face the avatar speeds up at g along it, less a scene's steady force up, as in
+  unity-explorer. The reply sends the slide along the face, as unity-explorer turns its gravity
+  down the face, so past the face's edge the avatar leaves it along the face. The move into the
+  face is cut whole, as unity-explorer's character controller does not climb a face steeper
+  than its slope limit: a move up the face stops at it, and collide-and-slide does not turn it
+  into a climb. The exception is a reply that rises, as a jump off the face does: the move
+  into the face is not cut, so a jump with a move into a 47° face goes higher than one in open
+  air. Each tick the slide takes the speed the avatar moved at short of what the reply moves it
+  at, so a move up, down or along the face gives the slide no speed. When the engine takes the
+  move over, the slide goes on from the speed the avatar moved at down the face, and the move
+  from that speed less the slide the last reply sent, or from all of it after a reply with no
+  slide (one from the air as the avatar reaches the face, or one while an air jump holds the
+  height); `resyncMove` in `horizontal.ts` describes the approximation this makes. A fall that
+  reaches the face carries its speed onto it, as does a slide that leaves a face and reaches
+  one again within 0.14 s (the coyote time), before the ground, a jump or the glider: the
+  speed keeps its size and turns down the face. After a longer fall the next face starts
+  from the fall speed, since the air move keeps none of the slide's horizontal speed.
+  On the face the avatar counts as on the ground, so a scene's push loses its vertical speed
+  there, as in unity-explorer; a push up that launches the avatar lifts it off the face as it
+  would off the ground, and while an air jump holds the height a push keeps its speed, as in the
+  air. A fall of more than 8 m stuns where it reaches the face; the slide adds nothing to the
+  drop. Sliding, the avatar is in the air for the jump (the coyote time, then the air jump) and
+  the glider stays closed. On the face the ground for the air jump is the walkable floor under
+  the centre, and a press on the tick that reaches it is spent as a landing, as over the ground.
+  Faces that hold it still, such as a groove, leave it stuck, which counts as ground for the
+  jump, the fall and the pose, not for the horizontal move, which keeps the air's acceleration:
+  no fall speed builds up, and a press jumps from the ground. Kept differences:
+  - unity-explorer counts the corner of a ledge or a step under the capsule's rim as a steep
+    face, so its avatar can hang on an edge, stuck. Here an edge with walkable ground under the
+    centre (the tread below a step), or with nothing under the centre where a face would be, is
+    no steep face, and the avatar walks or falls off it. Don't copy the hang: an edge has no
+    face to slide down, and the capsule's hit on its corner takes the normal of the capsule's
+    own surface there. A face steeper than about 85.5° passes under the centre beyond the ray's
+    reach (3.6 m below the feet), so the corner of a ledge over a deeper drop, touched that
+    steeply, reads as such a face while the capsule touches it: meanwhile a fall gathers no
+    height toward a hard landing and the glider does not open. A hit on a face with the same
+    normal, within 1°, as the face the capsule rested on the tick before stays that face
+    whatever the ray finds, so the slide holds down to the foot (within about 3.4 m of it at
+    85°), where the ray finds the floor in front of the face; `steepContactAngle` in `ground.ts`
+    gives the geometry. It compares normals, not planes, so near the foot of a meshed slope a
+    seam of over 1° between its faces still turns the slide into a fall.
+  - unity-explorer keeps the slide's horizontal speed in its gravity speed once the avatar leaves
+    the face, through a jump and the glider, until the ground: a slide off the end of a ramp flies
+    on forward. Here only the tick past the edge moves along the face. The air move keeps none
+    of it after that, since it has no speed apart from the move and the pushes to keep it in, and
+    only a face reached within 0.14 s takes it on.
+  - Each tick the model takes the speed the avatar moved at, short of what its reply asked, so a
+    slide the faces hold back gathers no speed. unity-explorer keeps building its slide speed
+    meanwhile, and a fall off the face starts at it. Kept because the same rule keeps a move up,
+    down or along the face from giving the slide speed, and keeps jumps into a face from
+    climbing it (next bullet; `slideResync` in `vertical.ts`).
+  - Stuck means that over the last frame the avatar moved at most 0.19 m/s and at most half the
+    speed that frame asked of it along the face (at least 0.01 m/s), as the engine reports the
+    frame: the velocity it applied and the one the avatar moved at, since the transform the
+    scene is sent misses a slow move on most ticks (`updateSlope` in `slope.ts`). A stuck
+    avatar presses down the face at 0.3 m/s, so it slides again once the faces let it go.
+    unity-explorer counts a move of at most 3.2 mm in a frame, which depends on the frame rate,
+    and its gravity always asks for a frame of speed down the face. Here a slide the faces hold
+    asks for a frame's gravity each frame, since the model takes what the avatar moved at, while
+    the top of a jump against a face, or the start of a slide, asks for as little and the avatar
+    makes it: it is no ground to jump from again at any frame rate, so jumps into the face do not
+    climb it.
+  - A scene's steady force down stops on the face with a push's vertical speed: the engine
+    reports a frame's impulses and forces as one push, and the model tells a force from an
+    impulse only for the part up to g that pushes up. unity-explorer adds that force to gravity,
+    so it speeds the slide up.
+- **The engine moves the local player at most 50 m/s horizontally and 50 m/s vertically,
+  whatever a scene asks.** Any scene the player is in can write `AvatarMovement`, so
+  `avatar_movement.rs` caps the horizontal part of the velocity it applies at 50 m/s in the same
+  direction, and the vertical part at 50 m/s (`MAX_SCENE_SPEED`), and moves nothing for a
+  velocity that isn't finite. The two parts are capped apart so that moving horizontally doesn't
+  slow a fall: one cap on the whole velocity would, and a scene that models its fall separately
+  would then get ahead of the avatar. Moving 50 m/s horizontally while falling at 50 m/s is about
+  71 m/s in all. A scene's impulse or force that isn't finite adds nothing to the external velocity
+  the engine reports, and each component of one is bounded at 1e6 (`MAX_PUSH_COMPONENT`), so
+  their sums over entities and frames can't overflow: an infinity or NaN there would stay in the
+  movement scene's push speed. The movement scene caps the velocity it sends at the same 50 m/s
+  (`MAX_SPEED`); the two constants are kept apart on purpose, since the engine
+  and the scene can't share one. unity-explorer clamps the speed pushes give at 50 m/s
+  (`MaxExternalVelocity`).
+- **The glider's opening and closing sounds go out with the avatar's animation.** The movement
+  scene (`movement-scene/src/sounds.ts`) lists them in `MovementAnimation.sounds`, the
+  route the footsteps, jump and landing sounds take, so they play on the avatar's audio with the
+  clips that open and close the glider, and other clients that play the animation hear them too.
+  unity-explorer plays them for the local player only. The idle and moving loops are the scene's
+  own audio sources, kept on the player around the glider: they fade with distance and pan with
+  the camera, as the one-shots at the avatar do, but on the scene sounds' curve `(1 - d / 75)²`,
+  where the one-shots take the movement sounds' `1 / d` (below). unity-explorer plays them at the
+  glider of every avatar on the avatar mixer; here they play for the local player only, on
+  purpose: other players hear the opening and closing sounds, and their gliders need no loops.
+  - The loops follow the Scene volume and the one-shots the Avatar volume; unity-explorer puts all
+    four on the avatar mixer. The loops' level changes every tick, and `MovementAnimation.sounds`
+    starts one-shots with no volume of their own, so the loops stay scene audio sources, which
+    play on the Scene bus.
+  - The loops' level follows the player's published horizontal velocity, scene pushes included;
+    unity-explorer takes the character's own move (`MoveVelocity`), without external velocity. A
+    scene's impulse or force (a wind area, say) that carries a hovering glider at 6 m/s along a
+    world axis raises the moving loop to full volume here.
+  - The loops' level is the larger of that velocity's two horizontal axes divided by 6 m/s, not the
+    speed, as unity-explorer computes it, so the mix depends on the heading: at the glide's default
+    top speed of 6 m/s along a world axis the moving loop plays alone, and on a diagonal it falls to
+    about 0.71 with the idle loop at 0.29. It is kept on purpose, to sound as unity-explorer does.
+  - unity-explorer silences the glider while an avatar modifier area hides the avatar, and on a
+    player it hides as blocked or banned (`HiddenPlayerComponent`). Here the loops and the
+    one-shots keep playing under an area: the movement scene can't tell that an area hides the
+    avatar. Blocking and banning don't reach the loops either way: they play for the local player
+    only, whom neither hides.
+- **The glider's opening and closing sounds play 8 dB under Unity's.** Every sound a scene lists
+  in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps and
+  landings; Unity plays the glider's at 1.0. The engine knows a movement sound only by its file,
+  so it cannot tell a glider sound from a step. This holds until the volume is a protocol field
+  beside `MovementAnimation.sounds`, which the scene sets per sound.
+- **Movement sounds fall as exact `1 / d` to 32 m, then fade to silence at 50 m.**
+  unity-explorer keys the movement sounds' rolloff at each doubling of distance from 1 m to
+  32 m, gain halving from 1 to 1/32, and interpolates between the keys. Those keys sample the
+  inverse-distance law (gain `1 / d`, halved by each doubling of distance), so here the gain is
+  `1 / d` itself: it matches the keys and needs no key table. From 32 m both fade to 0 at 50 m
+  on a cubic Hermite that starts on the slope of `1 / d`, so the fade leaves it without a kink
+  (the arithmetic is on `Rolloff::fade`).
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
@@ -1550,6 +1920,52 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
+- **Rich text draws part of TextMeshPro's tags.** `TextShape` and `UiText` read them in
+  `update_world/rich_text.rs`, and `TextShape`'s `lineSpacing` is applied in
+  `update_world/text_shape.rs`, in hundredths of its font size between lines, as TextMeshPro
+  does. `<link=label>` labels a `UiText` span: the label reaches the scene as the pointer
+  event's `meshName`. Differences:
+  - A tag hides only when the explorer draws it with the value given; any other tag stays in
+    the text as written. That includes the tags TextMeshPro knows but the explorer doesn't
+    draw yet (`<align>`, `<sup>`, `<font-weight>`, `<sprite>` and the rest), `<link>` with no
+    label, `<mark>` with a refused colour, and `<link>` on a `TextShape`, which has no pointer
+    label. TextMeshPro hides all of these. Showing them tells a creator what this explorer
+    draws, and keeps a tag from changing deployed content later when it starts to be drawn.
+  - A `<size>` of zero or less draws at 1/100 of the text's font size, and one that isn't a
+    finite number shows as text. On a `UiText`, which rasters each size it draws, a `<size>`
+    draws at whole units of the font size. A `TextShape` rasters its glyphs at one size and
+    scales them to the span's, as TextMeshPro does.
+  - A `lineSpacing` or `fontSize` that isn't a finite number is ignored, as there is no size to
+    draw it at.
+  - `<cr>` is stripped like every carriage return: drawing a line over itself, as TextMeshPro
+    does, isn't supported by the layout.
+  - An absolute `<size>` on an auto-sized `TextShape` is taken against its `fontSize`, not the
+    size the fit chose, because the spans are built before the fit.
+- **Loading screen tips follow `alfa-audience-loading-screen-tips` only.** The flag's `tips`
+  variant lists the tips for new players and for players on their third launch or later. The HUD
+  asks the engine for the flag and reads the payload as the engine reads one (the enabled `tips`
+  variant); keys match in any case, and keys this client has no tip for are left out. When an
+  audience's list has none left, the HUD shows its own list for that audience, which mirrors the
+  flag's value; unity-explorer falls back to its older tips there, filtered by `alfa-loading-screen-tips` or
+  `alfa-temporal-loading-screen-tip`. Neither of those flags is read, and the older tips are not
+  ported. The tips are asked once the bridge scene is up and answered once the flags are read, so
+  a loading screen that opens before then shows the built-in tips.
+- **An NFT frame animates a GIF or WebP.** Unity tells an NFT's `image_url` apart by its
+  `Content-Type` and plays a video, but has no GIF decoder of its own. The engine tells the
+  media by the file's first bytes, read through the `ipfs` reader, and decodes an animated GIF or
+  WebP (OpenSea's image CDN serves a GIF token as an animated WebP), on desktop and on the web,
+  showing each frame for its delay (100 ms for 10 ms or less, as browsers do). The frames are
+  downscaled under a memory budget; past it the token shows its first frame
+  ([NFT frames play their media](../../../../docs/adr/2026-12-03-nft-frames-play-their-media.md)).
+- **An NFT's video never takes a scene screen's slot.** Unity plays every NFT video it finds. Here
+  NFT videos play under their own cap of two, nearest first, beside the scenes' `max_videos`, and
+  never report state to the scene. As in Unity, they loop at full volume and are silent outside
+  their scene.
+- **A file Unity can't type is drawn as a still.** A file whose first bytes are neither an
+  animation nor a video, or whose first bytes can't be read, is drawn through the image loader;
+  Unity shows the frame empty when its `HEAD` request fails or names neither an image nor a
+  video. Unity's 8 MiB limit on a still NFT image, which applies only with its texture converter
+  off, is not applied.
 
 ## Deliberate choices that look like mistakes
 
@@ -1577,9 +1993,61 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene can see and override it. The label spacing is an engine default that a scene cannot
   override; if react-ecs starts sending a default label margin and padding, both clients drop
   theirs at the same time, or new scenes get the spacing twice.
+- **Scene text has its own sans-serif family, whose regular weight is SemiBold (#3684).**
+  The protocol's `Font` names a kind of font, and each client picks the files. Scene UI and
+  `TextShape` draw `F_SANS_SERIF`, the default, in Inter at its 24 pt optical size: SemiBold for
+  plain text and Bold inside `<b>`, with their italics inside `<i>` (`FontName::SceneSans`, chosen
+  by `builtin_family` in `update_world/fonts.rs`). Inter SemiBold is what the Unity client draws
+  plain scene text in, and scenes are authored against that weight: in a regular weight a HUD's
+  labels look thin beside it. The engine's own UI keeps Noto Sans (`FontName::Sans`), so the two
+  families give `Regular` and `Bold` different weights on purpose. A `fontSrc` that gives no face
+  falls back to the same family as its `font`. `F_SERIF` is Noto Serif in both clients.
+  Inter is one more face in the font database every text falls back through, and for a
+  character a text's own face lacks cosmic-text tries the faces nearest the asked weight first,
+  by face id among those. Two effects are accepted. A character Inter lacks and Noto Sans has
+  (Cyrillic Supplement, phonetic and Latin Extended-C and D letters, letter-like symbols such as
+  ℝ, some combining marks: 914 code points) is drawn in sans-serif scene text from a bold Noto
+  face, Noto Sans Mono Bold first, because 700 is the weight nearest 600. And in bold text of
+  any family, the engine's UI included, a character no bold Noto face has and Inter Bold has
+  (⌘, ①) is drawn from Inter Bold, ahead of the regular faces and the colour emoji face.
+- **An emoji in scene text follows its presentation.** `build_text_spans` decides each grapheme
+  by Unicode's default presentation (`Drawn` in `update_world/text_shape.rs`). An emoji whose
+  default presentation is the emoji (😀), one a variation selector asks for (❤️) and a sequence
+  go in a span of their own, untinted, in the colour emoji font, whatever the text's face has.
+  A lone character whose default presentation is text (©, ❤, ▶, ♥, ↔) is text: the span's face
+  draws it in the text's colour where it has the character, so `▶ Play` is drawn with Inter's
+  triangle and a card's ♠ with Noto Serif's. Where the face lacks it (ℹ in Inter, ❤ in Noto
+  Serif), the character is left to glyph fallback in an untinted span: another text face draws
+  it, or else the colour emoji face does, and a tint would colour that face's image. A glyph a
+  fallback text face draws there is white, whatever the text's colour. A scene `Input` and
+  `Dropdown` lay their text out in one face with no spans, so glyph fallback decides there. A
+  lone character comes out as in a label, but an emoji with a variation selector is drawn by
+  the face in the text's colour where the face has its character (❤️ in Inter). The engine's own
+  UI does not split emoji out either.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.
+- **A player walks out through a collider it was placed inside.** A collider the player
+  overlaps when `movePlayerTo` completes or is cancelled part way (a chair's seat), and one that
+  is put in place, or switched back on by the size and bounds checks, around the player (a level
+  built after the player was moved to its spawn), is left out of the player's collision while the
+  overlap needs correcting: it crosses the capsule's centre line or would push the player more
+  than 1 mm. The
+  player is not pushed out of it sideways, walks through it, and cannot move further into it
+  where it only partly overlaps the capsule. Once the scene moves the player, the player is
+  lifted out of one whose way out is up (a floor it was placed slightly inside), and the collider
+  is solid again. Getting out is never reported as a collision push in `AvatarMovementInfo`,
+  because the movement scene adds a push to its velocity and a 0.3 m push-out in one frame would
+  launch the player. Every other collider stays solid meanwhile. A collider that moves onto the
+  player does not join: it pushes, and the push is reported. That includes one whose scene puts
+  its `MeshCollider` again as it moves: a collider that replaces one of the same entity that was
+  in place, on and in the player's collision has moved, not appeared. One that was pointer-only
+  and becomes physical (a seat as the player sits) has appeared, and so has one of another
+  entity under the same id (a replacement glTF's). The colliders the player overlaps at
+  `movePlayerTo` are taken after the tick's collider moves, so a piece the scene brings to the
+  destination in the same tick joins. Two consequences: a collider a scene spawns on the player
+  to hold it (a cage, a door closing on it) does not hold it, and a collider switched back on by
+  removing `DisableCollisions` does not count as appeared, so it pushes and the push is reported.
 - **Colliders are bounded by the scene's rectangle, meshes by its parcels.** A scene collider is
   off as a whole while its box reaches outside the rectangle around the scene's parcels or above
   the scene's height limit; the shaders clip meshes to the parcels themselves. One large collider
@@ -1724,6 +2192,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   conversation rail is on screen for as long as the chat is open, with Nearby's tab on it even
   when there is no other conversation, so the chat's controls stay reachable without first
   waking the panel. Only the title bar and its navigation wait for hover or focus.
+- **The sidebar keeps two controls unity-explorer lacks, and differs from it in three details.**
+  The rail's Scene permissions button and the "..." menu's Debug row stay: they reach what
+  unity-explorer has no rail entry for. System's Mouse / Key Controls row draws no key, since the
+  engine binds no action to it, and opens Settings on its Controls tab, where the key bindings
+  are, in place of a controls panel. The AUDIO panel's In-World Music & SFX slider sets the
+  engine's Scene and Streaming volumes together, UI SFX its System volume and Avatar & Emotes
+  SFX its Avatar volume, which are the engine's names for unity-explorer's mixer groups. The
+  minimap's online count is the engine's list of players nearby, without the player, where
+  unity-explorer counts the remote participants of its island and scene rooms.
 - **Places is one grid.** The page has no separate Live Now or Featured sections: every
   destination appears once, in the order of the chosen sort, and a featured place carries a
   ribbon on its card. The layout is the Unity client's, so a place is found the same way in
@@ -1734,14 +2211,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   from the bindings relay, not engine settings, so they get a card of their own below the
   Controls rows instead of a tab, and the Controls tab is there even when the engine sends no
   Controls category.
-- **The rail's order is fixed.** From the top: Sidebar settings, Me, Map, Discover, Shop, System,
-  Notifications; Scene permissions, Skybox, Volume, Emotes, Friends, Camera, Nearby Voice, Chat.
-  Me, Discover and System open a panel of rows beside the rail: Me has Backpack, Profile
-  and Badges, then Sign Out (a sign-in on the web, a guest's included) and Exit (where the page can
-  close); Discover has Events, Places and Communities; System has Settings, Create, Report Bug
-  and the help links. Shop opens its panel where the Shop runs in world, and the web Shop in
-  a new tab elsewhere. Volume opens a panel of controls; Camera opens the rows Take A Shot and
-  Gallery.
+- **The rail's order is fixed.** From the top: Sidebar settings, Me, Backpack, Map, Discover,
+  Shop, System, Notifications; Scene permissions, Volume, Emotes, Friends, Camera, Nearby Voice,
+  Chat, as unity-explorer's after its Backpack button (unity-explorer #10750). Me, Discover and
+  System open a panel of rows beside the rail: Me has Profile and Badges, then Sign Out (a
+  sign-in on the web, a guest's included) and Exit (where the page can close); Discover has
+  Events, Places and Communities, Events and Communities with their counts; System has Settings,
+  Mouse / Key Controls, Create, Report Bug and the help links. Shop opens its panel where the
+  Shop runs in world, and the web Shop in a new tab elsewhere. Volume opens the AUDIO panel's
+  four sliders; Camera opens the rows Take A Shot and Gallery. The Night/Day controls are in the
+  minimap's footer, as unity-explorer's.
   The end-to-end suite reads these buttons by name
   (`apps/bevy-explorer/e2e/specs/navbar.test.ts`).
 - **A guest signs out as unity-explorer's does.** Sign Out ends a guest's session and keeps the
