@@ -79,9 +79,10 @@ are external. Explorer images: pipeline.
   every commit that changes its `catalyst`, its renderer's Nix inputs or the image. A push replaces a run
   still pending, as in the other image workflows, so a commit can end with no build: pair the image with
   an APIs commit by the newest build at or before it only after checking that no later commit's run was
-  cancelled or failed. A change to the Explorer's Rust source alone reaches the image with the next such
-  commit. Its smoke test runs `profile-images --help` and draws a base avatar in the image with a
-  read-only root and two CPUs. Pull requests build it when its packaging changes. It sets
+  cancelled or failed. A change to the Explorer's own files alone (its Rust source, vendored crates and
+  scene runtime) or to build tooling alone reaches the image with the next such commit: the pairing is
+  about the `catalyst`, and the renderer may trail its commit. Its smoke test runs `profile-images --help`
+  and draws a base avatar in the image with a read-only root and two CPUs, up to three attempts. Pull requests build it when its packaging changes. It sets
   `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
   and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
   mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its entrypoint is `tini`, which runs

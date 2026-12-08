@@ -4,8 +4,10 @@ name: Profile images / Images
 # the cluster that runs it has ARM64 nodes alone, and the renderer is a cold Explorer build (about
 # 27 minutes on four ARM cores) that a second architecture would double. A deployment pairs it with
 # the APIs image of the same commit, as the gateway is paired, so `main` runs it for every commit that
-# changes its `catalyst`, its renderer's Nix inputs or the image itself; a change to the Explorer's
-# Rust source alone reaches the image with the next of those. As in the other image workflows, a push
+# changes its `catalyst`, its renderer's Nix inputs or the image itself. A change to the Explorer's own
+# files alone (its Rust source, vendored crates, scene runtime and the other files bevy-explorer.nix
+# reads) or to build tooling alone reaches the image with the next of those: the pairing is about the
+# `catalyst`, and the renderer may trail its commit. As in the other image workflows, a push
 # replaces a run still pending, so a commit can end with no build: the pairing also checks that no
 # later commit's run was cancelled or failed.
 on:
@@ -133,7 +135,8 @@ jobs:
           docker run --rm --read-only --network none "$IMAGE" profile-images --help | grep -q PROFILE_IMAGES_METRICS_BIND
       # As a worker pod runs it: a read-only root, a writable /tmp, a CPU limit of two with
       # LP_NUM_THREADS at the same number. The renderer downloads a base avatar's wearables from the
-      # content server and exits 4 for a download that may pass on a retry.
+      # content server: it exits 4 for a download that may pass on a retry, and 1 when a slow server
+      # keeps it past its frame limit, so any failure is drawn again, three attempts in all.
       - name: Draw a base avatar in the image
         run: |
           out="$RUNNER_TEMP/smoke"
@@ -155,8 +158,8 @@ jobs:
               > "$out/render-$attempt.log" 2>&1 || status=$?
             if [ "$status" = 0 ]; then break; fi
             tail -n 50 "$out/render-$attempt.log"
-            if [ "$status" != 4 ] || [ "$attempt" = 3 ]; then exit "$status"; fi
-            echo "::warning::A download failed (exit 4); drawing again"
+            if [ "$attempt" = 3 ]; then exit "$status"; fi
+            echo "::warning::The renderer exited $status; drawing again"
           done
           # Two commands: under `bash -e` a failure left of `&&` does not stop the step.
           test -s "$out/body.png"
@@ -165,7 +168,7 @@ jobs:
             echo '### Image smoke (arm64)'
             echo
             echo "$IMAGE, $(docker image inspect "$IMAGE" --format '{{.Size}}' | numfmt --to=iec) unpacked;"
-            echo "base avatar drawn in $(( $(date +%s) - start )) s on 2 processors: body $(stat -c %s "$out/body.png") B, face $(stat -c %s "$out/face.png") B"
+            echo "base avatar drawn in $(( $(date +%s) - start )) s (attempt $attempt) on 2 processors: body $(stat -c %s "$out/body.png") B, face $(stat -c %s "$out/face.png") B"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Export the tested renderer
         id: renderer-export
