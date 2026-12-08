@@ -29,7 +29,7 @@ creator whose wallet took longer had to start over.
 - **30 minutes for the credit, 15 for the call.** The app signs its call for
   15 minutes and asks again when less than a minute is left. A draft's
   pledge is reused only when it expires after the new call, so with a credit
-  twice the call's window every retry within the first 15 minutes takes the
+  twice the call's window every retry less than 15 minutes after the first takes the
   same pledge instead of holding the fee twice. A node whose publication
   credits live less than 15 minutes answers 503 naming the setting.
 
@@ -40,7 +40,10 @@ Costs accepted:
 - a longer window makes a revert more likely: the credit's MANA is capped at
   the node's rate when it was issued, and the manager pulls the fee at the
   oracle's rate when the transaction runs, so a MANA drop past the cap's
-  buffer reverts the transaction. The treasury never pays more than the cap.
+  buffer reverts the transaction. The treasury never pays more than the cap;
+- a reverted transaction keeps its pledge marked as on its way to the chain,
+  so the creator can't pay that collection with credits again until the
+  credit expires, up to 30 minutes instead of 5.
 
 ## Rejected options
 

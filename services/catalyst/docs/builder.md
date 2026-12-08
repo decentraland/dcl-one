@@ -400,8 +400,8 @@ keep `CREDITS_TTL_SECONDS`), and counts against the wallet's balance and its
 bound of 10 live credits like a purchase credit. The co-signed call may expire
 no later than its credit: the co-signature cannot be revoked and does not cover
 the credit, so past the credit's life it could only pair with another one. The
-app signs its call for 15 minutes, so a retry within that window reuses the
-first attempt's pledge (see [ADR](../../../docs/adr/2026-12-07-publication-credit-window.md)).
+app signs its call for 15 minutes, so a retry less than 15 minutes after the
+first attempt reuses its pledge (see [ADR](../../../docs/adr/2026-12-07-publication-credit-window.md)).
 The relay accepts a `useCredits` whose call is `createCollection` only for the
 sender's live authorization of exactly that call and credit.
 

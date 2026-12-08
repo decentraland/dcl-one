@@ -1023,8 +1023,11 @@ async fn a_call_at_the_edge_of_the_window_is_taken_and_one_past_it_is_not() {
         )
     };
     // The node reads its clock after the test does: only an answer given
-    // within the same second shows where the edge is.
-    let past = loop {
+    // within the same second shows where the edge is. A discarded answer may
+    // have reserved a pledge, so the kept one is measured against its own
+    // count.
+    let (past, before) = loop {
+        let before = authorizations(&lane.pool).await;
         let now = chrono::Utc::now().timestamp();
         let answer = call(
             &lane.app,
@@ -1036,7 +1039,7 @@ async fn a_call_at_the_edge_of_the_window_is_taken_and_one_past_it_is_not() {
         )
         .await;
         if chrono::Utc::now().timestamp() == now {
-            break answer;
+            break (answer, before);
         }
     };
     assert_eq!(
@@ -1048,7 +1051,7 @@ async fn a_call_at_the_edge_of_the_window_is_taken_and_one_past_it_is_not() {
         "{}",
         past.1
     );
-    assert_eq!(authorizations(&lane.pool).await, 0);
+    assert_eq!(authorizations(&lane.pool).await, before);
     let (status, taken) = call(
         &lane.app,
         &lane.creator,
