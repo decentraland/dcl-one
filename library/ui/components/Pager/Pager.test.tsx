@@ -379,7 +379,7 @@ describe('the web catalogue pager', () => {
     render(<Pager variant="catalogue" page={2} count={12} onChange={() => {}} />)
     expect(controls()).toHaveLength(8)
     resize(300)
-    expect(controls()).toEqual(['Previous page', '1', '3', '12', 'Next page'])
+    expect(controls()).toEqual(['Previous page', '1', '2', '3', '12', 'Next page'])
     resize(240)
     expect(screen.getByRole('status')).toHaveTextContent('Page 3 of 12')
     expect(controls()).toEqual(['Previous page', 'Next page'])
