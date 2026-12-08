@@ -158,6 +158,11 @@
     padding-inline: 12px;
   }
 
+  .actionButton:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
   .root[data-viewport='mobile'] {
     --credits-art: 64px;
     --credits-card-padding: 8px;
@@ -226,7 +231,7 @@
     }
   }
 
-  @container credits-mobile (max-width: 264px) {
+  @container credits-mobile (max-width: 300px) {
     .selection,
     .offer {
       grid-column: 1 / -1;

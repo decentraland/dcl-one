@@ -105,7 +105,7 @@ export function CreditsCard({
             appearance="hud"
             variant="faint"
             size="bare"
-            aria-label={action.label}
+            aria-label={`${action.label}, ${price}`}
             disabled={disabled || action.disabled}
             onClick={action.onClick}
           >

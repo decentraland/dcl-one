@@ -61,7 +61,7 @@ describe('CreditsCard', () => {
     })
 
     it('should invoke the purchase action without changing the selection', async () => {
-      await user.click(screen.getByRole('button', { name: 'Buy 1,000' }))
+      await user.click(screen.getByRole('button', { name: 'Buy 1,000, $9.99' }))
       expect(buy).toHaveBeenCalledTimes(1)
       expect(screen.getByRole('radio', { name: '500 Credits' })).toBeChecked()
     })
@@ -121,7 +121,7 @@ describe('CreditsCard', () => {
 
     it('should disable selection and purchase', async () => {
       expect(screen.getByRole('radio', { name: '1,000 Credits' })).toBeDisabled()
-      await user.click(screen.getByRole('button', { name: 'Buy 1,000' }))
+      await user.click(screen.getByRole('button', { name: 'Buy 1,000, $9.99' }))
       expect(buy).not.toHaveBeenCalled()
     })
   })
