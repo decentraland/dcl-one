@@ -7401,6 +7401,131 @@
       ]
     },
     {
+      "setId": "16321:172",
+      "name": "FriendEntry",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "loading"
+          ]
+        },
+        "type": {
+          "type": "VARIANT",
+          "default": "friend",
+          "options": [
+            "friend",
+            "request-sent",
+            "request-received",
+            "blocked"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "8711:17639",
+          "name": "type=friend, state=default",
+          "props": {
+            "state": "default",
+            "type": "friend"
+          }
+        },
+        {
+          "id": "8198:1846",
+          "name": "type=friend, state=hover",
+          "props": {
+            "state": "hover",
+            "type": "friend"
+          }
+        },
+        {
+          "id": "8198:1821",
+          "name": "type=friend, state=loading",
+          "props": {
+            "state": "loading",
+            "type": "friend"
+          }
+        },
+        {
+          "id": "8711:17320",
+          "name": "type=request-sent, state=default",
+          "props": {
+            "state": "default",
+            "type": "request-sent"
+          }
+        },
+        {
+          "id": "8711:17328",
+          "name": "type=request-sent, state=hover",
+          "props": {
+            "state": "hover",
+            "type": "request-sent"
+          }
+        },
+        {
+          "id": "8711:17306",
+          "name": "type=request-sent, state=loading",
+          "props": {
+            "state": "loading",
+            "type": "request-sent"
+          }
+        },
+        {
+          "id": "8711:17350",
+          "name": "type=request-received, state=hover",
+          "props": {
+            "state": "hover",
+            "type": "request-received"
+          }
+        },
+        {
+          "id": "8711:17534",
+          "name": "type=blocked, state=default",
+          "props": {
+            "state": "default",
+            "type": "blocked"
+          }
+        },
+        {
+          "id": "8711:17538",
+          "name": "type=blocked, state=hover",
+          "props": {
+            "state": "hover",
+            "type": "blocked"
+          }
+        },
+        {
+          "id": "8711:17474",
+          "name": "type=blocked, state=loading",
+          "props": {
+            "state": "loading",
+            "type": "blocked"
+          }
+        },
+        {
+          "id": "16321:161",
+          "name": "type=request-received, state=default",
+          "props": {
+            "state": "default",
+            "type": "request-received"
+          }
+        },
+        {
+          "id": "16321:169",
+          "name": "type=request-received, state=loading",
+          "props": {
+            "state": "loading",
+            "type": "request-received"
+          }
+        }
+      ]
+    },
+    {
       "setId": "16447:59129",
       "name": "Photo",
       "page": "",
