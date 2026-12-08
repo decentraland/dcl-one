@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DateRangeDropdown, DateRangePicker, DateRangePickerMobile } from './DateRangePicker'
@@ -140,10 +140,51 @@ describe('DateRangePicker', () => {
       expect(focused()).toBe('Saturday, August 1, 2026')
     })
 
+    it('should leave the focus on a month button pressed after a key that leads past the last day', async () => {
+      await user.keyboard('{Shift>}{PageDown}{/Shift}{ArrowRight}')
+      expect(focused()).toBe('Monday, October 26, 2026')
+      await user.click(screen.getByRole('button', { name: 'Previous month' }))
+      expect(focused()).toBe('Previous month')
+    })
+
+    it('should expose each month as a grid of weeks named by its month and described by its keys', () => {
+      const grids = screen.getAllByRole('grid')
+      expect(grids).toHaveLength(2)
+      expect(grids[0]).toHaveAccessibleName('September 2026')
+      const october = grids[1]!
+      expect(october).toHaveAccessibleName('October 2026')
+      expect(october).toHaveAccessibleDescription(/Arrow keys move between days/)
+      const rows = within(october).getAllByRole('row')
+      // October 2026 starts on a Thursday: a header row and five weeks.
+      expect(rows).toHaveLength(6)
+      expect(within(rows[0]!).getAllByRole('columnheader').map((header) => header.getAttribute('aria-label'))).toEqual(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'])
+      expect(within(rows[1]!).getAllByRole('gridcell')).toHaveLength(7)
+      expect(within(rows[1]!).getAllByRole('gridcell')[3]).toContainElement(screen.getByRole('button', { name: 'Thursday, October 1, 2026' }))
+      expect(within(october).getAllByRole('gridcell').filter((cell) => cell.querySelector('[data-date]'))).toHaveLength(31)
+    })
+
     it('should pick the focused days with Enter and Space', async () => {
       await user.keyboard('{ArrowLeft}{Enter}{ArrowDown} ')
       await user.click(screen.getByRole('button', { name: 'Apply' }))
       expect(apply).toHaveBeenCalledWith({ start: '2026-10-13', end: '2026-10-20' })
+    })
+  })
+
+  describe('when a compact picker with presets widens', () => {
+    it('should show the calendar and Apply beside the presets', () => {
+      const props = {
+        value: { start: '2026-10-06', end: '2026-10-10' },
+        locale: 'en-US',
+        presets: [{ id: 'week', label: 'Last 7 days', range: { start: '2026-10-04', end: '2026-10-10' } }],
+        onApply: vi.fn(),
+        onCancel: vi.fn()
+      }
+      const { rerender } = render(<DateRangePicker {...props} compact />)
+      expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull()
+      rerender(<DateRangePicker {...props} compact={false} />)
+      expect(screen.getByRole('button', { name: 'Last 7 days' })).toBeInTheDocument()
+      expect(screen.getAllByRole('grid')).toHaveLength(2)
+      expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument()
     })
   })
 

@@ -135,6 +135,12 @@
     row-gap: var(--dcl-space-8);
   }
 
+  /* The grid's rows and cells are for assistive technology; the days stay the grid's items. */
+  .week,
+  .cell {
+    display: contents;
+  }
+
   .weekday {
     display: grid;
     min-height: var(--dcl-space-32);

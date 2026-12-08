@@ -20090,11 +20090,11 @@
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
-      "sha256": "8216d197ff5935d3af6591d3c283482e5712e34675d22e0f79f5e51a12578690"
+      "sha256": "acce547dca5d3f01dc813c960b7a3fa1c04b41e516e3c6e8890e78a122bef575"
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
-      "sha256": "bc2066923ea1b1b2c8be196adcf2b17778dbbf90f1bd52d7d548d3d74855c7f9"
+      "sha256": "d43c0c6331bcc7cfc667a6c98e7a14dd9bf64f1b402a5bec6e41b61b95650370"
     },
     {
       "path": "library/ui/components/DclLogo/DclLogo.tsx",

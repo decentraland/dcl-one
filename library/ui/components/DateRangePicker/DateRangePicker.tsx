@@ -13,6 +13,8 @@ export type DateRangeLabels = {
   custom: string
   apply: string
   cancel: string
+  /** What a screen reader hears on entering the calendar. An English description of its keys by default. */
+  keyboardHint?: string
 }
 
 const defaults: DateRangeLabels = {
@@ -20,7 +22,9 @@ const defaults: DateRangeLabels = {
   nextMonth: 'Next month',
   custom: 'Custom',
   apply: 'Apply',
-  cancel: 'Cancel'
+  cancel: 'Cancel',
+  keyboardHint:
+    'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.'
 }
 const DAY = 86_400_000
 // The popover's distance from the viewport's edges, as the picker's width keeps it (100vw - 2 x 16px).
@@ -146,6 +150,7 @@ function Month({
   max,
   locale,
   focusable,
+  hint,
   onPick
 }: {
   first: string
@@ -154,39 +159,53 @@ function Month({
   max?: string
   locale?: string
   focusable?: string
+  /** The id of the calendar's keyboard description. */
+  hint: string
   onPick: (date: string) => void
 }) {
+  const name = useId()
   const start = parse(first)
   const offset = (start.getUTCDay() + 6) % 7
   const days = (parse(moveMonth(first, 1)).getTime() - start.getTime()) / DAY
   const heading = new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric', timeZone: 'UTC' })
   const weekday = new Intl.DateTimeFormat(locale, { weekday: 'short', timeZone: 'UTC' })
+  const long = new Intl.DateTimeFormat(locale, { weekday: 'long', timeZone: 'UTC' })
   const full = new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeZone: 'UTC' })
+  const weekdays = Array.from({ length: 7 }, (_, index) => new Date(Date.UTC(2024, 0, index + 1)))
+  const cells: ReactNode[] = [
+    ...Array.from({ length: offset }, (_, index) => <span key={`empty-${index}`} role="gridcell" />),
+    ...Array.from({ length: days }, (_, index) => {
+      const current = new Date(start.getTime() + index * DAY)
+      const date = iso(current)
+      return (
+        <span key={date} role="gridcell" className={styles.cell}>
+          <DateCalendarDay date={date} name={full.format(current)}
+            selected={date === draft.start || date === draft.end}
+            endpoint={
+              date === draft.start ? (date === draft.end ? 'both' : 'start') : date === draft.end ? 'end' : undefined
+            }
+            inRange={date >= draft.start && date <= draft.end}
+            disabled={Boolean((min && date < min) || (max && date > max))}
+            tabIndex={date === focusable ? 0 : -1}
+            onPick={onPick}
+          />
+        </span>
+      )
+    })
+  ]
+  const weeks = Array.from({ length: Math.ceil(cells.length / 7) }, (_, week) => cells.slice(week * 7, week * 7 + 7))
   return (
     <div className={styles.month}>
-      <p className={styles.monthName}>{heading.format(start)}</p>
-      <div className={styles.days}>
-        {Array.from({ length: 7 }, (_, index) => {
-          const title = weekday.format(new Date(Date.UTC(2024, 0, index + 1)))
-          return <span key={index} className={styles.weekday}>{title}</span>
-        })}
-        {Array.from({ length: offset }, (_, index) => <span key={`empty-${index}`} aria-hidden="true" />)}
-        {Array.from({ length: days }, (_, index) => {
-          const current = new Date(start.getTime() + index * DAY)
-          const date = iso(current)
-          return (
-            <DateCalendarDay key={date} date={date} name={full.format(current)}
-              selected={date === draft.start || date === draft.end}
-              endpoint={
-                date === draft.start ? (date === draft.end ? 'both' : 'start') : date === draft.end ? 'end' : undefined
-              }
-              inRange={date >= draft.start && date <= draft.end}
-              disabled={Boolean((min && date < min) || (max && date > max))}
-              tabIndex={date === focusable ? 0 : -1}
-              onPick={onPick}
-            />
-          )
-        })}
+      <p id={name} className={styles.monthName}>{heading.format(start)}</p>
+      <div role="grid" aria-labelledby={name} aria-describedby={hint} className={styles.days}>
+        <div role="row" className={styles.week}>
+          {weekdays.map((day, index) => (
+            <span key={index} role="columnheader" aria-label={long.format(day)} className={styles.weekday}>{weekday.format(day)}</span>
+          ))}
+        </div>
+        {weeks.map((week, index) => (
+          <div key={index} role="row" className={styles.week}>{week}</div>
+        ))}
       </div>
     </div>
   )
@@ -207,7 +226,10 @@ export function DateRangePicker({
   const [draft, setDraft] = useState(value)
   const [choosingEnd, setChoosingEnd] = useState(false)
   const [month, setMonth] = useState(() => firstMonth(value.end, compact, min, max))
-  const [custom, setCustom] = useState(!compact || presets.length === 0)
+  // Whether the phone layout's Custom was chosen; the wide layout and a picker without presets always show the calendar.
+  const [custom, setCustom] = useState(false)
+  const showCalendar = !compact || presets.length === 0 || custom
+  const hint = useId()
   // The day that takes the calendar's Tab stop, and whether the next render moves the keyboard focus to it.
   const [active, setActive] = useState(() => clamp(value.end, min, max))
   const calendar = useRef<HTMLDivElement>(null)
@@ -225,7 +247,7 @@ export function DateRangePicker({
     setChoosingEnd(false)
     setMonth(firstMonth(value.end, compact, min, max))
     setActive(clamp(value.end, min, max))
-    setCustom(!compact || presets.length === 0)
+    setCustom(false)
     onCancel()
   }
   const format = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' })
@@ -235,6 +257,8 @@ export function DateRangePicker({
     if (!from || !to) return
     event.preventDefault()
     const day = clamp(to, min, max)
+    // At `min` or `max` the key leads nowhere: no render follows to take a focus request.
+    if (day === from) return
     if (day < month) setMonth(moveMonth(day, 0))
     else if (day > lastDay(lastVisible)) setMonth(moveMonth(day, compact ? 0 : -1))
     setActive(day)
@@ -264,7 +288,7 @@ export function DateRangePicker({
   }
   return (
     <div className={styles.picker} data-theme={theme} data-compact={compact || undefined}>
-      {presets.length > 0 && (!compact || !custom) && (
+      {presets.length > 0 && (!compact || !showCalendar) && (
         <div className={styles.presets}>
           {presets.filter(({ range }) => usable(range)).map(({ id, label, range }) => (
             <DatePresetItem key={id} selected={range.start === draft.start && range.end === draft.end} onClick={() => choosePreset(range)}>{label}</DatePresetItem>
@@ -282,12 +306,13 @@ export function DateRangePicker({
           )}
         </div>
       )}
-      {custom && (
+      {showCalendar && (
         <>
           <div ref={calendar} className={styles.calendar} onKeyDown={moveFocus}>
+            <span id={hint} hidden>{labels.keyboardHint ?? defaults.keyboardHint}</span>
             <button type="button" className={styles.previous} aria-label={labels.previousMonth} disabled={Boolean(min && month <= moveMonth(min, 0))} onClick={() => setMonth(moveMonth(month, -1))}>‹</button>
-            <Month first={month} draft={draft} min={min} max={max} locale={locale} focusable={focusable} onPick={pick} />
-            {!compact && <Month first={next} draft={draft} min={min} max={max} locale={locale} focusable={focusable} onPick={pick} />}
+            <Month first={month} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} onPick={pick} />
+            {!compact && <Month first={next} draft={draft} min={min} max={max} locale={locale} focusable={focusable} hint={hint} onPick={pick} />}
             <button type="button" className={styles.next} aria-label={labels.nextMonth} disabled={Boolean(max && lastVisible >= moveMonth(max, 0))} onClick={() => setMonth(next)}>›</button>
           </div>
           <div className={styles.footer}>
@@ -329,13 +354,20 @@ export function DateRangeDropdown({
       element.style.setProperty('--date-range-shift', `${viewportShift(element.getBoundingClientRect(), GUTTER)}px`)
     }
     place()
+    // A width that crosses the phone breakpoint resizes the picker only after this resize event: re-place it whenever
+    // its own box changes, which is after layout and before paint.
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place)
+    observer?.observe(element)
     ;(
       element.querySelector<HTMLElement>('[data-date][tabindex="0"]') ??
       element.querySelector<HTMLElement>('[aria-pressed="true"]') ??
       element.querySelector<HTMLElement>('button:not(:disabled)')
     )?.focus()
     window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
+    return () => {
+      window.removeEventListener('resize', place)
+      observer?.disconnect()
+    }
   }, [open])
   useEffect(() => {
     if (!open) return
