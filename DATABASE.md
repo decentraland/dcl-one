@@ -1715,11 +1715,15 @@ it is closed and replaced, as one that failed the ping was.
   for it meanwhile. When it fails, each of them takes that failure instead of
   running the read again in turn, which under a stalled table answered
   request k after about k bounds. A request that arrives after the read
-  ended runs it anew: no failure is kept. If a cut ended the read, each
-  waiter is cut too: it answers the bound's 503 and counts once, under the
-  leader's statement with `reason="shared"`. A `Response` failure reaches
-  the waiters as a copy of the leader's (`readers::SharedResponse`), up to
-  64 KiB of body; a larger one is answered as the plain 500.
+  ended runs it anew: no failure is kept. If the read met a cut, even one
+  it absorbed before failing for another reason, each waiter is cut too: it
+  answers the bound's 503, as the leader does, and counts once, under that
+  cut's statement with `reason="shared"`. A cut the leading request met
+  before or beside the read (`read_scope::cut_during`) is not the read's:
+  its waiters answer the failure as it is. A read led outside a read scope
+  carries no cut. A `Response` failure reaches the waiters as a copy of the
+  leader's (`readers::SharedResponse`), up to 64 KiB of body; a larger one
+  is answered as the plain 500.
 - **Trade-off: a read runs under its leader's time.** A leader near its
   deadline reads under a short bound, down to the 100 ms floor, and the
   waiters that arrived with more time left take its cut early. Running the

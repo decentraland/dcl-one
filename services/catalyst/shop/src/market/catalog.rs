@@ -472,7 +472,7 @@ impl Cache {
     /// fetching request keeps
     /// ([`crate::shared::cache::TtlMap::get_or_fetch_holding_shared`]); a
     /// failed read's answer reaches every request that waited on it
-    /// ([`super::readers::SharedResponse`]).
+    /// ([`super::readers::shared_response_holding`]).
     async fn page_or_fetch_holding<F>(
         &self,
         key: CatalogPageKey,
@@ -486,12 +486,7 @@ impl Cache {
             let read = held.as_mut().expect("a request holds its read");
             return fetch(read).await.map(Some);
         }
-        self.pages
-            .get_or_fetch_holding_shared(key, held, async |read: &mut CatalogueRead| {
-                super::readers::SharedResponse::of(fetch(read).await).await
-            })
-            .await
-            .map_err(IntoResponse::into_response)
+        super::readers::shared_response_holding(&self.pages, key, held, fetch).await
     }
 
     async fn picks_or_fetch<F, Fut>(
