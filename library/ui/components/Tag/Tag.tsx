@@ -35,9 +35,9 @@ export type TagVariant =
 
 /**
  * A `category` pill's colour. `updates`, `communities` and `about` are Figma's `category-tag` colours; `ruby`,
- * `violet` and `orange` are brand colours under the primary text.
+ * `violet` and `orange` are brand colours under the primary text. `success` uses the green feedback colour.
  */
-export type TagTone = 'updates' | 'communities' | 'about' | 'ruby' | 'violet' | 'orange'
+export type TagTone = 'updates' | 'communities' | 'about' | 'ruby' | 'violet' | 'orange' | 'success'
 
 type TagCommon = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & {
   /**

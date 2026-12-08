@@ -28,7 +28,7 @@ describe('BountyPage', () => {
     expect(screen.queryByText('Live Since')).not.toBeInTheDocument()
     expect(screen.queryByText('Last Updated')).not.toBeInTheDocument()
     expect(screen.queryByText(/snapshot/i)).not.toBeInTheDocument()
-    expect(screen.getByText('Reward: $100–$3,000.')).toBeInTheDocument()
+    expect(screen.getByText('Reward: $1,000–$3,000.')).toBeInTheDocument()
     expect(screen.getByText('Reward: $500–$1,000.')).toBeInTheDocument()
     expect(screen.getByText('Reward: $100–$500.')).toBeInTheDocument()
     expect(screen.getByText(/USD 500,000 cap and a USD 20,000 minimum/)).toHaveTextContent(

@@ -19611,7 +19611,7 @@
     },
     {
       "path": "library/ui/apps/sites/legal/BountyPage.tsx",
-      "sha256": "00677900fc6d23ca6b707a78c142b3a4c35476bca4c4382a17fc5d372b600dda"
+      "sha256": "343e6be16b3729cf733a88e245cefba74eb3abf3162d0f0624c0ac005cc22196"
     },
     {
       "path": "library/ui/apps/sites/legal/LegalIcon.tsx",
@@ -20647,11 +20647,11 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "2fb40012adbd4fea24b96a01acaf2aeb94e108d303f100433857a9b4783637ac"
+      "sha256": "5333b6389ae6915e6e2374c2a86de356ca7bf3b728571440d262b482a10bde48"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
-      "sha256": "2101cd76c93a10e49077094e1a07cd47f895f2a0b08335c1976936cc4586d3cc"
+      "sha256": "3470cc727abaec6698267cf40193bc0a75dd9b73c7ee2639a4e07090cde231c2"
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.module.css",

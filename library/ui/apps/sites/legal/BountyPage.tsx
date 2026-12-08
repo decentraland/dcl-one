@@ -14,7 +14,7 @@ export function BountyPage() {
           </div>
           <div className={styles.titleRow}>
             <h1>Bug bounty</h1>
-            <Tag variant="category" tone="orange">
+            <Tag variant="category" tone="success">
               Live
             </Tag>
           </div>
@@ -112,7 +112,7 @@ export function BountyPage() {
                   <div className={styles['amounts']}>
                     {' '}
                     <strong>Max: $3,000</strong>
-                    <span>Min: $100</span>
+                    <span>Min: $1,000</span>
                   </div>
                   <p>Primacy of Rules</p>
                 </div>
@@ -1719,7 +1719,7 @@ export function BountyPage() {
                   High; no separate Critical contract tier is configured.
                 </p>
                 <h4>Websites and applications</h4>
-                <p className={styles['tier-reward']}>Reward: $100–$3,000.</p>
+                <p className={styles['tier-reward']}>Reward: $1,000–$3,000.</p>
                 <ul>
                   <li data-impact-id="2895">
                     Retrieve sensitive data/files from a running server such as /etc/shadow,
