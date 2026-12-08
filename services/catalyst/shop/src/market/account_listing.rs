@@ -80,11 +80,11 @@ fn constants() -> Constants {
 }
 
 /// The shape of the token rows this binary reads (`rows_version`): 1 adds
-/// each row's legacy order price and creation time (`legacy_price`,
-/// `legacy_created_ms`), which the catalogue reads. Any change to what the
-/// refresh writes in a token row bumps it: the build job's reshape then
-/// rewrites the older rows, and the readers of the new columns read live
-/// until it ends ([`catalog_mode`]).
+/// each row's legacy order price and creation time (`legacy_price`, and
+/// `legacy_created_at` in seconds), which the catalogue reads. Any change
+/// to what the refresh writes in a token row bumps it: the build job's
+/// reshape then rewrites the older rows, and the readers of the new columns
+/// read live until it ends ([`catalog_mode`]).
 pub(super) const ROWS_VERSION: i32 = 1;
 
 /// The exact reader remains available before the first build, during a
@@ -615,7 +615,10 @@ fn page_sql(wide: bool) -> String {
 ///   bitmap scan of the whole page index look cheaper.
 ///
 /// `every_sellers_page_reads_the_table_by_one_sequential_scan` asserts the
-/// plan. The measurements are in METRICS.md, "On-sale page of every seller".
+/// plan and catches the first reason (a covering index, `kind_code` for
+/// `kind`). Its rows don't make the planner cost the probe into an index
+/// scan, so the `OFFSET 0` fence rests on the dev measurement in METRICS.md,
+/// "On-sale page of every seller".
 fn listed_page_sql(wide: bool, cap: i64) -> String {
     let bumped = |net: &str| {
         format!(

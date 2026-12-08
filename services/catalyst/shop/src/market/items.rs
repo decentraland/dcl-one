@@ -861,7 +861,9 @@ fn build_item_winners_offers_query(
 /// (`minPrice`, `maxPrice`) is read live: those keep an item by its open
 /// order with no `available > 0`, and the offers hold no sold-out item's
 /// order. Every other consumer of the winners requires `available > 0`, so
-/// the offers decide the same members and order. Counts the read's path.
+/// the offers decide the same members and order. Counts the read's path
+/// once it has answered, as the grouped reads do: a read that fails or is
+/// cancelled is not counted.
 async fn winners_from_offers(
     conn: &mut sqlx::PgConnection,
     f: &ItemFilters,
@@ -869,32 +871,39 @@ async fn winners_from_offers(
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
 ) -> Result<(ItemWinners, bool), sqlx::Error> {
-    use super::item_offer;
+    use super::item_offer::{self, WinnersPath};
     let live = if !item_offer::reads_served() {
-        Some("off")
+        Some(WinnersPath::Off)
     } else if f.min_price.is_some() || f.max_price.is_some() {
-        Some("mana_price")
+        Some(WinnersPath::ManaPrice)
     } else {
         None
     };
-    if let Some(path) = live {
-        item_offer::count_winners_read(Some(path));
-        return Ok((read_item_winners(conn, rate, now, since).await?, false));
-    }
-    match item_offer::gate(&mut *conn, now).await? {
-        item_offer::Gate::Live(reason) => {
-            item_offer::count_winners_read(Some(&reason));
-            Ok((read_item_winners(conn, rate, now, since).await?, false))
-        }
-        item_offer::Gate::Serve { live } => {
-            item_offer::count_winners_read(None);
-            let (sql, args) = build_item_winners_offers_query(rate, now, since, &live);
-            let winners =
-                crate::db::read_scope::named("items.stored_winners", winners_of(conn, sql, args))
-                    .await?;
-            Ok((winners, true))
-        }
-    }
+    let (path, winners, stored) = match live {
+        Some(path) => (
+            path,
+            read_item_winners(conn, rate, now, since).await?,
+            false,
+        ),
+        None => match item_offer::gate(&mut *conn, now).await? {
+            item_offer::Gate::Live(reason) => (
+                WinnersPath::Live(reason),
+                read_item_winners(conn, rate, now, since).await?,
+                false,
+            ),
+            item_offer::Gate::Serve { live } => {
+                let (sql, args) = build_item_winners_offers_query(rate, now, since, &live);
+                let winners = crate::db::read_scope::named(
+                    "items.stored_winners",
+                    winners_of(conn, sql, args),
+                )
+                .await?;
+                (WinnersPath::Offers, winners, true)
+            }
+        },
+    };
+    item_offer::count_winners_read(path);
+    Ok((winners, stored))
 }
 
 /// The winners a winners' statement reads on `conn`, one array per column.

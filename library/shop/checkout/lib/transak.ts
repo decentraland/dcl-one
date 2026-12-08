@@ -4,6 +4,8 @@
 // events); @transak/transak-sdk@4.0.0 (the iframe's `{ event_id, data }` messages). decentraland-dapps: Apache-2.0,
 // Copyright Decentraland Foundation.
 
+import { formatMana, parseManaInput } from "../../model/money";
+
 /** Where the bought MANA lands: Transak's network names, which are also the wallet's. */
 export type TransakNetwork = "ethereum" | "polygon";
 
@@ -108,4 +110,15 @@ export function transakOrderReadRetry(status: number | null, failures: number, p
   if (status !== null && FINAL_READ_STATUSES.has(status)) return { kind: "stop" };
   const polls = Math.min(2 ** Math.max(1, failures), MAX_BACKOFF_POLLS);
   return { kind: "retry", delayMs: pollMs * polls };
+}
+
+/**
+ * The MANA an order bought, as the buyer receives it: grouped and floored to the cent, never rounded up ("12.341" reads
+ * "12.34", and "12.35" stays "12.35"). The amount goes through its decimal text, so a binary float can't drop a cent.
+ * Null for anything that isn't a positive finite amount.
+ */
+export function transakManaFigure(amount: number): string | null {
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const wei = parseManaInput(amount.toFixed(6));
+  return wei === null ? null : formatMana(wei, { group: true, decimals: 2 });
 }

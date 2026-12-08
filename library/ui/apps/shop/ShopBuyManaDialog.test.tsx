@@ -1,114 +1,56 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { ShopBuyManaDialog, buyManaAmount, type ShopBuyManaStep } from './ShopBuyManaDialog'
+import { ShopBuyManaDialog, type ShopBuyManaStep } from './ShopBuyManaDialog'
 
-const choose = (over: Partial<Extract<ShopBuyManaStep, { kind: 'choose' }>> = {}): ShopBuyManaStep => ({
-  kind: 'choose',
+/** A press and a release on the dialog's backdrop, outside its box (jsdom lays the box out at 0 × 0). */
+function pressBackdrop() {
+  const dialog = screen.getByRole('dialog')
+  fireEvent.pointerDown(dialog, { clientX: -10, clientY: -10 })
+  fireEvent.click(dialog, { clientX: -10, clientY: -10 })
+}
+
+const status = (over: Partial<Extract<ShopBuyManaStep, { kind: 'status' }>> = {}): ShopBuyManaStep => ({
+  kind: 'status',
+  outcome: 'pending',
   network: 'polygon',
-  amount: '',
-  onNetwork: vi.fn(),
-  onAmount: vi.fn(),
-  onContinue: vi.fn(),
   ...over
 })
 
-/** The dialog's choose step holding its own amount, as a caller does. */
-function Holding({ onContinue = vi.fn() }: { onContinue?: () => void }) {
-  const [amount, setAmount] = useState('')
-  return (
-    <ShopBuyManaDialog
-      step={{ kind: 'choose', network: 'polygon', amount, onNetwork: vi.fn(), onAmount: setAmount, onContinue }}
-      onClose={() => undefined}
-    />
-  )
-}
-
-describe('buyManaAmount', () => {
-  it('reads a positive amount, and nothing else', () => {
-    expect(buyManaAmount('50')).toBe(50)
-    expect(buyManaAmount(' 12.5 ')).toBe(12.5)
-    expect(buyManaAmount('75.50')).toBe(75.5)
-    expect(buyManaAmount('.5')).toBe(0.5)
-    expect(buyManaAmount('007')).toBe(7)
-    expect(buyManaAmount('  75  ')).toBe(75)
-    for (const text of ['', ' ', '0', '0.00', '-3', 'abc', '1e400', '1e3', '1e-9', '0x64', '1.234', '1,000', '+5', '1.', '.', '12345678', 'Infinity'])
-      expect(buyManaAmount(text)).toBeNull()
-  })
-})
-
 describe('ShopBuyManaDialog', () => {
-  describe('when choosing the network and the amount', () => {
-    it('should pick a network and a preset, and continue only with an amount', () => {
-      const step = choose()
-      const view = render(<ShopBuyManaDialog step={step} onClose={() => undefined} />)
-      expect(screen.getByRole('radio', { name: /Polygon MANA/ })).toBeChecked()
-      fireEvent.click(screen.getByRole('radio', { name: /Ethereum MANA/ }))
-      expect(step.kind === 'choose' && step.onNetwork).toHaveBeenCalledWith('ethereum')
-      expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
-      fireEvent.click(screen.getByRole('button', { name: '$100' }))
-      expect(step.kind === 'choose' && step.onAmount).toHaveBeenCalledWith('100')
-
-      const picked = choose({ amount: '100' })
-      view.rerender(<ShopBuyManaDialog step={picked} onClose={() => undefined} />)
-      expect(screen.getByRole('button', { name: '$100' })).toHaveAttribute('aria-pressed', 'true')
-      expect(screen.getByRole('textbox', { name: 'Other amount in USD' })).toHaveValue('')
-      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-      expect(picked.kind === 'choose' && picked.onContinue).toHaveBeenCalledTimes(1)
-    })
-
-    it('should keep every character typed, also when the text passes through a preset', () => {
+  describe('when it introduces buying MANA (buy-mana/introduction)', () => {
+    it('should say what MANA is and how buying it works, on the titled modal, and continue to Transak', () => {
       const onContinue = vi.fn()
-      render(<Holding onContinue={onContinue} />)
-      const field = screen.getByRole('textbox', { name: 'Other amount in USD' })
-      for (const amount of ['500', '2500', '1000']) {
-        let text = ''
-        fireEvent.change(field, { target: { value: '' } })
-        for (const key of amount) {
-          text += key
-          fireEvent.change(field, { target: { value: text } })
-          expect(field).toHaveValue(text)
-        }
-        expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
-        for (const preset of ['$50', '$100', '$250']) expect(screen.getByRole('button', { name: preset })).toHaveAttribute('aria-pressed', 'false')
-      }
-      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      render(<ShopBuyManaDialog step={{ kind: 'intro', onContinue }} onClose={() => undefined} />)
+      const dialog = screen.getByRole('dialog', { name: 'Buy MANA' })
+      expect(dialog).toHaveAttribute('data-layout', 'titled')
+      expect(screen.getByText(/MANA is Decentraland's cryptocurrency/)).toBeInTheDocument()
+      const benefits = within(screen.getByRole('list')).getAllByRole('listitem')
+      expect(benefits.map((item) => item.textContent)).toEqual([
+        'Buy with a credit or debit card',
+        'MANA is added directly to your account',
+        'Your purchase may take a few minutes'
+      ])
+      expect(screen.getByText('Payments are securely processed by Transak.')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue to Transak' }))
       expect(onContinue).toHaveBeenCalledTimes(1)
-      // A preset after typing: the field empties and the preset is pressed.
-      fireEvent.click(screen.getByRole('button', { name: '$250' }))
-      expect(field).toHaveValue('')
-      expect(screen.getByRole('button', { name: '$250' })).toHaveAttribute('aria-pressed', 'true')
-      // Typing after a preset: the field shows the text from its first character, and the preset lets go.
-      fireEvent.change(field, { target: { value: '5' } })
-      expect(field).toHaveValue('5')
-      expect(screen.getByRole('button', { name: '$250' })).toHaveAttribute('aria-pressed', 'false')
-      expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
     })
 
-    it('should say what an amount looks like when the text cannot become one, but not while the cents are coming', () => {
-      render(<Holding />)
-      const field = screen.getByRole('textbox', { name: 'Other amount in USD' })
-      fireEvent.change(field, { target: { value: '75.' } })
-      expect(screen.queryByText('Enter an amount in dollars, like 75 or 75.50.')).toBeNull()
-      expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
-      fireEvent.change(field, { target: { value: '1e3' } })
-      expect(screen.getByText('Enter an amount in dollars, like 75 or 75.50.')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
-      // A zero that can still grow says nothing; a finished one says why it can't be bought.
-      for (const text of ['0', '0.0', '.0']) {
-        fireEvent.change(field, { target: { value: text } })
-        expect(screen.queryByText(/^Enter an amount/)).toBeNull()
-      }
-      fireEvent.change(field, { target: { value: '0.00' } })
-      expect(screen.getByText('Enter an amount greater than $0.')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    it('should wait while Transak is being prepared, and say why it did not open', () => {
+      const onContinue = vi.fn()
+      render(
+        <ShopBuyManaDialog step={{ kind: 'intro', onContinue, busy: true, error: "Card purchases aren't available right now." }} onClose={() => undefined} />
+      )
+      expect(screen.getByRole('alert')).toHaveTextContent("Card purchases aren't available right now.")
+      fireEvent.click(screen.getByRole('button', { name: /Continue to Transak/ }))
+      expect(onContinue).not.toHaveBeenCalled()
     })
 
-    it('should keep a typed amount in the field and say why the widget did not open', () => {
-      render(<ShopBuyManaDialog step={choose({ amount: '75', error: 'Card purchases are not available right now.' })} onClose={() => undefined} />)
-      expect(screen.getByRole('textbox', { name: 'Other amount in USD' })).toHaveValue('75')
-      expect(screen.getByRole('alert')).toHaveTextContent('Card purchases are not available right now.')
+    it('should close on a press on the backdrop', () => {
+      const onClose = vi.fn()
+      render(<ShopBuyManaDialog step={{ kind: 'intro', onContinue: vi.fn() }} onClose={onClose} />)
+      pressBackdrop()
+      expect(onClose).toHaveBeenCalled()
     })
   })
 
@@ -119,41 +61,86 @@ describe('ShopBuyManaDialog', () => {
       expect(frame).toHaveAttribute('src', 'https://global.transak.com/?sessionId=s-1')
       expect(frame).toHaveAttribute('allow', 'camera;microphone;payment')
     })
+
+    it('should wait for Transak with no frame, saying what it waits on', () => {
+      const view = render(<ShopBuyManaDialog step={{ kind: 'widget', url: null }} onClose={() => undefined} />)
+      expect(screen.getByRole('progressbar', { name: 'Opening Transak' })).toBeInTheDocument()
+      expect(screen.queryByTitle('Transak checkout')).toBeNull()
+      view.rerender(<ShopBuyManaDialog step={{ kind: 'widget', url: null, waiting: 'Checking your order' }} onClose={() => undefined} />)
+      expect(screen.getByRole('progressbar', { name: 'Checking your order' })).toBeInTheDocument()
+    })
+
+    it('should stay open on a press on the backdrop, so a click beside the checkout does not drop the purchase', () => {
+      const onClose = vi.fn()
+      render(<ShopBuyManaDialog step={{ kind: 'widget', url: 'https://global.transak.com/?sessionId=s-1' }} onClose={onClose} />)
+      pressBackdrop()
+      expect(onClose).not.toHaveBeenCalled()
+    })
   })
 
-  describe('when the order has an outcome', () => {
-    it('should say the MANA is on its way, then that it arrived with its transaction', () => {
+  describe('when the purchase is processing (buy-mana/processing)', () => {
+    it('should show the status, the amount floored to the cent, the note and the two actions', () => {
       const onClose = vi.fn()
-      const view = render(<ShopBuyManaDialog step={{ kind: 'status', outcome: 'pending', network: 'polygon', manaAmount: 512.5 }} onClose={onClose} />)
-      expect(screen.getByRole('heading', { name: 'Your MANA is on its way' })).toBeInTheDocument()
-      expect(screen.getByRole('status')).toHaveTextContent('Transak is sending 512.5 MANA to your wallet on Polygon.')
-      view.rerender(
-        <ShopBuyManaDialog step={{ kind: 'status', outcome: 'completed', network: 'ethereum', manaAmount: 1000, txHref: 'https://etherscan.io/tx/0x1' }} onClose={onClose} />
-      )
-      expect(screen.getByRole('heading', { name: 'Your MANA arrived' })).toBeInTheDocument()
-      expect(screen.getByRole('status')).toHaveTextContent('1,000 MANA is in your wallet on Ethereum.')
-      expect(screen.getByRole('link', { name: 'View transaction' })).toHaveAttribute('href', 'https://etherscan.io/tx/0x1')
-      fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Done' }))
+      render(<ShopBuyManaDialog step={status({ manaAmount: 12.341 })} onClose={onClose} />)
+      expect(screen.getByRole('heading', { name: 'Your MANA is on its way!' })).toBeInTheDocument()
+      expect(screen.getByText(/Your purchase is being processed/)).toBeInTheDocument()
+      expect(screen.getByText('Purchase status').nextElementSibling).toHaveTextContent('Processing')
+      expect(screen.getByText('Amount').nextElementSibling).toHaveTextContent('12.34')
+      expect(screen.getByText("We'll notify you as soon as your MANA is available.")).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'View transaction details' })).toBeDisabled()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue exploring' }))
       expect(onClose).toHaveBeenCalled()
     })
 
-    it('should offer to try again after an order that ended without MANA', () => {
+    it('should leave the amount out until it is known, and link the transaction once there is one', () => {
+      render(<ShopBuyManaDialog step={status({ txHref: 'https://polygonscan.com/tx/0x1' })} onClose={() => undefined} />)
+      expect(screen.queryByText('Amount')).toBeNull()
+      expect(screen.getByRole('link', { name: 'View transaction details' })).toHaveAttribute('href', 'https://polygonscan.com/tx/0x1')
+    })
+  })
+
+  describe('when the MANA arrived (buy-mana/success-generic)', () => {
+    it('should show the amount received and lead to the balance or back to shopping', () => {
+      const onClose = vi.fn()
+      const onViewBalance = vi.fn()
+      render(<ShopBuyManaDialog step={status({ outcome: 'completed', manaAmount: 8000, onViewBalance })} onClose={onClose} />)
+      expect(screen.getByRole('heading', { name: "You're all set!" })).toBeInTheDocument()
+      expect(screen.getByText('+8,000')).toBeInTheDocument()
+      expect(screen.getByText('Your MANA has been added to your account and is ready to use.')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'View balance' }))
+      expect(onViewBalance).toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue shopping' }))
+      expect(onClose).toHaveBeenCalled()
+    })
+
+    it('should offer only Continue shopping when there is no balance to show', () => {
+      render(<ShopBuyManaDialog step={status({ outcome: 'completed', manaAmount: 8000 })} onClose={() => undefined} />)
+      expect(screen.queryByRole('button', { name: 'View balance' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Continue shopping' })).toBeInTheDocument()
+    })
+  })
+
+  describe('when the order ended without MANA, or the dialog stopped checking (not designed)', () => {
+    it('should say the payment failed, with Transak\'s reason, and offer to try again', () => {
       const onRetry = vi.fn()
-      render(<ShopBuyManaDialog step={{ kind: 'status', outcome: 'failed', network: 'polygon', reason: 'Card declined', onRetry }} onClose={() => undefined} />)
+      render(<ShopBuyManaDialog step={status({ outcome: 'failed', reason: 'Card declined', onRetry })} onClose={() => undefined} />)
       expect(screen.getByRole('heading', { name: "The payment didn't go through" })).toBeInTheDocument()
-      expect(screen.getByRole('status')).toHaveTextContent('No MANA was sent.')
-      expect(screen.getByRole('status')).toHaveTextContent('Card declined')
+      expect(screen.getByText(/No MANA was sent/)).toBeInTheDocument()
+      expect(screen.getByText('Card declined')).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       expect(onRetry).toHaveBeenCalled()
     })
 
     it('should say the MANA still arrives once it stopped checking, with no way to buy again', () => {
       const onClose = vi.fn()
-      render(<ShopBuyManaDialog step={{ kind: 'status', outcome: 'untracked', network: 'ethereum', manaAmount: 80 }} onClose={onClose} />)
+      render(<ShopBuyManaDialog step={status({ outcome: 'untracked' })} onClose={onClose} />)
       expect(screen.getByRole('heading', { name: 'We stopped checking this order' })).toBeInTheDocument()
-      expect(screen.getByRole('status')).toHaveTextContent('If Transak took your payment, 80 MANA still arrives in your wallet on Ethereum, and your balance will show it.')
+      expect(screen.getByText(/still arrives in your account/)).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
-      fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Close' }))
+      // The title bar's close and the action at the bottom both close; the action is the last.
+      const closes = screen.getAllByRole('button', { name: 'Close' })
+      expect(closes).toHaveLength(2)
+      fireEvent.click(closes[1]!)
       expect(onClose).toHaveBeenCalled()
     })
   })
