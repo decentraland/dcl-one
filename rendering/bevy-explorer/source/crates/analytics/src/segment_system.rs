@@ -94,13 +94,19 @@ fn analytics_debug(
         timer.0.set_elapsed(duration);
         cmd.reply_ok("Flush requested");
     } else {
-        cmd.reply_ok(serde_json::json!({
+        let deployment = segment.common().deployment();
+        let mut status = serde_json::json!({
             "service": "Segment", "consent": config.terms_accepted(), "queued": events.events.len(),
-            "environment": segment.common().environment, "deployment": segment.common().deployment(),
-            "unavailable": {"deployment": "Only hosted dcl.dev sessions outside local scenes have a deployment label."},
+            "environment": segment.common().environment, "deployment": deployment,
             "pointerSummaries": events.pointer_requests.iter().flatten().count(),
             "inFlight": events.in_flight.is_some(), "rejections": events.rejections
-        }).to_string());
+        });
+        if deployment.is_none() {
+            status["unavailable"] = serde_json::json!({
+                "deployment": "A deployment label requires a regular hosted dcl.dev launch and a non-local scene."
+            });
+        }
+        cmd.reply_ok(status.to_string());
     }
 }
 
@@ -250,30 +256,43 @@ const REJECTIONS_PER_LOG: u32 = 30;
 /// dev. The web engine is always a release build and one npm version serves every site, so there
 /// the page's host decides.
 pub fn environment() -> &'static str {
-    #[cfg(not(target_arch = "wasm32"))]
-    let production = !cfg!(debug_assertions) && is_production_site(common::base_domain::get());
-    #[cfg(target_arch = "wasm32")]
-    let production = page_host().is_some_and(|host| is_production_site(&host));
-    resolved_environment(DEV_BUILD, production)
+    analytics_launch(false).environment
 }
 
-fn resolved_environment(dev_build: Option<&str>, production: bool) -> &'static str {
-    if production && dev_build != Some("1") {
-        "prod"
-    } else {
-        "dev"
+struct AnalyticsLaunch {
+    environment: &'static str,
+    dcl_dev_deployment: bool,
+}
+
+fn analytics_launch(boot_local: bool) -> AnalyticsLaunch {
+    let dev_build = DEV_BUILD;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let release_domain = (!cfg!(debug_assertions)).then(common::base_domain::get);
+        resolved_launch(release_domain, false, dev_build, boot_local)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let host = page_host();
+        resolved_launch(host.as_deref(), true, dev_build, boot_local)
     }
 }
 
-/// Only `decentraland.org` itself: its subdomains (the CDN, which serves every published version
-/// and PR preview, among them) are not where players play.
-fn is_production_site(host: &str) -> bool {
-    host == "decentraland.org"
-}
-
-#[cfg(any(test, target_arch = "wasm32"))]
-fn is_dcl_dev_launch(host: Option<&str>, dev_build: Option<&str>, boot_local: bool) -> bool {
-    host == Some("dcl.dev") && dev_build != Some("1") && !boot_local
+fn resolved_launch(
+    host: Option<&str>,
+    hosted_web: bool,
+    dev_build: Option<&str>,
+    boot_local: bool,
+) -> AnalyticsLaunch {
+    let (environment, dcl_dev_deployment) = match (dev_build == Some("1"), host) {
+        (false, Some("decentraland.org")) => ("prod", false),
+        (false, Some("dcl.dev")) if hosted_web && !boot_local => ("dev", true),
+        _ => ("dev", false),
+    };
+    AnalyticsLaunch {
+        environment,
+        dcl_dev_deployment,
+    }
 }
 
 /// The host of the page running the engine, from the engine worker's own location.
@@ -541,14 +560,15 @@ impl SegmentConfig {
         campaign_anon_user_id: Option<String>,
         boot_local: bool,
     ) -> Self {
-        let mut common =
-            SegmentEventCommonExplorerFields::new(session_id, version, campaign_anon_user_id);
+        let launch = analytics_launch(boot_local);
+        let mut common = SegmentEventCommonExplorerFields::with_environment(
+            session_id,
+            version,
+            campaign_anon_user_id,
+            launch.environment,
+        );
         common.is_local_scene = boot_local;
-        #[cfg(target_arch = "wasm32")]
-        {
-            common.dcl_dev_deployment =
-                is_dcl_dev_launch(page_host().as_deref(), DEV_BUILD, boot_local);
-        }
+        common.dcl_dev_deployment = launch.dcl_dev_deployment;
         Self {
             user_id,
             common,
@@ -955,7 +975,7 @@ pub(crate) mod tests {
                 (|mut metrics: ResMut<SegmentMetricsEvents>, config: Res<SegmentConfig>| {
                     first_move(&mut metrics, config.common());
                 })
-                // Producers do not order themselves against the local-scene reader.
+                // Force the stale order if the local-scene reader moves back to Update.
                 .before(mark_local_scene),
             );
 
@@ -1086,43 +1106,55 @@ pub(crate) mod tests {
     // an unset CI variable leaves a release build prod.
     #[test]
     fn a_dev_build_is_dev_everywhere() {
-        assert_eq!(resolved_environment(Some("1"), true), "dev");
-        assert_eq!(resolved_environment(Some(""), true), "prod");
-        assert_eq!(resolved_environment(Some("0"), true), "prod");
-        assert_eq!(resolved_environment(None, true), "prod");
-        assert_eq!(resolved_environment(None, false), "dev");
+        for hosted_web in [true, false] {
+            let launch = resolved_launch(Some("decentraland.org"), hosted_web, Some("1"), false);
+            assert_eq!(launch.environment, "dev");
+            assert!(!launch.dcl_dev_deployment);
+
+            for dev_build in [None, Some(""), Some("0")] {
+                let launch =
+                    resolved_launch(Some("decentraland.org"), hosted_web, dev_build, false);
+                assert_eq!(launch.environment, "prod");
+                assert!(!launch.dcl_dev_deployment);
+            }
+        }
     }
 
     #[test]
     fn dcl_dev_launch_requires_the_exact_host_and_a_regular_web_launch() {
-        assert!(is_dcl_dev_launch(Some("dcl.dev"), None, false));
-        assert!(is_dcl_dev_launch(Some("dcl.dev"), Some("0"), false));
-        assert!(is_dcl_dev_launch(Some("dcl.dev"), Some(""), false));
-        assert!(!is_dcl_dev_launch(Some("dcl.dev"), Some("1"), false));
-        assert!(!is_dcl_dev_launch(Some("dcl.dev"), None, true));
+        for (hosted_web, dev_build, boot_local, eligible) in [
+            (true, None, false, true),
+            (true, Some("0"), false, true),
+            (true, Some(""), false, true),
+            (true, Some("1"), false, false),
+            (true, None, true, false),
+            (false, None, false, false),
+        ] {
+            let launch = resolved_launch(Some("dcl.dev"), hosted_web, dev_build, boot_local);
+            assert_eq!(launch.environment, "dev");
+            assert_eq!(launch.dcl_dev_deployment, eligible);
+        }
+    }
+
+    #[test]
+    fn other_hosts_are_unlabelled_dev_launches() {
         for host in [
             None,
             Some("localhost"),
             Some("127.0.0.1"),
-            Some("decentraland.org"),
+            Some("play.decentraland.org"),
+            Some("play.decentraland.zone"),
+            Some("decentraland.org.example.com"),
             Some("preview.dcl.dev"),
             Some("dcl.dev.example.org"),
             Some("abgen-cdn.decentraland.org"),
         ] {
-            assert!(!is_dcl_dev_launch(host, None, false));
+            for hosted_web in [true, false] {
+                let launch = resolved_launch(host, hosted_web, None, false);
+                assert_eq!(launch.environment, "dev", "{host:?}");
+                assert!(!launch.dcl_dev_deployment, "{host:?}");
+            }
         }
-    }
-
-    // Only Decentraland's production site is prod: the page's host on the web, the resolved base
-    // domain natively.
-    #[test]
-    fn only_the_production_site_is_prod() {
-        assert!(is_production_site("decentraland.org"));
-        assert!(!is_production_site("play.decentraland.org"));
-        assert!(!is_production_site("play.decentraland.zone"));
-        assert!(!is_production_site("localhost"));
-        assert!(!is_production_site("decentraland.org.example.com"));
-        assert!(!is_production_site("cdn.decentraland.org"));
     }
 
     // A batch Segment refused is dropped, and the next one is not held behind it.

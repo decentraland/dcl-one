@@ -110,6 +110,20 @@ pub struct SegmentEventCommonExplorerFields {
 
 impl SegmentEventCommonExplorerFields {
     pub fn new(session_id: String, version: String, campaign_anon_user_id: Option<String>) -> Self {
+        Self::with_environment(
+            session_id,
+            version,
+            campaign_anon_user_id,
+            crate::segment_system::environment(),
+        )
+    }
+
+    pub(crate) fn with_environment(
+        session_id: String,
+        version: String,
+        campaign_anon_user_id: Option<String>,
+        environment: &str,
+    ) -> Self {
         let dcl_renderer_type = format!("dao-bevy-{PLATFORM}");
 
         Self {
@@ -122,7 +136,7 @@ impl SegmentEventCommonExplorerFields {
             dcl_renderer_type,
             session_id,
             renderer_version: version,
-            environment: crate::segment_system::environment().to_owned(),
+            environment: environment.to_owned(),
             dcl_dev_deployment: false,
             campaign_anon_user_id,
             is_local_scene: false,
@@ -137,8 +151,7 @@ impl SegmentEventCommonExplorerFields {
     }
 
     pub(crate) fn deployment(&self) -> Option<&'static str> {
-        (self.dcl_dev_deployment && !self.is_local_scene && self.environment == "dev")
-            .then_some("dcl_dev")
+        (self.dcl_dev_deployment && !self.is_local_scene).then_some("dcl_dev")
     }
 }
 
