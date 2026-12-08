@@ -2,6 +2,7 @@ import type { ViteDevServer } from 'vite'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
 import { serveConsumerPage } from './consumer-page.helpers'
+import { HARNESS_START_TIMEOUT } from './harness-timeout'
 
 let server: ViteDevServer
 let disruptions: string[] = []
@@ -26,17 +27,8 @@ beforeAll(async () => {
     'test/consumer/events-cards-browser.tsx',
     '<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#21102f}main{margin:0 auto;padding:0 32px;max-width:1280px}[data-day],[data-live-day],[data-live-small]{width:300px}[data-calendar]{width:360px}</style>'
   ))
-  session = await openSession(
-    await findBrowser([
-      process.env.BROWSER_PATH,
-      process.env.CHROME_PATH,
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      '/usr/bin/google-chrome',
-      '/usr/bin/chromium',
-      '/usr/bin/chromium-browser'
-    ])
-  )
-}, 30_000)
+  session = await openSession(await findBrowser())
+}, HARNESS_START_TIMEOUT)
 
 afterAll(async () => {
   try {
@@ -114,6 +106,34 @@ describe('when Events cards reveal their controls', () => {
       expect(after.width).toBeCloseTo(before.width, 1)
       expect(after.height).toBeCloseTo(before.height, 1)
       expect(sectionAfter.y - after.y).toBeCloseTo(sectionBefore.y - before.y, 1)
+    }
+  )
+  // The design's open text block (160px, centred) leaves 13.5px under JUMP IN with the 24px phone time
+  // tag and 12.5px with the 26px desktop one; at 390px the row is open without hover.
+  it.each([
+    { width: 390, hovered: false, title: 9.5, bottom: 13.5 },
+    { width: 1440, hovered: true, title: 8.5, bottom: 12.5 }
+  ])(
+    'should keep JUMP IN $bottom px above the Live Now card edge at $width px',
+    async ({ width, hovered, title, bottom }) => {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 1000,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+      await evaluate(`scrollTo(0,0);document.activeElement?.blur()`)
+      if (hovered) await hover(LIVE_NOW_CARD)
+      const inset = await evaluate<{ title: number; bottom: number }>(`(() => {
+        const card = document.querySelector(${JSON.stringify(LIVE_NOW_CARD)})
+        const box = el => el.getBoundingClientRect()
+        return {
+          title: box(card.querySelector('h3')).top - box(card.querySelector('[class*="body"]')).top,
+          bottom: box(card).bottom - box(card.querySelector('a[href^="/play"]')).bottom
+        }
+      })()`)
+      expect(inset.title).toBeCloseTo(title, 1)
+      expect(inset.bottom).toBeCloseTo(bottom, 1)
     }
   )
   it.each([390, 1024, 1440, 1920, 2560, 3200])(

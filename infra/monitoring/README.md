@@ -85,10 +85,12 @@ statements under a bound of the time the request has left, clamped between
 `dcl_read_statements_cancelled_total{route, statement, reason}` counts those
 with at least one statement cancelled (SQLSTATE 57014: the bound ran out, or
 a server-side cancel), or answered with another request's cut read
-(`reason="shared"`: it waited on a cached read that request led), once
-each, under the first cut's statement. A shared request answered the
-bound's 503 too, so the ratio counts it; `reason="statement_bound"` alone
-counts the requests whose own statement was cut.
+(`reason="shared"`: it waited on a cached read that request led, and that
+read met a cut), once each, under the statement of the request's first cut,
+which for a shared request is the cut its read met. A shared request
+answered the bound's 503 too, so the ratio counts it;
+`reason="statement_bound"` alone counts the requests whose own statement was
+cut.
 `CatalystReadStatementsCut` warns when more than 5 % of a route's read
 requests in 5 minutes were cut, with at least 20 read requests in those 5
 minutes, and that condition holds for 5 minutes. The hold counts from the

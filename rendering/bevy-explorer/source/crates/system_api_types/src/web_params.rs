@@ -89,7 +89,8 @@ fn delivery(field: &str) -> Delivery {
         | "autopilot_walk_to"
         | "autopilot_avatars"
         | "bounds"
-        | "ff" => Launch,
+        | "ff"
+        | "referrer" => Launch,
         "editor" | "hold_world" | "session_id" | "campaign_anon_user_id" | "bundled_portables" => {
             Host
         }

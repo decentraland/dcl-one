@@ -111,6 +111,7 @@ pub fn apply_client(
         // seed the analytics common fields (lib.rs SegmentConfig)
         session_id: _,
         campaign_anon_user_id: _,
+        referrer,
         imposter_source,
         bevy_variants,
         gpu_bytes_per_frame,
@@ -133,6 +134,10 @@ pub fn apply_client(
     });
 
     app.insert_resource(EditorMode(*editor));
+
+    app.insert_resource(system_ui::referral::LaunchReferrer::from_option(
+        referrer.as_deref(),
+    ));
 
     // preview mode refuses realm changes, so nothing could ever release the hold
     if *hold_world && !launch.preview {
