@@ -31,6 +31,8 @@ beforeAll(async () => {
       '/usr/bin/chromium-browser'
     ])
   )
+  // A page in the background holds no focus, and a focused field there matches no :focus-visible.
+  await session.send('Emulation.setFocusEmulationEnabled', { enabled: true })
   await session.navigate(server.resolvedUrls!.local[0]!)
   await evaluate(`(async () => {
     for (let i = 0; i < 120 && !document.querySelector('[role=searchbox]'); i++)
@@ -63,8 +65,8 @@ function measure(size: string) {
     const field = document.querySelector('[aria-label="Search ${size}"]')
     const box = field.closest('label').parentElement
     const r = box.getBoundingClientRect()
-    const icon = box.querySelector('[aria-hidden="true"]').getBoundingClientRect()
-    const clear = box.querySelector('button').getBoundingClientRect()
+    const icon = box.querySelector('[aria-hidden="true"] svg').getBoundingClientRect()
+    const clear = box.querySelector('button svg').getBoundingClientRect()
     const style = getComputedStyle(box)
     return {
       height: r.height,
@@ -125,4 +127,16 @@ describe("when the semi-transparent SearchBar takes Figma's sizes", () => {
       expect(box.stroke).toMatch(/rgb\(252, 252, 252\) 0px 0px 0px 1\.5px inset/)
     }
   )
+
+  it('should ring a filled field that takes focus, which its stroke alone does not tell apart', async () => {
+    const ring = () =>
+      evaluate<string>(`(() => {
+        const box = document.querySelector('[aria-label="Search md"]').closest('label').parentElement
+        const style = getComputedStyle(box)
+        return style.outlineStyle === 'none' ? 'none' : style.outlineStyle + ' ' + style.outlineWidth
+      })()`)
+    expect(await ring()).toBe('none')
+    await evaluate(`document.querySelector('[aria-label="Search md"]').focus()`)
+    expect(await ring()).toBe('solid 2px')
+  })
 })

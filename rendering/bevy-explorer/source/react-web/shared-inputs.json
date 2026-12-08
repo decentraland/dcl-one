@@ -20458,11 +20458,11 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.module.css",
-      "sha256": "ca5be25d5c8ac0d072fedb536b027ca7f29b8c2635ed1997bfd64aaca135c161"
+      "sha256": "d7485574d3629a5d909e53def87bef43ddca7558a3e0d4918c59a63ad968d2de"
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
-      "sha256": "244981e2a1cefab7b3e82310072be7d613e89072af9928e2a47191e7928143a4"
+      "sha256": "c1f57dec9135fb7d7c554035bbb300ca2deee7b51f32d76211dd7450dad86504"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",

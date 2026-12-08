@@ -124,7 +124,11 @@ export function SearchBar({
   // A label may hold no control but its own, so the clear button sits beside the label that focuses the input.
   if (semi)
     return (
-      <div className={[styles.semi, className].filter(Boolean).join(' ')} data-size={fieldSize}>
+      <div
+        className={[styles.semi, className].filter(Boolean).join(' ')}
+        data-size={fieldSize}
+        data-filled={value ? '' : undefined}
+      >
         <label className={styles.semiField}>
           {leadingVisual}
           {control}

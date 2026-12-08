@@ -242,6 +242,16 @@ describe('when a SearchBar takes the semiTransparent appearance', () => {
     expect(outer).toHaveBeenCalledWith('Escape')
   })
 
+  it('should mark itself filled from its value, with or without a clear handler', () => {
+    const { rerender } = render(
+      <SearchBar appearance="semiTransparent" label="Search" value="plaza" onValueChange={() => {}} />
+    )
+    const box = () => screen.getByRole('textbox', { name: 'Search' }).closest('label')!.parentElement!
+    expect(box()).toHaveAttribute('data-filled')
+    rerender(<SearchBar appearance="semiTransparent" label="Search" value="" onValueChange={() => {}} />)
+    expect(box()).not.toHaveAttribute('data-filled')
+  })
+
   it('should keep its clear button out of the label, which may hold only the field', () => {
     render(<SemiTransparent initial="plaza" />)
     expect(screen.getByRole('button', { name: 'Clear search' }).closest('label')).toBeNull()
