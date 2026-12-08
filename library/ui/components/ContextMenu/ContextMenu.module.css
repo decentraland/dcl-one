@@ -127,6 +127,13 @@
 .item:active {
   background: rgba(255, 255, 255, 0.05);
 }
+/* A row that cannot be chosen, dimmed as the Dropdown's disabled option, with no hover or press. */
+.item:disabled,
+.item[aria-disabled='true'] {
+  background: none;
+  cursor: not-allowed;
+  opacity: 0.4;
+}
 .icon {
   flex: none;
   display: flex;
@@ -206,6 +213,8 @@
 .kebabPortal {
   margin-top: var(--dcl-space-4);
   z-index: 1;
+  /* Set by the KebabMenu when the menu would cross the viewport's left edge. */
+  transform: translateX(var(--menu-shift, 0px));
 }
 .kebabMenu {
   position: absolute;
