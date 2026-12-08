@@ -1,9 +1,9 @@
 //! A bounded TTL memo with single-flight fetches: concurrent misses on one key
 //! elect a leader and park the rest on a [`Notify`]; the leader always wakes
 //! them, including when its task is cancelled mid-fetch (`LeaderGuard`), so a
-//! dropped caller can never strand the others. Waiters park with a short
-//! re-check bound as well, so a wakeup that lands before a waiter registers
-//! costs one extra loop rather than the whole request.
+//! dropped caller can never strand the others. A waiter subscribes to that
+//! wake under the slot's lock, so it cannot miss it; it also parks with a
+//! short re-check bound, as a backstop.
 //!
 //! Only a value is kept. A failed fetch is its caller's alone, and its
 //! waiters fetch again one after another; the `_shared` forms
@@ -52,9 +52,10 @@ impl<V> Slot<V> {
     }
 }
 
-/// One leader's fetch of a key: its waiters park on `notify`.
+/// One leader's fetch of a key: its waiters park on `notify`, each
+/// subscribed under the slot's lock ([`Decision::Wait`]).
 struct InFlight {
-    notify: Notify,
+    notify: Arc<Notify>,
     /// A sharing leader's failure, set before the flight leaves its slot: a
     /// waiter that has seen its flight gone (under the slot's lock) and then
     /// reads this finds it.
@@ -64,7 +65,7 @@ struct InFlight {
 impl InFlight {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            notify: Notify::new(),
+            notify: Arc::new(Notify::new()),
             failure: OnceLock::new(),
         })
     }
@@ -96,7 +97,11 @@ impl<E: Clone + Send + Sync + 'static> Sharing<E> {
 
 enum Decision<V> {
     Hit(V),
-    Wait(Arc<InFlight>),
+    /// Wait on the slot's flight, with the wake it was subscribed to under
+    /// the slot's lock: a leader clears the slot under that lock and only
+    /// then wakes its waiters, so a waiter that decided to wait before the
+    /// clear cannot miss the wake, however late it parks.
+    Wait(Arc<InFlight>, tokio::sync::futures::OwnedNotified),
     Lead(Arc<InFlight>),
     /// The flight this caller waited on is no longer the slot's.
     Ended(Arc<InFlight>),
@@ -122,6 +127,12 @@ where
     pause: std::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     #[cfg(test)]
     paused: Notify,
+    /// Holds a waiter between deciding to wait and parking: where a wake that
+    /// lands before the waiter subscribes would be missed.
+    #[cfg(test)]
+    wait_pause: std::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    #[cfg(test)]
+    wait_paused: Notify,
 }
 
 struct LeaderGuard<'a, K, V>
@@ -173,6 +184,10 @@ where
             pause: Default::default(),
             #[cfg(test)]
             paused: Notify::new(),
+            #[cfg(test)]
+            wait_pause: Default::default(),
+            #[cfg(test)]
+            wait_paused: Notify::new(),
         }
     }
 
@@ -413,8 +428,8 @@ where
                         return Err(error);
                     }
                 }
-                Decision::Wait(flight) => {
-                    let _ = tokio::time::timeout(WAIT_RECHECK, flight.notify.notified()).await;
+                Decision::Wait(flight, woken) => {
+                    self.park(woken).await;
                     joined = Some(flight);
                 }
                 Decision::Lead(flight) => {
@@ -464,9 +479,9 @@ where
                         return Err(error);
                     }
                 }
-                Decision::Wait(flight) => {
+                Decision::Wait(flight, woken) => {
                     *held = None;
-                    let _ = tokio::time::timeout(WAIT_RECHECK, flight.notify.notified()).await;
+                    self.park(woken).await;
                     joined = Some(flight);
                 }
                 Decision::Start => return Ok(None),
@@ -522,7 +537,7 @@ where
             return Decision::Ended(joined.clone());
         }
         if let Some(flight) = entry.flight.as_ref() {
-            Decision::Wait(flight.clone())
+            Decision::Wait(flight.clone(), flight.notify.clone().notified_owned())
         } else if can_lead {
             let flight = InFlight::new();
             entry.flight = Some(flight.clone());
@@ -600,11 +615,27 @@ where
         self.make_room(0);
     }
 
+    /// Waits for the wake a waiter subscribed to in [`Self::decide`], at most
+    /// [`WAIT_RECHECK`] before it decides again.
+    async fn park(&self, woken: tokio::sync::futures::OwnedNotified) {
+        #[cfg(test)]
+        Self::pause_at(&self.wait_pause, &self.wait_paused).await;
+        let _ = tokio::time::timeout(WAIT_RECHECK, woken).await;
+    }
+
     #[cfg(test)]
     async fn pause_point(&self) {
-        let pause = self.pause.lock().unwrap().clone();
+        Self::pause_at(&self.pause, &self.paused).await;
+    }
+
+    #[cfg(test)]
+    async fn pause_at(
+        pause: &std::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+        paused: &Notify,
+    ) {
+        let pause = pause.lock().unwrap().clone();
         if let Some(pause) = pause {
-            self.paused.notify_one();
+            paused.notify_one();
             let _ = pause.acquire().await;
         }
     }
@@ -1710,6 +1741,68 @@ mod tests {
             Err("first")
         );
         successor.abort();
+    }
+
+    /// A waiter held between deciding to wait and parking, while its leader
+    /// fails, clears the slot and wakes its waiters, still takes that wake at
+    /// once: it subscribed under the slot's lock. Subscribed as it parked, it
+    /// would miss it and sleep the whole [`WAIT_RECHECK`] first. Paused time
+    /// makes the two exactly 0 and 250 ms.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_waiter_held_before_it_parks_takes_its_leaders_wake() {
+        for holding in [false, true] {
+            let map: Arc<TtlMap<&'static str, u32>> =
+                Arc::new(TtlMap::new(Duration::from_secs(60)));
+            let gate = Arc::new(Gate::default());
+            let leader = {
+                let (map, gate) = (map.clone(), gate.clone());
+                let fetch = move || async move {
+                    gate.pass().await;
+                    Err::<u32, &str>("down")
+                };
+                tokio::spawn(async move {
+                    if holding {
+                        map.get_or_fetch_holding_shared("k", &mut Some(()), async |_: &mut ()| {
+                            fetch().await
+                        })
+                        .await
+                    } else {
+                        map.get_or_fetch_shared("k", fetch).await.map(Some)
+                    }
+                })
+            };
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let pause = Arc::new(tokio::sync::Semaphore::new(0));
+            *map.wait_pause.lock().unwrap() = Some(pause.clone());
+            let waiter = {
+                let map = map.clone();
+                tokio::spawn(async move {
+                    if holding {
+                        map.get_or_fetch_holding_shared("k", &mut Some(()), async |_: &mut ()| {
+                            Ok::<u32, &str>(1)
+                        })
+                        .await
+                    } else {
+                        map.get_or_fetch_shared("k", || async { Ok::<u32, &str>(1) })
+                            .await
+                            .map(Some)
+                    }
+                })
+            };
+            map.wait_paused.notified().await;
+            gate.open();
+            assert_eq!(leader.await.unwrap(), Err("down"));
+            *map.wait_pause.lock().unwrap() = None;
+            pause.close();
+            let parked = Instant::now();
+            assert_eq!(waiter.await.unwrap(), Err("down"), "holding={holding}");
+            assert_eq!(
+                parked.elapsed(),
+                Duration::ZERO,
+                "woken by its leader, not by the recheck (holding={holding})"
+            );
+            assert_eq!(gate.reads(), 1);
+        }
     }
 
     #[tokio::test(start_paused = true)]
