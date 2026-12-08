@@ -594,14 +594,18 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         ci = CREATOR_HUB.read_text()
         push_patterns = re.findall(r"^      - '([^']+)'$", ci, re.M)
         selection = json.loads((WORKFLOW.parents[2] / 'apps/creator-hub/e2e-selection.json').read_text())['creator-hub']
+
         def selected(path):
             return any(fnmatch.fnmatch(path, pattern) for pattern in selection)
-        shared_filter = {'library/ui/components/Tooltip/**', 'library/ui/package.json'}
+
+        roots = ['assets', 'components', 'foundations', 'hooks', 'apps/shop', 'apps/sites']
+        files = ['index.ts', 'css-modules.d.ts', 'text-styles.ts', 'content.helpers.ts', 'link.helpers.ts', 'package.json']
+        shared_filter = {f'library/ui/{root}/**' for root in roots} | {f'library/ui/{file}' for file in files}
+
         def ui_paths(paths):
             return {path for path in paths if path.startswith('library/ui/')}
 
-        # creatorHub.ts is the renderer's @dcl/one-ui entry (renderer/tsconfig.library.json) while it exists.
-        renderer_filter = shared_filter | {'library/ui/vite-assets.ts', 'library/ui/apps/creatorHub.ts'}
+        renderer_filter = shared_filter | {'library/ui/apps/creatorHub.ts'}
         self.assertEqual(ui_paths(push_patterns), renderer_filter)
         for path in ['library/ui/apps/creatorHub.ts', 'library/ui/index.ts', 'library/ui/components/Button/Button.tsx',
                      'library/ui/components/Modal/ModalPortalContext.ts', 'library/ui/foundations/foundations.css',
@@ -610,8 +614,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(any(fnmatch.fnmatch(path, pattern) for pattern in push_patterns))
                 self.assertTrue(selected(path))
-        for unrelated in ['docs/ui-components.md', 'library/ui/components/Button/Button.tsx',
-                          'library/ui/index.ts', 'library/ui/pnpm-lock.yaml']:
+        for unrelated in ['docs/ui-components.md', 'library/ui/gallery/README.md',
+                          'library/ui/apps/creatorHub.test.ts', 'library/ui/pnpm-lock.yaml']:
             self.assertFalse(selected(unrelated), unrelated)
 
         for workflow in ['build', 'e2e']:
@@ -620,17 +624,13 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             self.assertEqual(set(cached), renderer_filter if workflow == 'build' else shared_filter, workflow)
             for shared_config in ['tsconfig.one-ui.json', 'pnpm-workspace.yaml']:
                 self.assertIn(f"'apps/creator-hub/{shared_config}'", source)
-        # The inspector bundles the Creator Hub atoms through the `@atoms` alias in build.js.
         atoms = 'apps/creator-hub/packages/creator-hub/renderer/src/atoms'
         self.assertIn(f"'{atoms}/**'", CREATOR_HUB.with_name('creator-hub-e2e.yml').read_text())
         for workflow in ['inspector', 'desktop']:
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
             version_paths = re.search(r'change_path: "([^"]+)"', source)[1].split()
-            # A version counts only the shared UI its published bundle imports today, so a Sites or Shop
-            # change does not release the Inspector or the desktop app.
             imported = {'library/ui/components/Tooltip', 'library/ui/package.json'}
             if workflow == 'inspector':
-                # build.js resolves the bare `@dcl/one-ui` to the foundations (icons, tokens, fonts).
                 imported |= {'library/ui/foundations'}
             if workflow == 'desktop':
                 imported |= {'library/ui/apps/creatorHub.ts', 'library/ui/components/ParcelAtlas'}

@@ -132,13 +132,18 @@ class SelectionTest(unittest.TestCase):
                 got = resolve(path)
                 self.assertEqual((got.creator_hub, got.offline), (True, True))
 
-    def test_library_files_the_renderer_never_reaches_are_not_creator_hub_changes(self):
+    def test_library_files_neither_bundle_reaches_require_no_e2e(self):
         for path in ('library/shop/checkout/chain/metatx.ts', 'library/shop/checkout/chain/contracts.ts',
                      'library/shop/cart/splitPlan.ts', 'library/shop/model/purchase.ts',
                      'library/web-core/catalyst/backpack.ts', 'library/web-core/auth/identity.ts',
                      'library/ui/components/Button/Button.tsx'):
             with self.subTest(path=path):
-                self.assertFalse(resolve(path).creator_hub)
+                got = resolve(path)
+                self.assertEqual((got.creator_hub, got.inspector, got.offline, got.live), (True, set(), False, False))
+
+    def test_the_ui_foundations_the_inspector_bundles_require_its_suite(self):
+        got = resolve('library/ui/foundations/index.ts')
+        self.assertEqual((got.inspector, got.offline), (ci.ALL, True))
 
     def test_what_the_live_specs_run_on_requires_the_live_suite(self):
         for path in ('apps/creator-hub/patches/@dcl__sdk-commands@7.29.0.patch', CH + 'playwright.config.ts',
