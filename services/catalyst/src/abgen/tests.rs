@@ -1116,7 +1116,8 @@ async fn a_converted_result_is_published_with_its_files() {
 }
 
 /// An entity denied after its files were placed and before its manifest is
-/// written is not published: the denylist is asked again right before.
+/// written is not published: the denylist is asked again right before, and
+/// the shared bundle it placed, which no row will list, is retired again.
 #[tokio::test]
 async fn a_result_denied_during_its_publication_is_not_published() {
     let Some(pool) = scratch_pool(4).await else {
@@ -1158,8 +1159,16 @@ async fn a_result_denied_during_its_publication_is_not_published() {
         )
         .await;
     assert!(
-        published.contains("v1/assets/c_mac"),
-        "its files were published"
+        !published.contains("v1/assets/c_mac"),
+        "the bundle it placed is retired again"
+    );
+    assert!(
+        published
+            .recorded("v1/assets/c_mac")
+            .await
+            .unwrap()
+            .is_none(),
+        "and its row"
     );
     assert!(!stored(&pool, &key).await);
 }
