@@ -1,8 +1,9 @@
 //! A collection pass over more than [`UNLINK_BATCH`] files, stepped one lock hold at a time: a
 //! writer's shared store lock is let go once the pass is trying for the exclusive side, and asked
-//! for again once a hold has it, so it is granted when that hold commits. An unlink here takes a
-//! millisecond, so a hold lasts long enough to be seen. A hold also ends after
-//! [`super::UNLINK_HOLD`], so on a slow disk it unlinks fewer.
+//! for again once a hold has it, so it is granted when that hold commits. A lock on the pin
+//! table, which a hold reads under the store lock, keeps each hold open until that writer has
+//! queued. An unlink here takes a millisecond. A hold also ends after [`super::UNLINK_HOLD`], so
+//! on a slow disk it unlinks fewer.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,7 +12,7 @@ use bytes::Bytes;
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::task::JoinHandle;
 
-use super::handoff::{HandoffPins, PIN_WAIT, Served};
+use super::handoff::{BODY_PIN_WAIT, HandoffPins, PIN_WAIT, Served};
 use super::{
     GcOptions, GcReport, STORE_LOCK_KEY, UNLINK_BATCH, collect, exclusive_store_lock_tries,
     lock_store_shared,
@@ -41,6 +42,21 @@ fn gate(pool: &PgPool) -> JoinHandle<Transaction<'static, Postgres>> {
         lock_store_shared(&mut tx).await.unwrap();
         tx
     })
+}
+
+/// A lock on the pin table, which every hold reads under the store lock: a hold that takes the
+/// store lock meanwhile stays open until this transaction ends.
+async fn pause_holds(pool: &PgPool) -> Transaction<'static, Postgres> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL idle_in_transaction_session_timeout = 0")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("LOCK TABLE ops.blob_handoff_pins IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
 }
 
 /// Requests of `mode` on the store lock in this database, granted or waiting.
@@ -111,6 +127,7 @@ async fn step_holds(
 ) -> (Vec<usize>, Transaction<'static, Postgres>) {
     let mut left = Vec::new();
     while until_trying(&rig.pool, pass).await {
+        let paused = pause_holds(&rig.pool).await;
         held.commit().await.unwrap();
         assert!(
             until_holding(&rig.pool, pass).await,
@@ -119,6 +136,7 @@ async fn step_holds(
         let next = gate(&rig.pool);
         // Granted once the hold commits; the pass's next try finds it held.
         assert!(until_queued(&rig.pool, &next).await);
+        paused.rollback().await.unwrap();
         held = tokio::time::timeout(STEP, next).await.unwrap().unwrap();
         left.push(stored(&rig.storage, &rig.keys).await);
     }
@@ -255,7 +273,8 @@ async fn a_stream_pin_is_not_queued_behind_a_pass_and_holds_its_blob_against_it(
     let Ok(Served::Body(body)) = served else {
         panic!("the pin was not taken");
     };
-    assert!(waited < PIN_WAIT, "the pin waited {waited:?}");
+    // Queued behind the pass it would wait out its budget and fail.
+    assert!(waited < BODY_PIN_WAIT, "the pin waited {waited:?}");
     assert_eq!(pins.streaming(), 1);
     assert_eq!(stored(&rig.storage, &keys).await, ORPHANS, "no hold ran");
 

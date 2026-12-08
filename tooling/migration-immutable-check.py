@@ -7,9 +7,11 @@ schemas/migrations/ with the working tree and fails listing each one that is mod
 gone (a renamed step is gone). Steps the base does not have pass.
 
 The base is the merge base of HEAD with a ref: --base, else MIGRATION_BASE, else
-origin/main. The checkout needs that ref and the history down to the merge base
-(actions/checkout with fetch-depth: 0). A base that cannot be resolved is an error, or a
-notice and a pass with --allow-missing-base.
+origin/main. CI (structure.yml) sets MIGRATION_BASE to the pull request's base commit, so
+there a step the pull request's base already has is held; locally, without MIGRATION_BASE,
+one the merge base with origin/main has. The checkout needs that ref and the history down
+to the merge base (actions/checkout with fetch-depth: 0). A base that cannot be resolved
+is an error, or a notice and a pass with --allow-missing-base.
 
   tooling/migration-immutable-check.py                        check against origin/main
   tooling/migration-immutable-check.py --base <ref>           check against another ref

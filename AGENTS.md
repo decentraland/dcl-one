@@ -69,7 +69,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
   V8/Deno build, packaging or CI inputs, apply the
   [scene sandbox review checks](rendering/bevy-explorer/docs/guidelines/security.md#reviewing-the-scene-sandbox).
 - Never reset an existing database to fit a changed schema.
-- Never edit or delete a step under `schemas/migrations/` that the merge base with `origin/main` has; add a new one. `tooling/migration-immutable-check.py` fails on a step that is edited or gone.
+- Never edit or delete a step under `schemas/migrations/` that the pull request's base already has (in CI), or the merge base with `origin/main` (locally); add a new one. `tooling/migration-immutable-check.py` fails on a step that is edited or gone.
 
 ## Code structure
 
