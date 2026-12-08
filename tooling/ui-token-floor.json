@@ -577,7 +577,7 @@
   },
   "library/ui/apps/sites/profile/collectibles.module.css": {
     "primitives": 0,
-    "tokens": 40
+    "tokens": 36
   },
   "library/ui/apps/sites/social/CommunityDetail.module.css": {
     "primitives": 0,

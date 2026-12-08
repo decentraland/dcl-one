@@ -15,6 +15,7 @@ import {
   NavCreditsBalance,
   NavMenuItem,
   NavArrow,
+  TextArrow,
   NavMenuTab,
   NavNotificationsButton,
   NavProfileButton,
@@ -911,6 +912,32 @@ export const navigationEntries: GalleryEntry[] = [
         render: () => <NavArrowExample />
       }
     ]
+  },
+  {
+    name: 'TextArrow',
+    group: 'Navigation',
+    summary: 'A text link with a chevron: a section\'s "See all" or a page\'s "Back".',
+    components: ['TextArrow'],
+    examples: (['desktop', 'mobile', 'responsive'] as const).map((viewport) => ({
+      id: viewport,
+      title: viewport === 'desktop' ? 'Desktop' : viewport === 'mobile' ? 'Mobile' : 'Responsive',
+      note:
+        viewport === 'desktop'
+          ? 'Hover a link to see its hover state.'
+          : viewport === 'mobile'
+            ? 'The mobile link is taller and has no hover state.'
+            : 'The mobile height below 768px and the desktop one from 768px up: change the canvas width to see it.',
+      render: () => (
+        <div className={layout.stack}>
+          {(['sm', 'lg'] as const).map((size) => (
+            <div key={size} className={layout.row}>
+              <TextArrow href="#" label="See all" size={size} viewport={viewport} />
+              <TextArrow href="#" label="Back" arrow="start" size={size} viewport={viewport} />
+            </div>
+          ))}
+        </div>
+      )
+    }))
   },
   {
     name: 'Pager',

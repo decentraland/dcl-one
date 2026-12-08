@@ -197,6 +197,8 @@ export { RarityTag } from './components/RarityTag/RarityTag'
 export type { RarityTagProps, RarityTagRarity } from './components/RarityTag/RarityTag'
 export { Tag } from './components/Tag/Tag'
 export type { TagProps, TagTone, TagVariant } from './components/Tag/Tag'
+export { TextArrow } from './components/TextArrow/TextArrow'
+export type { TextArrowProps } from './components/TextArrow/TextArrow'
 
 export { FriendCTA } from './components/FriendCTA/FriendCTA'
 export type {
