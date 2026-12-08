@@ -8,7 +8,7 @@ use common::{
         PrimaryCamera, CAMERA_CURSOR_LOCK,
     },
 };
-use input_manager::{InputManager, InputPriority};
+use input_manager::{ClickState, InputManager, InputPriority, TapOrHold};
 use platform::{platform_pointer_is_locked, platform_pointer_lock_requested};
 
 use super::{
@@ -55,78 +55,18 @@ impl From<PbPointerLock> for PointerLock {
     }
 }
 
-/// The longest a button may be seen down, in seconds, for letting it go to be a click. Past it
-/// the release ends a hold.
-const CLICK_MAX_SECS: f64 = 0.25;
-
 #[derive(SystemParam)]
 pub struct CameraInteractionState<'w, 's> {
     input_manager: InputManager<'w, 's>,
-    state: Local<'s, Press>,
+    state: Local<'s, TapOrHold>,
     time: Res<'w, Time>,
     _p: PhantomData<&'s ()>,
 }
 
-/// The press being followed: its state, when it was first seen and when the button was last
-/// seen down.
-#[derive(Default)]
-struct Press {
-    state: ClickState,
-    pressed_at: f64,
-    held_until: f64,
-}
-
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ClickState {
-    #[default]
-    None,
-    Clicked,
-    Held,
-    Released,
-}
-
 impl CameraInteractionState<'_, '_> {
     pub fn update(&mut self, action: Action) -> ClickState {
-        let now = self.time.elapsed_secs_f64();
-        match self.state.state {
-            ClickState::None | ClickState::Released => {
-                if self.input_manager.just_down(action, InputPriority::None) {
-                    // a press and its release can arrive in one frame: the button is up again,
-                    // so it is a whole click and nothing is held
-                    if self.input_manager.just_up(action)
-                        && !self.input_manager.is_down(action, InputPriority::None)
-                    {
-                        self.state.state = ClickState::Clicked;
-                    } else {
-                        *self.state = Press {
-                            state: ClickState::Held,
-                            pressed_at: now,
-                            held_until: now,
-                        };
-                    }
-                } else {
-                    self.state.state = ClickState::None;
-                }
-            }
-            ClickState::Held => {
-                if self.input_manager.just_up(action) {
-                    // timed by how long the button was seen down. The frame that brings the
-                    // release is left out: a slow frame before it delays it, and that must not
-                    // turn a click into a hold. A hold that no frame after the press saw down
-                    // is a click too: the camera could not turn in it
-                    if self.state.held_until - self.state.pressed_at > CLICK_MAX_SECS {
-                        self.state.state = ClickState::Released;
-                    } else {
-                        self.state.state = ClickState::Clicked;
-                    }
-                } else {
-                    self.state.held_until = now;
-                }
-            }
-            ClickState::Clicked => self.state.state = ClickState::Released,
-        }
-
-        self.state.state
+        let edges = self.input_manager.press_edges(action, InputPriority::None);
+        self.state.update(self.time.elapsed_secs_f64(), edges)
     }
 }
 

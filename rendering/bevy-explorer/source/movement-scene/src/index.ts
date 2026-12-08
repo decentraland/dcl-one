@@ -1,7 +1,7 @@
 import { AssetLoad, AudioSource, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, Entity, MovementAnimation, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
-import { gait, initWalkKey, moveSpeed, orientation, recordSentSlide, relativeDegrees, updateHorizontalVelocity } from './horizontal';
+import { gait, moveSpeed, orientation, recordSentSlide, relativeDegrees, updateHorizontalVelocity } from './horizontal';
 import { animationVerticalSpeed, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, recordSlideReply, stunned, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
 import { slope } from './slope';
@@ -37,7 +37,6 @@ export function main() {
   initGroundRaycast();
   initStepCasts();
   initWalkSystem();
-  initWalkKey();
   initGliderLoops();
 
   engine.addSystem(initFrame, 100000 + 1);

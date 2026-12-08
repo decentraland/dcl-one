@@ -5789,10 +5789,6 @@
           "kind": "regular"
         },
         {
-          "name": "keyBindingsWalk.test.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "loadingScreen.test.tsx",
           "kind": "regular"
         },
@@ -16500,7 +16496,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
-      "sha256": "bb4f2a5cb3f7d7f9f64d9faf82e32f091442449a3198895752199063b9b01841"
+      "sha256": "f036b987db4a18d7d09d6bc3085625c25ea390d4ecb2028c4a5d5a7e8a78b401"
     },
     {
       "path": "library/ui/apps/hud/features/settings/LobbyStageTab.module.css",
@@ -17453,10 +17449,6 @@
     {
       "path": "library/ui/apps/hud/test/integratedGpuGuide.test.tsx",
       "sha256": "b3ab483d912470c4f60c17d9c7bc9c492e10c911140a77b299fbc49859fca07b"
-    },
-    {
-      "path": "library/ui/apps/hud/test/keyBindingsWalk.test.tsx",
-      "sha256": "ea8fe249a59e8ded64961b2dc151a9e9e9e42dc9e2265529eda31684975b77f2"
     },
     {
       "path": "library/ui/apps/hud/test/loadingScreen.test.tsx",
@@ -59334,21 +59326,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/hud/test/keyBindingsWalk.test.tsx",
-      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
-      "kind": "native:dynamic"
-    },
-    {
-      "from": "library/ui/apps/hud/test/keyBindingsWalk.test.tsx",
-      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
-      "kind": "production:dynamic"
-    },
-    {
-      "from": "library/ui/apps/hud/test/keyBindingsWalk.test.tsx",
-      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
-      "kind": "test:dynamic"
-    },
-    {
       "from": "library/ui/apps/hud/test/loadingScreen.test.tsx",
       "to": "library/explorer-core/lib/launchCount.ts",
       "kind": "native:runtime"
@@ -83796,11 +83773,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/integratedGpuGuide.test.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/hud/test/keyBindingsWalk.test.tsx",
       "kind": "type"
     },
     {
