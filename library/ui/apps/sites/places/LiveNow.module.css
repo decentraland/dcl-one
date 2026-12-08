@@ -68,6 +68,11 @@
   transform: translateY(-50%);
 }
 
+/* A disabled arrow still sits over the end card: let the pointer through to it. */
+.arrow[data-disabled] {
+  pointer-events: none;
+}
+
 /* The arrow is the button's only content: as a block it sits in the middle, not on a text baseline. */
 .arrow svg {
   display: block;

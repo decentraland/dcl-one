@@ -19746,11 +19746,11 @@
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.module.css",
-      "sha256": "14af8761c7bb692641bdac16ed4f4c2a11c94f39ad8b6525e987c8448f06fbc6"
+      "sha256": "fbcfb6a9957d2f115147c80e14b57eec8e69d412b4c8dc5c725accf0683ec939"
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.tsx",
-      "sha256": "3e7ec7c5d1b93b1327e3fce4b0e237c412d2d97f75e970a536ba36594ac59b1a"
+      "sha256": "9835128d772a2324bb0ebeedaa926be7432b275e44ecb4dba6bef8a4ae078d4e"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.module.css",

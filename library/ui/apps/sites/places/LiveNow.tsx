@@ -160,7 +160,10 @@ function LiveNow({
         {/* Both stay mounted and go disabled at the ends, so the pressed one keeps the focus. */}
         {edges.left || edges.right ? (
           <>
-            <div className={`${styles.arrow} ${styles.arrowStart}`}>
+            <div
+              className={`${styles.arrow} ${styles.arrowStart}`}
+              data-disabled={!edges.left || undefined}
+            >
               <Button
                 size="lg"
                 variant="quaternary"
@@ -171,7 +174,10 @@ function LiveNow({
                 <GeneralLeftArrow size={24} aria-hidden="true" />
               </Button>
             </div>
-            <div className={`${styles.arrow} ${styles.arrowEnd}`}>
+            <div
+              className={`${styles.arrow} ${styles.arrowEnd}`}
+              data-disabled={!edges.right || undefined}
+            >
               <Button
                 size="lg"
                 variant="quaternary"
