@@ -680,6 +680,24 @@ impl Config {
         }
     }
 
+    /// Upstream's production `CDN_HOST`: the badge asset base of a node that
+    /// holds no badge art of its own.
+    pub const BADGES_UPSTREAM_ASSET_BASE_URL: &str = "https://assets-cdn.decentraland.org";
+
+    /// The base every badge asset path resolves against, without a trailing
+    /// slash: `BADGES_PUBLIC_ASSET_BASE_URL` when set, else this node's
+    /// `/badges/assets` when `BADGES_ASSETS_DIR` holds the art, else
+    /// upstream's CDN. A blank value of either is unset.
+    pub fn badges_asset_base_url(&self) -> String {
+        if let Some(base) = Self::non_empty(&self.social.badges_public_asset_base_url) {
+            return base.trim_end_matches('/').to_string();
+        }
+        if Self::non_empty(&self.social.badges_assets_dir).is_some() {
+            return format!("{}/badges/assets", self.node.own_url());
+        }
+        Self::BADGES_UPSTREAM_ASSET_BASE_URL.to_string()
+    }
+
     /// The commit `/about` and the `/status` routes report: `COMMIT_HASH` when
     /// set and not blank, else the build's `CATALYST_COMMIT_HASH`.
     pub fn commit_hash(&self) -> Option<String> {
@@ -1411,6 +1429,46 @@ mod tests {
             "https://node.example.org/api/v1/minimap.png"
         );
         assert_eq!(map.land_image_base, "https://node.example.org/api");
+    }
+
+    /// An explicit badge asset base wins; a node holding its own badge art
+    /// links it from its `/badges/assets`; any other links upstream's CDN.
+    #[test]
+    fn badge_assets_link_the_nodes_own_art_route_when_it_holds_the_art() {
+        let resolve = |vars: &[(&str, &str)]| {
+            let mut all = vec![("DATABASE_URL", "postgres:///catalyst")];
+            all.extend_from_slice(vars);
+            Config::parse_env_for_tests(all)
+                .unwrap()
+                .badges_asset_base_url()
+        };
+        let node = ("PUBLIC_URL", "https://node.example.org/");
+        let dir = ("BADGES_ASSETS_DIR", "/shared/badge-art");
+        let cdn = Config::BADGES_UPSTREAM_ASSET_BASE_URL;
+        let explicit = ("BADGES_PUBLIC_ASSET_BASE_URL", "https://art.example.org/");
+        assert_eq!(resolve(&[node, dir, explicit]), "https://art.example.org");
+        assert_eq!(resolve(&[node, explicit]), "https://art.example.org");
+        assert_eq!(
+            resolve(&[node, dir]),
+            "https://node.example.org/badges/assets"
+        );
+        assert_eq!(
+            resolve(&[dir]),
+            "http://127.0.0.1:5210/badges/assets",
+            "no PUBLIC_URL: the bind address"
+        );
+        assert_eq!(
+            resolve(&[node, dir, ("BADGES_PUBLIC_ASSET_BASE_URL", " ")]),
+            "https://node.example.org/badges/assets",
+            "a blank base is unset"
+        );
+        assert_eq!(resolve(&[node]), cdn);
+        assert_eq!(resolve(&[]), cdn);
+        assert_eq!(
+            resolve(&[node, ("BADGES_ASSETS_DIR", " ")]),
+            cdn,
+            "a blank directory mounts no art"
+        );
     }
 
     #[test]
