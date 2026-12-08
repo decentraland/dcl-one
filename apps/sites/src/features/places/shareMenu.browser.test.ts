@@ -22,8 +22,10 @@ describe("a place card's Share at 1440 px", () => {
 
   it("opens the Share menu on a click, drawn whole over the page and clickable, without leaving the grid", async () => {
     await page.evaluate(`document.querySelector(${JSON.stringify(SHARE)}).scrollIntoView({block:"center"})`);
-    const point = await page.center(SHARE);
-    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...(await page.center(SHARE)) });
+    // A hovered card slides its actions in (250 ms) and the scroll's event fires a frame later: a press before both
+    // settle opens the menu by a moving button, which the next scroll event then closes.
+    await page.evaluate(`(async()=>{const b=document.querySelector(${JSON.stringify(SHARE)});let last="";for(let n=0;n<60;n++){await new Promise(r=>setTimeout(r,50));const r=b.getBoundingClientRect(),now=r.left+","+r.top;if(now===last)return;last=now}})()`);
     await page.press(await page.center(SHARE));
     await page.until(`document.querySelector('[role="menu"]')`);
     expect(await page.evaluate<string>(`document.querySelector(${JSON.stringify(SHARE)}).getAttribute("aria-expanded")`)).toBe("true");
