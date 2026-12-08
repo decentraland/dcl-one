@@ -12,6 +12,7 @@ import {
 
 import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
 import { InputWebCreatorTools } from '../../components/InputWebCreatorTools/InputWebCreatorTools'
+import { RadioLabel } from '../../components/RadioLabel/RadioLabel'
 import { Switch } from '../../components/Switch/Switch'
 import { GeneralMana, GeneralMapPin } from '../../foundations/icons/general'
 import { ShopFilterSection } from './ShopCategoryFilter'
@@ -234,10 +235,15 @@ function StatusRadios({ value, onChange }: { value: ShopLandStatus; onChange: (s
   return (
     <div role="radiogroup" aria-label="Status" className={styles.filter_radios}>
       {STATUSES.map((s) => (
-        <label key={s} className={styles.filter_radio}>
-          <input type="radio" name={name} checked={value === s} onChange={() => onChange(s)} />
-          <span>{LAND_STATUS_LABEL[s]}</span>
-        </label>
+        <RadioLabel
+          key={s}
+          className={styles.filter_radio}
+          label={LAND_STATUS_LABEL[s]}
+          name={name}
+          value={s}
+          checked={value === s}
+          onChange={() => onChange(s)}
+        />
       ))}
     </div>
   )
