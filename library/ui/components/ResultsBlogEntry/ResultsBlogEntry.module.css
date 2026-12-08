@@ -1,0 +1,86 @@
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+/* Figma "results-blog-entry" (Search Bar page): 80px picture, one-line title, two-line summary. */
+@layer dcl.components {
+  .root {
+    display: flex;
+    box-sizing: border-box;
+    align-items: center;
+    gap: var(--dcl-space-16);
+    min-width: 0;
+    padding: var(--dcl-space-8);
+    border-radius: var(--dcl-radius-sm);
+  }
+
+  .root[data-product='explorer'] {
+    --results-blog-entry-title: var(--dcl-neutrals-shadow);
+    --results-blog-entry-summary: var(--dcl-neutrals-cloudy-sky);
+    --results-blog-entry-accent: var(--dcl-primary-alt-primary-alt);
+    --results-blog-entry-hover: var(--dcl-neutrals-pearl);
+  }
+
+  .root[data-product='web'] {
+    --results-blog-entry-title: var(--dcl-neutrals-snow);
+    --results-blog-entry-summary: var(--dcl-neutrals-silver);
+    --results-blog-entry-accent: var(--dcl-primary-primary);
+    --results-blog-entry-hover: var(--dcl-transparencies-white-10);
+  }
+
+  .root:hover,
+  .root[data-active] {
+    background: var(--results-blog-entry-hover);
+  }
+
+  .thumbnail {
+    display: block;
+    flex: none;
+    width: 80px;
+    height: 80px;
+    overflow: hidden;
+    border-radius: var(--dcl-radius-sm);
+    /* The Figma placeholder, painted under the picture and alone when there is none. */
+    background: var(--dcl-gradient-radial-background);
+  }
+
+  .thumbnail img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .text {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .title {
+    composes: text626f64792f6d642d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
+    display: block;
+    overflow: hidden;
+    color: var(--results-blog-entry-title);
+    line-height: 24px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .summary {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--results-blog-entry-summary);
+    line-height: 21px;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .match {
+    background: none;
+    color: var(--results-blog-entry-accent);
+  }
+}

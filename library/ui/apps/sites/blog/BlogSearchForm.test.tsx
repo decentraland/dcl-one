@@ -76,6 +76,13 @@ describe('BlogSearchForm', () => {
           expect(article.querySelector('mark')).toHaveTextContent('Dece')
         })
 
+        it('should paint the hover state on the article the keyboard selects', async () => {
+          const entry = article.firstElementChild
+          expect(entry).not.toHaveAttribute('data-active')
+          await user.keyboard('{ArrowDown}')
+          expect(entry).toHaveAttribute('data-active', 'true')
+        })
+
         it('should activate the highlighted article and dismiss the preview', async () => {
           await user.keyboard('{ArrowDown}{Enter}')
           expect(clicked).toHaveBeenCalledOnce()

@@ -96,6 +96,13 @@
   max-width: 420px;
 }
 
+/* The Explorer's light surface, for components drawn on it. */
+.lightRoom {
+  padding: var(--dcl-space-8);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-neutrals-snow);
+}
+
 /* The surface tokens a Tooltip host supplies, from the foundations. A portal tip takes them as its own class. */
 .tooltipHost {
   --panel: var(--dcl-neutrals-shadow);
