@@ -93,4 +93,11 @@ describe("landFacts", () => {
     expect(nearby.map((n) => n.tile.id)).toEqual(["1,0", "0,1", "2,0", "0,2", "3,0", "0,3", "4,0", "0,4", "5,0", "0,5"]);
     expect(nearbyOnSale(tiles, [{ x: 0, y: 0 }], null, 3).map((n) => n.tile.id)).toEqual(["1,0", "0,1", "2,0"]);
   });
+
+  it("never puts a plaza or road token next to itself", () => {
+    // a two-parcel plaza token beside another plaza, and a two-parcel road token beside a road
+    const tiles = grid(tile(0, 0, { kind: "plaza", name: "Own" }), tile(1, 0, { kind: "plaza", name: "Own" }), tile(4, 0, { kind: "plaza", name: "Other" }), tile(0, 5, { kind: "road" }), tile(1, 5, { kind: "road" }), tile(0, 6, { kind: "road" }));
+    expect(nearestPlaza(tiles, [{ x: 0, y: 0 }, { x: 1, y: 0 }])).toEqual({ name: "Other", distance: 2 });
+    expect(roadSides(tiles, [{ x: 0, y: 5 }, { x: 1, y: 5 }])).toEqual(["North"]);
+  });
 });

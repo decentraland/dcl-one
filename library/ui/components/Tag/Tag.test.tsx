@@ -146,6 +146,20 @@ describe('when a community supplies a role label', () => {
   })
 })
 
+describe('when an item names its kind', () => {
+  it('should draw the caller icon, decorative, before the text', () => {
+    const { container } = render(
+      <Tag variant="item" icon={<svg data-testid="kind" />}>
+        Estate · 2 parcels
+      </Tag>
+    )
+    const tag = container.firstElementChild!
+    expect(tag).toHaveAttribute('data-variant', 'item')
+    expect(screen.getByTestId('kind').parentElement).toHaveAttribute('aria-hidden', 'true')
+    expect(tag).toHaveTextContent('Estate · 2 parcels')
+  })
+})
+
 describe('when a location sits over a map', () => {
   it('should keep its pin and text in the overlay appearance', () => {
     const { container } = render(<Tag variant="location" appearance="overlay">12, -4</Tag>)
