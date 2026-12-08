@@ -125,7 +125,8 @@ rolls back. It does not prove real rows or files will load. Check source snapsho
 against the pinned mappings before use.
 
 Disable target user writes, jobs and external effects before loading. Also
-disable storage garbage collection, which automatically deletes unreferenced files.
+disable scheduled and manual storage garbage collection and immediate reclaim
+(deletion when a reference is removed) for every affected file tree.
 Only the preparation workers explicitly required in steps 3 and 6 are exceptions
 to the job shutdown; external effects and user writes remain disabled. Keep
 `CREATE_WRITES_ENABLED=false` for Builder. Disable mirrors of imported services
@@ -137,6 +138,26 @@ their configured sources. `NODE_POSTURE=mirror` supplies defaults; verify the
 effective configuration rather than assuming an unset variable disables a feed.
 
 ### 2. Copy files that must precede rows
+
+**Check the destination before bulk copying.** Record the deployed API and
+importer versions, effective paths, mounts and backing access points for content
+and private `item-files`. The commands below use the existing layout: the blob
+importer appends `contents` to `--to`, giving
+`<STORAGE_ROOT_FOLDER>/contents/<shard>/<cid>`. The
+[proposed shared layout](adr/2026-11-24-node-volume-layout.md#rollout-and-recovery)
+instead mounts content at `/shared/content`; setting `--to /shared` would write
+to `/shared/contents`, a different tree. The proposal is not evidence that a
+deployment or importer supports it.
+
+Verify that the importer's resolved content directory and the API's directory
+reach the **same backing content access point**, including its bucket prefix
+and shard layout. Copy one known content identifier (CID) with the deployed
+importer, disable upstream fallback on the target, and fetch it through the
+target content API. Compare the returned bytes with the source checksum; record
+the paths, mount identity and result privately. Do not let a peer download hide
+a wrong destination. If the importer cannot address the API's actual mount,
+stop before bulk copying and resolve that mismatch; a successful importer
+verification against its own directory is insufficient.
 
 ```sh
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir "$WORLDS_OBJECTS" --to "$STORAGE_ROOT_FOLDER"
@@ -410,14 +431,53 @@ credentials in public documentation:
 4. Chain/catalogue/content readiness and permissions checks; money reconciliation
    where applicable. HTTP health alone is insufficient.
 5. Measured run duration, rows/bytes transferred, storage use, outstanding retries
-   and restore rehearsal. No migration performance is implied by this guide.
+   and the paired restore rehearsal below. No migration performance is implied by this guide.
 6. For live activation, the writer freeze, final reconciliation, provider transfer
    and controlled enabling of target jobs/writes. Verify no duplicate notices or
    payments. If activation fails, keep writers closed and restore the matched
    target DB/storage backup; reopening the source after target writes requires a
    reconciliation plan, not simply switching traffic back.
 
-Only enable garbage collection after imported rows reference the verified files.
+### Restore the database and files together before enabling writers
+
+In an isolated rehearsal, choose and record a PostgreSQL recovery timestamp and
+measure the maximum filesystem-to-object-store export lag. A file accepted by
+S3 Files may not yet have been exported. Verify that recoverable file versions
+extend through at least the database recovery timestamp **plus that lag**, and
+that object-version retention covers the full database point-in-time recovery
+window. Record the export backlog/failures, version-retention settings, backup
+identifiers and how required credentials and keys will be restored, without
+putting their values in the report.
+
+Restore the database and matching files, including a referenced CID and a badge
+overwritten at the same URL. For the badge, select the version belonging to the
+chosen database recovery time, rather than the newest version. Fetch both from
+the restored target with upstream fallback disabled, account for HTTP caches,
+and compare their bytes with the expected checksums at that time. Record restore
+duration and missing references. Keep writers closed if export coverage,
+retention or either byte check fails. Follow the
+[paired recovery procedure](adr/2026-11-24-node-volume-layout.md#rollout-and-recovery).
+
+### Verify cleanup separately for each file tree
+
+Rows referencing verified files are necessary but do not establish safe cleanup.
+Before enabling deletion, run a dry run for each affected CID tree with a known
+referenced file, an aged orphan, and one CID present in both public content and
+private `item-files` but referenced in only one. Record which **copy** would be
+kept or deleted: keep the referenced copy and collect only eligible unreferenced
+copies, independently in each tree. Verify the actual mount, every reference
+source and the pins that protect active reads or unfinished work. A missing or
+unverifiable mount, reference source or pin set must prevent deletion there.
+
+The current collector checks content and `item-files` against the same CID set;
+it cannot establish those independent lifetimes. Keep scheduled GC, manual GC
+and immediate reclaim disabled for affected trees until the deployed collector
+passes these checks. Recheck references and pins under the writer/collector lock
+when deletion runs. Use the
+[collection rules](adr/2026-11-24-node-volume-layout.md#garbage-collection-and-active-use)
+and [isolated acceptance cases](adr/2026-11-24-node-volume-layout.md#acceptance),
+including the destructive rehearsal, before enabling cleanup on migrated data.
+
 Retain migration checkpoints and inventories through final acceptance and the recovery window;
 the importer README describes their eventual removal.
 
