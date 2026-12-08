@@ -118,7 +118,7 @@ the data and its operations.
    the run can't read a worker's query, so a hidden server process, almost
    always an autovacuum worker, is probed too. An anti-wraparound vacuum is
    never cancelled: on a table of the set it fails the run after the
-   attempts, as a single bounded wait did before. That is an accepted limit.
+   attempts. That is an accepted limit.
    Everything the run does after the up-front lock runs under it, so:
    - an earlier step's backfill or rewrite holds every table of the set for
      its whole length. Ship a step that backfills or rewrites a table in a
@@ -144,11 +144,11 @@ the data and its operations.
    a predicted miss fails the run, and after each statement every lock above
    ROW EXCLUSIVE the run holds on a table that was there before it must be
    one the set covers. The upgrade test applies every step on main that way.
-   Before, each step statement waited on its own, after the earlier
-   steps' tables were already locked: a step that added columns to two busy
-   tables (`0128_shop_account_listing_legacy_price`, the account listing's
-   state and token tables) held the first while it waited up to 5 s for the
-   second, and every reader of the first waited with it.
+   The set is taken before the first step because a statement that locked
+   its table only when the run reached it would hold every table the earlier
+   statements locked while it waited: a step that adds columns to two busy
+   tables would hold the first, and every reader of it, while it waits for
+   the second.
    A changed body of a hash-named function (`content.deploy_entity_<hash>`,
    `content.unpublish_scene_<hash>`, `social.world_authorization_started_<hash>`,
    `social.world_secret_refund_<hash>`, the `explore.*_<hash>` functions the
