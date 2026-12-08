@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import {
   Button,
   BarButton,
@@ -26,11 +27,56 @@ import {
   ProfilePic,
   RailButton,
   SocialLink,
+  ToggleIconTextButton,
   type FriendCTAStatus
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
 import { people } from './data'
 import layout from './layout.module.css'
+
+function ToggleIconTextButtonExample({
+  product,
+  viewport
+}: {
+  product: 'web' | 'explorer'
+  viewport: 'desktop' | 'mobile'
+}) {
+  const [selected, setSelected] = useState('xl')
+  return (
+    <div className={layout.stack}>
+      {(['xl', 'lg', 'md', 'sm'] as const).map((size) => (
+        <div key={size} className={layout.row}>
+          <ToggleIconTextButton
+            label={`Selected ${size}`}
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={selected === size}
+            onClick={() => setSelected(size)}
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+          <ToggleIconTextButton
+            label="Default"
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={false}
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+          <ToggleIconTextButton
+            label="Disabled"
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={false}
+            disabled
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
 
 const variants = [
   'primary',
@@ -763,5 +809,22 @@ export const actionEntries: GalleryEntry[] = [
         )
       }
     ]
+  },
+  {
+    name: 'ToggleIconTextButton',
+    group: 'Actions',
+    summary: 'A selectable rectangular button with an icon, for tabs, filters and title bars.',
+    components: ['ToggleIconTextButton'],
+    examples: (['web', 'explorer'] as const).flatMap((product) =>
+      (['desktop', 'mobile'] as const).map((viewport) => ({
+        id: `${product}-${viewport}`,
+        title: `${product === 'web' ? 'Web' : 'Explorer'} · ${viewport}`,
+        note:
+          viewport === 'desktop'
+            ? 'Click a button in the first column to select its size; hover the others.'
+            : 'The mobile button is taller and has no hover state.',
+        render: () => <ToggleIconTextButtonExample product={product} viewport={viewport} />
+      }))
+    )
   }
 ]

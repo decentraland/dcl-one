@@ -197,6 +197,8 @@ export { RarityTag } from './components/RarityTag/RarityTag'
 export type { RarityTagProps, RarityTagRarity } from './components/RarityTag/RarityTag'
 export { Tag } from './components/Tag/Tag'
 export type { TagProps, TagTone, TagVariant } from './components/Tag/Tag'
+export { ToggleIconTextButton } from './components/ToggleIconTextButton/ToggleIconTextButton'
+export type { ToggleIconTextButtonProps } from './components/ToggleIconTextButton/ToggleIconTextButton'
 
 export { FriendCTA } from './components/FriendCTA/FriendCTA'
 export type {

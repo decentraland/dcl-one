@@ -1,0 +1,150 @@
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+@layer dcl.components {
+  .root {
+    --toggle-height: 40px;
+    --toggle-icon: 20px;
+    --toggle-padding: var(--dcl-space-12);
+    box-sizing: border-box;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: var(--dcl-space-8);
+    min-height: var(--toggle-height);
+    max-width: 100%;
+    margin: 0;
+    padding: 0 var(--toggle-padding);
+    border: 0;
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-transparencies-white-10);
+    color: var(--dcl-neutrals-snow);
+    font-family: 'Inter', sans-serif;
+    font-size: var(--dcl-font-size-body-md-strong);
+    font-weight: 600;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 100ms ease-out;
+  }
+
+  .root[data-size='xl'] {
+    --toggle-height: 56px;
+    --toggle-icon: 24px;
+    --toggle-padding: var(--dcl-space-24);
+  }
+
+  .root[data-size='lg'] {
+    --toggle-height: 48px;
+    --toggle-icon: 24px;
+    --toggle-padding: var(--dcl-space-16);
+  }
+
+  .root[data-size='sm'] {
+    --toggle-height: 32px;
+    --toggle-padding: var(--dcl-space-8);
+    font-size: var(--dcl-font-size-body-sm);
+  }
+
+  .root:is([data-viewport='mobile'], [data-viewport='responsive'])[data-size='lg'] {
+    --toggle-height: 52px;
+  }
+
+  .root:is([data-viewport='mobile'], [data-viewport='responsive'])[data-size='md'] {
+    --toggle-height: 48px;
+  }
+
+  .root:is([data-viewport='mobile'], [data-viewport='responsive'])[data-size='sm'] {
+    --toggle-height: 44px;
+  }
+
+  @media (min-width: 768px) {
+    .root[data-viewport='responsive'][data-size='lg'] {
+      --toggle-height: 48px;
+    }
+
+    .root[data-viewport='responsive'][data-size='md'] {
+      --toggle-height: 40px;
+    }
+
+    .root[data-viewport='responsive'][data-size='sm'] {
+      --toggle-height: 32px;
+    }
+  }
+
+  /* The mobile button has no hover state; the responsive one takes it from 768px up. */
+  @media (hover: hover) {
+    .root[data-viewport='desktop'][aria-pressed='false']:enabled:hover {
+      background: var(--dcl-transparencies-white-20);
+    }
+  }
+
+  @media (hover: hover) and (min-width: 768px) {
+    .root[data-viewport='responsive'][aria-pressed='false']:enabled:hover {
+      background: var(--dcl-transparencies-white-20);
+    }
+  }
+
+  .root[aria-pressed='false']:enabled:active {
+    background: var(--dcl-transparencies-white-10);
+  }
+
+  .root[data-product='web'][aria-pressed='true'] {
+    background: var(--dcl-neutrals-snow);
+    color: var(--dcl-neutrals-shadow);
+  }
+
+  /* Snow on primary-alt is 2.62:1: accessibility exception toggleicontextbutton-selected-contrast in
+     docs/ui-standards.md. */
+  .root[data-product='explorer'][aria-pressed='true'] {
+    background: var(--dcl-primary-alt-primary-alt);
+    color: var(--dcl-neutrals-snow);
+  }
+
+  .root:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .root:focus-visible {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: 2px;
+  }
+
+  .icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: var(--toggle-icon);
+    height: var(--toggle-icon);
+  }
+
+  .icon > svg {
+    flex-shrink: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  @media (forced-colors: active) {
+    .root {
+      border: 1px solid CanvasText;
+    }
+
+    .root[aria-pressed='true'] {
+      outline: 2px solid CanvasText;
+      outline-offset: -3px;
+    }
+
+    .root:focus-visible {
+      outline-color: Highlight;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .root {
+      transition: none;
+    }
+  }
+}
