@@ -145,6 +145,10 @@ export class EngineDriver implements LoginDriver {
     return this.rpc.loadStep()
   }
 
+  onBootUpdate(fn: (state: { ready: boolean; progress: number; step: string | null }) => void): () => void {
+    return this.rpc.onBootUpdate(fn)
+  }
+
   enginePanic(): { message: string } | null {
     return this.rpc.enginePanic()
   }

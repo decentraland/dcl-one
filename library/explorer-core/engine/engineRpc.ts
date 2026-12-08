@@ -8,9 +8,13 @@
 /** Options the host decides for one launch (delivery `host` in the web param table, never a link's). */
 export type LaunchHostOptions = { holdWorld?: boolean; sessionId?: string; campaignAnonUserId?: string }
 
+export type BootUpdate = { ready: boolean; progress: number; step: string | null }
+
 type EngineWindow = Window & {
   engine_console_command?: (line: string) => Promise<string>
   __bevyReadyToLaunch?: boolean
+  __bevyReadyPromise?: Promise<void>
+  __bevyConsoleReadyPromise?: Promise<void>
   __bevyLaunch?: (realm?: string, position?: string, host?: LaunchHostOptions) => void
   __bevyHomeScene?: () => { realm: string | null; parcel: string; pinned: boolean } | null
   __bevyTermsAccepted?: () => boolean | null
@@ -83,14 +87,117 @@ export class EngineRpc {
     return typeof this.win?.engine_console_command === 'function'
   }
 
-  async waitReady(timeoutMs = 90_000): Promise<void> {
-    const start = performance.now()
-    while (!this.ready()) {
-      if (performance.now() - start > timeoutMs) {
-        throw new Error('engine RPC did not become ready in time')
-      }
-      await new Promise((r) => setTimeout(r, 150))
+  /**
+   * Subscribe to boot progress and ready-to-launch updates pushed by `boot.js`
+   * (`bevy:load-progress`, `bevy:ready-to-launch`, `__bevyReadyPromise`).
+   * Keeps a fallback timer only until the first event arrives, so legacy/mock hosts that flip
+   * `__bevyReadyToLaunch` without dispatching events still resolve.
+   */
+  onBootUpdate(cb: (state: BootUpdate) => void): () => void {
+    if (this.readyToLaunch()) {
+      cb({ ready: true, progress: 100, step: null })
+      return () => {}
     }
+    const target: (Window & typeof globalThis) | null =
+      (this.win as (Window & typeof globalThis) | null) ?? (typeof window !== 'undefined' ? window : null)
+    let done = false
+    let fallback: ReturnType<typeof setInterval> | null = null
+
+    const stopFallback = (): void => {
+      if (fallback != null) {
+        clearInterval(fallback)
+        fallback = null
+      }
+    }
+
+    const cleanup = (): void => {
+      done = true
+      stopFallback()
+      target?.removeEventListener('bevy:load-progress', onProgress)
+      target?.removeEventListener('bevy:ready-to-launch', onReady)
+    }
+
+    const finish = (): void => {
+      if (done) return
+      cleanup()
+      cb({ ready: true, progress: 100, step: null })
+    }
+
+    const onProgress = (event: Event): void => {
+      if (done) return
+      stopFallback()
+      const detail = (event as CustomEvent<{ progress?: number; step?: string | null }>).detail
+      cb({
+        ready: false,
+        progress: typeof detail?.progress === 'number' ? detail.progress : this.loadProgress(),
+        step: detail?.step !== undefined ? detail.step : this.loadStep()
+      })
+    }
+
+    const onReady = (): void => {
+      finish()
+    }
+
+    target?.addEventListener('bevy:load-progress', onProgress)
+    target?.addEventListener('bevy:ready-to-launch', onReady)
+    this.win?.__bevyReadyPromise?.then(finish, () => {})
+
+    fallback = setInterval(() => {
+      if (done) return
+      if (this.readyToLaunch()) {
+        finish()
+      } else {
+        cb({ ready: false, progress: this.loadProgress(), step: this.loadStep() })
+      }
+    }, 200)
+
+    return cleanup
+  }
+
+  async waitReady(timeoutMs = 90_000): Promise<void> {
+    if (this.ready()) return
+    const target: (Window & typeof globalThis) | null =
+      (this.win as (Window & typeof globalThis) | null) ?? (typeof window !== 'undefined' ? window : null)
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      let fallback: ReturnType<typeof setInterval> | null = null
+      let timeout: ReturnType<typeof setTimeout> | null = null
+
+      const cleanup = (): void => {
+        if (fallback != null) {
+          clearInterval(fallback)
+          fallback = null
+        }
+        if (timeout != null) {
+          clearTimeout(timeout)
+          timeout = null
+        }
+        target?.removeEventListener('bevy:console-ready', check)
+      }
+
+      const check = (): void => {
+        if (settled || !this.ready()) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+
+      target?.addEventListener('bevy:console-ready', check)
+      this.win?.__bevyConsoleReadyPromise?.then(check, () => {})
+
+      // Fallback for mock/legacy hosts that assign engine_console_command without firing events.
+      fallback = setInterval(check, 150)
+      timeout = setTimeout(() => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new Error('engine RPC did not become ready in time'))
+      }, timeoutMs)
+
+      // Re-check synchronously in case it became ready between the initial check and listener wiring.
+      check()
+    })
   }
 
   /** Run a console command line (e.g. "/login_guest") and return its reply. */
