@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { TerrainField, CELLS_PER_PARCEL } from './field';
+import { TerrainField, cellsPerParcel, LEGACY_CELL_SIZE } from './field';
 import { readImageInfo, textureProblem } from './image';
 import {
   clampPaint,
@@ -182,7 +182,8 @@ describe('layer textures', () => {
       clampPaint(field, 2);
       expect(parcelsUsingLayer(field, 3)).toEqual([]);
       expect(parcelsUsingLayer(field, 1)).toEqual([{ x: 1, y: 0 }]);
-      expect(field.paint.length).toBe(2 * CELLS_PER_PARCEL * CELLS_PER_PARCEL);
+      const cells = cellsPerParcel(LEGACY_CELL_SIZE);
+      expect(field.paint.length).toBe(2 * cells * cells);
     });
   });
 });

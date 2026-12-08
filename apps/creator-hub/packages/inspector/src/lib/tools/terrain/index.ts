@@ -16,10 +16,20 @@ export const terrainTool: EditorTool<TerrainState, TerrainAction> = {
     apiVersion: EDITOR_TOOL_API_VERSION,
     permissions: {
       files: [`${TERRAIN_DIR}/**`],
-      // The scene's images, which a paint layer can copy as its texture.
-      readFiles: ['assets/**/*.png', 'assets/**/*.jpg', 'assets/**/*.jpeg'],
+      // The scene's images, which a paint layer can copy as its texture, and its models
+      // (with the buffers and images a .gltf names), which the scatter brush repeats.
+      readFiles: [
+        'assets/**/*.png',
+        'assets/**/*.jpg',
+        'assets/**/*.jpeg',
+        'assets/**/*.glb',
+        'assets/**/*.gltf',
+        'assets/**/*.bin',
+      ],
       // Ground and Tile: creating a terrain can replace the ground tiles.
       components: [TRANSFORM, GLTF, LOCK, GROUND, TILE],
+      // The asset packs' nature models, for the scatter brush.
+      catalog: true,
     },
   },
   label: 'Terrain',

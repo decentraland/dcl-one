@@ -16,7 +16,7 @@ import {
   normalizeScenePath,
   ToolPermissionError,
 } from './manifest';
-import type { EcsEdit, EntityRef, ToolCommit, ToolContext } from './types';
+import type { EcsEdit, EntityRef, ToolCatalog, ToolCommit, ToolContext } from './types';
 
 /** The slice of the data layer a tool context needs; every host has these methods. */
 export type ToolDataLayer = {
@@ -62,8 +62,11 @@ export function createToolContext(options: {
   operations: Pick<Operations, 'addChild' | 'removeEntity' | 'dispatch'>;
   dataLayer: ToolDataLayer;
   surface: RendererToolSurface | null;
+  /** The editor's asset-pack catalog, handed to tools with the `catalog` permission. */
+  catalog?: ToolCatalog;
 }): ToolContext {
   const { manifest, engine, operations, dataLayer, surface } = options;
+  const catalog = manifest.permissions.catalog ? (options.catalog ?? null) : null;
   const writtenUntracked = new Set<string>();
 
   const component = (name: string): AnyComponent => {
@@ -156,6 +159,7 @@ export function createToolContext(options: {
   return {
     manifest,
     surface,
+    catalog,
     scene: {
       async layout() {
         // The Bevy host may speak an older SceneMetadata version than this editor's latest.

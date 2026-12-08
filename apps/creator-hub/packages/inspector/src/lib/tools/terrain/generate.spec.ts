@@ -1,0 +1,332 @@
+import { deflateSync } from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+
+import { TerrainField, LEGACY_CELL_SIZE } from './field';
+import { fbm, valueNoise } from './noise';
+import { generate, heightPicture } from './generate';
+import { setHeights } from './brush';
+import { decodePngGrey } from './heightmap';
+import {
+  bakeWater,
+  floodRegion,
+  levelFromSpill,
+  spillLevel,
+  spillMap,
+  vertexAt,
+  waterMesh,
+  waterOutline,
+} from './water';
+import type { WaterBody } from './codec';
+
+const one = { base: { x: 0, y: 0 }, parcels: [{ x: 0, y: 0 }] };
+const field = () => new TerrainField(one, undefined, LEGACY_CELL_SIZE);
+
+/** A PNG of the given colour type and depth from raw samples, each row with filter `filter`. */
+function png(width: number, height: number, type: number, depth: 8 | 16, samples: number[]) {
+  const channels = { 0: 1, 2: 3, 4: 2, 6: 4 }[type]!;
+  const bpp = (channels * depth) / 8;
+  const stride = width * bpp;
+  const raw = new Uint8Array(height * (stride + 1));
+  const bytes = new Uint8Array(height * stride);
+  samples.forEach((s, i) => {
+    if (depth === 16) {
+      bytes[i * 2] = s >> 8;
+      bytes[i * 2 + 1] = s & 0xff;
+    } else bytes[i] = s;
+  });
+  for (let y = 0; y < height; y++) {
+    // Filter 1 (Sub) on odd rows, to exercise the unfiltering.
+    const filter = y % 2;
+    raw[y * (stride + 1)] = filter;
+    for (let i = 0; i < stride; i++) {
+      const x = bytes[y * stride + i];
+      const left = filter === 1 && i >= bpp ? bytes[y * stride + i - bpp] : 0;
+      raw[y * (stride + 1) + 1 + i] = (x - left) & 0xff;
+    }
+  }
+  const chunk = (name: string, body: Uint8Array) => {
+    const out = new Uint8Array(12 + body.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, body.length);
+    out.set(
+      [...name].map(c => c.charCodeAt(0)),
+      4,
+    );
+    out.set(body, 8);
+    return out;
+  };
+  const ihdr = new Uint8Array(13);
+  const dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, width);
+  dv.setUint32(4, height);
+  ihdr.set([depth, type, 0, 0, 0], 8);
+  const parts = [
+    new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', new Uint8Array(deflateSync(raw))),
+    chunk('IEND', new Uint8Array()),
+  ];
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+describe('noise', () => {
+  it('is deterministic, in 0..1 and continuous', () => {
+    for (let i = 0; i < 200; i++) {
+      const x = i * 0.37;
+      const y = i * 0.11;
+      const v = fbm(x, y, 7, 3, 4);
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThanOrEqual(1);
+      expect(fbm(x, y, 7, 3, 4)).toBe(v);
+      expect(Math.abs(valueNoise(x + 1e-4, y, 3) - valueNoise(x, y, 3))).toBeLessThan(0.01);
+    }
+  });
+
+  it('changes with the seed', () => {
+    expect(fbm(1.3, 2.7, 1, 2, 3)).not.toBe(fbm(1.3, 2.7, 2, 2, 3));
+  });
+});
+
+describe('generate', () => {
+  it('spans hills from the base to base + height', () => {
+    const f = field();
+    const { heights } = generate(f, {
+      kind: 'hills',
+      height: 6,
+      size: 8,
+      roughness: 0.5,
+      seed: 4,
+      base: 1,
+    });
+    expect(Math.min(...heights)).toBeCloseTo(1, 4);
+    expect(Math.max(...heights)).toBeCloseTo(7, 4);
+  });
+
+  it('maps black to the lowest height and white to the highest, the top row to the north', () => {
+    const f = field();
+    // Two rows: white on top (north), black below (south).
+    const image = { width: 2, height: 2, data: new Float32Array([1, 1, 0, 0]) };
+    const { heights } = generate(f, {
+      kind: 'heightmap',
+      image,
+      low: 2,
+      high: 10,
+      fit: 'stretch',
+      smooth: 0,
+    });
+    expect(heights[f.index(0, 0)]).toBeCloseTo(2);
+    expect(heights[f.index(0, f.rows - 1)]).toBeCloseTo(10);
+    expect(heights[f.index(5, Math.floor(f.rows / 2))]).toBeCloseTo(6, 0);
+  });
+
+  it('smooths a step when asked', () => {
+    const f = field();
+    const image = { width: 2, height: 1, data: new Float32Array([0, 1]) };
+    const step = (smooth: number) =>
+      generate(f, { kind: 'heightmap', image, low: 0, high: 8, fit: 'stretch', smooth }).heights;
+    const row = 10;
+    const slope = (h: Float32Array) =>
+      Math.max(
+        ...Array.from({ length: f.columns - 1 }, (_, c) =>
+          Math.abs(h[f.index(c + 1, row)] - h[f.index(c, row)]),
+        ),
+      );
+    expect(slope(step(3))).toBeLessThanOrEqual(slope(step(0)) + 1e-6);
+  });
+
+  it('paints presets with the starter layers and keeps the ground at or above 0', () => {
+    const f = field();
+    for (const preset of ['rolling', 'valley', 'island'] as const) {
+      const { heights, paint } = generate(f, { kind: 'preset', preset, seed: 1 });
+      expect(Math.min(...heights)).toBeGreaterThanOrEqual(0);
+      expect(Math.max(...heights)).toBeLessThanOrEqual(f.maxHeight);
+      expect(paint).toBeDefined();
+      expect(Math.max(...paint!)).toBeLessThan(4);
+    }
+    expect(generate(f, { kind: 'preset', preset: 'flat', seed: 1 }).paint).toBeUndefined();
+  });
+});
+
+describe('heightmap', () => {
+  it('reads an 8-bit grey PNG', async () => {
+    const image = await decodePngGrey(png(3, 2, 0, 8, [0, 128, 255, 255, 64, 0]));
+    expect(image.width).toBe(3);
+    expect(image.height).toBe(2);
+    expect(Array.from(image.data).map(v => Math.round(v * 255))).toEqual([0, 128, 255, 255, 64, 0]);
+  });
+
+  it('keeps every step of a 16-bit grey PNG', async () => {
+    const image = await decodePngGrey(png(2, 2, 0, 16, [0, 1, 65534, 65535]));
+    expect(image.data[1]).toBeCloseTo(1 / 65535, 8);
+    expect(image.data[2]).toBeCloseTo(65534 / 65535, 8);
+  });
+
+  it('averages RGBA to grey', async () => {
+    const image = await decodePngGrey(
+      png(2, 2, 6, 8, [30, 60, 90, 255, 0, 0, 0, 0, 255, 255, 255, 9, 3, 3, 3, 3]),
+    );
+    expect(image.data[0] * 255).toBeCloseTo(60);
+    expect(image.data[2]).toBeCloseTo(1);
+  });
+
+  it('refuses what is not a PNG', async () => {
+    await expect(decodePngGrey(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]))).rejects.toThrow('PNG');
+  });
+});
+
+describe('water', () => {
+  /** A 16 m parcel with a 1 m deep bowl in its middle, its rim 1 m above the ground around. */
+  function bowl() {
+    const f = field();
+    f.heights.fill(1);
+    for (let row = 0; row < f.rows; row++) {
+      for (let col = 0; col < f.columns; col++) {
+        const d = Math.hypot(f.xOf(col) - 8, f.zOf(row) - 8);
+        if (d < 4) f.heights[f.index(col, row)] = 0;
+        else if (d < 5) f.heights[f.index(col, row)] = 2;
+      }
+    }
+    return f;
+  }
+
+  it('finds the level a hollow holds before it spills', () => {
+    const level = spillLevel(bowl(), 8, 8);
+    expect(level).toBeCloseTo(2 - 0.05);
+  });
+
+  it('holds nothing on open ground', () => {
+    const f = field();
+    expect(spillLevel(f, 8, 8)).toBeNull();
+  });
+
+  it('works out the spill level of every point at once, as for one point', () => {
+    const f = bowl();
+    f.heights[f.index(3, 3)] = 0.2;
+    const map = spillMap(f);
+    for (const [x, z] of [
+      [8, 8],
+      [9.5, 7],
+      [1.5, 1.5],
+      [12, 3],
+      [0.5, 15],
+    ]) {
+      const one = spillLevel(f, x, z);
+      const all = levelFromSpill(f, map, vertexAt(f, x, z));
+      if (one === null) expect(all).toBeNull();
+      else expect(all).toBeCloseTo(one);
+    }
+  });
+
+  it('outlines the shore where the side of the bowl rises through the level', () => {
+    const f = bowl();
+    const level = 1.5;
+    const lines = waterOutline(f, floodRegion(f, { x: 8, z: 8, level }), level);
+    expect(lines).toHaveLength(1);
+    const loop = lines[0];
+    expect(loop[0]).toEqual(loop[loop.length - 1]);
+    for (const p of loop) {
+      // Between the bowl's floor (radius 4) and its rim (radius 5).
+      const d = Math.hypot(p.x - 8, p.z - 8);
+      expect(d).toBeGreaterThanOrEqual(3.9);
+      expect(d).toBeLessThanOrEqual(5.1);
+    }
+  });
+
+  it('keeps two ponds that only touch at a corner apart', () => {
+    const f = field();
+    f.heights.fill(1);
+    f.heights[f.index(10, 10)] = 0;
+    f.heights[f.index(11, 11)] = 0;
+    const region = new Uint8Array(f.heights.length);
+    region[f.index(10, 10)] = 1;
+    region[f.index(11, 11)] = 1;
+    expect(waterOutline(f, region, 0.5)).toHaveLength(2);
+  });
+
+  it('floods only the connected ground below the level', () => {
+    const f = bowl();
+    // A second hollow outside the rim, which the flood must not reach.
+    f.heights[f.index(1, 1)] = 0;
+    const body: WaterBody = { id: 'a', x: 8, z: 8, level: 1.5, style: 'lake' };
+    const region = floodRegion(f, body);
+    expect(region[f.index(1, 1)]).toBe(0);
+    expect(region[f.index(16, 16)]).toBe(1);
+    let count = 0;
+    for (let i = 0; i < region.length; i++) {
+      if (region[i]) {
+        count++;
+        expect(f.heights[i]).toBeLessThan(1.5);
+      }
+    }
+    expect(count).toBeGreaterThan(150);
+  });
+
+  it('covers the flooded cells with few flat rectangles at the level', () => {
+    const f = bowl();
+    const body: WaterBody = { id: 'a', x: 8, z: 8, level: 1.5, style: 'tropical' };
+    const mesh = waterMesh(f, body)!;
+    expect(mesh.origin.x).toBeCloseTo(8);
+    expect(mesh.origin.z).toBeCloseTo(8);
+    expect(mesh.origin.y).toBeGreaterThan(1.5);
+    for (let i = 1; i < mesh.positions.length; i += 3) expect(mesh.positions[i]).toBe(0);
+    // Far fewer than one quad per cell (~200 wet cells).
+    expect(mesh.triangles).toBeLessThan(60);
+  });
+
+  it('bakes nothing for a point above the level, and a named GLB otherwise', () => {
+    const f = bowl();
+    expect(bakeWater(f, { id: 'a', x: 1, z: 1, level: 0.5, style: 'lake' })).toBeNull();
+    const baked = bakeWater(f, { id: 'pond', x: 8, z: 8, level: 1.5, style: 'swamp' })!;
+    expect(baked.path).toMatch(/water-pond\.[0-9a-f]+\.glb$/);
+    expect(new TextDecoder().decode(baked.bytes.subarray(0, 4))).toBe('glTF');
+  });
+});
+
+describe('heightPicture', () => {
+  it('draws the heights a cropped heightmap applies, north up, and leaves unowned ground clear', () => {
+    // An L of three parcels: the north-east one is not the scene's.
+    const layout = {
+      base: { x: 0, y: 0 },
+      parcels: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 0, y: 1 },
+      ],
+    };
+    const f = new TerrainField(layout, { lock: false, falloff: 0 }, LEGACY_CELL_SIZE);
+    // A wide image, black on its left and white on its right, cropped to the square scene.
+    const image = { width: 4, height: 1, data: new Float32Array([0, 0.25, 0.75, 1]) };
+    setHeights(
+      f,
+      generate(f, { kind: 'heightmap', image, low: 0, high: 8, fit: 'crop', smooth: 0 }).heights,
+    );
+    const picture = heightPicture(f, 0, 8);
+    expect(picture.width).toBe(picture.height);
+    const at = (px: number, py: number) => picture.pixels[(py * picture.width + px) * 4];
+    const alpha = (px: number, py: number) => picture.pixels[(py * picture.width + px) * 4 + 3];
+    const last = picture.width - 1;
+    // Bottom-left (south-west) is in the scene; top-right (north-east) is not.
+    expect(alpha(0, last)).toBe(255);
+    expect(alpha(last, 0)).toBe(0);
+    // Each opaque pixel is the applied height where it stands.
+    for (const [px, py] of [
+      [0, last],
+      [last, last],
+      [3, 3],
+      [last >> 1, last],
+    ]) {
+      const x = f.xOf(0) + ((px + 0.5) / picture.width) * 32;
+      const z = f.zOf(0) + 32 * (1 - (py + 0.5) / picture.height);
+      expect(at(px, py)).toBe(Math.round((f.sample(x, z) / 8) * 255));
+    }
+    // Crop keeps the middle of the wide image: neither pure black nor pure white shows.
+    expect(at(0, last)).toBeGreaterThan(0);
+    expect(at(last, last)).toBeLessThan(255);
+  });
+});

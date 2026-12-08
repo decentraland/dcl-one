@@ -244,3 +244,42 @@ describe('SceneRpcServer open_directory', () => {
     expect(fs.mkdir).not.toHaveBeenCalled();
   });
 });
+
+describe('SceneRpcServer dismissed hints', () => {
+  let inspector: RPC<string, any, any>;
+
+  beforeEach(() => {
+    const host = new InMemoryTransport();
+    const iframe = new InMemoryTransport();
+    host.connect(iframe);
+    iframe.connect(host);
+    new SceneRpcServer(host, PROJECT);
+    inspector = new RPC('SceneRpcOutbound', iframe);
+  });
+
+  afterEach(() => {
+    const { dismissedHints: _dropped, ...settings } = store.getState().workspace.settings;
+    store.dispatch(
+      workspaceActions.updateSettings.fulfilled(undefined, 'request-id', settings as never),
+    );
+  });
+
+  it('should answer with none before any hint is closed', async () => {
+    expect(await inspector.request('get_dismissed_hints', {})).toEqual({ ids: [] });
+  });
+
+  it('should keep a closed hint in the app settings', async () => {
+    await inspector.request('dismiss_hint', { id: 'terrain.first-run' });
+
+    expect(store.getState().workspace.settings.dismissedHints).toEqual(['terrain.first-run']);
+    expect(await inspector.request('get_dismissed_hints', {})).toEqual({
+      ids: ['terrain.first-run'],
+    });
+  });
+
+  it('should ignore an id that is not a hint name', async () => {
+    await inspector.request('dismiss_hint', { id: '../Not A Hint' });
+
+    expect(store.getState().workspace.settings.dismissedHints).toBeUndefined();
+  });
+});

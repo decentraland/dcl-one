@@ -1,0 +1,401 @@
+import type { TerrainField } from './field';
+import type { WaterBody, WaterStyle } from './codec';
+import { TEXTURE_DIR, textureUri, waterPath } from './codec';
+import type { GlbMaterial } from './glb';
+import { contentHash, writeGlb } from './glb';
+import type { ChunkMesh } from './mesh';
+import { VISIBLE_LIFT } from './mesh';
+import waterNormal from './textures/water-normal.png';
+
+/** The water's normal map in the scene, and the editor's copy of it. */
+export const WATER_NORMAL_PATH = `${TEXTURE_DIR}/water-normal.png`;
+export const WATER_NORMAL_URL: string = waterNormal;
+
+/** Metres one repeat of the water's ripples covers. */
+const RIPPLE_TILE_METRES = 6;
+/** How far under the rim the water settles by default, metres. */
+const RIM_MARGIN = 0.05;
+/** Most vertices one body may cover: a whole 6 × 6 scene at 0.25 m is ~600,000. */
+const MAX_REGION = 1_000_000;
+
+/** Colour (linear RGBA) of each style; the alpha is how much of the ground it hides. */
+export const WATER_COLOURS: Record<WaterStyle, [number, number, number, number]> = {
+  lake: [0.1, 0.28, 0.38, 0.78],
+  tropical: [0.1, 0.55, 0.6, 0.65],
+  swamp: [0.18, 0.24, 0.12, 0.85],
+};
+
+/** The field vertex nearest a scene point, or -1 outside the field. */
+export function vertexAt(field: TerrainField, x: number, z: number): number {
+  const col = Math.round((x - field.xOf(0)) / field.cellSize);
+  const row = Math.round((z - field.zOf(0)) / field.cellSize);
+  if (col < 0 || row < 0 || col >= field.columns || row >= field.rows) return -1;
+  return field.index(col, row);
+}
+
+const onSceneEdge = (field: TerrainField, index: number) => {
+  const col = index % field.columns;
+  const row = Math.floor(index / field.columns);
+  if (col === 0 || row === 0 || col === field.columns - 1 || row === field.rows - 1) return true;
+  return field.parcelsOfVertex(col, row).some(p => !field.isOwned(p));
+};
+
+function neighbours(field: TerrainField, index: number): number[] {
+  const col = index % field.columns;
+  const row = Math.floor(index / field.columns);
+  const out: number[] = [];
+  if (col > 0) out.push(index - 1);
+  if (col < field.columns - 1) out.push(index + 1);
+  if (row > 0) out.push(index - field.columns);
+  if (row < field.rows - 1) out.push(index + field.columns);
+  return out;
+}
+
+/**
+ * The level a hollow holds before it spills: flood outward from the clicked point, lowest
+ * ground first, until the flood reaches the scene's edge. Null where nothing would hold
+ * water (the point is on a slope that runs off the scene, or outside it).
+ */
+export function spillLevel(field: TerrainField, x: number, z: number): number | null {
+  const seed = vertexAt(field, x, z);
+  if (seed < 0) return null;
+  const seen = new Uint8Array(field.heights.length);
+  const heap = new MinHeap();
+  heap.push(seed, field.heights[seed]);
+  seen[seed] = 1;
+  let level = field.heights[seed];
+  let visited = 0;
+  while (heap.size > 0 && visited++ < MAX_REGION) {
+    const [index, height] = heap.pop();
+    level = Math.max(level, height);
+    if (onSceneEdge(field, index)) {
+      const rim = level - RIM_MARGIN;
+      return rim > field.heights[seed] + 0.02 ? rim : null;
+    }
+    for (const n of neighbours(field, index)) {
+      if (seen[n]) continue;
+      seen[n] = 1;
+      heap.push(n, field.heights[n]);
+    }
+  }
+  return null;
+}
+
+/**
+ * Every vertex's spill height at once: the lowest height a flood from it must rise to before
+ * it reaches the scene's edge (the same answer {@link spillLevel} gives one point). Flooding
+ * inward from the edge, lowest first, costs one pass, so hovering can look a point up.
+ */
+export function spillMap(field: TerrainField): Float32Array {
+  const spill = new Float32Array(field.heights.length);
+  const seen = new Uint8Array(field.heights.length);
+  const heap = new MinHeap();
+  for (let i = 0; i < field.heights.length; i++) {
+    if (!onSceneEdge(field, i)) continue;
+    seen[i] = 1;
+    spill[i] = field.heights[i];
+    heap.push(i, field.heights[i]);
+  }
+  while (heap.size > 0) {
+    const [index, level] = heap.pop();
+    for (const n of neighbours(field, index)) {
+      if (seen[n]) continue;
+      seen[n] = 1;
+      spill[n] = Math.max(level, field.heights[n]);
+      heap.push(n, spill[n]);
+    }
+  }
+  return spill;
+}
+
+/** The level water put at a vertex would settle at, from its spill height; null if it runs off. */
+export function levelFromSpill(field: TerrainField, spill: Float32Array, index: number) {
+  const rim = spill[index] - RIM_MARGIN;
+  return rim > field.heights[index] + 0.02 ? rim : null;
+}
+
+type Point2 = { x: number; z: number };
+
+/** Most points an outline may have in all, so the Bevy viewport's line boxes stay few. */
+const MAX_OUTLINE_POINTS = 1500;
+
+/**
+ * The shoreline of a flooded region: where the ground rises through `level` around it, as
+ * closed or open polylines (open where it meets the scene's edge). Each crossing sits where
+ * the ground meets the water between a wet vertex and its dry neighbour.
+ */
+export function waterOutline(field: TerrainField, region: Uint8Array, level: number): Point2[][] {
+  const { columns, heights } = field;
+  const cross = (a: number, b: number): Point2 => {
+    // `a` is wet (below the level), `b` dry (at or above it, or only out of reach).
+    const span = heights[b] - heights[a];
+    const t = span > 1e-6 ? Math.min(1, Math.max(0, (level - heights[a]) / span)) : 0.5;
+    const ax = field.xOf(a % columns);
+    const az = field.zOf(Math.floor(a / columns));
+    const bx = field.xOf(b % columns);
+    const bz = field.zOf(Math.floor(b / columns));
+    return { x: ax + (bx - ax) * t, z: az + (bz - az) * t };
+  };
+  const edgeKey = (a: number, b: number) => (a < b ? `${a}:${b}` : `${b}:${a}`);
+  // Segments between edge crossings, each end named by its edge, from marching squares.
+  const ends = new Map<string, string[]>();
+  const points = new Map<string, Point2>();
+  const link = (a: [number, number], b: [number, number]) => {
+    const ka = edgeKey(...a);
+    const kb = edgeKey(...b);
+    if (!points.has(ka)) points.set(ka, region[a[0]] ? cross(a[0], a[1]) : cross(a[1], a[0]));
+    if (!points.has(kb)) points.set(kb, region[b[0]] ? cross(b[0], b[1]) : cross(b[1], b[0]));
+    ends.set(ka, [...(ends.get(ka) ?? []), kb]);
+    ends.set(kb, [...(ends.get(kb) ?? []), ka]);
+  };
+  for (let row = 0; row < field.cellRows; row++) {
+    for (let col = 0; col < field.cellColumns; col++) {
+      // Corners counter-clockwise from the low corner; sides between consecutive ones.
+      const c = [
+        field.index(col, row),
+        field.index(col + 1, row),
+        field.index(col + 1, row + 1),
+        field.index(col, row + 1),
+      ];
+      const wet = c.map(i => region[i] === 1);
+      const sides: [number, number][] = [];
+      for (let k = 0; k < 4; k++) {
+        if (wet[k] !== wet[(k + 1) % 4]) sides.push([c[k], c[(k + 1) % 4]]);
+      }
+      if (sides.length === 2) link(sides[0], sides[1]);
+      else if (sides.length === 4) {
+        // A saddle: keep the wet corners apart, so ponds that only touch at a corner stay two.
+        if (wet[0]) {
+          link(sides[0], sides[3]);
+          link(sides[1], sides[2]);
+        } else {
+          link(sides[0], sides[1]);
+          link(sides[2], sides[3]);
+        }
+      }
+    }
+  }
+  const used = new Set<string>();
+  const walk = (start: string) => {
+    const line = [start];
+    used.add(start);
+    for (;;) {
+      const next = (ends.get(line[line.length - 1]) ?? []).find(k => !used.has(k));
+      if (!next) break;
+      used.add(next);
+      line.push(next);
+    }
+    return line;
+  };
+  const lines: Point2[][] = [];
+  // Open lines first, from an end that has one neighbour; then the closed loops.
+  for (const [key, linked] of ends) {
+    if (linked.length === 1 && !used.has(key)) lines.push(walk(key).map(k => points.get(k)!));
+  }
+  for (const key of ends.keys()) {
+    if (used.has(key)) continue;
+    const loop = walk(key);
+    loop.push(key);
+    lines.push(loop.map(k => points.get(k)!));
+  }
+  const simple = lines.map(simplify);
+  const total = simple.reduce((n, l) => n + l.length, 0);
+  if (total <= MAX_OUTLINE_POINTS) return simple;
+  const every = Math.ceil(total / MAX_OUTLINE_POINTS);
+  return simple.map(l => l.filter((_, i) => i % every === 0 || i === l.length - 1));
+}
+
+/** Drops points that lie within a centimetre of the straight line through their neighbours. */
+function simplify(line: Point2[]): Point2[] {
+  if (line.length < 3) return line;
+  const out = [line[0]];
+  for (let i = 1; i < line.length - 1; i++) {
+    const a = out[out.length - 1];
+    const b = line[i];
+    const c = line[i + 1];
+    const cross = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+    const length = Math.hypot(c.x - a.x, c.z - a.z);
+    if (length === 0 || Math.abs(cross) / length > 0.01) out.push(b);
+  }
+  out.push(line[line.length - 1]);
+  return out;
+}
+
+/** The vertices under `level` connected to the body's point; empty if that point is above it. */
+export function floodRegion(
+  field: TerrainField,
+  body: Pick<WaterBody, 'x' | 'z' | 'level'>,
+): Uint8Array {
+  const region = new Uint8Array(field.heights.length);
+  const seed = vertexAt(field, body.x, body.z);
+  if (seed < 0 || field.heights[seed] >= body.level) return region;
+  const stack = [seed];
+  region[seed] = 1;
+  while (stack.length > 0) {
+    const index = stack.pop()!;
+    for (const n of neighbours(field, index)) {
+      if (region[n] || field.heights[n] >= body.level) continue;
+      region[n] = 1;
+      stack.push(n);
+    }
+  }
+  return region;
+}
+
+export type WaterMesh = ChunkMesh & {
+  tangents: Float32Array;
+  /** Scene position of the mesh's origin: the middle of the water at its level. */
+  origin: { x: number; y: number; z: number };
+  triangles: number;
+};
+
+/**
+ * A flat surface at the body's level over every cell with a corner under water, merged
+ * into as few rectangles as rows of equal runs allow. Null when the body holds no water.
+ */
+export function waterMesh(field: TerrainField, body: WaterBody): WaterMesh | null {
+  const region = floodRegion(field, body);
+  const wet = (col: number, row: number) =>
+    region[field.index(col, row)] === 1 ||
+    region[field.index(col + 1, row)] === 1 ||
+    region[field.index(col, row + 1)] === 1 ||
+    region[field.index(col + 1, row + 1)] === 1;
+
+  // Runs of wet cells in each row, then each run grown down over identical runs below it.
+  type Rect = { col0: number; col1: number; row0: number; row1: number };
+  const rects: Rect[] = [];
+  let open = new Map<string, Rect>();
+  for (let row = 0; row < field.cellRows; row++) {
+    const next = new Map<string, Rect>();
+    let col = 0;
+    while (col < field.cellColumns) {
+      if (!wet(col, row)) {
+        col++;
+        continue;
+      }
+      const start = col;
+      while (col < field.cellColumns && wet(col, row)) col++;
+      const key = `${start}:${col}`;
+      const rect = open.get(key);
+      if (rect) {
+        rect.row1 = row + 1;
+        next.set(key, rect);
+      } else {
+        const created = { col0: start, col1: col, row0: row, row1: row + 1 };
+        rects.push(created);
+        next.set(key, created);
+      }
+    }
+    open = next;
+  }
+  if (rects.length === 0) return null;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const r of rects) {
+    minX = Math.min(minX, field.xOf(r.col0));
+    maxX = Math.max(maxX, field.xOf(r.col1));
+    minZ = Math.min(minZ, field.zOf(r.row0));
+    maxZ = Math.max(maxZ, field.zOf(r.row1));
+  }
+  const origin = { x: (minX + maxX) / 2, y: body.level + VISIBLE_LIFT, z: (minZ + maxZ) / 2 };
+  const count = rects.length * 4;
+  const positions = new Float32Array(count * 3);
+  const normals = new Float32Array(count * 3);
+  const tangents = new Float32Array(count * 4);
+  const uvs = new Float32Array(count * 2);
+  const indices = new Uint32Array(rects.length * 6);
+  rects.forEach((r, k) => {
+    const corners = [
+      [field.xOf(r.col0), field.zOf(r.row0)],
+      [field.xOf(r.col1), field.zOf(r.row0)],
+      [field.xOf(r.col1), field.zOf(r.row1)],
+      [field.xOf(r.col0), field.zOf(r.row1)],
+    ];
+    corners.forEach(([x, z], c) => {
+      const v = k * 4 + c;
+      positions.set([x - origin.x, 0, z - origin.z], v * 3);
+      normals.set([0, 1, 0], v * 3);
+      tangents.set([1, 0, 0, 1], v * 4);
+      uvs.set([x / RIPPLE_TILE_METRES, z / RIPPLE_TILE_METRES], v * 2);
+    });
+    indices.set([k * 4, k * 4 + 2, k * 4 + 1, k * 4, k * 4 + 3, k * 4 + 2], k * 6);
+  });
+  return { positions, normals, tangents, uvs, indices, origin, triangles: rects.length * 2 };
+}
+
+const waterMaterial = (style: WaterStyle): GlbMaterial => ({
+  name: `water_${style}`,
+  baseColor: WATER_COLOURS[style],
+  roughness: 0.08,
+  metallic: 0,
+  normalTexture: { uri: textureUri(WATER_NORMAL_PATH), mimeType: 'image/png' },
+  alphaMode: 'BLEND',
+});
+
+export type BakedWater = {
+  body: WaterBody;
+  path: string;
+  bytes: Uint8Array;
+  origin: { x: number; y: number; z: number };
+  triangles: number;
+};
+
+/** A body's model: see-through water with ripples, no collider. Null when it holds none. */
+export function bakeWater(field: TerrainField, body: WaterBody): BakedWater | null {
+  const mesh = waterMesh(field, body);
+  if (!mesh) return null;
+  const bytes = writeGlb([{ name: 'water', mesh, material: waterMaterial(body.style) }]);
+  return {
+    body,
+    path: waterPath(body.id, contentHash(bytes)),
+    bytes,
+    origin: mesh.origin,
+    triangles: mesh.triangles,
+  };
+}
+
+/** The water normal map's bytes, to copy into the scene. */
+export async function waterNormalBytes(): Promise<Uint8Array> {
+  return new Uint8Array(await (await fetch(WATER_NORMAL_URL)).arrayBuffer());
+}
+
+class MinHeap {
+  #items: Array<[number, number]> = [];
+  get size() {
+    return this.#items.length;
+  }
+  push(value: number, key: number) {
+    const items = this.#items;
+    items.push([value, key]);
+    let i = items.length - 1;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (items[parent][1] <= items[i][1]) break;
+      [items[parent], items[i]] = [items[i], items[parent]];
+      i = parent;
+    }
+  }
+  pop(): [number, number] {
+    const items = this.#items;
+    const top = items[0];
+    const last = items.pop()!;
+    if (items.length > 0) {
+      items[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = i * 2 + 1;
+        const r = l + 1;
+        let m = i;
+        if (l < items.length && items[l][1] < items[m][1]) m = l;
+        if (r < items.length && items[r][1] < items[m][1]) m = r;
+        if (m === i) break;
+        [items[m], items[i]] = [items[i], items[m]];
+        i = m;
+      }
+    }
+    return top;
+  }
+}

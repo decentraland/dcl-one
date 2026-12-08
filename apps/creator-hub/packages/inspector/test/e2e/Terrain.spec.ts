@@ -36,6 +36,15 @@ test.describe('Terrain tool', () => {
       .toBeCloseTo(2 + LIFT, 1);
   });
 
+  test('start from a valley with a pond of water', async () => {
+    await Terrain.open();
+    await Terrain.remove();
+    await Terrain.create('Valley with pond');
+
+    await expect.poll(() => Terrain.waterBodies()).toEqual(['pond']);
+    await Terrain.close();
+  });
+
   test('remove the terrain', async () => {
     await Terrain.open();
     await Terrain.remove();

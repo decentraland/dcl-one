@@ -21,6 +21,8 @@ enum Method {
   NOTIFY_READY = 'notify_ready',
   NOTIFY_SCENE_EDITED = 'notify_scene_edited',
   RECORD_EVENTS = 'record_events',
+  GET_DISMISSED_HINTS = 'get_dismissed_hints',
+  DISMISS_HINT = 'dismiss_hint',
 }
 
 type Params = {
@@ -41,6 +43,8 @@ type Params = {
   [Method.NOTIFY_READY]: Record<string, never>;
   [Method.NOTIFY_SCENE_EDITED]: Record<string, never>;
   [Method.RECORD_EVENTS]: { events: RecordedEvent[] };
+  [Method.GET_DISMISSED_HINTS]: Record<string, never>;
+  [Method.DISMISS_HINT]: { id: string };
 };
 
 // A scene file (scene-relative path) or a built-in avatar animation, which has no file.
@@ -72,6 +76,8 @@ type Result = {
   [Method.NOTIFY_READY]: void;
   [Method.NOTIFY_SCENE_EDITED]: void;
   [Method.RECORD_EVENTS]: void;
+  [Method.GET_DISMISSED_HINTS]: { ids: string[] };
+  [Method.DISMISS_HINT]: void;
 };
 
 export class SceneClient extends RPC<Method, Params, Result> {
@@ -171,5 +177,15 @@ export class SceneClient extends RPC<Method, Params, Result> {
   // A batch of what the user did while the host is recording a session (see lib/recorder).
   recordEvents = (events: RecordedEvent[]) => {
     return this.request('record_events', { events });
+  };
+
+  // One-time hints the user closed, kept in the host's app settings so they stay closed across
+  // launches (the iframe's localStorage starts empty each launch).
+  getDismissedHints = () => {
+    return this.request('get_dismissed_hints', {});
+  };
+
+  dismissHint = (id: string) => {
+    return this.request('dismiss_hint', { id });
   };
 }

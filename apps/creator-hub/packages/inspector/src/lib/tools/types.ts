@@ -37,6 +37,25 @@ export type ToolCommit = {
   ecs?: EcsEdit[];
 };
 
+/** An asset-pack model a tool may offer, e.g. a tree for a scatter brush. */
+export type ToolCatalogModel = {
+  id: string;
+  name: string;
+  category: string;
+  /** Picture of it, a URL the editor can load. */
+  thumbnail: string;
+};
+
+export interface ToolCatalog {
+  /** Models of a category (e.g. `nature`) with no behaviour: plain models, not smart items. */
+  models(category: string): Promise<ToolCatalogModel[]>;
+  /**
+   * Copy a model's files into the scene where a catalog drop puts them and return the
+   * model's scene path. A file write outside the tool's own commit, like a catalog drop.
+   */
+  importModel(id: string): Promise<string>;
+}
+
 export type ToolSceneEntry<T = unknown> = { entity: Entity; value: T };
 
 export interface ToolContext {
@@ -63,6 +82,11 @@ export interface ToolContext {
     /** Delete files outside the undo history (housekeeping such as orphaned outputs). */
     removeUntracked(paths: string[]): Promise<void>;
   };
+  /**
+   * The asset packs' still models, with the `catalog` permission (null without it): what a
+   * tool can offer to place, and a way to copy one into the scene.
+   */
+  readonly catalog: ToolCatalog | null;
   /** Write files and apply ECS edits as one undo step. */
   commit(commit: ToolCommit): Promise<void>;
   /** The viewport's tool pieces, or null when the active viewport can't host tools. */

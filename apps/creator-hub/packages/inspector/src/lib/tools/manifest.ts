@@ -14,6 +14,8 @@ export type ToolPermissions = {
   readFiles?: string[];
   /** Component names the tool may read and write, e.g. `core::GltfContainer`. */
   components: string[];
+  /** May list the asset packs' models and copy one into the scene (under `assets/asset-packs`). */
+  catalog?: boolean;
 };
 
 export type ToolManifest = {

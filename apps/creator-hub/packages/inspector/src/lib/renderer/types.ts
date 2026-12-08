@@ -481,6 +481,13 @@ export type ToolPointerEvent = {
   modifiers: { shift: boolean; ctrl: boolean; alt: boolean };
 };
 
+/** A key pressed while the pointer is over the viewport and no text field has focus. */
+export type ToolKeyEvent = {
+  /** `KeyboardEvent.key`, e.g. `[`, `1`, `Escape`. */
+  key: string;
+  modifiers: { shift: boolean; ctrl: boolean; alt: boolean };
+};
+
 export type ToolOverlayShape =
   | { kind: 'ring'; center: Vector3; radius: number; color: [number, number, number] }
   | { kind: 'polyline'; points: Vector3[]; color: [number, number, number] };
@@ -501,6 +508,11 @@ export type ToolPreviewMesh = {
    * can load). Without it, every triangle of `indices` is drawn with `color` alone.
    */
   parts?: Array<{ indices: Uint32Array; texture?: string }>;
+  /**
+   * `lit`: a rough PBR surface lit by the scene, as a glTF model with the same material
+   * would be; `colors` are then linear. Default `flat`: an unlit-looking preview colour.
+   */
+  shading?: 'flat' | 'lit';
 };
 
 export interface RendererToolSurface {
@@ -522,6 +534,11 @@ export interface RendererToolSurface {
   capturePointer(on: boolean): void;
   /** Pointer events over the viewport, delivered whether or not the pointer is captured. */
   onPointer(cb: (event: ToolPointerEvent) => void): Unsubscribe;
+  /**
+   * Keys pressed over the viewport. A listener returns true for a key it used, which then
+   * does nothing else (no camera move, no editor shortcut).
+   */
+  onKey?(cb: (event: ToolKeyEvent) => boolean | void): Unsubscribe;
   /** Draw (or with null, remove) an editor-only overlay under an id the tool owns. */
   setOverlay(id: string, shapes: ToolOverlayShape[] | null): void;
   /** Draw (or with null, remove) an editor-only mesh under an id the tool owns. */

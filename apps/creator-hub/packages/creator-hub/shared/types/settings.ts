@@ -93,6 +93,9 @@ export type AppSettings = {
   // Places pinned to the Analytics watchlist, per wallet. Not in DEFAULT_CONFIG: absent reads as
   // no pins (`watchlistFor`). Written only by `setAnalyticsWatchlist`, like the AI sharing keys.
   analyticsWatchlist?: AnalyticsWatchlistByWallet;
+  // Ids of the editor's one-time hints the creator closed (the terrain tool's first-run card).
+  // Not in DEFAULT_CONFIG: absent means none closed.
+  dismissedHints?: string[];
 };
 
 /** If the app is still running this long after the install cleanup, the install did not happen. */

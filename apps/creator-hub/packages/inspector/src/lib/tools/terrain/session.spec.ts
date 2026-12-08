@@ -2,7 +2,7 @@ import type { Entity, IEngine } from '@dcl/ecs';
 import { Engine } from '@dcl/ecs';
 import { vi } from 'vitest';
 
-import type { RendererToolSurface, ToolPointerEvent } from '../../renderer/types';
+import type { RendererToolSurface, ToolKeyEvent, ToolPointerEvent } from '../../renderer/types';
 import { createComponents, createEditorComponents } from '../../sdk/components';
 import { addChild } from '../../sdk/operations/add-child';
 import { removeEntity } from '../../sdk/operations/remove-entity';
@@ -12,14 +12,18 @@ import { EDITOR_TOOL_API_VERSION } from '../manifest';
 import type { ToolManifest } from '../manifest';
 import {
   CHUNK_DIR,
+  DEFAULT_LAYER_EDGE,
   SETTINGS_PATH,
   TERRAIN_DIR,
   TEXTURE_DIR,
   decodeParcelInto,
   decodeSettings,
+  encodeScatter,
   sourcePath,
 } from './codec';
 import { TerrainField } from './field';
+import { writeGlb } from './glb';
+import type { Preset } from './generate';
 import { parcelsUsingLayer } from './layer-edits';
 import { GLTF, GROUND, LOCK, TILE, TRANSFORM, startTerrainSession } from './session';
 
@@ -30,7 +34,7 @@ const manifest: ToolManifest = {
   apiVersion: EDITOR_TOOL_API_VERSION,
   permissions: {
     files: [`${TERRAIN_DIR}/**`],
-    readFiles: ['assets/**/*.png', 'assets/**/*.jpg', 'assets/**/*.jpeg'],
+    readFiles: ['assets/**/*.png', 'assets/**/*.jpg', 'assets/**/*.jpeg', 'assets/**/*.glb'],
     components: [TRANSFORM, GLTF, LOCK, GROUND, TILE],
   },
 };
@@ -66,6 +70,7 @@ describe('the terrain session with model previews', () => {
   let files: Map<string, Uint8Array>;
   let dataLayer: ToolDataLayer & { [K in keyof ToolDataLayer]: ReturnType<typeof vi.fn> };
   let listener: ((event: ToolPointerEvent) => void) | null;
+  let keyListener: ((event: ToolKeyEvent) => boolean | void) | null;
   let surface: RendererToolSurface & {
     setPreviewModel: ReturnType<typeof vi.fn>;
     setPreviewMesh: ReturnType<typeof vi.fn>;
@@ -84,12 +89,17 @@ describe('the terrain session with model previews', () => {
     const Gltf = engine.getComponent(GLTF) as any;
     return new Set(Array.from(engine.getEntitiesWith(Gltf), ([, v]) => (v as any).src as string));
   };
-  const pointer = (phase: ToolPointerEvent['phase'], x: number, z: number) =>
+  const pointer = (
+    phase: ToolPointerEvent['phase'],
+    x: number,
+    z: number,
+    modifiers = { shift: false, ctrl: false, alt: false },
+  ) =>
     listener?.({
       phase,
       ray: { origin: { x, y: 50, z }, direction: { x: 0, y: -1, z: 0 } },
       button: phase === 'move' ? -1 : 0,
-      modifiers: { shift: false, ctrl: false, alt: false },
+      modifiers,
     });
 
   beforeEach(() => {
@@ -101,6 +111,7 @@ describe('the terrain session with model previews', () => {
     } as any);
     files = new Map();
     listener = null;
+    keyListener = null;
     // The bundled layer textures a new terrain copies into the scene.
     vi.stubGlobal(
       'fetch',
@@ -130,6 +141,12 @@ describe('the terrain session with model previews', () => {
           listener = null;
         };
       },
+      onKey: (cb: (event: ToolKeyEvent) => boolean | void) => {
+        keyListener = cb;
+        return () => {
+          keyListener = null;
+        };
+      },
       setOverlay: vi.fn(),
       setPreviewMesh: vi.fn(),
       setPreviewModel: vi.fn(),
@@ -141,7 +158,7 @@ describe('the terrain session with model previews', () => {
     vi.unstubAllGlobals();
   });
 
-  const start = async () => {
+  const start = async (preset?: Preset) => {
     const ctx = createToolContext({
       manifest,
       engine,
@@ -156,7 +173,7 @@ describe('the terrain session with model previews', () => {
       surface,
     });
     const session = await startTerrainSession(ctx);
-    await session.perform({ type: 'create', replaceGround: false });
+    await session.perform({ type: 'create', replaceGround: false, preset });
     await until(() => !session.getState().saving).catch(() => {
       throw new Error(JSON.stringify(session.getState()));
     });
@@ -251,6 +268,302 @@ describe('the terrain session with model previews', () => {
     );
     session.dispose();
   });
+
+  /** Hold the left button at a point for a while, as a creator drags in place. */
+  const stroke = async (
+    session: Awaited<ReturnType<typeof start>>,
+    x: number,
+    z: number,
+    ms = 300,
+    modifiers?: { shift: boolean; ctrl: boolean; alt: boolean },
+  ) => {
+    const before = dataLayer.importAsset.mock.calls.length;
+    pointer('move', x, z, modifiers);
+    pointer('down', x, z, modifiers);
+    await new Promise(r => setTimeout(r, ms));
+    pointer('up', x, z, modifiers);
+    await until(() => dataLayer.importAsset.mock.calls.length > before);
+    await until(() => !session.getState().saving);
+  };
+  const srcsMatching = (pattern: RegExp) => [...chunkSrcs()].filter(src => pattern.test(src));
+
+  /** Open the tool again on the scene as it is, as after a relaunch. */
+  const reopen = async () => {
+    const ctx = createToolContext({
+      manifest,
+      engine,
+      operations: {
+        addChild: addChild(engine),
+        removeEntity: removeEntity(engine),
+        dispatch: async () => {
+          await engine.update(1);
+        },
+      } as any,
+      dataLayer,
+      surface,
+    });
+    const session = await startTerrainSession(ctx);
+    await until(() => session.getState().status === 'ready' && !session.getState().saving);
+    return session;
+  };
+
+  describe('when generating ground', () => {
+    it('should make a valley with a pond from its preset, in one undo step', async () => {
+      const session = await start('valley');
+      expect(dataLayer.importAsset).toHaveBeenCalledTimes(1);
+      expect(srcsMatching(/water-pond\.[0-9a-f]{8}\.glb$/)).toHaveLength(1);
+      expect(session.getState().water.map(w => w.id)).toEqual(['pond']);
+      session.dispose();
+    });
+
+    it('should preview without saving, then save once on Apply or nothing on Cancel', async () => {
+      const session = await start();
+      const commits = dataLayer.importAsset.mock.calls.length;
+      const recipe = {
+        kind: 'hills' as const,
+        height: 4,
+        size: 12,
+        roughness: 0.4,
+        seed: 3,
+        base: 0,
+      };
+      await session.perform({ type: 'previewGenerate', recipe });
+      expect(session.getState().generating).toBe(true);
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits);
+      await session.perform({ type: 'cancelGenerate' });
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits);
+      const ground = [...srcsMatching(/0_0\./)];
+
+      await session.perform({ type: 'previewGenerate', recipe });
+      await session.perform({ type: 'applyGenerate' });
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 1);
+      expect(srcsMatching(/0_0\./)).not.toEqual(ground);
+      expect(session.getState().generating).toBe(false);
+      session.dispose();
+    });
+
+    it('should hide the water while a preview stands and show it again on Cancel or Apply', async () => {
+      const session = await start('valley');
+      const Gltf = engine.getComponent(GLTF) as any;
+      const [pond] = [...engine.getEntitiesWith(Gltf)].find(([, v]: any) => /water-/.test(v.src))!;
+      const recipe = {
+        kind: 'hills' as const,
+        height: 4,
+        size: 12,
+        roughness: 0.4,
+        seed: 3,
+        base: 0,
+      };
+      await session.perform({ type: 'previewGenerate', recipe });
+      expect(surface.setEntitiesHidden).toHaveBeenLastCalledWith([pond], true);
+      await session.perform({ type: 'cancelGenerate' });
+      expect(surface.setEntitiesHidden).toHaveBeenLastCalledWith([pond], false);
+
+      await session.perform({ type: 'previewGenerate', recipe });
+      expect(surface.setEntitiesHidden).toHaveBeenLastCalledWith([pond], true);
+      await session.perform({ type: 'applyGenerate' });
+      expect(surface.setEntitiesHidden).toHaveBeenLastCalledWith([pond], false);
+      session.dispose();
+    });
+
+    it('should picture the result of a heightmap as it would be applied', async () => {
+      const session = await start();
+      const image = { width: 2, height: 2, data: new Float32Array([0, 1, 0, 1]) };
+      await session.perform({
+        type: 'previewGenerate',
+        recipe: { kind: 'heightmap', image, low: 0, high: 4, fit: 'stretch', smooth: 0 },
+      });
+      const picture = session.getState().generatePicture!;
+      expect(picture.width).toBe(picture.height);
+      const middle = picture.height >> 1;
+      const grey = (px: number) => picture.pixels[(middle * picture.width + px) * 4];
+      // Black on the west, white on the east, eased to 0 at the locked edges.
+      expect(grey(2)).toBeLessThan(grey(picture.width >> 1));
+      expect(grey(picture.width - 1)).toBeLessThan(grey(picture.width - 20));
+      await session.perform({ type: 'cancelGenerate' });
+      expect(session.getState().generatePicture).toBeNull();
+      session.dispose();
+    });
+
+    it('should raise the base and the scene items with it, in one undo step', async () => {
+      const session = await start();
+      const Transform = engine.getComponent(TRANSFORM) as any;
+      const item = engine.addEntity();
+      Transform.create(item, { position: { x: 8, y: 0.5, z: 8 } });
+      const commits = dataLayer.importAsset.mock.calls.length;
+      await session.perform({ type: 'raiseBase', amount: 2, moveItems: true });
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 1);
+      expect(Transform.get(item).position.y).toBeCloseTo(2.5);
+      session.dispose();
+    });
+  });
+
+  it('should fill a dug hollow with water where it is clicked', async () => {
+    const session = await start();
+    await session.perform({ type: 'fill', height: 3 });
+    await session.perform({ type: 'setBrush', brush: { kind: 'lower', radius: 3, strength: 1 } });
+    await stroke(session, 8, 8, 400);
+    await session.perform({ type: 'setMode', mode: 'water' });
+    const commits = dataLayer.importAsset.mock.calls.length;
+    pointer('move', 8, 8);
+    // Before the click: the level it would fill to, and its shoreline drawn around the hollow.
+    const hover = session.getState().waterHover;
+    expect(typeof hover).toBe('number');
+    const shapes = vi.mocked(surface.setOverlay).mock.lastCall![1]!;
+    const shore = shapes.find(shape => shape.kind === 'polyline')!;
+    expect(shore.kind === 'polyline' && shore.points.length).toBeGreaterThan(8);
+    pointer('down', 8, 8);
+    pointer('up', 8, 8);
+    await until(() => dataLayer.importAsset.mock.calls.length > commits);
+    await until(() => !session.getState().saving);
+    const [body] = session.getState().water;
+    expect(body.level).toBe(hover);
+    expect(body.level).toBeGreaterThan(0.5);
+    expect(body.empty).toBe(false);
+    expect(srcsMatching(/water-pond\.[0-9a-f]{8}\.glb$/)).toHaveLength(1);
+    // Water has no collider, unlike the ground.
+    const Gltf = engine.getComponent(GLTF) as any;
+    const [, value] = [...engine.getEntitiesWith(Gltf)].find(([, v]: any) => /water-/.test(v.src))!;
+    expect((value as any).invisibleMeshesCollisionMask).toBe(0);
+    session.dispose();
+  });
+
+  it('should say why water will not stay on open ground', async () => {
+    const session = await start();
+    await session.perform({ type: 'setMode', mode: 'water' });
+    pointer('move', 8, 8);
+    expect(session.getState().waterHover).toBe('runs-off');
+    pointer('down', 8, 8);
+    expect(session.getState().hint).toMatch(/run off/);
+    expect(session.getState().water).toEqual([]);
+    session.dispose();
+  });
+
+  describe('when scattering', () => {
+    const bush = () =>
+      writeGlb([
+        {
+          name: 'bush',
+          mesh: {
+            positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0]),
+            normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+            indices: new Uint32Array([0, 1, 2]),
+          },
+          material: { name: 'leaf', baseColor: [0.2, 0.6, 0.2, 1], roughness: 1, metallic: 0 },
+        },
+      ]);
+
+    it('should place copies as one model file per parcel that follows later sculpting', async () => {
+      files.set('assets/models/bush.glb', bush());
+      const session = await start();
+      await session.perform({ type: 'addScatterModel', source: { src: 'assets/models/bush.glb' } });
+      expect(session.getState().scatter).toMatchObject([{ id: 'bush', triangles: 1 }]);
+      await session.perform({ type: 'setMode', mode: 'scatter' });
+      await stroke(session, 8, 8, 200);
+
+      const [placed] = srcsMatching(/scatter\/0_0-bush\.[0-9a-f]{8}\.glb$/);
+      expect(placed).toBeDefined();
+      expect(files.has(`${TERRAIN_DIR}/src/0_0.scatter.bin`)).toBe(true);
+      expect(session.getState().scatter[0].copies).toBeGreaterThan(0);
+      expect(session.getState().scatterTriangles).toBe(session.getState().scatter[0].copies);
+
+      await session.perform({ type: 'setMode', mode: 'sculpt' });
+      await stroke(session, 8, 8, 200);
+      const [after] = srcsMatching(/scatter\/0_0-bush\./);
+      expect(after).not.toBe(placed);
+
+      // Shift erases.
+      await session.perform({ type: 'setMode', mode: 'scatter' });
+      await session.perform({ type: 'setBrush', brush: { radius: 16 } });
+      await stroke(session, 8, 8, 50, { shift: true, ctrl: false, alt: false });
+      expect(srcsMatching(/scatter\//)).toEqual([]);
+      session.dispose();
+    });
+
+    it('should remove copies that reach outside the scene when the tool opens, in one undo step', async () => {
+      files.set('assets/models/bush.glb', bush());
+      const first = await start();
+      await first.perform({ type: 'addScatterModel', source: { src: 'assets/models/bush.glb' } });
+      await first.perform({ type: 'setMode', mode: 'scatter' });
+      await stroke(first, 8, 8, 200);
+      first.dispose();
+      // One copy hard against the west edge (the bush reaches 1 m), as an older brush left them.
+      const path = `${TERRAIN_DIR}/src/0_0.scatter.bin`;
+      files.set(
+        path,
+        encodeScatter([
+          { model: 0, x: 0.2, z: 8, turn: 0, scale: 1 },
+          { model: 0, x: 8, z: 8, turn: 0, scale: 1 },
+        ]),
+      );
+      const commits = dataLayer.importAsset.mock.calls.length;
+
+      const session = await reopen();
+      await until(() => session.getState().hint !== null);
+      expect(session.getState().hint).toMatch(/Removed 1 scattered copy/);
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 1);
+      expect(session.getState().scatter[0].copies).toBe(1);
+      session.dispose();
+
+      // Opening it again finds nothing more to remove.
+      const again = await reopen();
+      await new Promise(r => setTimeout(r, 50));
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 1);
+      again.dispose();
+    });
+
+    it('should refuse an animated model and keep the settings as they were', async () => {
+      const glb = bush();
+      const dv = new DataView(glb.buffer, glb.byteOffset);
+      const length = dv.getUint32(12, true);
+      const json = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + length)));
+      json.animations = [{ channels: [], samplers: [] }];
+      // The same GLB with the longer JSON chunk.
+      const binStart = 20 + length;
+      const bin = glb.subarray(binStart);
+      let text = JSON.stringify(json);
+      text += ' '.repeat((4 - (text.length % 4)) % 4);
+      const animated = new Uint8Array(20 + text.length + bin.length);
+      const out = new DataView(animated.buffer);
+      animated.set(glb.subarray(0, 12));
+      out.setUint32(8, animated.length, true);
+      out.setUint32(12, text.length, true);
+      out.setUint32(16, 0x4e4f534a, true);
+      animated.set(new TextEncoder().encode(text), 20);
+      animated.set(bin, 20 + text.length);
+      files.set('assets/models/dancer.glb', animated);
+      const session = await start();
+      await session.perform({
+        type: 'addScatterModel',
+        source: { src: 'assets/models/dancer.glb' },
+      });
+      expect(session.getState().error).toMatch(/still/);
+      expect(session.getState().scatter).toEqual([]);
+      session.dispose();
+    });
+  });
+
+  it('should change the brush with keys over the viewport', async () => {
+    const session = await start();
+    const { radius, strength } = session.getState().brush;
+    const key = (k: string, shift = false) =>
+      keyListener?.({ key: k, modifiers: { shift, ctrl: false, alt: false } });
+    expect(key(']')).toBe(true);
+    expect(session.getState().brush.radius).toBeGreaterThan(radius);
+    key('{', true);
+    expect(session.getState().brush.strength).toBeLessThan(strength);
+    key('4');
+    expect(session.getState().brush.kind).toBe('flatten');
+    key('5');
+    pointer('move', 4, 4);
+    pointer('down', 4, 4);
+    expect(session.getState().rampStart).not.toBeNull();
+    expect(key('Escape')).toBe(true);
+    expect(session.getState().rampStart).toBeNull();
+    expect(key('Escape')).toBe(false);
+    session.dispose();
+  });
+
   describe('when editing paint layers', () => {
     const settings = () => decodeSettings(files.get(SETTINGS_PATH) ?? null);
     const committed = () =>
@@ -259,7 +572,8 @@ describe('the terrain session with model previews', () => {
       ]);
     /** Paint a patch of the parcel with a layer, as a creator would. */
     const paint = async (session: Awaited<ReturnType<typeof start>>, layer: number) => {
-      await session.perform({ type: 'setBrush', brush: { kind: 'paint', layer } });
+      await session.perform({ type: 'setMode', mode: 'paint' });
+      await session.perform({ type: 'setBrush', brush: { layer } });
       const before = dataLayer.importAsset.mock.calls.length;
       pointer('move', 8, 8);
       pointer('down', 8, 8);
@@ -376,22 +690,26 @@ describe('the terrain session with model previews', () => {
       session.dispose();
     });
 
-    it('should keep at least one layer and at most four', async () => {
+    it('should keep at least one layer and at most eight', async () => {
       const session = await start();
-      const commits = dataLayer.importAsset.mock.calls.length;
-      await session.perform({ type: 'addLayer' });
-      expect(dataLayer.importAsset.mock.calls.length).toBe(commits);
-
       await session.perform({ type: 'removeLayer', index: 3 });
       await session.perform({ type: 'addLayer' });
-      const layers = settings().layers;
+      let layers = settings().layers;
       expect(layers).toHaveLength(4);
-      expect(layers[3]).toMatchObject({ id: 'layer-4', name: 'Layer 4' });
+      expect(layers[3]).toMatchObject({ id: 'layer-4', name: 'Layer 4', edge: DEFAULT_LAYER_EDGE });
       // It starts with the starter texture no layer showed.
       expect(layers[3].texture).toBe(`${TEXTURE_DIR}/sand.jpg`);
       expect(session.getState().brush.layer).toBe(3);
 
-      for (let i = 0; i < 3; i++) await session.perform({ type: 'removeLayer', index: 0 });
+      for (let i = 0; i < 4; i++) await session.perform({ type: 'addLayer' });
+      expect(settings().layers).toHaveLength(8);
+      const commits = dataLayer.importAsset.mock.calls.length;
+      await session.perform({ type: 'addLayer' });
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits);
+      layers = settings().layers;
+      expect(layers).toHaveLength(8);
+
+      for (let i = 0; i < 7; i++) await session.perform({ type: 'removeLayer', index: 0 });
       const before = dataLayer.importAsset.mock.calls.length;
       await session.perform({ type: 'removeLayer', index: 0 });
       expect(dataLayer.importAsset.mock.calls.length).toBe(before);

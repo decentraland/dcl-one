@@ -2,7 +2,7 @@ import type { Emitter } from '../../utils/emitter';
 import type { Entity } from '@dcl/ecs';
 
 import { EDITOR_BUS_CHANNEL } from '@dcl/inspector-bevy-protocol';
-import type { AgentToPage, BusEnvelope } from '@dcl/inspector-bevy-protocol';
+import type { AgentToPage, BusEnvelope, PageToScene } from '@dcl/inspector-bevy-protocol';
 import { groundHeightAt } from '../../logic/ground';
 import type { RendererEvents } from '../types';
 
@@ -77,7 +77,11 @@ export interface PickBridgeOptions {
    * Test seam: the BroadcastChannel-like object to listen on. Defaults to a real
    * `BroadcastChannel('dcl-editor-bus')`. Tests inject a fake.
    */
-  channel?: { onmessage: ((ev: { data: unknown }) => void) | null; close(): void };
+  channel?: {
+    onmessage: ((ev: { data: unknown }) => void) | null;
+    postMessage?(data: unknown): void;
+    close(): void;
+  };
 }
 
 /**
@@ -118,6 +122,16 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
     return { entity, position, rotation: t.rotation, scale: t.scale };
   };
 
+  // The agent draws the free handle on its drag plane; tell it how far the item was
+  // lifted onto the ground so the handle stays on the item.
+  const postGroundLift = (position: { x: number; y: number; z: number } | undefined) => {
+    if (!position) return;
+    const lift = onGroundPosition(position).y - position.y;
+    const msg: PageToScene = { kind: 'gizmo-ground', lift };
+    const envelope: BusEnvelope = { to: 'scene', msg };
+    channel.postMessage?.(envelope);
+  };
+
   channel.onmessage = ({ data }: { data: unknown }) => {
     const msg = toAgentMsg(data);
     if (msg === null) return;
@@ -154,6 +168,7 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
         events.emit('gizmoDrag', {
           transforms: msg.transforms.map(t => toRendererTransform(t, msg.onGround)),
         });
+        if (msg.onGround) postGroundLift(msg.transforms[0]?.position);
         break;
       case 'gizmoCommitEnd':
         events.emit('gizmoCommitEnd', undefined);

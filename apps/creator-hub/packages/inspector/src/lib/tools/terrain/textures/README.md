@@ -8,3 +8,5 @@ The terrain tool's starter paint layers. Each is the colour map of a Poly Haven 
 | `dirt.jpg`  | "Dirt", https://polyhaven.com/a/dirt                   | Charlotte Baglioni |
 | `rock.jpg`  | "Rock 06", https://polyhaven.com/a/rock_06             | Rob Tuytel         |
 | `sand.jpg`  | "Coast Sand 02", https://polyhaven.com/a/coast_sand_02 | Rob Tuytel         |
+
+`water-normal.png` is the water's tangent-space normal map: a tiling pattern of sine waves the tool's authors generated for it, released under the same CC0 1.0 terms.

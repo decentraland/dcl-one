@@ -18,6 +18,8 @@ describe('createPickBridge', () => {
   let commitEnds: number;
   let fakeChannel: {
     onmessage: ((ev: { data: unknown }) => void) | null;
+    postMessage(data: unknown): void;
+    posted: unknown[];
     close(): void;
     closed: boolean;
   };
@@ -39,6 +41,10 @@ describe('createPickBridge', () => {
     });
     fakeChannel = {
       onmessage: null,
+      posted: [],
+      postMessage(data: unknown) {
+        this.posted.push(data);
+      },
       closed: false,
       close() {
         this.closed = true;
@@ -156,6 +162,8 @@ describe('createPickBridge', () => {
       expect(commits[0].transforms[0].position).toEqual({ x: 1, y: 4, z: 3 });
       expect(drags[0].transforms[0].position).toEqual({ x: 1, y: 4, z: 3 });
       expect(commits[1].transforms[0].position).toEqual({ x: 1, y: 0, z: 3 });
+      // The agent's handle follows the preview onto the ground.
+      expect(fakeChannel.posted).toEqual([{ to: 'scene', msg: { kind: 'gizmo-ground', lift: 4 } }]);
     });
 
     it('should emit gizmoCommitEnd', () => {

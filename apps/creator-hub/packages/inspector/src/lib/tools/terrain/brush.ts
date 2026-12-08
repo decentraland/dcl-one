@@ -1,7 +1,11 @@
 import type { Coords, TerrainField } from './field';
-import { CELL_SIZE, parcelKey } from './field';
+import { parcelKey } from './field';
 
 export type BrushKind = 'raise' | 'lower' | 'smooth' | 'flatten' | 'paint';
+
+/** How a brush's effect fades from its centre to its rim. */
+export type FalloffKind = 'smooth' | 'linear' | 'sharp' | 'flat';
+export const FALLOFF_KINDS: FalloffKind[] = ['smooth', 'linear', 'sharp', 'flat'];
 
 export type Brush = {
   kind: BrushKind;
@@ -11,6 +15,7 @@ export type Brush = {
   strength: number;
   /** The height `flatten` pulls toward, picked where the stroke started. */
   target?: number;
+  falloff?: FalloffKind;
 };
 
 /** Metres per second a full-strength raise or lower moves the brush's centre. */
@@ -18,11 +23,39 @@ export const RAISE_SPEED = 4;
 /** Fraction per second a full-strength smooth or flatten closes the gap. */
 export const BLEND_SPEED = 6;
 
-/** Smooth 1 → 0 across the radius, so a stroke has no visible rim. */
-function falloff(distance: number, radius: number): number {
+/** Share of the radius over which a flat brush still fades, so its rim isn't a cliff. */
+const FLAT_RIM = 0.1;
+
+/**
+ * The brush's weight at `distance` from its centre, 1 → 0 across the radius: smooth (an
+ * S-curve with no visible rim), linear (a cone), sharp (a point) or flat (a plateau).
+ */
+export function falloffWeight(kind: FalloffKind, distance: number, radius: number): number {
   if (distance >= radius) return 0;
   const t = 1 - distance / radius;
-  return t * t * (3 - 2 * t);
+  switch (kind) {
+    case 'smooth':
+      return t * t * (3 - 2 * t);
+    case 'linear':
+      return t;
+    case 'sharp':
+      return t * t * t;
+    case 'flat':
+      return Math.min(1, t / FLAT_RIM);
+  }
+}
+
+/** Distance from the centre where the brush's weight is one half, for the cursor's inner ring. */
+export function halfWeightRadius(kind: FalloffKind, radius: number): number {
+  switch (kind) {
+    case 'smooth':
+    case 'linear':
+      return radius / 2;
+    case 'sharp':
+      return radius * (1 - Math.cbrt(0.5));
+    case 'flat':
+      return radius * (1 - FLAT_RIM / 2);
+  }
 }
 
 /**
@@ -37,16 +70,14 @@ export function applyBrush(
   dt: number,
 ): Coords[] {
   const { columns, rows, heights, edgeWeights, maxHeight } = field;
-  const colMin = Math.max(0, Math.floor((center.x - brush.radius - field.xOf(0)) / CELL_SIZE));
+  const { cellSize } = field;
+  const colMin = Math.max(0, Math.floor((center.x - brush.radius - field.xOf(0)) / cellSize));
   const colMax = Math.min(
     columns - 1,
-    Math.ceil((center.x + brush.radius - field.xOf(0)) / CELL_SIZE),
+    Math.ceil((center.x + brush.radius - field.xOf(0)) / cellSize),
   );
-  const rowMin = Math.max(0, Math.floor((center.z - brush.radius - field.zOf(0)) / CELL_SIZE));
-  const rowMax = Math.min(
-    rows - 1,
-    Math.ceil((center.z + brush.radius - field.zOf(0)) / CELL_SIZE),
-  );
+  const rowMin = Math.max(0, Math.floor((center.z - brush.radius - field.zOf(0)) / cellSize));
+  const rowMax = Math.min(rows - 1, Math.ceil((center.z + brush.radius - field.zOf(0)) / cellSize));
   if (colMin > colMax || rowMin > rowMax) return [];
 
   // Smoothing reads the heights before this step, so the result doesn't depend on loop order.
@@ -61,7 +92,8 @@ export function applyBrush(
       const i = field.index(col, row);
       const lock = edgeWeights[i];
       if (lock === 0) continue;
-      const w = falloff(
+      const w = falloffWeight(
+        brush.falloff ?? 'smooth',
         Math.hypot(field.xOf(col) - center.x, field.zOf(row) - center.z),
         brush.radius,
       );
@@ -102,6 +134,108 @@ export function applyBrush(
   return field.parcelsAffectedBy(changedColMin, changedColMax, changedRowMin, changedRowMax);
 }
 
+/** Track the vertex range a change touched, and turn it into the parcels to re-mesh. */
+class ChangedRange {
+  colMin = Infinity;
+  colMax = -Infinity;
+  rowMin = Infinity;
+  rowMax = -Infinity;
+  add(col: number, row: number) {
+    this.colMin = Math.min(this.colMin, col);
+    this.colMax = Math.max(this.colMax, col);
+    this.rowMin = Math.min(this.rowMin, row);
+    this.rowMax = Math.max(this.rowMax, row);
+  }
+  parcels(field: TerrainField): Coords[] {
+    if (this.colMin > this.colMax) return [];
+    return field.parcelsAffectedBy(this.colMin, this.colMax, this.rowMin, this.rowMax);
+  }
+}
+
+export type RampEnd = { x: number; y: number; z: number };
+
+/**
+ * A straight slope from `start` to `end`, `width` metres wide, with a shoulder as wide
+ * again on each side that blends into the ground around it. Ends beyond the segment are
+ * rounded, so a ramp meets the ground it starts and ends on.
+ */
+export function applyRamp(
+  field: TerrainField,
+  start: RampEnd,
+  end: RampEnd,
+  width: number,
+): Coords[] {
+  const half = width / 2;
+  const reach = half * 2;
+  const dx = end.x - start.x;
+  const dz = end.z - start.z;
+  const lengthSq = dx * dx + dz * dz;
+  const { cellSize } = field;
+  const colMin = Math.max(
+    0,
+    Math.floor((Math.min(start.x, end.x) - reach - field.xOf(0)) / cellSize),
+  );
+  const colMax = Math.min(
+    field.columns - 1,
+    Math.ceil((Math.max(start.x, end.x) + reach - field.xOf(0)) / cellSize),
+  );
+  const rowMin = Math.max(
+    0,
+    Math.floor((Math.min(start.z, end.z) - reach - field.zOf(0)) / cellSize),
+  );
+  const rowMax = Math.min(
+    field.rows - 1,
+    Math.ceil((Math.max(start.z, end.z) + reach - field.zOf(0)) / cellSize),
+  );
+  const changed = new ChangedRange();
+  for (let row = rowMin; row <= rowMax; row++) {
+    for (let col = colMin; col <= colMax; col++) {
+      const i = field.index(col, row);
+      const lock = field.edgeWeights[i];
+      if (lock === 0) continue;
+      const px = field.xOf(col) - start.x;
+      const pz = field.zOf(row) - start.z;
+      const t = lengthSq > 0 ? Math.min(1, Math.max(0, (px * dx + pz * dz) / lengthSq)) : 0;
+      const distance = Math.hypot(px - t * dx, pz - t * dz);
+      if (distance >= reach) continue;
+      const blend = distance <= half ? 1 : 1 - smoothstep((distance - half) / (reach - half));
+      const target = start.y + (end.y - start.y) * t;
+      const h = field.heights[i];
+      const next = Math.min(field.maxHeight, Math.max(0, h + (target - h) * blend * lock));
+      if (next === h) continue;
+      field.heights[i] = next;
+      changed.add(col, row);
+    }
+  }
+  return changed.parcels(field);
+}
+
+const smoothstep = (t: number) => {
+  const c = Math.min(1, Math.max(0, t));
+  return c * c * (3 - 2 * c);
+};
+
+/**
+ * Lift all the ground by `amount` metres (eased to nothing at locked edges), so there is
+ * room to dig: the walkable floor of every client is at 0.
+ */
+export function raiseAll(field: TerrainField, amount: number): Coords[] {
+  for (let i = 0; i < field.heights.length; i++) {
+    const lifted = field.heights[i] + amount * field.edgeWeights[i];
+    field.heights[i] = Math.min(field.maxHeight, Math.max(0, lifted));
+  }
+  return field.layout.parcels;
+}
+
+/** Replace every height with the given ones (same grid), eased to 0 at locked edges. */
+export function setHeights(field: TerrainField, heights: Float32Array): Coords[] {
+  for (let i = 0; i < field.heights.length; i++) {
+    const target = Math.min(field.maxHeight, Math.max(0, heights[i]));
+    field.heights[i] = target * field.edgeWeights[i];
+  }
+  return field.layout.parcels;
+}
+
 function neighbourAverage(field: TerrainField, heights: Float32Array, col: number, row: number) {
   let sum = 0;
   let count = 0;
@@ -140,16 +274,17 @@ export function applyPaint(
   layer: number,
 ): Coords[] {
   const changed = new Map<string, Coords>();
+  const { cellSize } = field;
   const reach = (value: number, origin: number, limit: number, round: (n: number) => number) =>
-    Math.min(limit - 1, Math.max(0, round((value - origin) / CELL_SIZE - 0.5)));
+    Math.min(limit - 1, Math.max(0, round((value - origin) / cellSize - 0.5)));
   const colMin = reach(center.x - radius, field.xOf(0), field.cellColumns, Math.floor);
   const colMax = reach(center.x + radius, field.xOf(0), field.cellColumns, Math.ceil);
   const rowMin = reach(center.z - radius, field.zOf(0), field.cellRows, Math.floor);
   const rowMax = reach(center.z + radius, field.zOf(0), field.cellRows, Math.ceil);
   for (let row = rowMin; row <= rowMax; row++) {
     for (let col = colMin; col <= colMax; col++) {
-      const x = field.xOf(col) + CELL_SIZE / 2;
-      const z = field.zOf(row) + CELL_SIZE / 2;
+      const x = field.xOf(col) + cellSize / 2;
+      const z = field.zOf(row) + cellSize / 2;
       if (Math.hypot(x - center.x, z - center.z) > radius) continue;
       const parcel = field.parcelOfCell(col, row);
       if (!field.isOwned(parcel)) continue;

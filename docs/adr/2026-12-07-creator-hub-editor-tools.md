@@ -62,54 +62,94 @@ toggle is shown and honoured only in non-production builds. A change reloads the
 
 ### Terrain
 
-- **Source:** one file per parcel, `assets/terrain/src/<x>_<y>.bin`: a 33 × 33 grid of 16-bit
-  heights at 0.5 m spacing and 1 cm steps (edge rows shared with the neighbour and kept equal),
-  plus a 32 × 32 grid of paint bytes, one per 0.5 m cell, naming its layer. About 4 KB per
-  parcel. Heights are rounded to 1 cm before a bake, so a chunk baked while editing equals the
-  one baked after a reload.
-- **Settings:** `assets/terrain/terrain.json` (edge lock, edge slope and the paint layers: up
-  to four, each an id, a name and a texture). It is a file and not an editor component,
-  because older hosts drop components they do not know from the composite.
+- **Source:** one file per parcel, `assets/terrain/src/<x>_<y>.bin`: a grid of 16-bit heights
+  in 1 cm steps (edge rows shared with the neighbour and kept equal) and one paint byte per
+  cell naming its layer. The header gives the grid: 0.5 m (33 × 33 heights) or 0.25 m
+  (65 × 65). Changing the grid resamples every parcel as one undo step. Heights are rounded to
+  1 cm before a bake, so a chunk baked while editing equals the one baked after a reload.
+- **Settings:** `assets/terrain/terrain.json`: edge lock and slope, grid size, mesh detail, the
+  paint layers (up to eight, each an id, a name, a texture and a soft-edge width), the scatter
+  models and the water bodies. It is a file and not an editor component, because older hosts
+  drop components they do not know from the composite. Older files load with defaults.
 - **Paint layers:** each layer is a tiled texture in `assets/terrain/chunks/textures/`, one
-  tile every 4 m, so the pattern runs on across chunk borders. New terrain starts with four
-  layers (grass, dirt, rock, sand), whose textures are written into the scene when first used.
-  Textures sit under the chunk folder because models name them by a path without `..`, which
-  older Bevy builds cannot resolve.
+  tile every 4 m, so the pattern runs on across chunk borders. New terrain starts with grass,
+  dirt, rock and sand. A layer's border wanders along a noise line up to its soft-edge width
+  (0 to 2 m) instead of following the grid; the line splits the ground's own triangles, so the
+  ground stays opaque and every client draws it the same way. Textures sit under the chunk
+  folder because models name them by a path without `..`, which older Bevy builds cannot
+  resolve.
 - **Creator textures:** the panel gives a layer its own texture, picked from the scene's images
-  or imported from a file; renames a layer; and adds or removes layers within the four. A
-  texture must be a PNG or JPEG with each side a power of two of at most 1,024 pixels, the
-  creator docs' rule for scene textures; the panel names the file and what is wrong with it.
-  The tool copies the image to `<layer id>-<content hash>.<png|jpg>` in the texture folder, so
-  a new image is a new file that undo can point back to, and rebakes the parcels painted with
-  that layer, all in one undo step. Its manifest may read scene images (`readFiles`) but write
-  only its own folder. A removed layer's cells take the first layer and later layers move down
-  one, in the saved paint bytes and the rebaked chunks alike; on load, paint naming a layer the
-  settings lack is read as the first layer, as the bake draws it.
+  or imported from a file; renames a layer; and adds or removes layers. A texture must be a PNG
+  or JPEG with each side a power of two of at most 1,024 pixels, the creator docs' rule for
+  scene textures. The tool copies the image to `<layer id>-<content hash>.<png|jpg>`, so undo
+  can point back to the old one, and rebakes the parcels painted with that layer in the same
+  undo step. A removed layer's cells take the first layer and later layers move down one.
 - **Output:** one model per parcel, `assets/terrain/chunks/<x>_<y>.<hash>.glb`, holding the
-  visible ground (2,048 triangles, one primitive per paint layer it uses, all sharing one set
-  of vertices) and an invisible collider named `terrain_collider` (512 triangles). The visible
-  ground carries its shading as vertex colours from a fixed sun with hollows darkened, because
-  scene lighting differs between clients and a flat-lit heightfield reads as a flat sheet. A
-  vertex's shade depends on its neighbours, so an edit rebakes the parcels within one vertex of
-  it. The visible ground sits 3 cm above the heights, so ground flat at 0 does not lie on a
-  viewport's own floor and flicker between the two; the collider stays at the heights. The
-  visible mesh does not collide; the collider takes physics and pointer collisions. The name
-  carries a hash of the content, so a changed chunk is a new file that every viewport reloads
-  and undo can point back to. Bevy shares a mesh between models holding the same mesh data, and
-  frees it when one of those models goes, so two chunk files of one parcel that differ only
-  in paint would lose shared pieces when an undo swaps them. Each chunk therefore marks its
-  normals with a hash of its parcel and content, at most 0.008 off true, which keeps every chunk
-  file's meshes its own.
-- **Entities:** a locked `Terrain` entity with one locked child per parcel holding the
-  `GltfContainer`. The tool finds its chunks by their file paths.
+  visible ground (one primitive per paint layer it uses, all sharing one set of vertices) and
+  an invisible collider named `terrain_collider`. Both are simplified on the height grid
+  (right-triangulated irregular networks): the visible ground within the panel's mesh detail
+  (Exact, Balanced 2 cm, Light 6 cm) and with every paint-border vertex kept; the collider
+  within 5 cm and no finer than 1 m. The edge vertices of two neighbouring parcels are the
+  union of both sides' picks, so seams stay closed. The ground uses a fully rough lit
+  material with its real normals, so each client lights it as it lights the rest of the scene;
+  vertex colours only darken hollows a little. The visible ground sits 3 cm above the heights,
+  so ground flat at 0 does not flicker against a viewport's own floor; the collider stays at the
+  heights and takes physics and pointer collisions. The name carries a hash of the content, so
+  a changed chunk is a new file that every viewport reloads and undo can point back to. Each
+  chunk marks its normals with a hash of its parcel and content, at most 0.008 off true,
+  because Bevy shares meshes with equal data between models and frees them with either one.
+- **Sculpting:** Raise, Lower, Smooth, Flatten (to a height picked where the stroke starts or by
+  Alt+click) and Ramp (two clicks), with a choice of falloff. Shift inverts and Ctrl smooths
+  while held; `[` `]` change the size and Shift with them the strength; number keys pick a tool;
+  Esc cancels a ramp or a preview.
+- **Generate:** Hills (seeded noise), a heightmap image (16-bit PNG read exactly, other images
+  at 8 bits; black and white mapped to two heights; stretched or cropped; optional blur), and
+  presets for new terrain. Each previews live in the viewport and is one undo step when applied.
+  While a preview is open, scattered copies and water are hidden, and they come back when it is
+  applied or cancelled: following each slider move would rebake every scatter model. A heightmap
+  also shows the result from above, sampled from the heights that applying writes, so a crop or a
+  stretch reads exactly as it lands.
+  "Raise base level" lifts all the ground, and optionally the scene's items, so creators can
+  dig down to 0: every parcel's physics floor is at 0 and nothing below it is walkable.
+- **Water:** a click floods the hollow under the pointer up to where it would spill over the
+  scene's edge or onto an unowned parcel. Before the click, the pointer shows the shoreline that
+  click would fill and its level, or that water would run off from there; one pass from the
+  scene's edges gives every point's spill level, so hovering stays cheap. Each body bakes to
+  `assets/terrain/chunks/water-<id>.<hash>.glb`: flat rectangles at its level, a see-through
+  material in one of three styles with a shared tiling normal map, and no collider, so avatars
+  wade through it. Its origin is the body's centre, so clients sort it against other
+  see-through models. Bodies are rebaked whenever the ground under them changes.
+- **Scatter:** one model per parcel and scattered model,
+  `assets/terrain/chunks/scatter/<x>_<y>-<model>.<hash>.glb`, repeating the source model's node
+  tree once per copy while storing its meshes, materials and images once, so each copy costs only
+  its triangles and the scene gains one entity per parcel and model. Copies stand on the ground
+  as it is when baked, so they follow later sculpting. Only still models can be scattered;
+  rigged or animated ones are refused. A copy keeps its model's reach inside the scene, counting
+  its height when the copy leans with the slope. Opening the tool once per session removes copies
+  that reach outside the scene, as one undo step, and says how many it removed.
+  Models come from the scene or from the asset packs' Nature category, which the tool imports
+  through the `catalog` manifest permission (`ToolContext.catalog`).
+- **Entities:** a locked `Terrain` entity with locked children holding the chunks, scatter and
+  water models, found by their file paths. Scatter and water models do not collide.
+- **Panel:** tabs for Sculpt, Paint, Scatter, Water and Generate; a settings menu for edge
+  lock, mesh detail, grid size and removal; and a meter of the terrain's triangles against
+  10,000 per parcel, ground and scatter shown apart. Nothing is blocked past the budget. A
+  first-run hint stays closed once dismissed: Creator Hub keeps closed hints per user in its
+  settings (`dismissedHints`, through the `get_dismissed_hints` and `dismiss_hint` scene calls),
+  because the inspector frame's local storage starts empty each launch; the standalone
+  inspector keeps them in local storage.
+- **Out-of-scene check:** the Babylon editor measures a model's meshes in the entity's own
+  space after computing each node's position, so parts nested under the nodes of a multi-node
+  model are no longer measured at the scene's origin and reported outside the scene.
 - **Placing items:** the terrain's ground is its visible surface on the parcels that have a
-  chunk, read from the saved files and read again whenever the scene's models change.
+  chunk. In Bevy the page stands a free-moved item on that ground and tells the editor agent
+  how far it lifted it (`gizmo-ground` on the editor bus), so the handle stays on the item.
 - **Deployment:** Creator Hub adds `assets/terrain/src` to the scene's `.dclignore` before
-  each deploy, as it does for its other editor files, so the source files stay out of the
-  deployed scene; settings, chunks and textures deploy.
+  each deploy, so the source files stay out of the deployed scene; settings and every baked
+  model and texture deploy.
 - **Limits:** heights stay between 0 and the scene's height limit, `log2(parcels + 1) × 20` m.
   With the edge lock on, the scene's outer border stays at 0 so the terrain meets its
-  neighbours; borders between the scene's own parcels are free. Ground cannot go below 0.
+  neighbours; borders between the scene's own parcels are free.
 - Chunk files that no component points to are deleted once per editor load, except on a WS
   host, whose undo history outlives the editor.
 - **Preview in Bevy:** during a stroke the tool bakes each changed parcel at most every 150 ms,
@@ -120,20 +160,19 @@ toggle is shown and honoured only in non-production builds. A change reloads the
 ## Consequences
 
 - Terrain works in every client with no client or protocol change.
-- The ground is a mesh: no holes, caves or overhangs, and the walkable floor stays at 0.
-- Each parcel adds a few kilobytes of source and about 65 KB of model to the scene's files and
-  2,560 triangles to its counts; the layer textures are shared by every chunk.
-- The baked shading is fixed: it does not follow a scene's own lighting or time of day.
+- The ground is a heightfield: no holes, caves or overhangs, and the walkable floor stays at 0.
+- Flat ground costs a handful of triangles per parcel; detailed ground up to 2,048 at 0.5 m and
+  8,192 at 0.25 m on Exact. Scattered copies add their own triangles, and their models and
+  images count towards the scene's size.
 - A scene deployed with another tool than Creator Hub deploys the source files unless its
   `.dclignore` names `assets/terrain/src`.
 - Chunks baked before the normal mark can still lose pieces in Bevy after an undo, until their
   parcels are edited again.
-- In Bevy, the free move tool's handle stays at the drag's starting height while the item
-  follows the ground.
 - In Bevy, a stroke writes up to one chunk file per changed parcel every 150 ms, and the
   preview lags the brush by the engine's model load. If the editor closes mid-stroke on a WS
   host, that stroke's preview files stay in the scene folder, because the load-time cleanup
   skips that host.
+- While Generate previews, scattered copies and water are hidden.
 
 ## Follow-ups
 

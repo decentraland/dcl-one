@@ -1,5 +1,4 @@
 import type { TerrainField } from './field';
-import { CELL_SIZE } from './field';
 
 export type Ray = {
   origin: { x: number; y: number; z: number };
@@ -57,7 +56,7 @@ export function raycastTerrain(
     return p.y - field.sample(p.x, p.z);
   };
 
-  const step = CELL_SIZE / 2;
+  const step = field.cellSize / 2;
   let previous = tEnter;
   if (above(previous) < 0) return null; // the ray starts under the surface
   for (let t = tEnter + step; t <= tExit + step; t += step) {

@@ -425,6 +425,8 @@ interface DragState {
   entities: { entity: Entity; startPos: Vector3; startRot: Quaternion; offset: Vector3 }[];
 }
 let drag: DragState | null = null;
+/** How far the host lifted a free-moved item onto its ground (`gizmo-ground`). */
+let freeLift = 0;
 // A pointer-down sets this; the next raycast result decides drag-vs-pick.
 let grabPending = false;
 let pendingModifiers = { shift: false, ctrl: false };
@@ -1828,7 +1830,8 @@ function updateDrag(): void {
   // inspector moves the actual entity too (tracks the gizmo, not just on release).
   if (gizmoRoot !== null) {
     const t = Transform.getMutable(gizmoRoot);
-    t.position = newPos;
+    t.position =
+      drag?.axis === 'free' ? Vector3.add(newPos, Vector3.create(0, freeLift, 0)) : newPos;
     // Keep the on-screen size constant as the gizmo moves toward/away from the
     // camera. The per-frame anchor that normally does this is gated on
     // `drag === null`, so without recomputing here the gizmo would hold its
@@ -1946,11 +1949,20 @@ function dragStartTransforms(d: DragState): CommitTransform[] {
   });
 }
 
+/** The host stood the free-moved item on its ground: raise the handle with it. */
+export function setGizmoGround(lift: number): void {
+  if (drag === null || drag.axis !== 'free' || dragPos === null || gizmoRoot === null) return;
+  freeLift = lift;
+  const t = Transform.getMutable(gizmoRoot);
+  t.position = Vector3.add(dragPos, Vector3.create(0, lift, 0));
+}
+
 function endDrag(): void {
   const d = drag;
   const finalPos = dragPos;
   drag = null;
   dragPos = null;
+  freeLift = 0;
   if (d === null || selected === null) return;
 
   // Reset the drag's visual feedback on the gizmo; the entity's real transform

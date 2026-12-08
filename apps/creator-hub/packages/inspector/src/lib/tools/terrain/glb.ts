@@ -25,6 +25,11 @@ export type GlbMaterial = {
   roughness: number;
   metallic: number;
   texture?: GlbTexture;
+  /** A tangent-space normal map; the mesh then needs tangents. */
+  normalTexture?: GlbTexture;
+  /** `MASK` cuts out fragments under `alphaCutoff`; `BLEND` draws see-through. */
+  alphaMode?: 'OPAQUE' | 'MASK' | 'BLEND';
+  alphaCutoff?: number;
 };
 
 /** Some of a node's triangles, drawn with one material. */
@@ -32,14 +37,13 @@ export type GlbPart = { indices: Uint32Array; material?: GlbMaterial };
 
 export type GlbNode = {
   name: string;
-  mesh: ChunkMesh;
+  /** Its `uvs` become `TEXCOORD_0` and its `colors` `COLOR_0`, which glTF multiplies in. */
+  mesh: ChunkMesh & { tangents?: Float32Array };
   /** The mesh's triangles split by material; without it, all of them with `material`. */
   parts?: GlbPart[];
   material?: GlbMaterial;
-  /** Write the mesh's shade as grey vertex colours (`COLOR_0`), which glTF multiplies in. */
-  vertexShade?: boolean;
-  /** Texture coordinates (`TEXCOORD_0`), two per vertex. */
-  uvs?: Float32Array;
+  /** Where the node sits in the model, in scene axes. */
+  translation?: { x: number; y: number; z: number };
 };
 
 const GLB_MAGIC = 0x46546c67;
@@ -85,8 +89,8 @@ export function writeGlb(
     if (index < 0) {
       materials.push(material);
       index = materials.length - 1;
-      if (material.texture && !textures.some(t => t.uri === material.texture!.uri)) {
-        textures.push(material.texture);
+      for (const texture of [material.texture, material.normalTexture]) {
+        if (texture && !textures.some(t => t.uri === texture.uri)) textures.push(texture);
       }
     }
     return index;
@@ -120,11 +124,12 @@ export function writeGlb(
       count: vertexCount,
       type: 'VEC3',
     });
-    if (node.uvs) {
+    const { uvs, colors: colorValues, tangents } = node.mesh;
+    if (uvs) {
       attributes.TEXCOORD_0 = json.accessors.length;
       json.accessors.push({
         bufferView: addView(
-          new Uint8Array(node.uvs.buffer, node.uvs.byteOffset, node.uvs.byteLength),
+          new Uint8Array(uvs.buffer, uvs.byteOffset, uvs.byteLength),
           ARRAY_BUFFER,
         ),
         componentType: FLOAT,
@@ -132,12 +137,26 @@ export function writeGlb(
         type: 'VEC2',
       });
     }
-    if (node.vertexShade && node.mesh.shade) {
-      const colors = new Uint8Array(vertexCount * 4);
-      node.mesh.shade.forEach((shade, v) => {
-        const value = Math.round(Math.min(1, Math.max(0, shade)) * 255);
-        colors.set([value, value, value, 255], v * 4);
+    if (tangents) {
+      const mirrored = tangents.slice();
+      // x is mirrored like the positions; w flips with the handedness.
+      for (let v = 0; v < mirrored.length; v += 4) {
+        mirrored[v] = -mirrored[v];
+        mirrored[v + 3] = -mirrored[v + 3];
+      }
+      attributes.TANGENT = json.accessors.length;
+      json.accessors.push({
+        bufferView: addView(new Uint8Array(mirrored.buffer), ARRAY_BUFFER),
+        componentType: FLOAT,
+        count: vertexCount,
+        type: 'VEC4',
       });
+    }
+    if (colorValues) {
+      const colors = new Uint8Array(vertexCount * 4);
+      for (let i = 0; i < colors.length; i++) {
+        colors[i] = Math.round(Math.min(1, Math.max(0, colorValues[i])) * 255);
+      }
       attributes.COLOR_0 = json.accessors.length;
       json.accessors.push({
         bufferView: addView(colors, ARRAY_BUFFER),
@@ -167,7 +186,12 @@ export function writeGlb(
       return primitive;
     });
     json.meshes.push({ name: node.name, primitives });
-    json.nodes.push({ name: node.name, mesh: json.meshes.length - 1 });
+    const gltfNode: any = { name: node.name, mesh: json.meshes.length - 1 };
+    if (node.translation) {
+      const { x, y, z } = node.translation;
+      gltfNode.translation = [-x, y, z];
+    }
+    json.nodes.push(gltfNode);
   }
 
   if (materials.length > 0) {
@@ -180,7 +204,15 @@ export function writeGlb(
       if (m.texture) {
         pbr.baseColorTexture = { index: textures.findIndex(t => t.uri === m.texture!.uri) };
       }
-      return { name: m.name, pbrMetallicRoughness: pbr };
+      const material: any = { name: m.name, pbrMetallicRoughness: pbr };
+      if (m.normalTexture) {
+        material.normalTexture = {
+          index: textures.findIndex(t => t.uri === m.normalTexture!.uri),
+        };
+      }
+      if (m.alphaMode && m.alphaMode !== 'OPAQUE') material.alphaMode = m.alphaMode;
+      if (m.alphaMode === 'MASK') material.alphaCutoff = m.alphaCutoff ?? 0.5;
+      return material;
     });
   }
   if (textures.length > 0) {

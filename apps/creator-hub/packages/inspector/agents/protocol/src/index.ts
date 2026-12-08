@@ -381,7 +381,10 @@ export type PageToScene =
   // re-sends it on `editor-ready`.
   | { kind: 'set-tool-pointer'; capture: boolean; stream: boolean }
   // Draw an editor tool's lines under an id it owns; an empty list removes them.
-  | { kind: 'set-tool-overlay'; id: string; lines: ToolOverlayLine[] };
+  | { kind: 'set-tool-overlay'; id: string; lines: ToolOverlayLine[] }
+  // Answers an `onGround` gizmoPreview: how far the host lifted the dragged item to
+  // stand it on the editor tools' ground, so the free handle follows it.
+  | { kind: 'gizmo-ground'; lift: number };
 
 /** Every message is wrapped so a peer ignores its own posts / the wrong direction. */
 export interface BusEnvelope {

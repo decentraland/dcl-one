@@ -39,7 +39,7 @@ export function createTerrainGround(ctx: ToolContext): ToolGround {
     }
     const layout = await ctx.scene.layout();
     const settings = decodeSettings(await ctx.files.read(SETTINGS_PATH));
-    const next = new TerrainField(layout, settings.edges);
+    const next = new TerrainField(layout, settings.edges, settings.cellSize);
     await Promise.all(
       layout.parcels.map(async (parcel: Coords) => {
         const bytes = await ctx.files.read(sourcePath(parcel));

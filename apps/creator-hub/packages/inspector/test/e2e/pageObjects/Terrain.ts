@@ -26,11 +26,28 @@ class TerrainPageObject {
       .waitFor({ state: 'detached' });
   }
 
-  /** Make a terrain on the scene's parcels and wait until it is saved. */
-  async create() {
+  /** Make a terrain on the scene's parcels from a starting point and wait until it is saved. */
+  async create(preset = 'Flat') {
+    await page.getByRole('radio', { name: new RegExp(`^${preset}`) }).click();
     await page.getByRole('button', { name: 'Create terrain' }).click();
-    await page.getByRole('button', { name: 'Remove terrain' }).waitFor({ state: 'visible' });
+    await page.getByRole('tablist', { name: 'Terrain tools' }).waitFor({ state: 'visible' });
     await this.waitUntilSaved();
+  }
+
+  /** Open one of the panel's tabs: Sculpt, Paint, Scatter, Water or Generate. */
+  async tab(name: string) {
+    await page.getByRole('tab', { name }).click();
+    await page.getByRole('tab', { name, selected: true }).waitFor({ state: 'visible' });
+  }
+
+  /** The names of the water bodies the Water tab lists. */
+  async waterBodies() {
+    await this.tab('Water');
+    return page
+      .locator('[role=tabpanel] button[aria-label^="Remove "]')
+      .evaluateAll(buttons =>
+        buttons.map(b => (b.getAttribute('aria-label') ?? '').replace(/^Remove /, '')),
+      );
   }
 
   /**
@@ -38,6 +55,7 @@ class TerrainPageObject {
    * terrain to it and wait until it is saved.
    */
   async fill(steps: number) {
+    await this.tab('Sculpt');
     const slider = page
       .locator('.Range.Field')
       .filter({ hasText: 'Height (m)' })
@@ -51,6 +69,8 @@ class TerrainPageObject {
 
   /** Remove the terrain and wait for the empty state. */
   async remove() {
+    const settings = page.getByRole('button', { name: 'Terrain settings' });
+    if ((await settings.getAttribute('aria-expanded')) !== 'true') await settings.click();
     await page.getByRole('button', { name: 'Remove terrain' }).click();
     await page.getByRole('button', { name: 'Create terrain' }).waitFor({ state: 'visible' });
   }

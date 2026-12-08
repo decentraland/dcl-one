@@ -44,6 +44,8 @@ async function main() {
     platform: 'browser',
     outfile: 'public/bundle.js',
     alias: SHARED_ALIAS,
+    // @gltf-transform/core's NodeIO imports these lazily; the editor uses WebIO only.
+    external: ['node:fs', 'node:path'],
     plugins: [oneUiFoundationsPlugin],
     sourcemap: 'linked',
     minify: PRODUCTION,

@@ -1,6 +1,6 @@
 import type { PaintLayer } from './codec';
 import type { Coords, TerrainField } from './field';
-import { CELLS_PER_PARCEL, MAX_PAINT_LAYERS } from './field';
+import { MAX_PAINT_LAYERS } from './field';
 import { contentHash } from './glb';
 import type { ImageInfo } from './image';
 import { TEXTURE_DIR } from './paths';
@@ -13,8 +13,9 @@ function* parcelCells(field: TerrainField): Generator<{ parcel: Coords; cells: n
   for (const parcel of field.layout.parcels) {
     const { col, row } = field.parcelOrigin(parcel);
     const cells: number[] = [];
-    for (let j = 0; j < CELLS_PER_PARCEL; j++) {
-      for (let i = 0; i < CELLS_PER_PARCEL; i++) cells.push(field.cellIndex(col + i, row + j));
+    const side = field.cellsPerParcel;
+    for (let j = 0; j < side; j++) {
+      for (let i = 0; i < side; i++) cells.push(field.cellIndex(col + i, row + j));
     }
     yield { parcel, cells };
   }

@@ -18,6 +18,7 @@ import {
   getGroundPointAtPointer,
   getPointerRayAtPointer,
   getSceneOffset,
+  setGizmoGround,
   setSpawnGizmo,
   setupGizmo,
   setSelectedEntity,
@@ -153,6 +154,10 @@ export function main(): void {
       return;
     }
     // Show/hide the spawn-point move-handle at a scene-local position.
+    if (msg.kind === 'gizmo-ground') {
+      setGizmoGround(msg.lift);
+      return;
+    }
     if (msg.kind === 'set-spawn-gizmo') {
       setSpawnGizmo(msg.position);
       return;

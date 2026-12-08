@@ -3,11 +3,13 @@ import type { Entity } from '@dcl/ecs';
 
 import type {
   RendererToolSurface,
+  ToolKeyEvent,
   ToolOverlayShape,
   ToolPointerEvent,
   ToolPreviewMesh,
   Unsubscribe,
 } from '../../renderer/types';
+import { dispatchToolKey } from '../../renderer/tool-keys';
 import type { SceneContext } from './SceneContext';
 
 /**
@@ -84,8 +86,22 @@ export function createBabylonToolSurface(
     }
   });
   const canvas = scene.getEngine().getRenderingCanvas();
-  const onLeave = (event: MouseEvent) => emit('leave', event);
+  let hovered = false;
+  const onEnter = () => {
+    hovered = true;
+  };
+  const onLeave = (event: MouseEvent) => {
+    hovered = false;
+    emit('leave', event);
+  };
+  canvas?.addEventListener('pointerenter', onEnter);
   canvas?.addEventListener('pointerleave', onLeave);
+  const keyListeners = new Set<(event: ToolKeyEvent) => boolean | void>();
+  const keyWindow = canvas?.ownerDocument?.defaultView ?? null;
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (hovered && keyListeners.size > 0) dispatchToolKey(keyListeners, event);
+  };
+  keyWindow?.addEventListener('keydown', onKeyDown, true);
 
   const clearOverlay = (id: string) => {
     for (const mesh of overlays.get(id) ?? []) mesh.dispose();
@@ -139,7 +155,22 @@ export function createBabylonToolSurface(
   /** What each preview's material was built for, so a redraw rebuilds it only on change. */
   const materialKeys = new Map<string, string>();
 
-  const newMaterial = (name: string, color: ToolPreviewMesh['color'], url?: string) => {
+  type Part = NonNullable<ToolPreviewMesh['parts']>[number];
+
+  const newMaterial = (name: string, preview: ToolPreviewMesh, part: Part) => {
+    const { color } = preview;
+    const url = part.texture;
+    if (preview.shading === 'lit') {
+      // What the glTF loader makes of the baked model's material, so the two match.
+      const material = new BABYLON.PBRMaterial(name, scene);
+      material.metallic = 0;
+      material.roughness = 1;
+      // Preview triangles wind counter-clockwise seen from above; left-handed Babylon would cull those tops.
+      material.backFaceCulling = false;
+      material.albedoColor = new BABYLON.Color3(color[0], color[1], color[2]);
+      if (url) material.albedoTexture = texture(url);
+      return material;
+    }
     const material = new BABYLON.StandardMaterial(name, scene);
     material.backFaceCulling = false;
     material.specularColor = BABYLON.Color3.Black();
@@ -180,19 +211,19 @@ export function createBabylonToolSurface(
     if (preview.uvs) data.uvs = preview.uvs;
     data.applyToMesh(mesh, true);
     if (!preview.colors) mesh.removeVerticesData(BABYLON.VertexBuffer.ColorKind);
+    // Opaque: vertex alpha would turn on blending.
+    mesh.hasVertexAlpha = false;
 
-    const key = JSON.stringify([preview.color, parts.map(p => p.texture ?? '')]);
+    const key = JSON.stringify([preview.color, preview.shading, parts.map(p => p.texture ?? '')]);
     if (materialKeys.get(id) !== key) {
       disposeMaterial(mesh);
       materialKeys.set(id, key);
       if (parts.length === 1) {
-        mesh.material = newMaterial(`tool-preview:${id}`, preview.color, parts[0].texture);
+        mesh.material = newMaterial(`tool-preview:${id}`, preview, parts[0]);
       } else {
         const multi = new BABYLON.MultiMaterial(`tool-preview:${id}`, scene);
         parts.forEach((part, i) =>
-          multi.subMaterials.push(
-            newMaterial(`tool-preview:${id}:${i}`, preview.color, part.texture),
-          ),
+          multi.subMaterials.push(newMaterial(`tool-preview:${id}:${i}`, preview, part)),
         );
         mesh.material = multi;
       }
@@ -223,6 +254,10 @@ export function createBabylonToolSurface(
       listeners.add(cb);
       return () => listeners.delete(cb);
     },
+    onKey(cb): Unsubscribe {
+      keyListeners.add(cb);
+      return () => keyListeners.delete(cb);
+    },
     setOverlay(id, shapes) {
       clearOverlay(id);
       if (!shapes || shapes.length === 0) return;
@@ -245,6 +280,9 @@ export function createBabylonToolSurface(
       listeners.clear();
       scene.onPointerObservable.remove(pointerObserver);
       canvas?.removeEventListener('pointerleave', onLeave);
+      canvas?.removeEventListener('pointerenter', onEnter);
+      keyWindow?.removeEventListener('keydown', onKeyDown, true);
+      keyListeners.clear();
       for (const id of [...overlays.keys()]) clearOverlay(id);
       for (const id of [...previews.keys()]) removePreview(id);
       for (const t of textures.values()) t.dispose();

@@ -2,7 +2,8 @@ import type { Entity } from '@dcl/ecs';
 
 import { EDITOR_BUS_CHANNEL } from '@dcl/inspector-bevy-protocol';
 import type { BusEnvelope, PageToScene, ToolOverlayLine } from '@dcl/inspector-bevy-protocol';
-import type { RendererToolSurface, ToolPointerEvent, Unsubscribe } from '../types';
+import type { RendererToolSurface, ToolKeyEvent, ToolPointerEvent, Unsubscribe } from '../types';
+import { dispatchToolKey } from '../tool-keys';
 
 /**
  * Bevy's {@link RendererToolSurface}. The engine runs in an iframe and a scene there can
@@ -104,9 +105,16 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     emit({ phase: 'leave', ray: NO_RAY, button: -1, modifiers: options.modifiers() });
   };
 
+  const keyListeners = new Set<(event: ToolKeyEvent) => boolean | void>();
+  // The engine window has the keyboard while the pointer is over the viewport.
+  const onKey = (event: Event) => {
+    if (keyListeners.size > 0) dispatchToolKey(keyListeners, event as KeyboardEvent);
+  };
+
   let engineWindow = options.engineWindow;
   const listenEngine = (on: boolean) => {
     const method = on ? 'addEventListener' : 'removeEventListener';
+    engineWindow?.[method]('keydown', onKey, true);
     engineWindow?.[method]('pointerdown', onDown, true);
     engineWindow?.[method]('pointerup', onUp, true);
     engineWindow?.[method]('pointercancel', onCancel, true);
@@ -128,6 +136,10 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       return () => {
         if (listeners.delete(cb) && listeners.size === 0) postPointerMode();
       };
+    },
+    onKey(cb): Unsubscribe {
+      keyListeners.add(cb);
+      return () => keyListeners.delete(cb);
     },
     setOverlay(id, shapes) {
       const lines: ToolOverlayLine[] = (shapes ?? []).map(shape => {
@@ -186,6 +198,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     disconnect() {
       capture = false;
       listeners.clear();
+      keyListeners.clear();
       postPointerMode();
       for (const id of overlays.keys()) post({ kind: 'set-tool-overlay', id, lines: [] });
       overlays.clear();

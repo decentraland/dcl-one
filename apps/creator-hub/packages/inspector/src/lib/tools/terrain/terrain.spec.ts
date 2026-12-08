@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { WebIO } from '@gltf-transform/core';
 
-import { TerrainField, CELLS_PER_PARCEL, sceneHeightLimit } from './field';
+import { TerrainField, cellsPerParcel, LEGACY_CELL_SIZE, sceneHeightLimit } from './field';
 import { applyBrush, applyPaint, fillHeight } from './brush';
 import { raycastTerrain } from './ray';
-import { buildChunkMesh, triangleCount, COLLIDER_STRIDE, VISIBLE_LIFT } from './mesh';
+import { VISIBLE_LIFT, buildChunkGeometry, chunkOrigin } from './mesh';
+import type { ChunkMesh } from './mesh';
 import { contentHash, toGltfSpace } from './glb';
 import { bakeChunk } from './bake';
+import type { TerrainSettings } from './codec';
 import {
-  DEFAULT_SETTINGS,
-  PARCEL_FILE_BYTES,
+  DEFAULT_SETTINGS as NEW_TERRAIN_SETTINGS,
+  parcelFileBytes,
   decodeParcelInto,
   decodeSettings,
   encodeParcel,
@@ -18,6 +20,16 @@ import {
   chunkPath,
   quantizeParcels,
 } from './codec';
+
+/** These tests use the 0.5 m grid a terrain made before 0.25 m had. */
+const CELLS_PER_PARCEL = cellsPerParcel(LEGACY_CELL_SIZE);
+const PARCEL_FILE_BYTES = parcelFileBytes(CELLS_PER_PARCEL + 1);
+const DEFAULT_SETTINGS: TerrainSettings = { ...NEW_TERRAIN_SETTINGS, cellSize: LEGACY_CELL_SIZE };
+const EXACT: TerrainSettings = { ...DEFAULT_SETTINGS, meshDetail: 'exact' };
+const HARD_EDGES: TerrainSettings = {
+  ...EXACT,
+  layers: DEFAULT_SETTINGS.layers.map(layer => ({ ...layer, edge: 0 })),
+};
 
 const twoByTwo = {
   base: { x: 10, y: 20 },
@@ -158,31 +170,83 @@ describe('raycastTerrain', () => {
   });
 });
 
-describe('chunk meshes', () => {
-  it('has 2,048 visible and 512 collider triangles per parcel', () => {
-    const field = new TerrainField(twoByTwo);
-    expect(triangleCount(buildChunkMesh(field, twoByTwo.parcels[0]))).toBe(2048);
-    expect(triangleCount(buildChunkMesh(field, twoByTwo.parcels[0], COLLIDER_STRIDE))).toBe(512);
+const geometry = (field: TerrainField, parcel = twoByTwo.parcels[0], settings = DEFAULT_SETTINGS) =>
+  buildChunkGeometry(field, parcel, {
+    detail: settings.meshDetail,
+    layerEdges: settings.layers.map(layer => layer.edge),
   });
 
-  it('gives the edge two neighbouring chunks share the same heights and normals', () => {
+/** Each vertex of a mesh as "x,z" in scene space, with its height and normal. */
+function vertexMap(mesh: ChunkMesh, origin: { x: number; z: number }) {
+  const map = new Map<string, number[]>();
+  for (let v = 0; v < mesh.positions.length / 3; v++) {
+    const x = Math.round((mesh.positions[v * 3] + origin.x) * 1000);
+    const z = Math.round((mesh.positions[v * 3 + 2] + origin.z) * 1000);
+    map.set(`${x},${z}`, [mesh.positions[v * 3 + 1], ...mesh.normals.slice(v * 3, v * 3 + 3)]);
+  }
+  return map;
+}
+
+/** Ground area under a mesh's triangles, seen from above. */
+function planArea(mesh: ChunkMesh): number {
+  const p = mesh.positions;
+  let area = 0;
+  for (let t = 0; t < mesh.indices.length; t += 3) {
+    const [a, b, c] = [mesh.indices[t] * 3, mesh.indices[t + 1] * 3, mesh.indices[t + 2] * 3];
+    area +=
+      Math.abs((p[b] - p[a]) * (p[c + 2] - p[a + 2]) - (p[b + 2] - p[a + 2]) * (p[c] - p[a])) / 2;
+  }
+  return area;
+}
+
+describe('chunk meshes', () => {
+  it('keeps every cell at full detail and simplifies flat ground to two triangles', () => {
+    const field = new TerrainField(twoByTwo);
+    expect(geometry(field, twoByTwo.parcels[0], EXACT).ground.indices.length / 3).toBe(2048);
+    const flat = geometry(field);
+    expect(flat.ground.indices.length / 3).toBe(2);
+    expect(flat.collider.indices.length / 3).toBe(2);
+  });
+
+  it('stays within the detail tolerance of the heights', () => {
+    const field = new TerrainField(twoByTwo);
+    applyBrush(field, { ...raise, radius: 6 }, { x: 8, z: 8 }, 1);
+    const mesh = geometry(field).ground;
+    expect(mesh.indices.length / 3).toBeLessThan(2048);
+    // Sample the mesh at cell centres by barycentric lookup and compare with the field.
+    const p = mesh.positions;
+    let worst = 0;
+    for (let t = 0; t < mesh.indices.length; t += 3) {
+      const [a, b, c] = [mesh.indices[t] * 3, mesh.indices[t + 1] * 3, mesh.indices[t + 2] * 3];
+      const x = (p[a] + p[b] + p[c]) / 3;
+      const z = (p[a + 2] + p[b + 2] + p[c + 2]) / 3;
+      const y = (p[a + 1] + p[b + 1] + p[c + 1]) / 3 - VISIBLE_LIFT;
+      worst = Math.max(worst, Math.abs(y - field.sample(x, z)));
+    }
+    expect(worst).toBeLessThan(0.1);
+  });
+
+  it('meets its neighbour with the same vertices, heights and normals on the shared side', () => {
     const field = new TerrainField(twoByTwo);
     applyBrush(field, raise, { x: 16, z: 8 }, 0.7);
-    const west = buildChunkMesh(field, { x: 10, y: 20 });
-    const east = buildChunkMesh(field, { x: 11, y: 20 });
-    const side = CELLS_PER_PARCEL + 1;
-    for (let j = 0; j < side; j++) {
-      const w = (j * side + CELLS_PER_PARCEL) * 3;
-      const e = j * side * 3;
-      expect(west.positions[w + 1]).toBe(east.positions[e + 1]);
-      expect([...west.normals.slice(w, w + 3)]).toEqual([...east.normals.slice(e, e + 3)]);
-    }
+    applyBrush(field, { ...raise, radius: 2 }, { x: 13, z: 3 }, 0.4);
+    const west = { x: 10, y: 20 };
+    const east = { x: 11, y: 20 };
+    const side = (parcel: typeof west) => {
+      const map = vertexMap(geometry(field, parcel).ground, chunkOrigin(field, parcel));
+      return new Map([...map].filter(([key]) => key.startsWith('16000,')));
+    };
+    const a = side(west);
+    const b = side(east);
+    expect([...a.keys()].sort()).toEqual([...b.keys()].sort());
+    for (const [key, value] of a) expect(b.get(key)).toEqual(value);
   });
 
   it('mirrors x into glTF space with every triangle facing up', () => {
     const field = new TerrainField(twoByTwo);
     applyBrush(field, raise, { x: 8, z: 8 }, 1);
-    const mesh = toGltfSpace(buildChunkMesh(field, twoByTwo.parcels[0]));
+    applyPaint(field, { x: 8, z: 8 }, 3, 1);
+    const mesh = toGltfSpace(geometry(field).ground);
     for (let t = 0; t < mesh.indices.length; t += 3) {
       const [a, b, c] = [mesh.indices[t] * 3, mesh.indices[t + 1] * 3, mesh.indices[t + 2] * 3];
       const ab = [
@@ -197,14 +261,70 @@ describe('chunk meshes', () => {
     }
     expect(Math.max(...mesh.positions.filter((_, i) => i % 3 === 0))).toBeLessThanOrEqual(0);
   });
+
+  it('darkens hollows a little and leaves flat ground as it is', () => {
+    const field = new TerrainField(twoByTwo);
+    const flat = geometry(field, twoByTwo.parcels[0], EXACT).ground.colors!;
+    expect(Math.min(...flat.filter((_, i) => i % 4 !== 3))).toBe(1);
+    field.heights.fill(2);
+    field.heights[field.index(16, 16)] = 0;
+    const hollow = geometry(field, twoByTwo.parcels[0], EXACT).ground.colors!;
+    const shades = hollow.filter((_, i) => i % 4 === 0);
+    expect(Math.min(...shades)).toBeGreaterThanOrEqual(0.85);
+    expect(Math.min(...shades)).toBeLessThan(1);
+  });
+});
+
+describe('paint borders', () => {
+  const painted = () => {
+    const field = new TerrainField(twoByTwo);
+    applyPaint(field, { x: 8, z: 8 }, 3, 1);
+    return field;
+  };
+
+  it('follows the cells exactly when no layer has an edge width', () => {
+    const { parts } = geometry(painted(), twoByTwo.parcels[0], HARD_EDGES);
+    const cells = painted().paint.filter(layer => layer === 1).length;
+    const dirt = parts.find(part => part.layer === 1)!;
+    // Two triangles per cell of the 0.5 m grid in the one parcel the patch is in.
+    expect(dirt.indices.length / 3).toBe(cells * 2);
+  });
+
+  it('wanders off the cell lines and still covers the whole parcel once', () => {
+    const field = painted();
+    const hard = geometry(field, twoByTwo.parcels[0], HARD_EDGES);
+    const soft = geometry(field, twoByTwo.parcels[0], EXACT);
+    expect(planArea(soft.ground)).toBeCloseTo(256, 3);
+    const dirtArea = (g: typeof soft) =>
+      planArea({ ...g.ground, indices: g.parts.find(part => part.layer === 1)!.indices });
+    expect(dirtArea(soft)).not.toBeCloseTo(dirtArea(hard), 1);
+    // Off the cell grid: some vertices sit between grid points.
+    const offGrid = [...soft.ground.positions].filter(
+      (value, i) => i % 3 !== 1 && Math.abs(value * 2 - Math.round(value * 2)) > 1e-4,
+    );
+    expect(offGrid.length).toBeGreaterThan(0);
+  });
+
+  it('cuts the same border on both sides of a parcel line', () => {
+    const field = new TerrainField(twoByTwo);
+    applyPaint(field, { x: 16, z: 8 }, 3, 1);
+    const at = (parcel: { x: number; y: number }) =>
+      new Set(
+        [...vertexMap(geometry(field, parcel).ground, chunkOrigin(field, parcel)).keys()].filter(
+          key => key.startsWith('16000,'),
+        ),
+      );
+    expect([...at({ x: 10, y: 20 })].sort()).toEqual([...at({ x: 11, y: 20 })].sort());
+  });
 });
 
 describe('baked chunk', () => {
   it('is a valid GLB with a visible node and a collider node, named after its content', async () => {
     const field = new TerrainField(twoByTwo);
     applyBrush(field, raise, { x: 8, z: 8 }, 1);
-    const chunk = bakeChunk(field, twoByTwo.parcels[0], DEFAULT_SETTINGS);
+    const chunk = bakeChunk(field, twoByTwo.parcels[0], EXACT);
     expect(chunk.path).toBe(chunkPath(twoByTwo.parcels[0], contentHash(chunk.bytes)));
+    expect(chunk.triangles).toBe(2048);
 
     const { document } = await readChunk(chunk.bytes);
     const nodes = document
@@ -235,21 +355,19 @@ describe('baked chunk', () => {
     for (const y of heights(collider)) expect(y).toBeCloseTo(0, 5);
   });
 
-  it('shades slopes facing away from the sun darker than flat ground, in COLOR_0', async () => {
+  it('writes lit vertex colours and texture coordinates on the ground only', async () => {
     const field = new TerrainField(twoByTwo);
     applyBrush(field, { ...raise, radius: 6 }, { x: 8, z: 8 }, 1);
-    const mesh = buildChunkMesh(field, twoByTwo.parcels[0]);
-    const side = CELLS_PER_PARCEL + 1;
-    const at = (i: number, j: number) => mesh.shade![j * side + i];
-    // The sun is in the north-west: the hill's south-east face is the dark one.
-    expect(at(18, 14)).toBeLessThan(at(31, 31));
-    expect(at(14, 18)).toBeGreaterThan(at(18, 14));
-
     const { document } = await readChunk(
       bakeChunk(field, twoByTwo.parcels[0], DEFAULT_SETTINGS).bytes,
     );
     const [visible, collider] = document.getRoot().listMeshes();
-    expect(visible.listPrimitives()[0].getAttribute('COLOR_0')!.getCount()).toBe(side * side);
+    const primitive = visible.listPrimitives()[0];
+    expect(primitive.getAttribute('COLOR_0')!.getCount()).toBe(
+      primitive.getAttribute('POSITION')!.getCount(),
+    );
+    expect(primitive.getAttribute('TEXCOORD_0')).not.toBeNull();
+    expect(primitive.getMaterial()!.getRoughnessFactor()).toBe(1);
     expect(collider.listPrimitives()[0].getAttribute('COLOR_0')).toBeNull();
   });
 
@@ -268,10 +386,10 @@ describe('baked chunk', () => {
   it('shares no vertex data with another chunk file, so Bevy shares no mesh between them', async () => {
     const field = new TerrainField(twoByTwo);
     const [first, second] = twoByTwo.parcels;
-    const unpainted = bakeChunk(field, first, DEFAULT_SETTINGS);
-    const neighbour = bakeChunk(field, second, DEFAULT_SETTINGS);
+    const unpainted = bakeChunk(field, first, EXACT);
+    const neighbour = bakeChunk(field, second, EXACT);
     applyPaint(field, { x: 2, z: 2 }, 0.5, 1);
-    const painted = bakeChunk(field, first, DEFAULT_SETTINGS);
+    const painted = bakeChunk(field, first, HARD_EDGES);
 
     const vertexData = async (bytes: Uint8Array) => {
       const { document } = await readChunk(bytes);
@@ -298,7 +416,7 @@ describe('baked chunk', () => {
     }
     // The mark is too small to see.
     a[0].normals.forEach((n, i) => expect(n).toBeCloseTo(i % 3 === 1 ? 1 : 0, 1));
-    expect(bakeChunk(field, first, DEFAULT_SETTINGS).path).toBe(painted.path);
+    expect(bakeChunk(field, first, HARD_EDGES).path).toBe(painted.path);
   });
 
   it('changes its name when the terrain changes and keeps it otherwise', () => {
@@ -324,7 +442,7 @@ describe('paint layers', () => {
     const field = new TerrainField(twoByTwo);
     applyPaint(field, { x: 8, z: 8 }, 3, 1);
     const { json, document } = await readChunk(
-      bakeChunk(field, twoByTwo.parcels[0], DEFAULT_SETTINGS).bytes,
+      bakeChunk(field, twoByTwo.parcels[0], HARD_EDGES).bytes,
     );
     const [visible] = document.getRoot().listMeshes();
     const primitives = visible.listPrimitives();
@@ -358,7 +476,10 @@ describe('paint layers', () => {
   it('only accepts layer textures inside the terrain texture folder', () => {
     const layers = (texture: string) =>
       decodeSettings(
-        encodeSettings({ ...DEFAULT_SETTINGS, layers: [{ id: 'x', name: 'X', texture }] }),
+        encodeSettings({
+          ...DEFAULT_SETTINGS,
+          layers: [{ id: 'x', name: 'X', texture, edge: 0.5 }],
+        }),
       ).layers;
     expect(layers('assets/terrain/chunks/textures/x.png')).toHaveLength(1);
     expect(layers('assets/terrain/chunks/textures/../../../main.ts')).toEqual(
@@ -401,8 +522,35 @@ describe('codec', () => {
   it('reads settings back and falls back to defaults on bad input', () => {
     const settings = { ...DEFAULT_SETTINGS, edges: { lock: false, falloff: 5 } };
     expect(decodeSettings(encodeSettings(settings))).toEqual(settings);
-    expect(decodeSettings(new TextEncoder().encode('not json'))).toEqual(DEFAULT_SETTINGS);
-    expect(decodeSettings(null)).toEqual(DEFAULT_SETTINGS);
+    expect(decodeSettings(new TextEncoder().encode('not json'))).toEqual(NEW_TERRAIN_SETTINGS);
+    expect(decodeSettings(null)).toEqual(NEW_TERRAIN_SETTINGS);
+  });
+
+  it('reads a version 1 terrain as the 0.5 m grid with hard paint borders', () => {
+    const v1 = { version: 1, edges: { lock: true, falloff: 2 }, color: [0.3, 0.4, 0.2, 1] };
+    const settings = decodeSettings(new TextEncoder().encode(JSON.stringify(v1)));
+    expect(settings.cellSize).toBe(0.5);
+    expect(settings.layers.every(layer => layer.edge === 0)).toBe(true);
+    expect(settings.meshDetail).toBe('balanced');
+  });
+
+  it('reads a version 1 parcel file, and resamples a file onto a finer grid', () => {
+    const coarse = new TerrainField(twoByTwo);
+    applyBrush(coarse, raise, { x: 8, z: 8 }, 0.8);
+    applyPaint(coarse, { x: 4, z: 4 }, 1, 2);
+    const parcel = twoByTwo.parcels[0];
+    const bytes = encodeParcel(coarse, parcel);
+    new DataView(bytes.buffer).setUint16(4, 1, true);
+    const same = new TerrainField(twoByTwo);
+    decodeParcelInto(same, parcel, bytes);
+    expect(same.sample(8, 8)).toBeCloseTo(coarse.sample(8, 8), 2);
+
+    const fine = new TerrainField(twoByTwo, undefined, 0.25);
+    decodeParcelInto(fine, parcel, bytes);
+    expect(fine.sample(8, 8)).toBeCloseTo(coarse.sample(8, 8), 1);
+    expect(fine.sample(7.3, 9.1)).toBeCloseTo(coarse.sample(7.3, 9.1), 1);
+    expect(fine.paintAt(4.1, 4.1)).toBe(2);
+    expect(encodeParcel(fine, parcel).byteLength).toBe(parcelFileBytes(65));
   });
 
   it('recognises baked chunk paths, negative coordinates included', () => {

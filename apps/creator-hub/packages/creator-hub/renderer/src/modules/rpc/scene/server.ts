@@ -36,6 +36,8 @@ export enum Method {
   UPDATE_SDK = 'update_sdk',
   GET_SDK_VERSION = 'get_sdk_version',
   SET_UI_DESIGNER_MODE = 'set_ui_designer_mode',
+  GET_DISMISSED_HINTS = 'get_dismissed_hints',
+  DISMISS_HINT = 'dismiss_hint',
   OPTIMIZE_SCENE = 'optimize_scene',
   PROMPT_ASSISTANT = 'prompt_assistant',
   MENTION_ASSET = 'mention_asset',
@@ -56,6 +58,8 @@ export type Params = {
   [Method.UPDATE_SDK]: Record<string, never>;
   [Method.GET_SDK_VERSION]: Record<string, never>;
   [Method.SET_UI_DESIGNER_MODE]: { open: boolean };
+  [Method.GET_DISMISSED_HINTS]: Record<string, never>;
+  [Method.DISMISS_HINT]: { id: string };
   [Method.OPTIMIZE_SCENE]: Record<string, never>;
   [Method.PROMPT_ASSISTANT]: { text: string };
   [Method.MENTION_ASSET]: AiAssetMention;
@@ -79,6 +83,8 @@ export type Result = {
   [Method.UPDATE_SDK]: { ok: boolean };
   [Method.GET_SDK_VERSION]: { version: string | null };
   [Method.SET_UI_DESIGNER_MODE]: void;
+  [Method.GET_DISMISSED_HINTS]: { ids: string[] };
+  [Method.DISMISS_HINT]: void;
   [Method.OPTIMIZE_SCENE]: void;
   [Method.PROMPT_ASSISTANT]: void;
   [Method.MENTION_ASSET]: void;
@@ -104,6 +110,10 @@ function isRecordedEvent(event: unknown): event is RecordedEvent {
 }
 
 /** Identifies a layout regardless of the order its parcels are listed in. */
+// A hint id the inspector sends, such as `terrain.first-run`; the list stays small.
+const HINT_ID = /^[a-z0-9][a-z0-9.-]{0,63}$/;
+const MAX_DISMISSED_HINTS = 100;
+
 const layoutKey = (scene: { base: string; parcels: string[] } | undefined) =>
   scene ? `${scene.base}|${[...scene.parcels].sort().join(';')}` : undefined;
 
@@ -268,6 +278,24 @@ export class SceneRpcServer extends RPC<Method, Params, Result> {
         }
       } catch (error) {
         console.error('[SceneRpc] Failed to toggle the detached console window', error);
+      }
+    });
+
+    this.handle('get_dismissed_hints', async () => {
+      return { ids: store.getState().workspace.settings.dismissedHints ?? [] };
+    });
+
+    this.handle('dismiss_hint', async ({ id }) => {
+      if (typeof id !== 'string' || !HINT_ID.test(id)) return;
+      const settings = store.getState().workspace.settings;
+      const ids = settings.dismissedHints ?? [];
+      if (ids.includes(id) || ids.length >= MAX_DISMISSED_HINTS) return;
+      try {
+        await store.dispatch(
+          workspaceActions.updateSettings({ ...settings, dismissedHints: [...ids, id] }),
+        );
+      } catch (error) {
+        console.error('[SceneRpc] Failed to save a dismissed hint', error);
       }
     });
 

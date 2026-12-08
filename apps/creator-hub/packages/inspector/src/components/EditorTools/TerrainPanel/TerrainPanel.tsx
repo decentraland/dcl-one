@@ -1,129 +1,102 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
+import { TbBrush, TbDroplet, TbMountain, TbSettings, TbTrees, TbWand } from 'react-icons/tb';
 
 import { Button } from '../../Button';
-import { CheckboxField, Dropdown, RangeField, TextField } from '../../ui';
-import type { ToolPanelProps } from '../../../lib/tools/types';
-import type { BrushKind } from '../../../lib/tools/terrain/brush';
-import type { TerrainAction, TerrainState } from '../../../lib/tools/terrain/session';
+import { CheckboxField } from '../../ui';
+import type { Preset } from '../../../lib/tools/terrain/generate';
+import type { MeshDetail } from '../../../lib/tools/terrain/codec';
+import type { TerrainMode } from '../../../lib/tools/terrain/session';
+import { CommitRange, FirstRunHint, Segmented, TriangleMeter } from './controls';
+import type { Props } from './controls';
+import { SculptTab } from './SculptTab';
+import { PaintTab } from './PaintTab';
+import { ScatterTab } from './ScatterTab';
+import { WaterTab } from './WaterTab';
+import { GenerateTab } from './GenerateTab';
 
 import styles from './TerrainPanel.module.css';
 
-const BRUSHES: { kind: BrushKind; label: string; hint: string }[] = [
-  { kind: 'raise', label: 'Raise', hint: 'Lift the ground under the brush' },
-  { kind: 'lower', label: 'Lower', hint: 'Dig the ground under the brush' },
-  { kind: 'smooth', label: 'Smooth', hint: 'Even out bumps' },
-  { kind: 'flatten', label: 'Flatten', hint: 'Level to the height where the stroke starts' },
-  { kind: 'paint', label: 'Paint', hint: 'Cover the ground under the brush with a layer' },
+const MODES: { mode: TerrainMode; label: string; icon: React.ReactNode }[] = [
+  { mode: 'sculpt', label: 'Sculpt', icon: <TbMountain /> },
+  { mode: 'paint', label: 'Paint', icon: <TbBrush /> },
+  { mode: 'scatter', label: 'Scatter', icon: <TbTrees /> },
+  { mode: 'water', label: 'Water', icon: <TbDroplet /> },
+  { mode: 'generate', label: 'Generate', icon: <TbWand /> },
 ];
 
-const numberOf = (e: { target: unknown }) => Number((e.target as HTMLInputElement).value);
+const PRESETS: { preset: Preset; label: string; hint: string }[] = [
+  { preset: 'flat', label: 'Flat', hint: 'Level ground at 0 m' },
+  { preset: 'rolling', label: 'Rolling hills', hint: 'Gentle grassy hills' },
+  { preset: 'valley', label: 'Valley with pond', hint: 'Hills around a pond' },
+  { preset: 'island', label: 'Island', hint: 'A sandy island rising from 0 m' },
+];
 
-type Props = ToolPanelProps<TerrainState, TerrainAction>;
+const DETAILS: { value: MeshDetail; label: string; hint: string }[] = [
+  { value: 'exact', label: 'Exact', hint: 'Every grid point: most triangles' },
+  { value: 'balanced', label: 'Balanced', hint: 'Within 2 cm of the heights' },
+  { value: 'light', label: 'Light', hint: 'Within 6 cm: fewest triangles' },
+];
 
-/** Name, texture, adding and removing for the paint layer the brush lays down. */
-const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
-  const index = state.brush.layer;
-  const layer = state.layers[index];
-  const fileInput = useRef<HTMLInputElement>(null);
-  const [name, setName] = useState(layer?.name ?? '');
-
-  useEffect(() => setName(layer?.name ?? ''), [layer?.id, layer?.name]);
-  // The scene's images, listed again each time the editor opens.
-  const performRef = useRef(perform);
-  performRef.current = perform;
-  useEffect(() => {
-    void performRef.current({ type: 'listImages' });
-  }, []);
-
-  if (!layer) return null;
-
-  const rename = (next: string) => {
-    if (next.trim() && next !== layer.name)
-      void perform({ type: 'renameLayer', index, name: next });
-    else setName(layer.name);
-  };
-
-  const importFile = async (file: File | undefined) => {
-    if (!file) return;
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    void perform({ type: 'setLayerTexture', index, image: { name: file.name, bytes } });
-  };
-
-  return (
-    <div className={styles.layerEditor}>
-      <TextField
-        label="Layer name"
-        value={name}
+/** Edge lock, mesh detail, grid size and removal: what a creator sets once. */
+const Settings: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
+  <section className={`${styles.section} ${styles.settings}`}>
+    <CheckboxField
+      label="Keep the scene's outer edge at ground level"
+      checked={state.edges.lock}
+      disabled={busy}
+      onChange={e =>
+        void perform({ type: 'setEdges', edges: { ...state.edges, lock: e.target.checked } })
+      }
+    />
+    {state.edges.lock && (
+      <CommitRange
+        label="Edge slope width (m)"
+        min={0}
+        max={8}
+        step={0.5}
+        value={state.edges.falloff}
         disabled={busy}
-        onChange={e => setName(e.target.value)}
-        onBlur={e => rename(e.target.value)}
-        onKeyDown={e => {
-          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-        }}
+        onCommit={falloff => void perform({ type: 'setEdges', edges: { ...state.edges, falloff } })}
       />
-      <Dropdown
-        label="Texture from the scene"
-        placeholder={state.sceneImages.length ? 'Choose an image' : 'No images in the scene'}
-        searchable
-        disabled={busy || state.sceneImages.length === 0}
-        options={state.sceneImages.map(path => ({ value: path, label: path }))}
-        value=""
-        onChange={e =>
-          void perform({
-            type: 'setLayerTexture',
-            index,
-            image: { path: String(e.target.value) },
-          })
-        }
-      />
-      <div className={styles.buttons}>
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={busy}
-          onClick={() => fileInput.current?.click()}
-        >
-          Import image…
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={busy || state.layers.length >= state.maxLayers}
-          onClick={() => void perform({ type: 'addLayer' })}
-        >
-          Add layer
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy || state.layers.length <= 1}
-          title="Ground painted with this layer shows the first layer"
-          onClick={() => void perform({ type: 'removeLayer', index })}
-        >
-          Remove layer
-        </Button>
-      </div>
-      <input
-        ref={fileInput}
-        className={styles.fileInput}
-        type="file"
-        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
-        aria-label="Import a layer texture"
-        onChange={e => {
-          void importFile(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
-      <p className={styles.hint}>
-        Textures are PNG or JPEG, each side a power of two up to 1024 pixels. They repeat every 4 m.
-      </p>
-    </div>
-  );
-};
+    )}
+    <span className={styles.label}>Mesh detail</span>
+    <Segmented
+      label="Mesh detail"
+      value={state.meshDetail}
+      options={DETAILS}
+      disabled={busy}
+      onChange={detail => void perform({ type: 'setMeshDetail', detail })}
+    />
+    <span className={styles.label}>Grid</span>
+    <Segmented
+      label="Grid size"
+      value={String(state.cellSize) as '0.5' | '0.25'}
+      options={[
+        { value: '0.5', label: '0.5 m', hint: 'Coarser: smaller files' },
+        { value: '0.25', label: '0.25 m', hint: 'Finer detail for sculpting and paint' },
+      ]}
+      disabled={busy}
+      onChange={size => void perform({ type: 'setCellSize', cellSize: Number(size) as 0.5 | 0.25 })}
+    />
+    <p className={styles.hint}>
+      Highest point allowed: {state.maxHeight.toFixed(1)} m. Changing the grid resamples the ground
+      (one undo step).
+    </p>
+    <Button
+      variant="outline"
+      size="sm"
+      disabled={busy}
+      onClick={() => void perform({ type: 'remove' })}
+    >
+      Remove terrain
+    </Button>
+  </section>
+);
 
 const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
   const [replaceGround, setReplaceGround] = useState(true);
-  const [fill, setFill] = useState(0);
+  const [preset, setPreset] = useState<Preset>('rolling');
+  const [showSettings, setShowSettings] = useState(false);
   const busy = state.saving || state.status === 'loading';
 
   if (state.status === 'loading') {
@@ -152,10 +125,31 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
       <div className={styles.root}>
         <h2 className={styles.title}>Terrain</h2>
         <p className={styles.text}>
-          Add ground you can sculpt across your {state.parcels} parcel
+          Ground you sculpt, paint and plant across your {state.parcels} parcel
           {state.parcels === 1 ? '' : 's'}. It is saved as ordinary models, so it shows in every
           Decentraland client.
         </p>
+        <div
+          className={styles.presets}
+          role="radiogroup"
+          aria-label="Start from"
+        >
+          {PRESETS.map(p => (
+            <button
+              key={p.preset}
+              type="button"
+              role="radio"
+              aria-checked={preset === p.preset}
+              className={styles.preset}
+              data-preset={p.preset}
+              onClick={() => setPreset(p.preset)}
+            >
+              <span className={styles.presetArt} />
+              <span className={styles.itemTitle}>{p.label}</span>
+              <span className={styles.hint}>{p.hint}</span>
+            </button>
+          ))}
+        </div>
         {state.hasGround && (
           <CheckboxField
             label="Replace the current ground tiles"
@@ -167,7 +161,11 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
           variant="primary"
           disabled={busy}
           onClick={() =>
-            void perform({ type: 'create', replaceGround: state.hasGround && replaceGround })
+            void perform({
+              type: 'create',
+              replaceGround: state.hasGround && replaceGround,
+              preset,
+            })
           }
         >
           Create terrain
@@ -177,12 +175,38 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
     );
   }
 
-  const overBudget = state.triangles > state.triangleBudget;
-  const painting = state.brush.kind === 'paint';
+  const tab = {
+    sculpt: SculptTab,
+    paint: PaintTab,
+    scatter: ScatterTab,
+    water: WaterTab,
+    generate: GenerateTab,
+  }[state.mode];
 
   return (
     <div className={styles.root}>
-      <h2 className={styles.title}>Terrain</h2>
+      <header className={styles.header}>
+        <h2 className={styles.title}>Terrain</h2>
+        {state.saving && <span className={styles.hint}>Saving…</span>}
+        <button
+          type="button"
+          className={styles.iconButton}
+          aria-label="Terrain settings"
+          aria-expanded={showSettings}
+          title="Terrain settings"
+          onClick={() => setShowSettings(!showSettings)}
+        >
+          <TbSettings size={16} />
+        </button>
+      </header>
+      <TriangleMeter state={state} />
+      {showSettings && (
+        <Settings
+          state={state}
+          perform={perform}
+          busy={busy}
+        />
+      )}
       {!state.canSculpt && (
         <p className={styles.notice}>
           This viewport can't sculpt yet. Switch to the Babylon viewport to edit the terrain.
@@ -201,158 +225,36 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
           </Button>
         </div>
       )}
-
       {state.canSculpt && (
         <>
-          <section className={styles.section}>
-            <span className={styles.label}>Brush</span>
-            <div
-              className={styles.brushes}
-              role="radiogroup"
-              aria-label="Brush"
-            >
-              {BRUSHES.map(brush => (
-                <button
-                  key={brush.kind}
-                  type="button"
-                  role="radio"
-                  aria-checked={state.brush.kind === brush.kind}
-                  title={brush.hint}
-                  className={styles.brush}
-                  onClick={() => void perform({ type: 'setBrush', brush: { kind: brush.kind } })}
-                >
-                  {brush.label}
-                </button>
-              ))}
-            </div>
-            <RangeField
-              label="Size (m)"
-              min={0.5}
-              max={16}
-              step={0.5}
-              value={state.brush.radius}
-              onChange={e => void perform({ type: 'setBrush', brush: { radius: numberOf(e) } })}
-            />
-            {painting ? (
-              <>
-                <div
-                  className={styles.layers}
-                  role="radiogroup"
-                  aria-label="Paint layer"
-                >
-                  {state.layers.map((layer, index) => (
-                    <button
-                      key={layer.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={state.brush.layer === index}
-                      className={styles.layer}
-                      onClick={() => void perform({ type: 'setBrush', brush: { layer: index } })}
-                    >
-                      <span
-                        className={styles.swatch}
-                        style={{ backgroundImage: layer.url ? `url("${layer.url}")` : undefined }}
-                      />
-                      {layer.name}
-                    </button>
-                  ))}
-                </div>
-                <LayerEditor
-                  state={state}
-                  perform={perform}
-                  busy={busy}
-                />
-              </>
-            ) : (
-              <RangeField
-                label="Strength"
-                min={0.05}
-                max={1}
-                step={0.05}
-                value={state.brush.strength}
-                onChange={e => void perform({ type: 'setBrush', brush: { strength: numberOf(e) } })}
-              />
-            )}
-            <p className={styles.hint}>
-              Drag with the left mouse button to {painting ? 'paint' : 'sculpt'}. Right or middle
-              drag moves the camera. Esc leaves the tool.
-            </p>
-          </section>
-
-          <section className={styles.section}>
-            <span className={styles.label}>Scene edges</span>
-            <CheckboxField
-              label="Keep the scene's outer edge at ground level"
-              checked={state.edges.lock}
-              disabled={busy}
-              onChange={e =>
-                void perform({
-                  type: 'setEdges',
-                  edges: { ...state.edges, lock: e.target.checked },
-                })
-              }
-            />
-            {state.edges.lock && (
-              <RangeField
-                label="Edge slope width (m)"
-                min={0}
-                max={8}
-                step={0.5}
-                value={state.edges.falloff}
-                disabled={busy}
-                onChange={e =>
-                  void perform({
-                    type: 'setEdges',
-                    edges: { ...state.edges, falloff: numberOf(e) },
-                  })
-                }
-              />
-            )}
-          </section>
-
-          <section className={styles.section}>
-            <span className={styles.label}>Fill</span>
-            <div className={styles.row}>
-              <RangeField
-                label="Height (m)"
-                min={0}
-                max={Math.max(1, Math.floor(state.maxHeight))}
-                step={0.5}
-                value={fill}
-                onChange={e => setFill(numberOf(e))}
-              />
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={busy}
-                onClick={() => void perform({ type: 'fill', height: fill })}
+          <div
+            className={styles.tabs}
+            role="tablist"
+            aria-label="Terrain tools"
+          >
+            {MODES.map(m => (
+              <button
+                key={m.mode}
+                type="button"
+                role="tab"
+                aria-selected={state.mode === m.mode}
+                className={styles.tab}
+                onClick={() => void perform({ type: 'setMode', mode: m.mode })}
               >
-                Fill
-              </Button>
-            </div>
-          </section>
+                {m.icon}
+                <span>{m.label}</span>
+              </button>
+            ))}
+          </div>
+          <FirstRunHint />
+          <div role="tabpanel">{React.createElement(tab, { state, perform, busy })}</div>
+          {state.hint && <p className={styles.notice}>{state.hint}</p>}
+          <p className={styles.hint}>
+            Left drag works the ground; right or middle drag moves the camera. Esc cancels a ramp or
+            preview, or leaves the tool.
+          </p>
         </>
       )}
-
-      <section className={styles.section}>
-        <span className={styles.label}>Limits</span>
-        <p className={styles.text}>Highest point allowed: {state.maxHeight.toFixed(1)} m</p>
-        <p className={overBudget ? styles.error : styles.text}>
-          Triangles: {state.triangles.toLocaleString()} of {state.triangleBudget.toLocaleString()}
-        </p>
-      </section>
-
-      <div className={styles.footer}>
-        {state.saving && <span className={styles.hint}>Saving…</span>}
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          onClick={() => void perform({ type: 'remove' })}
-        >
-          Remove terrain
-        </Button>
-      </div>
       {state.error && <p className={styles.error}>{state.error}</p>}
     </div>
   );

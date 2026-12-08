@@ -5,6 +5,7 @@ import { getDataLayerInterface } from '../../redux/data-layer';
 import { getConfig } from '../logic/config';
 import type { ToolDataLayer } from './context';
 import { createToolContext } from './context';
+import { createToolCatalog } from './catalog';
 import type { EditorTool, ToolSession } from './types';
 
 /**
@@ -72,12 +73,14 @@ export function dataLayerFor(): ToolDataLayer {
 export async function activateTool(tool: EditorTool, sdk: SdkContextValue): Promise<void> {
   deactivateTool();
   const mine = ++generation;
+  const dataLayer = dataLayerFor();
   const ctx = createToolContext({
     manifest: tool.manifest,
     engine: sdk.engine,
     operations: sdk.operations,
-    dataLayer: dataLayerFor(),
+    dataLayer,
     surface: sdk.renderer.tools ?? null,
+    catalog: createToolCatalog(dataLayer),
   });
 
   sdk.operations.updateSelectedEntity(sdk.engine.RootEntity, false);
