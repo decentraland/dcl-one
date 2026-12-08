@@ -11,7 +11,7 @@ vi.hoisted(() =>
   }),
 );
 
-import { Rail } from "@dcl/one-ui";
+import { PagedRail } from "@dcl/one-ui";
 
 afterEach(() => {
   cleanup();
@@ -19,25 +19,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A rail three viewports wide, so the next control shows. */
+/** A Live Now rail three viewports wide, a card a viewport, so the next control shows. */
 function renderRail(reduce: boolean) {
   vi.stubGlobal(
     "matchMedia",
     (query: string) => ({ matches: reduce && query.includes("reduce"), media: query }) as MediaQueryList,
   );
   const scrollTo = vi.fn();
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(300);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300);
   vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(900);
   HTMLElement.prototype.scrollTo = scrollTo;
   render(
-    <Rail label="live scenes" count={3}>
+    <PagedRail pagination="dots" perPage="fit" gap={0} nextLabel="Show next live scenes">
       <div>One</div>
-    </Rail>,
+      <div>Two</div>
+      <div>Three</div>
+    </PagedRail>,
   );
   return scrollTo;
 }
 
-describe("Rail", () => {
+describe("PagedRail in Live Now", () => {
   it("should glide to the next page", async () => {
     const scrollTo = renderRail(false);
     await userEvent.setup().click(await screen.findByRole("button", { name: "Show next live scenes" }));

@@ -293,6 +293,12 @@ describe('PagedRail', () => {
       expect(calls.at(-1)?.behavior).toBe('auto')
     })
 
+    it('should not scroll when it is first laid out', async () => {
+      const calls = scrolling(3432)
+      await renderSettled(twenty())
+      expect(calls).toEqual([])
+    })
+
     it('should go back to the first page when the cards change', async () => {
       const calls = scrolling(3432)
       const view = await renderSettled(twenty())
@@ -733,6 +739,133 @@ describe('PagedRail', () => {
       })
       expect(viewport().style.getPropertyValue('--rail-bleed')).toBe('0px')
       expect(viewport().style.getPropertyValue('--rail-bleed-top')).toBe('30px')
+    })
+  })
+
+  describe('when it pages as many cards as fit', () => {
+    const ten = (bleed = 0) => (
+      <PagedRail perPage="fit" gap={16} bleed={bleed} pagination="dots">
+        {cards(10)}
+      </PagedRail>
+    )
+
+    it('should page by the whole cards the viewport shows', async () => {
+      // Ten 300px cards 16px apart are 3144px over 1000px: three cards a page, 948px a stride.
+      layout(300, 1000, 3144)
+      const calls = scrolling(2144)
+      await renderSettled(ten())
+      expect(button('Page 4')).not.toBeNull()
+      expect(button('Page 5')).toBeNull()
+      fireEvent.click(button('Next')!)
+      expect(calls.at(-1)?.left).toBe(948)
+    })
+
+    it('should leave the bleed paddings out of the room the cards have', async () => {
+      // 960px less 16px of bleed each side leaves 928px: two 300px cards, not the three 960px would hold.
+      layout(300, 960, 3176)
+      const calls = scrolling(2216)
+      await renderSettled(ten(16))
+      fireEvent.click(button('Next')!)
+      expect(calls.at(-1)?.left).toBe(632)
+    })
+
+    it('should step one card a page when a card is wider than the viewport', async () => {
+      layout(1200, 1000, 12144)
+      const calls = scrolling(11144)
+      await renderSettled(ten())
+      fireEvent.click(button('Next')!)
+      expect(calls.at(-1)?.left).toBe(1216)
+    })
+
+    it('should count a page a card before the row is laid out', async () => {
+      layout(0, 0, 0)
+      await renderSettled(ten())
+      expect(button('Page 10')).not.toBeNull()
+    })
+  })
+
+  describe("when it draws Figma's pagination-carrousel", () => {
+    beforeEach(() => {
+      // Twenty 194px cards 8px apart over 600px: seven pages, 3432px of travel.
+      layout(194, 600, 4032)
+    })
+
+    it('should draw filled NavArrows, hide each at its end, and draw the shared dots under the cards', async () => {
+      const calls = scrolling(3432)
+      const { container } = await renderSettled(
+        <PagedRail perPage={3} gap={8} pagination="dots" dotsLabel="Live pages" pageLabel={(page, pages) => `${page} of ${pages}`}>
+          {cards(20)}
+        </PagedRail>
+      )
+      expect(button('Previous')).toBeNull()
+      expect(button('Next')?.getAttribute('data-appearance')).toBe('filled')
+      expect(button('Next')?.getAttribute('data-viewport')).toBe('desktop')
+      const dots = screen.getByRole('group', { name: 'Live pages' })
+      expect(dots.getAttribute('data-appearance')).toBe('lobby')
+      expect(button('1 of 7')?.getAttribute('aria-current')).toBe('true')
+      // The arrows sit with the cards; the dots come after them.
+      const stage = container.firstElementChild!.firstElementChild!
+      expect(stage.contains(button('Next'))).toBe(true)
+      expect(stage.contains(dots)).toBe(false)
+      fireEvent.click(button('Next')!)
+      expect(calls.at(-1)?.left).toBe(606)
+      expect(button('2 of 7')?.getAttribute('aria-current')).toBe('true')
+      expect(button('Previous')).not.toBeNull()
+      fireEvent.click(button('7 of 7')!)
+      expect(button('Next')).toBeNull()
+    })
+
+    it('should draw the arrows beside the dots, disabled at their ends, and hand the focus over at an end', async () => {
+      // As a browser scrolls: the scroll event arrives after `scrollTo` returns.
+      HTMLElement.prototype.scrollTo = function (options?: ScrollToOptions | number): void {
+        this.scrollLeft = Math.min(typeof options === 'object' ? (options.left ?? 0) : (options ?? 0), 3432)
+        setTimeout(() => this.dispatchEvent(new Event('scroll')))
+      }
+      const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve)))
+      const keys = userEvent.setup({ delay: null })
+      await renderSettled(
+        <PagedRail perPage={3} gap={8} pagination="controls">
+          {cards(20)}
+        </PagedRail>
+      )
+      const previous = button('Previous')!
+      expect(previous).toBeDisabled()
+      expect(button('Next')).toBeEnabled()
+      // Pill order: previous, the dots, next.
+      const pill = previous.parentElement!
+      expect(pill.lastElementChild).toBe(button('Next'))
+      expect(pill.contains(button('Page 1'))).toBe(true)
+      button('Page 6')!.focus()
+      await keys.keyboard('{Enter}')
+      await settle()
+      button('Next')!.focus()
+      await keys.keyboard('{Enter}')
+      await settle()
+      expect(current()).toEqual(['Page 7'])
+      expect(button('Next')).toBeDisabled()
+      expect(button('Previous')).toHaveFocus()
+    })
+
+    it('should draw neither arrows nor dots when every card fits', async () => {
+      layout(194, 600, 600)
+      await renderSettled(
+        <PagedRail perPage={3} gap={8} pagination="controls">
+          {cards(3)}
+        </PagedRail>
+      )
+      expect(screen.queryAllByRole('button')).toEqual([])
+    })
+
+    it('should reach past the right edge by the end bleed it is handed', async () => {
+      const { container } = await renderSettled(
+        <PagedRail perPage={3} gap={8} pagination="dots" bleedEnd={16}>
+          {cards(20)}
+        </PagedRail>
+      )
+      const viewport = container.querySelector('[style*="--rail-bleed-end"]') as HTMLElement
+      expect(viewport.style.getPropertyValue('--rail-bleed-end')).toBe('16px')
+      const sheet = readFileSync(join(__dirname, 'PagedRail.module.css'), 'utf8')
+      expect(/(?:^|\n)\.viewport \{([^}]*)\}/.exec(sheet)?.[1]).toContain('calc(-1 * var(--rail-bleed-end, 0px))')
     })
   })
 })

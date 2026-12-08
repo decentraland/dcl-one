@@ -1,8 +1,8 @@
 import { useId } from 'react'
+import { PagedRail } from '../../../components/PagedRail/PagedRail'
 import { GeneralLive } from '../../../foundations/icons'
 import { DayCard } from './cards'
 import type { LiveEventCardProps, LivePlaceCardProps } from './types'
-import { Rail } from './Rail'
 import { useEventsCopy } from './locale'
 import styles from './LiveNow.module.css'
 
@@ -37,15 +37,22 @@ function LiveNow({
         <GeneralLive size={28} aria-hidden="true" className={styles.icon} />
         {text('Live Now')}
       </h2>
-      <Rail
-        label={text('Live Now')}
+      {/* Room in the clip for the cards' hover lift and glow: 24px above, 16px at each side and below. */}
+      <PagedRail
+        pagination="dots"
+        perPage="fit"
+        gap={16}
+        bleed={16}
+        bleedTop={24}
+        bleedEnd={16}
+        className={styles.rail}
         previousLabel={text('Show previous live events')}
         nextLabel={text('Show next live events')}
-        count={cards.length || 1}
-        trackClassName={styles.track}
+        dotsLabel={text('{section} pages', { section: text('Live Now') })}
+        pageLabel={(page, pages) => text('Page {page} of {pages}', { page, pages })}
       >
         {slides}
-      </Rail>
+      </PagedRail>
     </section>
   )
 }

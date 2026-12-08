@@ -10941,6 +10941,10 @@
       "path": "library/ui/components/PagedRail",
       "entries": [
         {
+          "name": "PagedRail.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "PagedRail.module.css",
           "kind": "regular"
         },
@@ -15422,7 +15426,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Rail.tsx",
-      "sha256": "1696da424b7a40cdbb7efd998e21bedfb2949a7aee5b18f0cb485a80f2aee4b9"
+      "sha256": "a382bbcec6a4396b6df63d06693b5fef9ad0e50682ae8b8b6b140291ed2a14dc"
     },
     {
       "path": "library/ui/apps/hud/design/SearchField.tsx",
@@ -19294,11 +19298,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.module.css",
-      "sha256": "c85d85975f7fed354667f47b2a440395f0e28ecd88ec5c8657f9b2908b7bc9e7"
+      "sha256": "0711d2d8c47de26ad2afe15d821b445784e7ebdfe554faf7ab35b38ea4eb4e35"
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.tsx",
-      "sha256": "7982f4df8408d0bb8606ed02f5f053c60c9c9591cbdcf2d1c14ad682ec74d273"
+      "sha256": "fe11c8555e205c23165948ed5aca7fd59afbe3fc949924858d0ba3247e4be1ab"
     },
     {
       "path": "library/ui/apps/sites/events/MyEvents.module.css",
@@ -19330,11 +19334,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/Rail.module.css",
-      "sha256": "9ac516b7896fde55d19b24347211c747d60096cecdeba762826f2d2e54b61c44"
+      "sha256": "3fcb0d385f7257dfb2149c5496bd6cf51eb334e4949ee15cab275c9ba6a7e129"
     },
     {
       "path": "library/ui/apps/sites/events/Rail.tsx",
-      "sha256": "0647782a44eb8d544bc8866228a9d50032127cd72cff3a4c268f9d93a6daf243"
+      "sha256": "687a6144ca15dd811a8149f39980856e59caf61eb823870acdc013a3dc1573d3"
     },
     {
       "path": "library/ui/apps/sites/events/RejectEventModal.tsx",
@@ -19490,7 +19494,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "0ed724af45708ff84269d3ebcff35dfec0516e8ddae42b74df96d816cb54951d"
+      "sha256": "37e15463d9cf653710ed43efa24c54668a5ddc55738cfe42756ef47542db3ee2"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -20326,11 +20330,11 @@
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.module.css",
-      "sha256": "77a0bbed2b1e01dc9f724e197a74cb162490260bbe0d442edd620cff47583cee"
+      "sha256": "67b7352883a21f69b1f8846f7383478ee48cf5bc0994f3a6b35434f9b2ab47ec"
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.tsx",
-      "sha256": "3e14ea2e19c82b8307a7f04a30331e0902d36f31c752ddd12c2cb54c7012054a"
+      "sha256": "25ccf816230140a4d3874603608934f93c3892e92a74bf90a35cd430caa5c754"
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
@@ -68834,21 +68838,6 @@
     },
     {
       "from": "library/ui/apps/sites/events/LiveNow.tsx",
-      "to": "library/ui/apps/sites/events/Rail.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/LiveNow.tsx",
-      "to": "library/ui/apps/sites/events/Rail.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/LiveNow.tsx",
-      "to": "library/ui/apps/sites/events/Rail.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/LiveNow.tsx",
       "to": "library/ui/apps/sites/events/cards.tsx",
       "kind": "native:runtime"
     },
@@ -68875,6 +68864,21 @@
     {
       "from": "library/ui/apps/sites/events/LiveNow.tsx",
       "to": "library/ui/apps/sites/events/locale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/LiveNow.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/LiveNow.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/LiveNow.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
       "kind": "test:runtime"
     },
     {
@@ -69205,21 +69209,6 @@
     {
       "from": "library/ui/apps/sites/events/Rail.tsx",
       "to": "library/ui/apps/sites/events/locale.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/Rail.tsx",
-      "to": "library/ui/components/NavArrow/NavArrow.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/Rail.tsx",
-      "to": "library/ui/components/NavArrow/NavArrow.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/Rail.tsx",
-      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -71650,21 +71639,6 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/events/PermissionsModal.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/events/Rail.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/events/Rail.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/events/Rail.tsx",
       "kind": "test:runtime"
     },
     {
@@ -77020,6 +76994,21 @@
     {
       "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
       "to": "library/ui/components/OptionMenu/OptionMenu.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PagedRail/PagedRail.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PagedRail/PagedRail.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PagedRail/PagedRail.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "test:runtime"
     },
     {

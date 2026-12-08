@@ -10,37 +10,35 @@ import {
   type SetStateAction
 } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../foundations/icons/general'
+import { NavArrow } from '../NavArrow/NavArrow'
 import { PaginationDots } from '../PaginationDots/PaginationDots'
 import styles from './PagedRail.module.css'
 
-export type PagedRailProps = {
-  /** How many cards a page holds. Less than one, or not a number, counts as one. */
-  perPage: number
+type PagedRailCommonProps = {
+  /**
+   * How many cards a page holds: a number (less than one, or not a number, counts as one), or `fit` for as many
+   * whole cards as the viewport shows.
+   */
+  perPage: number | 'fit'
   /** The space between cards, in pixels. */
   gap: number
-  /** `shop` has larger page dots, set further below the cards. */
-  variant?: 'default' | 'shop'
   /**
    * Room in pixels inside the clip above, below and left of the cards, for a card that grows on hover;
-   * the layout does not move. None to the right, where the clip is the edge the design draws.
+   * the layout does not move. None to the right, where the clip is the edge the design draws, unless `bleedEnd`.
    */
   bleed?: number
   /** Room above the cards when they rise further than they spread. `bleed` by default. */
   bleedTop?: number
-  /** Page dots under the cards. Without them the arrows stay. */
-  dots?: boolean
-  /** The previous arrow's 15px mark; it takes the arrow's colour. A left arrow by default. */
-  previousIcon?: ReactNode
-  /** The next arrow's 15px mark. A right arrow by default. */
-  nextIcon?: ReactNode
+  /** How far the clip reaches past the right edge, for a host whose design draws no edge there. None by default. */
+  bleedEnd?: number
   /** The previous arrow's accessible name. "Previous" by default. */
   previousLabel?: string
   /** The next arrow's accessible name. "Next" by default. */
   nextLabel?: string
   /** The dots' accessible name. With one, the dots are a named group. */
   dotsLabel?: string
-  /** A dot's accessible name, from its page counted from one. "Page N" by default. */
-  pageLabel?: (page: number) => string
+  /** A dot's accessible name, from its page counted from one and the number of pages. "Page N" by default. */
+  pageLabel?: (page: number, pages: number) => string
   /**
    * The cards, one element each. The rail goes back to its first page when their number changes; a host that
    * swaps in other cards of the same number gives the rail a new `key`.
@@ -49,9 +47,50 @@ export type PagedRailProps = {
   className?: string
 }
 
-function pageStride(el: HTMLDivElement, perPage: number, gap: number): number {
+/** The Explorer HUD's own arrows and dots, not in Figma. */
+type HudPagination = {
+  pagination?: undefined
+  /** `shop` has larger page dots, set further below the cards. */
+  variant?: 'default' | 'shop'
+  /** Page dots under the cards. Without them the arrows stay. */
+  dots?: boolean
+  /** The previous arrow's 15px mark; it takes the arrow's colour. A left arrow by default. */
+  previousIcon?: ReactNode
+  /** The next arrow's 15px mark. A right arrow by default. */
+  nextIcon?: ReactNode
+}
+
+/**
+ * Figma's `pagination-carrousel`: `dots` draws PaginationDots under the cards and a NavArrow over each edge of
+ * the cards from 768px up, each hidden at its end; `controls` draws the NavArrows beside the dots in one pill
+ * under the cards, each disabled at its end.
+ */
+type FigmaPagination = {
+  pagination: 'dots' | 'controls'
+  variant?: never
+  dots?: never
+  previousIcon?: never
+  nextIcon?: never
+}
+
+export type PagedRailProps = PagedRailCommonProps & (HudPagination | FigmaPagination)
+
+/** The width of the first card, or zero before the row is laid out. */
+function cardWidth(el: HTMLDivElement): number {
   const card = el.firstElementChild?.firstElementChild as HTMLElement | null
-  return perPage * ((card?.offsetWidth ?? 0) + gap)
+  return card?.offsetWidth ?? 0
+}
+
+/** The whole cards the viewport shows between its bleed paddings, one at least. */
+function fittingCards(el: HTMLDivElement, gap: number, bleed: number): number {
+  const card = cardWidth(el)
+  if (card <= 0) return 1
+  return Math.max(1, Math.floor((el.clientWidth - 2 * bleed + gap) / (card + gap)))
+}
+
+function pageStride(el: HTMLDivElement, perPage: number | 'fit', gap: number, bleed: number): number {
+  const cards = perPage === 'fit' ? fittingCards(el, gap, bleed) : perPage
+  return cards * (cardWidth(el) + gap)
 }
 
 /** How far the cards themselves scroll: the viewport's whole scroll less the end `bleed`, which is padding. */
@@ -65,7 +104,7 @@ function cardsTravel(el: HTMLDivElement, bleed: number): number {
  */
 function measuredPages(
   el: HTMLDivElement,
-  perPage: number,
+  perPage: number | 'fit',
   gap: number,
   bleed: number,
   fallback: number
@@ -73,24 +112,26 @@ function measuredPages(
   if (el.clientWidth === 0) return fallback
   const travel = cardsTravel(el, bleed)
   if (travel <= 1) return 1
-  const stride = pageStride(el, perPage, gap)
+  const stride = pageStride(el, perPage, gap, bleed)
   return stride > 0 ? 1 + Math.ceil((travel - 1) / stride) : fallback
 }
 
 const pageName = (page: number): string => `Page ${page}`
 
 /**
- * A row of cards paged a whole page at a time: previous and next arrows that show while the row is
- * hovered or holds focus, and a dot per page below. The pages are what the viewport can scroll through,
- * measured again when it or its cards resize: when every card fits there is one page, and neither the
- * arrows nor the dots show.
+ * A row of cards paged a whole page at a time, with previous and next arrows and a dot per page. Without
+ * `pagination`, the HUD's arrows show while the row is hovered or holds focus; with it, Figma's
+ * `pagination-carrousel` draws them. The pages are what the viewport can scroll through, measured again when it
+ * or its cards resize: when every card fits there is one page, and neither the arrows nor the dots show.
  */
 export function PagedRail({
   perPage,
   gap,
+  pagination,
   variant = 'default',
   bleed = 0,
   bleedTop,
+  bleedEnd = 0,
   dots = true,
   previousIcon,
   nextIcon,
@@ -102,12 +143,13 @@ export function PagedRail({
   className
 }: PagedRailProps) {
   // Zero cards a page would make the pages endless: a page holds one card at least.
-  const cardsPerPage = perPage >= 1 ? perPage : 1
+  const cardsPerPage = perPage === 'fit' || perPage >= 1 ? perPage : 1
   const viewport = useRef<HTMLDivElement>(null)
   const previousArrow = useRef<HTMLButtonElement>(null)
   const nextArrow = useRef<HTMLButtonElement>(null)
   const count = Children.count(children)
-  const countPages = Math.max(1, Math.ceil(count / cardsPerPage))
+  // Before the row is laid out, `fit` counts one card a page.
+  const countPages = Math.max(1, Math.ceil(count / (cardsPerPage === 'fit' ? 1 : cardsPerPage)))
   const [pages, setPages] = useState(countPages)
   const [page, setShownPage] = useState(0)
   // The arrow that had the keyboard focus when the page last changed. Chrome takes the focus off a button the moment
@@ -151,11 +193,11 @@ export function PagedRail({
       const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
       // The last page scrolls to the very end, so its last card keeps the end bleed's room on the right.
       el.scrollTo({
-        left: next === pages - 1 ? end : Math.min(next * pageStride(el, cardsPerPage, gap), end),
+        left: next === pages - 1 ? end : Math.min(next * pageStride(el, cardsPerPage, gap, bleed), end),
         behavior: reduce ? 'auto' : 'smooth'
       })
     },
-    [cardsPerPage, gap, pages]
+    [bleed, cardsPerPage, gap, pages]
   )
 
   useEffect(() => {
@@ -163,7 +205,7 @@ export function PagedRail({
     if (el == null) return
     const onScroll = (): void => {
       const travel = cardsTravel(el, bleed)
-      const stride = pageStride(el, cardsPerPage, gap)
+      const stride = pageStride(el, cardsPerPage, gap, bleed)
       if (travel <= 0 || stride <= 0) setPage(0)
       // The end of the cards, or past it into the end bleed, is the last page.
       else if (el.scrollLeft >= travel - 1) setPage(pages - 1)
@@ -173,22 +215,107 @@ export function PagedRail({
     return () => el.removeEventListener('scroll', onScroll)
   }, [bleed, cardsPerPage, gap, pages, setPage])
 
+  // A new number of cards, not the first, takes the rail back to its first page.
+  const laidOutCount = useRef(count)
   useEffect(() => {
+    if (laidOutCount.current === count) return
+    laidOutCount.current = count
     viewport.current?.scrollTo({ left: 0 })
     setPage(0)
   }, [count, setPage])
 
-  // An arrow hides at its end of the rail. If it had the keyboard focus, the focus moves to the other arrow, so a
-  // keyboard user stays in the rail; not if the focus has gone somewhere else meanwhile. Chrome has moved it to the
-  // body by now; a browser that leaves it on the hidden arrow is handled the same.
+  // An arrow hides, or with `controls` turns disabled, at its end of the rail. If it had the keyboard focus, the focus
+  // moves to the other arrow, so a keyboard user stays in the rail; not if the focus has gone somewhere else
+  // meanwhile. Chrome has moved it to the body by now; a browser that leaves it on the arrow is handled the same.
   useLayoutEffect(() => {
     const held = keyboardArrow.current
-    if (held == null || !held.hidden) return
+    if (held == null || !(held.hidden || held.disabled)) return
     const focused = document.activeElement
     if (focused != null && focused !== held && focused !== document.body) return
     const other = held === previousArrow.current ? nextArrow.current : previousArrow.current
     other?.focus()
   }, [page, pages])
+
+  const rowOfCards = (
+    <div
+      ref={viewport}
+      className={styles.viewport}
+      style={
+        bleed > 0 || bleedTop != null || bleedEnd > 0
+          ? ({
+              '--rail-bleed': `${bleed}px`,
+              '--rail-bleed-top': `${bleedTop ?? bleed}px`,
+              '--rail-bleed-end': `${bleedEnd}px`
+            } as CSSProperties)
+          : undefined
+      }
+    >
+      <div className={styles.track} style={{ '--paged-rail-gap': `${gap}px` } as CSSProperties}>
+        {children}
+      </div>
+    </div>
+  )
+
+  if (pagination != null) {
+    const carrouselDots = (
+      <PaginationDots
+        appearance="lobby"
+        count={pages}
+        current={page}
+        label={dotsLabel}
+        onSelect={goTo}
+        pageLabel={pageLabel}
+      />
+    )
+    const arrow = (direction: 'left' | 'right') => {
+      const previous = direction === 'left'
+      const atEnd = previous ? page === 0 : page === pages - 1
+      return (
+        <NavArrow
+          ref={previous ? previousArrow : nextArrow}
+          direction={direction}
+          className={
+            pagination === 'dots' ? (previous ? styles.side : `${styles.side} ${styles.sideNext}`) : undefined
+          }
+          aria-label={previous ? previousLabel : nextLabel}
+          hidden={pagination === 'dots' && atEnd}
+          disabled={pagination === 'controls' && atEnd}
+          onClick={() => goTo(page + (previous ? -1 : 1))}
+        />
+      )
+    }
+    return (
+      <div className={[styles.rail, styles.carrousel, className].filter(Boolean).join(' ')}>
+        {pagination === 'dots' ? (
+          <>
+            <div className={styles.stage}>
+              {rowOfCards}
+              {pages > 1 && (
+                <>
+                  {arrow('left')}
+                  {arrow('right')}
+                </>
+              )}
+            </div>
+            {pages > 1 && <div className={styles.pager}>{carrouselDots}</div>}
+          </>
+        ) : (
+          <>
+            {rowOfCards}
+            {pages > 1 && (
+              <div className={styles.pager}>
+                <div className={styles.pill}>
+                  {arrow('left')}
+                  <div className={styles.pillDots}>{carrouselDots}</div>
+                  {arrow('right')}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div
@@ -201,22 +328,7 @@ export function PagedRail({
         .filter(Boolean)
         .join(' ')}
     >
-      <div
-        ref={viewport}
-        className={styles.viewport}
-        style={
-          bleed > 0 || bleedTop != null
-            ? ({
-                '--rail-bleed': `${bleed}px`,
-                '--rail-bleed-top': `${bleedTop ?? bleed}px`
-              } as CSSProperties)
-            : undefined
-        }
-      >
-        <div className={styles.track} style={{ '--paged-rail-gap': `${gap}px` } as CSSProperties}>
-          {children}
-        </div>
-      </div>
+      {rowOfCards}
       {pages > 1 && (
         <>
           <div className={styles.arrows}>
@@ -248,7 +360,7 @@ export function PagedRail({
                   key={index}
                   type="button"
                   aria-current={index === page ? 'true' : undefined}
-                  aria-label={pageLabel(index + 1)}
+                  aria-label={pageLabel(index + 1, pages)}
                   className={[styles.dot, index === page && styles.dotActive]
                     .filter(Boolean)
                     .join(' ')}
