@@ -355,17 +355,17 @@ A manifest row lists its shared bundles (`assets`: `<version>/assets/<file>`
 for every file it lists). The write runs in one transaction that first locks
 `FOR SHARE` the ledger rows of the bundles the completion relied on (those it
 published or found published); a row missing stores nothing. A bundle the
-mount holds with no row is published again, which records it, and the write
-is tried once more; one a retirement removed since is published again by the
-next completion. A completion that offers the bytes and list the row already
-holds at the generation read is kept with one read and takes no lock. A live
-row with no list (one step `0134_asset_bundle_manifest_body_and_assets` gave the column)
-counts as listing every bundle, so no denial's bundle is retired while one
-stands; the hourly holding sweep fills each from its body by the rule a write
-applies, only while the row keeps the generation read, in batches of 100 rows
-and 8 MiB. A body that does not parse keeps its row without a list, logged as
-an error and reported by the pass. A tombstone retired before it had a list
-never gets one: its body is gone.
+mount holds with no row is published again, which records it, and the write is
+tried once more; one a retirement removed since is published again by the next
+completion. A completion that offers the bytes and list the row already holds
+at the generation read is kept with one read and takes no lock. A live row
+with no list (one step `0134_asset_bundle_manifest_body_and_assets` gave the
+column) counts as listing every bundle, so no denial's bundle is retired while
+one stands; the hourly holding sweep fills each from its body by the rule a
+write applies, only while the row keeps the generation read, in batches of 100
+rows and 8 MiB. A body that does not parse keeps its row without a list,
+logged as an error and reported by the pass. A tombstone retired before it had
+a list never gets one: its body is gone.
 
 A stored body is read with its `sha256`. A body that does not hash to its
 row's digest, or that no longer reads as a successful manifest, is logged as

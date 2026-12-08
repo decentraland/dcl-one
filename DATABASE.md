@@ -1148,11 +1148,11 @@ that cannot be published is served without being kept.
   `0134_asset_bundle_manifest_body_and_assets`
   `asset_bundle_manifests_body_check`, `NOT VALID`: every new or updated row
   is checked, and neither step scans its table under its lock nor fails on a
-  row the earlier checks let through. No statement of any revision wrote such a row (a digest and its
-  size are set and cleared together, and a manifest's body, digest and
-  retirement likewise), so only a row edited by hand can be one. On a
-  database the steps ran on, find them, clear them and validate, each in
-  its own transaction after the migration commits:
+  row the earlier checks let through. No statement of any revision wrote
+  such a row (a digest and its size are set and cleared together, and a
+  manifest's body, digest and retirement likewise), so only a row edited by
+  hand can be one. On a database the steps ran on, find them, clear them and
+  validate, each in its own transaction after the migration commits:
 
   ```sql
   SELECT namespace, key FROM ops.file_publications
@@ -1187,16 +1187,17 @@ whatever a mount's attribute cache says.
   and retirement, `published_at`, and `retired_at`. A retired row is a
   tombstone: no body, no digest, `retired_at` set. The same check allows no
   other mix: its live arm names `body IS NOT NULL AND sha256 IS NOT NULL`,
-  since a comparison with NULL would pass. `assets` lists the shared
-  bundles the manifest names (`<version>/assets/<file>`, every file it
-  lists); a tombstone of a denied entity keeps it, any other tombstone has
-  none. A live row with no list (one step
-  `0134_asset_bundle_manifest_body_and_assets` gave the column) counts as listing every bundle until the holding sweep or
-  its next write fills it. `revision` is reserved for the manifest's own date; nothing
-  reads or orders by it. Only a key with a content id (CIDv0 or lowercase
-  base32 CIDv1) and one of the producer's platforms (`mac`, `windows`,
-  `webgl`, `linux`, `android`, `ios`) is a manifest; any other `manifest/…`
-  key is served from memory and writes nothing. A manifest larger than 4 MiB
+  since a comparison with NULL would pass. `assets` lists the shared bundles
+  the manifest names (`<version>/assets/<file>`, every file it lists); a
+  tombstone of a denied entity keeps it, any other tombstone has none. A
+  live row with no list (one step
+  `0134_asset_bundle_manifest_body_and_assets` gave the column) counts as
+  listing every bundle until the holding sweep or its next write fills it.
+  `revision` is reserved for the manifest's own date; nothing reads or
+  orders by it. Only a key with a content id (CIDv0 or lowercase base32
+  CIDv1) and one of the producer's platforms (`mac`, `windows`, `webgl`,
+  `linux`, `android`, `ios`) is a manifest; any other `manifest/…` key is
+  served from memory and writes nothing. A manifest larger than 4 MiB
   is served and never stored.
 - **A write.** Before it fetches a manifest, a writer reads the key's
   generation, tombstone included (`SELECT generation … WHERE key = $1`): the

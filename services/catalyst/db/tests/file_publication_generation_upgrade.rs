@@ -1,11 +1,11 @@
 //! The publication ledger's steps (0130 generation, 0131 checks), the
 //! manifests' step (0134 their body check and shared bundle lists) and the
-//! object pass bring a database to the same end state from the table's first shape and fresh, and the
-//! manifest table arrives through the object pass alone. A manifest row
-//! written before the lists has none. A ledger that carries the withdrawn `retired_at` column loses its
-//! check and index and keeps the column and its rows: a step drops no column
-//! and deletes no row. A step the ledger records and this binary no longer
-//! embeds is ignored.
+//! object pass bring a database to the same end state from the table's first
+//! shape and fresh, and the manifest table arrives through the object pass
+//! alone. A manifest row written before the lists has none. A ledger that
+//! carries the withdrawn `retired_at` column loses its check and index and
+//! keeps the column and its rows: a step drops no column and deletes no row. A
+//! step the ledger records and this binary no longer embeds is ignored.
 //! The configured DSN is used only to create and destroy this test's database.
 #![allow(clippy::unwrap_used, reason = "test support")]
 use catalyst_db::{MIGRATIONS_SQL, SCHEMA_SQL, schema_migrate};
