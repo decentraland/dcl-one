@@ -63,7 +63,7 @@ The two services can still disagree on a place both saw created:
 - A place an operator disabled here keeps its row, and its id, through a redeployment, so redeploying does not shed the disable (`explore.place_moderation` is keyed by the id). The old service continues only an enabled place: a redeployment over one it disabled is a new place there.
 - The content server deletes replaced deployments after the history prune's grace period. If the derive job was stopped for longer than that while a place was replaced by one elsewhere, the first place's row is left bound to a scene nothing accounts for, and a later scene on its base parcel, or with its footprint, continues that row where the old service creates a new place. This includes a scene that replaced the place which had taken the parcels.
 - The content server records, on a replaced scene, its nearest successor, whatever order deployments arrive in. A deployment that arrives late, older than the scene standing on its parcels, takes that scene's recorded predecessor. When the two are not the same place and the standing scene has no row yet, it is a new place here, while the old service, which saw them in arrival order, keeps the place.
-- Either service falls back to a random id when the derived one is already on record.
+- A derived id that is already on record. For a world scene, either service falls back to a random id. For a Genesis place, the old service gives a random id when a retired place holds the derived one, and this node never gives a random one: when a mirrored or imported row holds the derived id, the pass writes nothing for the scene and that row stays the only one, and a second scene that claims an id within one pass gets the id of its own deployment.
 
 ## Ingestion notices
 
