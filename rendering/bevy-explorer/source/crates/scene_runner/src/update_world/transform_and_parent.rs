@@ -16,10 +16,15 @@ use dcl_types::{
     interface::{ComponentPosition, CrdtType},
 };
 
+use comms::global_crdt::{CrdtContexts, ForeignPlayer};
+
 use crate::{
     initialize_scene::process_scene_lifecycle,
     primary_entities::PrimaryEntities,
-    update_world::{gltf_container::GltfLinkSet, visibility::VisibilityComponent},
+    update_world::{
+        gltf_container::GltfLinkSet, mesh_collider::DisableCollisions,
+        visibility::VisibilityComponent,
+    },
     DeletedSceneEntities, RendererSceneContext, SceneEntity, SceneLoopSchedule, TargetParent,
 };
 use common::sets::SceneLoopSets;
@@ -73,7 +78,11 @@ impl Plugin for TransformAndParentPlugin {
             PostUpdate,
             (
                 parent_position_sync::<AvatarAttachStage>,
-                parent_position_sync::<SceneProxyStage>,
+                (
+                    follow_foreign_players,
+                    parent_position_sync::<SceneProxyStage>,
+                )
+                    .chain(),
             )
                 .in_set(PostUpdateSets::AttachSync),
         );
@@ -163,6 +172,8 @@ pub(crate) fn process_transform_and_parent_updates(
             };
 
             match scene_entity {
+                // another player's proxy follows that player, like the local one
+                foreign if SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&foreign.id) => {}
                 SceneEntityId::PLAYER => {
                     // scenes just modify the player transform for fun, so we can't do this...
 
@@ -318,6 +329,82 @@ impl ParentPositionSyncStage for AvatarAttachStage {}
 
 pub struct SceneProxyStage;
 impl ParentPositionSyncStage for SceneProxyStage {}
+
+/// A scene entity standing for another player: its id is in
+/// [`SceneEntityId::FOREIGN_PLAYER_RANGE`]. [`follow_foreign_players`] syncs it to that player.
+#[derive(Component)]
+pub struct ForeignPlayerProxy;
+
+pub(crate) type ForeignPlayerProxies<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static SceneEntity,
+        Option<&'static ParentPositionSync<SceneProxyStage>>,
+    ),
+    With<ForeignPlayerProxy>,
+>;
+
+/// Sync each scene's proxy of another player to that player's entity, so what the scene
+/// parents to the player follows them, as the local player's proxy does.
+pub fn follow_foreign_players(
+    commands: Commands,
+    proxies: ForeignPlayerProxies,
+    players: Query<(Entity, &ForeignPlayer)>,
+    scenes: Query<&RendererSceneContext>,
+    contexts: Option<Res<CrdtContexts>>,
+) {
+    retarget_foreign_player_proxies(
+        commands,
+        &proxies,
+        players
+            .iter()
+            .map(|(entity, player)| (entity, player.context, player.scene_id)),
+        &scenes,
+        contexts.as_deref(),
+    );
+}
+
+/// `players` are `(entity, crdt context, scene id)`. A proxy follows the player with its exact
+/// id (generation included) in its scene's context, and stops when that player is gone.
+pub(crate) fn retarget_foreign_player_proxies(
+    mut commands: Commands,
+    proxies: &ForeignPlayerProxies,
+    players: impl Iterator<Item = (Entity, Entity, SceneEntityId)>,
+    scenes: &Query<&RendererSceneContext>,
+    contexts: Option<&CrdtContexts>,
+) {
+    if proxies.is_empty() {
+        return;
+    }
+    let players = players
+        .map(|(entity, context, id)| ((context, id), entity))
+        .collect::<HashMap<_, _>>();
+
+    for (proxy, scene_entity, sync) in proxies.iter() {
+        let target = scenes
+            .get(scene_entity.root)
+            .ok()
+            .and_then(|scene| contexts?.try_for_scene_hash(&scene.hash))
+            .and_then(|context| players.get(&(context, scene_entity.id)).copied());
+        match (target, sync) {
+            (Some(target), Some(sync)) if sync.sync_to == target => (),
+            (Some(target), _) => {
+                commands.entity(proxy).try_insert((
+                    ParentPositionSync::<SceneProxyStage>::new(target),
+                    DisableCollisions,
+                ));
+            }
+            (None, Some(_)) => {
+                commands
+                    .entity(proxy)
+                    .remove::<(ParentPositionSync<SceneProxyStage>, DisableCollisions)>();
+            }
+            (None, None) => (),
+        }
+    }
+}
 
 pub fn parent_position_sync<T: ParentPositionSyncStage>(
     mut commands: Commands,

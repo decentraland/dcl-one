@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
+use bevy::transform::{plugins::propagate_transforms, TransformPlugin};
 use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
 use common::structs::{PrimaryCamera, PrimaryUser};
+use comms::global_crdt::CrdtContexts;
 use dcl_component::{
     transform_and_parent::DclTransformAndParent, DclReader, DclWriter, SceneComponentId,
     SceneCrdtTimestamp, SceneEntityId,
@@ -20,7 +22,12 @@ use crate::{
     process_scene_entity_lifecycle,
     renderer_context::RendererSceneContext,
     update_world::{
-        transform_and_parent::process_transform_and_parent_updates, CrdtStateComponent,
+        transform_and_parent::{
+            parent_position_sync, process_transform_and_parent_updates,
+            retarget_foreign_player_proxies, ForeignPlayerProxies, ForeignPlayerProxy,
+            ParentPositionSync, SceneProxyStage,
+        },
+        CrdtStateComponent,
     },
     DeletedSceneEntities, SceneEntity, SceneLoopLabel,
 };
@@ -535,4 +542,176 @@ fn test_scene_ray() {
     assert_eq!(results[1].0, IVec2::new(0, -2));
     assert_eq!(results[0].1, 0.0);
     assert!((results[1].1 - f32::sqrt(8.0 * 8.0 * 2.0)).abs() < 0.01);
+}
+
+/// Stands in for comms' `ForeignPlayer`, which only comms can build.
+#[derive(Component)]
+struct TestForeignPlayer {
+    context: Entity,
+    id: SceneEntityId,
+}
+
+fn follow_test_players(
+    commands: Commands,
+    proxies: ForeignPlayerProxies,
+    players: Query<(Entity, &TestForeignPlayer)>,
+    scenes: Query<&RendererSceneContext>,
+    contexts: Option<Res<CrdtContexts>>,
+) {
+    retarget_foreign_player_proxies(
+        commands,
+        &proxies,
+        players
+            .iter()
+            .map(|(entity, player)| (entity, player.context, player.id)),
+        &scenes,
+        contexts.as_deref(),
+    );
+}
+
+/// The frame's tail: retarget proxies, sync them, propagate globals.
+fn sync_proxies(app: &mut App) {
+    Schedule::default()
+        .add_systems((follow_test_players, parent_position_sync::<SceneProxyStage>).chain())
+        .run(app.world_mut());
+    propagate_transforms(app.world_mut());
+}
+
+/// A scene with a box (512) parented to the scene id `parent_of_box`, in a client whose
+/// shared crdt context is returned.
+fn app_with_box_on(parent_of_box: SceneEntityId) -> (App, Entity, Entity) {
+    let mut app = init_test_app();
+    app.add_plugins(TransformPlugin);
+    let root = app
+        .world_mut()
+        .query_filtered::<Entity, With<RendererSceneContext>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .entity_mut(root)
+        .insert(Transform::default());
+    let context = app.world_mut().spawn_empty().id();
+    app.insert_resource(CrdtContexts(HashMap::from_iter([(String::new(), context)])));
+
+    let mut store = CrdtStore::default();
+    let box_id = SceneEntityId::new(512, 0);
+    {
+        let (_, mut ctx) = app
+            .world_mut()
+            .query::<(Entity, &mut RendererSceneContext)>()
+            .single_mut(app.world_mut())
+            .unwrap();
+        ctx.nascent.insert(box_id);
+    }
+    let mut buf = Vec::new();
+    DclWriter::new(&mut buf).write(&DclTransformAndParent {
+        parent: parent_of_box,
+        translation: dcl_component::transform_and_parent::DclTranslation([0.0, 2.0, 0.0]),
+        ..Default::default()
+    });
+    store.try_update(
+        SceneComponentId::TRANSFORM,
+        CrdtType::LWW_ENT,
+        box_id,
+        SceneCrdtTimestamp(0),
+        Some(&mut DclReader::new(&buf)),
+    );
+    let updates = store
+        .take_updates()
+        .lww
+        .get(&SceneComponentId::TRANSFORM)
+        .cloned()
+        .unwrap_or_default();
+    app.world_mut()
+        .entity_mut(root)
+        .insert(CrdtStateComponent::<CrdtLWWState, DclTransformAndParent>::new(updates));
+    Schedule::new(SceneLoopLabel)
+        .add_systems(
+            (
+                process_scene_entity_lifecycle,
+                process_transform_and_parent_updates,
+            )
+                .chain(),
+        )
+        .run(app.world_mut());
+
+    let box_entity = app
+        .world_mut()
+        .query::<(Entity, &SceneEntity)>()
+        .iter(app.world())
+        .find(|(_, e)| e.id == box_id)
+        .unwrap()
+        .0;
+    (app, context, box_entity)
+}
+
+fn box_translation(app: &App, box_entity: Entity) -> Vec3 {
+    app.world()
+        .get::<GlobalTransform>(box_entity)
+        .unwrap()
+        .translation()
+}
+
+#[test]
+fn a_child_of_another_player_follows_that_player() {
+    let player_id = SceneEntityId::new(32, 0);
+    let (mut app, context, box_entity) = app_with_box_on(player_id);
+    let player = app
+        .world_mut()
+        .spawn((
+            Transform::from_xyz(10.0, 0.0, -5.0),
+            Visibility::default(),
+            TestForeignPlayer {
+                context,
+                id: player_id,
+            },
+        ))
+        .id();
+
+    sync_proxies(&mut app);
+    sync_proxies(&mut app);
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(10.0, 2.0, -5.0), 1e-4));
+
+    app.world_mut()
+        .get_mut::<Transform>(player)
+        .unwrap()
+        .translation = Vec3::new(-3.0, 1.0, 7.0);
+    sync_proxies(&mut app);
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(-3.0, 3.0, 7.0), 1e-4));
+
+    // the player leaves: the proxy stops following
+    app.world_mut().despawn(player);
+    sync_proxies(&mut app);
+    let proxy = app
+        .world_mut()
+        .query_filtered::<Entity, With<ForeignPlayerProxy>>()
+        .single(app.world())
+        .unwrap();
+    assert!(app
+        .world()
+        .get::<ParentPositionSync<SceneProxyStage>>(proxy)
+        .is_none());
+}
+
+#[test]
+fn a_child_of_another_player_ignores_other_generations_and_contexts() {
+    let player_id = SceneEntityId::new(32, 0);
+    let (mut app, context, box_entity) = app_with_box_on(player_id);
+    let other_context = app.world_mut().spawn_empty().id();
+    for (context, id) in [
+        // the id recycled for a later player
+        (context, SceneEntityId::new(32, 1)),
+        // the same id in another room's context
+        (other_context, player_id),
+    ] {
+        app.world_mut().spawn((
+            Transform::from_xyz(10.0, 0.0, -5.0),
+            Visibility::default(),
+            TestForeignPlayer { context, id },
+        ));
+    }
+
+    sync_proxies(&mut app);
+    sync_proxies(&mut app);
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(0.0, 2.0, 0.0), 1e-4));
 }

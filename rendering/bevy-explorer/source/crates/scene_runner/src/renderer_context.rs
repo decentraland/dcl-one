@@ -20,7 +20,7 @@ use crate::{
     primary_entities::PrimaryEntities,
     update_world::{
         mesh_collider::DisableCollisions,
-        transform_and_parent::{ParentPositionSync, SceneProxyStage},
+        transform_and_parent::{ForeignPlayerProxy, ParentPositionSync, SceneProxyStage},
     },
     ContainerEntity, SceneEntity, SceneThreadHandle, TargetParent,
 };
@@ -404,6 +404,10 @@ impl RendererSceneContext {
                 ParentPositionSync::<SceneProxyStage>::new(primaries.player()),
                 DisableCollisions,
             ));
+        }
+        if SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&id.id) {
+            // follows that player once `follow_foreign_players` finds them
+            commands.entity(spawned).try_insert(ForeignPlayerProxy);
         }
 
         commands.entity(root).add_child(spawned);
