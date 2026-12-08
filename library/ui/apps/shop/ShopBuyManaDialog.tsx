@@ -79,6 +79,17 @@ const DOLLARS = /^(\d{1,7}(\.\d{1,2})?|\.\d{1,2})$/
 const DOLLARS_TYPING = /^\d{0,7}(\.\d{0,2})?$/
 
 /**
+ * What the field says about its text, if anything: nothing while it can still become an amount (`75.`, `0`, `0.0`), or
+ * why it can't (`1e3`; `0.00`, a finished zero).
+ */
+function amountError(text: string): string | undefined {
+  const trimmed = text.trim()
+  if (!DOLLARS_TYPING.test(trimmed)) return 'Enter an amount in dollars, like 75 or 75.50.'
+  if (/\.\d{2}$/.test(trimmed) && Number(trimmed) === 0) return 'Enter an amount greater than $0.'
+  return undefined
+}
+
+/**
  * A typed amount in USD, or null while it isn't one: empty, not a plain dollar amount (`1e3`, `0x64`, `-5`, `1.234`),
  * cut short (`75.`), or zero (`0`, `0.00`).
  */
@@ -164,7 +175,7 @@ function Choose({ step, presets }: { step: Extract<ShopBuyManaStep, { kind: 'cho
           placeholder="Other amount"
           leadingIcon={<span aria-hidden="true">$</span>}
           value={typed ? step.amount : ''}
-          error={typed && !DOLLARS_TYPING.test(step.amount.trim()) ? 'Enter an amount in dollars, like 75 or 75.50.' : undefined}
+          error={amountError(typed ? step.amount : '')}
           onChange={(event) => {
             setTyped(true)
             step.onAmount(event.target.value)

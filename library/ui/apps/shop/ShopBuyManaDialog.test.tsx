@@ -95,6 +95,14 @@ describe('ShopBuyManaDialog', () => {
       fireEvent.change(field, { target: { value: '1e3' } })
       expect(screen.getByText('Enter an amount in dollars, like 75 or 75.50.')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+      // A zero that can still grow says nothing; a finished one says why it can't be bought.
+      for (const text of ['0', '0.0', '.0']) {
+        fireEvent.change(field, { target: { value: text } })
+        expect(screen.queryByText(/^Enter an amount/)).toBeNull()
+      }
+      fireEvent.change(field, { target: { value: '0.00' } })
+      expect(screen.getByText('Enter an amount greater than $0.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
     })
 
     it('should keep a typed amount in the field and say why the widget did not open', () => {

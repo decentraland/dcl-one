@@ -52,7 +52,7 @@
     border-color: var(--dcl-text-on-action);
   }
 
-  /* The RadioLabel fills its tile, so the whole row picks the network. */
+  /* The RadioLabel fills the tile inside its padding, so everything shown in the tile picks the network. */
   .optionRadio {
     display: flex;
     flex: 1;
