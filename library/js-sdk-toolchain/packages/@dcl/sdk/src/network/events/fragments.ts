@@ -15,12 +15,30 @@ export const MAX_CUSTOM_EVENT_BYTES = 128 * 1024
 const MAX_FRAGMENTS = Math.ceil(MAX_CUSTOM_EVENT_BYTES / FRAGMENT_DATA_BYTES)
 
 /**
- * Throws when an encoded event is larger than MAX_CUSTOM_EVENT_BYTES.
+ * Share of the engine's 512 sends per tick one event may take. Past the budget the engine drops
+ * the whole tick's batch.
  */
-export function assertCustomEventSize(eventType: string, byteLength: number): void {
+export const MAX_MESSAGES_PER_EVENT = 256
+
+/** Messages one encoded event takes for each recipient. */
+export function messagesPerRecipient(byteLength: number): number {
+  return byteLength <= MAX_WHOLE_EVENT_BYTES ? 1 : Math.ceil(byteLength / FRAGMENT_DATA_BYTES)
+}
+
+/**
+ * Throws when an encoded event is larger than MAX_CUSTOM_EVENT_BYTES, or would take more than
+ * MAX_MESSAGES_PER_EVENT messages for its recipients.
+ */
+export function assertCustomEventSize(eventType: string, byteLength: number, recipients: number = 1): void {
   if (byteLength > MAX_CUSTOM_EVENT_BYTES) {
     throw new Error(
       `Custom event '${eventType}' is ${byteLength} bytes encoded, larger than the ${MAX_CUSTOM_EVENT_BYTES}-byte limit`
+    )
+  }
+  const perRecipient = messagesPerRecipient(byteLength)
+  if (perRecipient * recipients > MAX_MESSAGES_PER_EVENT) {
+    throw new Error(
+      `Custom event '${eventType}' needs ${perRecipient} messages for each of ${recipients} recipients, more than the ${MAX_MESSAGES_PER_EVENT} one event may use`
     )
   }
 }

@@ -32,11 +32,11 @@ function delivered(sender: string, message: Uint8Array): Uint8Array {
   return out
 }
 
-function createRoom(isServer: boolean, sent: Sent[]) {
+function createRoom(isServer: boolean, sent: Sent[], ready: Atom<boolean> = Atom<boolean>(true)) {
   const bus = BinaryMessageBus<CommsMessage>((message, to) => {
     sent.push({ message, to })
   })
-  const room = new Room<typeof Messages>(Engine(), bus, Atom<boolean>(isServer), Atom<boolean>(true))
+  const room = new Room<typeof Messages>(Engine(), bus, Atom<boolean>(isServer), ready)
   return { bus, room }
 }
 
@@ -63,6 +63,11 @@ describe('when a custom event is sent', () => {
     server.room.onMessage('blob', (data, context) => {
       received.push({ data, from: context?.from })
     })
+  })
+
+  afterEach(() => {
+    server.room.clear()
+    client.room.clear()
   })
 
   async function deliverToServer() {
@@ -150,6 +155,49 @@ describe('when a custom event is sent', () => {
 
     it('should deliver the whole event to the client handler', () => {
       expect(clientReceived).toEqual(['c'.repeat(20 * 1024)])
+    })
+  })
+
+  describe('and the room is not ready yet', () => {
+    let ready: Atom<boolean>
+    let data: string
+
+    beforeEach(async () => {
+      ready = Atom<boolean>(false)
+      clientSent = []
+      client = createRoom(false, clientSent, ready)
+      data = 'e'.repeat(16 * 1024)
+      await client.room.send('blob', data)
+    })
+
+    describe('and it becomes ready', () => {
+      beforeEach(async () => {
+        ready.swap(true)
+        await new Promise((resolve) => setImmediate(resolve))
+        await deliverToServer()
+      })
+
+      it('should send the queued event in fragments that rebuild it whole', () => {
+        expect(received).toEqual([{ data, from: CLIENT }])
+      })
+    })
+
+    it('should send nothing while it waits', () => {
+      expect(clientSent).toEqual([])
+    })
+  })
+
+  describe('and the server sends a fragmented event to more peers than its share of the send budget', () => {
+    let to: string[]
+
+    beforeEach(() => {
+      to = Array.from({ length: 200 }, (_, i) => `peer-${i}`)
+    })
+
+    it('should throw synchronously naming the messages it needs', () => {
+      expect(() => server.room.send('blob', 'f'.repeat(16 * 1024), { to })).toThrow(
+        `Custom event 'blob' needs 2 messages for each of 200 recipients, more than the 256 one event may use`
+      )
     })
   })
 
