@@ -1130,24 +1130,6 @@ that cannot be published is served without being kept.
   first publishes it, served by the primary key; publications are a few
   writes a minute. A retired key leaves no row. The table and the sequence
   arrive through the additive object pass. No reset.
-- **Validating the check.** Step `0134_asset_bundle_manifest_body_and_assets`
-  adds `asset_bundle_manifests_body_check` `NOT VALID`: every new or updated
-  row is checked, and the step neither scans the table under its lock nor
-  fails on a row the earlier check let through. On a database the step ran
-  on, find them, delete them and validate, each in its own transaction after
-  the migration commits:
-
-  ```sql
-  SELECT key FROM ops.asset_bundle_manifests
-   WHERE (body IS NULL) <> (sha256 IS NULL)
-      OR (body IS NULL) <> (retired_at IS NOT NULL);
-  ALTER TABLE ops.asset_bundle_manifests
-      VALIDATE CONSTRAINT asset_bundle_manifests_body_check;
-  ```
-
-  The next request for a held entity's manifest stores it again. A fresh
-  database has the check validated from the start.
-
 ## Asset-bundle manifests workload
 
 `ops.asset_bundle_manifests` holds the asset-bundle manifests of held
@@ -1165,10 +1147,10 @@ whatever a mount's attribute cache says.
   other mix: its live arm names `body IS NOT NULL AND sha256 IS NOT NULL`,
   since a comparison with NULL would pass. `assets` lists the shared bundles
   the manifest names (`<version>/assets/<file>`, every file it lists); a
-  tombstone of a denied entity keeps it, any other tombstone has none. A
-  live row with no list (one step
-  `0134_asset_bundle_manifest_body_and_assets` gave the column) counts as
-  listing every bundle until the holding sweep or its next write fills it.
+  tombstone of a denied entity keeps it, any other tombstone has none.
+  Every write sets the list, so a live row has none only when it was written
+  outside the node (by hand); such a row counts as listing every bundle
+  until the holding sweep or its next write fills it.
   `revision` is reserved for the manifest's own date; nothing reads or
   orders by it. Only a key with a content id (CIDv0 or lowercase base32
   CIDv1) and one of the producer's platforms (`mac`, `windows`, `webgl`,
@@ -1361,16 +1343,8 @@ whatever a mount's attribute cache says.
 - **Size.** One row per held entity and platform converted, a few writes a
   minute; bodies were 0.2 to 32 KB in a sample of 20. Tombstones add one row
   per retired manifest for 7 days. The table and its indexes arrive through
-  the additive object pass, with no reset. The object pass creates what is
-  missing and never replaces a check on a table that exists, so step
-  `0134_asset_bundle_manifest_body_and_assets` brings a database that
-  already has the table to the same layout: it replaces
-  `asset_bundle_manifests_body_check`, drops
-  `asset_bundle_manifests_entity_id_idx` and adds `assets` (`ADD COLUMN IF
-  NOT EXISTS`, nullable); its rows keep no list until rewritten, and the
-  object pass adds the indexes. A replica
-  that does not have the table yet serves manifests from memory and the
-  sources.
+  the additive object pass, with no reset. A replica that does not have the
+  table yet serves manifests from memory and the sources.
 
 ## Imposter bake queue workload
 

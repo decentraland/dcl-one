@@ -24,8 +24,9 @@
 //! publication relied on (`FOR SHARE`) in the transaction of its write, so a
 //! retirement of one either sees the new row or finishes first and refuses
 //! the write ([`Put::Unpublished`]). An offer of the bytes and list the row
-//! read already holds is kept without a transaction. A live row with no list
-//! (written before the column) reads as listing every bundle until
+//! read already holds is kept without a transaction. Every write sets the
+//! list; a live row with none (only one written by hand) reads as listing
+//! every bundle until
 //! [`Manifests::fill_list`] sets it from its body.
 
 use std::time::Duration;

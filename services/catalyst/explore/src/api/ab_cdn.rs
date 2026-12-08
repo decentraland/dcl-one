@@ -1726,7 +1726,7 @@ async fn retire_file(published: &PublishedStore, key: &str) -> bool {
 }
 
 /// Fills the list of shared bundles of every live manifest row that has none
-/// (a row written before the column) from its body, by the rule its write
+/// (a row written by hand) from its body, by the rule its write
 /// applies ([`manifest_success`], [`ManifestFiles::assets`]): in batches of
 /// [`LIST_FILL_ROWS`] rows and [`LIST_FILL_BYTES`], each row only while it is
 /// still at the generation read. Answers the rows filled and those whose body
@@ -5482,7 +5482,7 @@ mod tests {
         assert!(!published.contains(only));
         assert!(published.contains(common));
 
-        // A live row with no list, as before the column, keeps every bundle.
+        // A live row with no list, as one written by hand, keeps every bundle.
         sqlx::query("UPDATE ops.asset_bundle_manifests SET assets = NULL WHERE entity_id = $1")
             .bind(&kept)
             .execute(&pool)
@@ -5522,7 +5522,7 @@ mod tests {
         );
     }
 
-    /// Live manifest rows without a list (written before the column) are
+    /// Live manifest rows without a list (written by hand) are
     /// filled from their bodies by the holding sweep; while one cannot be
     /// read, no denied manifest's bundle is retired and the pass says so;
     /// once none is left, a denial retires the bundles only its manifest

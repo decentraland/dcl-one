@@ -198,11 +198,7 @@ authoritative record of every key: a row of `ops.file_publications` per file
 workloads are in [DATABASE.md](../../DATABASE.md), "File publication ledger
 workload", "Asset-bundle manifests workload", "Imposter bake queue workload"
 and "Asset-bundle conversion queue". The tables and their sequences arrive
-through the additive object pass; step
-`0134_asset_bundle_manifest_body_and_assets` brings a database that already
-has `ops.asset_bundle_manifests` to its checks and `assets`. It adds its
-digest check `NOT VALID`, so a row edited by hand cannot fail it; an operator
-validates it afterwards (DATABASE.md, "Validating the check").
+through the additive object pass.
 [Ledger and store](../../services/catalyst/explore/src/publication.rs) ·
 [Manifest rows](../../services/catalyst/explore/src/publication/manifests.rs) ·
 [Asset-bundle route](../../services/catalyst/explore/src/api/ab_cdn.rs) ·
@@ -354,11 +350,11 @@ published or found published); a row missing stores nothing. A bundle the
 mount holds with no row is published again, which records it, and the write is
 tried once more; one a retirement removed since is published again by the next
 completion. A completion that offers the bytes and list the row already holds
-at the generation read is kept with one read and takes no lock. A live row
-with no list (one step `0134_asset_bundle_manifest_body_and_assets` gave the
-column) counts as listing every bundle, so no denial's bundle is retired while
-one stands; the hourly holding sweep fills each from its body by the rule a
-write applies, only while the row keeps the generation read, in batches of 100
+at the generation read is kept with one read and takes no lock. Every write
+sets the list, so a live row has none only when written outside the node (by
+hand). Such a row counts as listing every bundle, so no denial's bundle is
+retired while one stands; the hourly holding sweep fills each from its body
+by the rule a write applies, only while the row keeps the generation read, in batches of 100
 rows and 8 MiB. A body that does not parse keeps its row without a list,
 logged as an error and reported by the pass. A tombstone retired before it had
 a list never gets one: its body is gone.
@@ -961,9 +957,9 @@ Open:
 - **Memory.** A read-through holds a whole body in memory (256 MiB bound for a
   bundle), and a pod's memory copy of a file has no age bound, a denied
   entity's retired shared bundle included.
-- **Manifest rows with no list.** A live row whose body does not parse
-  keeps every shared bundle from a denial's retirement until it is rewritten
-  or retired. A tombstone retired before its row had a list has none, so the
+- **Manifest rows with no list.** A live row written outside the node with
+  no list and a body that does not parse keeps every shared bundle from a
+  denial's retirement until it is rewritten or retired. A tombstone retired before its row had a list has none, so the
   bundles only its manifest listed stay until an operator removes them.
 - **Owner of a re-imported blob.** On S3 Files a file's copy expires a day
   after its last access and is imported again from the bucket on the next

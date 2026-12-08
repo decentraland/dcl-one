@@ -1147,8 +1147,8 @@ CREATE TABLE ops.file_publications (
 -- entity keeps it, one merely not held drops it. A denial retires each
 -- shared bundle of the list that no live row lists: one probe of the GIN
 -- index per bundle, at the denial and in every holding sweep while the
--- tombstone is kept. A live row without a list (a row step 0134 added the
--- column to) reads as listing every bundle, so none is retired while one is left; the
+-- tombstone is kept. Every write sets the list; a live row without one (only
+-- a row written by hand) reads as listing every bundle, so none is retired while one is left; the
 -- holding sweep fills it from its body, or its next write does. A write locks the `ops.file_publications` rows of the
 -- shared bundles it relied on `FOR SHARE` in its transaction, which orders
 -- it against such a retirement.
@@ -1178,7 +1178,7 @@ CREATE INDEX asset_bundle_manifests_retired_at_idx ON ops.asset_bundle_manifests
 -- Whether a live row lists a shared bundle (`assets @> ARRAY[$1]`).
 CREATE INDEX asset_bundle_manifests_assets_idx ON ops.asset_bundle_manifests USING gin (assets)
     WHERE retired_at IS NULL;
--- The live rows without a list: none once every row was written again.
+-- The live rows without a list: none unless one was written by hand.
 CREATE INDEX asset_bundle_manifests_unlisted_idx ON ops.asset_bundle_manifests (key)
     WHERE retired_at IS NULL AND assets IS NULL;
 -- The denied tombstones that still list shared bundles, in key order: the
