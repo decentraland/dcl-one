@@ -18,9 +18,19 @@ afterAll(page.close);
 const STATES = ["idle", "typing", "checking", "available", "invalid", "shortIdle", "taken", "takenWithoutMarketplace", "banned", "error"];
 
 type Box = { left: number; top: number; width: number; height: number };
-type Layout = { field: Box; claim: Box; claimBlock: number; claimDisabled: boolean; controls: string[]; claimFollowsLine: boolean };
+type Layout = {
+  field: Box;
+  claim: Box;
+  claimBlock: number;
+  claimDisabled: boolean;
+  controls: string[];
+  claimFollowsLine: boolean;
+  /** Where the white field starts, inside the ring's box, and where the counter's text starts, while it shows. */
+  whiteFieldLeft: number;
+  counterLeft: number | null;
+};
 
-/** The field's box (its ring's), CLAIM NAME's, the claim block's height, and the controls under the field. */
+/** The field's box (its ring's), CLAIM NAME's, the claim block's height, the controls under the field and the counter. */
 const MEASURE = `(() => {
   const input = document.querySelector('input[aria-label="Search for a NAME"]');
   const field = input.closest("label");
@@ -28,6 +38,9 @@ const MEASURE = `(() => {
   const form = claim.closest("form");
   const box = (e) => { const r = e.getBoundingClientRect(); return { left: r.left, top: r.top + scrollY, width: r.width, height: r.height }; };
   const controls = [...form.querySelectorAll("a, button")].filter((e) => e !== claim);
+  const counter = [...form.querySelectorAll("span")].find((e) => /^\\d+\\/\\d+$/.test(e.textContent));
+  const text = document.createRange();
+  if (counter) text.selectNodeContents(counter);
   return {
     field: box(field),
     claim: box(claim),
@@ -35,6 +48,8 @@ const MEASURE = `(() => {
     claimDisabled: claim.disabled,
     controls: controls.map((e) => e.textContent.trim()),
     claimFollowsLine: controls.every((e) => e.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_FOLLOWING),
+    whiteFieldLeft: field.firstElementChild.getBoundingClientRect().left,
+    counterLeft: counter ? text.getBoundingClientRect().left : null,
   };
 })()`;
 
@@ -73,6 +88,8 @@ describe.each([
       expect.soft(layout.field, state).toEqual(idle.field);
       expect.soft(layout.claim, state).toEqual(idle.claim);
       expect.soft(layout.claimBlock, state).toBe(idle.claimBlock);
+      // The counter starts at the white field's edge, 4px in from the ring's box.
+      if (layout.counterLeft !== null) expect.soft(layout.counterLeft, state).toBe(layout.whiteFieldLeft);
       // MAKE OFFER and TRY AGAIN sit between the field and CLAIM NAME in the reading order, where CLAIM NAME can't
       // be reached: it is disabled whenever one of them is there.
       if (layout.controls.length > 0) {

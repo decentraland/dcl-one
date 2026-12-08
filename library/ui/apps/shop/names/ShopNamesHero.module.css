@@ -295,6 +295,14 @@
     line-height: 1.5;
   }
 
+  /* The counter, and the line under it, start at the white field's edge rather than its ring's box (4px further
+     out): the ring is clear while the field isn't typed in, so the field's edge is the one that shows. The error
+     and its action keep the box's edge. */
+  .counter,
+  .message {
+    padding-inline-start: var(--dcl-space-4);
+  }
+
   .counter {
     color: var(--dcl-text-secondary);
     font-family: 'Inter', sans-serif;
