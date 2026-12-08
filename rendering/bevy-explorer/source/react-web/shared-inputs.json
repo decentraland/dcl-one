@@ -9515,6 +9515,10 @@
           "kind": "directory"
         },
         {
+          "name": "FriendEntry",
+          "kind": "directory"
+        },
+        {
           "name": "HintsButton",
           "kind": "directory"
         },
@@ -10377,6 +10381,27 @@
         },
         {
           "name": "FriendCTA.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/FriendEntry",
+      "entries": [
+        {
+          "name": "FriendEntry.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "FriendEntry.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "FriendEntry.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "FriendEntry.tsx",
           "kind": "regular"
         }
       ]
@@ -15695,11 +15720,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.module.css",
-      "sha256": "5cb633c5d8e817f902e456a929288aa63d089abe8eacf843bbf96aa1baaad0b3"
+      "sha256": "403860a609f2c2c1c00e155c10751cd3c3298007751041ff3dbea002e257bb93"
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
-      "sha256": "c531e79e1aa6a6b545a03e398b095f136d672fd10c41dec5bb7e354e4fec3cc1"
+      "sha256": "f7e7f5b03cf1499610d4052173dda1a1c1c5191d3fe67ae55b116278970e6c7d"
     },
     {
       "path": "library/ui/apps/hud/features/friends/MutualFriends.module.css",
@@ -16875,7 +16900,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/clicks.test.tsx",
-      "sha256": "79736c03d88b7d1f3b6dd20e1005dd45d5c7a41dcb66ad2fad00505fcc03ca29"
+      "sha256": "2360a8ebaab4eee8d8da33b203384663545fccd9dad1cc941fd4fbf00e1e676d"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/commerceSession.test.tsx",
@@ -19427,11 +19452,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.module.css",
-      "sha256": "1dfd01a0e21b27e9004770fa09ac04fc25b06f4c4a95a9c62ae5b692d7cd9146"
+      "sha256": "6669410e44a8dc2f8eb9bcede91ff4a0ab03a3f3824cb0a3bec02bd9ca5cb747"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
-      "sha256": "1748ae7f8435dde71f5a69e6a88c7d2947e37270f99025bae0a27adbce844cb7"
+      "sha256": "61ba86269420d7e65adca680f755e80d11cfa5323ee4071289c1057c40aea147"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
@@ -19860,6 +19885,14 @@
     {
       "path": "library/ui/components/FriendCTA/FriendCTA.tsx",
       "sha256": "3d2c544bd8fc90b34bbac62646194d174fedcee8402597b1bc6332a14770b0d8"
+    },
+    {
+      "path": "library/ui/components/FriendEntry/FriendEntry.module.css",
+      "sha256": "4698219c605774fabdf574ce6fb271cdde5723d3fdd066e1c4bc7baf62740897"
+    },
+    {
+      "path": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "sha256": "6ce4331e32bd984e21fb8d297a728e8dfbf79beeba28df2de6d9d788300a95ea"
     },
     {
       "path": "library/ui/components/HintsButton/HintsButton.module.css",
@@ -20411,7 +20444,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "cec554daad6bca1ce2734c7021e9d496288e3442967331f0fc365485b777bf67"
+      "sha256": "9386075343a41b041bbe6a58752215a16e1bf25020bf43f6276a77638273ac01"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -73167,6 +73200,21 @@
     },
     {
       "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -75263,6 +75311,36 @@
     {
       "from": "library/ui/components/FriendCTA/FriendCTA.tsx",
       "to": "library/ui/foundations/icons/menus.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/text-styles.ts",
       "kind": "test:runtime"
     },
     {
@@ -77918,6 +77996,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/FriendCTA/FriendCTA.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
       "kind": "test:runtime"
     },
     {
@@ -84233,6 +84326,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/FriendCTA/FriendCTA.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
       "kind": "type"
     },
     {

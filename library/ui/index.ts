@@ -189,6 +189,7 @@ export type {
   FriendCTAStatus
 } from './components/FriendCTA/FriendCTA'
 
+export { FriendEntry, type FriendEntryProps } from './components/FriendEntry/FriendEntry'
 export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
 export type { EventEntryProps } from './components/EventEntry/EventEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'

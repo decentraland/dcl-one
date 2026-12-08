@@ -155,6 +155,17 @@ describe('friends panel action clicks', () => {
     expect(vi.mocked(friends.act)).toHaveBeenCalledWith('reject', '0xr')
   })
 
+  it("a received request's actions run without opening the request, and the row opens it", async () => {
+    vi.mocked(openFriendRequest).mockClear()
+    const friends = renderPanel({ received: [{ address: '0xq', name: 'Q', id: 'q1', message: 'Hi there' }] })
+    await userEvent.click(screen.getByRole('tab', { name: /Requests/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(vi.mocked(friends.act)).toHaveBeenCalledWith('reject', '0xq')
+    expect(vi.mocked(openFriendRequest)).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: /Hi there/ }))
+    expect(vi.mocked(openFriendRequest)).toHaveBeenCalledWith('received', expect.objectContaining({ address: '0xq', message: 'Hi there' }))
+  })
+
   it('cancel a sent request', async () => {
     const friends = renderPanel({ sent: [{ address: '0xs', name: 'S', id: 's1' }] })
     await userEvent.click(screen.getByRole('tab', { name: /Requests/ }))

@@ -5,6 +5,7 @@ import {
   CountBadge,
   EventEntry,
   eventEntryBadge,
+  FriendEntry,
   ItemLabel,
   Modal,
   ModalActions,
@@ -182,6 +183,28 @@ function ToastDemo({ variant }: { variant: ToastVariant }) {
 }
 
 export const feedbackEntries: GalleryEntry[] = [
+  {
+    name: 'FriendEntry',
+    group: 'Feedback',
+    components: ['FriendEntry'],
+    summary: 'A social list row for a friend in the Explorer HUD or a Sites profile.',
+    examples: [
+      {
+        id: 'hud',
+        title: 'Explorer HUD friend',
+        render: () => (
+          <FriendEntry
+            appearance="hud"
+            avatar={<ProfilePic name="PlayerName" size={40} />}
+            name="PlayerName"
+            onOpen={() => {}}
+            onAvatarMenu={() => {}}
+            actions={<button type="button">Chat</button>}
+          />
+        )
+      }
+    ]
+  },
   {
     name: 'EventEntry',
     group: 'Feedback',
