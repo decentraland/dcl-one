@@ -44,6 +44,22 @@ describe('ResultsAssetEntry', () => {
     })
   })
 
+  describe('when the runs are composed and the name decomposed', () => {
+    it('should still draw the matched runs', () => {
+      const name = 'Cafe\u0301 Shark'
+      const { container } = render(
+        <ResultsAssetEntry
+          name={name}
+          match={[
+            { text: 'Caf\u00e9', match: true },
+            { text: ' Shark', match: false }
+          ]}
+        />
+      )
+      expect(strongTexts(container)).toEqual(['Caf\u00e9'])
+    })
+  })
+
   describe('when the name carries markup', () => {
     it('should render it as text, never as HTML', () => {
       const name = '<img src=x onerror=alert(1)>'

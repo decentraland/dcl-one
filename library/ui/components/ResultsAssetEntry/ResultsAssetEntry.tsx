@@ -12,8 +12,8 @@ export type ResultsAssetEntryProps = {
   name: string
   /**
    * The name split where it matches the query, matched runs drawn in body/md-strong. The host splits it with its
-   * own matching rule (the Shop's `highlightMatches`); without it, or when the runs do not spell `name`, the name is
-   * drawn plain. Rendered as text, never as HTML.
+   * own matching rule (the Shop's `highlightMatches`); without it, or when the runs do not spell `name` (compared in
+   * NFC), the name is drawn plain. Rendered as text, never as HTML.
    */
   match?: ReadonlyArray<{ text: string; match: boolean }>
   /** The localized creator line, such as "By OHDE". Omitted when empty. */
@@ -42,7 +42,9 @@ export function ResultsAssetEntry({
 }: ResultsAssetEntryProps) {
   const light = !rarity ? undefined : rarity === 'base' ? neutrals.pearl : rarities[`${rarity}Light`]
   const creatorLine = creator?.trim()
-  const runs = match && match.map((run) => run.text).join('') === name ? match : [{ text: name, match: false }]
+  // Compared composed: a matcher such as the Shop's `highlightMatches` returns NFC runs for a name that may arrive decomposed.
+  const spellsName = match && match.map((run) => run.text).join('').normalize('NFC') === name.normalize('NFC')
+  const runs = spellsName ? match : [{ text: name, match: false }]
   return (
     <span
       className={[styles.root, className].filter(Boolean).join(' ')}
