@@ -3022,7 +3022,7 @@ async fn map_grid_revisions_follow_the_stored_row_not_the_process() {
     let slow = map::fetch_stored(&db.pool).await.unwrap().unwrap();
     assert!(map::reload_if_newer(&a.state).await.unwrap());
     assert_eq!(a.state.map.last_updated_at(), y.last_updated_at);
-    let stale = map::Grid::from_tiles(x.tiles.clone(), x.last_updated_at, x.fetched_at);
+    let stale = map::Grid::from_tiles(x.tiles.to_hash_map(), x.last_updated_at, x.fetched_at);
     assert!(
         !a.state.map.install_newer(stale),
         "an older revision is refused"

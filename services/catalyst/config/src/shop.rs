@@ -386,11 +386,12 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "ACCOUNT_LISTINGS", default_value = "serve", value_parser = ["serve", "build", "off"])]
     pub account_listings: String,
 
-    /// Between two rebuilds of the co-ownership neighbours (min 600).
+    /// From one build of the co-ownership neighbours to the next, counted from
+    /// the last build's `built_at`, so a restart does not rebuild (min 600).
     #[arg(
         long,
         env = "MARKETPLACE_NEIGHBOURS_INTERVAL_SECS",
-        default_value_t = 21_600
+        default_value_t = 86_400
     )]
     pub marketplace_neighbours_interval_secs: u64,
 
@@ -674,6 +675,10 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_TTL_SECONDS", default_value_t = 300)]
     pub credits_ttl_seconds: u64,
 
+    /// How long a publication credit stays spendable, in seconds; its co-signed createCollection call may not outlive it.
+    #[arg(long, env = "CREDITS_PUBLICATION_TTL_SECONDS", default_value_t = 1800)]
+    pub credits_publication_ttl_seconds: u64,
+
     /// The signed value over the group's quoted MANA need, in percent, 100..=150 (upstream USD_CREDIT_CAP_HEADROOM_PCT).
     #[arg(long, env = "CREDITS_CAP_HEADROOM_PCT", default_value_t = 100)]
     pub credits_cap_headroom_pct: u32,
@@ -799,6 +804,11 @@ pub struct ShopConfig {
         allow_negative_numbers = true
     )]
     pub credits_studio_grant_max_cents: Option<i64>,
+
+    /// Scene reward programs pay new rewards to the players a scene's
+    /// authoritative server names; receipts already paid are answered either way.
+    #[arg(long, env = "CREDITS_SCENE_REWARDS_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_scene_rewards_enabled: bool,
 
     /// Attach the CreditUsed index (credits.usages, over RPC_ENDPOINT_POLYGON
     /// and CREDITS_MANAGER_CONTRACT); POST /credits/authorize mints only while it is ready.
@@ -983,7 +993,7 @@ mod tests {
                 c.marketplace.marketplace_neighbours_interval_secs,
                 c.marketplace.marketplace_coupon_refresh_interval_secs
             ),
-            (21_600, 300)
+            (86_400, 300)
         );
 
         let cli = parse(&[

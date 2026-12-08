@@ -3,6 +3,30 @@
 use super::*;
 use crate::market::trending_sales::ItemKey;
 
+/// Where a branch's rows come from.
+#[derive(Clone, Copy)]
+pub(super) enum BranchRows<'a> {
+    /// `unified_trades` joined to `shop.items`, or `shop.items` for the
+    /// store, restricted by the item-key predicate over `i` when given.
+    Live(Option<&'a str>),
+    /// The stored item offers ([`StoredRows`]).
+    Stored(StoredRows<'a>),
+}
+
+/// The offers `shop.item_offer` holds that a read at `now_p` with trades
+/// floor `since_p` serves: a trade row not expired, effective, past the
+/// floor, its verdict published by its network's ready trade-events cursor
+/// (`item_offer_cursor`) and, for an NFT order, backed over its stored copy
+/// of `shop.nft` (`catalog::nft_leg_backed_sql`); a store row as stored.
+/// `dirty`, when given, is a predicate over `t` naming the keys the read
+/// takes live instead, which this source leaves out.
+#[derive(Clone, Copy)]
+pub(super) struct StoredRows<'a> {
+    pub now_p: &'a str,
+    pub since_p: &'a str,
+    pub dirty: Option<&'a str>,
+}
+
 /// One source of listings shaped like the old `mv_trades` join: an open
 /// trade whose sent asset resolves to a mirrored item, or a CollectionStore
 /// mint. The columns are what every feed's filters and projection read.
@@ -10,8 +34,14 @@ fn branch_base(
     source: UnifiedSource,
     acquisition: UnifiedAcquisition,
     filters: &UnifiedCatalogFilters,
-    key_filter: Option<&str>,
+    rows: BranchRows<'_>,
 ) -> String {
+    let key_filter = match rows {
+        BranchRows::Live(key_filter) => key_filter,
+        BranchRows::Stored(stored) => {
+            return stored_branch_base(source, acquisition, filters, stored);
+        }
+    };
     let keys = key_filter
         .map(|pred| format!(" AND {pred}"))
         .unwrap_or_default();
@@ -65,6 +95,91 @@ fn branch_base(
             store = store_items_predicate(),
         ),
     }
+}
+
+/// [`branch_base`] over the stored offers ([`StoredRows`]), in its columns
+/// and spelling: the item's columns as the decision stored them, a store
+/// row's identity, signer, amount and creation as the store branch derives
+/// them from the item.
+fn stored_branch_base(
+    source: UnifiedSource,
+    acquisition: UnifiedAcquisition,
+    filters: &UnifiedCatalogFilters,
+    stored: StoredRows<'_>,
+) -> String {
+    let fresh = stored
+        .dirty
+        .map(|dirty| format!(" AND NOT {dirty}"))
+        .unwrap_or_default();
+    const ITEM: &str = "t.contract_address, t.item_id::text AS item_id";
+    const ITEM_COLUMNS: &str = "t.name, t.image, t.rarity, t.item_type, t.category AS wearable_category, \
+        t.body_shapes, t.emote_loop, t.emote_outcome_type, t.emote_has_sound, t.emote_has_geometry, t.creator";
+    match acquisition {
+        UnifiedAcquisition::Trade => {
+            let asset_type = match source {
+                UnifiedSource::Native => ASSET_TYPE_USD_PEGGED_MANA,
+                UnifiedSource::Legacy => ASSET_TYPE_ERC20,
+            };
+            let primary = if source == UnifiedSource::Legacy && legacy_primaries_only(filters) {
+                " AND t.type = 'public_item_order'"
+            } else {
+                ""
+            };
+            let (eth, matic) = crate::market::catalog::served_chains();
+            format!(
+                "SELECT '{source}'::text AS source, 'trade'::text AS acquisition, t.trade_id::text AS trade_id, t.type AS trade_type, t.signer, \
+                        {ITEM}, t.token_id, {ITEM_COLUMNS}, \
+                        CASE WHEN t.type = 'public_item_order' THEN t.available END AS available, \
+                        t.amount_received::numeric AS amount, t.network_key AS network, t.created_at, t.approved, \
+                        t.chain_id, lower(t.trade_contract) AS trade_contract, \
+                        CASE WHEN t.type = 'public_nft_order' THEN t.signer END AS seller, \
+                        CASE WHEN t.token_id IS NOT NULL THEN mod(t.token_id::numeric, {shift}::numeric)::text END AS issued_id \
+                 FROM (SELECT o.*, false AS land_branch FROM shop.item_offer o) t \
+                 WHERE t.acquisition = 'trade' AND t.received_asset_type = {asset_type}{primary}{fresh} \
+                   AND {served} \
+                   AND (t.type <> 'public_nft_order' OR {backed})",
+                source = source.as_str(),
+                shift = ITEM_ID_SHIFT,
+                served = stored_trade_served_sql(stored.now_p, stored.since_p),
+                backed = crate::market::catalog::nft_leg_backed_sql(stored.now_p, eth, matic, true),
+            )
+        }
+        UnifiedAcquisition::Store => format!(
+            "SELECT 'legacy'::text AS source, 'store'::text AS acquisition, t.contract_address || '-' || t.item_id::text AS trade_id, \
+                    'public_item_order'::text AS trade_type, t.creator AS signer, {ITEM}, NULL::text AS token_id, {ITEM_COLUMNS}, \
+                    t.available, t.price::numeric AS amount, t.network_key AS network, \
+                    (to_timestamp(t.item_created_at) AT TIME ZONE 'UTC') AS created_at, t.approved, \
+                    NULL::integer AS chain_id, NULL::text AS trade_contract, NULL::text AS seller, NULL::text AS issued_id \
+             FROM shop.item_offer t WHERE t.acquisition = 'store'{fresh}"
+        ),
+    }
+}
+
+/// Whether a stored trade offer `t` (a `shop.item_offer` row) serves a read
+/// at `now_p` with trades floor `since_p`: not expired, effective, past the
+/// floor (`trades::counted_sql`), and its verdict published by its network's
+/// ready trade-events cursor (`item_offer_cursor`, [`item_offer_cursor_cte_sql`]).
+/// The one spelling of these clauses: the grouped read's stored branch and
+/// the items grid's winners both take it. An NFT order is also backed over
+/// its stored copy of `shop.nft`, which the caller adds.
+pub(crate) fn stored_trade_served_sql(now_p: &str, since_p: &str) -> String {
+    format!(
+        "t.expires_at > {now_p} AND t.effective_since <= {now_p} AND {counted} \
+         AND EXISTS (SELECT 1 FROM item_offer_cursor c WHERE c.network = t.network_key AND c.chain_id = t.chain_id \
+                     AND t.verdict_block BETWEEN 0 AND c.folded_block)",
+        counted = super::super::trades::counted_sql("t.", since_p),
+    )
+}
+
+/// The CTE item [`StoredRows`] reads the verdict publication from: each
+/// served network's trade-events cursor, ready at `now_p`.
+pub(crate) fn item_offer_cursor_cte_sql(now_p: &str) -> String {
+    format!(
+        "item_offer_cursor AS MATERIALIZED ( \
+           SELECT c.network, c.chain_id, c.folded_block FROM shop.chain_cursor c \
+           WHERE c.indexer = 'trade_events' AND {ready})",
+        ready = crate::market::trade_events::verdicts_ready_sql("c", now_p),
+    )
 }
 
 /// The `shop.items` row `i` a row `u` of `unified_trades` sells: the item
@@ -371,7 +486,15 @@ pub(super) fn unified_branch(
     filters: &UnifiedCatalogFilters,
     now_p: &str,
 ) -> String {
-    unified_branch_scoped(b, source, acquisition, rate_p, filters, now_p, None)
+    unified_branch_scoped(
+        b,
+        source,
+        acquisition,
+        rate_p,
+        filters,
+        now_p,
+        BranchRows::Live(None),
+    )
 }
 
 fn unified_branch_scoped(
@@ -381,9 +504,9 @@ fn unified_branch_scoped(
     rate_p: Option<&str>,
     filters: &UnifiedCatalogFilters,
     now_p: &str,
-    key_filter: Option<&str>,
+    rows: BranchRows<'_>,
 ) -> String {
-    let base = branch_base(source, acquisition, filters, key_filter);
+    let base = branch_base(source, acquisition, filters, rows);
     // Creator coupons discount native primaries only: the coupon contract
     // mints collection items and settles in USD-pegged MANA.
     let with_coupons = source == UnifiedSource::Native && acquisition == UnifiedAcquisition::Trade;
@@ -454,13 +577,14 @@ pub(crate) fn trades_read_by(filters: &UnifiedCatalogFilters, kind: ShopListingT
     }
 }
 
-/// The branches the request's `source` keeps, joined by UNION ALL.
+/// The branches the request's `source` keeps, each over every source of
+/// `rows`, joined by UNION ALL.
 fn unified_inner(
     b: &mut Builder,
     filters: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
     now_p: &str,
-    key_filter: Option<&str>,
+    rows: &[BranchRows<'_>],
 ) -> String {
     let rate_p = (filters.source != Some(UnifiedSource::Native))
         .then(|| b.bind_string(rate_to_numeric_string(rate)));
@@ -472,12 +596,24 @@ fn unified_inner(
     branches
         .into_iter()
         .filter(|(source, _)| filters.source.is_none_or(|s| s == *source))
-        .map(|(source, acquisition)| {
+        .flat_map(|(source, acquisition)| {
             let rate = match source {
                 UnifiedSource::Native => None,
-                UnifiedSource::Legacy => rate_p.as_deref(),
+                UnifiedSource::Legacy => rate_p.clone(),
             };
-            unified_branch_scoped(b, source, acquisition, rate, filters, now_p, key_filter)
+            rows.iter()
+                .map(|r| {
+                    unified_branch_scoped(
+                        b,
+                        source,
+                        acquisition,
+                        rate.as_deref(),
+                        filters,
+                        now_p,
+                        *r,
+                    )
+                })
+                .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>()
         .join(" UNION ALL ")
@@ -816,8 +952,32 @@ pub(crate) fn unified_rows_live_sql(
         &since_p,
         &|kind| trades_read_by(f, kind),
     ));
-    let inner = unified_inner(&mut b, f, rate, &now_p, None);
+    let inner = unified_inner(&mut b, f, rate, &now_p, &[BranchRows::Live(None)]);
     b.push(&format!(" SELECT u.* FROM ({inner}) u"));
+    b
+}
+
+/// [`build_unified_items_sql`] over `unified_trades` read live from
+/// `shop.trades`, whatever `TRADE_LISTING_LEGS_READS` says: the grouped
+/// read's oracle with the legs off.
+#[cfg(test)]
+pub(crate) fn build_unified_items_live_sql(
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    clock: FeedClock,
+) -> Builder {
+    let mut b = Builder::new();
+    let now_p = b.bind_time(clock.now);
+    let since_p = b.bind_opt_time(clock.since);
+    b.push("WITH ");
+    b.push(&crate::market::catalog::unified_trades_live_cte_sql(
+        &now_p,
+        &since_p,
+        &|kind| trades_read_by(f, kind),
+    ));
+    b.push(" ");
+    let core = item_unified_core(&mut b, f, rate, &now_p, &[BranchRows::Live(None)]);
+    push_items_page(&mut b, f, &core);
     b
 }
 
@@ -847,7 +1007,7 @@ fn unified_listings_sql(
         f,
         coupons,
     );
-    let inner = unified_inner(&mut b, f, rate, &now_p, None);
+    let inner = unified_inner(&mut b, f, rate, &now_p, &[BranchRows::Live(None)]);
     let (where_clause, order, limit_p, offset_p) = outer_page_clauses(
         &mut b,
         "sub",
@@ -903,9 +1063,9 @@ fn item_unified_core(
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
     now_p: &str,
-    key_filter: Option<&str>,
+    rows: &[BranchRows<'_>],
 ) -> String {
-    let inner = unified_inner(b, f, rate, now_p, key_filter);
+    let inner = unified_inner(b, f, rate, now_p, rows);
     format!(
         "SELECT DISTINCT ON (f.network, f.contract_address, f.item_id) f.*, CEIL(f.usd_wei / {USD_WEI_PER_CREDIT}::numeric)::bigint AS price_credits, {compare_at} AS compare_at_credits \
          FROM (SELECT u.*, COUNT(*) OVER (PARTITION BY u.network, u.contract_address, u.item_id) AS listing_count FROM ({inner}) u WHERE u.usd_wei > 0 AND u.usd_wei <= {MAX_USD_WEI}::numeric) f \
@@ -949,11 +1109,83 @@ fn unified_items_sql(
         f,
         coupons,
     );
-    let core = item_unified_core(&mut b, f, rate, &now_p, None);
-    let (where_clause, order, limit_p, offset_p) =
-        outer_page_clauses(&mut b, "d", &f.base, vec!["d.usd_wei > 0".to_string()]);
-    b.push(&format!(", filtered AS (SELECT d.* FROM ({core}) d {where_clause}) SELECT page.*, counted.total FROM (SELECT count(*) AS total FROM filtered) counted LEFT JOIN LATERAL (SELECT d.*, true AS page_present FROM filtered d {order} LIMIT {limit_p} OFFSET {offset_p}) page ON true {page_order}", page_order = order.replace("d.", "page.")));
+    let core = item_unified_core(&mut b, f, rate, &now_p, &[BranchRows::Live(None)]);
+    push_items_page(&mut b, f, &core);
     b
+}
+
+/// The grouped read's page over the per-item rows `core`: the price
+/// bounds, the total, the sort and the page ([`outer_page_clauses`]).
+fn push_items_page(b: &mut Builder, f: &UnifiedCatalogFilters, core: &str) {
+    let (where_clause, order, limit_p, offset_p) =
+        outer_page_clauses(b, "d", &f.base, vec!["d.usd_wei > 0".to_string()]);
+    b.push(&format!(", filtered AS (SELECT d.* FROM ({core}) d {where_clause}) SELECT page.*, counted.total FROM (SELECT count(*) AS total FROM filtered) counted LEFT JOIN LATERAL (SELECT d.*, true AS page_present FROM filtered d {order} LIMIT {limit_p} OFFSET {offset_p}) page ON true {page_order}", page_order = order.replace("d.", "page.")));
+}
+
+/// [`build_unified_items_sql`] on the stored item offers, for a read whose
+/// gate (`item_offer::gate`) passed on this snapshot and named `live`, the
+/// keys it takes live: every other key's stored offers through the
+/// read-time clauses ([`StoredRows`]), and `live`'s rows read as
+/// [`build_items_by_keys_sql`] reads them, in the listing legs'
+/// composition; then the same winner, count, filters, sort and page. The
+/// two sources are disjoint by key and the winner and `listing_count` are
+/// per item, so on a snapshot the gate passes the rows are the live read's.
+/// `None` for a read of legacy MANA resales (`includeLegacySecondary`),
+/// which the offers do not store.
+pub fn build_unified_items_offers_sql(
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    clock: FeedClock,
+    live: &[ItemKey],
+) -> Option<Builder> {
+    if !legacy_primaries_only(f) {
+        return None;
+    }
+    let mut b = Builder::new();
+    let now_p = b.bind_time(clock.now);
+    let since_p = b.bind_opt_time(clock.since);
+    let bound = BoundItemKeys::bind(&mut b, live);
+    b.push(&format!(
+        "WITH {gate}, {tail}, {cursor}",
+        gate = crate::market::trade_listing::gate_ctes_sql(),
+        tail = crate::market::catalog::listing_nft_tail_ctes_sql(),
+        cursor = item_offer_cursor_cte_sql(&now_p),
+    ));
+    if let Some(keys) = &bound {
+        let ids: Vec<String> = live.iter().map(|(_, c, i)| format!("{c}-{i}")).collect();
+        let contracts_p = b.bind_strings(&id_contracts(&ids));
+        b.push(", ");
+        b.push(&crate::market::catalog::unified_trades_cte_for_offer_keys(
+            &now_p,
+            &since_p,
+            &contracts_p,
+            keys.sql(),
+            f.base.listing_type,
+            Some(&|kind| trades_read_by(f, kind)),
+        ));
+    }
+    b.push(" ");
+    let dirty = bound.as_ref().map(|keys| {
+        format!(
+            "(t.network_key, t.contract_address, t.item_id) IN (\
+             SELECT k.network, k.contract_address, k.item_id::numeric \
+             FROM unnest({}::text[], {}::text[], {}::text[]) AS k(network, contract_address, item_id))",
+            keys.networks, keys.contracts, keys.items
+        )
+    });
+    let key_filter = item_keys_predicate(bound.as_ref());
+    let stored = BranchRows::Stored(StoredRows {
+        now_p: &now_p,
+        since_p: &since_p,
+        dirty: dirty.as_deref(),
+    });
+    let rows = match bound {
+        Some(_) => vec![stored, BranchRows::Live(Some(&key_filter))],
+        None => vec![stored],
+    };
+    let core = item_unified_core(&mut b, f, rate, &now_p, &rows);
+    push_items_page(&mut b, f, &core);
+    Some(b)
 }
 
 /// The item core restricted to `keys`, each item on its own network (the
@@ -985,7 +1217,13 @@ pub fn build_items_by_keys_sql(
         CouponScope::Live,
     );
     let key_filter = item_keys_predicate(bound.as_ref());
-    let core = item_unified_core(&mut b, f, rate, &now_p, Some(&key_filter));
+    let core = item_unified_core(
+        &mut b,
+        f,
+        rate,
+        &now_p,
+        &[BranchRows::Live(Some(&key_filter))],
+    );
     items_by_keys_page(&mut b, keys, &core);
     b
 }
@@ -1015,7 +1253,7 @@ pub(super) fn build_items_by_keys_contract_scoped_sql(
     let ids: Vec<String> = keys.iter().map(|(_, c, i)| format!("{c}-{i}")).collect();
     let mut b = Builder::new();
     let now_p = with_trades(&mut b, clock, Some(id_contracts(&ids)), None, f);
-    let core = item_unified_core(&mut b, f, rate, &now_p, None);
+    let core = item_unified_core(&mut b, f, rate, &now_p, &[BranchRows::Live(None)]);
     items_by_keys_page(&mut b, keys, &core);
     b
 }
@@ -1091,7 +1329,7 @@ pub fn build_related_items_sql(
         include_legacy_secondary: rail.include_legacy_secondary,
     };
     let now_p = with_trades(&mut b, clock, None, rail.listing_type, &f);
-    let core = item_unified_core(&mut b, &f, rate, &now_p, None);
+    let core = item_unified_core(&mut b, &f, rate, &now_p, &[BranchRows::Live(None)]);
     let net_p = b.bind_string(network.wire().to_string());
     let addr_p = b.bind_string(contract_address.to_lowercase());
     let item_p = b.bind_string(item_id.to_string());

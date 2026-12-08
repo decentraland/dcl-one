@@ -9,6 +9,7 @@ are external. Explorer images: pipeline.
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
+| `image-profile-images` (`foundation-profile-images:nix`, in `legacyPackages`) | `catalyst profile-images`; `avatar_render` under lavapipe | `/data` (`serve`'s blobs), `/tmp`; PostgreSQL |
 | `image-multiplayer` (`foundation-multiplayer:nix`) | `catalyst-multiplayer`: the scene pod controller and its mint endpoint (5213, `/metrics` on 5009) | none |
 | `services/catalyst/scene-supervisor/Dockerfile` | `catalyst-scene-supervisor` (9090), the scene pod's sidecar | `/run/scene-control`, `/run/scene-supervisor` |
 | `image-scene-insights` (`foundation-scene-insights:nix`) | `catalyst-scene-insights`: the creator read API over the scene telemetry store (5000; `/health/live`, `/health/ready` on 5001) | none |
@@ -68,6 +69,50 @@ are external. Explorer images: pipeline.
   reader password and nothing else secret. Open 5000 to the gateway alone (it trusts the gateway's single
   `X-Real-IP`, `SCENE_INSIGHTS_TRUSTED_PROXY_CIDRS`) and probe 5001.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
+- Profile pictures are drawn by `catalyst profile-images`, a process beside `serve`
+  ([decision](../../docs/adr/2026-12-01-profile-image-worker.md)). The APIs image does not carry its
+  renderer, the Explorer's `avatar_render`; the profile-images image does (`.#image-profile-images`,
+  `infra/containers/profile-images.nix`, AMD64 and ARM64): the same `catalyst`, the renderer and its
+  scene sidecar built by `infra/packages/avatar-render.nix`, and Mesa's software Vulkan driver, lavapipe,
+  so it needs no GPU. Run it from the same commit as the APIs image. It sets
+  `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
+  and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
+  mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its entrypoint is `tini`, which runs
+  `catalyst` and reaps the renderer's script sidecar: the renderer does not wait for it, so each run would
+  otherwise leave a zombie under `catalyst`. Its home directory is `/data`, as the APIs
+  image's, and Mesa's shader cache defaults to a folder under the home directory, so the image sets
+  `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep it off `serve`'s volume. It also needs `DATABASE_URL` (after
+  `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
+  host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
+  `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
+  `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`), answers `/metrics` and its health checks: `/health`
+  and `/health/live` while the process is up, and `/health/ready` with 200 once the worker has reached
+  the database and 503 with the reason before that, while the database is unreachable and after a
+  renderer that could not start. A probe or a scraper outside the pod cannot reach a loopback address:
+  set the bind to the pod's (`0.0.0.0:5009`), as for Pulse and the message router, and restrict access
+  to that port. Set
+  `PROFILE_IMAGES_RENDER_ENABLED=true` on `serve` only where such a worker runs: `serve` then queues a
+  picture nobody stored and waits for the worker, and answers 503 while none draws it. Each such wait holds
+  one of `serve`'s 16 picture productions for up to 25 s, so with the switch on and the worker down,
+  16 waiting readers make every other picture that is not stored answer 503, those the origin could serve
+  included (a known gap, in the decision record). The warming of listed faces queues its jobs and does not
+  wait. A drawn picture does not
+  age out, so set `PROFILE_IMAGES_CACHE_MAX_BYTES` on the worker as well as on `serve` (0, the default,
+  keeps every picture ever drawn): each process evicts only after its own writes, the worker after the
+  pictures it draws and `serve` after the origin's pictures it copies. Several workers on
+  one database are safe, and each runs one renderer process at a time: capacity is the number of workers,
+  which an autoscaler (KEDA) is to set from the backlog (the job table, or the workers' gauges
+  `profile_images_jobs_open` and `profile_images_jobs_oldest_due_seconds`). `PROFILE_IMAGES_RENDER_MAX_CONCURRENT`
+  is gone and is ignored where it is still set. Keep one worker up where `serve` has
+  `PROFILE_IMAGES_RENDER_ENABLED`: a reader waits 25 s at most, and deployments stop queuing jobs once no
+  worker was seen for seven days. `tooling/profile-images-smoke.py` runs `serve` and this image that way,
+  on one PostgreSQL and one blob volume, and draws two real profiles through `serve`'s route: one queued by
+  its deployment, one by its reader (the ARM run of `profile-images-benchmark.yml`).
+  On a host without a GPU set `PROFILE_IMAGES_RENDER_BATCH=1`: measured under software Vulkan, one avatar to
+  a run draws a backlog 2.4 to 3.6 times faster than the default runs of eight.
+  On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
+  allow it at least 30 s before it is killed (scaling in included): a killed worker's jobs wait for their
+  leases, the renderer's time limit plus a minute.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
   `POST /cast-presenter-service/presentations` does not answer 503
@@ -89,10 +134,15 @@ are external. Explorer images: pipeline.
   record that points to the gateway and a certificate that covers it. Post-deploy check:
   `curl -s -o /dev/null -w '%{http_code}\n' https://cast-presenter-service.<base domain>/presentations/x/slides/x.png`
   prints `404`, the API's answer for an unknown slide; a DNS or TLS error or a `502` means that
-  the host does not reach the API. Open gap: the slide picture route reads the session memory of
-  one `serve` process, and the gateway spreads API requests over the replicas. Client
-  composition needs one API replica, or `/cast-presenter-service` routed to one. With more
-  replicas, most slide requests answer `404` and the Unity Explorer draws a black slide.
+  the host does not reach the API. The Cast presenter's sessions live in the memory of one
+  `serve` process, so only the primary (`FLEET_JOBS_ENABLED=true`) mounts
+  `/cast-presenter-service`; an API replica answers `404` there. With more than one API
+  process, set `GATEWAY_PRIMARY_UPSTREAMS` on the gateway to the primary's address: it then
+  sends `/cast-presenter-service`, `/ws` and the connector hosts' `/ws` to it. The setting
+  takes one address, and the gateway warns at start when `GATEWAY_APIS_UPSTREAMS` lists
+  several servers and no primary is named. Without it, most slide requests answer
+  `404` and a client that composes the slides draws a black one. Presentations stop while
+  the primary is down, as `/ws` does.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
 - `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
@@ -163,7 +213,8 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
   community federation calls and community post content uploads; Shop's trade posts,
   studio grants, federation calls, tip forwards and Wert signing requests;
   Explore's place reports and poster uploads; the player report evidence budgets per
-  client address. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
+  client address; content deployments per pointer, for an entity of at most 1,000
+  pointers. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
   value. A spend waits at most 250 ms for the database; past that the process applies its
   own in-memory budget of the same size, so a slow database loosens these limits toward
   once per process and never blocks a request. `fleet_rate_limit_store_unavailable_total`
@@ -172,14 +223,53 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
   client address and upload bytes in flight per client address ("API process count"
   above).
 - **Once per process.** Each process applies the whole limit, so the node admits it times
-  the process count. Among them: the tip route's loose budgets per client source, content
-  deployments per pointer, Social's sockets per address and subscription rate, the
+  the process count. Among them: the tip route's loose budgets per client source, the cap
+  on distinct pointers deployed inside a type's window, the pointers of an entity that
+  names more than 1,000, Social's sockets per account and subscription rate (the gateway
+  sends one client address to one process for `/social-rpc`, so a client on one address
+  meets one process's limits), the
   builder's request budgets per wallet and per source address, its video uploads and its
   validator calls per address, and the upload totals that protect one process's memory.
 
 `services/catalyst/tests/fleet_limits_two_serve.rs` starts two `serve` processes on one
 database and checks three limits of the first kind (direct messages, trade posts, report
 evidence slots) and one of the second (charge lookups).
+
+## PostgreSQL connections
+
+Every process opens its own connections, so the server must admit their sum. The most each
+holds at once:
+
+| Process | Connections |
+| --- | --- |
+| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 4, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
+| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 4; it never holds the `sync` lease, so it opens no sync pool |
+| `catalyst index` | `PG_POOL_SIZE` + 4 |
+| `catalyst pulse` with a deployment audience | 2 |
+| `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
+
+The 4 are the connections a process holds beside its pool: the job lease session, the credits
+balance listener (two while a stalled one closes) and the lock session of an index build. A pool
+opens connections as requests need them and closes one idle for 60 s, so the table is a ceiling,
+not what an idle node holds.
+
+With the defaults, one primary that syncs, three API replicas and an indexer can hold
+80 + 3 × 64 + 64 = 336 connections, beside Pulse and the message router. A PostgreSQL left at
+`max_connections = 100` admits 97 of them. Set `PG_POOL_SIZE` on each process and
+`max_connections` on the server so the sum fits, with room for migrations, `psql` and monitoring.
+`PG_POOL_SIZE` has no measured value for a replica yet; the pool's use under production load is
+what to size it from.
+
+At startup `serve` logs what it can open and what the server admits to its role (the server's
+`max_connections` less its reserved slots, lowered by the role's or the database's
+`CONNECTION LIMIT`). It warns when its own ceiling plus `PG_POOL_SIZE` + 4 for each of the other
+`FLEET_API_PROCESSES` is more than that; `catalyst index` warns about its own ceiling. Neither
+refuses to start: the check cannot see the other processes' settings, or the limit of a pooler in
+front of the server.
+
+Past the server's limit PostgreSQL refuses the new connection. The pool keeps trying for its
+acquire timeout, 10 s, and the request then fails as it does while the database is unreachable.
+A request also waits those 10 s when every connection of its own pool is in use.
 
 ## Magic account deletion
 

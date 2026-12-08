@@ -1,3 +1,4 @@
+pub mod read_scope;
 pub mod schema_migrate;
 
 use parking_lot::Mutex;
@@ -132,6 +133,11 @@ where
 /// per-request SET LOCAL round trip), and once `bootstrap` has verified the
 /// schema, every new connection re-reads `meta.schema` and is refused (the
 /// acquire fails, loudly) when the identity, version or `applied_at` moved.
+///
+/// Every acquire also runs [`read_scope`]'s one statement in place of the
+/// liveness ping: inside a read scope, the scope's statement bound and
+/// `application_name`; outside one, both reset to the values set here. A
+/// connection that fails it is closed and replaced, as a failed ping was.
 pub async fn connect_pool(url: &str, settings: &PoolSettings) -> Result<PgPool, PoolError> {
     let statement_timeout = settings.statement_timeout_ms.to_string();
     let mut options: Vec<(&str, &str)> = vec![
@@ -157,34 +163,69 @@ pub async fn connect_pool(url: &str, settings: &PoolSettings) -> Result<PgPool, 
         pool_opts = pool_opts.acquire_timeout(std::time::Duration::from_secs(secs));
     }
     let key = pool_key(&connect_opts);
-    pool_opts = pool_opts.after_connect(move |conn, _meta| {
-        let key = key.clone();
-        Box::pin(async move {
-            let Some(expected) = verified_stamp(&key) else {
-                return Ok(());
-            };
-            let found = read_stamp(&mut *conn).await;
-            match found {
-                Ok(Some(stamp)) if stamp == expected => Ok(()),
-                other => {
-                    tracing::error!(
-                        database = %key,
-                        expected = ?expected,
-                        found = ?other,
-                        "meta.schema changed under the running node: the database was replaced or reset; refusing the connection"
-                    );
-                    Err(sqlx::Error::Configuration(
-                        "meta.schema no longer matches the schema verified at startup (database replaced?)".into(),
-                    ))
-                }
-            }
+    pool_opts = pool_opts
+        .after_connect(move |conn, _meta| {
+            let key = key.clone();
+            Box::pin(async move {
+                check_stamp(&key, &mut *conn).await?;
+                read_scope::prepare(conn, true).await
+            })
         })
-    });
+        .test_before_acquire(false)
+        .before_acquire(|conn, _meta| {
+            Box::pin(async move { read_scope::prepare(conn, false).await.map(|()| true) })
+        });
 
     pool_opts
         .connect_with(connect_opts)
         .await
         .map_err(PoolError::Connect)
+}
+
+/// Refuses a new connection when `meta.schema` no longer matches the stamp
+/// `bootstrap` verified for this pool's database (none verified yet: any).
+async fn check_stamp(key: &str, conn: &mut sqlx::PgConnection) -> sqlx::Result<()> {
+    let Some(expected) = verified_stamp(key) else {
+        return Ok(());
+    };
+    match read_stamp(conn).await {
+        Ok(Some(stamp)) if stamp == expected => Ok(()),
+        other => {
+            tracing::error!(
+                database = %key,
+                expected = ?expected,
+                found = ?other,
+                "meta.schema changed under the running node: the database was replaced or reset; refusing the connection"
+            );
+            Err(sqlx::Error::Configuration(
+                "meta.schema no longer matches the schema verified at startup (database replaced?)"
+                    .into(),
+            ))
+        }
+    }
+}
+
+/// How many connections the server admits to this role on this database: its
+/// `max_connections` less the slots it reserves, capped by the role's and the
+/// database's own limits where one is set. A pooler in front has its own
+/// limit, which this cannot see.
+pub async fn connection_limit(pool: &PgPool) -> sqlx::Result<u32> {
+    let (server, role, database): (i32, Option<i32>, Option<i32>) = sqlx::query_as(
+        "SELECT current_setting('max_connections')::int
+                - current_setting('superuser_reserved_connections')::int
+                - coalesce(current_setting('reserved_connections', true)::int, 0),
+                (SELECT rolconnlimit FROM pg_roles WHERE rolname = current_user),
+                (SELECT datconnlimit FROM pg_database WHERE datname = current_database())",
+    )
+    .fetch_one(pool)
+    .await?;
+    // -1 is "no limit" in both catalogs.
+    let limit = [role, database]
+        .into_iter()
+        .flatten()
+        .filter(|limit| *limit >= 0)
+        .fold(server, i32::min);
+    Ok(u32::try_from(limit).unwrap_or(0))
 }
 
 /// Refuses the TLS settings sqlx would silently weaken, then logs the mode in effect.
@@ -1418,6 +1459,58 @@ mod tests {
             text.contains("no longer matches") || text.contains("timed out"),
             "{text}"
         );
+
+        pool.close().await;
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE \"{name}\" WITH (FORCE)"
+        )))
+        .execute(&admin)
+        .await;
+    }
+
+    /// The limit is the server's own, lowered by the database's where one is set.
+    #[tokio::test]
+    async fn the_connection_limit_follows_the_server_and_the_database() {
+        let Some(url) = scratch::url().await else {
+            return;
+        };
+        let opts: PgConnectOptions = url.parse().unwrap();
+        let admin = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts.clone().database("postgres"))
+            .await
+            .unwrap();
+        let run = std::env::var("CATALYST_TEST_RUN_ID").ok();
+        let prefix = scratch::prefix_for_run(run.as_deref()).unwrap();
+        let name = format!(
+            "{prefix}{}_limit_{}",
+            std::process::id(),
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts.database(&name))
+            .await
+            .unwrap();
+
+        let server = connection_limit(&pool).await.unwrap();
+        let max: i64 = sqlx::query_scalar("SELECT current_setting('max_connections')::bigint")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(server > 1 && i64::from(server) <= max, "{server} of {max}");
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE \"{name}\" CONNECTION LIMIT 1"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        assert_eq!(connection_limit(&pool).await.unwrap(), 1);
 
         pool.close().await;
         let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
