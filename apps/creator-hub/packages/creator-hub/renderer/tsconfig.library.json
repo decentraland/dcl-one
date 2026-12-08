@@ -32,6 +32,7 @@
     "../../../../../library/ui/components/ParcelAtlas/mapView.ts",
     "../../../../../library/shop/land/atlas.ts",
     "../../../../../library/ui/components/Tooltip/Tooltip.tsx",
+    "../../../../../library/ui/components/Tooltip/ModalPortalContext.ts",
     "../../../../../library/shop/land/contracts.ts",
     "../../../../../library/shop/checkout/chain/selection.ts",
     "../../../../../library/web-core/shop-chain-config.ts",

@@ -27,6 +27,7 @@ use bevy::platform::time::Instant;
 use common::sync::MutexExt;
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
+pub mod grant;
 pub(crate) mod movement_pacing;
 pub mod pacing;
 pub mod plugin;
@@ -964,6 +965,15 @@ impl PulseDecoder {
             }
             None => Vec::new(),
         }
+    }
+
+    /// The wallets whose subject has an emote playing.
+    pub(crate) fn emoting(&self) -> Vec<Address> {
+        self.subjects
+            .values()
+            .filter(|subject| subject.emote.active.is_some())
+            .map(|subject| subject.wallet)
+            .collect()
     }
 
     /// Forget every subject and return each wallet that was held, once. For a new connection: the

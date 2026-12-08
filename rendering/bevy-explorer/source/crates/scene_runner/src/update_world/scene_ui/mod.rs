@@ -25,7 +25,7 @@ use ui_dropdown::{set_ui_dropdown, UiDropdown};
 use ui_input::{set_ui_input, UiInput};
 use ui_layout_feedback::write_ui_layout_feedback;
 use ui_pointer::set_ui_pointer_events;
-use ui_text::{check_text_links, retry_ui_text_fonts, set_ui_text, UiText};
+use ui_text::{check_text_links, resize_ui_text, retry_ui_text_fonts, set_ui_text, UiText};
 
 use crate::{
     initialize_scene::{LiveScenes, PortableScenes, SuperUserScene},
@@ -534,9 +534,10 @@ impl Plugin for SceneUiPlugin {
                 create_ui_roots,
                 layout_scene_ui,
                 retry_ui_text_fonts,
+                resize_ui_text,
                 (
-                    set_ui_text,       // text runs before background as both insert to position 0.
-                    set_ui_background, // so text is actually in front of background, but "behind"/before children
+                    set_ui_text,       // text and background each insert at child 0, in no fixed
+                    set_ui_background, // order; the background's ZIndex keeps it behind the text
                     set_ui_input,
                     set_ui_dropdown,
                     set_ui_pointer_events,
@@ -1972,5 +1973,75 @@ mod tests {
         for entity in entities {
             assert!(scenes.contains(&entity));
         }
+    }
+
+    // A row sized by its content includes a negative main-axis margin on a non-shrinking child as
+    // a negative length, so its width is the sum of the children's outer widths. The layout is a
+    // level timer: an icon, the time, and the tenths pulled back under the time by a negative
+    // margin. Bevy runs scene UI layout on taffy, so this also guards the patched taffy pin.
+    #[test]
+    fn a_content_sized_row_subtracts_a_negative_margin_of_a_non_shrinking_child() {
+        use taffy::prelude::*;
+
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        tree.disable_rounding();
+        let fixed = |width: f32, margin_left: f32, margin_right: f32| Style {
+            size: Size {
+                width: length(width),
+                height: length(26.0_f32),
+            },
+            flex_shrink: 0.0,
+            margin: Rect {
+                left: length(margin_left),
+                right: length(margin_right),
+                top: zero(),
+                bottom: zero(),
+            },
+            ..Default::default()
+        };
+        let icon = tree.new_leaf(fixed(26.0, 0.0, 14.0)).unwrap();
+        let time = tree.new_leaf(fixed(113.0, 0.0, 0.0)).unwrap();
+        let tenths = tree.new_leaf(fixed(22.7, -14.0, 0.0)).unwrap();
+        let row = tree
+            .new_with_children(
+                Style {
+                    size: Size {
+                        width: auto(),
+                        height: length(58.0_f32),
+                    },
+                    align_items: Some(AlignItems::Center),
+                    padding: Rect {
+                        left: length(18.0_f32),
+                        right: length(26.0_f32),
+                        top: zero(),
+                        bottom: zero(),
+                    },
+                    ..Default::default()
+                },
+                &[icon, time, tenths],
+            )
+            .unwrap();
+        let container = tree
+            .new_with_children(
+                Style {
+                    size: Size {
+                        width: length(1280.0_f32),
+                        height: auto(),
+                    },
+                    justify_content: Some(JustifyContent::Center),
+                    ..Default::default()
+                },
+                &[row],
+            )
+            .unwrap();
+        tree.compute_layout(container, Size::MAX_CONTENT).unwrap();
+
+        // padding, icon and its margin, time, tenths less the margin that pulls it back
+        let expected = 18.0 + 26.0 + 14.0 + 113.0 + 22.7 - 14.0 + 26.0;
+        let width = tree.layout(row).unwrap().size.width;
+        assert!(
+            (width - expected).abs() < 0.01,
+            "row width {width}, expected {expected}"
+        );
     }
 }

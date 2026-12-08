@@ -590,6 +590,33 @@ pub struct FoldCounts {
     pub backfills_owed: i64,
 }
 
+/// The fold transaction's settings.
+///
+/// A job, not a request (the land_authz fold's reasons): the rebuild after a
+/// catch-up folds millions of rows.
+///
+/// Every statement in it is planned for its own values. `block_number > $2`
+/// is one block's keys in a steady pass and a network's whole history in a
+/// rebuild. A generic plan cannot see `$2`, and a statement prepared on a
+/// pooled connection may switch to one after its fifth execution there. The
+/// pre-count planned generically read all of `shop.nft_event`: 17.5 s on the
+/// deployed host, against 0.1 ms planned for its values (`METRICS.md` "NFT
+/// fold custom plans").
+///
+/// A setting rather than unnamed statements: it covers the statements the
+/// legacy order and land data folds run in this transaction too, and it also
+/// holds where the session's own `plan_cache_mode` forces generic plans,
+/// which an unnamed statement would follow.
+async fn fold_settings(conn: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query("SET LOCAL statement_timeout = '3600s'")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// The three folds of `net` in one transaction: the keys an event past
 /// `since` touched (`None`: every key) and every token of a contract whose
 /// backfill completed since (`refold_owed`, cleared here), each over its
@@ -605,13 +632,10 @@ pub async fn fold(
 ) -> anyhow::Result<FoldCounts> {
     let since = since.unwrap_or(-1);
     let mut tx = pool.begin().await?;
-    // A job, not a request (the land_authz fold's reasons): the rebuild
-    // after a catch-up folds millions of rows, and the statistics the bulk
-    // insert has not produced yet decide the plan; a steady-state fold keeps
-    // the ones autovacuum maintains (`chain_walk::analyze_if_stale`).
-    sqlx::query("SET LOCAL statement_timeout = '3600s'")
-        .execute(&mut *tx)
-        .await?;
+    fold_settings(&mut tx).await?;
+    // The statistics the bulk insert of a catch-up has not produced yet
+    // decide the rebuild's plan; a steady-state fold keeps the ones
+    // autovacuum maintains.
     super::chain_walk::analyze_if_stale(&mut tx, "shop", "nft_event", since < 0).await?;
     owner.check(&mut tx).await?;
     let contracts: Vec<String> = sqlx::query_scalar("SELECT contract_address FROM shop.nft_contract WHERE network = $1 AND refold_owed FOR UPDATE")
@@ -1380,15 +1404,21 @@ impl ChainIndex for NftIndex {
 pub async fn status(pool: &PgPool, settings: &chain_walk::IndexSettings) -> serde_json::Value {
     let mut out = serde_json::Map::new();
     for net in ChainNet::ALL {
-        let c = chain_walk::cursor(pool, INDEXER_NFT, net)
-            .await
-            .ok()
-            .flatten();
-        let owed: i64 = sqlx::query_scalar(backfills_owed_sql())
-            .bind(net.db_name())
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
+        let c = crate::db::read_scope::named(
+            "indexes.status",
+            chain_walk::cursor(pool, INDEXER_NFT, net),
+        )
+        .await
+        .ok()
+        .flatten();
+        let owed: i64 = crate::db::read_scope::named(
+            "indexes.status",
+            sqlx::query_scalar(backfills_owed_sql())
+                .bind(net.db_name())
+                .fetch_one(pool),
+        )
+        .await
+        .unwrap_or(0);
         out.insert(net.db_name().to_string(), json!(c.map(|c| json!({
             "lastBlock": c.last_block, "foldedBlock": c.folded_block, "fullHistory": c.full_history,
             "ready": chain_walk::fresh_fold_on(&c, settings.chain_id(net), chrono::Utc::now()).is_some(), "reorgRewinds": c.reorg_rewinds, "divergedAt": c.diverged_at, "backfillsOwed": owed,
@@ -1451,6 +1481,88 @@ pub(crate) mod tests {
             assert_eq!(format!("{:#x}", keccak256(sig)), topic, "{sig}");
         }
         assert_eq!(U256::from(1u8) << 216, U256::from_str(TWO_POW_216).unwrap());
+    }
+
+    /// The fold's statements bounded by `block_number > since`, each with the
+    /// arguments of a steady pass at block 987654321.
+    fn bounded_fold_statements() -> [(&'static str, &'static str, &'static str); 5] {
+        [
+            (
+                "count_touched",
+                COUNT_TOUCHED_SQL,
+                "('matic', 987654321, '{}')",
+            ),
+            (
+                "fold_nft",
+                FOLD_NFT_SQL,
+                "('matic', 987654321, '{}', '0x00', '1')",
+            ),
+            ("fold_order", FOLD_ORDER_SQL, "('matic', 987654321, '0x00')"),
+            (
+                "fold_legacy_order",
+                super::super::legacy_orders::FOLD_SQL,
+                "('matic', 987654321, '0x00')",
+            ),
+            ("fold_land_data", LAND_DATA_SQL, "(987654321, NULL, '0x00')"),
+        ]
+    }
+
+    /// Every bounded statement's plan as prepared statements run it, as text.
+    async fn prepared_plans(conn: &mut PgConnection) -> Vec<(&'static str, String)> {
+        let mut plans = Vec::new();
+        for (name, _, args) in bounded_fold_statements() {
+            let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (FORMAT JSON) EXECUTE {name}{args}"
+            )))
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            plans.push((name, plan.to_string()));
+        }
+        plans
+    }
+
+    /// A connection whose prepared statements run generic plans (what a
+    /// statement may switch to after its fifth execution on a pooled
+    /// connection) still plans each bounded fold statement for its values
+    /// inside the fold's transaction: the plan shows the bound as the constant
+    /// it was given, not as `$n`. A bound-parameter EXPLAIN always plans for
+    /// the values, so the statements are prepared and run with EXECUTE, as
+    /// sqlx runs them.
+    #[tokio::test]
+    async fn the_fold_plans_its_bounded_statements_for_their_values() {
+        use sqlx::Connection;
+        const VALUE: &str = "block_number > '987654321'::bigint";
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            return;
+        };
+        let mut conn = pool.acquire().await.unwrap().detach();
+        sqlx::raw_sql("SET plan_cache_mode = force_generic_plan")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        for (name, sql, _) in bounded_fold_statements() {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("PREPARE {name} AS {sql}")))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        for (name, plan) in prepared_plans(&mut conn).await {
+            assert!(
+                plan.contains("block_number > $") && !plan.contains(VALUE),
+                "{name}: outside the fold the session's generic plan runs: {plan}"
+            );
+        }
+        let mut tx = conn.begin().await.unwrap();
+        fold_settings(&mut tx).await.unwrap();
+        for (name, plan) in prepared_plans(&mut tx).await {
+            assert!(
+                plan.contains(VALUE) && !plan.contains("block_number > $"),
+                "{name}: the fold plans it for its values: {plan}"
+            );
+        }
+        tx.rollback().await.unwrap();
+        conn.close().await.unwrap();
     }
 
     pub(crate) fn topic_word(v: U256) -> String {

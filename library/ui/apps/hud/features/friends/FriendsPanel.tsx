@@ -12,6 +12,7 @@ import type { FriendLocation } from '@explorer-core/features/friends/friendLocat
 import type { FriendsState } from '../session/useEngineSession'
 import type { MenuContext } from '../chat/ProfileCardPresentation'
 import { openProfileCard } from '../profileCard/ProfileCard'
+import { track } from '@explorer-core/lib/analytics'
 import { openPassport } from '../profile/Passport'
 import { confirmUnblock } from './friendDialogs'
 import { openFriendRequest } from './FriendRequestPopup'
@@ -67,6 +68,7 @@ function RowMenu({ address, onOpen }: { address: string; onOpen: MenuAt }): Reac
         type="button"
         className={styles.menuBtn}
         aria-label="More options"
+        data-ui-sound="menu"
         onClick={(e) => {
           e.stopPropagation()
           onOpen(address, e.currentTarget)
@@ -155,6 +157,7 @@ function Row({
         type="button"
         className={styles.avatarBtn}
         aria-label="Open menu"
+        data-ui-sound="menu"
         onClick={(e) => {
           e.stopPropagation()
           onMenu(address, e.currentTarget)
@@ -187,7 +190,10 @@ function FriendRow({
       address={friend.address}
       menuOpen={menuOpen}
       onMenu={(a, el) => onMenu(a, el, 'friend')}
-      onOpen={() => openPassport(friend.address)}
+      onOpen={() => {
+        if (friend.status !== 'offline') track('online_friend_clicked')
+        openPassport(friend.address)
+      }}
       avatar={<Avatar src={picture} name={label(name, friend.address)} color={colorOf(friend)} size={40} status={friend.status} dotPosition="top" />}
     >
       <div className={styles.info}>
