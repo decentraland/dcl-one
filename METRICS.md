@@ -674,8 +674,9 @@ its `BEFORE UPDATE`). It was measured on a local PostgreSQL 17 database:
 - A row without a legacy order reads nothing: the trigger skips the lookup
   when `legacy_expires_ms` is NULL.
 
-**The migration.** On a local copy at main's layout (PR 2's columns, trigger
-and functions removed, its step unrecorded) with 75,800 token rows,
+**The migration.** On a local copy at the layout before this change (its
+columns, trigger and functions removed, its step unrecorded) with 75,800
+token rows,
 `schema migrate` took 227 ms in all: the step, the object pass (the trigger
 function, the trigger and four reshape functions) and the views replaced. A
 second run, with nothing to do, took 237 ms: the transaction's own checks are

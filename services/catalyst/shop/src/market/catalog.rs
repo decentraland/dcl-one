@@ -1779,9 +1779,11 @@ struct CatalogScope {
     /// of the mainnet catalogue while they serve it
     /// (`account_listing::catalog_mode`).
     projected: bool,
-    /// A `/v1` read of the book the rows would have served: counted when the
-    /// read ends (`catalyst_account_listing_exact_reads_total`).
-    _fallback: Option<super::account_listing::Fallback>,
+    /// A `/v1` read of the book the rows would have served, by the reason
+    /// they don't (`account_listing::catalog_mode`). Each page fetch that
+    /// reads the book counts it (`catalyst_account_listing_exact_reads_total`);
+    /// a page the cache answers reads nothing and counts nothing.
+    fallback: Option<&'static str>,
     v3_mints: Vec<ChainNet>,
     v3_resales: Vec<ChainNet>,
 }
@@ -1793,7 +1795,7 @@ impl CatalogScope {
             nets,
             reads_book: false,
             projected: false,
-            _fallback: None,
+            fallback: None,
             v3_mints: Vec::new(),
             v3_resales: Vec::new(),
         }
@@ -3298,6 +3300,11 @@ async fn fetch_page_answering(
     books: Option<&CatalogScope>,
     page_error: fn(sqlx::Error) -> Response,
 ) -> Result<(Vec<CatalogItem>, i64), Response> {
+    // A page the rows would have served reads the book: counted once per
+    // fetch, with the fetch's latency.
+    let _fallback = books.and_then(|scope| scope.fallback).map(|reason| {
+        super::account_listing::Fallback(reason, "catalog", std::time::Instant::now())
+    });
     // The read's clock: the trades check decided on the same instant.
     let now = read.now.naive_utc();
     let since = super::trades::mirrored_since(&state.settings, now);
@@ -3332,22 +3339,23 @@ async fn fetch_page_answering(
 /// A `/v1` read of the mainnet catalogue's legacy listings takes them from
 /// the Account listing rows while those serve with this binary's shape
 /// (`account_listing::catalog_mode`), on the read's snapshot. Otherwise it
-/// reads the book, counted by the reason when the read ends.
+/// reads the book, and each page fetch counts the reason. `/v2`, a testnet
+/// catalogue and a read without the book never ask.
 async fn project_listings(
     read: &mut CatalogueRead,
     scope: &mut CatalogScope,
+    is_v2: bool,
 ) -> Result<(), Response> {
-    use super::account_listing::{Fallback, Mode, catalog_mode};
-    if !scope.reads_book || scope.catalogue != Catalogue::Mainnet {
+    use super::account_listing::{Mode, catalog_mode};
+    if is_v2 || !scope.reads_book || scope.catalogue != Catalogue::Mainnet {
         return Ok(());
     }
-    let started = std::time::Instant::now();
     match catalog_mode(&mut read.tx, read.now)
         .await
         .map_err(super::readers::index_read_error)?
     {
         Mode::Serving(_) => scope.projected = true,
-        Mode::Exact(reason) => scope._fallback = Some(Fallback(reason, "catalog", started)),
+        Mode::Exact(reason) => scope.fallback = Some(reason),
     }
     Ok(())
 }
@@ -3452,9 +3460,7 @@ async fn catalog_scope(
         }
     }
     scope.reads_book = book && collections.len() == scope.nets.len();
-    if !is_v2 {
-        project_listings(read, &mut scope).await?;
-    }
+    project_listings(read, &mut scope, is_v2).await?;
     if is_v2 {
         scope.v3_mints = collections;
         if !f.only_minting {
