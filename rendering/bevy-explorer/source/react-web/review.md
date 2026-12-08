@@ -207,6 +207,9 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       Your **own** tag shows above your head in third person and is hidden in first person.
 - [ ] **Crosshair** shows when the camera is locked (mouse hidden) and hides when the cursor is free.
 - [ ] **Hover / proximity prompts** ("Press E…") show on interactables and sit on the right entity.
+      An entry whose hover text is empty shows none, under the cursor or in range, and an entity
+      with no other entry leaves the reticle in its idle state; one with no hover text reads
+      "Interact" (`src/test/bridgePointerPrompts.test.ts`).
 - [ ] **`/goto` and `/goto-local`**: `/goto x,y` teleports inside the realm the player is in, Genesis City or a
       world, within that realm's bounds; `/goto world` and `world/x,y` travel; `genesis` and `main` are Genesis City, at Genesis Plaza when no parcel is named;
       `random` and `crowd` are Genesis City places from any realm; `/goto-local x,y` never changes realm. Each answers once in chat when the
@@ -803,7 +806,7 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
   (`dapps-shop-mana-in-world`).
 - **The Shop header's MANA** (`ManaPill`, beside the Credits): for a self-custody wallet, whether or not MANA pays in
   the Shop, read from the chain on Polygon and on Ethereum. One pill at a time: Ethereum MANA, its mark in
-  Decentraland's red, on Names and Lands (what they are priced in); Polygon MANA everywhere else, and on Names and Lands
+  the text colour like Polygon's, on Names and Lands (what they are priced in); Polygon MANA everywhere else, and on Names and Lands
   too while no Ethereum figure was read (a read that failed or was late). A balance under a hundredth of a MANA shows no
   pill. It is read again with the Credits, and after a NAME registered for real (not a rehearsal).
 - **BUY CREDITS** (the Shop panel's button, the lobby's Credits): the host's own dialog where this session can

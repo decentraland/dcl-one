@@ -48,8 +48,9 @@ describe('CategoryFilter', () => {
 describe('CategoryFilter with a group picked', () => {
   it('keeps the group open while its header drops it, and lists the rows it is given after the categories', () => {
     const onSub = vi.fn()
+    const onCategory = vi.fn()
     render(
-      <CategoryFilter category="wearable" subCategory="Head" onCategory={() => undefined} onSub={onSub}>
+      <CategoryFilter category="wearable" subCategory="Head" onCategory={onCategory} onSub={onSub}>
         <ShopCategoryButton label="Bids" selected={false} onClick={() => undefined} />
       </CategoryFilter>
     )
@@ -65,6 +66,17 @@ describe('CategoryFilter with a group picked', () => {
       .map((row) => row.textContent)
     expect(rows.at(-1)).toBe('Bids')
     expect(rows.indexOf('NAMEs')).toBe(rows.length - 2)
+  })
+
+  it('drops only the sub-category when the browsed category is pressed with one picked', () => {
+    const onSub = vi.fn()
+    const onCategory = vi.fn()
+    render(<CategoryFilter category="wearable" subCategory="Hat" onCategory={onCategory} onSub={onSub} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Wearables' }))
+    expect(onSub).toHaveBeenCalledWith(null)
+    expect(onCategory).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
+    expect(onCategory).toHaveBeenCalledWith('emote')
   })
 })
 

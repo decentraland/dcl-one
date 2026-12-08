@@ -1,7 +1,7 @@
 /* The header's MANA balance, drawn like NavCreditsBalance: a 20px mark beside a body/md-strong label. */
 @layer dcl.components {
   .root {
-    composes: text626f64792f6d642d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
+    composes: text626f64792f6d642d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
     display: flex;
     align-items: center;
     gap: var(--dcl-space-4);
@@ -35,7 +35,10 @@
     outline-offset: 2px;
   }
 
+  /* The mark at 20px, as NavBar's .balanceIcon sizes its own. */
   .root svg {
     flex-shrink: 0;
+    width: 20px;
+    height: 20px;
   }
 }

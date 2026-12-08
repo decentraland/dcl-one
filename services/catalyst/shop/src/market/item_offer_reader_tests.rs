@@ -8,6 +8,134 @@ use super::*;
 use crate::market::item_offer::Gate;
 
 /// One request of the grouped read per sort, filter and page.
+/// The items grid's requests (`/v3/catalog/items`): the price sorts on sale
+/// or not, the default pages, the credit and MANA price ranges (the MANA
+/// ones read live), sold out, a category, a search, a creator and one item.
+fn grid_requests() -> Vec<String> {
+    let mut requests = Vec::new();
+    for page in ["first=48", "first=2&skip=2"] {
+        for sort in ["newest", "cheapest", "most_expensive", "name"] {
+            for status in ["", "&isOnSale=false", "&isOnSale=true"] {
+                requests.push(format!("{page}&sortBy={sort}{status}"));
+            }
+        }
+    }
+    requests.extend(
+        [
+            "first=48&minPriceCredits=1",
+            "first=48&maxPriceCredits=10&sortBy=cheapest",
+            "first=48&minPrice=1",
+            "first=48&maxPrice=5000000000000000000&sortBy=cheapest",
+            "first=48&isSoldOut=true",
+            "first=48&isSoldOut=true&isOnSale=false",
+            "first=48&category=emote&sortBy=cheapest",
+            "first=48&search=Item",
+            "first=3&search=Item&sortBy=cheapest",
+        ]
+        .map(str::to_owned),
+    );
+    requests.push(format!("first=48&creator={CREATOR}&sortBy=cheapest"));
+    requests.push(format!("contractAddress={POLY}&itemId=5&sortBy=cheapest"));
+    requests
+}
+
+/// The offers' winners read `shop.item_offer` once and leave out the keys
+/// the gate takes live through a hashed subplan, in the plan made for the
+/// keys and in the generic one a named statement takes (prepared with
+/// sqlx's types, explained with NULLs: a generic plan reads no value).
+async fn winners_leave_out_the_live_keys(
+    tx: &mut sqlx::PgConnection,
+    label: &str,
+    live: &[(String, String, String)],
+    feed: FeedClock,
+) {
+    use crate::market::items;
+    use sqlx::Arguments;
+    let built = || items::item_winners_offers_query_for_tests("0.5", feed.now, feed.since, live);
+    let (sql, args) = built();
+    let custom: Value = sqlx::query_scalar_with(
+        sqlx::AssertSqlSafe(format!("EXPLAIN (FORMAT JSON) {sql}")),
+        args,
+    )
+    .persistent(false)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let (_, args) = built();
+    let params = args.len();
+    sqlx::query_with(sqlx::AssertSqlSafe(sql.clone()), args)
+        .persistent(true)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    let name: String =
+        sqlx::query_scalar("SELECT name FROM pg_prepared_statements WHERE statement = $1")
+            .bind(&sql)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    sqlx::raw_sql("SET LOCAL plan_cache_mode = force_generic_plan")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let generic: Value = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (FORMAT JSON) EXECUTE {name}({})",
+        vec!["NULL"; params].join(", ")
+    )))
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap()
+    .get(0);
+    sqlx::raw_sql("SET LOCAL plan_cache_mode = auto")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    for (mode, plan) in [("custom", custom), ("generic", generic)] {
+        let mut scans = Vec::new();
+        offer_scans(&plan[0]["Plan"], &mut scans);
+        assert_eq!(
+            scans.len(),
+            1,
+            "{label}, {mode}: one read of the offers: {plan:#}"
+        );
+        let filter = scans[0]["Filter"].as_str().unwrap_or_default();
+        assert!(
+            filter.contains("hashed SubPlan"),
+            "{label}, {mode}: the live keys left out by a hashed subplan: {plan:#}"
+        );
+    }
+}
+
+/// Every node of `plan` that reads `shop.item_offer`.
+fn offer_scans(plan: &Value, out: &mut Vec<Value>) {
+    if plan["Relation Name"] == "item_offer" {
+        out.push(plan.clone());
+    }
+    for child in plan["Plans"].as_array().into_iter().flatten() {
+        offer_scans(child, out);
+    }
+}
+
+/// An items grid page's rows, each as its columns' raw bytes.
+type GridRows = Vec<Vec<(String, Option<Vec<u8>>)>>;
+
+/// [`GridRows`] of `rows`.
+fn grid_rows(rows: &[sqlx::postgres::PgRow]) -> GridRows {
+    use sqlx::{Column, ValueRef};
+    rows.iter()
+        .map(|row| {
+            row.columns()
+                .iter()
+                .map(|column| {
+                    let value = row.try_get_raw(column.ordinal()).unwrap();
+                    let bytes = (!value.is_null()).then(|| value.as_bytes().unwrap().to_vec());
+                    (column.name().to_owned(), bytes)
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn requests() -> Vec<String> {
     let mut requests: Vec<String> = [
         "",
@@ -145,7 +273,160 @@ impl Fx {
                 first = today.0;
             }
         }
+        self.grid_agrees(tx, label, gate, feed).await;
         first
+    }
+
+    /// The items grid (`/v3/catalog/items`) on `tx` at `feed`, under
+    /// `gate`: every request through the route's read (the winners from the
+    /// offers when the gate serves, the page's rows read again by key) and
+    /// today's per-item lookup agree, page and total. Under a gate that
+    /// serves, the offers' winners are the live winners less those of
+    /// sold-out items the gate doesn't take live: the offers hold no order
+    /// of a sold-out item.
+    async fn grid_agrees(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        label: &str,
+        gate: &Gate,
+        feed: FeedClock,
+    ) {
+        use crate::market::items;
+        let served = items::ServedItems::mainnets();
+        let rate = "0.5";
+        for query in grid_requests() {
+            let pairs = pairs(&query);
+            let f = items::parse_filters(&pairs).unwrap();
+            let catalog = items::parse_catalog_items_params(&pairs);
+            let expected = {
+                let (sql, args) = items::build_items_query(
+                    &f,
+                    &served,
+                    Some(rate),
+                    Some(&catalog),
+                    feed.now,
+                    feed.since,
+                    false,
+                );
+                let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .unwrap();
+                let (sql, args) = items::build_items_query(
+                    &f,
+                    &served,
+                    Some(rate),
+                    Some(&catalog),
+                    feed.now,
+                    feed.since,
+                    true,
+                );
+                let total: i64 = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap()
+                    .get("count");
+                (grid_rows(&rows), total)
+            };
+            let (rows, total) = items::items_rows(
+                tx,
+                &f,
+                &served,
+                Some(rate),
+                Some(&catalog),
+                feed.now,
+                feed.since,
+            )
+            .await
+            .unwrap();
+            let got = (grid_rows(&rows), total);
+            // The grid orders by its sort, then the contract and the item id,
+            // and breaks no tie across networks (`BOTH`'s twins): the two
+            // forms may order such a pair either way. So the order is
+            // compared without the network, and the rows as a set.
+            let order = |rows: &GridRows| {
+                rows.iter()
+                    .map(|row| {
+                        row.iter()
+                            .filter(|(name, _)| name == "contract_address" || name == "item_id")
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let what = format!("{label}: the items grid on `{query}`, gate {gate:?}");
+            assert_eq!(got.1, expected.1, "{what}: the total");
+            assert_eq!(order(&got.0), order(&expected.0), "{what}: the order");
+            // At a window's edge either twin can be the one in the page: a
+            // twin row is compared by its key alone, every other row whole.
+            let twin = BOTH.to_string().into_bytes();
+            let rows = |rows: &GridRows| {
+                let mut out: GridRows = rows
+                    .iter()
+                    .map(|row| {
+                        let is_twin = row.iter().any(|(name, value)| {
+                            name == "contract_address" && value.as_deref() == Some(twin.as_slice())
+                        });
+                        if is_twin {
+                            row.iter()
+                                .filter(|(name, _)| name == "contract_address" || name == "item_id")
+                                .cloned()
+                                .collect()
+                        } else {
+                            row.clone()
+                        }
+                    })
+                    .collect();
+                out.sort();
+                out
+            };
+            assert_eq!(rows(&got.0), rows(&expected.0), "{what}: the rows");
+        }
+        if let Gate::Serve { live } = gate {
+            let all = items::read_item_winners(&mut *tx, rate, feed.now, feed.since)
+                .await
+                .unwrap()
+                .rows();
+            let stored =
+                items::read_item_winners_offers(&mut *tx, rate, feed.now, feed.since, live)
+                    .await
+                    .unwrap()
+                    .rows();
+            let sold_out: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT network, contract_address, item_id::text FROM shop.items WHERE available = 0",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            let listed: Vec<(String, String, String)> =
+                sqlx::query_as("SELECT network, contract_address, item_id::text FROM shop.items")
+                    .fetch_all(&mut *tx)
+                    .await
+                    .unwrap();
+            let key = |row: &Vec<Option<String>>| {
+                (
+                    row[0].clone().unwrap().to_lowercase(),
+                    row[1].clone().unwrap(),
+                    row[2].clone().unwrap(),
+                )
+            };
+            // A key the gate takes live is read as the live winners read it,
+            // sold out or not.
+            let expected: Vec<_> = all
+                .into_iter()
+                .filter(|row| {
+                    listed.contains(&key(row))
+                        && (!sold_out.contains(&key(row)) || live.contains(&key(row)))
+                })
+                .collect();
+            assert_eq!(
+                stored, expected,
+                "{label}: the offers' winners, live {live:?}"
+            );
+            if !live.is_empty() {
+                winners_leave_out_the_live_keys(tx, label, live, feed).await;
+            }
+        }
     }
 
     async fn served(&self, label: &str, live: Vec<(String, String, String)>) -> Vec<Value> {
@@ -212,8 +493,11 @@ async fn seed(fx: &Fx) -> (Trade, String, Trade) {
     let mana = fx
         .item_order("matic", POLY, 1, CREATOR, 1, "8000000000000000000")
         .await;
+    // Sold out, never listed by the item's mirror, and with a beneficiary
+    // of its own: a grid row reads its open order's trade, beneficiary and
+    // first listing, which the offers don't hold.
     fx.sql(&format!(
-        "UPDATE shop.items SET available = 0 WHERE {}",
+        "UPDATE shop.items SET available = 0, first_listed_at = NULL, beneficiary = '{OTHER}' WHERE {}",
         poly(5)
     ))
     .await;
@@ -373,6 +657,15 @@ async fn the_gated_read_is_todays_read() {
     // An item's change, journaled and not refreshed: its key reads live.
     fx.rename("matic", POLY, 0, "Renamed").await;
     fx.served("renamed", vec![live_key("matic", POLY, 0)]).await;
+    // The same item sold out after its offers were decided: its open orders
+    // are read live until the refresh re-decides it, and then not stored.
+    fx.sql(&format!(
+        "UPDATE shop.items SET available = 0, first_listed_at = NULL, beneficiary = '{OTHER}' \
+         WHERE network = 'matic' AND contract_address = '{POLY}' AND item_id = 0"
+    ))
+    .await;
+    fx.served("renamed, sold out", vec![live_key("matic", POLY, 0)])
+        .await;
 
     // A new listing, on the legs journal before the drain and on the item
     // journal after it.
@@ -728,6 +1021,51 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
 
 /// Every reason the gate's statement can name is a label of the reads'
 /// metric.
+/// The items grid winners' family labels every path a read takes: the
+/// offers, each of the gate's reasons, the switch and the MANA price
+/// filters; no reason falls to `unknown`, and no grouped-read-only path
+/// (`legacy_secondary`) is among them.
+#[test]
+fn every_winners_path_is_a_metric_label() {
+    let sql = item_offer::gate_sql_for_tests();
+    let reasons: Vec<&str> = sql
+        .split("THEN '")
+        .skip(1)
+        .map(|rest| rest.split('\'').next().unwrap())
+        .collect();
+    assert_eq!(reasons.len(), 9);
+    let mut labels: Vec<&str> = reasons
+        .iter()
+        .copied()
+        .chain(["off", "mana_price"])
+        .map(|path| item_offer::winners_read_label_for_tests(Some(path)))
+        .collect();
+    labels.push(item_offer::winners_read_label_for_tests(None));
+    assert!(!labels.contains(&"unknown"), "{labels:?}");
+    labels.sort_unstable();
+    assert_eq!(
+        labels,
+        [
+            "clock",
+            "legs_state",
+            "mana_price",
+            "off",
+            "offers",
+            "over_journal",
+            "over_keys",
+            "over_rows",
+            "owed_collection",
+            "owed_rebuild",
+            "state",
+            "trade_events"
+        ]
+    );
+    assert_eq!(
+        item_offer::winners_read_label_for_tests(Some("legacy_secondary")),
+        "unknown"
+    );
+}
+
 #[test]
 fn every_gate_reason_is_a_metric_label() {
     let sql = item_offer::gate_sql_for_tests();

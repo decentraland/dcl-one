@@ -26,7 +26,9 @@ describe('NavManaBalance', () => {
   describe('when given a tooltip', () => {
     it('should name the currency and its network on hover', async () => {
       const user = userEvent.setup()
-      render(<NavManaBalance network="polygon" label="3" href="#wallets" tooltip="MANA on Polygon" />)
+      render(
+        <NavManaBalance network="polygon" label="3" href="#wallets" tooltip="MANA on Polygon" />
+      )
       const link = screen.getByRole('link')
       await user.hover(link)
       expect(screen.getByRole('tooltip').textContent).toBe('MANA on Polygon')

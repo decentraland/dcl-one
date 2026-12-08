@@ -98,6 +98,8 @@ mod uniforms {
         pub lifetime: f32,
         pub box_size: Vec3,
         pub shape_radius: f32,
+        pub emitter_travel: Vec3,
+        pub spread_first: f32,
         pub cone_angle: f32,
         pub speed_min: f32,
         pub speed_max: f32,
@@ -111,6 +113,8 @@ mod uniforms {
         pub slot_count: u32,
         pub spawn_count: u32,
         pub capacity: u32,
+        pub spread_step: f32,
+        pub spread_count: u32,
         /// the start roll of a billboard, radians clockwise on screen
         pub initial_roll: f32,
         /// the roll speed of a billboard, radians per second clockwise on screen
@@ -364,6 +368,8 @@ impl EmitterConfig {
             lifetime: ps.lifetime.unwrap_or(5.).max(f32::EPSILON),
             box_size,
             shape_radius,
+            emitter_travel: Vec3::ZERO,
+            spread_first: 0.,
             cone_angle,
             speed_min,
             speed_max,
@@ -377,6 +383,8 @@ impl EmitterConfig {
             slot_count: 0,
             spawn_count: 0,
             capacity: 0,
+            spread_step: 0.,
+            spread_count: 0,
             initial_roll: ps.initial_rotation.map(billboard_roll).unwrap_or(0.),
             roll_rate,
         };
@@ -447,6 +455,17 @@ struct BurstState {
     remaining: Option<u32>,
 }
 
+/// What a step spawns: `count` particles, the first `rate_count` of them from the continuous rate.
+/// Rate particle `n` leaves the emitter at `first + n * step` of the way through the step; a
+/// burst's leave it at the step's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spawn {
+    pub count: u32,
+    pub rate_count: u32,
+    pub first: f32,
+    pub step: f32,
+}
+
 /// Decides how many particles to spawn each frame: the continuous rate plus bursts.
 #[derive(Clone, Debug, Default)]
 pub struct Spawner {
@@ -487,20 +506,27 @@ impl Spawner {
             .collect();
     }
 
-    pub fn tick(&mut self, dt: f32, config: &EmitterConfig) -> u32 {
+    pub fn tick(&mut self, dt: f32, config: &EmitterConfig) -> Spawn {
         let start = self.time;
         self.time += dt;
-        let mut count = 0;
 
         let emitting = if config.looping {
             dt
         } else {
             (CYCLE_DURATION - start).clamp(0., dt)
         };
+        let owed = self.accumulator;
         self.accumulator += config.rate * emitting;
         let whole = self.accumulator.floor();
         self.accumulator -= whole;
-        count += whole as u32;
+        let rate_count = whole as u32;
+        let mut count = rate_count;
+        let per_step = config.rate * dt;
+        let (first, step) = if rate_count > 0 && per_step > 0. {
+            ((1. - owed) / per_step, 1. / per_step)
+        } else {
+            (0., 0.)
+        };
 
         for burst in &mut self.bursts {
             // bound the catch-up after a long stall
@@ -519,7 +545,12 @@ impl Spawner {
             }
         }
 
-        count
+        Spawn {
+            count,
+            rate_count,
+            first,
+            step,
+        }
     }
 }
 
@@ -813,5 +844,72 @@ mod tests {
             Vec3::new(89f32.to_radians(), 0., 30f32.to_radians()),
         );
         assert_eq!(euler_angles(euler_degrees(89.5, 0., 30.)).unwrap().z, 0.);
+    }
+
+    fn rate(rate: f32) -> EmitterConfig {
+        EmitterConfig::from_proto(&PbParticleSystem {
+            rate: Some(rate),
+            ..Default::default()
+        })
+    }
+
+    /// The moments a spawner's rate particles leave the emitter over `steps`, in seconds.
+    fn leave_times(spawner: &mut Spawner, config: &EmitterConfig, steps: &[f32]) -> Vec<f32> {
+        let mut start = 0.;
+        let mut times = Vec::new();
+        for dt in steps {
+            let spawn = spawner.tick(*dt, config);
+            for n in 0..spawn.rate_count {
+                let at = spawn.first + n as f32 * spawn.step;
+                assert!(
+                    (0. ..=1.0001).contains(&at),
+                    "particle {n} at {at} of its step"
+                );
+                times.push(start + at * dt);
+            }
+            start += dt;
+        }
+        times
+    }
+
+    #[test]
+    fn the_rate_spaces_its_particles_evenly_through_uneven_steps() {
+        let config = rate(140.);
+        let mut spawner = Spawner::new(&config);
+        let steps = [0.016, 0.017, 0.033, 0.008, 0.016, 0.05, 0.0167, 0.004, 0.02];
+        let times = leave_times(&mut spawner, &config, &steps);
+        assert!(times.len() >= 20, "{} particles", times.len());
+        for pair in times.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!((gap - 1. / 140.).abs() < 1e-4, "gap {gap}");
+        }
+    }
+
+    #[test]
+    fn a_step_with_no_rate_particle_spreads_none() {
+        // 10 a second: most 16 ms steps spawn nothing
+        let config = rate(10.);
+        let mut spawner = Spawner::new(&config);
+        let spawn = spawner.tick(0.016, &config);
+        assert_eq!(spawn, Spawn::default());
+        // and a system with no rate at all never divides by it
+        let config = rate(0.);
+        let mut spawner = Spawner::new(&config);
+        assert_eq!(spawner.tick(0.016, &config), Spawn::default());
+    }
+
+    #[test]
+    fn a_burst_is_counted_after_the_rate() {
+        let mut config = rate(100.);
+        config.bursts = vec![BurstConfig {
+            time: 0.,
+            count: 7,
+            cycles: Some(1),
+            interval: 0.01,
+            probability: 1.,
+        }];
+        let mut spawner = Spawner::new(&config);
+        let spawn = spawner.tick(0.05, &config);
+        assert_eq!((spawn.count, spawn.rate_count), (12, 5));
     }
 }

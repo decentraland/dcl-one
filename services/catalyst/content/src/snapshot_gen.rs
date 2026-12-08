@@ -80,9 +80,24 @@
 //!   another peer it syncs from. The rebuild does not change this: its rows
 //!   list the files they replace too.
 //!
-//! A window the deleter repair superseded rows in carries `outdated = true`
-//! (its generation time is left as it was, so `/snapshots` keeps publishing
-//! the real one) and is regenerated at the job's next tick.
+//! A window in which a chunk of the deleter drain (`sync::deleter_drain`: a
+//! chunk of the queue, or of the once-per-database repair of older rows)
+//! superseded rows carries `outdated = true` (its generation time is left as
+//! it was, so `/snapshots` keeps publishing the real one) and is regenerated at
+//! the job's next tick.
+//!
+//! The schedule is kept in the database, not in one process: a pass that
+//! saw windows raises the `content.system_properties` key
+//! `snapshot_pass_completed_at` to the database clock's now (epoch ms, never
+//! lowered). A process that has run no pass reads it once, at its first tick
+//! ready to generate. When the last completed pass is younger than the
+//! interval and every saved window's file is in the store, its first pass
+//! waits out the rest of the interval instead of running at once, so a deploy
+//! or a lease takeover does not repeat the pass another process just ran.
+//! A marked window and a requested pass still run at the next tick. A window
+//! boundary crossed between the last pass and a restart waits for the next
+//! interval, as it does without the restart: a day's window is written by the
+//! first pass after the day ends.
 //!
 //! A node without a sync worker holds only what its database holds and has
 //! nothing to wait for; it generates as the old node did.
@@ -123,6 +138,21 @@ const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(15 * 60);
 
 /// Rows between cancellation checks while a window streams.
 const CANCEL_CHECK_ROWS: u64 = 10_000;
+
+/// The `content.system_properties` key holding when the last pass that saw windows completed,
+/// in epoch ms on the database clock.
+pub const PASS_COMPLETED_KEY: &str = "snapshot_pass_completed_at";
+
+/// Raises [`PASS_COMPLETED_KEY`] to the database clock's now; a writer with an older value
+/// cannot lower it.
+const MARK_PASS_COMPLETED_SQL: &str = "INSERT INTO content.system_properties (key, value) \
+     VALUES ('snapshot_pass_completed_at', (extract(epoch FROM now()) * 1000)::bigint::text) \
+     ON CONFLICT (key) DO UPDATE SET value = \
+     GREATEST(content.system_properties.value::bigint, EXCLUDED.value::bigint)::text";
+
+/// The age of [`PASS_COMPLETED_KEY`] in ms on the database clock; no row when no pass wrote it.
+const PASS_COMPLETED_AGE_SQL: &str = "SELECT (extract(epoch FROM now()) * 1000)::bigint - value::bigint \
+     FROM content.system_properties WHERE key = 'snapshot_pass_completed_at'";
 
 #[derive(Debug, thiserror::Error)]
 pub enum GenerationError {
@@ -188,6 +218,11 @@ pub struct GeneratorReport {
 #[derive(Default)]
 struct LastPass {
     attempt: Option<Instant>,
+    /// With no attempt yet: when the first pass is due, the rest of the interval after the
+    /// last pass another process completed ([`SnapshotGenerator::defer_to_the_last_pass`]).
+    resume_at: Option<Instant>,
+    /// Whether this process read [`PASS_COMPLETED_KEY`]; it does once.
+    mark_read: bool,
     succeeded: bool,
     started_ms: Option<i64>,
     finished_ms: Option<i64>,
@@ -260,7 +295,7 @@ impl SnapshotGenerator {
     fn due(&self) -> bool {
         let last = self.last.lock();
         match last.attempt {
-            None => true,
+            None => last.resume_at.is_none_or(|at| Instant::now() >= at),
             Some(at) => {
                 let wait = if last.succeeded {
                     self.settings.interval
@@ -279,7 +314,8 @@ impl SnapshotGenerator {
         if ctx.is_cancelled() || !self.ready() {
             return Ok(());
         }
-        // A window the deleter repair marked is regenerated at the next tick, not the next
+        self.defer_to_the_last_pass().await;
+        // A window a deleter chunk marked is regenerated at the next tick, not the next
         // interval; a failed pass keeps its backoff.
         if !self.due() {
             let succeeded = self.last.lock().succeeded;
@@ -370,10 +406,19 @@ impl SnapshotGenerator {
         {
             let mut last = self.last.lock();
             last.attempt = Some(Instant::now());
+            last.resume_at = None;
             last.started_ms = Some(chrono::Utc::now().timestamp_millis());
         }
         let started = Instant::now();
         let outcome = self.pass(end_ms, rebuild, cancel, fence).await;
+        if let Ok(summary) = &outcome
+            && summary.windows > 0
+            && let Err(e) = sqlx::query(MARK_PASS_COMPLETED_SQL)
+                .execute(&self.content.pool)
+                .await
+        {
+            warn!(error = %e, "could not record the completed snapshot pass; the next process to start passes at once");
+        }
         let mut last = self.last.lock();
         last.finished_ms = Some(chrono::Utc::now().timestamp_millis());
         match &outcome {
@@ -409,6 +454,85 @@ impl SnapshotGenerator {
             }
         }
         outcome
+    }
+
+    /// Once per process, before its first pass: when another process completed a pass less
+    /// than an interval ago and every saved window's file is in the store, the first pass
+    /// waits out the rest of that interval, as a pass this process had run would. The wait is
+    /// a deadline ahead of now, never an `Instant` moved back by the age: the monotonic clock
+    /// of a freshly booted host may not reach that far back. A failed read leaves the pass due
+    /// now, as before the mark existed.
+    async fn defer_to_the_last_pass(&self) {
+        {
+            let last = self.last.lock();
+            if last.mark_read || last.attempt.is_some() {
+                return;
+            }
+        }
+        let age: Option<i64> = match sqlx::query_scalar(PASS_COMPLETED_AGE_SQL)
+            .fetch_optional(&self.content.pool)
+            .await
+        {
+            Ok(age) => age,
+            Err(e) => {
+                warn!(error = %e, "could not read the last completed snapshot pass; passing now");
+                None
+            }
+        };
+        let wait = age.and_then(|age| first_pass_wait(age, self.settings.interval));
+        let deadline = match wait {
+            Some(wait) if self.saved_files_present().await => Instant::now().checked_add(wait),
+            _ => None,
+        };
+        let mut last = self.last.lock();
+        last.mark_read = true;
+        if let Some(deadline) = deadline
+            && last.attempt.is_none()
+        {
+            last.succeeded = true;
+            last.resume_at = Some(deadline);
+            info!(
+                wait_s = wait.unwrap_or_default().as_secs(),
+                "Snapshot pass deferred: another process completed one within the interval"
+            );
+        }
+    }
+
+    /// Whether every saved window names a file the store holds. The store writes a staging
+    /// file and renames it onto its final name, so a file at its name is complete; whether its
+    /// bytes still hash to the name is checked by the next pass, as for every reused window.
+    /// No saved row, a row without a hash, or a storage error answers no: the pass runs now.
+    async fn saved_files_present(&self) -> bool {
+        let saved = match saved_rows(&self.content.pool).await {
+            Ok(saved) => saved,
+            Err(e) => {
+                warn!(error = %e, "could not read the saved snapshot windows; passing now");
+                return false;
+            }
+        };
+        if saved.is_empty() {
+            return false;
+        }
+        for row in &saved {
+            let Some(hash) = row.hash.as_deref() else {
+                return false;
+            };
+            match self.content.storage.exist(hash).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    info!(
+                        hash,
+                        "A saved snapshot window's file is missing; passing now"
+                    );
+                    return false;
+                }
+                Err(e) => {
+                    warn!(hash, error = %e, "could not stat a saved snapshot file; passing now");
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     async fn pass(
@@ -589,6 +713,15 @@ impl SnapshotGenerator {
     }
 }
 
+/// How long a process that has run no pass of its own waits before its first one, given the
+/// age in ms of the last pass completed on the database clock: the rest of the interval.
+/// `None`, due now, for an age that is negative (a clock moved back) or at least the interval.
+fn first_pass_wait(age_ms: i64, interval: Duration) -> Option<Duration> {
+    let age = u64::try_from(age_ms).ok()?;
+    let rest = interval.checked_sub(Duration::from_millis(age))?;
+    (!rest.is_zero()).then_some(rest)
+}
+
 /// What upstream's `getReasonForMetric` reads of a window it regenerates. `stored` stays false
 /// for a single saved window that is neither outdated nor inactive: it is regenerated only when
 /// its file cannot be reused.
@@ -650,7 +783,7 @@ struct SavedRow {
     time_range: TimeRange,
     generation_timestamp: Timestamp,
     number_of_entities: i64,
-    /// The deleter repair's mark: regenerate whatever the probe says.
+    /// A deleter chunk's mark: regenerate whatever the probe says.
     outdated: bool,
 }
 
@@ -772,7 +905,7 @@ pub struct OutdatedProbe {
 /// local unpublish since then touched it: a scene tombstoned after the
 /// generation shares a pointer with a deployment of the window (the scene
 /// itself, which the windows leave out once tombstoned), or the row is
-/// stamped at the epoch (the deleter repair's mark before the `outdated`
+/// stamped at the epoch (the whole-table repair's mark before the `outdated`
 /// column; a pass checks that column before calling this).
 ///
 /// Up to three reads, each planned per call (`persistent(false)`), in the
@@ -824,7 +957,7 @@ pub async fn probe_outdated(
     window: &TimeRange,
     generation_ms: Timestamp,
 ) -> Result<OutdatedProbe, GenerationError> {
-    // Rows the deleter repair marked before `content.snapshots.outdated` existed.
+    // Rows the whole-table repair marked before `content.snapshots.outdated` existed.
     if generation_ms == 0 {
         return Ok(OutdatedProbe {
             outdated: true,
@@ -918,7 +1051,7 @@ async fn read_horizon_ms(pool: &PgPool) -> Result<Timestamp, GenerationError> {
     Ok(horizon.ms)
 }
 
-/// Whether the deleter repair marked a window (`outdated`, or the epoch an
+/// Whether a deleter chunk marked a window (`outdated`, or the epoch an
 /// older binary still writes during a rolling deploy) that no pass has
 /// regenerated yet. A scan of a few dozen rows.
 async fn any_marked_window(pool: &PgPool) -> Result<bool, GenerationError> {
@@ -931,13 +1064,16 @@ async fn any_marked_window(pool: &PgPool) -> Result<bool, GenerationError> {
 }
 
 /// Advisory lock key the generator takes shared while it writes a window's row
-/// and the deleter repair takes exclusive while it marks windows outdated.
+/// and a deleter chunk takes exclusive while it supersedes rows and marks their
+/// windows outdated.
 pub const SNAPSHOT_ROWS_LOCK: i64 = 0x636f_6e74_656e_7473;
 
-/// The `content.system_properties` key counting deleter repairs that superseded rows.
+/// The `content.system_properties` key counting the deleter transactions that superseded
+/// rows (the drain's chunks; the name is from the whole-table repair's time).
 pub const DELETER_REPAIR_RUNS_KEY: &str = "deleter_repair_runs";
 
-/// The deleter repair count, read before a window read and again under the row lock.
+/// The [`DELETER_REPAIR_RUNS_KEY`] count, read before a window read and again under the
+/// row lock.
 async fn deleter_repair_runs<'e>(
     conn: impl sqlx::PgExecutor<'e>,
 ) -> Result<Option<String>, GenerationError> {
@@ -973,8 +1109,9 @@ async fn generate_window(
     storage.store(&hash, bytes.clone()).await?;
 
     let mut tx = pool.begin().await?;
-    // The rows lock first: the deleter repair holds it exclusive for a long scan, and the store
-    // lock's shared side held across that wait would keep unlink batches and evictions out.
+    // The rows lock first: a deleter chunk holds it exclusive while it applies (its chain read
+    // again, about half a second at the chunk caps), and the store lock's shared side held
+    // across that wait would keep unlink batches and evictions out.
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SNAPSHOT_ROWS_LOCK)
         .execute(&mut *tx)
@@ -1201,6 +1338,207 @@ mod tests {
         let result = rx.await.unwrap();
         jobs.shutdown(Duration::from_secs(2)).await;
         result
+    }
+
+    /// CA5's decision: the rest of the interval after the last completed pass, due now for an
+    /// age at or past the interval and for a negative one.
+    #[test]
+    fn the_first_pass_waits_out_only_the_rest_of_the_interval() {
+        let interval = Duration::from_secs(6 * 3600);
+        let interval_ms = i64::try_from(interval.as_millis()).unwrap();
+        assert_eq!(first_pass_wait(0, interval), Some(interval));
+        assert_eq!(
+            first_pass_wait(interval_ms - 1, interval),
+            Some(Duration::from_millis(1))
+        );
+        assert_eq!(first_pass_wait(interval_ms, interval), None);
+        assert_eq!(first_pass_wait(interval_ms + 1, interval), None);
+        assert_eq!(first_pass_wait(-1, interval), None);
+        assert_eq!(first_pass_wait(i64::MIN, interval), None);
+    }
+
+    /// A node over a scratch database holding one active profile deployed a day ago, and the
+    /// generator of a first process, whose first tick passes and writes the mark.
+    async fn a_node_after_one_pass(
+        name: &str,
+    ) -> Option<(sqlx::PgPool, crate::tests::support::TestNode)> {
+        let pool = crate::db::scratch::isolated_pool(3).await?;
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            name,
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id,
+                 entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain)
+             VALUES ('0x0', 'v3', 'profile', 'restart-profile', '{}', now() - interval '1 day',
+                     ARRAY['0x0'], now() - interval '1 day', '[]')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let first = generator(&node);
+        one_tick(first.clone()).await.unwrap();
+        assert!(first.report().last_summary.is_some_and(|s| s.windows > 0));
+        assert!(mark(&pool).await.is_some(), "the pass wrote the mark");
+        Some((pool, node))
+    }
+
+    fn generator(node: &crate::tests::support::TestNode) -> Arc<SnapshotGenerator> {
+        SnapshotGenerator::new(node.state.clone(), false, Settings::from_hours(6).unwrap())
+    }
+
+    async fn mark(pool: &sqlx::PgPool) -> Option<i64> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT value FROM content.system_properties WHERE key = 'snapshot_pass_completed_at'",
+        )
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+        .map(|v| v.parse().unwrap())
+    }
+
+    /// A second process over the same database runs no pass at its first ticks: its first
+    /// pass is due the rest of the interval after the first process's. A requested pass
+    /// still runs. A third process, starting once the mark is older than the interval,
+    /// passes at its first tick, and the mark is raised again.
+    #[tokio::test]
+    async fn a_restarted_generator_waits_out_the_interval_after_the_last_pass() {
+        let Some((pool, node)) = a_node_after_one_pass("snapshot-restart-waits").await else {
+            return;
+        };
+        let interval = Settings::from_hours(6).unwrap().interval;
+
+        let second = generator(&node);
+        for _ in 0..3 {
+            one_tick(second.clone()).await.unwrap();
+        }
+        assert_eq!(second.report().last_started_ms, None, "no pass, no probe");
+        assert!(!second.due());
+        let resume_at = second.last.lock().resume_at.expect("a deadline");
+        let rest = resume_at.saturating_duration_since(Instant::now());
+        assert!(
+            rest > interval - Duration::from_secs(60) && rest <= interval,
+            "{rest:?}"
+        );
+
+        let requested =
+            crate::operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+                .await
+                .unwrap();
+        one_tick(second.clone()).await.unwrap();
+        assert!(second.report().last_started_ms.is_some(), "the request ran");
+        assert_eq!(
+            crate::operator_control::read_snapshot(&pool)
+                .await
+                .unwrap()
+                .completed_generation,
+            requested.requested_generation
+        );
+
+        let aged =
+            mark(&pool).await.unwrap() - i64::try_from(interval.as_millis()).unwrap() - 1_000;
+        sqlx::query("UPDATE content.system_properties SET value = $1 WHERE key = 'snapshot_pass_completed_at'")
+            .bind(aged.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let third = generator(&node);
+        one_tick(third.clone()).await.unwrap();
+        assert!(
+            third.report().last_started_ms.is_some(),
+            "an aged mark defers nothing"
+        );
+        assert!(
+            mark(&pool).await.unwrap() > aged,
+            "the pass raised the mark"
+        );
+    }
+
+    /// The mark is only ever raised: a pass that completes while the mark holds a later
+    /// value leaves it there.
+    #[tokio::test]
+    async fn the_completed_pass_mark_is_never_lowered() {
+        let Some((pool, node)) = a_node_after_one_pass("snapshot-mark-raised").await else {
+            return;
+        };
+        let later = mark(&pool).await.unwrap() + 3_600_000;
+        sqlx::query("UPDATE content.system_properties SET value = $1 WHERE key = 'snapshot_pass_completed_at'")
+            .bind(later.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        generator(&node)
+            .generate(chrono::Utc::now().timestamp_millis())
+            .await
+            .unwrap();
+        assert_eq!(mark(&pool).await, Some(later));
+    }
+
+    /// A window marked outdated is regenerated at a restarted process's first tick, though
+    /// the last pass is recent.
+    #[tokio::test]
+    async fn a_restarted_generator_still_regenerates_a_marked_window() {
+        let Some((pool, node)) = a_node_after_one_pass("snapshot-restart-marked").await else {
+            return;
+        };
+        sqlx::query(
+            "UPDATE content.snapshots SET outdated = true
+             WHERE ctid = (SELECT ctid FROM content.snapshots ORDER BY end_timestamp DESC LIMIT 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let second = generator(&node);
+        one_tick(second.clone()).await.unwrap();
+        let summary = second.report().last_summary.expect("a pass ran");
+        assert!(summary.generated >= 1, "{summary:?}");
+        assert!(!any_marked_window(&pool).await.unwrap());
+    }
+
+    /// A saved window whose file is gone from the store (storage replaced, database kept)
+    /// makes a restarted process pass at its first tick, and the pass writes the file again.
+    #[tokio::test]
+    async fn a_restarted_generator_passes_when_a_saved_file_is_missing() {
+        let Some((pool, node)) = a_node_after_one_pass("snapshot-restart-file").await else {
+            return;
+        };
+        let hash: String = sqlx::query_scalar(
+            "SELECT hash FROM content.snapshots ORDER BY end_timestamp DESC LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        node.state.storage.delete(&hash).await.unwrap();
+        assert!(!node.state.storage.exist(&hash).await.unwrap());
+        let second = generator(&node);
+        one_tick(second.clone()).await.unwrap();
+        assert!(second.report().last_started_ms.is_some(), "a pass ran");
+        assert!(
+            node.state.storage.exist(&hash).await.unwrap(),
+            "the file is back"
+        );
+    }
+
+    /// A pass over an empty `content.deployments` saw no window, so it is not the interval's
+    /// pass: it writes no mark, and the first deployment still gets its windows at a restarted
+    /// process's first tick.
+    #[tokio::test]
+    async fn a_pass_over_an_empty_database_writes_no_mark() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "snapshot-empty-mark",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        let first = generator(&node);
+        one_tick(first.clone()).await.unwrap();
+        assert_eq!(first.report().last_summary.map(|s| s.windows), Some(0));
+        assert_eq!(mark(&pool).await, None);
     }
 
     #[tokio::test]
@@ -1678,8 +2016,8 @@ mod tests {
         jobs.shutdown(Duration::from_secs(2)).await;
     }
 
-    /// A window waiting behind the deleter repair's rows lock holds no store lock: an unlink batch
-    /// takes the exclusive side meanwhile, and the window is written once the repair ends.
+    /// A window waiting behind a deleter chunk's rows lock holds no store lock: an unlink batch
+    /// takes the exclusive side meanwhile, and the window is written once the chunk commits.
     #[tokio::test]
     async fn a_window_waiting_for_the_rows_lock_leaves_the_store_lock_free() {
         use crate::db::scratch::{OwnedDatabase, Schema};

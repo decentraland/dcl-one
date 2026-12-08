@@ -135,6 +135,66 @@ pub(crate) mod support {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         state
     }
+
+    /// An answer's status and JSON body.
+    pub async fn status_and_json(response: axum::response::Response) -> (StatusCode, Value) {
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    /// What this thread logs at WARN and above while it lives, as text
+    /// without colours or times. A `#[tokio::test]` polls its future on
+    /// this thread, so what the reads it awaits log lands here too.
+    pub struct Logs {
+        text: Arc<std::sync::Mutex<Vec<u8>>>,
+        _guard: tracing::subscriber::DefaultGuard,
+        /// A second registered dispatcher. While only one is registered,
+        /// tracing decides whether a log line is wanted from the default of
+        /// the thread that reaches that line first, and keeps that answer
+        /// for every thread: a test without a capture that reaches a line
+        /// first would switch it off for this capture.
+        _second: tracing::Dispatch,
+    }
+
+    #[derive(Clone)]
+    struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Logs {
+        pub fn capture() -> Self {
+            let text = Arc::<std::sync::Mutex<Vec<u8>>>::default();
+            let sink = Sink(text.clone());
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || sink.clone())
+                .with_ansi(false)
+                .without_time()
+                .with_max_level(tracing::Level::WARN)
+                .finish();
+            Self {
+                text,
+                _guard: tracing::subscriber::set_default(subscriber),
+                _second: tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()),
+            }
+        }
+
+        /// What was logged since the last call.
+        pub fn take(&self) -> String {
+            String::from_utf8(std::mem::take(&mut *self.text.lock().unwrap())).unwrap()
+        }
+    }
 }
 
 use support::{state_with_db, state_without_db};

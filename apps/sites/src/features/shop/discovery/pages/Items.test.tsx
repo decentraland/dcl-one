@@ -207,6 +207,15 @@ describe("the collectibles grid", () => {
     expect(screen.getByRole("button", { name: "Wearables" })).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("the browsed category pressed with a sub-category picked drops only the sub-category", async () => {
+    items("/shop/items?category=wearable&subCategory=Hat");
+    await screen.findAllByTestId("card");
+    fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).not.toContain("subCategory"));
+    expect(screen.getByTestId("where").textContent).toContain("category=wearable");
+    expect(screen.getByRole("button", { name: "Wearables" })).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("offers the Lands row with the Marketplace, and not in the app's web view, as the Shop's LAND tab", async () => {
     const view = items("/shop/items", { marketplace: true });
     await screen.findAllByTestId("card");
@@ -220,6 +229,8 @@ describe("the collectibles grid", () => {
     });
     items("/shop/items", { marketplace: true });
     await screen.findAllByTestId("card");
+    // The Marketplace is on here (its Sale type filter shows): only the web view keeps the row out.
+    expect(await screen.findByRole("button", { name: /^Sale type/ })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Lands" })).toBeNull();
   });
 

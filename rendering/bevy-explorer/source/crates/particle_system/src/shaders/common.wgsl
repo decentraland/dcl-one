@@ -30,6 +30,11 @@ struct SimParams {
     lifetime: f32,
     box_size: vec3<f32>,
     shape_radius: f32,
+    // world space only: how far the emitter moved since the step before, and where in this step
+    // the particles of its rate leave it: the first `spread_count` spawned, particle n at
+    // `spread_first + n * spread_step` of the step
+    emitter_travel: vec3<f32>,
+    spread_first: f32,
     cone_angle: f32,
     speed_min: f32,
     speed_max: f32,
@@ -45,6 +50,8 @@ struct SimParams {
     slot_count: u32,
     spawn_count: u32,
     capacity: u32,
+    spread_step: f32,
+    spread_count: u32,
     initial_roll: f32,
     roll_rate: f32,
 }
