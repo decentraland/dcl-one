@@ -6687,9 +6687,9 @@ default, and social writes are), each a reader of tables other areas own, with o
   `Bought`, does not count), an order whose `nft_event.amount` is above
   zero, and a trade with at least one ERC20 or USD-pegged MANA leg of
   non-zero `value` on the side of `trade_event.assets` opposite its goods
-  (one payment makes every good of the trade count). A free sale is passed
-  like a paid one, cursor and item wait included, and credits nobody;
-  progress already earned is kept. An off-chain good counts for
+  (one payment makes every good of the trade count). A free sale credits
+  nobody and never waits for its item: it is passed at once, like a sale
+  too old for a badge; progress already earned is kept. An off-chain good counts for
   its `beneficiary` in `trade_event.assets`; a legacy order bought by a fiat
   or cross-chain relay, a fee-taking order router or a CreditsManager counts
   for the recipient of the relay's own first `transfer` of the token after

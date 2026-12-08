@@ -28,9 +28,9 @@
 //!   the payment;
 //! - a legacy order whose `amount` (the order's price) is above zero.
 //!
-//! A free one is passed like any other row (its cursor advances and it
-//! waits for its item as a paid one would) but credits nobody. Progress
-//! already earned is kept.
+//! A free one credits nobody and never waits: like a sale too old for a
+//! badge, it is passed at once, whether its item is catalogued or not.
+//! Progress already earned is kept.
 //!
 //! An item's category is its mirrored `shop.items.item_type`. Each log table
 //! is read only up to the block its index has published (the publish marker
@@ -50,7 +50,7 @@
 //! collections index owns Polygon (`MARKETPLACE_COLLECTIONS_INDEX_OWNS`
 //! lists `matic`).
 //!
-//! Once the collections index owns Polygon, every sale with a good waits
+//! Once the collections index owns Polygon, every paid sale with a good waits
 //! instead for the index's publication over its block, whether its item
 //! has a row or not: a row read before then may be a rewound branch's
 //! ([`ItemWait::decide`]). It waits however long that takes, so no sale is
@@ -62,7 +62,7 @@
 //!
 //! A sale older than `max_event_age` gets no badge, so it never waits; one
 //! that grows older than it while it waits passes without a badge too, as
-//! under the mirrors.
+//! under the mirrors. A free sale never waits either.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -141,7 +141,7 @@ impl Log {
             ),
             Log::Trade => {
                 "SELECT e.block_number, e.log_index, e.block_time, e.signer AS buyer, e.tx_hash, \
-                        e.assets, e.caller, '{}'::text[] AS item_types, true AS paid \
+                        e.assets, e.caller, '{}'::text[] AS item_types, false AS paid \
                  FROM shop.trade_event e \
                  WHERE e.network = 'matic' AND e.kind = 'traded' \
                    AND (e.block_number, e.log_index) > ($1, $2) AND e.block_number <= $3 \
@@ -185,7 +185,8 @@ struct Row {
     caller: Option<String>,
     item_types: Vec<String>,
     /// The price of a mint, an accepted bid or an order is above zero; a
-    /// trade's payment is read from its `assets` ([`trade_paid`]).
+    /// trade's payment is read from its `assets` ([`trade_paid`]) once the
+    /// row is fetched.
     paid: bool,
 }
 
@@ -357,13 +358,18 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
     };
     super::report_lag(log.source(), until - block);
     let limit = pass.batch();
-    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(log.rows_sql()))
+    let mut rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(log.rows_sql()))
         .bind(block)
         .bind(log_index)
         .bind(until)
         .bind(limit)
         .fetch_all(&mut *snap)
         .await?;
+    if log == Log::Trade {
+        for row in &mut rows {
+            row.paid = trade_paid(row);
+        }
+    }
     if rows.is_empty() {
         tx.rollback().await?;
         return Ok((0, false));
@@ -383,6 +389,9 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
         let at = chrono::DateTime::from_timestamp(row.block_time, 0)
             .map(|t| t.naive_utc())
             .unwrap_or(now);
+        // A free sale or one too old for a badge credits nobody, so it never
+        // waits for its item.
+        let credits = row.paid && !pass.too_old(at, now);
         // (buyer, item types) of the row's goods
         let (buys, unmirrored): (Vec<(String, Vec<String>)>, bool) = if log == Log::Trade {
             let goods = trade(row);
@@ -403,10 +412,10 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
             (buys.into_iter().collect(), missing)
         };
         let decision = match wait {
-            // Under the mirrors, a sale of an item they lack waits until a
-            // complete items pass an hour after it, within the event age.
+            // Under the mirrors, a sale that credits and whose item they lack
+            // waits until a complete items pass an hour after it.
             ItemWait::Mirror(items_pass) => {
-                if unmirrored && !pass.too_old(at, now) {
+                if unmirrored && credits {
                     if item_pass_after(items_pass, row.block_time) {
                         tracing::debug!(
                             source = log.source(),
@@ -424,17 +433,14 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
             }
             // On a network the collections index owns, every sale with a
             // good waits for the publication over its block: an item row
-            // read before then may be a rewound branch's. A sale too old for
-            // a badge never waits.
-            ItemWait::Index(_) if (unmirrored || !buys.is_empty()) && !pass.too_old(at, now) => {
-                wait.decide(
-                    false,
-                    !unmirrored,
-                    row.block_number,
-                    row.block_time,
-                    now.and_utc().timestamp(),
-                )
-            }
+            // read before then may be a rewound branch's.
+            ItemWait::Index(_) if (unmirrored || !buys.is_empty()) && credits => wait.decide(
+                false,
+                !unmirrored,
+                row.block_number,
+                row.block_time,
+                now.and_utc().timestamp(),
+            ),
             ItemWait::Index(_) => Waited::Describe,
         };
         match decision {
@@ -450,12 +456,7 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
             Waited::Describe => {}
         }
         passed += 1;
-        let paid = if log == Log::Trade {
-            trade_paid(row)
-        } else {
-            row.paid
-        };
-        if !paid || pass.too_old(at, now) {
+        if !credits {
             continue;
         }
         for (buyer, types) in buys {

@@ -1120,11 +1120,11 @@ async fn nft_event(
     item_id: i64,
     to: &str,
     tx_hash: Option<&str>,
+    amount: Option<i64>,
 ) {
     sqlx::query(
         "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, to_address, tx_hash, amount) \
-         VALUES ('matic', $1, $2, 1700000000, $3, $4, $4, $5::numeric * 105312291668557186697918027683670432318895095400549111254310977536 + 1, $6, $7, \
-                 CASE WHEN $3 = 'order_successful' THEN 1 END)",
+         VALUES ('matic', $1, $2, 1700000000, $3, $4, $4, $5::numeric * 105312291668557186697918027683670432318895095400549111254310977536 + 1, $6, $7, $8)",
     )
     .bind(block)
     .bind(log)
@@ -1133,6 +1133,7 @@ async fn nft_event(
     .bind(item_id)
     .bind(to)
     .bind(tx_hash)
+    .bind(amount)
     .execute(pool)
     .await
     .unwrap();
@@ -1154,15 +1155,37 @@ async fn legacy_orders_count_per_transaction_and_resolve_relays() {
     let b = buyer.as_str();
     let tx1 = format!("0x{}", "a".repeat(64));
     // two orders in one transaction, then one indexed without its hash
-    nft_event(&pool, 101, 0, "order_successful", &c, 1, b, Some(&tx1)).await;
-    nft_event(&pool, 101, 1, "order_successful", &other, 1, b, Some(&tx1)).await;
-    nft_event(&pool, 102, 3, "order_successful", &c, 1, b, None).await;
+    nft_event(
+        &pool,
+        101,
+        0,
+        "order_successful",
+        &c,
+        1,
+        b,
+        Some(&tx1),
+        Some(1),
+    )
+    .await;
+    nft_event(
+        &pool,
+        101,
+        1,
+        "order_successful",
+        &other,
+        1,
+        b,
+        Some(&tx1),
+        Some(1),
+    )
+    .await;
+    nft_event(&pool, 102, 3, "order_successful", &c, 1, b, None, Some(1)).await;
     // a relay buys (the seller's transfer to it precedes the order), then
     // hands the token to the user in the same block
     let relay = "0xed038688ecf1193f8d9717eb3930f0bf0d745cb4";
     let user = fresh_address();
     let tx2 = format!("0x{}", "b".repeat(64));
-    nft_event(&pool, 103, 0, "transfer", &other, 1, relay, None).await;
+    nft_event(&pool, 103, 0, "transfer", &other, 1, relay, None, None).await;
     nft_event(
         &pool,
         103,
@@ -1172,13 +1195,25 @@ async fn legacy_orders_count_per_transaction_and_resolve_relays() {
         1,
         relay,
         Some(&tx2),
+        Some(1),
     )
     .await;
     forward(&pool, 103, 2, &other, 1, relay, user.as_str()).await;
     // a relay buys and forwards the token only in a later block: nobody counts
     let tx3 = format!("0x{}", "c".repeat(64));
-    nft_event(&pool, 104, 0, "transfer", &c, 1, relay, None).await;
-    nft_event(&pool, 104, 1, "order_successful", &c, 1, relay, Some(&tx3)).await;
+    nft_event(&pool, 104, 0, "transfer", &c, 1, relay, None, None).await;
+    nft_event(
+        &pool,
+        104,
+        1,
+        "order_successful",
+        &c,
+        1,
+        relay,
+        Some(&tx3),
+        Some(1),
+    )
+    .await;
     forward(&pool, 105, 0, &c, 1, relay, user.as_str()).await;
     chain_ready(&pool, "nft", 105).await;
     assert_eq!(sales::batch(&p, Log::Order).await.unwrap().0, 5);
@@ -1214,7 +1249,18 @@ async fn credits_manager_legacy_orders_credit_the_credits_user() {
     let credits_manager = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
     let user = fresh_address();
     let tx = format!("0x{}", "d".repeat(64));
-    nft_event(&pool, 101, 0, "transfer", &c, 1, credits_manager, None).await;
+    nft_event(
+        &pool,
+        101,
+        0,
+        "transfer",
+        &c,
+        1,
+        credits_manager,
+        None,
+        None,
+    )
+    .await;
     nft_event(
         &pool,
         101,
@@ -1224,6 +1270,7 @@ async fn credits_manager_legacy_orders_credit_the_credits_user() {
         1,
         credits_manager,
         Some(&tx),
+        Some(1),
     )
     .await;
     forward(&pool, 101, 2, &c, 1, credits_manager, user.as_str()).await;
@@ -1239,6 +1286,114 @@ async fn credits_manager_legacy_orders_credit_the_credits_user() {
     );
     assert_eq!(progress(&pool, credits_manager, "fashionista").await, None);
     assert_eq!(progress(&pool, friend.as_str(), "fashionista").await, None);
+}
+
+/// A legacy order of zero or NULL `amount` passes the cursor and credits
+/// nobody; a priced one after it counts.
+#[tokio::test]
+async fn free_legacy_orders_pass_and_credit_nobody() {
+    let Some(pool) = private_pool("badges_sales_free_orders").await else {
+        return;
+    };
+    let p = pass(&pool);
+    chain_ready(&pool, "nft", 100).await;
+    sales::batch(&p, Log::Order).await.unwrap();
+    let c = contract();
+    item(&pool, &c, 1, "wearable_v2", fresh_address().as_str()).await;
+    let (zero, unpriced, buyer) = (fresh_address(), fresh_address(), fresh_address());
+    let tx = |t: char| format!("0x{}", t.to_string().repeat(64));
+    let (tx1, tx2, tx3) = (tx('a'), tx('b'), tx('c'));
+    let orders = [
+        (101, zero.as_str(), &tx1, Some(0)),
+        (102, unpriced.as_str(), &tx2, None),
+        (103, buyer.as_str(), &tx3, Some(5)),
+    ];
+    for (block, to, tx_hash, amount) in orders {
+        nft_event(
+            &pool,
+            block,
+            0,
+            "order_successful",
+            &c,
+            1,
+            to,
+            Some(tx_hash),
+            amount,
+        )
+        .await;
+    }
+    chain_ready(&pool, "nft", 103).await;
+    assert_eq!(sales::batch(&p, Log::Order).await.unwrap(), (3, false));
+    assert_eq!(cursor(&pool, Log::Order.source()).await, Some((103, 0)));
+    for free in [&zero, &unpriced] {
+        assert_eq!(progress(&pool, free.as_str(), "fashionista").await, None);
+    }
+    assert_eq!(
+        progress(&pool, buyer.as_str(), "fashionista")
+            .await
+            .unwrap()
+            .0,
+        1
+    );
+}
+
+/// Under the mirrors, a free sale of an item they lack passes at once and
+/// credits nobody, while a paid one of the same item holds the cursor.
+#[tokio::test]
+async fn a_free_sale_never_waits_for_its_item() {
+    let Some(pool) = private_pool("badges_sales_free_no_wait").await else {
+        return;
+    };
+    let p = pass(&pool);
+    chain_ready(&pool, "sales", 100).await;
+    sales::batch(&p, Log::Sale).await.unwrap();
+    let c = contract();
+    let (free_buyer, paid_buyer) = (fresh_address(), fresh_address());
+    let sale_at = now().and_utc().timestamp();
+    for (block, buyer, price, tx) in [
+        (101, free_buyer.as_str(), 0, 'a'),
+        (102, paid_buyer.as_str(), 10, 'b'),
+    ] {
+        sqlx::query(
+            "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, item_id, buyer, tx_hash, price) \
+             VALUES ('matic', $1, 0, $2, 'mint', $3, $3, 1, 1, $4, $5, $6)",
+        )
+        .bind(block)
+        .bind(sale_at)
+        .bind(&c)
+        .bind(buyer)
+        .bind(format!("0x{}", tx.to_string().repeat(64)))
+        .bind(price)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    chain_ready(&pool, "sales", 102).await;
+    mirror_ready(&pool, "items").await;
+    assert_eq!(sales::batch(&p, Log::Sale).await.unwrap(), (1, false));
+    assert_eq!(cursor(&pool, Log::Sale.source()).await, Some((101, 0)));
+    assert_eq!(
+        progress(&pool, free_buyer.as_str(), "fashionista").await,
+        None
+    );
+    assert_eq!(
+        progress(&pool, free_buyer.as_str(), "emotionista").await,
+        None
+    );
+
+    item(&pool, &c, 1, "emote_v1", fresh_address().as_str()).await;
+    assert_eq!(sales::batch(&p, Log::Sale).await.unwrap(), (1, false));
+    assert_eq!(
+        progress(&pool, paid_buyer.as_str(), "emotionista")
+            .await
+            .unwrap()
+            .0,
+        1
+    );
+    assert_eq!(
+        progress(&pool, free_buyer.as_str(), "emotionista").await,
+        None
+    );
 }
 
 /// A `sale_event` row of `kind` (`mint` or `bid_accepted`) of `contract`'s
