@@ -21,6 +21,7 @@ import {
   MenusSettings,
   MenusShare,
   GeneralStar,
+  CreditsButton,
   JumpInCTA,
   JumpInIcon,
   ProfilePic,
@@ -628,6 +629,35 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="filled" />
             <CloseButton variant="plain" />
             <CloseButton variant="thick" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'CreditsButton',
+    group: 'Actions',
+    summary:
+      'The call to buy Shop credits: a gradient face in a 4px frame, ringed on hover and press.',
+    components: ['CreditsButton'],
+    examples: [
+      {
+        id: 'default',
+        title: 'Default (hover or press it for the ring; 48px tall below 768px)',
+        render: () => (
+          <div className={layout.row}>
+            <CreditsButton />
+            <CreditsButton href="#credits" />
+          </div>
+        )
+      },
+      {
+        id: 'states',
+        title: 'Disabled and loading',
+        render: () => (
+          <div className={layout.row}>
+            <CreditsButton disabled />
+            <CreditsButton loading />
           </div>
         )
       }

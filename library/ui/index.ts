@@ -45,6 +45,7 @@ export { FRAGMENT_SHADER, VERTEX_SHADER } from './components/AnimatedBackground/
 export * from './components/BarButton/BarButton'
 export * from './components/CardActionButton/CardActionButton'
 export * from './components/CommunityCard/CommunityCard'
+export * from './components/CreditsButton/CreditsButton'
 export * from './components/CopyFeedback/CopyFeedback'
 export * from './components/EventCard/EventCard'
 export * from './components/JumpInCTA/JumpInCTA'
