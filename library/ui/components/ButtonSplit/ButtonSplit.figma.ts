@@ -2,6 +2,7 @@
 // source=components/ButtonSplit/ButtonSplit.tsx
 // component=ButtonSplit
 // contract=1
+// states=part
 import figma from 'figma'
 
 const instance = figma.selectedInstance

@@ -31,8 +31,26 @@ export interface ButtonSplitProps {
   className?: string
 }
 
-function closesMenu(item: ContextMenuItem): item is Extract<ContextMenuItem, { onClick?: () => void }> {
+type PressedEntry = Extract<ContextMenuItem, { kind?: 'item' | 'submenu' }> | Extract<ContextMenuItem, { kind: 'option' }>
+
+function closesMenu(item: ContextMenuItem): item is PressedEntry {
   return item.kind == null || item.kind === 'item' || item.kind === 'option'
+}
+
+/** Every entry a press finishes with, at any depth, closes the menu first; toggles and submenu rows keep it open. */
+function closingOnPress(list: ContextMenuItem[], close: () => void): ContextMenuItem[] {
+  return list.map((item): ContextMenuItem => {
+    if (item.kind === 'submenu' && item.items) return { ...item, items: closingOnPress(item.items, close) }
+    if (!closesMenu(item)) return item
+    const run = item.onClick
+    return {
+      ...item,
+      onClick: () => {
+        close()
+        run?.()
+      }
+    }
+  })
 }
 
 function enabled(item: ContextMenuItem): boolean {
@@ -63,7 +81,6 @@ export function ButtonSplit({
   const forced = (part: ButtonSplitPart) => (forceState?.part === part ? forceState.state : undefined)
   return (
     <div
-      role="group"
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-variant={variant}
       data-disabled={disabled || undefined}
@@ -84,19 +101,7 @@ export function ButtonSplit({
         label={menuLabel}
         onClosed={onMenuClosed}
         whileOpen={whileOpen}
-        items={(close) =>
-          items.map((item): ContextMenuItem => {
-            if (!closesMenu(item)) return item
-            const run = item.onClick
-            return {
-              ...item,
-              onClick: () => {
-                close()
-                run?.()
-              }
-            }
-          })
-        }
+        items={(close) => closingOnPress(items, close)}
         trigger={(props, open) => (
           <Button
             {...props}

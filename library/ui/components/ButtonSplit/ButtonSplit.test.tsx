@@ -15,7 +15,6 @@ describe('ButtonSplit', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Publish' }))
     expect(onClick).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('menu')).toBeNull()
-    expect(screen.getByRole('group')).toBeInTheDocument()
   })
 
   it('names the menu button and reports its popup and state', () => {
@@ -43,6 +42,49 @@ describe('ButtonSplit', () => {
     expect(order).toEqual(['closed', 'run'])
     expect(screen.queryByRole('menu')).toBeNull()
     expect(menu).toHaveFocus()
+  })
+
+  it('closes the menu before running an entry of a submenu', () => {
+    const order: string[] = []
+    const run = vi.fn(() => order.push('run'))
+    const onMenuClosed = vi.fn(() => order.push('closed'))
+    render(
+      <ButtonSplit
+        label="Publish"
+        menuLabel="More"
+        items={[{ kind: 'submenu', label: 'Export', items: [{ label: 'PDF', onClick: run }] }]}
+        onMenuClosed={onMenuClosed}
+      />
+    )
+    const menu = screen.getByRole('button', { name: 'More' })
+    fireEvent.click(menu)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Export' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'PDF' }))
+    expect(order).toEqual(['closed', 'run'])
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(menu).toHaveFocus()
+  })
+
+  it('closes the menu for a chosen option but keeps it open for a toggle', () => {
+    const choose = vi.fn()
+    const toggle = vi.fn()
+    render(
+      <ButtonSplit
+        label="Publish"
+        menuLabel="More"
+        items={[
+          { kind: 'toggle', label: 'Notify followers', checked: false, onChange: toggle },
+          { kind: 'option', label: 'Public', checked: false, onClick: choose }
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Notify followers' }))
+    expect(toggle).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Public' }))
+    expect(choose).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('closes on Escape and returns the focus to the menu button', () => {
