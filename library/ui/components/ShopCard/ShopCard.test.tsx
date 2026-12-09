@@ -433,6 +433,19 @@ describe('ShopCard', () => {
       })
     })
 
+    describe('and picking it does something of its own', () => {
+      beforeEach(() => {
+        setup({ onSelect, selectLabel: 'Play Golden Armor' })
+      })
+
+      it('should name its control by that, without a pressed state, and report a press', () => {
+        const control = screen.getByRole('button', { name: 'Play Golden Armor' })
+        expect(control).not.toHaveAttribute('aria-pressed')
+        fireEvent.click(control)
+        expect(onSelect).toHaveBeenCalledOnce()
+      })
+    })
+
     describe('and it also has an href', () => {
       beforeEach(() => {
         setup({ href: '/shop/item/0xabc/1', onSelect, selected: true })
