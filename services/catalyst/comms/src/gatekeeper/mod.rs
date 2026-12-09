@@ -940,6 +940,11 @@ impl CommsState {
     /// `CreateRoom` keeps a live room's SID, metadata and timeouts.
     pub(crate) async fn rehome_rooms(&self, rooms: Vec<livekit::OccupancyRoom>) {
         use futures::StreamExt;
+        let count = |result: &'static str| {
+            crate::metrics::declarations::PRESENCE_REHOMED_ROOMS
+                .handle([result])
+                .increment(1);
+        };
         if rooms.is_empty() {
             return;
         }
@@ -950,20 +955,32 @@ impl CommsState {
             Ok(listed) => listed,
             Err(error) => {
                 tracing::warn!(%error, "listing LiveKit rooms before re-homing them");
+                rooms.iter().for_each(|_| count("failed"));
                 return;
             }
         };
-        let rooms = rooms
-            .into_iter()
-            .filter(|room| listed.contains(room))
-            .map(|room| room.name);
+        let (rooms, gone): (Vec<_>, Vec<_>) =
+            rooms.into_iter().partition(|room| listed.contains(room));
+        gone.iter().for_each(|_| count("not_listed"));
         futures::stream::iter(rooms)
             .for_each_concurrent(3, |room| {
                 let service = &service;
                 async move {
-                    match service.create_or_get_room_info(&room).await {
-                        Ok(_) => tracing::info!(room, "re-homed a LiveKit room no node answered for"),
-                        Err(error) => tracing::warn!(room, %error, "re-homing a LiveKit room no node answered for"),
+                    let name = room.name.as_str();
+                    match service.create_or_get_room_info(name).await {
+                        Ok(info) if info["sid"].as_str() == Some(room.sid.as_str()) => {
+                            count("ok");
+                            tracing::info!(room = name, "re-homed a LiveKit room no node answered for");
+                        }
+                        // The room closed after the second listing and LiveKit made a new one.
+                        Ok(info) => {
+                            count("sid_changed");
+                            tracing::warn!(room = name, old = room.sid, new = info["sid"].as_str(), "re-homing created a new LiveKit room");
+                        }
+                        Err(error) => {
+                            count("failed");
+                            tracing::warn!(room = name, %error, "re-homing a LiveKit room no node answered for");
+                        }
                     }
                 }
             })

@@ -1,5 +1,5 @@
-//! Read-only recovery through the gatekeeper-owned adapter. No event replay. The worker hands the
-//! rooms no LiveKit node answered for to the gatekeeper, which re-homes them.
+//! Occupancy recovery through the gatekeeper-owned adapter. No event replay. Presence only reads;
+//! the worker hands the rooms no LiveKit node answered for to the gatekeeper, which re-homes them.
 use crate::metrics::declarations;
 
 use super::*;
@@ -30,6 +30,9 @@ pub enum RecoveryFailure {
     Unresolved,
     #[error("occupancy room disappeared during its roster read")]
     RoomDisappeared,
+    /// LiveKit lists the room but no node answers for it (`503 unavailable`).
+    #[error("no LiveKit node answered for a listed room")]
+    Unanswered,
 }
 
 impl RecoveryFailure {
@@ -41,6 +44,7 @@ impl RecoveryFailure {
             Self::Budget => "budget",
             Self::Unresolved => "unresolved",
             Self::RoomDisappeared => "room_disappeared",
+            Self::Unanswered => "unanswered",
         }
     }
 }
@@ -281,6 +285,7 @@ impl Presence {
                                 .await
                                 .map_err(|error| match error {
                                     RoomServiceError::NotFound => RecoveryFailure::RoomDisappeared,
+                                    RoomServiceError::Status(503) => RecoveryFailure::Unanswered,
                                     _ => RecoveryFailure::Source,
                                 })
                         })
@@ -289,7 +294,7 @@ impl Presence {
                             if background
                                 && matches!(
                                     error,
-                                    RecoveryFailure::Source | RecoveryFailure::Deadline
+                                    RecoveryFailure::Unanswered | RecoveryFailure::Deadline
                                 )
                             {
                                 self.note_unanswered(&room.source);
@@ -318,7 +323,7 @@ impl Presence {
         while let Some(read) = reads.next().await {
             let room = match read {
                 Ok(room) => room,
-                Err(error @ (RecoveryFailure::Source | RecoveryFailure::Deadline))
+                Err(error @ (RecoveryFailure::Unanswered | RecoveryFailure::Deadline))
                     if background =>
                 {
                     unanswered.get_or_insert(error);
@@ -398,7 +403,7 @@ impl Presence {
         // A read that failed for any reason but LiveKit itself still saw these sessions
         // live: confirm them, ending nothing it did not reach.
         if let Err(error) = &result
-            && !matches!(error, RecoveryFailure::Source)
+            && !matches!(error, RecoveryFailure::Source | RecoveryFailure::Unanswered)
             && let (Some(topology), Some((started, seen))) = (self.topology.get(), partial)
         {
             topology.observe_world(
