@@ -23,7 +23,7 @@ fn world() -> World {
 }
 
 /// A 300 x 200 wheel scrollable centred on `center`, holding content of `content_size`.
-fn spawn_scrollable(world: &mut World, center: Vec2, content_size: Vec2) {
+fn spawn_scrollable(world: &mut World, center: Vec2, content_size: Vec2) -> Entity {
     let content = world
         .spawn((
             Node::default(),
@@ -33,17 +33,27 @@ fn spawn_scrollable(world: &mut World, center: Vec2, content_size: Vec2) {
             },
         ))
         .id();
-    world.spawn((
-        Scrollable::new().with_wheel(true),
-        ScrollContent(content),
-        ComputedNode {
-            size: Vec2::new(300.0, 200.0),
-            ..Default::default()
-        },
-        GlobalTransform::from_translation(center.extend(0.0)),
-        Interaction::None,
-        ComputedNodeTarget::default(),
-    ));
+    world
+        .spawn((
+            Scrollable::new().with_wheel(true),
+            ScrollContent(content),
+            ComputedNode {
+                size: Vec2::new(300.0, 200.0),
+                ..Default::default()
+            },
+            GlobalTransform::from_translation(center.extend(0.0)),
+            Interaction::None,
+            ComputedNodeTarget::default(),
+        ))
+        .id()
+}
+
+fn rest_cursor(world: &mut World, position: Vec2) {
+    world
+        .query_filtered::<&mut Window, With<PrimaryWindow>>()
+        .single_mut(world)
+        .unwrap()
+        .set_cursor_position(Some(position));
 }
 
 #[derive(Resource, Default)]
@@ -101,11 +111,22 @@ fn content_that_fits_is_not_rewritten() {
 fn resting_cursor_over_overflowing_content_rewrites_nothing() {
     let mut world = world();
     spawn_scrollable(&mut world, Vec2::new(150.0, 100.0), Vec2::new(300.0, 400.0));
-    world
-        .query_filtered::<&mut Window, With<PrimaryWindow>>()
-        .single_mut(&mut world)
-        .unwrap()
-        .set_cursor_position(Some(Vec2::new(150.0, 100.0)));
+    rest_cursor(&mut world, Vec2::new(150.0, 100.0));
+
+    assert_eq!(steady_writes(&mut world), 0);
+    assert_eq!(world.query::<&Slider>().iter(&world).count(), 1);
+}
+
+#[test]
+fn pointer_held_still_on_dragged_content_rewrites_nothing() {
+    let mut world = world();
+    let scrollable = spawn_scrollable(&mut world, Vec2::new(150.0, 100.0), Vec2::new(300.0, 400.0));
+    world.entity_mut(scrollable).insert(Interaction::Pressed);
+    world.get_mut::<Scrollable>(scrollable).unwrap().drag = true;
+    rest_cursor(&mut world, Vec2::new(150.0, 100.0));
+    let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+    mouse.press(MouseButton::Left);
+    mouse.clear();
 
     assert_eq!(steady_writes(&mut world), 0);
     assert_eq!(world.query::<&Slider>().iter(&world).count(), 1);

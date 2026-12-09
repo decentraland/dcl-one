@@ -393,7 +393,10 @@ fn update_scrollables(
                 if let Some((prev_entity, prev_pos)) = clicked_scrollable.as_ref() {
                     if prev_entity == &entity {
                         let delta = cursor_position - *prev_pos;
-                        new_slider_deltas = Some(delta / slide_amount);
+                        // a pointer held still must not update the slider either
+                        if delta != Vec2::ZERO {
+                            new_slider_deltas = Some(delta / slide_amount);
+                        }
                     }
                 }
 
