@@ -20678,7 +20678,7 @@
     },
     {
       "path": "library/ui/components/CreditsButton/CreditsButton.module.css",
-      "sha256": "5e840edd3b1614d9a97d2ac24d7ff8ab20f43c41052b2ed2f6bfaf7d88585670"
+      "sha256": "c4f92ddeb7c79814ef209e60e18243732122f1c78c5d5cd0c4edb127539e2cd3"
     },
     {
       "path": "library/ui/components/CreditsButton/CreditsButton.tsx",
