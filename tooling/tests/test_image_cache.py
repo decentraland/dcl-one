@@ -7,6 +7,7 @@ import os
 import fnmatch
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -704,6 +705,94 @@ class ImageRetentionTest(unittest.TestCase):
         self.assertEqual(self.sweep(rows), {1, 2})
         # A later sweep sees the new upload and retains it plus its predecessor.
         self.assertEqual(self.sweep(rows[2:] + [self.entry(5)]), {3})
+
+
+@unittest.skipUnless(shutil.which('jq'), 'the stubbed API answers through jq, as `gh --jq` does')
+class CatalystWaitTest(unittest.TestCase):
+    """`build`'s wait for the catalyst job (profile-images-images.yml), against a stubbed API and clock."""
+
+    WORKFLOW = Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml'
+    STUBS = {
+        # Each call answers the next line of `answers`, the last one repeated: a jobs listing, or ERROR.
+        'gh': '#!/usr/bin/env bash\n'
+              'echo "$*" >> "$STUB/calls"\n'
+              'answer=$(sed -n "$(wc -l < "$STUB/calls")p" "$STUB/answers")\n'
+              '[ -n "$answer" ] || answer=$(tail -n 1 "$STUB/answers")\n'
+              'if [ "$answer" = ERROR ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi\n'
+              'while [ "$1" != --jq ]; do shift; done\n'
+              'printf "%s" "$answer" | jq -r "$2"\n',
+        'sleep': '#!/usr/bin/env bash\necho $(( $(cat "$STUB/clock") + $1 )) > "$STUB/clock"\n',
+        'date': '#!/usr/bin/env bash\ncat "$STUB/clock"\n',
+    }
+
+    def setUp(self):
+        workflow = self.WORKFLOW.read_text()
+        build = workflow.split('\n  build:\n', 1)[1].split('\n  publish:\n', 1)[0]
+        self.assertIn('    permissions:\n      contents: read\n      # The wait for the catalyst job reads this '
+                      "run's jobs.\n      actions: read\n", build)
+        lines = build.split('      - name: Wait for the catalyst job\n', 1)[1].splitlines()
+        body = []
+        for line in lines[lines.index('        run: |') + 1:]:
+            if line and not line.startswith(' ' * 10):
+                break
+            body.append(line[10:])
+        self.script = '\n'.join(body)
+
+    @staticmethod
+    def jobs(status=None, conclusion=None):
+        rows = [{'name': 'build', 'status': 'in_progress', 'conclusion': None}]
+        if status:
+            rows.append({'name': 'catalyst', 'status': status, 'conclusion': conclusion})
+        return json.dumps({'jobs': rows})
+
+    def wait(self, *answers):
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory)
+            for name, source in self.STUBS.items():
+                (stub / name).write_text(source)
+                (stub / name).chmod(0o755)
+            (stub / 'answers').write_text('\n'.join(answers) + '\n')
+            (stub / 'clock').write_text('0\n')
+            env = dict(os.environ, PATH=f'{stub}{os.pathsep}{os.environ["PATH"]}', STUB=str(stub),
+                       GITHUB_REPOSITORY='decentraland/dcl-one', GITHUB_RUN_ID='42', GH_TOKEN='token')
+            done = subprocess.run(['bash', '-e', '-c', self.script], env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            calls = (stub / 'calls').read_text().splitlines()
+            clock = int((stub / 'clock').read_text())
+        for call in calls:
+            self.assertTrue(call.startswith('api repos/decentraland/dcl-one/actions/runs/42/jobs?filter=latest --jq '))
+        return len(calls), clock, done.stdout
+
+    def test_a_running_job_is_waited_for_until_it_succeeds(self):
+        running = self.jobs('in_progress')
+        calls, clock, out = self.wait(running, running, self.jobs('completed', 'success'))
+        self.assertEqual((calls, clock), (3, 40))
+        self.assertIn('The catalyst job has ended', out)
+        self.assertNotIn('::warning::', out)
+
+    def test_a_job_not_started_ended_otherwise_or_absent_is_not_waited_for(self):
+        for answer, shown in [(self.jobs('queued'), 'queued'), (self.jobs('waiting'), 'waiting'),
+                              (self.jobs('completed', 'failure'), 'completed failure'),
+                              (self.jobs('completed', 'cancelled'), 'completed cancelled'),
+                              (self.jobs(), 'missing')]:
+            with self.subTest(shown=shown):
+                calls, clock, out = self.wait(answer)
+                self.assertEqual((calls, clock), (1, 0))
+                self.assertIn(f'::warning::The catalyst job is not running ({shown}): compiling the catalyst here', out)
+
+    def test_three_failed_reads_in_a_row_stop_the_wait_and_a_good_one_resets_the_count(self):
+        running = self.jobs('in_progress')
+        calls, _, out = self.wait('ERROR', 'ERROR', running, 'ERROR', 'ERROR', self.jobs('completed', 'success'))
+        self.assertEqual(calls, 6)
+        self.assertIn('The catalyst job has ended', out)
+        calls, _, out = self.wait('ERROR', 'ERROR', 'ERROR', self.jobs('completed', 'success'))
+        self.assertEqual(calls, 3)
+        self.assertIn("::warning::Cannot read this run's jobs: compiling the catalyst here", out)
+
+    def test_the_wait_ends_after_25_minutes(self):
+        calls, clock, out = self.wait(self.jobs('in_progress'))
+        self.assertEqual((calls, clock), (76, 25 * 60))
+        self.assertIn('::warning::The catalyst job is still running after 25 minutes', out)
 
 
 class CacheSweepBudgetTest(unittest.TestCase):

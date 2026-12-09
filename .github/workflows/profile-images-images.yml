@@ -263,12 +263,12 @@ jobs:
           failures=0
           while :; do
             if state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest" \
-                --jq '[.jobs[] | select(.name == "catalyst") | "\(.status) \(.conclusion)"] | first // "missing"'); then
+                --jq '[.jobs[] | select(.name == "catalyst") | "\(.status) \(.conclusion // "")"] | first // "missing"'); then
               failures=0
               case $state in
                 'completed success') echo 'The catalyst job has ended'; break ;;
-                'in_progress '*) ;;
-                *) echo "::warning::The catalyst job is $state: compiling the catalyst here"; break ;;
+                'in_progress ') ;;
+                *) echo "::warning::The catalyst job is not running (${state% }): compiling the catalyst here"; break ;;
               esac
             elif [ "$(( failures += 1 ))" -ge 3 ]; then
               echo "::warning::Cannot read this run's jobs: compiling the catalyst here"
