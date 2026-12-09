@@ -16057,7 +16057,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/popups.tsx",
-      "sha256": "c390ba482aa3b9c4976d29d43ab223cefffcc80f7f6058198f358d068f902ca2"
+      "sha256": "48c4ae0b4d5e00087b7004d6cd64d4144a6dbd71b0293fe4af6bd5f2bb41bd84"
     },
     {
       "path": "library/ui/apps/hud/design/rarityArt.ts",
@@ -16305,7 +16305,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/donate/DonatePanel.tsx",
-      "sha256": "f82d5336a48eb62258d4384b77bb02f7eb10ded71f01f9b8469b0a5964deca1e"
+      "sha256": "6f068c870b326a6d033805f0dbed5cd45e2e8d84f082fd0f51b575ce57404805"
     },
     {
       "path": "library/ui/apps/hud/features/donate/types.ts",
@@ -16693,7 +16693,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/gifting/GiftTransferPanel.tsx",
-      "sha256": "09fa02586e9491984244040193fe5afc4b39539e065e1047782cae6cb2df2a95"
+      "sha256": "54c50ef28a84ed7b0ec63ca42f01743677e53dbbf2a4818ff5a755fef7fcd6f0"
     },
     {
       "path": "library/ui/apps/hud/features/gifting/giftTracking.ts",
@@ -17145,7 +17145,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/rewards/RewardPopup.tsx",
-      "sha256": "1fb79e62626cd7b75816a5c8e834c09f416a50bc0fc3878cd63aea2ffcf92d8d"
+      "sha256": "41e1555ef8d44830c7abed16ee7b55d6e2e7528218c78107b4eabf15c3466685"
     },
     {
       "path": "library/ui/apps/hud/features/session/PlatformBanDialog.tsx",
@@ -18237,7 +18237,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/popups.test.tsx",
-      "sha256": "44008aa82288968d5f84c7d11f1c30ce38ce865383cdb3f9b8da72fafbd5ee04"
+      "sha256": "39a22dd8393089d906990cd7e171b10410527b798740ad739f19fbe4f8ec69a1"
     },
     {
       "path": "library/ui/apps/hud/test/portables.test.tsx",
@@ -18925,7 +18925,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.tsx",
-      "sha256": "f4bb05f9e3ef100c9f645d41ca6fb00e71219834941a8545475b7b4768edd884"
+      "sha256": "c6d761b37b275fb9de53d24a5d4f400dc44416d9a3ad48b98939e7c3c9e307d2"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameArt.module.css",
@@ -20993,19 +20993,19 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "2cf7d515a551e95a34481c1d300e08737f2caabb5b809dad5d352ce6f7664fc3"
+      "sha256": "1da79f39668a89b99432210f68258917ae5f26f2ca320949f5889764d8f49b74"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "97935b8e71047baf6e2bce67af0eb36a72319b070c005fce728809784e57922c"
+      "sha256": "4d414880fa059f2076d74a069a1edcb3d779d37b64e47c30b8e82a5f763ea922"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
-      "sha256": "f03406ec396f2a28c8e0530d24200694f9cd834ca56aa7a015b80d37117e5b6b"
+      "sha256": "695d7ed19551dc3ebcd6cc334b6c8373a8a2a9a1f4a78011d5db7f478a78b11b"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.tsx",
-      "sha256": "05aaf0b4c0a578bc1739de3b38ad09db9fa9cc6adf4b1fc1744758dcb6156641"
+      "sha256": "613630c3aaca0977cd3a29321e8073a999051e4798113df64c6f4751b9f899e7"
     },
     {
       "path": "library/ui/components/NavArrow/NavArrow.module.css",
@@ -21409,7 +21409,7 @@
     },
     {
       "path": "library/ui/components/Tooltip/ModalPortalContext.ts",
-      "sha256": "ee49561d9fa6d892f4375e334e96b01cc9d15f6bcf4eae2dc7f4f3f7143c6a5a"
+      "sha256": "f5f4da021ad1f04499217e9172c6feca9def6683f850aa2266302e472dc7ffd6"
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.module.css",
@@ -21573,7 +21573,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "3ac2cb47cec4e197613cb43c53f2f560a413cf786356bf4c12005940ca25921d"
+      "sha256": "82607d0b8e0de8a175e7d69ec4ac9928172af1dc797feaa17cedfcafb8a6f32e"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -79354,6 +79354,21 @@
     },
     {
       "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
       "to": "library/ui/components/ModalCard/ModalCard.module.css",
       "kind": "native:runtime"
     },
@@ -79368,6 +79383,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/NavArrow/NavArrow.tsx",
       "to": "library/ui/components/NavArrow/NavArrow.module.css",
       "kind": "native:runtime"
@@ -83175,6 +83205,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Toast/Toast.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "kind": "test:runtime"
     },
     {
