@@ -75,6 +75,39 @@ describe('page analytics', () => {
     expect(restored.pending().map((e) => e.properties.screen_name)).toEqual(['LOBBY'])
   })
 
+  it('marks restored events across an auth redirect and preserves the marker on retry', async () => {
+    const at = '2026-07-02T13:38:08.243Z'
+    history.replaceState(null, '', '/?analyticsSession=continued')
+    try {
+      setPref(PREF.analyticsQueue, JSON.stringify([
+        { event: 'Screen Viewed', properties: { screen_name: 'LEGACY' }, timestamp: at },
+        { event: 'Screen Viewed', properties: { screen_name: 'SAME_SESSION', session_id: 'continued' }, timestamp: at, restored: false }
+      ]))
+      vi.resetModules()
+      const analytics = await import('../lib/analytics')
+      expect(analytics.sessionId()).toBe('continued')
+      expect(analytics.pending().map((e) => e.restored)).toEqual([true, true])
+
+      expectConsoleOutput('debug', [['[analytics] send failed, kept', 2, new Error('no console')]])
+      const sent: QueuedEvent[][] = []
+      analytics.attachEngine((line) => {
+        sent.push(decodeLine(line))
+        return sent.length === 1 ? Promise.reject(new Error('no console')) : Promise.resolve('queued')
+      })
+      await vi.waitFor(() => expect(analytics.pending()).toHaveLength(2))
+      analytics.track('Click Button')
+
+      expect(sent[1].map((e) => [e.event, e.restored])).toEqual([
+        ['Screen Viewed', true],
+        ['Screen Viewed', true],
+        ['Click Button', undefined]
+      ])
+      expect(sent[1][1].properties.session_id).toBe('continued')
+    } finally {
+      history.replaceState(null, '', '/')
+    }
+  })
+
   it('encodes a batch as one base64 token of its JSON', () => {
     const batch: QueuedEvent[] = [{ event: 'Screen Viewed', properties: { screen_name: 'LOBBY', note: 'ñ' }, timestamp: 't' }]
     const token = encodeBatch(batch)
