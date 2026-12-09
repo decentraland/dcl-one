@@ -130,7 +130,10 @@
   }
 
   /* look=check: Checkbox's box and check, bound to the same tokens as Checkbox.module.css (its style=outline and
-     style=filled boxes, each size and state), worn by the radio. The halo and the focus ring stay the radio's. */
+     style=filled boxes, each size and state), worn by the radio. The halo and the focus ring stay the radio's.
+     PaymentOption.module.css sets --radio-target, --radio-box, --radio-glyph and --radio-radius on its control below
+     600px, for the design's mobile checkbox, and resets the control's coarse-pointer min-width and min-height: a
+     rename of any of these changes that row's checkbox. */
   .root[data-look='check'] {
     --radio-box: 20px;
     --radio-glyph: 16px;

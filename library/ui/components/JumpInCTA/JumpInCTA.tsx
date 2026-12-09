@@ -13,8 +13,9 @@ type OwnProps = {
    */
   appearance?: 'default' | 'hud'
   /**
-   * As `Button`'s: `responsive` takes the mobile height (52px for `lg`, as the Shop's purchase modal draws its
-   * jump-in-button) at 767px and narrower or on a coarse pointer; `desktop` (the default) keeps the size's height.
+   * As `Button`'s: `responsive` takes the mobile height at 767px and narrower or on a coarse pointer; `desktop` (the
+   * default) keeps the size's height. Only `lg` has a mobile height (52px, as `Button`'s `lg` and the Shop's purchase
+   * modal's jump-in-button), so on `sm` and `md` the two are the same.
    */
   viewport?: 'desktop' | 'responsive'
   /** Replaces the default icon, for a surface that draws its own. Decorative: hide it from assistive technology. */

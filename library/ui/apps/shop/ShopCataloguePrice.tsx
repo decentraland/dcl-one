@@ -24,7 +24,8 @@ const MARK_PX: Record<ShopCatalogueAmountSize, number> = { sm: 12, md: 16, lg: 2
  * A credit amount: the coin, the compact figure, and "N Credits" for screen readers. `className` adds the
  * caller's styles to the wrapper; `coinClassName` sizes the coin from CSS instead of the default 15px. `colour` draws
  * the full-colour coin the cards use (shop/credits-coin) instead of the mark in the text colour. `full` writes the
- * exact, grouped figure ("1,250") in place of the compact one ("1.25K"), as a payment shows it.
+ * exact, grouped figure ("1,250") in place of the compact one ("1.25K"), as a payment shows it. A `strike` (the price
+ * before a sale) keeps the cards' struck look and takes no `size`: a size's rules would out-rank it.
  */
 export function ShopCatalogueCreditsAmount({
   credits,
@@ -50,7 +51,7 @@ export function ShopCatalogueCreditsAmount({
     <span
       className={`${styles.credits} shop-price__credits${strike ? ` ${styles.was}` : ''}${className ? ` ${className}` : ''}`}
       data-testid={testId || undefined}
-      data-size={size}
+      data-size={strike ? undefined : size}
       title={t('assetCard.credits', { count: credits })}
     >
       {strike ? null : colour ? (

@@ -160,6 +160,17 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   // Nothing can pay and the Credits are short: the step is Not enough funds, whose action buys Credits.
   const noFunds = creditsState?.kind === "topUpRequired" && !offered.some(canPay);
   const showRows = offered.length > 1 && !noFunds;
+  // A row the buyer is on turns disabled when its balance answers short, and the browser then drops focus to the page
+  // (at its next rendering update: right after the commit the input still has it). Focus goes to the row now checked
+  // instead, so the buyer stays in the dialog and hears the method and balance that will pay.
+  const rowsRef = useRef<HTMLFieldSetElement>(null);
+  const creditsBlocked = !canPay("credits");
+  const manaBlocked = !canPay("mana");
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (!(focused instanceof HTMLInputElement) || !focused.disabled || !rowsRef.current?.contains(focused)) return;
+    rowsRef.current.querySelector<HTMLInputElement>("input:checked:enabled")?.focus();
+  }, [creditsBlocked, manaBlocked, rail]);
   const wrongNetwork = rail === "mana" && !!wallet.provider && !wallet.onChain(ethChain);
 
   const chosenReady =
@@ -409,7 +420,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             />
           </div>
           {showRows ? (
-            <fieldset className={styles.rows}>
+            <fieldset ref={rowsRef} className={styles.rows}>
               <legend className={styles.legend}>Payment method</legend>
               {creditsOpt ? (
                 <PaymentOption
@@ -467,7 +478,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             </p>
             <ProgressBar className={styles.bar} aria-label="Purchase progress" value={STAGE_PROGRESS[stage]} max={5} />
             {stage === "registering" ? (
-              <p className={styles.note}>Registering a NAME crosses to Ethereum and can take a few minutes. You can close this window; the NAME will appear in My items.</p>
+              <p className={styles.note}>Registering a NAME crosses to Ethereum and can take a few minutes. The NAME will appear in My items.</p>
             ) : null}
           </div>
         </div>
@@ -485,7 +496,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
               <b>Your payment went through.</b> The NAME is still being registered on Ethereum and will appear in My items when it lands.
             </p>
           )}
-          {phase === "pending" && txHash ? (
+          {/* A wallet's own transaction, on both outcomes; a web2 account, whose purchase is relayed for it, gets no link. */}
+          {txHash && wallet.session.kind === "web3" ? (
             <a className={styles.txLink} href={txHref(paidWith === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
               View transaction
             </a>

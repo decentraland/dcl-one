@@ -30,6 +30,10 @@ import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 const MANA = 10n ** 18n;
 const BUYER = "0x0000000000000000000000000000000000000b0b";
 const MAINNET = LAND_NETWORKS[CHAIN.ETHEREUM]!;
+// A relayed `useCredits` transaction, for a web2 account's purchase.
+const RELAYED_TX = `0x${"ee".repeat(32)}`;
+// `balanceOf(address)`'s selector.
+const BALANCE_OF = "0x70a08231";
 const timing = { wait: { pollMs: 0, timeoutMs: 50 }, acrossPoll: { intervalMs: 0, maxAttempts: 1, fetchImpl: async () => new Response(JSON.stringify({ status: "filled", actionsSucceeded: true, fillTx: "0xfill" })) } };
 
 type Setup = {
@@ -47,6 +51,10 @@ type Setup = {
   sign?: ShopSigner["sign"];
   /** The registration's waits and the Across poll, in place of the default (filled at once). */
   timing?: typeof timing;
+  /** The dialog's Ethereum MANA balance answers once this settles, so a test can answer it after the Credits one. */
+  ethManaGate?: Promise<void>;
+  /** A web2 account's purchase: the host's provider is the fake wallet, and `useCredits` is relayed as `RELAYED_TX`. */
+  relayed?: boolean;
 };
 
 /** Where the page left the URL. */
@@ -71,6 +79,13 @@ function setup(o: Setup) {
     writes: [controllerAbi, useCreditsAbi],
   });
   const reader = (chainId: number) => ({ chainId, call: (to: string, data: Hex) => wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex> });
+  const dialogReader = (chainId: number) => ({
+    chainId,
+    call: async (to: string, data: Hex) => {
+      if (o.ethManaGate && chainId === CHAIN.ETHEREUM && to.toLowerCase() === MAINNET.mana.toLowerCase() && data.startsWith(BALANCE_OF)) await o.ethManaGate;
+      return reader(chainId).call(to, data);
+    },
+  });
   const client = stubClient({
     "POST /shop-api/v1/credit-quotes": { body: { items: [], amounts: [o.creditsQuote === undefined ? "500" : o.creditsQuote] } },
     "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": { body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: o.balanceCents ?? 10_000, credits: (o.balanceCents ?? 10_000) / 10 } } },
@@ -79,9 +94,9 @@ function setup(o: Setup) {
   }, o.sign ? { sign: o.sign } : {});
   const offerSource = interimNameOffer({ client, reader: reader(1), chainId: 1 });
   const view = render(
-    <ShopHarness session={o.session} account={BUYER} provider={o.session === "web3" ? wallet : null} path={o.path ?? "/shop/names"} route="/shop/names" host={o.host}>
+    <ShopHarness session={o.session} account={BUYER} provider={o.session === "web3" ? wallet : null} path={o.path ?? "/shop/names"} route="/shop/names" host={o.relayed ? { ...o.host, provider: () => wallet } : o.host}>
       <>
-        <NamesHub client={client} offerSource={offerSource} loadBanned={async () => ["banned"]} debounceMs={0} modal={{ readerFor: reader, timing: o.timing ?? timing }} />
+        <NamesHub client={client} offerSource={offerSource} loadBanned={async () => ["banned"]} debounceMs={0} modal={{ readerFor: dialogReader, timing: o.timing ?? timing, ...(o.relayed ? { submitUseCredits: async () => RELAYED_TX } : {}) }} />
         <Where />
       </>
     </ShopHarness>,
@@ -362,6 +377,119 @@ describe("the NAME buy dialog", () => {
     expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "register"]);
   });
 
+  // The balances answer one after the other. A balance not known yet doesn't stop its row (the purchase checks it), so
+  // a buyer can pick a row before its balance answers; one that answers short disables the row and the choice moves to
+  // the row that can pay. Either way the checked row is the one BUY pays with, before a pick and after it.
+  describe("when the two balances answer one after the other", () => {
+    const deferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => (resolve = r));
+      return { promise, resolve };
+    };
+    const balance = (cents: number) => ({ body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: cents, credits: cents / 10 } } });
+    /** The Credits balance answers `cents` when `answer` is called, after Ethereum MANA's. */
+    const creditsLate = (chainId: number, cents: number) => {
+      const held = deferred();
+      const { extra } = creditRoute();
+      const credits = async () => {
+        await held.promise;
+        return balance(cents);
+      };
+      return { ...setup({ session: "web3", chainId, extra: { ...extra, "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": credits } }), answer: held.resolve };
+    };
+    /** The Ethereum MANA balance answers `ethMana` when `answer` is called, after the Credits one. */
+    const manaLate = (chainId: number, ethMana: bigint) => {
+      const held = deferred();
+      return { ...setup({ session: "web3", chainId, ethMana, extra: creditRoute().extra, ethManaGate: held.promise }), answer: held.resolve };
+    };
+    const header = (dialog: HTMLElement) => within(dialog).findByText("My Credits Balance:", { exact: false });
+    /** A row's described text: its balance ("— MANA" until it answers), price and rate. */
+    const described = (row: HTMLElement) => (row.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+    const buy = async (dialog: HTMLElement) => {
+      reenter(dialog, "Nacho");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+      await screen.findByRole("dialog", { name: "Purchase complete!" });
+    };
+
+    it("Credits answering short after a pick of Credits: the choice and the focus move to MANA, and BUY pays with MANA", async () => {
+      const user = userEvent.setup();
+      const { wallet, answer } = creditsLate(1, 1_000);
+      const dialog = await open();
+      const [credits, mana] = await rows(dialog);
+      expect(credits).toBeChecked();
+      credits!.focus();
+      await user.keyboard("{ArrowDown}{ArrowUp}");
+      expect(credits).toBeChecked();
+      expect(credits).toHaveFocus();
+      answer();
+      await waitFor(() => expect(credits).toBeDisabled());
+      expect(mana).toBeChecked();
+      expect(mana).toHaveFocus();
+      await buy(dialog);
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "register"]);
+    });
+
+    it("Credits answering in full after a pick of MANA: the pick holds and BUY pays with MANA", async () => {
+      const user = userEvent.setup();
+      const { wallet, answer } = creditsLate(1, 10_000);
+      const dialog = await open();
+      const [credits, mana] = await rows(dialog);
+      credits!.focus();
+      await user.keyboard("{ArrowDown}");
+      expect(mana).toBeChecked();
+      answer();
+      expect(await header(dialog)).toHaveTextContent(/^My Credits Balance:\s*1,000/);
+      expect(mana).toBeChecked();
+      expect(credits).toBeEnabled();
+      await buy(dialog);
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve", "register"]);
+    });
+
+    it("Ethereum MANA answering short after a pick of MANA: the choice and the focus move to Credits, and BUY pays with Credits", async () => {
+      const user = userEvent.setup();
+      const { wallet, answer } = manaLate(137, 1n * MANA);
+      const dialog = await open();
+      const [credits, mana] = await rows(dialog);
+      await header(dialog);
+      expect(described(mana!)).toMatch(/^MANA Balance:\s*— MANA /);
+      credits!.focus();
+      await user.keyboard("{ArrowDown}");
+      expect(mana).toBeChecked();
+      expect(mana).toHaveFocus();
+      answer();
+      await waitFor(() => expect(mana).toBeDisabled());
+      expect(credits).toBeChecked();
+      expect(credits).toHaveFocus();
+      await buy(dialog);
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["useCredits"]);
+    });
+
+    it("a row answering short while the buyer types the NAME leaves the focus in the field", async () => {
+      const { answer } = creditsLate(1, 1_000);
+      const dialog = await open();
+      const [credits, mana] = await rows(dialog);
+      field(dialog).focus();
+      answer();
+      await waitFor(() => expect(credits).toBeDisabled());
+      expect(mana).toBeChecked();
+      expect(field(dialog)).toHaveFocus();
+    });
+
+    it("Ethereum MANA answering in full with Credits checked: Credits stays checked and BUY pays with Credits", async () => {
+      const { wallet, answer } = manaLate(137, 500n * MANA);
+      const dialog = await open();
+      const [credits, mana] = await rows(dialog);
+      await header(dialog);
+      expect(described(mana!)).toMatch(/^MANA Balance:\s*— MANA /);
+      expect(credits).toBeChecked();
+      answer();
+      await waitFor(() => expect(described(mana!)).toMatch(/^MANA Balance:\s*500 MANA /));
+      expect(credits).toBeChecked();
+      await buy(dialog);
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["useCredits"]);
+    });
+  });
+
   it("no rail can pay: says how many Credits are short, and BUY CREDITS opens the Buy Credits step", async () => {
     setup({ session: "web3", balanceCents: 1_000, ethMana: 0n });
     const dialog = await open();
@@ -567,6 +695,7 @@ describe("the NAME buy dialog", () => {
     expect(within(done).getByText("Your purchase was successful! You can find your NAME in the My Items tab.")).toBeInTheDocument();
     expect(within(done).getByRole("button", { name: "My items" })).toBeInTheDocument();
     expect(within(done).getByRole("link", { name: "Assign to avatar" })).toHaveAttribute("href", "/shop/my-items?section=names");
+    expect(within(done).getByRole("link", { name: "View transaction" }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\//);
     expect(wallet.sent.map((t) => [t.to, t.fn])).toEqual([
       [MAINNET.mana, "approve"],
       [MAINNET.nameController, "register"],
@@ -615,9 +744,23 @@ describe("the NAME buy dialog", () => {
     const dialog = await open();
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
-    expect(await screen.findByRole("dialog", { name: "Purchase complete!" })).toBeInTheDocument();
+    const done = await screen.findByRole("dialog", { name: "Purchase complete!" });
+    expect(within(done).getByRole("link", { name: "View transaction" }).getAttribute("href")).toMatch(/^https:\/\/polygonscan\.com\/tx\//);
     expect(wallet.sent[0]).toMatchObject({ to: credit.contract, fn: "useCredits" });
     expect(JSON.parse(client.requests.find((r) => r.url.endsWith("/credit-authorizations"))!.body!)).toMatchObject({ usdPriceCents: 5000, name: "Nacho" });
+  });
+
+  it("a web2 account's purchase still crossing shows no transaction link: it was relayed for the account", async () => {
+    // A web2 account can't reach "complete" here (its receipt is read through the relay), but its pending step has the
+    // transaction's hash, so this is where a link would show.
+    const crossing = { ...timing, acrossPoll: { ...timing.acrossPoll, fetchImpl: async () => new Response(JSON.stringify({ status: "pending" })) } };
+    setup({ session: "web2", chainId: 137, relayed: true, timing: crossing, extra: creditRoute().extra });
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const pending = await screen.findByRole("dialog", { name: "Your NAME is being registered" });
+    expect(within(pending).getByText("Your payment went through.")).toBeInTheDocument();
+    expect(within(pending).queryByRole("link", { name: "View transaction" })).toBeNull();
   });
 
   it("a Credits registration still crossing links its Polygon transaction, though the new balance leaves only MANA able to pay", async () => {

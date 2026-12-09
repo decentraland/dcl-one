@@ -156,9 +156,9 @@
 
   .doneArt::before {
     position: absolute;
-    right: 4px;
+    right: var(--dcl-space-4);
     bottom: -7px;
-    left: 4px;
+    left: var(--dcl-space-4);
     height: 21px;
     background: url('../../assets/thumb-shadow.svg') center / 100% 100% no-repeat;
     content: '';
