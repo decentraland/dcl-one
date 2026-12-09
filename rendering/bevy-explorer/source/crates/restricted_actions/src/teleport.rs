@@ -766,7 +766,11 @@ mod tests {
             stood
         );
         assert_eq!(
-            world.entity(player).get::<AvatarDynamicState>().unwrap().velocity,
+            world
+                .entity(player)
+                .get::<AvatarDynamicState>()
+                .unwrap()
+                .velocity,
             Vec3::ZERO
         );
         assert_eq!(returned(&world), vec![]);

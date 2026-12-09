@@ -551,8 +551,9 @@ fn apply_player_move(
 /// their final in-world position by `handle_out_of_world`. Announce it so comms sends a Pulse
 /// teleport and peers snap to the new position rather than interpolating across the jump. This is the
 /// single funnel for every `OutOfWorld`-based reposition (`teleport_player` / `/goto`, the `/teleport`
-/// console command, and scene-change spawns); durationless `move_player_to` (which never goes
-/// `OutOfWorld`) announces itself directly in `apply_player_move`.
+/// console command, scene-change spawns, and reloads of the player's scene: `/reload`,
+/// `/clear_store`, the editor's and the preview server's hot-reload); durationless
+/// `move_player_to` announces itself directly in `apply_player_move`.
 fn announce_returned_to_world(
     mut returned: RemovedComponents<OutOfWorld>,
     players: Query<&Transform, With<PrimaryUser>>,
