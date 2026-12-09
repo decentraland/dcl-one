@@ -4,9 +4,12 @@ use common::{
     inputs::CommonInputAction,
     rpc::{RpcCall, RpcCallEvent, RpcEventSender},
     sets::SceneSets,
-    structs::{PlayerModifiers, PointerTargetType, PrimaryCamera, PrimaryUser},
+    structs::{server_mode, PlayerModifiers, PointerTargetType, PrimaryCamera, PrimaryUser},
 };
-use comms::{global_crdt::ForeignPlayer, Transport};
+use comms::{
+    global_crdt::{CrdtContexts, ForeignPlayer},
+    Transport,
+};
 use dcl_component::{proto_components::sdk::components::ColliderLayer, SceneEntityId};
 use input_manager::{InputManager, InputPriority};
 use rapier3d_f64::{
@@ -15,7 +18,7 @@ use rapier3d_f64::{
 };
 use scene_material::highlight::Highlight;
 use scene_runner::{
-    update_scene::pointer_results::{AvatarColliders, PointerTarget},
+    update_scene::pointer_results::{AvatarColliderSet, AvatarColliders, PointerTarget},
     update_world::mesh_collider::ColliderId,
 };
 use serde_json::json;
@@ -25,18 +28,10 @@ use crate::hover_glow::{apply_hover_glow, set_glow_target, HoverGlow};
 
 /// Keeps `AvatarColliders` on the players, for trigger areas and pointer picking. Render-free:
 /// the headless engine adds it through `AvatarCorePlugin`.
-pub struct AvatarColliderCorePlugin {
-    /// Whether the primary user gets a collider. A server's primary user is a placeholder that
-    /// stands at its scene, not a player, so it must not enter trigger areas.
-    pub primary_player: bool,
-}
-
-#[derive(Resource)]
-struct PrimaryPlayerCollider(bool);
+pub(crate) struct AvatarColliderCorePlugin;
 
 impl Plugin for AvatarColliderCorePlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(PrimaryPlayerCollider(self.primary_player));
         app.add_systems(Update, update_avatar_colliders.in_set(SceneSets::PostInit));
     }
 }
@@ -70,26 +65,53 @@ impl Plugin for AvatarColliderPlugin {
 
 fn update_avatar_colliders(
     mut colliders: ResMut<AvatarColliders>,
+    contexts: Res<CrdtContexts>,
     foreign_players: Query<(Entity, &ForeignPlayer, &GlobalTransform)>,
     primary_player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
     transports: Query<&Transport>,
-    primary_player_collider: Res<PrimaryPlayerCollider>,
 ) {
-    // TODO: keyed by scene id alone, so players of several scenes in one engine (multi-tenant)
-    // collide; fine while a server runs one scene per pod.
-    let mut positions = foreign_players
-        .iter()
-        .filter(|(_, player, _)| player.has_pulse_transport(&transports))
-        .map(|(e, f, t)| (f.scene_id, (e, t)))
-        .collect::<HashMap<_, _>>();
-    if let Some((e, gt)) = primary_player
-        .single()
-        .ok()
-        .filter(|_| primary_player_collider.0)
-    {
-        positions.insert(SceneEntityId::PLAYER, (e, gt));
+    let players = players_by_context(
+        foreign_players
+            .iter()
+            .filter(|(_, player, _)| player.has_pulse_transport(&transports)),
+        primary_player.single().ok(),
+        contexts.shared(),
+        server_mode(),
+    );
+    colliders.retain(|context, _| players.contains_key(context));
+    for (context, positions) in players {
+        sync_avatar_colliders(colliders.entry(context).or_default(), positions);
     }
+}
 
+type PlayerPositions<'a> = HashMap<SceneEntityId, (Entity, &'a GlobalTransform)>;
+
+/// The players each crdt context's colliders hold, by the scene entity id that context gave them.
+/// The primary user is in the shared context, unless `server`: a server's primary user is a
+/// placeholder standing at its scene, which must not enter trigger areas.
+fn players_by_context<'a>(
+    remote: impl Iterator<Item = (Entity, &'a ForeignPlayer, &'a GlobalTransform)>,
+    primary: Option<(Entity, &'a GlobalTransform)>,
+    shared: Entity,
+    server: bool,
+) -> HashMap<Entity, PlayerPositions<'a>> {
+    let mut players = HashMap::<Entity, PlayerPositions>::new();
+    for (entity, player, transform) in remote {
+        players
+            .entry(player.context)
+            .or_default()
+            .insert(player.scene_id, (entity, transform));
+    }
+    if let Some((entity, transform)) = primary.filter(|_| !server) {
+        players
+            .entry(shared)
+            .or_default()
+            .insert(SceneEntityId::PLAYER, (entity, transform));
+    }
+    players
+}
+
+fn sync_avatar_colliders(colliders: &mut AvatarColliderSet, positions: PlayerPositions) {
     let remove = colliders
         .collider_data
         .iter()
@@ -276,6 +298,7 @@ fn handle_avatar_modifier_requests(
 
 #[cfg(test)]
 mod tests {
+    use alloy_core::primitives::Address;
     use common::{
         rpc::RpcResultSender,
         structs::{CurrentRealm, NoRenderApp, PreviewMode},
@@ -292,8 +315,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn pulse_departure_removes_the_avatar_from_picking_and_reports_absence() {
+    /// An app with the shared crdt context running the collider and modifier systems.
+    fn app() -> App {
         let mut app = App::new();
         app.insert_resource(NoRenderApp)
             .init_resource::<Time>()
@@ -303,7 +326,6 @@ mod tests {
             .init_resource::<ServerSceneRooms>()
             .init_resource::<SceneMessageTraffic>()
             .init_resource::<AvatarColliders>()
-            .insert_resource(PrimaryPlayerCollider(true))
             .add_event::<RpcCallEvent>()
             .add_event::<ChatReactionEvent>()
             .add_event::<SystemApi>()
@@ -312,51 +334,64 @@ mod tests {
                 PostUpdate,
                 (update_avatar_colliders, handle_avatar_modifier_requests),
             );
-        let context = app.world().resource::<CrdtContexts>().shared();
-        let updates = app
-            .world()
+        app
+    }
+
+    fn spawn_transport(app: &mut App, context: Entity, transport_type: TransportType) -> Entity {
+        let (sender, _) = tokio::sync::mpsc::channel(1);
+        app.world_mut()
+            .spawn(Transport {
+                transport_type,
+                sender,
+                control: None,
+                context,
+            })
+            .id()
+    }
+
+    /// Sends `address` joining through `transport` to `context`; it shows up on the next update.
+    fn join(app: &App, context: Entity, transport: Entity, address: Address) {
+        app.world()
             .get::<GlobalCrdtState>(context)
             .unwrap()
-            .get_sender();
-        let mut spawn_transport = |transport_type| {
-            let (sender, _) = tokio::sync::mpsc::channel(1);
-            app.world_mut()
-                .spawn(Transport {
-                    transport_type,
-                    sender,
-                    control: None,
-                    context,
-                })
-                .id()
-        };
-        let room = spawn_transport(TransportType::Livekit);
-        let pulse = spawn_transport(TransportType::Pulse);
+            .get_sender()
+            .try_send(
+                PlayerUpdate {
+                    transport_id: transport,
+                    address,
+                    message: PlayerMessage::Joined,
+                }
+                .into(),
+            )
+            .unwrap();
+    }
+
+    /// The foreign player of `address`, placed at `transform`.
+    fn place(app: &mut App, address: Address, transform: GlobalTransform) -> Entity {
+        let player = app
+            .world_mut()
+            .query::<(Entity, &ForeignPlayer)>()
+            .iter(app.world())
+            .find(|(_, player)| player.address == address)
+            .unwrap()
+            .0;
+        app.world_mut().entity_mut(player).insert(transform);
+        player
+    }
+
+    #[test]
+    fn pulse_departure_removes_the_avatar_from_picking_and_reports_absence() {
+        let mut app = app();
+        let context = app.world().resource::<CrdtContexts>().shared();
+        let room = spawn_transport(&mut app, context, TransportType::Livekit);
+        let pulse = spawn_transport(&mut app, context, TransportType::Pulse);
         let address = "0x1111111111111111111111111111111111111111"
             .parse()
             .unwrap();
-        let join = |transport_id| {
-            updates
-                .try_send(
-                    PlayerUpdate {
-                        transport_id,
-                        address,
-                        message: PlayerMessage::Joined,
-                    }
-                    .into(),
-                )
-                .unwrap();
-        };
-        join(room);
-        join(pulse);
+        join(&app, context, room, address);
+        join(&app, context, pulse, address);
         app.update();
-        let player = app
-            .world_mut()
-            .query_filtered::<Entity, With<ForeignPlayer>>()
-            .single(app.world())
-            .unwrap();
-        app.world_mut()
-            .entity_mut(player)
-            .insert(GlobalTransform::IDENTITY);
+        let player = place(&mut app, address, GlobalTransform::IDENTITY);
 
         let check = |app: &mut App, pulse_present: bool| {
             let (reply, mut response) = RpcResultSender::channel();
@@ -366,16 +401,18 @@ mod tests {
             let hit = app
                 .world_mut()
                 .resource_mut::<AvatarColliders>()
-                .collider_data
-                .cast_ray_nearest(
-                    Vec3::new(0.0, PLAYER_COLLIDER_HEIGHT * 0.5, -3.0),
-                    Vec3::Z,
-                    6.0,
-                    u32::MAX,
-                    true,
-                    false,
-                    None,
-                );
+                .get_mut(&context)
+                .and_then(|avatars| {
+                    avatars.collider_data.cast_ray_nearest(
+                        Vec3::new(0.0, PLAYER_COLLIDER_HEIGHT * 0.5, -3.0),
+                        Vec3::Z,
+                        6.0,
+                        u32::MAX,
+                        true,
+                        false,
+                        None,
+                    )
+                });
             assert_eq!(hit.is_some(), pulse_present);
             let modifiers = response.try_recv().unwrap();
             if pulse_present {
@@ -390,7 +427,10 @@ mod tests {
         };
         check(&mut app, true);
 
-        updates
+        app.world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender()
             .try_send(NetworkUpdate::PlayerLeft {
                 transport_id: pulse,
                 address,
@@ -400,89 +440,91 @@ mod tests {
         let retained = app.world().get::<ForeignPlayer>(player).unwrap();
         assert!(retained.transports.contains(&room));
 
-        join(pulse);
+        join(&app, context, pulse, address);
         check(&mut app, true);
     }
 
-    /// The server shape of the collider core alone (no pointer, input or highlight state): a
-    /// remote player seen over Pulse gets a collider, the placeholder primary user none.
+    /// Two scene rooms of one server: each context gives its first player the same scene entity
+    /// id, and each player gets a collider in its own context's set.
     #[test]
-    fn server_colliders_cover_remote_players_but_not_the_placeholder_player() {
-        let mut app = App::new();
-        app.insert_resource(NoRenderApp)
-            .init_resource::<Time>()
-            .init_resource::<CurrentRealm>()
-            .init_resource::<PreviewMode>()
-            .init_resource::<SceneRoomConnection>()
-            .init_resource::<ServerSceneRooms>()
-            .init_resource::<SceneMessageTraffic>()
-            .init_resource::<AvatarColliders>()
-            .add_event::<RpcCallEvent>()
-            .add_event::<ChatReactionEvent>()
-            .add_event::<SystemApi>()
-            .add_plugins(GlobalCrdtPlugin)
-            .add_plugins(AvatarColliderCorePlugin {
-                primary_player: false,
-            });
-        let context = app.world().resource::<CrdtContexts>().shared();
-        let updates = app
-            .world()
-            .get::<GlobalCrdtState>(context)
-            .unwrap()
-            .get_sender();
-        let (sender, _) = tokio::sync::mpsc::channel(1);
-        let pulse = app
+    fn players_of_two_crdt_contexts_with_the_same_id_each_get_a_collider() {
+        let mut app = app();
+        let room_a = app.world().resource::<CrdtContexts>().shared();
+        let room_b = app
             .world_mut()
-            .spawn(Transport {
-                transport_type: TransportType::Pulse,
-                sender,
-                control: None,
-                context,
-            })
+            .spawn(GlobalCrdtState::new(Some("scene-b".to_owned())))
             .id();
-        updates
-            .try_send(
-                PlayerUpdate {
-                    transport_id: pulse,
-                    address: "0x2222222222222222222222222222222222222222"
-                        .parse()
-                        .unwrap(),
-                    message: PlayerMessage::Joined,
-                }
-                .into(),
-            )
-            .unwrap();
-        app.update();
-        let player = app
-            .world_mut()
-            .query_filtered::<Entity, With<ForeignPlayer>>()
-            .single(app.world())
-            .unwrap();
         app.world_mut()
-            .entity_mut(player)
-            .insert(GlobalTransform::from_xyz(4.0, 0.0, 0.0));
-        app.world_mut().spawn((
-            PrimaryUser::default(),
-            GlobalTransform::from_xyz(-4.0, 0.0, 0.0),
-        ));
+            .resource_mut::<CrdtContexts>()
+            .0
+            .insert("scene-b".to_owned(), room_b);
+        let a = "0x3333333333333333333333333333333333333333"
+            .parse()
+            .unwrap();
+        let b = "0x4444444444444444444444444444444444444444"
+            .parse()
+            .unwrap();
+        let pulse_a = spawn_transport(&mut app, room_a, TransportType::Pulse);
+        let pulse_b = spawn_transport(&mut app, room_b, TransportType::Pulse);
+        join(&app, room_a, pulse_a, a);
+        join(&app, room_b, pulse_b, b);
+        app.update();
+        let player_a = place(&mut app, a, GlobalTransform::IDENTITY);
+        let player_b = place(&mut app, b, GlobalTransform::IDENTITY);
         app.update();
 
-        let mut hit_at = |x: f32| {
-            app.world_mut()
-                .resource_mut::<AvatarColliders>()
-                .collider_data
-                .cast_ray_nearest(
-                    Vec3::new(x, PLAYER_COLLIDER_HEIGHT * 0.5, -3.0),
-                    Vec3::Z,
-                    6.0,
-                    ColliderLayer::ClPlayer as u32 | ColliderLayer::ClMainPlayer as u32,
-                    true,
-                    false,
-                    None,
-                )
-                .is_some()
+        let id = app.world().get::<ForeignPlayer>(player_a).unwrap().scene_id;
+        assert_eq!(
+            app.world().get::<ForeignPlayer>(player_b).unwrap().scene_id,
+            id
+        );
+        let collider = ColliderId::new(id, None, 0);
+        let colliders = app.world().resource::<AvatarColliders>();
+        assert_eq!(colliders[&room_a].lookup.get(&collider), Some(&player_a));
+        assert_eq!(colliders[&room_b].lookup.get(&collider), Some(&player_b));
+    }
+
+    /// A server's primary user is a placeholder, so only a client's gets a collider.
+    #[test]
+    fn only_a_clients_primary_user_is_one_of_the_players() {
+        let mut app = app();
+        let shared = app.world().resource::<CrdtContexts>().shared();
+        let pulse = spawn_transport(&mut app, shared, TransportType::Pulse);
+        let address = "0x2222222222222222222222222222222222222222"
+            .parse()
+            .unwrap();
+        join(&app, shared, pulse, address);
+        app.update();
+        let remote = place(&mut app, address, GlobalTransform::IDENTITY);
+        let primary = app
+            .world_mut()
+            .spawn((PrimaryUser::default(), GlobalTransform::IDENTITY))
+            .id();
+
+        let mut remotes = app
+            .world_mut()
+            .query::<(Entity, &ForeignPlayer, &GlobalTransform)>();
+        let world = app.world();
+        let remotes = remotes.iter(world).collect::<Vec<_>>();
+        let primary_transform = world.get::<GlobalTransform>(primary).unwrap();
+        let players = |server| {
+            let mut players = players_by_context(
+                remotes.iter().copied(),
+                Some((primary, primary_transform)),
+                shared,
+                server,
+            )
+            .remove(&shared)
+            .unwrap()
+            .into_values()
+            .map(|(entity, _)| entity)
+            .collect::<Vec<_>>();
+            players.sort();
+            players
         };
-        assert!(hit_at(4.0), "the remote player has a collider");
-        assert!(!hit_at(-4.0), "the placeholder primary user has none");
+        let mut client = vec![remote, primary];
+        client.sort();
+        assert_eq!(players(false), client);
+        assert_eq!(players(true), vec![remote]);
     }
 }

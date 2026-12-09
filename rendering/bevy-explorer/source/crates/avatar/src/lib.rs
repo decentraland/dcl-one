@@ -178,9 +178,7 @@ impl Plugin for AvatarCorePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(PlayerMovementPlugin);
         app.add_plugins(EmoteReportPlugin);
-        app.add_plugins(AvatarColliderCorePlugin {
-            primary_player: !common::structs::server_mode(),
-        });
+        app.add_plugins(AvatarColliderCorePlugin);
         app.add_systems(Update, update_avatar_info);
     }
 }

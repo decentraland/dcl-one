@@ -1,5 +1,6 @@
 use bevy::prelude::*;
 use common::{sets::SceneSets, structs::MonotonicTimestamp};
+use comms::global_crdt::CrdtContexts;
 use dcl_component::{
     proto_components::{
         common::Vector3,
@@ -14,7 +15,7 @@ use dcl_types::interface::{ComponentPosition, CrdtType};
 
 use crate::{
     renderer_context::RendererSceneContext,
-    update_scene::pointer_results::{AvatarColliders, PointerRay},
+    update_scene::pointer_results::{AvatarColliderSet, AvatarColliders, PointerRay},
     update_world::{
         mesh_collider::{
             add_collider_systems, ColliderId, ColliderType, HasCollider, MeshCollider,
@@ -268,6 +269,8 @@ impl TriggerReport<'_, '_, '_> {
 /// collider is on its own mask's layers. So while the stamps for the mask, the mask, the collider
 /// and the ray hold, the queries would return what they returned last time: the overlaps are
 /// reused, and an area whose scene has not ticked since has nothing to report.
+///
+/// An area sees only the players of its scene's crdt context.
 pub(super) fn update_triggers(
     mut commands: Commands,
     mut trigger_areas: Query<(
@@ -284,6 +287,8 @@ pub(super) fn update_triggers(
         &GlobalTransform,
     )>,
     mut avatar_colliders: ResMut<AvatarColliders>,
+    crdt_contexts: Res<CrdtContexts>,
+    mut no_avatars: Local<AvatarColliderSet>,
     transforms: Query<&'static GlobalTransform>,
     pointer_ray: Res<PointerRay>,
     timestamp: Res<MonotonicTimestamp<PbTriggerAreaResult>>,
@@ -297,6 +302,12 @@ pub(super) fn update_triggers(
         let Ok((mut scene, mut colliders, scene_transform)) = scenes.get_mut(container.root) else {
             continue;
         };
+
+        // no set: no players, and the ones it reported last exit
+        let avatar_colliders = crdt_contexts
+            .try_for_scene_hash(&scene.hash)
+            .and_then(|context| avatar_colliders.get_mut(&context))
+            .unwrap_or(&mut *no_avatars);
 
         let mask = trigger_def.collision_mask;
         let inputs = OverlapInputs {

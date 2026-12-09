@@ -12,7 +12,7 @@ use bevy::{
     ui::{CameraCursorPosition, RelativeCursorPosition, UiSystem},
 };
 use bevy_console::ConsoleCommand;
-use comms::global_crdt::ForeignPlayer;
+use comms::global_crdt::{CrdtContexts, ForeignPlayer};
 use console::{reply, DoAddConsoleCommand};
 use serde::Serialize;
 use system_bridge::{HoverAction, HoverEvent, ProximityEvent, SystemApi};
@@ -328,8 +328,13 @@ impl UiPointerTargetValue {
     }
 }
 
-#[derive(Resource, Default)]
-pub struct AvatarColliders {
+/// Player colliders, one set per crdt context: a context allocates its players' scene entity ids,
+/// so a scene's trigger areas test only its own context's set. A client has the shared one alone.
+#[derive(Resource, Default, Deref, DerefMut)]
+pub struct AvatarColliders(pub HashMap<Entity, AvatarColliderSet>);
+
+#[derive(Default)]
+pub struct AvatarColliderSet {
     pub collider_data: SceneColliderData,
     pub lookup: HashMap<ColliderId, Entity>,
 }
@@ -380,6 +385,7 @@ fn update_pointer_target(
     containing_scenes: ContainingScene,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &mut SceneColliderData)>,
     mut avatar_colliders: ResMut<AvatarColliders>,
+    crdt_contexts: Res<CrdtContexts>,
     mut world_target: ResMut<WorldPointerTarget>,
     mut pointer_ray: ResMut<PointerRay>,
     mut from_screen_center: ResMut<PointerRayFromScreenCenter>,
@@ -480,31 +486,37 @@ fn update_pointer_target(
             },
         );
 
-    let maybe_nearest_avatar = avatar_colliders.collider_data.cast_ray_nearest(
-        ray.origin,
-        ray.direction.into(),
-        maybe_nearest_hit
-            .as_ref()
-            .map(|(_, hit)| hit.toi)
-            .unwrap_or(f32::MAX),
-        u32::MAX,
-        true,
-        false,
-        None,
-    );
+    // only a client picks players, and all of them are in its shared context
+    let maybe_nearest_avatar =
+        avatar_colliders
+            .get_mut(&crdt_contexts.shared())
+            .and_then(|avatars| {
+                let avatar_hit = avatars.collider_data.cast_ray_nearest(
+                    ray.origin,
+                    ray.direction.into(),
+                    maybe_nearest_hit
+                        .as_ref()
+                        .map(|(_, hit)| hit.toi)
+                        .unwrap_or(f32::MAX),
+                    u32::MAX,
+                    true,
+                    false,
+                    None,
+                )?;
+                let nearest_point = avatars
+                    .collider_data
+                    .closest_point_to(player_translation, &avatar_hit.id)
+                    .unwrap_or(player_translation);
+                let avatar = *avatars.lookup.get(&avatar_hit.id).unwrap();
+                Some((avatar_hit, nearest_point, avatar))
+            });
 
     world_target.0 = None;
-    if let Some(avatar_hit) = maybe_nearest_avatar {
-        let nearest_point = avatar_colliders
-            .collider_data
-            .closest_point_to(player_translation, &avatar_hit.id)
-            .unwrap_or(player_translation);
+    if let Some((avatar_hit, nearest_point, avatar)) = maybe_nearest_avatar {
         let distance = (nearest_point - player_translation).length();
 
-        let avatar = avatar_colliders.lookup.get(&avatar_hit.id).unwrap();
-
         world_target.0 = Some(PointerTargetInfo {
-            container: *avatar,
+            container: avatar,
             mesh_name: None,
             distance: FloatOrd(distance),
             camera_distance: FloatOrd(avatar_hit.toi),
@@ -2504,6 +2516,10 @@ mod pointer_target_tests {
         world.insert_resource(live);
         world.init_resource::<PortableScenes>();
         world.init_resource::<AvatarColliders>();
+        let shared = world.spawn_empty().id();
+        world.insert_resource(CrdtContexts(
+            [(String::new(), shared)].into_iter().collect(),
+        ));
         world.init_resource::<WorldPointerTarget>();
         world.init_resource::<PointerRay>();
         world.init_resource::<PointerRayFromScreenCenter>();
