@@ -6729,7 +6729,15 @@ default, and social writes are), each a reader of tables other areas own, with o
   quarantine; a pass walking past it does not withdraw it), read in the
   snapshot that reads the page (emotionista, fashionista; one step per transaction hash, a legacy order
   indexed before `nft_event.tx_hash` was recorded counted by its chain
-  position until a re-index fills the hash). An off-chain good counts for
+  position until a re-index fills the hash). Only paid purchases count: a
+  mint or an accepted bid whose `sale_event.price` is above zero (a mint
+  without a price, which the index could not pair with the store's
+  `Bought`, does not count), an order whose `nft_event.amount` is above
+  zero, and a trade with at least one ERC20 or USD-pegged MANA leg of
+  non-zero `value` on the side of `trade_event.assets` opposite its goods
+  (one payment makes every good of the trade count). A free sale credits
+  nobody and never waits for its item: it is passed at once, like a sale
+  too old for a badge; progress already earned is kept. An off-chain good counts for
   its `beneficiary` in `trade_event.assets`; a legacy order bought by a fiat
   or cross-chain relay, a fee-taking order router or a CreditsManager counts
   for the recipient of the relay's own first `transfer` of the token after
@@ -6783,7 +6791,14 @@ the cursor row `FOR UPDATE`, the batch's progress writes through
 back and the next tick reads the same rows; a row an evaluator cannot read is
 logged and passed. Invariants: a cursor never moves past a row it did not
 pass; its first pass records the source's head and replays no history; a
-recount's first pass writes no notification.
+recount's first pass writes no notification. At the cutover from the upstream
+processor, `tooling/migration/sources/badges/cutover.sql` creates the
+`deployments`, `client_events` and three sales cursors at the import boundary
+before the processor first runs, only ever moving an existing one forward
+(and dropping the gaps below it); it refuses while the sales inputs fail the
+readiness the sales job reads, and while a cursor is already strictly ahead
+of its seed unless the operator passes `allow_ahead` (`tooling/migration/sources/badges/MAPPING.md`,
+"Processor cutover").
 
 The id cursors (`client_events` by `seq`, `deployments` by `id`) never skip a
 committed row. A sequence value is drawn before its transaction commits, so
@@ -7000,7 +7015,7 @@ catalog rows, and the bootstrap seed reaches only new databases.
    and either `criteria: {steps}` (a single badge) or `tiers: [{tierId,
    tierName, description, criteria: {steps}}]` in tier order (a tiered one,
    steps strictly increasing). `assets` (`{"2d": {...}, "3d": {...}}`, paths
-   relative to `BADGES_PUBLIC_ASSET_BASE_URL`) defaults to upstream's CDN
+   relative to the node's badge asset base, step 2) defaults to upstream's CDN
    layout: `<id>/{2d,3d}/...` for a single badge, `<id>/<slot>/{2d,3d}/...`
    for a tier whose id is `<id with _ as ->-<slot>`; any other tier id names
    its assets. Every problem is one 400. A new badge is created unpublished
@@ -7016,14 +7031,22 @@ catalog rows, and the bootstrap seed reaches only new databases.
    A badge takes at most 32 tiers, each `2d` or `3d` at most 8 files, and
    the badges routes refuse bodies over 1 MiB (413), the backfill's over
    64 MiB and an art upload's over 16 MiB.
-2. Make the art reachable: upload it to the CDN that
-   `BADGES_PUBLIC_ASSET_BASE_URL` names (upstream's by default), or, when the
-   base is `<node>/badges/assets`, put each file into `BADGES_ASSETS_DIR`
-   under the same relative path: mirror it there, or `PUT
+2. Make the art reachable at the node's badge asset base
+   (`Config::badges_asset_base_url`): `BADGES_PUBLIC_ASSET_BASE_URL` when
+   set; else `PUBLIC_URL/badges/assets` while `BADGES_ASSETS_DIR` is set;
+   else upstream's CDN. On a node with the directory, put each file into it
+   under the same relative path: mirror it there (`migrate.py blobs badges`
+   copies the art an imported catalog names), or `PUT
    /badges/assets/{path}` with the admin bearer and the PNG as the body (204;
    only a path the badge or one of its tiers names, else 404). The upload is
    written on the process that receives it, so every process serving the
-   badges routes must mount the same directory (a shared volume).
+   badges routes must mount the same directory (a shared volume) and set
+   `BADGES_ASSETS_DIR`, or the processes link different bases. `PUBLIC_URL`
+   must be the node's public address: unset, the links name the bind
+   address. An explicit base must serve the same paths, for example a CDN in
+   front of `/badges/assets`. A `badge_granted` notification keeps the image
+   URL it was written with, so changing the base leaves older notifications
+   on the previous one.
 3. `PATCH /badges/badges/{id}` `{"published": true}`. The badge is listed and
    awardable. An active badge with no evaluator, backfill import or presence
    configuration (`social.presence_badges`) is named in a warning at startup,
