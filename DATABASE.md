@@ -9895,7 +9895,7 @@ The posture derives the rest from the effective ownership list:
   repair of pre-upgrade curation history (`shop/src/market/chain_jobs.rs`),
   which the queue's older verdicts come from. The Builder reads no subgraph:
   its rarities come from the rarities-with-oracle contract over
-  `BUILDER_POLYGON_RPC_URL` (`builder/src/rarities.rs`). Trending, owners,
+  `RPC_ENDPOINT_POLYGON` (`builder/src/rarities.rs`). Trending, owners,
   NAMEs and first-wear notifications read neither.
 - The Builder's curation queue reads the collections index's published fold
   on this node, not a subgraph: where that index does not serve the Polygon
