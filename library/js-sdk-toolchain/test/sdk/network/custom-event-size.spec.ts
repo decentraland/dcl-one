@@ -2,9 +2,10 @@ import { Engine, Schemas } from '../../../packages/@dcl/ecs/src'
 import {
   BinaryMessageBus,
   CommsMessage,
+  craftCommsMessage,
   encodeString,
   MAX_BINARY_SENDS_PER_TICK,
-  MAX_COMMS_MESSAGE_BYTES,
+  MAX_BINARY_MESSAGE_BYTES,
   sendCost,
   takeSendBatch
 } from '../../../packages/@dcl/sdk/src/network/binary-message-bus'
@@ -18,7 +19,11 @@ import {
   MAX_WHOLE_EVENT_BYTES,
   splitEvent
 } from '../../../packages/@dcl/sdk/src/network/events/fragments'
-import { addSyncTransport, AUTH_SERVER_PEER_ID } from '../../../packages/@dcl/sdk/src/network/message-bus-sync'
+import {
+  addSyncTransport,
+  AUTH_SERVER_PEER_ID,
+  BACKLOG_WARNING_TICKS
+} from '../../../packages/@dcl/sdk/src/network/message-bus-sync'
 import { Engine as DistEngine } from '../../../packages/@dcl/ecs/dist'
 import * as components from '../../../packages/@dcl/ecs/dist/components'
 import type { SendBinaryRequest } from '~system/CommunicationsController'
@@ -105,7 +110,7 @@ describe('when a custom event is sent', () => {
 
     it('should send it as a single CUSTOM_EVENT message at the engine limit', () => {
       expect(clientSent.map(({ message }) => [message[0], message.byteLength])).toEqual([
-        [CommsMessage.CUSTOM_EVENT, MAX_COMMS_MESSAGE_BYTES]
+        [CommsMessage.CUSTOM_EVENT, MAX_BINARY_MESSAGE_BYTES]
       ])
     })
 
@@ -124,7 +129,7 @@ describe('when a custom event is sent', () => {
     })
 
     it('should send it as fragments that each fit the engine limit', () => {
-      expect(clientSent.map(({ message }) => [message[0], message.byteLength <= MAX_COMMS_MESSAGE_BYTES])).toEqual([
+      expect(clientSent.map(({ message }) => [message[0], message.byteLength <= MAX_BINARY_MESSAGE_BYTES])).toEqual([
         [CommsMessage.CUSTOM_EVENT_FRAGMENT, true],
         [CommsMessage.CUSTOM_EVENT_FRAGMENT, true]
       ])
@@ -236,6 +241,20 @@ describe('when a custom event is sent', () => {
     })
   })
 
+  describe('and a client sends a fragmented event naming more peers than one event may use', () => {
+    beforeEach(async () => {
+      const to = Array.from({ length: 200 }, (_, i) => `peer-${i}`)
+      await client.room.send('blob', 'h'.repeat(16 * 1024), { to })
+    })
+
+    it('should send its fragments to the server alone', () => {
+      expect(clientSent.map(({ message, to }) => [message[0], to])).toEqual([
+        [CommsMessage.CUSTOM_EVENT_FRAGMENT, undefined],
+        [CommsMessage.CUSTOM_EVENT_FRAGMENT, undefined]
+      ])
+    })
+  })
+
   describe('and the server sends an event that fits one message to more than 256 peers', () => {
     let to: string[]
 
@@ -271,6 +290,49 @@ describe('when a custom event is sent', () => {
   })
 })
 
+describe('when fragments arrive before the room knows whether it is the server', () => {
+  let room: Room<typeof Messages>
+  let bus: ReturnType<typeof BinaryMessageBus<CommsMessage>>
+
+  beforeEach(() => {
+    bus = BinaryMessageBus<CommsMessage>(() => undefined)
+    room = new Room<typeof Messages>(Engine(), bus, Atom<boolean>(), Atom<boolean>(true))
+  })
+
+  afterEach(() => {
+    room.clear()
+  })
+
+  function pendingCount() {
+    return (room as unknown as { reassembler: ReturnType<typeof createEventReassembler> }).reassembler.pendingCount()
+  }
+
+  function deliverFirstFragment(sender: string) {
+    const [first] = splitEvent(new Uint8Array(FRAGMENT_DATA_BYTES + 1), 1)
+    bus.__processMessages([delivered(sender, craftCommsMessage(CommsMessage.CUSTOM_EVENT_FRAGMENT, first))])
+  }
+
+  describe('and they come from a sender that is not the server', () => {
+    beforeEach(() => {
+      deliverFirstFragment(CLIENT)
+    })
+
+    it('should not hold them', () => {
+      expect(pendingCount()).toBe(0)
+    })
+  })
+
+  describe('and they come from the server', () => {
+    beforeEach(() => {
+      deliverFirstFragment(AUTH_SERVER_PEER_ID)
+    })
+
+    it('should hold them', () => {
+      expect(pendingCount()).toBe(1)
+    })
+  })
+})
+
 describe('when the message bus emits a message over the engine limit', () => {
   let sent: Uint8Array[]
   let errorSpy: jest.SpyInstance
@@ -281,7 +343,7 @@ describe('when the message bus emits a message over the engine limit', () => {
     const bus = BinaryMessageBus<CommsMessage>((message) => {
       sent.push(message)
     })
-    bus.emit(CommsMessage.CRDT, new Uint8Array(MAX_COMMS_MESSAGE_BYTES))
+    bus.emit(CommsMessage.CRDT, new Uint8Array(MAX_BINARY_MESSAGE_BYTES))
   })
 
   afterEach(() => {
@@ -294,7 +356,7 @@ describe('when the message bus emits a message over the engine limit', () => {
 
   it('should log the size and the limit', () => {
     expect(errorSpy).toHaveBeenCalledWith(
-      `Comms message type ${CommsMessage.CRDT} is ${MAX_COMMS_MESSAGE_BYTES + 1} bytes, over the ${MAX_COMMS_MESSAGE_BYTES}-byte limit; dropped`
+      `Comms message type ${CommsMessage.CRDT} is ${MAX_BINARY_MESSAGE_BYTES + 1} bytes, over the ${MAX_BINARY_MESSAGE_BYTES}-byte limit; dropped`
     )
   })
 })
@@ -337,11 +399,13 @@ describe('when fragments are reassembled', () => {
   })
 
   describe('and a sender starts more partial events than its bytes allow', () => {
+    let events: Uint8Array[]
     let completed: Uint8Array[]
 
     beforeEach(() => {
       completed = []
-      const pieces = [0, 1, 2].map((id) => splitEvent(event, id))
+      events = [0, 1, 2].map((id) => event.map((byte) => byte ^ id))
+      const pieces = events.map((data, id) => splitEvent(data, id))
       // The first piece of each, then the rest interleaved.
       for (const fragments of pieces) reassembler.add('peer', fragments[0])
       for (const index of [1, 2]) {
@@ -352,22 +416,108 @@ describe('when fragments are reassembled', () => {
       }
     })
 
-    it('should complete the events it started', () => {
-      expect(completed).toEqual([event, event])
+    it('should complete the newest events in place of its oldest', () => {
+      expect(completed).toEqual([events[1], events[2]])
     })
 
-    it('should ignore the later fragments of the refused event', () => {
+    it('should ignore the later fragments of the dropped event', () => {
       expect(reassembler.pendingCount()).toBe(0)
     })
   })
 
   describe('and several senders start more partial events than are held overall', () => {
+    let completed: (Uint8Array | undefined)[]
+
     beforeEach(() => {
       for (let peer = 0; peer < 5; peer++) reassembler.add(`peer-${peer}`, splitEvent(event, 1)[0])
+      completed = [0, 4].map((peer) => {
+        const [, second, third] = splitEvent(event, 1)
+        reassembler.add(`peer-${peer}`, second)
+        return reassembler.add(`peer-${peer}`, third)
+      })
     })
 
     it('should keep only what the overall bytes allow', () => {
-      expect(reassembler.pendingBytes()).toBe(9 * FRAGMENT_DATA_BYTES)
+      expect(reassembler.pendingBytes()).toBe(6 * FRAGMENT_DATA_BYTES)
+    })
+
+    it('should complete the newest sender event and drop the oldest', () => {
+      expect(completed).toEqual([undefined, event])
+    })
+  })
+
+  describe('and other senders hold every byte with events they never finish', () => {
+    let honest: Uint8Array
+    let result: Uint8Array | undefined
+    let nextId: number
+
+    beforeEach(() => {
+      reassembler = createEventReassembler()
+      nextId = 0
+      const holders = Array.from({ length: 10 }, (_, i) => `holder-${i}`)
+      const startUnfinished = () => {
+        for (const holder of holders) {
+          reassembler.add(holder, splitEvent(new Uint8Array(MAX_CUSTOM_EVENT_BYTES), nextId++)[0])
+        }
+      }
+      for (let round = 0; round < 10; round++) startUnfinished()
+      honest = new Uint8Array(MAX_CUSTOM_EVENT_BYTES).map((_, i) => i % 249)
+      for (const fragment of splitEvent(honest, 1)) {
+        startUnfinished()
+        result = reassembler.add('honest', fragment) ?? result
+      }
+    })
+
+    it('should still rebuild the event of another sender', () => {
+      expect(result).toEqual(honest)
+    })
+
+    it('should hold no more than the overall bytes', () => {
+      expect(reassembler.pendingBytes()).toBeLessThanOrEqual(8 * 1024 * 1024)
+    })
+  })
+
+  describe('and a fragment declares fewer than two pieces', () => {
+    beforeEach(() => {
+      const [first] = splitEvent(event, 1)
+      new DataView(first.buffer).setUint16(6, 1, true)
+      reassembler.add('peer', first)
+    })
+
+    it('should ignore it', () => {
+      expect(reassembler.pendingCount()).toBe(0)
+    })
+  })
+
+  describe('and a fragment index is not below its count', () => {
+    beforeEach(() => {
+      const [first] = splitEvent(event, 1)
+      new DataView(first.buffer).setUint16(4, 3, true)
+      reassembler.add('peer', first)
+    })
+
+    it('should ignore it', () => {
+      expect(reassembler.pendingCount()).toBe(0)
+    })
+  })
+
+  describe('and a fragment of a started event declares another count', () => {
+    let result: Uint8Array | undefined
+
+    beforeEach(() => {
+      const [first, second, third] = splitEvent(event, 1)
+      reassembler.add('peer', first)
+      new DataView(second.buffer).setUint16(6, 4, true)
+      reassembler.add('peer', second)
+      result = reassembler.add('peer', third)
+    })
+
+    it('should drop the event', () => {
+      expect(result).toBeUndefined()
+    })
+
+    it('should hold nothing for it', () => {
+      expect(reassembler.pendingCount()).toBe(0)
     })
   })
 
@@ -536,5 +686,44 @@ describe('when one tick queues more sends than the engine allows per tick', () =
 
   it('should send the rest on the following ticks', () => {
     expect(sent).toBe(700)
+  })
+})
+
+describe('when the send queue stays backed up for many ticks', () => {
+  let errorSpy: jest.SpyInstance
+
+  beforeEach(async () => {
+    errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const engine = DistEngine(undefined, { authoritativePuts: true })
+    components.NetworkEntity(engine as any)
+    components.NetworkParent(engine as any)
+    components.Transform(engine as any)
+    components.SyncComponents(engine as any)
+    const { binaryMessageBus } = addSyncTransport(
+      engine as any,
+      async () => ({ data: [] }),
+      async () => ({
+        data: { userId: 'server', version: 1, displayName: 'server', hasConnectedWeb3: true, avatar: undefined }
+      }),
+      async () => ({ isServer: true }),
+      'server'
+    )
+    const ticks = BACKLOG_WARNING_TICKS + 5
+    for (let i = 0; i < MAX_BINARY_SENDS_PER_TICK * (ticks + 1); i++) {
+      binaryMessageBus.emit(CommsMessage.CUSTOM_EVENT, new Uint8Array(1))
+    }
+    for (let tick = 0; tick < ticks; tick++) await engine.update(1)
+  })
+
+  afterEach(() => {
+    errorSpy.mockRestore()
+  })
+
+  it('should log once that the scene sends more than the engine takes per tick', () => {
+    expect(errorSpy.mock.calls.filter(([line]) => String(line).startsWith('[MessageBus]'))).toEqual([
+      [
+        `[MessageBus] ${MAX_BINARY_SENDS_PER_TICK * 6} sends have been waiting for ${BACKLOG_WARNING_TICKS} ticks; the scene sends more than ${MAX_BINARY_SENDS_PER_TICK} per tick`
+      ]
+    ])
   })
 })

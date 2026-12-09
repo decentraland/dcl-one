@@ -11,13 +11,13 @@ export enum CommsMessage {
   CUSTOM_EVENT_FRAGMENT = 10
 }
 
-// The engine's binary scene message cap, type byte included: a 13 KiB receive buffer less a
+// The engine's MAX_BINARY_MESSAGE_BYTES, type byte included: a 13 KiB receive buffer less a
 // length byte and a 42-byte sender address
-export const MAX_COMMS_MESSAGE_BYTES = 13 * 1024 - 1 - 42
+export const MAX_BINARY_MESSAGE_BYTES = 13 * 1024 - 1 - 42
 
 /**
  * Binary sends passed to the engine in one tick. The engine allows 512 per tick, shared with
- * string sends and topic publishes, and refuses the whole call past it.
+ * string sends and topic publishes, which must stay within the other 64; sends past 512 are lost.
  */
 export const MAX_BINARY_SENDS_PER_TICK = 448
 
@@ -64,10 +64,10 @@ export function BinaryMessageBus<T extends CommsMessage>(
       mapping.set(message, callback)
     },
     emit: <K extends T>(message: K, value: Uint8Array, toPeerAddress?: string[]) => {
-      // The engine fails the whole batch on an oversized message, so it never joins one.
-      if (value.byteLength + 1 > MAX_COMMS_MESSAGE_BYTES) {
+      // The engine would not deliver it, and older engines also drop the rest of its batch.
+      if (value.byteLength + 1 > MAX_BINARY_MESSAGE_BYTES) {
         console.error(
-          `Comms message type ${message} is ${value.byteLength + 1} bytes, over the ${MAX_COMMS_MESSAGE_BYTES}-byte limit; dropped`
+          `Comms message type ${message} is ${value.byteLength + 1} bytes, over the ${MAX_BINARY_MESSAGE_BYTES}-byte limit; dropped`
         )
         return
       }

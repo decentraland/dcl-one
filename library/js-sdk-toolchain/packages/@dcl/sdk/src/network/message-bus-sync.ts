@@ -38,6 +38,9 @@ const isTestEnvironment = (): boolean => {
   }
 }
 
+// Ticks the send queue may stay backed up before a warning.
+export const BACKLOG_WARNING_TICKS = 30
+
 /**
  * The engine is to be one built for scenes with an authoritative server, as the SDK's `engine`
  * is (`Engine(undefined, { authoritativePuts: true })`). A plain `Engine()` passes over the
@@ -74,6 +77,8 @@ export function addSyncTransport(
 
   // Both sends of a tick share the engine's budget; what doesn't fit waits for the next tick.
   let budgetLeft = 0
+  // Consecutive ticks that ended with sends still queued; warned once per backlog.
+  let backlogTicks = 0
   function getMessagesToSend(): PeerMessages[] {
     const batch = takeSendBatch(pendingMessageBusMessagesToSend, budgetLeft)
     budgetLeft -= sendCost(batch)
@@ -116,6 +121,12 @@ export function addSyncTransport(
       if (replies.length) {
         const next = await sendBinary({ data: [], peerData: replies })
         binaryMessageBus.__processMessages(next.data)
+      }
+      backlogTicks = pendingMessageBusMessagesToSend.length ? backlogTicks + 1 : 0
+      if (backlogTicks === BACKLOG_WARNING_TICKS) {
+        console.error(
+          `[MessageBus] ${sendCost(pendingMessageBusMessagesToSend)} sends have been waiting for ${BACKLOG_WARNING_TICKS} ticks; the scene sends more than ${MAX_BINARY_SENDS_PER_TICK} per tick`
+        )
       }
     },
     type: name

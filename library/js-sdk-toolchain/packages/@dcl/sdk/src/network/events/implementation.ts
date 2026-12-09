@@ -59,8 +59,8 @@ export class Room<T extends EventSchemaRegistry = EventSchemaRegistry> {
     // Listen for CUSTOM_EVENT messages
     binaryMessageBus.on(CommsMessage.CUSTOM_EVENT, (data: Uint8Array, sender: string) => this.receive(data, sender))
     binaryMessageBus.on(CommsMessage.CUSTOM_EVENT_FRAGMENT, (data: Uint8Array, sender: string) => {
-      // Clients only accept the server's events, so they hold no one else's fragments.
-      if (this.isServerAtom.getOrNull() === false && sender !== AUTH_SERVER_PEER_ID) return
+      // Clients only accept the server's events, so until the role is known only the server's are held.
+      if (this.isServerAtom.getOrNull() !== true && sender !== AUTH_SERVER_PEER_ID) return
       const event = this.reassembler.add(sender, data)
       if (event) this.receive(event, sender)
     })
@@ -135,7 +135,9 @@ export class Room<T extends EventSchemaRegistry = EventSchemaRegistry> {
       console.error(`[EventBus] Failed to send event '${String(eventType)}':`, error)
       return
     }
-    assertCustomEventSize(String(eventType), event.byteLength, Math.max(1, options?.to?.length ?? 1))
+    // A client always sends to the server alone, whatever `to` says.
+    const isServer = this.isServerAtom.getOrNull() ?? (await this.isServerFuture)
+    assertCustomEventSize(String(eventType), event.byteLength, isServer ? Math.max(1, options?.to?.length ?? 1) : 1)
 
     // If room is not ready, queue the encoded event
     if (!(this.isRoomReadyAtom.getOrNull() ?? false)) {
