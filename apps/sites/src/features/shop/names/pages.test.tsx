@@ -758,12 +758,16 @@ describe("the NAME buy dialog", () => {
     ["complete", "filled", "Purchase complete!"],
     ["still crossing", "pending", "Your NAME is being registered"],
   ] as const)("a web2 account's purchase, %s, shows no transaction link: it was relayed for the account", async (_, across, outcome) => {
-    // A web2 account's receipt is read from the chain's RPC through the relay's provider, not from its wallet.
-    const realFetch = globalThis.fetch;
+    // A web2 account's receipt is read from the chain's RPC through the relay's provider, not from its wallet. Only that
+    // read is answered: anything else would leave the test for the network, so it is refused and recorded (a caller
+    // may swallow the error, so the record is what fails the test).
+    const unexpected: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const body = typeof init?.body === "string" ? (JSON.parse(init.body) as { id?: number; method?: string }) : null;
-      if (body?.method !== "eth_getTransactionReceipt") return realFetch(input, init);
-      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { status: "0x1" } }));
+      if (body?.method === "eth_getTransactionReceipt") return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { status: "0x1" } }));
+      const request = `${init?.method ?? "GET"} ${String(input)}${body?.method ? ` ${body.method}` : ""}`;
+      unexpected.push(request);
+      throw new Error(`unexpected network request: ${request}`);
     });
     const poll = { ...timing, acrossPoll: { ...timing.acrossPoll, fetchImpl: async () => new Response(JSON.stringify({ status: across, actionsSucceeded: true, fillTx: "0xfill" })) } };
     setup({ session: "web2", chainId: 137, relayed: true, timing: poll, extra: creditRoute().extra });
@@ -772,6 +776,7 @@ describe("the NAME buy dialog", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     const done = await screen.findByRole("dialog", { name: outcome });
     expect(within(done).queryByRole("link", { name: /^View transaction/ })).toBeNull();
+    expect(unexpected).toEqual([]);
   });
 
   it("a Credits registration still crossing links its Polygon transaction, though the new balance leaves only MANA able to pay", async () => {
