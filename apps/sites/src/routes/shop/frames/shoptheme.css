@@ -261,6 +261,11 @@ html [data-site-layout]:has([data-holiday-lights]) {
 .shop-chrome:has([data-holiday-lights]) > .cs__body:not(:has(.shop-campaign, .shop-overview, .acct-banner)) {
   padding-top: 44px;
 }
+/* A catalogue page (`.shop-page`, always its page's root) keeps the web Shop's 52px under the bar: the band's 44px
+   plus 8px of its own, in place of its 28px. */
+.shop-chrome:has([data-holiday-lights]) > .cs__body:not(:has(.shop-campaign, .shop-overview, .acct-banner)) .shop-page {
+  padding-top: 8px;
+}
 .shop-chrome > .cs__body {
   container-type: inline-size;
   overflow-x: hidden;
