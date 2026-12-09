@@ -90,8 +90,13 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
   const replaced = shown ? null : (results.data?.page ?? null);
   const skeletonCount = replaced ? Math.max(replaced.results.length, 1) : 15;
   const total = shown?.total ?? 0;
-  const pages = Math.max(1, Math.ceil(total / NAMES_PAGE_SIZE));
-  const loading = results.status === "loading" && !shown;
+  // Ready, but for another search, counts as loading: the render right after the URL changes, before the next request
+  // starts, draws skeletons rather than an empty grid and a zero count.
+  const loading = !shown && results.status !== "error";
+  // The pager stays through a load that replaces cards, counted from what was showing, at one place in the tree: a
+  // page button keeps focus and the bar below the grid doesn't jump.
+  const paged = shown ?? (loading ? replaced : null);
+  const pages = Math.max(1, Math.ceil((paged?.total ?? 0) / NAMES_PAGE_SIZE), query.page);
 
   const chips: FilterChip[] = [];
   if (query.search) chips.push({ key: "search", label: `“${query.search}”`, onRemove: () => update({ search: "" }) });
@@ -185,19 +190,19 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
             subtitle="If nobody holds it yet, you can register it yourself from UNIQUE NAME."
           />
         ) : shown ? (
-          <>
-            <div className="shop-grid" data-testid="names-grid">
-              {shown.results.map((r) => (
-                <NameCard
-                  key={r.nft.id}
-                  name={nameOf(r)}
-                  priceWei={r.order && r.order.status === "open" ? r.order.price : null}
-                  href={`${SHOP_BASE}/token/${r.nft.contractAddress.toLowerCase()}/${r.nft.tokenId}`}
-                />
-              ))}
-            </div>
-            <Pager variant="catalogue" className={gridPager.pager} page={query.page - 1} count={pages} label="NAMEs pages" onChange={(page) => update({ page: page + 1 })} />
-          </>
+          <div className="shop-grid" data-testid="names-grid">
+            {shown.results.map((r) => (
+              <NameCard
+                key={r.nft.id}
+                name={nameOf(r)}
+                priceWei={r.order && r.order.status === "open" ? r.order.price : null}
+                href={`${SHOP_BASE}/token/${r.nft.contractAddress.toLowerCase()}/${r.nft.tokenId}`}
+              />
+            ))}
+          </div>
+        ) : null}
+        {paged && paged.results.length > 0 ? (
+          <Pager variant="catalogue" className={gridPager.pager} page={query.page - 1} count={pages} label="NAMEs pages" onChange={(page) => update({ page: page + 1 })} />
         ) : null}
       </BrowseLayout>
     </div>

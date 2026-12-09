@@ -645,7 +645,10 @@ describe("NAMEs being resold", () => {
       await screen.findByRole("link", { name: "Nacho.dcl.eth, 5 MANA" });
       const user = userEvent.setup();
       await user.type(screen.getByRole("textbox", { name: "Search NAMEs" }), "0123{Enter}");
-      const release = (a: Answered) => act(() => held.shift()!(a));
+      const release = async (a: Answered) => {
+        await waitFor(() => expect(held.length).toBeGreaterThan(0));
+        await act(async () => held.shift()!(a));
+      };
       return { user, release };
     };
     const kept = () => screen.queryByRole("link", { name: /Nacho|Mojo/ });
@@ -673,6 +676,33 @@ describe("NAMEs being resold", () => {
       expect(await screen.findByRole("link", { name: "0123.dcl.eth, 7 MANA" })).toBeInTheDocument();
       expect(kept()).toBeNull();
     });
+  });
+
+  it("keeps the pager, and the focus on the page pressed, while the next page loads", async () => {
+    const PAGE_TWO = nameResult("Zeta", { price: (8n * MANA).toString(), tokenId: "9" });
+    const held: ((a: { body: unknown }) => void)[] = [];
+    const client = stubClient({
+      "GET /shop-api/v1/nfts": (_req, url) =>
+        url.searchParams.get("skip") === "0"
+          ? { body: { data: [nameResult("Nacho", { price: (5n * MANA).toString(), tokenId: "1" })], total: 30 } }
+          : new Promise<{ body: unknown }>((resolve) => held.push(resolve)),
+    });
+    render(
+      <ShopHarness session="web3" path="/shop/names?section=resale" route="/shop/names">
+        <NamesHub client={client} />
+      </ShopHarness>,
+    );
+    await screen.findByRole("link", { name: "Nacho.dcl.eth, 5 MANA" });
+    const pager = screen.getByRole("navigation", { name: "NAMEs pages" });
+    const user = userEvent.setup();
+    await user.click(within(pager).getByRole("button", { name: "2" }));
+    await waitFor(() => expect(screen.getAllByTestId("skeleton-card")).toHaveLength(1));
+    expect(screen.getByRole("navigation", { name: "NAMEs pages" })).toBe(pager);
+    expect(pager).toContainElement(document.activeElement as HTMLElement);
+    await waitFor(() => expect(held.length).toBeGreaterThan(0));
+    await act(async () => held.shift()!({ body: { data: [PAGE_TWO], total: 30 } }));
+    expect(await screen.findByRole("link", { name: "Zeta.dcl.eth, 8 MANA" })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "NAMEs pages" })).toBe(pager);
   });
 
   describe("the NAME search, from an applied search in the URL", () => {
