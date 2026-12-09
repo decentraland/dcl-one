@@ -19,11 +19,12 @@ use tokio::{sync::mpsc, task::JoinHandle};
 use crate::livekit::web::{Room, RoomEvent};
 use crate::livekit::{
     participant::{HostingParticipants, LivekitParticipant, ParticipantDisconnected},
+    plugin::PlayerUpdates,
     LivekitTransport,
 };
 
 #[derive(Component, Deref)]
-#[require(UnannouncedParticipants)]
+#[require(UnannouncedParticipants, PlayerUpdates)]
 pub struct LivekitRoom {
     #[deref]
     room: Arc<Room>,
@@ -31,7 +32,7 @@ pub struct LivekitRoom {
     /// The SDK reported this room disconnected (gave up reconnecting); it is closed already.
     closed: bool,
     traffic: crate::traffic::PayloadTraffic,
-    /// Keeps publishes with the SDK connection whose payload they contribute to.
+    /// Keep pending publishes with the SDK connection whose payload they contribute to.
     publisher: publisher::DataPublisher,
     _lifetime: RoomLifetime,
 }

@@ -47,23 +47,13 @@ impl DataPublisher {
         size: usize,
     ) {
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let lane = self.lanes[usize::from(packet.reliable)].get_or_insert_with(|| {
-                let (lane, packets) = mpsc::unbounded_channel();
-                let participant = room.local_participant();
-                runtime.spawn(publish_in_order(
-                    packets,
-                    move |packet| {
-                        let participant = participant.clone();
-                        async move { participant.publish_data(packet).await }
-                    },
-                    self.sent_sender.clone(),
-                ));
-                lane
-            });
-            // the task only ends once this sender is gone
-            let _ = lane.send((packet, size));
-        }
+        self.enqueue(runtime, packet, size, || {
+            let participant = room.local_participant();
+            move |packet| {
+                let participant = participant.clone();
+                async move { participant.publish_data(packet).await }
+            }
+        });
         // The command reaches the page now, in call order, and the page publishes a room's
         // packets one after another; awaiting each reply here would cost a frame per packet.
         #[cfg(target_arch = "wasm32")]
@@ -79,12 +69,41 @@ impl DataPublisher {
     pub fn try_recv_sent(&mut self) -> Option<RoomResult<usize>> {
         self.sent.try_recv().ok()
     }
+
+    /// Queues the packet on its reliability's lane, starting the lane's task with `publisher` on
+    /// first use.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn enqueue<P, F>(
+        &mut self,
+        runtime: &LivekitRuntime,
+        packet: DataPacket,
+        size: usize,
+        publisher: impl FnOnce() -> P,
+    ) where
+        P: FnMut(DataPacket) -> F + Send + 'static,
+        F: Future<Output = RoomResult<()>> + Send + 'static,
+    {
+        let reliable = packet.reliable;
+        let lane = self.lanes[usize::from(reliable)].get_or_insert_with(|| {
+            let (lane, packets) = mpsc::unbounded_channel();
+            runtime.spawn(publish_in_order(
+                reliable,
+                packets,
+                publisher(),
+                self.sent_sender.clone(),
+            ));
+            lane
+        });
+        // the task only ends once this sender is gone
+        let _ = lane.send((packet, size));
+    }
 }
 
 /// Publishes each queued packet once the previous one completed, until the queue closes. A
 /// publish that panics is logged and its packet dropped; the packets after it still go out.
 #[cfg(not(target_arch = "wasm32"))]
 async fn publish_in_order<P, F, E>(
+    reliable: bool,
     mut packets: mpsc::UnboundedReceiver<(P, usize)>,
     mut publish: impl FnMut(P) -> F,
     sent: mpsc::UnboundedSender<Result<usize, E>>,
@@ -97,7 +116,10 @@ async fn publish_in_order<P, F, E>(
             Ok(result) => {
                 let _ = sent.send(result.map(|()| size));
             }
-            Err(_) => bevy::log::warn!("a data packet publish panicked; dropped {size} bytes"),
+            Err(_) => bevy::log::error!(
+                "a {} data packet publish panicked; dropped {size} bytes",
+                if reliable { "reliable" } else { "lossy" }
+            ),
         }
     }
 }
@@ -116,6 +138,7 @@ mod tests {
         let published = Arc::new(Mutex::new(Vec::new()));
         let record = published.clone();
         runtime.spawn(publish_in_order(
+            true,
             packets,
             move |packet: usize| {
                 let record = record.clone();
@@ -167,29 +190,34 @@ mod tests {
         const BURST: usize = 1000;
         let runtime = LivekitRuntime::new();
         let release = hold_worker(&runtime);
-        let (queue, packets) = mpsc::unbounded_channel();
-        let (sent_sender, mut sent) = mpsc::unbounded_channel::<Result<usize, ()>>();
+        let mut publisher = DataPublisher::default();
         let published = Arc::new(Mutex::new(Vec::new()));
-        let record = published.clone();
-        runtime.spawn(publish_in_order(
-            packets,
-            move |packet: usize| {
-                let record = record.clone();
-                async move {
-                    record.lock().unwrap().push(packet);
-                    Ok(())
-                }
-            },
-            sent_sender,
-        ));
 
-        for packet in 0..BURST {
-            queue.send((packet, 1)).unwrap();
+        for n in 0..BURST {
+            let packet = DataPacket {
+                payload: n.to_le_bytes().to_vec(),
+                reliable: true,
+                ..Default::default()
+            };
+            publisher.enqueue(&runtime, packet, 1, || {
+                let record = published.clone();
+                move |packet: DataPacket| {
+                    let record = record.clone();
+                    async move {
+                        let n = usize::from_le_bytes(packet.payload.try_into().unwrap());
+                        record.lock().unwrap().push(n);
+                        Ok(())
+                    }
+                }
+            });
         }
-        drop(queue);
         drop(release);
 
-        runtime.block_on(async { while sent.recv().await.is_some() {} });
+        runtime.block_on(async {
+            for _ in 0..BURST {
+                publisher.sent.recv().await.unwrap().unwrap();
+            }
+        });
         assert_eq!(*published.lock().unwrap(), (0..BURST).collect::<Vec<_>>());
     }
 
@@ -201,6 +229,7 @@ mod tests {
         let published = Arc::new(Mutex::new(Vec::new()));
         let record = published.clone();
         runtime.spawn(publish_in_order(
+            true,
             packets,
             move |packet: usize| {
                 let record = record.clone();

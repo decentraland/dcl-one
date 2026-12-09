@@ -138,7 +138,7 @@ fn track_published(
     participants: Query<(Entity, &LivekitParticipant, &HostedBy, Has<ActiveSpeaker>)>,
     scene_rooms: Query<&crate::SceneRoom>,
     transport_senders: crate::global_crdt::TransportSenders,
-    mut player_updates: ResMut<PlayerUpdates>,
+    mut player_updates: Query<&mut PlayerUpdates>,
 ) {
     let TrackPublished { participant, track } = trigger.event();
 
@@ -251,15 +251,17 @@ fn track_published(
         )]
         let address = maybe_address.unwrap();
 
-        let Some(sender) = transport_senders.get(room_entity) else {
+        let (Some(sender), Ok(mut updates)) = (
+            transport_senders.get(room_entity),
+            player_updates.get_mut(room_entity),
+        ) else {
             return;
         };
         #[cfg(target_arch = "wasm32")]
         if track.source() == TrackSource::Microphone {
             entity_cmd.try_insert(ProximityMicrophone);
         }
-        player_updates.send(
-            room_entity,
+        updates.send(
             sender,
             PlayerUpdate {
                 transport_id: room_entity,
@@ -279,7 +281,7 @@ fn track_unpublished(
     tracks: Query<(Entity, &LivekitTrack, &PublishedBy)>,
     participants: Query<(Entity, &LivekitParticipant, &HostedBy)>,
     transport_senders: crate::global_crdt::TransportSenders,
-    mut player_updates: ResMut<PlayerUpdates>,
+    mut player_updates: Query<&mut PlayerUpdates>,
 ) {
     let TrackUnpublished { participant, track } = trigger.event();
 
@@ -330,11 +332,13 @@ fn track_unpublished(
         )]
         let address = maybe_address.unwrap();
 
-        let Some(sender) = transport_senders.get(room_entity) else {
+        let (Some(sender), Ok(mut updates)) = (
+            transport_senders.get(room_entity),
+            player_updates.get_mut(room_entity),
+        ) else {
             return;
         };
-        player_updates.send(
-            room_entity,
+        updates.send(
             sender,
             PlayerUpdate {
                 transport_id: room_entity,

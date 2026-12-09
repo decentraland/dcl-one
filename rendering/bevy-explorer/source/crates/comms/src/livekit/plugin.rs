@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use bevy::{platform::collections::HashMap, prelude::*};
+use bevy::prelude::*;
 use common::{
     debug_panic,
     inputs::SystemAction,
@@ -49,7 +49,6 @@ pub struct LivekitPlugin;
 impl Plugin for LivekitPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<RuntimeAnalytics>();
-        app.init_resource::<PlayerUpdates>();
         app.init_state::<ConnectionAvailability>();
 
         #[cfg(target_arch = "wasm32")]
@@ -118,51 +117,42 @@ fn reset_identity_policy(
     }
 }
 
-/// Updates the rooms hand to their crdt contexts, delivered per room in the order they were
-/// produced. What a context's channel can't take yet waits here, and the room's later updates
-/// queue behind it until [`flush_player_updates`] gets them through.
-#[derive(Resource, Default)]
-pub(super) struct PlayerUpdates(HashMap<Entity, PlayerUpdateBacklog>);
+/// The updates a room hands to its crdt context, delivered in the order they were produced. What
+/// the context's channel can't take yet waits here, and the room's later updates queue behind it
+/// until [`flush_player_updates`] gets them through.
+#[derive(Component, Default)]
+pub(super) struct PlayerUpdates(PlayerUpdateBacklog);
 
 type PlayerUpdateBacklog = VecDeque<(mpsc::Sender<NetworkUpdate>, NetworkUpdate)>;
 
 impl PlayerUpdates {
-    pub fn send(
-        &mut self,
-        room: Entity,
-        sender: mpsc::Sender<NetworkUpdate>,
-        update: NetworkUpdate,
-    ) {
-        if let Some(backlog) = self.0.get_mut(&room) {
-            backlog.push_back((sender, update));
-            return;
-        }
-        let mut backlog = VecDeque::from([(sender, update)]);
-        if !deliver(&mut backlog) {
-            self.0.insert(room, backlog);
+    pub fn send(&mut self, sender: mpsc::Sender<NetworkUpdate>, update: NetworkUpdate) {
+        let empty = self.0.is_empty();
+        self.0.push_back((sender, update));
+        if empty {
+            deliver(&mut self.0);
         }
     }
 
     fn flush(&mut self) {
-        self.0.retain(|_, backlog| !deliver(backlog));
+        deliver(&mut self.0);
     }
 }
 
-/// Sends from the front until a channel is full; true once the backlog is empty.
-fn deliver(backlog: &mut PlayerUpdateBacklog) -> bool {
+/// Sends from the front until a channel is full.
+fn deliver(backlog: &mut PlayerUpdateBacklog) {
     while let Some((sender, update)) = backlog.pop_front() {
         match sender.try_send(update) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(update)) => {
                 backlog.push_front((sender, update));
-                return false;
+                return;
             }
             Err(err) => {
                 debug_panic!(keyword: continue, "Failed to send PlayerUpdate due to {err}.");
             }
         }
     }
-    true
 }
 
 fn start_livekit(
@@ -243,12 +233,12 @@ mod player_update_tests {
     fn player_updates_a_full_context_cannot_take_keep_their_room_order() {
         let (room_a, room_b) = (Entity::from_raw(1), Entity::from_raw(2));
         let (sender, mut receiver) = mpsc::channel(3);
-        let mut updates = PlayerUpdates::default();
+        let (mut updates_a, mut updates_b) = (PlayerUpdates::default(), PlayerUpdates::default());
 
         for n in 0..5 {
-            updates.send(room_a, sender.clone(), left(room_a, n));
+            updates_a.send(sender.clone(), left(room_a, n));
         }
-        updates.send(room_b, sender.clone(), left(room_b, 0));
+        updates_b.send(sender.clone(), left(room_b, 0));
         assert_eq!(
             received(&mut receiver),
             [(room_a, 0), (room_a, 1), (room_a, 2)],
@@ -256,15 +246,15 @@ mod player_update_tests {
         );
 
         // a later update queues behind its room's backlog, even with room in the channel
-        let mut rest = received(&mut receiver);
-        updates.send(room_a, sender.clone(), left(room_a, 5));
-        rest.extend(received(&mut receiver));
-        assert!(rest.is_empty());
+        updates_a.send(sender.clone(), left(room_a, 5));
+        assert_eq!(received(&mut receiver), []);
 
-        updates.flush();
-        rest.extend(received(&mut receiver));
-        updates.flush();
-        rest.extend(received(&mut receiver));
+        let mut rest = Vec::new();
+        for _ in 0..2 {
+            updates_a.flush();
+            updates_b.flush();
+            rest.extend(received(&mut receiver));
+        }
         let of = |room| {
             rest.iter()
                 .filter(|(r, _)| *r == room)
@@ -273,7 +263,26 @@ mod player_update_tests {
         };
         assert_eq!(of(room_a), [3, 4, 5]);
         assert_eq!(of(room_b), [0]);
-        assert!(updates.0.is_empty());
+
+        // with the backlog drained, an update goes straight through
+        updates_a.send(sender.clone(), left(room_a, 6));
+        assert_eq!(received(&mut receiver), [(room_a, 6)]);
+    }
+
+    #[test]
+    fn a_despawned_rooms_backlog_is_not_delivered() {
+        let mut app = App::new();
+        app.add_systems(Update, flush_player_updates);
+        let (sender, mut receiver) = mpsc::channel(1);
+        let room = app.world_mut().spawn(PlayerUpdates::default()).id();
+        let mut updates = app.world_mut().get_mut::<PlayerUpdates>(room).unwrap();
+        updates.send(sender.clone(), left(room, 0));
+        updates.send(sender.clone(), left(room, 1));
+        assert_eq!(received(&mut receiver), [(room, 0)]);
+
+        app.world_mut().despawn(room);
+        app.update();
+        assert_eq!(received(&mut receiver), []);
     }
 }
 
@@ -310,8 +319,12 @@ mod stale_start_tests {
     }
 }
 
-fn flush_player_updates(mut player_updates: ResMut<PlayerUpdates>) {
-    player_updates.flush();
+fn flush_player_updates(mut rooms: Query<&mut PlayerUpdates>) {
+    for mut updates in &mut rooms {
+        if !updates.0.is_empty() {
+            updates.flush();
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
