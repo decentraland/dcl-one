@@ -8547,18 +8547,6 @@
           "kind": "regular"
         },
         {
-          "name": "BlogSearchResult.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "BlogSearchResult.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "BlogSearchResult.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "BlogShare.module.css",
           "kind": "regular"
         },
@@ -8580,14 +8568,6 @@
         },
         {
           "name": "NOTICE",
-          "kind": "regular"
-        },
-        {
-          "name": "blogHighlight.test.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "blogHighlight.ts",
           "kind": "regular"
         },
         {
@@ -9910,6 +9890,10 @@
         },
         {
           "name": "RarityTag",
+          "kind": "directory"
+        },
+        {
+          "name": "ResultsBlogEntry",
           "kind": "directory"
         },
         {
@@ -11597,6 +11581,31 @@
         },
         {
           "name": "RarityTag.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ResultsBlogEntry",
+      "entries": [
+        {
+          "name": "ResultsBlogEntry.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ResultsBlogEntry.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ResultsBlogEntry.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ResultsBlogEntry.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "highlight.ts",
           "kind": "regular"
         }
       ]
@@ -19569,19 +19578,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.module.css",
-      "sha256": "55ae6efbdf00c736144f986cfa6191bde4a47a30fee439f986ac26d7815a1ef7"
+      "sha256": "5cfe287860df343f3c47704c2d24c17dc49e0a0525840bcd312c6cc7a3692fcd"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "sha256": "558bc563f4261706d6079d00d88a3c1b2667ba787024395df589491f2e6f894d"
-    },
-    {
-      "path": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
-      "sha256": "b2ea5d732403e368a4e390b3753d864443ffbe8eeb49d14be4518bdae4b587c2"
-    },
-    {
-      "path": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "sha256": "31d358f1816ab607e6cd2d7ef64087d4a50bb89bf76200f5966b20585962b032"
+      "sha256": "2a339fa514485e55e23a368379d2f692a767ae08beb71bae6854dd876c37da5c"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogShare.module.css",
@@ -19604,16 +19605,12 @@
       "sha256": "2ce2d2ae078840eab41eb2e22659c75cd31d782a1558e2c85ec0d6332807b25f"
     },
     {
-      "path": "library/ui/apps/sites/blog/blogHighlight.ts",
-      "sha256": "568e6432fb2edbe2821f728e433256f4e13c0089298807ed1600b8511e53d268"
-    },
-    {
       "path": "library/ui/apps/sites/blog/blogLinks.ts",
       "sha256": "2c907c64e86e450ec030edb7306f543780279e0066129dab7b7946d4d2228a66"
     },
     {
       "path": "library/ui/apps/sites/blog/blogModel.ts",
-      "sha256": "758244fa82d530a41c6cb578e7cced71d8573dfae75930bd14c5b1301ef5f03b"
+      "sha256": "c228bd954cffc745c0d6006fd1bad89515c582380774a4ca05fda4460727ebda"
     },
     {
       "path": "library/ui/apps/sites/blog/index.ts",
@@ -21068,6 +21065,18 @@
       "sha256": "635d72b7cfae751c0464cf9aa958dfbd7ea3a8c47adacdbff9613316be0a4c48"
     },
     {
+      "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
+      "sha256": "513eac353bbb65a58e24b1a7956f25ca6c2d1d2b9e6369238a27aae020adc2ee"
+    },
+    {
+      "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "sha256": "0caa41eaa29131d00e88effb67390898722ab2f470123f5f13b81b2a284f44d8"
+    },
+    {
+      "path": "library/ui/components/ResultsBlogEntry/highlight.ts",
+      "sha256": "52aa82a8cd99de6b0ed40da06352801ce74e02ff878cc093412fafa5e3bb840c"
+    },
+    {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "sha256": "8fc41535d10454806cfd8a200838b4c4714b4144fe93452eb0e0ea069c95e94f"
     },
@@ -21389,7 +21398,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "028745475af27e334ed7a24ad74cb51e9ecb051866dedddf2e49ca55e7884d5f"
+      "sha256": "e9c2f143ef53043793f5066d8fdf6e97c174fc0dc0673b17933d27bc24c0478f"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -68115,21 +68124,6 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
       "to": "library/ui/apps/sites/blog/blogModel.ts",
       "kind": "native:runtime"
     },
@@ -68145,6 +68139,21 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
@@ -68156,51 +68165,6 @@
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
       "kind": "test:runtime"
     },
     {
@@ -79964,6 +79928,66 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "kind": "native:runtime"
@@ -82286,6 +82310,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/RarityTag/RarityTag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87575,11 +87614,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/blog/BlogShare.tsx",
       "kind": "type"
     },
@@ -87591,11 +87625,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/blog/BlogTabsMenu.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
       "kind": "type"
     },
     {
@@ -88581,6 +88610,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/RarityTag/RarityTag.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
       "kind": "type"
     },
     {
