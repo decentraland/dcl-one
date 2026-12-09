@@ -59,63 +59,104 @@ export function ShopHome<T extends { id: string }, O extends ShopHomeOutfit>({
   /** Reads a row again after it failed. */
   onRetry: (row: 'trending' | 'newest') => void
 }): React.JSX.Element {
-  const shows = (row: ShopHomeRow<T>): boolean => row.pending || row.error === true || (row.items?.length ?? 0) > 0
+  const shows = (row: ShopHomeRow<T>): boolean =>
+    row.pending || row.error === true || (row.items?.length ?? 0) > 0
   if ((outfits == null || outfits.length === 0) && !shows(trending) && !shows(newest)) {
-    return <EmptyState variant="inline" title="Nothing on sale right now" subtitle="Check back soon." />
+    return (
+      <EmptyState variant="inline" title="Nothing on sale right now" subtitle="Check back soon." />
+    )
   }
   return (
     <div className={styles.home}>
       {outfits != null && outfits.length > 0 && (
-        <Rail
-          variant="shop"
-          perPage={4}
-          gap={20}
-          bleed={HOVER_ROOM}
-          bleedTop={OUTFIT_RISE + HOVER_ROOM}
-          className={styles.outfits}
-          dotsLabel="Outfits pages"
-          pageLabel={(page) => `Outfits page ${page}`}
-        >
-          {outfits.map((o) => {
-            const offer = outfitOffer?.(o)
-            return (
-              <div
-                key={o.id}
-                className={styles.outfit}
-                style={{ '--from': o.gradientFrom || undefined, '--to': o.gradientTo || undefined } as React.CSSProperties}
-              >
-                <button type="button" className={styles.outfitHit} aria-label={`Try on ${o.name}`} onClick={() => onOutfit(o)} />
-                {o.image != null && (
-                  <span className={styles.outfitArt}>
-                    <img src={o.image} alt="" />
-                  </span>
-                )}
-                <span className={styles.outfitFade} aria-hidden="true" />
-                <span className={styles.outfitInfo}>
-                  <span className={styles.outfitName} title={o.name}>
-                    {o.name}
-                  </span>
-                  {offer != null && (
-                    <span className={styles.outfitMeta}>
-                      <span className={styles.outfitCount}>
-                        {offer.items} {offer.items === 1 ? 'Item' : 'Items'}
-                      </span>
-                      {offer.price != null && <span className={styles.outfitPrice}>{offer.price}</span>}
+        <section className={styles.row} aria-labelledby="shop-home-outfits">
+          {/* The design's section header, as the rows have it; no View all, since the Shop has no page of every outfit. */}
+          <header className={styles.rowHead}>
+            <h2 id="shop-home-outfits" className={styles.rowTitle}>
+              Buy the Look
+            </h2>
+          </header>
+          <Rail
+            variant="shop"
+            perPage={4}
+            gap={20}
+            bleed={HOVER_ROOM}
+            bleedTop={OUTFIT_RISE + HOVER_ROOM}
+            className={styles.outfits}
+            dotsLabel="Outfits pages"
+            pageLabel={(page) => `Outfits page ${page}`}
+          >
+            {outfits.map((o) => {
+              const offer = outfitOffer?.(o)
+              return (
+                <div
+                  key={o.id}
+                  className={styles.outfit}
+                  style={
+                    {
+                      '--from': o.gradientFrom || undefined,
+                      '--to': o.gradientTo || undefined
+                    } as React.CSSProperties
+                  }
+                >
+                  <button
+                    type="button"
+                    className={styles.outfitHit}
+                    aria-label={`Try on ${o.name}`}
+                    onClick={() => onOutfit(o)}
+                  />
+                  {o.image != null && (
+                    <span className={styles.outfitArt}>
+                      <img src={o.image} alt="" />
                     </span>
                   )}
-                  {offer?.onBuy != null && (
-                    <Button appearance="hud" size="card" className={styles.outfitBuy} aria-label={`Buy ${o.name}`} onClick={(e) => offer.onBuy?.(pressedWith(e))}>
-                      BUY
-                    </Button>
-                  )}
-                </span>
-              </div>
-            )
-          })}
-        </Rail>
+                  <span className={styles.outfitFade} aria-hidden="true" />
+                  <span className={styles.outfitInfo}>
+                    <span className={styles.outfitName} title={o.name}>
+                      {o.name}
+                    </span>
+                    {offer != null && (
+                      <span className={styles.outfitMeta}>
+                        <span className={styles.outfitCount}>
+                          {offer.items} {offer.items === 1 ? 'Item' : 'Items'}
+                        </span>
+                        {offer.price != null && (
+                          <span className={styles.outfitPrice}>{offer.price}</span>
+                        )}
+                      </span>
+                    )}
+                    {offer?.onBuy != null && (
+                      <Button
+                        appearance="hud"
+                        size="card"
+                        className={styles.outfitBuy}
+                        aria-label={`Buy ${o.name}`}
+                        onClick={(e) => offer.onBuy?.(pressedWith(e))}
+                      >
+                        BUY
+                      </Button>
+                    )}
+                  </span>
+                </div>
+              )
+            })}
+          </Rail>
+        </section>
       )}
-      <HomeRow title="Trending" row={trending} renderCard={renderCard} onViewAll={() => onViewAll('trending')} onRetry={() => onRetry('trending')} />
-      <HomeRow title="New" row={newest} renderCard={renderCard} onViewAll={() => onViewAll('newest')} onRetry={() => onRetry('newest')} />
+      <HomeRow
+        title="Trending"
+        row={trending}
+        renderCard={renderCard}
+        onViewAll={() => onViewAll('trending')}
+        onRetry={() => onRetry('trending')}
+      />
+      <HomeRow
+        title="New"
+        row={newest}
+        renderCard={renderCard}
+        onViewAll={() => onViewAll('newest')}
+        onRetry={() => onRetry('newest')}
+      />
     </div>
   )
 }
