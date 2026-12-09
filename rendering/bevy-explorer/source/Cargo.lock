@@ -12203,6 +12203,7 @@ dependencies = [
  "ipfs",
  "platform",
  "prost 0.11.9",
+ "scene_material",
  "scene_runner",
  "serde_json",
  "texture_camera",
