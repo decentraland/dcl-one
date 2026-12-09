@@ -14257,7 +14257,7 @@
     },
     {
       "path": "library/shop/checkout/lib/transak.ts",
-      "sha256": "fb35b8213866b3f4e636a0fe3acf5e00e532b798515842fa3a598e0f64370fb1"
+      "sha256": "96a2dd6b205baf7a6710f18219e8c04e6a18daba138afdf6a379e49adfbbaa7f"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -18573,7 +18573,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopManaNotice.tsx",
-      "sha256": "39d9ffbb57eeb1346b10cda0867ab078a37917f1622a01f4366c912aedcdc8a8"
+      "sha256": "ebfde78cee5573860c0b18ab2e75855765c61e773f34743e213977637a7095ae"
     },
     {
       "path": "library/ui/apps/shop/ShopMyItemsView.module.css",
@@ -18861,15 +18861,15 @@
     },
     {
       "path": "library/ui/apps/shop/holiday/HolidayLights.tsx",
-      "sha256": "bc72f5611d210333377bc043c696b6a71ca8f81bd145e9cc05c5bada79b979b7"
+      "sha256": "777cb4f8edcf28c1de6d16badcb1762112b1f2c5f2b26117173c2324945231b6"
     },
     {
       "path": "library/ui/apps/shop/holiday/Snowfall.module.css",
-      "sha256": "f0119d7a563b6886d4f334ef7cf2f9da08897b0a3b7617919d903743ca715f4c"
+      "sha256": "c9c29e914a4777a6d879a884d2571991df2e58d1373a49af9fe5ffa7003140cc"
     },
     {
       "path": "library/ui/apps/shop/holiday/Snowfall.tsx",
-      "sha256": "e0ff5cfe57596968fd8f5c16948ada924508e96af7217d312a7baafc3439aaf0"
+      "sha256": "8b662c76da5573e74b3457572ca2600d55c7e09f6dfe2b23a750c7cc59019f83"
     },
     {
       "path": "library/ui/apps/shop/index.ts",
@@ -18985,7 +18985,7 @@
     },
     {
       "path": "library/ui/apps/sites/account/WalletsPanel.tsx",
-      "sha256": "332c81c67fa07a0414bbf9f6d18974ddf2c06d77441e416c6423907863982f54"
+      "sha256": "8a0faff23b19c2b01b2ec3f766f8b3a6834f74839cee8fa377c7d240528eb001"
     },
     {
       "path": "library/ui/apps/sites/assets/avatar_face.webp",
@@ -20421,11 +20421,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "eb52651cc0764876e4c6e058cf4100443a222e17bfc0e931211c68f7a23b795c"
+      "sha256": "a7f7c7854a7550aa373487e462eaa53cb4a955877e21cbc5a37073388b70a6a2"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "d62066f4c9e20e83f067d480db11db7f84668843dd7d42382859039247599f71"
+      "sha256": "badd2baae0bec03cb2214a3fd204536fcd73b9cb8a2485f9060fd8e56ae93583"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -21093,7 +21093,7 @@
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.tsx",
-      "sha256": "aa0675f71c4a97cd2927905561f23129e9b95df87642233c571c44605b2a0e1c"
+      "sha256": "655a1b6a628f5cf752b67eb3b0ef3a2332263252844503d5a68de31230f9f6c9"
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
@@ -65823,6 +65823,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopBrowseLayout.tsx",
       "kind": "native:runtime"
@@ -76729,17 +76744,17 @@
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
       "kind": "test:runtime"
     },
     {
