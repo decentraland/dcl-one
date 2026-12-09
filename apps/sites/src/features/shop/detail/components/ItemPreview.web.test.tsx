@@ -2,7 +2,6 @@
 import "../../test-setup";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PREVIEW_REVEAL_CEILING_MS } from "@dcl/one-ui/apps/shop/preview/PreviewControls";
 // The item preview on the web: the wearable-preview iframe decentraland.org's Shop embeds, mounted once with its final
 // avatar and renderer, told later changes in place, and trusted only for messages its own frame sends.
 
@@ -56,6 +55,8 @@ const item = (over: Partial<CatalogItem> = {}) =>
   ({ id: "item-0", urn: URN, name: "Hoodie", category: "wearable", wearableCategory: "upper_body", thumbnail: "https://thumbs.example/hoodie.png", ...over }) as unknown as CatalogItem;
 
 const frame = () => screen.queryByTitle("3D preview") as HTMLIFrameElement | null;
+/** PreviewSurface's PREVIEW_REVEAL_CEILING_MS (its module is private to the Shop preview adapters). */
+const PREVIEW_REVEAL_CEILING_MS = 20_000;
 const params = () => new URL(frame()!.src).searchParams;
 const thumb = () => screen.queryByRole("img", { name: "Hoodie" });
 
