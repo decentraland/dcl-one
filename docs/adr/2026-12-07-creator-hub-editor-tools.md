@@ -64,6 +64,25 @@ terrain is its first tool.
    processed, or fails when it cannot load or after a timeout. Until then the entity would
    still show its model from before the edit. An engine without the command gets the surface's
    usual swap time (`modelSwapMs`).
+5c. **Copies of a scene model are drawn live by id.** `RendererToolSurface.setInstances` puts,
+   changes or removes a set of copies under an id the tool owns: one model file of the scene and
+   a transform in scene space for each copy, keyed by a number the tool chooses, so a change
+   carries only the copies that moved, came or went. `instancing` says whether the viewport
+   draws them; a tool that finds it false keeps its baked models, as before. The copies belong
+   to the editor alone: never pickable, never colliding, never saved. Nothing in the capability
+   is about terrain, so a level editor can repeat props the same way.
+   In Bevy it is the editor-only console command `/editor_instances` (engine crate
+   `scene_inspector`, `editor_instances.rs`): `put`, `patch`, `remove`, `clear`, `state` and
+   `version`, with a binary payload of 44 bytes per copy whose layout, version number
+   (`EDITOR_INSTANCES_VERSION`) and limits (4 MB, 16,384 copies a set, 256 sets) live in
+   `@dcl/inspector-bevy-protocol`. The engine loads the model once with the scene model loader's
+   own settings and keeps a template of it: each mesh primitive at its node's place, its mesh
+   made drawable and its material converted as a scene model's is, collider and trigger nodes
+   left out. Each copy is an entity under the set's root, under the scene's root, whose children
+   share the template's meshes and materials, so Bevy batches the copies into instanced draws.
+   The tool surface asks `editor_instances version` as it does for live meshes, keeps what it last
+   sent for each id and sends the newest state as a patch after the command in flight.
+   In Babylon each set clones the model's meshes once and draws every copy as a thin instance.
 5b. **The terrain's maths runs in a worker.** A `TerrainEngine` (`tools/terrain/engine.ts`)
    holds its own copy of the height and paint field and answers preview, bake, triangle count,
    usage and height sample requests; it runs in a web worker (`public/terrain-worker.js`,
@@ -237,6 +256,14 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   rebakes the scatter and grass of the parcels it touches. Models saved with the older avoid
   water switch read as avoid water or anywhere. The Nature category has reeds, lily pads,
   rocks and logs for these settings.
+  A dab places copies the next frame. While a stroke runs, each (parcel, model) pair it changes
+  is drawn as live copies (item 5c) where its bake would place them, and the pair's baked model
+  is hidden, so placed copies show and erased ones go at once. On release only the changed
+  pairs are baked again, in one undo step; the live copies stay until the viewport shows the
+  new baked model (`whenModelShown`), so nothing pops. A held brush fills its circle over half
+  a second, a fast drag lays dabs half a brush width apart, only the brush's own models count
+  toward its density, and copies of other models keep a clearance of 0.3 of the two copies'
+  reach, so ferns fill in under trees.
 - **Grass:** a brush paints grass density on the layers grass grows on. Each parcel with grass
   bakes to `assets/terrain/chunks/grass/<x>_<y>.<hash>.glb`: crossed-quad tufts, four triangles
   each, with one alpha-masked material on `chunks/grass/grass-card.png`, no collider, and the
