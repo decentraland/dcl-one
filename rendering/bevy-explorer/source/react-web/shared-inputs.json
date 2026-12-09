@@ -18658,15 +18658,15 @@
     },
     {
       "path": "library/ui/apps/shop/holiday/HolidayLights.tsx",
-      "sha256": "bc72f5611d210333377bc043c696b6a71ca8f81bd145e9cc05c5bada79b979b7"
+      "sha256": "777cb4f8edcf28c1de6d16badcb1762112b1f2c5f2b26117173c2324945231b6"
     },
     {
       "path": "library/ui/apps/shop/holiday/Snowfall.module.css",
-      "sha256": "f0119d7a563b6886d4f334ef7cf2f9da08897b0a3b7617919d903743ca715f4c"
+      "sha256": "c9c29e914a4777a6d879a884d2571991df2e58d1373a49af9fe5ffa7003140cc"
     },
     {
       "path": "library/ui/apps/shop/holiday/Snowfall.tsx",
-      "sha256": "e0ff5cfe57596968fd8f5c16948ada924508e96af7217d312a7baafc3439aaf0"
+      "sha256": "8b662c76da5573e74b3457572ca2600d55c7e09f6dfe2b23a750c7cc59019f83"
     },
     {
       "path": "library/ui/apps/shop/index.ts",
@@ -65479,6 +65479,21 @@
     {
       "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
       "to": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
       "kind": "test:runtime"
     },
     {

@@ -49,6 +49,15 @@ describe("the campaign reads", () => {
     await expect(readCampaignRail(campaign, client({}).opts)).rejects.toThrow();
   });
 
+  it("reads only the single items a rail can show", async () => {
+    const items = Array.from({ length: CAMPAIGN_RAIL_SIZE + 5 }, (_, i) => ({ network: "matic", contractAddress: C, itemId: String(i) }));
+    const { asked, opts } = client({ "/v3/catalog/items": { data: items.map((i) => row(C, i.itemId)) } });
+    const rail = await readCampaignRail({ items, collections: [] }, opts);
+    expect(rail).toHaveLength(CAMPAIGN_RAIL_SIZE);
+    const ids = asked.filter((u) => u.startsWith("/shop-api/v3/catalog/items")).flatMap((u) => new URL(u, "http://node.test").searchParams.getAll("id"));
+    expect(ids).toEqual(items.slice(0, CAMPAIGN_RAIL_SIZE).map((i) => `${C}-${i.itemId}`));
+  });
+
   it("reads nothing for a campaign that selects nothing", async () => {
     const { asked, opts } = client({});
     expect(await readCampaignRail({ items: [], collections: [] }, opts)).toEqual([]);

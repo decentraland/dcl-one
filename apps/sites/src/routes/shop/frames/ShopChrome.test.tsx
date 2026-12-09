@@ -282,6 +282,15 @@ describe("the Shop frame", () => {
 
 describe("the holiday campaign's decorations", () => {
   const withTheme = (theme: string | null) => catalogClient("ok", { "/v1/campaigns/active": { ok: true, data: campaignFixture({ theme }) } });
+  // jsdom has neither media queries (the snow waits for a motion preference) nor a canvas to draw it on.
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: false, media, addEventListener() {}, removeEventListener() {} }));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+  });
 
   it("hangs the lights under the bar and lets the snow fall behind and over the page", async () => {
     await chrome("/shop/items", "signedOut", withTheme("holidays"));

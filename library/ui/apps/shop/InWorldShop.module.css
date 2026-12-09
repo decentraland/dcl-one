@@ -213,6 +213,11 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
+.categories {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
 .results {
   display: flex;
   flex: none;

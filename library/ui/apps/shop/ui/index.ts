@@ -6,7 +6,7 @@
 export { EmoteControls } from './EmoteControls'
 export { buyableInWorld, PriceTag } from './PriceTag'
 export { ShopFilters, type ShopFilterPatch, type ShopFilterStatus, type ShopFilterValues } from './ShopFilters'
-export { ShopHome, type ShopHomeCampaign, type ShopHomeOutfit, type ShopHomeOutfitOffer, type ShopHomeRow } from './ShopHome'
+export { ShopHome, type ShopHomeOutfit, type ShopHomeOutfitOffer, type ShopHomeRow } from './ShopHome'
 export { ShopCardActions } from './ShopCardActions'
 export { ShopItemPanel, type ShopItemHide, type ShopItemPanelProps } from './ShopItemPanel'
 export { CreditsPill } from './CreditsPill'

@@ -19,7 +19,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { defaultWorn, wornUrns } from '@shop/discovery/lib/outfit'
 import { BASE_FEMALE, BASE_MALE, type BodyShapeUrn } from '@shop/detail/lib/bodyShape'
-import { hostOr } from '@shop-host'
+import { hostOr, shopClient } from '@shop-host'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
 import { NAME_MAX_LENGTH, NAME_MIN_LENGTH, sanitizeNameInput, validateName } from '@shop/names/name'
 import { Chip, ChevronDown, ChevronLeft, OptionMenu, Pager, SearchField, showConfirm, showDialog, showToast, Tabs, type TabItem } from '@hud/design'
@@ -45,7 +45,6 @@ import { CATALOGUE_SORTS, categoriesFor, defaultFilters, pageCount, statusOf, us
 import { useShopFlag } from './flagsQuery'
 import { homeQueries, useActiveCampaign, useCampaignRail, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
 import { campaignArt, campaignContracts, campaignText } from '@shop/model/campaign'
-import { shopClient } from '@shop-host'
 import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
 import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
 import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
@@ -180,6 +179,17 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       setFilters((current) => ({ ...defaultFilters('wearable'), search: current.search }))
       setPage(0)
     }
+  }
+  // Read while the Shop is open, so the catalogue's campaign chip can name it too.
+  const campaignRead = useActiveCampaign(shop.open)
+  const campaign = campaignRead.data ?? null
+  const campaignId = campaign?.id ?? null
+  const campaignScope = campaign != null ? [...campaignContracts(campaign)].sort() : []
+  // A scope belongs to the campaign that set it: once the Shop reads another campaign, or none (reopened after it ended),
+  // the catalogue leaves it. Kept until the campaign is read, so a reopened Shop does not drop it before it knows.
+  if (campaignRead.data !== undefined && filters.contracts.length > 0 && filters.contracts.join() !== campaignScope.join()) {
+    setFilters((f) => ({ ...f, contracts: [] }))
+    setPage(0)
   }
   const [menu, setMenu] = useState<'sort' | 'filters' | null>(null)
   const [selected, setSelected] = useState<CatalogItem | null>(null)
@@ -332,8 +342,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (!shop.open || !isCatalogue(section) || page !== 0 || !flagsKnown || grid.isPlaceholderData || grid.data == null) return
     const previousSearch = reportedSearch.current
     reportedSearch.current = filters.search
+    // A campaign's scope narrows both: its id goes with them, only while the catalogue is in it.
+    const scope = filters.contracts.length > 0 && campaignId != null ? { campaign: campaignId } : {}
     if (filters.search) {
-      if (previousSearch !== filters.search) trackShop('Shop Searched', { result_count: grid.data.total })
+      if (previousSearch !== filters.search) trackShop('Shop Searched', { result_count: grid.data.total, ...scope })
       return
     }
 
@@ -346,17 +358,19 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       status: statusOf(filters),
       smart: filters.smart,
       deals: filters.deals,
-      sort: filters.sort
+      sort: filters.sort,
+      ...scope
     }
     const criteria = JSON.stringify(fields)
     const previous = reportedFilters.current
     reportedFilters.current = { kind: filters.kind, criteria }
     const changed = filters.category !== 'all' || fields.rarities.length > 0 || fields.min_price_credits != null ||
-      fields.max_price_credits != null || filters.status != null || fields.smart || fields.deals || fields.sort !== 'newest'
+      fields.max_price_credits != null || filters.status != null || fields.smart || fields.deals || fields.sort !== 'newest' ||
+      'campaign' in scope
     if (previous?.criteria !== criteria && (changed || previous?.kind === filters.kind)) {
       trackShop('Shop Applied Filter', { filters: fields, result_count: grid.data.total })
     }
-  }, [shop.open, section, page, flagsKnown, grid.isPlaceholderData, grid.data, filters])
+  }, [shop.open, section, page, flagsKnown, grid.isPlaceholderData, grid.data, filters, campaignId])
   // RESALE NAME is the Marketplace's: without it the section stays on UNIQUE NAME and the resale feed is never read.
   const namesTab: ShopNamesTab = marketplaceFlag ? nameTab : 'unique'
   const nameCheck = useNameCheck(nameDraft, shop.open && section === 'names' && namesTab === 'unique')
@@ -396,8 +410,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const outfitReads = useQueries({ queries: (onHome ? (outfits.data ?? []) : []).map((o) => homeQueries.outfitItems(o)) })
   const trending = useTrending({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
   const newest = useNewest({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
-  // Read while the Shop is open, so the catalogue's campaign chip can name it too.
-  const campaign = useActiveCampaign(shop.open).data ?? null
   const campaignRail = useCampaignRail(campaign, creatorSales, onHome && flagsKnown)
   const campaignName = campaign != null ? campaignText(campaign.label, 'en') : ''
   // Escape closes the filters first, as the HUD's other popovers (OptionMenu registers its own).
@@ -749,14 +761,15 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }
   // As on the web Shop, both rows lead to the catalogue as it opens (its items grid, `/items`): on sale and
   // newest first, New's own order. No status is picked for the player, so a search still widens to all.
-  // The campaign's call to action and its row's View All: the catalogue, scoped to the campaign's collections.
-  const campaignScope = campaign != null ? [...campaignContracts(campaign)].sort() : []
+  // The campaign's call to action and its row's View All: the catalogue, scoped to the campaign's collections. A row of
+  // emotes only opens on Emotes, where its items are; any other on Wearables.
+  const campaignSection: Catalogue = campaignRail.data != null && campaignRail.data.length > 0 && campaignRail.data.every((i) => i.category === 'emote') ? 'emotes' : 'wearables'
   const openCampaign = (): void => {
     if (campaignScope.length === 0) return
-    enterSection('wearables')
+    enterSection(campaignSection)
     // The scope opens on its own: a search left in the field would read as filtering it while it does not.
     setDraft('')
-    setFilters({ ...defaultFilters('wearable'), contracts: campaignScope })
+    setFilters({ ...defaultFilters(KIND[campaignSection]), contracts: campaignScope })
   }
   const art = campaign != null ? campaignArt(campaign, 'en') : null
   const image = (hash: string): string => shopClient().campaigns.imageUrl(hash)
@@ -996,7 +1009,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     <ChevronDown size={18} />
                   </Button>
                   {menu === 'filters' && (
-                    <ShopFilters className={styles.menu} filters={{ ...filters, status: statusOf(filters) }} onChange={patch} onClose={() => setMenu(null)} showDeals={creatorSales} showSmart={kind === 'wearable'} />
+                    <ShopFilters className={styles.menu} filters={{ ...filters, status: statusOf(filters) }} onChange={patch} onClose={() => setMenu(null)} showDeals={creatorSales} showSmart={kind === 'wearable'} showStatus={filters.contracts.length === 0} />
                   )}
                 </div>
                 <div className={styles.menuWrap}>
@@ -1281,8 +1294,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
               </>
             ) : (
             <>
-            <div className={styles.chips} role="group" aria-label="Categories">
-              {/* First, so a long row of categories never hides the scope the catalogue is in. */}
+            <div className={styles.chips}>
+              {/* First, so a long row of categories never hides the scope the catalogue is in; not one of them. */}
               {filters.contracts.length > 0 && (
                 <Chip
                   variant="dark"
@@ -1293,16 +1306,18 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   onClear={() => patch({ contracts: [] })}
                 />
               )}
-              {categories.map((c) => (
-                <Chip
-                  key={c.key}
-                  variant="dark"
-                  label={c.label}
-                  icon={c.icon != null ? <MaskIcon src={c.icon} size={26} /> : undefined}
-                  selected={c.key === filters.category}
-                  onClick={() => patch({ category: c.key })}
-                />
-              ))}
+              <div className={styles.categories} role="group" aria-label="Categories">
+                {categories.map((c) => (
+                  <Chip
+                    key={c.key}
+                    variant="dark"
+                    label={c.label}
+                    icon={c.icon != null ? <MaskIcon src={c.icon} size={26} /> : undefined}
+                    selected={c.key === filters.category}
+                    onClick={() => patch({ category: c.key })}
+                  />
+                ))}
+              </div>
             </div>
             {filters.search !== '' && (
               <div className={styles.results}>

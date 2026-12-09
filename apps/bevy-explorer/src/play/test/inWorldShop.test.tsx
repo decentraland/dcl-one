@@ -103,6 +103,16 @@ function serve(routes: Routes): ReturnType<typeof vi.fn> {
   return f
 }
 
+/** `serve`'s answers, with a 503 for every request `down` picks while `outage.on` holds. */
+function withOutage(f: ReturnType<typeof vi.fn>, down: (url: URL) => boolean): { on: boolean } {
+  const outage = { on: true }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+    return outage.on && down(url) ? new Response('', { status: 503 }) : (f as unknown as typeof fetch)(input, init)
+  }))
+  return outage
+}
+
 const calls = (f: ReturnType<typeof vi.fn>, suffix: string): URL[] =>
   f.mock.calls.map(([input]) => new URL(String(input instanceof Request ? input.url : input), location.href)).filter((u) => u.pathname.endsWith(suffix))
 
@@ -148,7 +158,7 @@ function renderShop(over: Partial<InWorldShopProps> = {}) {
         <PopupHost />
       </QueryClientProvider>
     )
-  return { props, rerender, unmount: view.unmount }
+  return { props, rerender, unmount: view.unmount, client }
 }
 
 async function openTab(name: 'Wearables' | 'Emotes' | 'All'): Promise<void> {
@@ -291,6 +301,129 @@ describe('in-world shop campaign', () => {
     await openTab('Wearables')
     expect(screen.queryByRole('button', { name: 'Show the whole Shop, not only JollyDays' })).toBeNull()
   })
+
+  const SCOPE_CHIP = 'Show the whole Shop, not only JollyDays'
+  const openScope = async (): Promise<void> => {
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Explore collection' }, { timeout: 5000 }))
+    await screen.findByRole('button', { name: SCOPE_CHIP })
+  }
+  const lastListing = (f: ReturnType<typeof vi.fn>): URL => calls(f, '/v3/catalog/unified').at(-1)!
+
+  it('opens a campaign whose row is all emotes on Emotes', async () => {
+    const moonwalk = { category: 'emote', name: 'Moonwalk' }
+    const f = serve({
+      campaign: CAMPAIGN,
+      byIds: [catalogueRow({ ...moonwalk, data: { emote: { category: 'dance', loop: false } } })],
+      listings: [[listingRow({ ...moonwalk, wearableCategory: null })]],
+      trending: []
+    })
+    renderShop()
+    await openTab('All')
+    const row = await screen.findByRole('region', { name: 'JollyDays' }, { timeout: 5000 })
+    await within(row).findAllByText('Moonwalk', {}, { timeout: 5000 })
+    await userEvent.click(screen.getByRole('button', { name: 'Explore collection' }))
+    expect(await screen.findByRole('button', { name: SCOPE_CHIP })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Emotes' })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect([lastListing(f).searchParams.get('category'), lastListing(f).searchParams.get('contractAddress')]).toEqual(['emote', CONTRACT]))
+  })
+
+  it('searches inside the scope among what is on sale, with no status to pick', async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], catalogue: [[catalogueRow()]], trending: [] })
+    renderShop()
+    await openScope()
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await waitFor(() => expect([lastListing(f).searchParams.get('search'), lastListing(f).searchParams.get('contractAddress')]).toEqual(['armor', CONTRACT]))
+    // Outside a scope a search reads every status, the catalogue's own feed: inside, never.
+    expect(calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('search'))).toEqual([])
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument()
+    expect(screen.queryByRole('radiogroup', { name: 'Status' })).toBeNull()
+  })
+
+  it("keeps the scope's chip out of the categories", async () => {
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    renderShop()
+    await openScope()
+    const categories = screen.getByRole('group', { name: 'Categories' })
+    expect(within(categories).queryByRole('button', { name: SCOPE_CHIP })).toBeNull()
+    expect(within(categories).getByRole('button', { name: 'All' })).toBeInTheDocument()
+  })
+
+  it('leaves the scope when a scene opens the Shop', async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    const { props, rerender } = renderShop()
+    await openScope()
+    rerender({ shop: { ...props.shop, request: { kind: 'shopRequest', id: 1, section: 'overview' } } })
+    // A search typed on the All home leads into the catalogue with the filters it holds: none of the scope's.
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await waitFor(() => expect(calls(f, '/v3/catalog/items').some((u) => u.searchParams.get('search') === 'armor')).toBe(true))
+    expect(calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('contractAddress'))).toEqual([])
+    expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull()
+  })
+
+  it("leaves the scope on an empty scope's EXPLORE WEARABLES", async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    // Nothing of the campaign's collections is on sale: its row holds its single item, and the scope lists nothing.
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      return url.pathname.endsWith('/v3/catalog/unified') && url.searchParams.has('contractAddress') ? Response.json({ data: [], total: 0 }) : (f as unknown as typeof fetch)(input, init)
+    }))
+    renderShop()
+    await openScope()
+    await userEvent.click(await screen.findByRole('button', { name: 'EXPLORE WEARABLES' }, { timeout: 5000 }))
+    expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull()
+    expect(await findCard()).toBeInTheDocument()
+  })
+
+  it("offers Retry on the campaign's row when it fails, and reads it again", async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    // Both of the row's reads fail: its single items and its collections' sales.
+    const outage = withOutage(f, (u) => (u.pathname.endsWith('/v3/catalog/items') && u.searchParams.has('id')) || (u.pathname.endsWith('/v3/catalog/unified') && u.searchParams.has('contractAddress')))
+    renderShop()
+    await openTab('All')
+    const row = await screen.findByRole('region', { name: 'JollyDays' }, { timeout: 5000 })
+    expect(await within(row).findByRole('alert', {}, { timeout: 5000 })).toHaveTextContent('Couldn’t load these items.')
+    outage.on = false
+    await userEvent.click(within(row).getByRole('button', { name: 'Retry' }))
+    expect(await within(row).findByText('Golden Armor', {}, { timeout: 5000 })).toBeInTheDocument()
+  })
+
+  it('leaves a scope whose campaign has ended or changed its collections once the Shop reads it again', async () => {
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    const { client } = renderShop()
+    await openScope()
+    const other = '0x3333333333333333333333333333333333333333'
+    serve({ campaign: { ...CAMPAIGN, collections: [{ tag: 'jollydays', network: 'matic', contractAddress: other }], updatedAt: 2 }, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    await act(() => client.invalidateQueries({ queryKey: ['shop', 'campaign', 'active'] }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull())
+
+    await openScope()
+    serve({ byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    await act(() => client.invalidateQueries({ queryKey: ['shop', 'campaign', 'active'] }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull())
+    expect(await findCard()).toBeInTheDocument()
+  })
+
+  it('reports the campaign with the filters and searches made inside its scope, and leaving it as a filter', async () => {
+    const track = vi.spyOn(commerce, 'trackShop')
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    renderShop()
+    await openScope()
+    const applied = (): Record<string, unknown>[] =>
+      track.mock.calls.filter(([name]) => name === 'Shop Applied Filter').map(([, props]) => (props as { filters: Record<string, unknown> }).filters)
+    await waitFor(() => expect(applied().at(-1)).toEqual(expect.objectContaining({ campaign: 'jollydays-2026', status: 'on_sale' })))
+
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await waitFor(() => expect(track).toHaveBeenCalledWith('Shop Searched', expect.objectContaining({ campaign: 'jollydays-2026' })))
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: '' } })
+    await waitFor(() => expect(screen.queryByText(/Results for/)).toBeNull())
+
+    const before = applied().length
+    await userEvent.click(screen.getByRole('button', { name: SCOPE_CHIP }))
+    await waitFor(() => expect(applied().length).toBeGreaterThan(before))
+    expect(applied().at(-1)).not.toHaveProperty('campaign')
+  })
 })
 
 describe('in-world shop catalogue query', () => {
@@ -310,6 +443,13 @@ describe('in-world shop catalogue query', () => {
     // The default and the same status picked are one page.
     const key = (f: CatalogueFilters): string => JSON.stringify(shopQueries.catalogue(f, 0, { creatorSales: false }).queryKey)
     expect(key(base)).toBe(key({ ...base, status: 'on_sale' }))
+  })
+
+  it("reads what is on sale inside a campaign's scope, a search or a picked status included, as the web's event page", () => {
+    const scoped = { ...base, contracts: [CONTRACT] }
+    expect(statusOf({ ...scoped, search: 'armor' })).toBe('on_sale')
+    expect(statusOf({ ...scoped, status: 'not_for_sale' })).toBe('on_sale')
+    expect(readsListings({ ...scoped, search: 'armor' }, false)).toBe(true)
   })
 
   it('reads the listings feed for what is on sale (the default) and deals, the catalogue otherwise', () => {

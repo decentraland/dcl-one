@@ -231,11 +231,14 @@
 .shop-chrome *::after { box-sizing: border-box; }
 
 .shop-chrome {
+  /* The holiday lights' depth under the bar, glow included: HolidayLights' HOLIDAY_LIGHTS_HEIGHT_PX, kept equal. */
+  --shop-holiday-band: 44px;
   color: var(--shop-soft-white);
   font-family: var(--shop-sans);
   -webkit-font-smoothing: antialiased;
   background: transparent;
 }
+/* Over the front layer of snow (Snowfall's z-index 35), so no flake crosses the bar. */
 .shop-chrome > .cs__tools {
   display: block;
   padding: 0;
@@ -255,26 +258,26 @@ html [data-site-layout]:has([data-holiday-lights]) {
 }
 
 /* The lights hang from the bar into the page, deeper than most pages' own top padding (28px, 14px on settings, none
-   on your account), so they would sit on its first line. Under them every page starts the string's 44px lower
-   (HolidayLights' height, glow included) and keeps its own spacing below that. A page that opens on art (a campaign's
+   on your account), so they would sit on its first line. Under them every page starts the band lower and keeps its
+   own spacing below that. A page that opens on art (a campaign's
    banner and the overview's hero on a wider screen, an account's banner) keeps its place: there they hang over the
    art. */
 .shop-chrome:has([data-holiday-lights]) > .cs__body:not(:has(.shop-campaign, .shop-overview, .acct-banner)) {
-  padding-top: 44px;
+  padding-top: var(--shop-holiday-band);
 }
 /* A catalogue page (`.shop-page`, always its page's root, and LAND's browser, drawn in its frame) keeps the web Shop's
-   52px under the bar: the band's 44px plus 8px of its own, in place of its 28px. */
+   52px under the bar: the band plus 8px of its own, in place of its 28px. */
 .shop-chrome:has([data-holiday-lights]) > .cs__body:not(:has(.shop-campaign, .shop-overview, .acct-banner)) :is(.shop-page, .shop-lb) {
   padding-top: var(--dcl-space-8);
 }
 /* Up to 768px a campaign's art (the overview's hero, the event's banner) is the phone one, its lettering at the very
-   top, where the bulbs would cut into it. There those pages take the band too, and the overview's hero gives back the
-   16px it tucks under the bar. */
+   top, where the bulbs would cut into it. There those pages take the band too, and the overview's hero, the campaign's
+   or the default one a campaign without art for the locale leaves, gives back the 16px it tucks under the bar. */
 @media (max-width: 768px) {
   .shop-chrome:has([data-holiday-lights]) > .cs__body:has(.shop-overview, .shop-campaign) {
-    padding-top: 44px;
+    padding-top: var(--shop-holiday-band);
   }
-  .shop-chrome:has([data-holiday-lights]) .shop-overview > .shop-overview__campaign {
+  .shop-chrome:has([data-holiday-lights]) .shop-overview > :is(.shop-overview__campaign, .shop-overview__hero) {
     margin-top: 0;
   }
 }

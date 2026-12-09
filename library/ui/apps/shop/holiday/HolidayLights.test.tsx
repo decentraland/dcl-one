@@ -1,8 +1,11 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HolidayLights } from './HolidayLights'
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 describe('when the HolidayLights hang under a bar', () => {
   it('should run a string edge to edge, three bulbs a span, hidden from assistive technology', () => {
@@ -33,5 +36,33 @@ describe('when the HolidayLights hang under a bar', () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(0)
     render(<HolidayLights />)
     expect(screen.getByTestId('holiday-lights').querySelector('svg')).toBeNull()
+  })
+
+  it('should restring itself as its bar resizes, and stop watching once it is gone', () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360)
+    // jsdom has no ResizeObserver: this one hands the test the callback and what it watches.
+    const watched: Element[] = []
+    const disconnect = vi.fn()
+    let report: ResizeObserverCallback = () => {}
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: ResizeObserverCallback) {
+          report = cb
+        }
+        observe(el: Element) {
+          watched.push(el)
+        }
+        disconnect = disconnect
+      }
+    )
+    const { unmount } = render(<HolidayLights />)
+    expect(watched).toEqual([screen.getByTestId('holiday-lights')])
+    expect(screen.getAllByTestId('holiday-bulb')).toHaveLength(9)
+    act(() => report([{ contentRect: { width: 600 } } as ResizeObserverEntry], {} as ResizeObserver))
+    // 600px is five spans.
+    expect(screen.getAllByTestId('holiday-bulb')).toHaveLength(15)
+    unmount()
+    expect(disconnect).toHaveBeenCalledTimes(1)
   })
 })

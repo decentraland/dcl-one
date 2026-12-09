@@ -20,9 +20,9 @@ export async function readActiveCampaign(opts: Opts): Promise<Campaign | null> {
   return body?.data ?? null;
 }
 
-/** The campaign's single items as the catalogue lists them, in the campaign's order. */
-export async function readCampaignItems(campaign: Pick<Campaign, "items">, opts: Opts): Promise<CatalogItem[]> {
-  const ids = campaignItemIds(campaign);
+/** The campaign's single items as the catalogue lists them, in the campaign's order: its first `limit`, or every one. */
+export async function readCampaignItems(campaign: Pick<Campaign, "items">, opts: Opts, limit = Infinity): Promise<CatalogItem[]> {
+  const ids = campaignItemIds(campaign).slice(0, limit);
   return ids.length ? fetchCatalogByIds(ids, opts) : [];
 }
 
@@ -34,7 +34,7 @@ export async function readCampaignItems(campaign: Pick<Campaign, "items">, opts:
 export async function readCampaignRail(campaign: Pick<Campaign, "items" | "collections">, opts: Opts): Promise<CatalogItem[]> {
   const contracts = campaignContracts(campaign);
   const [single, newest] = await Promise.allSettled([
-    readCampaignItems(campaign, opts),
+    readCampaignItems(campaign, opts, CAMPAIGN_RAIL_SIZE),
     contracts.length
       ? fetchShopItems({ first: CAMPAIGN_RAIL_SIZE, sortBy: "newest", listingType: "primary", contractAddresses: contracts }, opts).then((page) => page.items)
       : Promise.resolve([] as CatalogItem[]),

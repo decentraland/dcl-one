@@ -892,6 +892,20 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
         StatusCode::PAYLOAD_TOO_LARGE,
         "past the items body cap: {out}"
     );
+    // A body the client stops sending is not one too large.
+    let cut_short = Body::from_stream(futures::stream::iter([
+        Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"{\"items\":[")),
+        Err(std::io::Error::other("the client went away")),
+    ]));
+    let mut req = Request::builder()
+        .method("PUT")
+        .uri(&items_path)
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in bearer("campaign-token").iter() {
+        req = req.header(k, v);
+    }
+    let resp = app().oneshot(req.body(cut_short).unwrap()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "a body cut short");
     let (status, out) = call(
         app(),
         "PUT",

@@ -9,6 +9,7 @@
   z-index: -1;
 }
 
+/* Under the bar, which the web Shop's frame raises to 40. */
 .canvas[data-depth='front'] {
   z-index: 35;
 }

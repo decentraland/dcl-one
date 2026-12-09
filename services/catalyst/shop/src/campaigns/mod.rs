@@ -334,13 +334,23 @@ pub fn validate_upsert(body: &CampaignUpsert) -> Result<ValidUpsert, ApiError> {
         (None, Some(tab)) => (Localized::en(tab), Some("tabName")),
         (None, None) => (Localized::en(body.name.trim()), Some("name")),
     };
+    // A derived label too long for the tab says how to send a longer one; any other failure of it (a control character)
+    // keeps its own message, under the field that was sent.
+    if let Some(field) = source
+        && label
+            .0
+            .values()
+            .any(|t| t.trim().chars().count() > content::MAX_LABEL_CHARS)
+    {
+        return Err(ApiError::bad_request(format!(
+            "{field} is the tab's English text when no label is sent, so it must be at most {} characters; send a label for a longer {field}",
+            content::MAX_LABEL_CHARS
+        )));
+    }
     let label = content::localized("label", &label, content::MAX_LABEL_CHARS).map_err(|e| {
         ApiError::bad_request(match source {
             None => e,
-            Some(field) => format!(
-                "{field} is the tab's English text when no label is sent, so it must be at most {} characters; send a label for a longer {field}",
-                content::MAX_LABEL_CHARS
-            ),
+            Some(field) => e.replacen("label.en", field, 1),
         })
     })?;
     let theme = body
@@ -613,8 +623,13 @@ async fn admin_body(
 ) -> Result<(String, axum::body::Bytes), Response> {
     let (parts, body) = request.into_parts();
     let actor = admin(state, &parts.headers).await?;
-    let bytes = axum::body::to_bytes(body, limit).await.map_err(|_| {
-        ApiError::http(413, format!("the body is at most {limit} bytes")).into_response()
+    let bytes = axum::body::to_bytes(body, limit).await.map_err(|error| {
+        // Only a body past the cap is too large; one the client stopped sending is not.
+        if error.into_inner().is::<http_body_util::LengthLimitError>() {
+            ApiError::http(413, format!("the body is at most {limit} bytes")).into_response()
+        } else {
+            ApiError::bad_request("the body could not be read").into_response()
+        }
     })?;
     Ok((actor, bytes))
 }
@@ -1266,6 +1281,15 @@ mod tests {
             )
             .is_ok(),
             "a label lets the name be longer"
+        );
+        // A short one with a control character is refused for that, by the field that was sent.
+        assert_eq!(
+            err(json!({ "name": "Bad\u{7}name", "mainTag": "t" })),
+            "name must not hold control characters"
+        );
+        assert_eq!(
+            err(json!({ "name": "Short", "tabName": "Bad\u{7}tab", "mainTag": "t" })),
+            "tabName must not hold control characters"
         );
     }
 

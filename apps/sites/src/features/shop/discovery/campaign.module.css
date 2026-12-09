@@ -16,6 +16,6 @@
 
 @media (max-width: 768px) {
   .single {
-    padding: 0 var(--shop-gutter, 16px);
+    padding: 0 var(--shop-gutter, var(--dcl-space-16));
   }
 }
