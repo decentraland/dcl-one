@@ -878,6 +878,7 @@ pub async fn run_bake(
             .spawn(cmd, crate::shared::generator_work::ChildOutput::Capture)
             .map_err(anyhow::Error::from),
         None => {
+            crate::shared::generator_work::unconfined_env(&mut cmd);
             cmd.env("XDG_DATA_HOME", staging_path.join("xdg/data"))
                 .env("XDG_CACHE_HOME", staging_path.join("xdg/cache"))
                 .env("XDG_CONFIG_HOME", staging_path.join("xdg/config"))
@@ -2241,6 +2242,49 @@ mod tests {
         let harvested = harvest();
         assert_eq!((harvested.kept, harvested.unpublished), (0, 1));
         assert_eq!(published.faults().hash_read_fails.load(SeqCst), 0);
+    }
+
+    /// An unconfined bake gets the kept variables and the job's own, none of the node's
+    /// others: cargo's variables and the test database URL stand in for its secrets.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unconfined_bake_gets_none_of_the_nodes_secrets() {
+        assert!(
+            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+            "cargo sets it"
+        );
+        let dir = tempdir("bake-env");
+        let store = store(&dir);
+        let seen = dir.0.join("env.txt");
+        let script = write_script(
+            &dir.0,
+            "env-impost.sh",
+            &format!("env > '{}'", seen.display()),
+        );
+        let tile = TileKey::new(1, 2, 4).unwrap();
+        // It writes no archive, so the bake fails after the child ran.
+        let _ = run_bake(
+            &test_cfg(&script),
+            &BakeTarget::legacy(store.clone()),
+            tile,
+            &CancellationToken::new(),
+        )
+        .await;
+        let env = std::fs::read_to_string(&seen).unwrap();
+        let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
+        for name in &names {
+            assert!(
+                crate::shared::generator_work::unconfined_inherited(name)
+                    || name.starts_with("XDG_")
+                    // what the shell running the script sets itself
+                    || ["PWD", "OLDPWD", "SHLVL", "_"].contains(name),
+                "{name} reached the bake"
+            );
+        }
+        assert!(names.contains(&"XDG_CACHE_HOME"), "{names:?}");
+        assert!(!names.contains(&"CARGO_MANIFEST_DIR"));
+        assert!(!names.contains(&"CATALYST_TEST_DATABASE_URL"));
+        assert!(!names.contains(&"DATABASE_URL"));
     }
 
     /// The harvest writes verified bytes through the store instead of

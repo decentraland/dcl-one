@@ -280,6 +280,7 @@ pub const CONTENT_SOURCES: &[&str] = &[
     "camera_reel.images.image_hash",
     "camera_reel.images.thumbnail_hash",
     "shop.outfit_thumbnails.blob_cid",
+    "shop.campaign_images.blob_cid",
 ];
 
 /// The columns that keep the item-files tree's copy alive: the upload record its only writer
@@ -414,6 +415,14 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "builder.item_contents.hash",
         "a name an item gives a file: builder.uploaded_contents.hash holds the reference while an \
          item names an uploaded file",
+    ),
+    (
+        "social.profile_image_jobs.entity_id",
+        "the profile a job draws; the worker reads its content.deployments row, never the entity file",
+    ),
+    (
+        "social.profile_image_jobs.avatar_hash",
+        "a digest of the avatar's look, which names no stored bytes",
     ),
     (
         "content.processed_snapshots.hash",
@@ -726,6 +735,10 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     (
         "shop.outfit_thumbnails.hash",
         "the sha256 wire id of the bytes; the blob is the row's blob_cid",
+    ),
+    (
+        "shop.campaign_images.hash",
+        "the sha256 wire id of a campaign image; the blob is the row's blob_cid",
     ),
     (
         "shop.treasury_pending_refill.swap_tx_hash",

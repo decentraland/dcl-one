@@ -28,6 +28,13 @@ per root and keep that limit wherever a pod-local cache remains.
 This record does not enable more than one API replica. The two-pod checks in
 Acceptance run in a separate environment.
 
+Profile pictures are drawn by the separate `catalyst profile-images` worker
+([ADR](2026-12-01-profile-image-worker.md)), which runs as its own deployment
+and scales by its job backlog, outside the API's single replica. It opens the
+blob store from the same `STORAGE_*` settings as `serve`, so its pictures land
+in the content tree `serve` reads. Its render work stays in its own container.
+This record does not confine the worker's renderer; that is a follow-up.
+
 ## Decision
 
 The node uses two top-level path prefixes. Choose the prefix by who needs
@@ -70,7 +77,7 @@ finds the file, who may read it, and what must survive a pod replacement.
 | Imposter bake queue and bake failures | `bake/wanted` and `bake/inflight` markers and `quarantine.json` under `BVIMPOSTERS_STORE_ROOT` | PostgreSQL, `ops.imposter_bakes` | A miss on any replica must reach the baker, and a tile that keeps failing must stay refused after the baker moves. |
 | Incoming entity, world scene and item video uploads | `<STORAGE_ROOT_FOLDER>/tmp/{content-uploads,worlds-uploads,item-videos}`; only `content-uploads` honours `UPLOAD_SPOOL_FOLDER` | `/local/scratch/entity-uploads`, `/local/scratch/world-scene-uploads`, `/local/scratch/item-video-uploads` | A request owns only its incomplete parts. An accepted resumable batch is already in `/shared/content` with its pending receipt before it is acknowledged. |
 | Peer snapshot download in progress | `peer-snapshot.<token>.<seq>.tmp` in the CID's content shard | `/local/scratch/peer-snapshots` | The sync worker verifies and processes this input locally. A failed download can restart from the peer. |
-| Avatar render work, including the renderer's log and its XDG data, cache and config | `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting to `.render-tmp` under `PROFILE_IMAGES_CACHE_DIR` (code default `/var/lib/catalyst/profile-images`) | `/local/scratch/avatar-renders` | The renderer owns its intermediate files. Only the finished image referenced by the profile needs shared storage. |
+| Avatar render work, including the renderer's log and its XDG data, cache and config | In the profile-images worker's container: `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting to `.render-tmp` under `PROFILE_IMAGES_CACHE_DIR` (image `/tmp/profile-images`) | Unchanged: the worker's own container | `serve` runs no renderer and never reads this work. Only the finished pictures, stored in the content tree, outlive a render. |
 | Imposter render work: the staged ZIPs, log and engine XDG directories of one bake | `<BVIMPOSTERS_STORE_ROOT>/tmp/bake-<uuid>` | `IMPOSTER_BAKES_DIR=/local/scratch/imposter-bakes`, one `<uuid>` directory per bake | The baker owns the in-flight render. It publishes a completed archive to `/shared/imposters`. |
 | Pulse handshake replay journal, lock and compaction files | `PULSE_REPLAY_STATE_PATH`: code default `data/pulse-replay.tsv` relative to the working directory, set to `/tmp/pulse-replay.tsv` in Kubernetes | `/local/state/pulse-replay/journal.tsv` and its siblings on the retained claim `comms-pulse-state` | Pulse refuses handshakes signed before it started. The journal covers handshakes signed after a restart within the clock-skew window, which only the previous journal remembers. |
 

@@ -260,7 +260,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         comms::gatekeeper::streaming::backfill_admin_place_keys(&pool).await?;
     }
 
-    let storage = Arc::new(crate::settings::open_storage(&config.node.storage).await?);
+    let storage = Arc::new(crate::settings::open_node_storage(&config.node.storage, &pool).await?);
     if let Some(badges) = crate::config::Config::non_empty(&config.social.badges_assets_dir) {
         crate::settings::refuse_tree_overlap(
             storage.layout(),
@@ -277,8 +277,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
              content tree, which /contents serves to anyone with its hash"
         );
     }
-
-    storage.denylist().bind_authority(pool.clone());
 
     // ONE SyncStatus: the orchestrator writes it, /about and /status read it.
     let sync_status = Arc::new(content::SyncStatus::default());
@@ -1512,6 +1510,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         stage5.scene_host.clone(),
     );
     social.media.spawn_jobs(&jobs);
+    social.profile_images.spawn_jobs(&jobs);
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);
     if presence_badges {
@@ -1625,14 +1624,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                  development only, never a readiness signal"
             );
             worker::serve_unsynced(&config, &sync_status);
-            worker::spawn_startup_repair(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone());
             None
         }
         None => {
             tracing::info!(
                 "SYNC_ENABLED=false: no sync worker; the node reports the sync leader's state from the database, Bootstrapping until one has written it"
             );
-            worker::spawn_startup_repair(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone());
             None
         }
     };
@@ -2111,6 +2110,10 @@ mod shop_cors_mount_tests {
             .unwrap(),
         );
         shop_routes(shop::States {
+            campaign_images: Arc::new(shop::campaigns::images::ImageState {
+                market: market.clone(),
+                storage: outfits.storage.clone(),
+            }),
             market,
             credits,
             economy,

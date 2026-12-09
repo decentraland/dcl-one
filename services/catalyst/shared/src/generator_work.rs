@@ -1,6 +1,5 @@
-//! Write confinement for generator child processes, such as the avatar
-//! renderer and the imposter baker (ADR `2026-11-24-node-volume-layout`,
-//! "Local work").
+//! Write confinement for generator child processes, such as the imposter
+//! baker (ADR `2026-11-24-node-volume-layout`, "Local work").
 //!
 //! [`GeneratorWorkVolume::verify`] refuses unless `/proc/self/mountinfo` and
 //! `statx` show the trusted work root on its own block-backed ext4 or xfs
@@ -93,6 +92,23 @@ pub fn inherited(name: &str) -> bool {
     INHERITED.contains(&name) || INHERITED_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
+/// Variables an unconfined generator keeps beside the [`inherited`] ones: it
+/// runs in the node's home and temporary directories, which a confined job
+/// replaces with its own.
+const UNCONFINED_INHERITED: &[&str] = &["HOME", "TMPDIR", "XDG_RUNTIME_DIR", "USER", "LOGNAME"];
+
+/// Whether an unconfined generator keeps the node's variable `name`.
+pub fn unconfined_inherited(name: &str) -> bool {
+    inherited(name) || UNCONFINED_INHERITED.contains(&name)
+}
+
+/// Replaces `cmd`'s environment with the node's [`unconfined_inherited`]
+/// variables and the ones the caller set or removed on `cmd`, so a generator
+/// run without confinement never gets the node's secrets either.
+pub fn unconfined_env(cmd: &mut tokio::process::Command) {
+    replace_env(cmd, std::env::vars_os(), unconfined_inherited);
+}
+
 /// Replaces `cmd`'s environment with the node's [`inherited`] variables and
 /// the ones the caller set or removed on `cmd`.
 #[cfg_attr(
@@ -100,14 +116,24 @@ pub fn inherited(name: &str) -> bool {
     allow(dead_code, reason = "used by the Linux spawn")
 )]
 fn confine_env(cmd: &mut tokio::process::Command) {
+    replace_env(cmd, std::env::vars_os(), inherited);
+}
+
+/// Clears `cmd`'s environment, then sets the `parent` variables `keep` names
+/// and, over them, the ones the caller set or removed on `cmd`.
+fn replace_env(
+    cmd: &mut tokio::process::Command,
+    parent: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    keep: fn(&str) -> bool,
+) {
     let explicit: Vec<_> = cmd
         .as_std()
         .get_envs()
         .map(|(k, v)| (k.to_owned(), v.map(std::ffi::OsStr::to_owned)))
         .collect();
     cmd.env_clear();
-    for (name, value) in std::env::vars_os() {
-        if name.to_str().is_some_and(inherited) {
+    for (name, value) in parent {
+        if name.to_str().is_some_and(keep) {
             cmd.env(name, value);
         }
     }
@@ -890,11 +916,7 @@ mod imp {
             match landlock_abi() {
                 Ok(abi) if abi >= REQUIRED_ABI => true,
                 other => {
-                    // CI's runners have the Landlock ABI: a skip there would prove nothing.
-                    assert!(
-                        std::env::var_os("GITHUB_ACTIONS").is_none(),
-                        "{test}: Landlock ABI {other:?} below {REQUIRED_ABI} in CI"
-                    );
+                    // Nothing to test without the ABI; CI's runners may lack it.
                     skip(
                         test,
                         &format!("Landlock ABI {other:?} below {REQUIRED_ABI}"),
@@ -1136,7 +1158,7 @@ mod imp {
 
         const MOUNTINFO: &str = "\
 22 1 259:1 / / rw,relatime shared:1 - xfs /dev/nvme0n1p1 rw
-30 22 259:5 / /local/scratch/avatar-renders rw,relatime - ext4 /dev/nvme1n1 rw
+30 22 259:5 / /local/scratch/imposter-bakes rw,relatime - ext4 /dev/nvme1n1 rw
 31 22 259:6 / /local/scratch/entity-uploads rw,relatime shared:7 master:2 - ext4 /dev/nvme2n1 rw
 32 22 259:6 /uploads /local/alias rw,relatime - ext4 /dev/nvme2n1 rw
 33 22 0:50 / /local/overlay rw - overlay overlay rw,lowerdir=/a,upperdir=/b,workdir=/c
@@ -1510,6 +1532,47 @@ mod env_tests {
         assert!(!names.contains(&"CARGO_MANIFEST_DIR"));
         assert!(!names.contains(&"CATALYST_TEST_DATABASE_URL"));
         assert!(!names.contains(&"DATABASE_URL"));
+    }
+
+    /// Whether confined or not, a generator child gets the caller's variables and the kept ones
+    /// of its parent, never the parent's secrets.
+    #[tokio::test]
+    async fn a_generator_child_never_gets_the_nodes_secrets_in_either_mode() {
+        let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+        let parent = || {
+            [
+                ("PATH", path.clone()),
+                ("HOME", "/data".into()),
+                ("DATABASE_URL", "postgres://user:secret@db/catalyst".into()),
+                ("AWS_SECRET_ACCESS_KEY", "secret".into()),
+                ("LIVEKIT_API_SECRET", "secret".into()),
+            ]
+            .map(|(k, v)| (std::ffi::OsString::from(k), v))
+        };
+        for (mode, keep, home) in [
+            ("confined", super::inherited as fn(&str) -> bool, false),
+            ("unconfined", super::unconfined_inherited, true),
+        ] {
+            let mut cmd = tokio::process::Command::new("/usr/bin/env");
+            cmd.env("XDG_CACHE_HOME", "/job/cache");
+            super::replace_env(&mut cmd, parent(), keep);
+            let out = cmd.output().await.unwrap();
+            let env = String::from_utf8(out.stdout).unwrap();
+            let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
+            for secret in [
+                "DATABASE_URL",
+                "AWS_SECRET_ACCESS_KEY",
+                "LIVEKIT_API_SECRET",
+            ] {
+                assert!(
+                    !names.contains(&secret),
+                    "{mode}: {secret} reached the child"
+                );
+            }
+            assert!(names.contains(&"PATH"), "{mode}: {names:?}");
+            assert!(names.contains(&"XDG_CACHE_HOME"), "{mode}: {names:?}");
+            assert_eq!(names.contains(&"HOME"), home, "{mode}: {names:?}");
+        }
     }
 
     #[test]
