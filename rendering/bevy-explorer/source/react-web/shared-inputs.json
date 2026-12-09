@@ -18628,7 +18628,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopHome.tsx",
-      "sha256": "d4637e43eb41611c72b4a520ef3722667212146c6a2cf079a2675f6b35bbc75b"
+      "sha256": "28ccc4a556c96bf6a28b639a105db8e3cffc289eb036e2251589d15a1afa1dd9"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.module.css",
@@ -20372,11 +20372,11 @@
     },
     {
       "path": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
-      "sha256": "4853f49b3f3248d8983e8b062a7c6f16d30601330f45d2d0109ad4e52905b742"
+      "sha256": "20e0159cd372a863299d4f8817c370deba179558c2dc32fe28b382c77381cfc9"
     },
     {
       "path": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
-      "sha256": "b4482c812597332ccfb11e6fcfaeaccc369c89159e205c458b84d937d06e4789"
+      "sha256": "3a39899e49439f6aa38e984da860d4e77d20678a5ddebec580f0364edc20ca78"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
@@ -76988,6 +76988,21 @@
     {
       "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "to": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
