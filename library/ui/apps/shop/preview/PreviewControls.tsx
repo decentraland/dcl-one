@@ -109,9 +109,13 @@ export function PreviewSurface({
   // The 3D preview loading under its thumbnail: the picture a size smaller with a spinner under it, and the preview
   // itself hidden (ItemPreview.module.css) until it has drawn, so its own loader and stand-in avatar never show through.
   const pending = overlay && status === 'loading' && !!thumbnail
+  // Hidden while it loads, the preview is inert too: the keyboard and the pointer pass it by until it has drawn.
+  const hidden = overlay && status === 'loading'
   return (
     <div className={`shop-preview ${styles.root}`} data-status={status} data-renderer={renderer} data-overlay={overlay || undefined}>
-      {children}
+      <div className={styles.stage} inert={hidden || undefined} data-testid="preview-stage">
+        {children}
+      </div>
       {thumbnail && (
         <img
           className={styles.thumb}

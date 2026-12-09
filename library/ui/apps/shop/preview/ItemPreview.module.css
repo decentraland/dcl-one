@@ -57,12 +57,18 @@
   font-size: var(--dcl-font-size-body-sm);
   line-height: 1.5;
 }
-/* The preview stays hidden until it has drawn (the thumbnail stands in), then fades in over it. */
+/* The preview's own element, laid out as if it were the root's child. */
+.stage {
+  display: contents;
+}
+/* The preview stays hidden until it has drawn (the thumbnail stands in), then fades in over it. Hidden at once when it
+   loads again (a new scene in the same frame), so what it drew before never shows through the thumbnail. */
 .root[data-overlay] :is(iframe, canvas) {
   transition: opacity 0.3s ease;
 }
 .root[data-overlay][data-status='loading'] :is(iframe, canvas) {
   opacity: 0;
+  transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .root[data-overlay] :is(iframe, canvas) {

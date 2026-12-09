@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 // The item preview on the web: the wearable-preview iframe decentraland.org's Shop embeds, mounted once with its final
 // avatar and renderer, told later changes in place, and trusted only for messages its own frame sends.
 
@@ -112,11 +114,22 @@ describe("what the iframe mounts with", () => {
     const pending = screen.getByTestId("preview-pending");
     expect(pending.getAttribute("role")).toBe("status");
     expect(pending.textContent).toBe("Loading 3D preview…");
+    // hidden, the preview is inert: Tab and the pointer pass it by; the status line stays outside it
+    expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(true);
+    expect(screen.getByTestId("preview-stage").contains(pending)).toBe(false);
 
     fromPreview({ type: "load", payload: { renderer: "unity" } });
     expect(surface.getAttribute("data-status")).toBe("ready");
     expect(screen.queryByTestId("preview-pending")).toBeNull();
     expect(thumb()).toBeNull();
+    expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(false);
+  });
+
+  test("the preview is hidden at once when it loads again, and fades in only as it is revealed", () => {
+    // jsdom applies no CSS modules: the rules are read from the stylesheet
+    const css = readFileSync(join(process.cwd(), "../../library/ui/apps/shop/preview/ItemPreview.module.css"), "utf8");
+    expect(css).toMatch(/\.root\[data-overlay\]\[data-status='loading'\] :is\(iframe, canvas\) \{\s*opacity: 0;\s*transition: none;\s*\}/);
+    expect(css).toMatch(/\.root\[data-overlay\] :is\(iframe, canvas\) \{\s*transition: opacity 0\.3s ease;\s*\}/);
   });
 
   test("the thumbnail alone, before the preview is mounted, has no spinner", () => {
@@ -358,10 +371,14 @@ describe("talking to the iframe", () => {
     expect(origin).toBe(PREVIEW);
     expect(message).toMatchObject({ type: "update", payload: { options: { type: "wearable", urns: [URN] } } });
     expect((message as { payload: { options: { profile?: string } } }).payload.options.profile).toBeUndefined();
-    // The thumbnail covers the reload until the preview says it has drawn again.
+    // The thumbnail covers the reload until the preview says it has drawn again; the frame, which drew the avatar, is
+    // hidden and inert again meanwhile.
     expect(thumb()).not.toBeNull();
+    expect(frame()!.closest(".shop-preview")!.getAttribute("data-status")).toBe("loading");
+    expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(true);
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
     expect(thumb()).toBeNull();
+    expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(false);
   });
 
   test("over Babylon an emote's play button asks the preview's controller to play it again", () => {

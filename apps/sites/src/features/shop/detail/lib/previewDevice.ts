@@ -19,8 +19,10 @@ function storedLink(): number | undefined {
     const raw = sessionStorage.getItem(SESSION_KEY);
     if (!raw) return undefined;
     const { mbps, at } = JSON.parse(raw) as { mbps?: unknown; at?: unknown };
-    if (typeof mbps !== "number" || !Number.isFinite(mbps) || typeof at !== "number") return undefined;
-    return Date.now() - at <= LINK_READING_TTL_MS ? mbps : undefined;
+    if (typeof mbps !== "number" || !Number.isFinite(mbps) || mbps <= 0 || typeof at !== "number") return undefined;
+    // a clock set back since makes the reading look younger than it is: one from the future is not kept either
+    const age = Date.now() - at;
+    return age >= 0 && age <= LINK_READING_TTL_MS ? mbps : undefined;
   } catch {
     return undefined;
   }
@@ -28,8 +30,9 @@ function storedLink(): number | undefined {
 
 function measuredLink(): Promise<number | null> {
   link ??= measureDownlinkMbps().then((mbps) => {
-    // a probe that failed or timed out says nothing worth keeping: the next page load measures again
-    if (mbps !== null) {
+    // only a measurement is kept: a probe that failed (null) or timed out (0, which this page load still reads as a
+    // slow link) says nothing about the next one, which measures again
+    if (mbps !== null && Number.isFinite(mbps) && mbps > 0) {
       try {
         sessionStorage.setItem(SESSION_KEY, JSON.stringify({ mbps, at: Date.now() }));
       } catch {

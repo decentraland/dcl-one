@@ -128,6 +128,37 @@ describe("decidePreviewDevice", () => {
       expect(JSON.parse(sessionStorage.getItem("shop-preview-link-mbps")!).mbps).toBe(4);
     });
 
+    it("keeps no timed-out probe: this page load reads it as a slow link, the next one measures again", async () => {
+      // the probe answers 0 when its 2 s run out (connection-speed.ts)
+      probe.measure.mockResolvedValueOnce(0);
+      const first = decide();
+      await vi.waitFor(() => expect(first.seen).toEqual([{ renderer: "lite", reason: "slow-connection" }]));
+      expect(sessionStorage.getItem("shop-preview-link-mbps")).toBeNull();
+      resetPageReadingOnly();
+      probe.measure.mockResolvedValueOnce(80);
+      const second = decide();
+      await vi.waitFor(() => expect(second.seen).toEqual([{ renderer: "full", reason: "connection-ok" }]));
+      expect(probe.measure).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps a slow but real measurement for the tab", async () => {
+      probe.measure.mockResolvedValue(4);
+      const first = decide();
+      await vi.waitFor(() => expect(first.seen).toHaveLength(1));
+      resetPageReadingOnly();
+      expect(decide().seen).toEqual([{ renderer: "lite", reason: "slow-connection" }]);
+      expect(probe.measure).toHaveBeenCalledOnce();
+    });
+
+    it("measures again for a reading stamped in the future (a clock set back)", async () => {
+      sessionStorage.setItem("shop-preview-link-mbps", JSON.stringify({ mbps: 80, at: Date.now() + 60_000 }));
+      probe.measure.mockResolvedValue(80);
+      const { seen } = decide();
+      expect(seen).toEqual([]);
+      await vi.waitFor(() => expect(seen).toHaveLength(1));
+      expect(probe.measure).toHaveBeenCalledOnce();
+    });
+
     it("drops the answer for a caller that is gone", async () => {
       let answer: (mbps: number) => void = () => {};
       probe.measure.mockReturnValue(new Promise((resolve) => (answer = resolve)));
