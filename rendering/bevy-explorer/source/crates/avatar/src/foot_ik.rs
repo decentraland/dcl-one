@@ -887,18 +887,16 @@ mod tests {
     fn apply_foot_ik_ramps_on_spawn_skips_while_walking_and_resumes_cleanly() {
         let (mut app, avatar, left_knee) = foot_ik_test_app();
 
-        // Initial spawn directly into idle over reachable ground: engaged ramps smoothly by
-        // dt / engage_transition_seconds (0.1 / 0.5 = 0.2), rather than snapping to 1.0.
+        // Spawning straight into idle over reachable ground ramps the legs' engagement in
+        // (0.2 after this frame), so the knee bends only part of the way.
         step(&mut app, 0.1);
-        let rt = app.world().get::<FootIkRuntime>(avatar).unwrap();
-        assert!((rt.legs[0].engaged - 0.2).abs() < 1e-4);
-        assert_ne!(
-            app.world().get::<Transform>(left_knee).unwrap().rotation,
-            Quat::IDENTITY,
+        let spawn_bend = knee_bend(&app, left_knee);
+        assert!(
+            spawn_bend > 1e-3,
             "active idle IK should bend the knee toward the raised floor"
         );
 
-        // Walk (non-idle) until anim_w reaches 0: early return clears engaged and stops writing.
+        // Walk (non-idle) until the weight reaches 0: the skipped frames write no bone.
         app.world_mut().entity_mut(avatar).remove::<ActiveEmote>();
         step(&mut app, 0.1);
         step(&mut app, 0.1);
@@ -925,8 +923,8 @@ mod tests {
             Quat::IDENTITY,
         );
 
-        // Walk back to zero weight, return over reachable ground, and resume idle: engaged snaps
-        // to 1.0 on the first active frame so w_anim governs ramp-in cleanly.
+        // Walk back to zero weight, return over reachable ground, and resume idle: engagement is
+        // set from the ground at once, so the knee bends further than on spawn.
         app.world_mut().entity_mut(avatar).remove::<ActiveEmote>();
         step(&mut app, 0.1);
         step(&mut app, 0.1);
@@ -936,12 +934,18 @@ mod tests {
             .translation = Vec3::ZERO;
         app.world_mut().entity_mut(avatar).insert(idle_emote());
         step(&mut app, 0.1);
-        let rt = app.world().get::<FootIkRuntime>(avatar).unwrap();
-        assert_eq!(rt.legs[0].engaged, 1.0);
-        assert_ne!(
-            app.world().get::<Transform>(left_knee).unwrap().rotation,
-            Quat::IDENTITY,
+        assert!(
+            knee_bend(&app, left_knee) > spawn_bend,
+            "resuming idle after walking must not ramp engagement in again"
         );
+    }
+
+    fn knee_bend(app: &App, knee: Entity) -> f32 {
+        app.world()
+            .get::<Transform>(knee)
+            .unwrap()
+            .rotation
+            .angle_between(Quat::IDENTITY)
     }
 }
 

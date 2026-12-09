@@ -13,7 +13,6 @@ use scene_runner::{
 };
 
 use super::{tests::idle_emote, *};
-use crate::AvatarProcessed;
 
 /// A floor of 30 tiles of 10 m, 6 by 5, with its top at y = 0.15 so the idle IK bends the legs.
 fn spawn_floor(world: &mut World) {
@@ -58,7 +57,6 @@ fn spawn_avatar(world: &mut World, at: Vec3, idle: bool) -> Entity {
     let avatar = world
         .spawn((
             AvatarShape(Default::default()),
-            AvatarProcessed,
             Transform::from_translation(at),
             GlobalTransform::from_translation(at),
         ))
