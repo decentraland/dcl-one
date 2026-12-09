@@ -271,15 +271,22 @@ pub(super) async fn check_world_access(
                 ));
             };
             let mut error = None;
+            // The previous answer's check, held until its re-ask is sent: the HUD keeps the same
+            // prompt from the answer to its refusal, and closes it once a check ends without one.
+            let mut checking: Option<oneshot::Sender<()>> = None;
             loop {
                 let (answer, answered) = oneshot::channel();
+                let (check, checked) = oneshot::channel();
                 let prompt = WorldPasswordPrompt {
                     world: world.to_owned(),
                     error: error.take(),
                     link,
                     answer,
+                    checked,
                 };
-                let password = match prompter.0.send(prompt) {
+                let sent = prompter.0.send(prompt);
+                drop(checking.take());
+                let password = match sent {
                     Ok(()) => tokio::select! {
                         answer = answered => answer.ok().flatten(),
                         // drops the prompt unanswered, which withdraws it from the HUD
@@ -292,7 +299,13 @@ pub(super) async fn check_world_access(
                         "this world needs a password to enter".to_owned(),
                     ));
                 };
-                match validate_password(realm, world, &password, wallet, client).await {
+                checking = Some(check);
+                // a superseded change re-asks nothing: its re-ask would displace the newer prompt
+                let checked = tokio::select! {
+                    checked = validate_password(realm, world, &password, wallet, client) => checked,
+                    refusal = superseded.wait() => return Err(RealmChangeError::Refused(refusal)),
+                };
+                match checked {
                     Ok(()) => return Ok(Some(password)),
                     Err(e) => error = Some(e),
                 }

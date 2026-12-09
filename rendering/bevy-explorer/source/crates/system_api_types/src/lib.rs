@@ -941,7 +941,8 @@ pub struct WorldPasswordRequest {
 pub enum WorldAccessEvent {
     #[serde(rename = "passwordRequest")]
     PasswordRequest(WorldPasswordRequest),
-    /// The prompt no longer needs an answer: the realm change it was for is over
+    /// The prompt no longer needs an answer: the realm change it was for is over, or its answer
+    /// was accepted
     #[serde(rename = "cancelled")]
     Cancelled,
     /// The latest realm change into a world was refused

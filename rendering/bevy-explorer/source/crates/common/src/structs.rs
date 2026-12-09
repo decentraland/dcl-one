@@ -3568,6 +3568,9 @@ pub struct WorldPasswordPrompt {
     /// go back to, so the HUD offers other destinations rather than Cancel.
     pub link: bool,
     pub answer: tokio::sync::oneshot::Sender<Option<String>>,
+    /// Closes once this prompt's answer is no longer being checked: accepted, or refused after the
+    /// re-ask that carries the reason was sent, or the realm change is over. Never sent on.
+    pub checked: tokio::sync::oneshot::Receiver<()>,
 }
 
 /// Where world password prompts go, installed by whatever shows them (the system bridge). Without
