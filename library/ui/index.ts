@@ -39,6 +39,13 @@ export type { SiteLayoutProps } from './components/AppChrome/SiteLayout'
 
 export { Button } from './components/Button/Button'
 export type { ButtonProps } from './components/Button/Button'
+export { ButtonSplit } from './components/ButtonSplit/ButtonSplit'
+export type {
+  ButtonSplitPart,
+  ButtonSplitProps,
+  ButtonSplitSize,
+  ButtonSplitVariant
+} from './components/ButtonSplit/ButtonSplit'
 
 export * from './components/AnimatedBackground/AnimatedBackground'
 export { FRAGMENT_SHADER, VERTEX_SHADER } from './components/AnimatedBackground/shaders'
@@ -195,6 +202,8 @@ export { PaginationDots } from './components/PaginationDots/PaginationDots'
 export type { PaginationDotsProps } from './components/PaginationDots/PaginationDots'
 export { Panel } from './components/Panel/Panel'
 export type { PanelProps } from './components/Panel/Panel'
+export { PriceRange } from './components/PriceRange/PriceRange'
+export type { PriceRangeProps } from './components/PriceRange/PriceRange'
 export { RailButton } from './components/RailButton/RailButton'
 export type { RailButtonProps } from './components/RailButton/RailButton'
 export { RangeSlider } from './components/RangeSlider/RangeSlider'

@@ -66,10 +66,12 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
     setDraft(query.search);
   }
   const [filtersOpen, setFiltersOpen] = useState(false);
-  // Each answer carries the search it answers: the hook keeps the last answer while the next loads or fails.
+  // Each answer carries the search it answers, page and all, and that search on any page: the hook keeps the last
+  // answer while the next loads or fails, and a page turn is told from a new search by the second.
   const key = nameResaleQueryToSearch(query);
+  const search = nameResaleQueryToSearch({ ...query, page: 1 });
   const results = useResource(
-    async (signal) => ({ key, page: await fetchNameResales(query, { client: client ?? shopClient(), signal }) }),
+    async (signal) => ({ key, search, page: await fetchNameResales(query, { client: client ?? shopClient(), signal }) }),
     [key, client],
   );
 
@@ -86,16 +88,19 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
   // Only this search's results are ever shown. While another search's are kept (a new search loading, or Try again
   // after one failed), skeletons take their place, as Items does: as many as cards were showing, so the grid keeps its
   // height, and 15 on a first load.
-  const shown = results.data?.key === key ? results.data.page : null;
-  const replaced = shown ? null : (results.data?.page ?? null);
+  const current = results.data?.key === key;
+  const shown = current ? (results.data?.page ?? null) : null;
+  const replaced = current ? null : (results.data?.page ?? null);
   const skeletonCount = replaced ? Math.max(replaced.results.length, 1) : 15;
   const total = shown?.total ?? 0;
   // Ready, but for another search, counts as loading: the render right after the URL changes, before the next request
   // starts, draws skeletons rather than an empty grid and a zero count.
-  const loading = !shown && results.status !== "error";
-  // The pager stays through a load that replaces cards, counted from what was showing, at one place in the tree: a
-  // page button keeps focus and the bar below the grid doesn't jump.
-  const paged = shown ?? (loading ? replaced : null);
+  const loading = !current && results.status !== "error";
+  // A page turn keeps the pager while the next page loads, counted from the page showing, at one place in the tree: a
+  // page button keeps focus and the bar below the grid doesn't jump. A new search or filter draws none until its own
+  // answer, whose count can be smaller: a page picked from the old count would land past its end. An error draws none.
+  const turning = loading && results.data?.search === search;
+  const paged = results.status === "error" ? null : (shown ?? (turning ? replaced : null));
   const pages = Math.max(1, Math.ceil((paged?.total ?? 0) / NAMES_PAGE_SIZE), query.page);
 
   const chips: FilterChip[] = [];

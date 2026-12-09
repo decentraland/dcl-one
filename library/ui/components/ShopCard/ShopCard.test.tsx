@@ -723,4 +723,15 @@ describe('ShopDiscountBadge', () => {
       expect(badge).toHaveClass('beside-rarity')
     })
   })
+
+  describe('when given a test id', () => {
+    beforeEach(() => {
+      render(<ShopDiscountBadge label="-10%" testId="sale" />)
+    })
+
+    it('should put it on the badge, which defaults to the small size', () => {
+      expect(screen.getByTestId('sale')).toHaveTextContent('🔥-10%')
+      expect(screen.getByTestId('sale')).toHaveAttribute('data-size', 'sm')
+    })
+  })
 })

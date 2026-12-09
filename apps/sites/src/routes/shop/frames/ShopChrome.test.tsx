@@ -139,6 +139,15 @@ describe("the Shop frame", () => {
     expect(within(subnav).getByTestId("search")).toBeTruthy();
   });
 
+  it("draws Buy Credits as the design system's credits button, which the router follows without reloading the page", async () => {
+    await chrome("/shop/overview");
+    const buy = within(screen.getAllByTestId("subnav")[0]!).getByRole("link", { name: /buy credits/i });
+    expect(buy.querySelector("svg")).not.toBeNull();
+    // A handled click cancels the browser's own navigation: the router changes the page instead.
+    expect(fireEvent.click(buy)).toBe(false);
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/credits"));
+  });
+
   it("keeps the Shop tools and skip target when the host supplies its own header", async () => {
     await chrome("/shop/overview");
 
