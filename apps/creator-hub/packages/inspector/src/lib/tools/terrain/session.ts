@@ -593,8 +593,14 @@ export async function startTerrainSession(
   let effectiveEdges: Float32Array | null = null;
   const effectivePending = new Map<string, Coords>();
 
-  /** Note parcels whose heights, paint, flags, tint or grass the session changed. */
-  const touch = (parcels: Iterable<Coords>) => {
+  /** Counts changes to the field, so work read from it knows when it is stale. */
+  let fieldVersion = 0;
+  /**
+   * Note parcels whose heights, paint, flags, tint or grass the session changed; `changed`
+   * false only sends parcels already noted to the engine again.
+   */
+  const touch = (parcels: Iterable<Coords>, changed = true) => {
+    if (changed) fieldVersion++;
     for (const parcel of parcels) {
       const key = parcelKey(parcel);
       enginePending.set(key, parcel);
@@ -603,6 +609,7 @@ export async function startTerrainSession(
   };
   /** Note a change across the whole field. */
   const touchAll = () => {
+    fieldVersion++;
     engineField = null;
     effective = null;
   };
@@ -771,10 +778,32 @@ export async function startTerrainSession(
   let strokeMasks: StrokeMask | null = null;
   /** Where water lies as the stroke found it, for models that avoid it; worked out on demand. */
   let strokeWet: WaterProbe | null = null;
-  const strokeWater = (): WaterProbe => {
-    if (strokeWet) return strokeWet;
-    if (!field || settings.water.length === 0) return (strokeWet = noWater);
-    return (strokeWet = waterProbe(bakedNow(), settings.water));
+  /** The last probe worked out, kept while the field and the water stay as they were. */
+  let wetCache: { version: number; water: unknown; field: unknown; probe: WaterProbe } | null =
+    null;
+  const currentWater = (): WaterProbe => {
+    if (!field || settings.water.length === 0) return noWater;
+    if (
+      wetCache?.version === fieldVersion &&
+      wetCache.water === settings.water &&
+      wetCache.field === field
+    ) {
+      return wetCache.probe;
+    }
+    // Probing the whole field takes tens of milliseconds: worked out once, not each stroke.
+    const probe = waterProbe(bakedNow(), settings.water);
+    wetCache = { version: fieldVersion, water: settings.water, field, probe };
+    return probe;
+  };
+  const strokeWater = (): WaterProbe => (strokeWet ??= currentWater());
+  let wetWarm: ReturnType<typeof setTimeout> | null = null;
+  /** Work the probe out while the scatter brush hovers, so the first dab does not wait. */
+  const warmWater = () => {
+    if (wetWarm || stroking || state.mode !== 'scatter') return;
+    wetWarm = setTimeout(() => {
+      wetWarm = null;
+      if (!disposed && !stroking) currentWater();
+    }, 0);
   };
   /** Where the stroke last pressed its stamp, and the height under its start. */
   let lastStamp: { x: number; z: number } | null = null;
@@ -1035,6 +1064,7 @@ export async function startTerrainSession(
   const showLiveScatter = (pairs: Iterable<{ parcel: Coords; index: number }>) => {
     const surface = ctx.surface;
     if (!field || !surface?.setInstances) return;
+    const started = perfNow();
     const ground = bakedNow();
     const water = strokeWater();
     for (const { parcel, index } of pairs) {
@@ -1063,6 +1093,7 @@ export async function startTerrainSession(
       }
       surface.setInstances(live.id, { src: model.src, instances });
     }
+    perfMeasure('scatter-live', started);
   };
 
   /** Keep the brush's models loaded in the viewport, so a first dab draws at once. */
@@ -1590,7 +1621,7 @@ export async function startTerrainSession(
     const ground = what.ground ?? true;
     const kept = parcels.filter(p => chunks.has(parcelKey(p)));
     if (ground) quantizeParcels(live, kept);
-    touch(kept);
+    touch(kept, ground);
     const scattered =
       (what.scatter ?? true) && kept.some(p => (scatterCopies.get(parcelKey(p))?.length ?? 0) > 0);
     const bake = ask({
@@ -2259,7 +2290,10 @@ export async function startTerrainSession(
       }
       lastApplied = { x: hit.x, z: hit.z };
       const list = [...changed.values()];
-      touch(list);
+      // Placing or erasing copies leaves the field as it was.
+      const copiesOnly =
+        strokeMode === 'scatter' && state.brush.scatterMode !== 'grass' && !strokeLocks;
+      touch(list, !copiesOnly);
       for (const parcel of list) strokeDirty.set(parcelKey(parcel), parcel);
       if (strokeLocks || (strokeMode === 'scatter' && state.brush.scatterMode === 'grass')) {
         // Neither changes the ground's look; the grass appears when the stroke is saved.
@@ -2497,6 +2531,7 @@ export async function startTerrainSession(
       if (!same) setState({ readout });
     }
     drawCursor();
+    if (event.phase === 'move') warmWater();
     if (state.mode === 'generate' || state.generating) return;
     if (event.phase === 'down' && event.button === 0 && point) {
       if (state.hint) setState({ hint: null });
@@ -3489,6 +3524,7 @@ export async function startTerrainSession(
       disposed = true;
       engine.dispose();
       if (countsTimer) clearTimeout(countsTimer);
+      if (wetWarm) clearTimeout(wetWarm);
       stroking = false;
       cancelAnimationFrame(frame);
       unsubscribePointer?.();

@@ -197,6 +197,9 @@ const DEG = Math.PI / 180;
  */
 const OTHER_MODEL_CLEARANCE = 0.3;
 
+/** Tries a dab makes at least, whatever the density. */
+const MIN_DAB_TRIES = 12;
+
 /** How many copies one dab of the mix holds at most inside its circle. */
 export function scatterTarget(radius: number, strength: number, mix: ScatterPick[]): number {
   if (mix.length === 0) return 0;
@@ -233,7 +236,9 @@ export function scatterDab(
   const density = mixed * Math.max(0.05, strength);
   const spacing = Math.sqrt(DENSITY_AREA / density) * MIN_SPACING;
   const area = Math.PI * radius * radius;
-  const tries = Math.max(1, Math.ceil((area / DENSITY_AREA) * density * 2));
+  // A sparse model gets only a couple of tries a dab: give it enough that a held brush places
+  // its first copy at once instead of a few dabs later.
+  const tries = Math.max(MIN_DAB_TRIES, Math.ceil((area / DENSITY_AREA) * density * 2));
   const brushModels = new Set(mix.map(p => p.index));
   const widest = Math.max(...mix.map(p => p.reach * p.model.scaleMax));
   const nearby = copiesNear(field, copies, center, radius + Math.max(spacing, widest * 2));

@@ -124,6 +124,28 @@ describe('scatter', () => {
     ).toHaveLength(0);
   });
 
+  it('places a sparse model on the first dab, even where half the circle is refused', () => {
+    const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
+    const tree = { ...bush, id: 'tree', density: 0.05 };
+    const mix = [{ index: 0, model: tree, reach: 0 }];
+    const everyOtherMetre = (x: number, z: number) => (Math.floor(x) + Math.floor(z)) % 2 === 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const copies: ScatterCopies = new Map();
+      const dab = scatterDab(
+        field,
+        copies,
+        { x: 8, z: 8 },
+        4,
+        1,
+        mix,
+        randomSource(seed),
+        everyOtherMetre,
+        1,
+      );
+      expect(dab.placed).toBe(1);
+    }
+  });
+
   it('fills under copies of another model, keeping clear of their trunks', () => {
     const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
     const tree = { model: 1, x: 8, z: 8, turn: 0, tilt: 0, tiltDir: 0, scale: 1 };
