@@ -224,6 +224,13 @@ export type {
   MarkAsFavoriteSize,
   MarkAsFavoriteViewport
 } from './components/MarkAsFavorite/MarkAsFavorite'
+export { FavoriteCounter } from './components/FavoriteCounter/FavoriteCounter'
+export type {
+  FavoriteCounterCount,
+  FavoriteCounterProps,
+  FavoriteCounterSize,
+  FavoriteCounterTheme
+} from './components/FavoriteCounter/FavoriteCounter'
 export { Tag } from './components/Tag/Tag'
 export type { TagProps, TagTone, TagVariant } from './components/Tag/Tag'
 export { TextArrow } from './components/TextArrow/TextArrow'

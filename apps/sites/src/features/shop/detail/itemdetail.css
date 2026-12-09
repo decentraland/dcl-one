@@ -88,9 +88,6 @@
   flex: none;
   display: inline-flex;
 }
-.shop-pdp .shop-detail__preview > .shop-fav-wrap {
-  display: none;
-}
 .shop-fav__error {
   position: absolute;
   top: calc(100% + 6px);
@@ -193,75 +190,9 @@
   align-self: flex-start;
 }
 
-/* The pill holds the heart button and, from one save up, the count button: each fills its half, so the whole pill
-   stays clickable and the gap and paddings are theirs. At zero the count sits inside the heart, which saves. */
-.shop-pdp .shop-fav {
-  flex: none;
-  min-width: 40px;
-  height: 40px;
-  padding: 0;
-  border: 0;
-  border-radius: 50px;
-  background: rgba(255, 255, 255, 0.16);
-  display: inline-flex;
-  align-items: stretch;
-  justify-content: center;
-  color: var(--pdp-soft);
-  font: inherit;
-  transition: color 0.12s ease, background 0.12s ease;
-}
-.shop-pdp .shop-fav__heart,
-.shop-pdp button.shop-fav__count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 50px;
-  background: none;
-  font-family: inherit;
-  cursor: pointer;
-}
-/* The heart takes the pill's colour (red once saved); the count keeps .shop-fav__count's own size, weight and colour. */
-.shop-pdp .shop-fav__heart {
-  min-width: 40px;
-  color: inherit;
-  font: inherit;
-}
-.shop-pdp .shop-fav[data-count="0"] .shop-fav__heart {
-  padding: 0 14px 0 12px;
-}
-.shop-pdp .shop-fav[data-count]:not([data-count="0"]) .shop-fav__heart {
-  min-width: 0;
-  padding: 0 3px 0 12px;
-}
-.shop-pdp button.shop-fav__count {
-  padding: 0 14px 0 3px;
-}
-.shop-pdp .shop-fav:hover:not([data-busy]) {
-  background: rgba(255, 255, 255, 0.28);
-}
-.shop-pdp .shop-fav__heart:disabled {
-  cursor: default;
-}
-.shop-pdp .shop-fav__heart:focus-visible,
-.shop-pdp button.shop-fav__count:focus-visible {
-  outline: 2px solid var(--dcl-brand-orange);
-  outline-offset: -2px;
-}
-.shop-pdp .shop-fav[data-on] {
-  color: var(--pdp-red);
-}
-.shop-pdp .shop-fav[data-failed] {
-  outline: 1px solid #ff7439;
-}
-.shop-fav__count {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-  color: var(--pdp-soft);
+/* A favorite that failed to save outlines its pill until it is retried. */
+.shop-fav-wrap[data-failed] > span {
+  box-shadow: 0 0 0 1px #ff7439;
 }
 
 .shop-pdp .shop-detail__chips {
@@ -777,30 +708,6 @@ button.shop-pdp__textlink {
     width: 100vw;
     margin-left: calc(-50vw + 50%);
     border-radius: 0;
-  }
-  .shop-pdp .shop-detail__preview > .shop-fav-wrap {
-    display: inline-flex;
-    position: absolute;
-    top: 12px;
-    right: 12px;
-    z-index: 3;
-  }
-  .shop-pdp .shop-detail__preview .shop-fav {
-    background: rgba(255, 255, 255, 0.92);
-    box-shadow: 0 1px 4px rgba(22, 21, 24, 0.18);
-    color: #161518;
-  }
-  .shop-pdp .shop-detail__preview .shop-fav .shop-fav__count {
-    color: #161518;
-  }
-  .shop-pdp .shop-detail__preview .shop-fav .shop-ico {
-    color: #161518;
-  }
-  .shop-pdp .shop-detail__preview .shop-fav[data-on] .shop-ico {
-    color: var(--pdp-red);
-  }
-  .shop-pdp__head .shop-fav-wrap {
-    display: none;
   }
   /* Figma's one column: 24px apart, the creator and collection straight under the tags, then the texts. */
   .shop-pdp__about {

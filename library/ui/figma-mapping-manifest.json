@@ -18821,6 +18821,153 @@
           }
         }
       ]
+    },
+    {
+      "setId": "19206:428",
+      "name": "favorite-counter",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "count#19206:0": {
+          "type": "TEXT",
+          "default": "12"
+        },
+        "size": {
+          "type": "VARIANT",
+          "default": "md",
+          "options": [
+            "md",
+            "sm"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "selected"
+          ]
+        },
+        "theme": {
+          "type": "VARIANT",
+          "default": "light",
+          "options": [
+            "light",
+            "dark"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "19206:376",
+          "name": "theme=light, size=md, state=default",
+          "props": {
+            "size": "md",
+            "state": "default",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:380",
+          "name": "theme=light, size=md, state=hover",
+          "props": {
+            "size": "md",
+            "state": "hover",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:384",
+          "name": "theme=light, size=md, state=selected",
+          "props": {
+            "size": "md",
+            "state": "selected",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:389",
+          "name": "theme=light, size=sm, state=default",
+          "props": {
+            "size": "sm",
+            "state": "default",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:393",
+          "name": "theme=light, size=sm, state=hover",
+          "props": {
+            "size": "sm",
+            "state": "hover",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:397",
+          "name": "theme=light, size=sm, state=selected",
+          "props": {
+            "size": "sm",
+            "state": "selected",
+            "theme": "light"
+          }
+        },
+        {
+          "id": "19206:402",
+          "name": "theme=dark, size=md, state=default",
+          "props": {
+            "size": "md",
+            "state": "default",
+            "theme": "dark"
+          }
+        },
+        {
+          "id": "19206:406",
+          "name": "theme=dark, size=md, state=hover",
+          "props": {
+            "size": "md",
+            "state": "hover",
+            "theme": "dark"
+          }
+        },
+        {
+          "id": "19206:410",
+          "name": "theme=dark, size=md, state=selected",
+          "props": {
+            "size": "md",
+            "state": "selected",
+            "theme": "dark"
+          }
+        },
+        {
+          "id": "19206:415",
+          "name": "theme=dark, size=sm, state=default",
+          "props": {
+            "size": "sm",
+            "state": "default",
+            "theme": "dark"
+          }
+        },
+        {
+          "id": "19206:419",
+          "name": "theme=dark, size=sm, state=hover",
+          "props": {
+            "size": "sm",
+            "state": "hover",
+            "theme": "dark"
+          }
+        },
+        {
+          "id": "19206:423",
+          "name": "theme=dark, size=sm, state=selected",
+          "props": {
+            "size": "sm",
+            "state": "selected",
+            "theme": "dark"
+          }
+        }
+      ]
     }
   ]
 }

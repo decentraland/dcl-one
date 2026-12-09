@@ -27,14 +27,14 @@ it("saves the actual collection item and rolls a failed signed update back with 
   ]);
   setShopClient(shop.client);
   render(<MemoryRouter><StoryShell who="web3"><FavoriteButton contractAddress={BOOK.collection} itemId="7" name="Jacket" /></StoryShell></MemoryRouter>);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Save Jacket" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save Jacket" })).not.toHaveAttribute("aria-busy"));
   fireEvent.click(screen.getByRole("button", { name: "Save Jacket" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't update favorites");
   expect(screen.getByRole("button", { name: "Save Jacket" })).toHaveAttribute("aria-pressed", "false");
   expect(shopFavorites.getState().items).toEqual({});
   fail = false;
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Remove Jacket from favorites" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Remove Jacket from favorites" })).not.toHaveAttribute("aria-busy"));
   expect(shopFavorites.getState().items[key]).toMatchObject({ key, isOnSale: false, priceCredits: null });
   expect(screen.queryByRole("alert")).toBeNull();
   expect(shop.requests.filter(r => r.method === "POST").every(r => r.signed)).toBe(true);
@@ -64,7 +64,7 @@ describe("who saved an item", () => {
     vi.unstubAllGlobals();
   });
 
-  function heart(opts: { count: number; total?: number; failFirst?: boolean; placement?: "title" | "preview" }) {
+  function heart(opts: { count: number; total?: number; failFirst?: boolean }) {
     const total = opts.total ?? opts.count;
     let fail = !!opts.failFirst;
     const shop = fakeShop([
@@ -88,7 +88,7 @@ describe("who saved an item", () => {
     setShopClient(shop.client);
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter><StoryShell who="web3"><FavoriteButton contractAddress={BOOK.collection} itemId="7" name="Jacket" placement={opts.placement} /></StoryShell></MemoryRouter>
+        <MemoryRouter><StoryShell who="web3"><FavoriteButton contractAddress={BOOK.collection} itemId="7" name="Jacket" /></StoryShell></MemoryRouter>
       </QueryClientProvider>,
     );
     const reads = () => shop.requests.filter((r) => /^\/v1\/picks\/(?!stats$)[^/]+$/.test(r.url.pathname.replace(/^\/shop-api/, ""))).map((r) => [r.url.searchParams.get("limit"), r.url.searchParams.get("offset")]);
@@ -116,10 +116,10 @@ describe("who saved an item", () => {
     expect(within(dialog).queryByTestId("load-more")).toBeNull();
   });
 
-  describe.each(["title", "preview"] as const)("when opened from the %s count", (placement) => {
+  describe("when opened from the count", () => {
     it("should describe the dialog with the item name and return focus to the count on Escape", async () => {
       const user = userEvent.setup();
-      heart({ count: 1, total: 0, placement });
+      heart({ count: 1, total: 0 });
       const opener = await screen.findByRole("button", { name: /See who saved Jacket/ });
       await user.click(opener);
       const dialog = await screen.findByRole("dialog", { name: "Saved by", description: "Jacket" });
@@ -131,10 +131,11 @@ describe("who saved an item", () => {
     });
   });
 
-  it("keeps a zero count inside the heart: it saves, as before, and opens nothing", async () => {
+  it("keeps a zero count as plain text beside the heart (a press on it reaches the heart) and opens nothing", async () => {
     heart({ count: 0 });
     expect(await screen.findByTestId("fav-count")).toHaveTextContent("0");
-    expect(screen.getByTestId("fav-count").closest("button")).toBe(screen.getByRole("button", { name: "Save Jacket" }));
+    expect(screen.getByTestId("fav-count").closest("button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Save Jacket" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /See who saved/ })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
