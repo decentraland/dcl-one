@@ -73,8 +73,11 @@ function extract(archive, archiveName, destDir, isWindows) {
     fs.mkdirSync(destDir, { recursive: true });
 
     if (isWindows) {
-      // unzip cannot strip leading path components, so unpack and lift the inner directory.
-      execFileSync('unzip', ['-q', '-o', archivePath, '-d', tmp]);
+      // Windows' own bsdtar reads zip archives; unzip isn't on every Windows machine or CI
+      // image, and a GNU tar earlier on PATH can't read zip. It cannot strip leading path
+      // components here, so unpack and lift the inner directory.
+      const systemTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+      execFileSync(systemTar, ['-xf', archivePath, '-C', tmp]);
       const stripped = path.basename(archiveName, '.zip');
       for (const entry of fs.readdirSync(path.join(tmp, stripped))) {
         fs.cpSync(path.join(tmp, stripped, entry), path.join(destDir, entry), {
