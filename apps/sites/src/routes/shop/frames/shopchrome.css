@@ -26,25 +26,9 @@
   flex: 1 0 240px;
   max-width: 496px;
 }
+/* The design system's credits button (CreditsButton) draws itself; the row only keeps it at its size. */
 .shop-subnav__credits {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   flex: none;
-  gap: 4px;
-  height: 40px;
-  padding: 0 12px;
-  border-radius: 12px;
-  background: var(--shop-buy-btn);
-  color: #fff;
-  font-weight: 600;
-  font-size: 13px;
-  text-transform: uppercase;
-  letter-spacing: 0.46px;
-  white-space: nowrap;
-  text-decoration: none;
-  transition: filter 0.15s ease;
 }
 
 .shop-subnav__icon {

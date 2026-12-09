@@ -347,17 +347,7 @@ html [data-site-layout]:has([data-holiday-lights]) {
   text-decoration: none;
   transition: filter 0.15s ease;
 }
-.shop-chrome .shop-overview__cta[data-testid="hero-credits-cta"]::before {
-  content: "";
-  width: 18px;
-  height: 18px;
-  flex: none;
-  background-color: currentColor;
-  -webkit-mask: url("@/features/creators/assets/icons/credits.svg") center / contain no-repeat;
-  mask: url("@/features/creators/assets/icons/credits.svg") center / contain no-repeat;
-}
-.shop-chrome .shop-overview__cta::after,
-.shop-chrome .shop-buy-ring::after {
+.shop-chrome .shop-overview__cta::after {
   content: "";
   position: absolute;
   inset: -3px;
@@ -367,12 +357,9 @@ html [data-site-layout]:has([data-holiday-lights]) {
   transition: opacity 0.15s ease;
   pointer-events: none;
 }
-.shop-chrome .shop-overview__cta:hover,
-.shop-chrome .shop-buy-ring:hover { filter: brightness(1.08); }
-.shop-chrome .shop-overview__cta:hover::after,
-.shop-chrome .shop-buy-ring:hover::after { opacity: 1; }
-.shop-chrome .shop-overview__cta:active,
-.shop-chrome .shop-buy-ring:active { filter: brightness(0.95); }
+.shop-chrome .shop-overview__cta:hover { filter: brightness(1.08); }
+.shop-chrome .shop-overview__cta:hover::after { opacity: 1; }
+.shop-chrome .shop-overview__cta:active { filter: brightness(0.95); }
 
 @media (max-width: 768px) {
   .shop-chrome .shop-overview > .shop-overview__hero {
