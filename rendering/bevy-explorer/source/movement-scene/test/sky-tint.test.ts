@@ -12,25 +12,36 @@ const luma = (c: Color4) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
 const warmth = (c: Color4) => c.r / c.b
 // the hours from `from` to `to`, every quarter of an hour
 const hours = (from: number, to: number) => Array.from({ length: (to - from) * 4 + 1 }, (_, i) => from + i / 4)
+const near = (a: Color4, b: readonly number[], what: string) => {
+  for (const [i, x] of [a.r, a.g, a.b].entries()) assert.ok(Math.abs(x - b[i]) < 1e-9, `${what}: ${[a.r, a.g, a.b]}`)
+  assert.equal(a.a, 1)
+}
 
-test('the tint is white at noon, the light the sheets are baked for, and night is far darker than day, and bluer', () => {
-  assert.deepEqual(skyTint(12 * HOUR), Color4.White())
-  const day = hours(10, 14).map((h) => skyTint(h * HOUR))
-  const night = [...hours(21, 24), ...hours(0, 3)].map((h) => skyTint(h * HOUR))
-  const darkestDay = Math.min(...day.map(luma))
-  const brightestNight = Math.max(...night.map(luma))
-  assert.ok(brightestNight < 0.35 * darkestDay, `night ${brightestNight.toFixed(2)} against day ${darkestDay.toFixed(2)}`)
-  for (const c of night) assert.ok(c.b > c.r && c.b > c.g, 'moonlight is blue')
+test('at the hours it is fitted at, the tint is the fitted one, and noon is white', () => {
+  near(skyTint(0), [0.86, 0.87, 0.97], '00:00')
+  near(skyTint(6.5 * HOUR), [1, 0.92, 0.7], '06:30')
+  near(skyTint(12 * HOUR), [1, 1, 1], '12:00')
+  near(skyTint(18.5 * HOUR), [1, 0.83, 0.81], '18:30')
   assert.deepEqual(skyTint(-12 * HOUR), skyTint(12 * HOUR), 'any whole number of days on')
   assert.deepEqual(skyTint(36 * HOUR), skyTint(12 * HOUR))
 })
 
-test('sunset and sunrise are warmer than noon, and dimmer', () => {
+test('night is a little darker than day and bluer; sunrise and sunset are warmer than noon; no channel is above 1', () => {
+  const darkestDay = Math.min(...hours(10, 14).map((h) => luma(skyTint(h * HOUR))))
+  for (const h of [...hours(21, 24), ...hours(0, 3)]) {
+    const c = skyTint(h * HOUR)
+    assert.ok(luma(c) < 0.9 * darkestDay && luma(c) > 0.8 * darkestDay, `${h} h: ${luma(c).toFixed(2)} against day ${darkestDay.toFixed(2)}`)
+    assert.ok(c.b > c.r && c.b > c.g, `${h} h is bluish`)
+  }
   const noon = skyTint(12 * HOUR)
-  for (const at of [6.5, 18.5]) {
-    const c = skyTint(at * HOUR)
-    assert.ok(warmth(c) > 1.5 * warmth(noon), `${at} h: red over blue ${warmth(c).toFixed(2)} against ${warmth(noon).toFixed(2)}`)
-    assert.ok(luma(c) < 0.6 * luma(noon), `${at} h is dimmer than noon`)
+  for (const h of [6.5, 18.5]) {
+    const c = skyTint(h * HOUR)
+    assert.ok(warmth(c) > 1.2 * warmth(noon), `${h} h: red over blue ${warmth(c).toFixed(2)} against ${warmth(noon).toFixed(2)}`)
+  }
+  // the engine clamps a particle's colour at 1, so a channel above it would brighten nothing
+  for (const h of hours(0, 24)) {
+    const c = skyTint(h * HOUR)
+    assert.ok(Math.max(c.r, c.g, c.b) <= 1, `${h} h`)
   }
 })
 

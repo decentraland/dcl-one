@@ -1,9 +1,8 @@
 // The locomotion effects' tint by the time of day the sky shows. The engine draws particles unlit: a lump shows the light
-// its sheet was baked under (tools/textures.ts) at every hour, so at night it glows against the dark ground, and at
-// sunrise and sunset it stays a cold pale lump on warm ground. The scene multiplies each lump's colour by the light the
-// sky gives a lit surface at that time, relative to noon's, which the sheets are baked for. It reads the time the sky
-// shows (~system/Runtime getWorldTime): the player's clock, a scene's fixed time where the player stands, or a time the
-// player forces, and the skip between them.
+// its sheet was baked under (tools/textures.ts) at every hour, so at night it would glow against the dark ground, and at
+// sunrise and sunset stay a cold pale lump on warm ground. The scene multiplies each lump's colour by a tint for the
+// time the sky shows (~system/Runtime getWorldTime): the player's clock, a scene's fixed time where the player stands,
+// or a time the player forces, and the skip between them.
 import { Color4 } from '@dcl/sdk/math'
 
 // s: a day
@@ -17,18 +16,17 @@ export const TIME_TO_PHASE: readonly (readonly [number, number])[] = [
   [1, 1],
 ];
 
-// The tint at each phase, sRGB: the colour the sky's light gives a grey ground at that phase over its colour at noon,
-// as the web build draws the locomotion test track's ground at 00:00, 06:30, 12:00 and 18:30, each on its phase's key.
-// The ground takes the sun's or the moon's light and the sky's ambient as a lit lump would, so a lump tinted by it
-// keeps its brightness against the ground at every hour: about 1.45 times the ground's luma, as at noon. A light
-// computed from the preset's ramps alone would miss the light's angle, the ambient's sky map and the tone mapping
-// that the drawn ground has passed through.
+// The tint at each phase, sRGB, fitted to frames of the reference client in the test scene (sdk7-test-scenes, parcel
+// 20,40) at 00:00, 06:30, 12:00 and 18:30, each on its phase's key: per channel, the tint that brings the p50 colour of
+// a lump's body here, a footstep's, a jump's and a landing's puff, to the reference's at that hour. The ring takes the
+// same tint: its own fit differs by at most 0.05 on a channel. A channel stops at 1, as the engine clamps a particle's
+// colour there, so at sunrise and sunset the lumps stay less red than the reference's (decisions.md).
 export const TINT_BY_PHASE: readonly (readonly [number, readonly [number, number, number]])[] = [
-  [0, [0.25, 0.22, 0.57]], // night: moonlight, dark and blue
-  [0.25, [0.65, 0.33, 0.3]], // sunrise: dim and red
+  [0, [0.86, 0.87, 0.97]], // night: a little darker, bluish
+  [0.25, [1, 0.92, 0.7]], // sunrise: warm
   [0.5, [1, 1, 1]], // day: the light the sheets are baked for
-  [0.75, [0.68, 0.29, 0.32]], // sunset: dim and red
-  [1, [0.25, 0.22, 0.57]],
+  [0.75, [1, 0.83, 0.81]], // sunset: warm, pinkish
+  [1, [0.86, 0.87, 0.97]],
 ];
 
 // Linear between the keys `[at, value]`, sorted by `at`, clamped outside them.
