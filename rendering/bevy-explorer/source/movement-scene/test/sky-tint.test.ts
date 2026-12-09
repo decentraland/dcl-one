@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { engine, Entity, ParticleSystem, PBParticleSystem_PlaybackState } from '@dcl/sdk/ecs'
 import { Color4 } from '@dcl/sdk/math'
-import { BurstEmitters, DUST, FootDust, RING } from '../src/locomotion-vfx'
-import { SkyTint, skyTint, TINT_POLL, TINT_STEP, WorldTime } from '../src/sky-tint'
+import {
+  BurstEmitters, DUST, FOOT_DUST, FootDust, JOG_DUST, LocomotionVfx, RING, RUN_DUST,
+} from '../src/locomotion-vfx'
+import { SkyTint, skyTint, TIME_TO_PHASE, TINT_POLL, TINT_STEP, WorldTime } from '../src/sky-tint'
 
 const HOUR = 3600
 // Rec. 709 luma of an sRGB colour
@@ -19,6 +23,14 @@ const near = (a: Color4, b: readonly number[], what: string) => {
 // a time the engine sent: the player's clock
 const clock = (seconds: number): WorldTime => ({ seconds, locked: false, speed: 12, followsClock: true })
 const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+test('the sky phases by the time of day as the engine keys its sky preset', () => {
+  const preset = readFileSync(join(process.cwd(), '..', 'crates', 'common', 'src', 'sky_preset.rs'), 'utf8')
+  const table = /pub const TIME_TO_PHASE: \[\(f32, f32\); \d+\] = \[([^\]]*)\];/.exec(preset)
+  assert.ok(table, 'TIME_TO_PHASE in sky_preset.rs')
+  const keys = [...table[1].matchAll(/\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\)/g)].map((m) => [Number(m[1]), Number(m[2])])
+  assert.deepEqual(TIME_TO_PHASE, keys)
+})
 
 test('at the hours it is fitted at, the tint is the fitted one, and noon is white', () => {
   near(skyTint(0), [0.86, 0.87, 0.97], '00:00')
@@ -48,7 +60,8 @@ test('night is a little darker than day and bluer; sunrise and sunset are warmer
   }
 })
 
-// The scene's effects with a sky whose time the test sets, read as index.ts reads it.
+// The scene's effects, as index.ts makes them, tinted through LocomotionVfx.tint by a SkyTint that reads a sky whose
+// time the test sets.
 class Sky {
   time: WorldTime = clock(12 * HOUR)
   tints: Color4[] = []
@@ -64,12 +77,11 @@ class Sky {
     this.dust.init(engine.PlayerEntity)
     ring.init(engine.PlayerEntity)
     feet.init()
+    const vfx = new LocomotionVfx(this.dust, ring, feet)
     this.entities = [...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity).filter((e) => !before.has(e))
     this.tint = new SkyTint(async () => this.time, (tint) => {
       this.tints.push(tint)
-      this.dust.tint(tint)
-      ring.tint(tint)
-      feet.tint(tint)
+      vfx.tint(tint)
     })
   }
 
@@ -82,7 +94,8 @@ class Sky {
 
 test("a change of the sky's time reaches every dust and ring emitter, which keep their playback; a time in the same step writes nothing", async () => {
   const sky = new Sky()
-  assert.ok(sky.entities.length >= DUST.poolSize + RING.poolSize + 12, `${sky.entities.length} emitters`)
+  // the dust's and the ring's pools, and each foot's for each gait
+  assert.equal(sky.entities.length, DUST.poolSize + RING.poolSize + 2 * (FOOT_DUST.poolSize + JOG_DUST.poolSize + RUN_DUST.poolSize))
   const tinted = (tint: Color4) => {
     for (const entity of sky.entities) {
       const { initialColor } = ParticleSystem.get(entity)

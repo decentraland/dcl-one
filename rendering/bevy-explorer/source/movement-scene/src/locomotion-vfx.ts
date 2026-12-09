@@ -81,6 +81,7 @@ export class BurstPool {
 export type Emitter = {
   tick(now: number): void;
   burst(now: number): boolean;
+  tint(tint: Color4): void;
 };
 
 // The gaits whose steps puff, each its own puff.
@@ -89,6 +90,7 @@ export type StepGait = 'walk' | 'jog' | 'run';
 type FeetEmitter = {
   tick(now: number): void;
   burst(now: number, gait: StepGait, foot: Foot): boolean;
+  tint(tint: Color4): void;
 };
 
 // An emitter's position and rotation from its parent.
@@ -385,6 +387,13 @@ export class LocomotionVfx {
       this.lastLandingDust = now;
     }
     if (events.airJump) this.ring.burst(now);
+  }
+
+  // Every lump to come, of the dust, the ring and the footsteps, takes `tint` times its colour (sky-tint.ts).
+  tint(tint: Color4) {
+    this.dust.tint(tint);
+    this.ring.tint(tint);
+    this.feet.tint(tint);
   }
 }
 

@@ -237,14 +237,17 @@ test('the ring plays on the ticks the air jump sound plays, and on no other', ()
   assert.deepEqual(ringAndSound(scene.heard), [[], []])
 })
 
-// An emitter that records its bursts, and for the feet whether each is the run's, and accepts them while `accepting`.
+// An emitter that records its bursts and tints, and for the feet whether each is the run's, and accepts them while
+// `accepting`.
 class Recorder implements Emitter {
   bursts: number[] = []
   gaits: StepGait[] = []
   feet: Foot[] = []
   ticks = 0
+  tints: Color4[] = []
   accepting = true
   tick() { this.ticks += 1 }
+  tint(tint: Color4) { this.tints.push(tint) }
   burst(now: number, gait?: StepGait, foot?: Foot) {
     if (this.accepting) {
       this.bursts.push(now)
