@@ -75,7 +75,7 @@ const KIND: Record<Catalogue, CatalogueKind> = { wearables: 'wearable', emotes: 
 const isCatalogue = (s: Section): s is Catalogue => s === 'wearables' || s === 'emotes'
 /** The NAME field takes one letter past the limit, so typing past it shows it (the design's 16/15). */
 const NAME_TYPED_MAX = NAME_MAX_LENGTH + 1
-const SEARCH_DEBOUNCE_MS = 350
+export const SEARCH_DEBOUNCE_MS = 350
 /** The design's scroll thumb: 203px, whatever the page's length. */
 const THUMB_LENGTH = 203
 /** The stage image (assets/stage.jpg) is the design's 1920×1080 frame, its top 70px under the top bar. */
@@ -215,19 +215,25 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // The search box searches the section it is in (searchable): the catalogue's items, RESALE NAME's NAMEs, the LAND on
   // sale. From the All home a typed search goes into the wearables catalogue, and on Names into RESALE NAME (UNIQUE NAME's
   // own field is its search), only if the player has picked no section or NAMEs tab since typing it (`picks`): their
-  // pick wins, even one that comes back to the same section. The debounce's first run (an empty box) goes nowhere.
+  // pick wins, even one that comes back to the same section. Pages start again only for a search other than the one
+  // last landed (`landed`): the debounce's first run (an empty box) goes nowhere, so a page turned since the Shop
+  // opened stays.
   const sectionNow = useRef(section)
   sectionNow.current = section
   const picks = useRef(0)
+  const landed = useRef('')
   useEffect(() => {
     const search = draft.trim().toLowerCase()
     const typedIn = sectionNow.current
     const picksThen = picks.current
     const t = setTimeout(() => {
       setFilters((f) => (f.search === search ? f : { ...f, search }))
-      setPage(0)
-      setResalePage(0)
-      setLandsPage(0)
+      if (search !== landed.current) {
+        landed.current = search
+        setPage(0)
+        setResalePage(0)
+        setLandsPage(0)
+      }
       if (search === '' || picks.current !== picksThen || sectionNow.current !== typedIn) return
       if (typedIn === 'all') setSection('wearables')
       if (typedIn === 'names') setNameTab('resale')

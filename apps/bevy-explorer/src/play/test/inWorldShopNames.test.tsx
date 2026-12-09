@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { keccak256, stringToHex } from 'viem'
-import InWorldShop, { NAMETAG_PLACEHOLDER, type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
+import InWorldShop, { NAMETAG_PLACEHOLDER, SEARCH_DEBOUNCE_MS, type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import { webNameUrl, webTokenUrl } from '@dcl/one-ui/apps/shop/itemLinks'
 import { NAME_RESALES_KEY, nameQueries } from '@dcl/one-ui/apps/shop/namesQuery'
 import { NAME_CHECK_DEBOUNCE_MS } from '@shop/names/name'
@@ -689,6 +689,32 @@ describe('the in-world Shop’s Names', () => {
     await act(() => client.invalidateQueries({ queryKey: NAME_RESALES_KEY }))
     await userEvent.click(await screen.findByRole('button', { name: '2' }))
     expect(await screen.findByRole('button', { name: 'Lately.dcl.eth' })).toBeInTheDocument()
+  })
+
+  it('keeps the RESALE NAME page turned to before the search box first settles', async () => {
+    // The search box's debounce, first run with the box empty as the Shop opens, is held until page 2 shows: a
+    // player turning the page that early keeps it, however fast the runner.
+    const held: (() => void)[] = []
+    const realSetTimeout = globalThis.setTimeout
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms !== SEARCH_DEBOUNCE_MS) return realSetTimeout(fn, ms, ...rest)
+      held.push(fn)
+      return 0 as unknown as ReturnType<typeof setTimeout>
+    }) as typeof setTimeout)
+    const firstPage = Array.from({ length: 24 }, (_, i) => ({ name: i === 0 ? 'Mojito' : `Name${i}`, priceWei: '1000000000000000000' }))
+    serve({ flags: MARKETPLACE_ON, resales: (skip) => (skip === 0 ? { names: firstPage, total: 25 } : { names: [{ name: 'Lately', priceWei: '1000000000000000000' }], total: 25 }) })
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'Mojito.dcl.eth' })
+    await userEvent.click(screen.getByRole('button', { name: '2' }))
+    expect(await screen.findByRole('button', { name: 'Lately.dcl.eth' })).toBeInTheDocument()
+    expect(held.length).toBeGreaterThan(0)
+    act(() => {
+      for (const fn of held.splice(0)) fn()
+    })
+    expect(screen.getByRole('button', { name: 'Lately.dcl.eth' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mojito.dcl.eth' })).not.toBeInTheDocument()
   })
 
   it('shows the loading cards, not the emptied page, while the page it goes back to loads', async () => {
