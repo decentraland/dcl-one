@@ -77,6 +77,22 @@ if (localSetting) {
     recursive: true,
     filter: src => !src.endsWith('.gitignore'),
   });
+  // A local `wasm-pack` build alone leaves out the scene runtime's pkg-guest and pkg-rewrite,
+  // which only `just wasm` makes; the engine then retries a 404 forever at runtime.
+  const engineDir = resolve(destDir, 'engine');
+  const missing = new Set<string>();
+  for (const file of fs.readdirSync(engineDir).filter(name => name.endsWith('.js'))) {
+    const source = fs.readFileSync(resolve(engineDir, file), 'utf8');
+    for (const [, target] of source.matchAll(/new URL\(["'`]\.\/([^"'`$?]+)/g)) {
+      if (!fs.existsSync(resolve(engineDir, target))) missing.add(target);
+    }
+  }
+  if (missing.size > 0) {
+    throw new Error(
+      `Local Bevy engine "${localDir}" lacks files its engine loads: ${[...missing].join(', ')}. ` +
+        'Build them (`just wasm` in rendering/bevy-explorer/source), or unset it.',
+    );
+  }
   console.warn(`Using the LOCAL Bevy engine from ${localDir}, not ${PACKAGE}.`);
 }
 
