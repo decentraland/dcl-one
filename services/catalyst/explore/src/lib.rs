@@ -610,19 +610,36 @@ impl ExploreState {
                 interval_secs = interval.as_secs(),
                 "place catalogue: mirroring from upstream"
             );
-            jobs.spawn_periodic_leased("places-mirror", cfg(interval), move |ctx| {
+            // A start within the interval of the last complete pass runs none
+            // (`mirror_state::scheduled`): a deploy does not repeat it.
+            jobs.spawn_periodic_leased_with_delay("places-mirror", cfg(interval), move |ctx| {
                 let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
                 async move {
-                    let out = places::mirror::run_places_pass_fenced(
-                        &client,
+                    let run = mirror_state::scheduled(
                         &pool,
-                        &source,
+                        places::mirror::PLACES_MIRROR,
+                        source.base(),
                         interval,
-                        &places::mirror::PAGE_RETRY_DELAYS,
-                        &ctx.cancel,
-                        ctx.fence(),
+                        || {
+                            places::mirror::run_places_pass_fenced(
+                                &client,
+                                &pool,
+                                &source,
+                                interval,
+                                &places::mirror::PAGE_RETRY_DELAYS,
+                                &ctx.cancel,
+                                ctx.fence(),
+                            )
+                        },
                     )
                     .await?;
+                    let out = match run {
+                        mirror_state::Scheduled::Deferred(wait) => {
+                            ctx.progress(mirror_state::deferred_progress(wait));
+                            return Ok(wait);
+                        }
+                        mirror_state::Scheduled::Ran(out) => out,
+                    };
                     ctx.progress(format!(
                         "upserted {} retired {} swept {} complete {} resumed_from {:?}",
                         out.upserted, out.retired, out.swept, out.complete, out.resumed_from
@@ -635,7 +652,7 @@ impl ExploreState {
                         cancelled = out.cancelled,
                         "place catalogue mirrored from upstream"
                     );
-                    Ok(())
+                    Ok(interval)
                 }
             });
         }
@@ -650,19 +667,34 @@ impl ExploreState {
                 interval_secs = interval.as_secs(),
                 "world catalogue: mirroring from upstream"
             );
-            jobs.spawn_periodic_leased("worlds-mirror", cfg(interval), move |ctx| {
+            jobs.spawn_periodic_leased_with_delay("worlds-mirror", cfg(interval), move |ctx| {
                 let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
                 async move {
-                    let out = places::mirror::run_worlds_pass_fenced(
-                        &client,
+                    let run = mirror_state::scheduled(
                         &pool,
-                        &source,
+                        places::mirror::WORLDS_MIRROR,
+                        source.base(),
                         interval,
-                        &places::mirror::PAGE_RETRY_DELAYS,
-                        &ctx.cancel,
-                        ctx.fence(),
+                        || {
+                            places::mirror::run_worlds_pass_fenced(
+                                &client,
+                                &pool,
+                                &source,
+                                interval,
+                                &places::mirror::PAGE_RETRY_DELAYS,
+                                &ctx.cancel,
+                                ctx.fence(),
+                            )
+                        },
                     )
                     .await?;
+                    let out = match run {
+                        mirror_state::Scheduled::Deferred(wait) => {
+                            ctx.progress(mirror_state::deferred_progress(wait));
+                            return Ok(wait);
+                        }
+                        mirror_state::Scheduled::Ran(out) => out,
+                    };
                     ctx.progress(format!(
                         "upserted {} skipped {} failed_pages {} swept {} complete {}",
                         out.upserted, out.skipped_rows, out.failed_pages, out.swept, out.complete
@@ -687,7 +719,7 @@ impl ExploreState {
                     ) {
                         anyhow::bail!(error);
                     }
-                    Ok(())
+                    Ok(interval)
                 }
             });
         }
@@ -702,23 +734,38 @@ impl ExploreState {
                 interval_secs = interval.as_secs(),
                 "event catalogue: mirroring from upstream"
             );
-            jobs.spawn_periodic_leased("events-mirror", cfg(interval), move |ctx| {
+            jobs.spawn_periodic_leased_with_delay("events-mirror", cfg(interval), move |ctx| {
                 let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
                 async move {
-                    let out = events::mirror::run_pass_fenced(
-                        &client,
+                    let run = mirror_state::scheduled(
                         &pool,
-                        &source,
+                        events::mirror::EVENTS_MIRROR,
+                        source.base(),
                         interval,
-                        &ctx.cancel,
-                        ctx.fence(),
+                        || {
+                            events::mirror::run_pass_fenced(
+                                &client,
+                                &pool,
+                                &source,
+                                interval,
+                                &ctx.cancel,
+                                ctx.fence(),
+                            )
+                        },
                     )
                     .await?;
+                    let out = match run {
+                        mirror_state::Scheduled::Deferred(wait) => {
+                            ctx.progress(mirror_state::deferred_progress(wait));
+                            return Ok(wait);
+                        }
+                        mirror_state::Scheduled::Ran(out) => out,
+                    };
                     if out.adopted {
                         ctx.progress(
                             "adopted: the mirror writes nothing; unset EVENTS_MIRROR_UPSTREAM",
                         );
-                        return Ok(());
+                        return Ok(interval);
                     }
                     ctx.progress(format!(
                         "upserted {} failed_pages {} swept {} unlisted gone {} complete {}",
@@ -747,7 +794,7 @@ impl ExploreState {
                     ) {
                         anyhow::bail!(error);
                     }
-                    Ok(())
+                    Ok(interval)
                 }
             });
         } else if self.settings.events_adopt {
