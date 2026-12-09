@@ -53,6 +53,7 @@
   }
   .root[data-size] .menu[data-open] {
     --button-background: var(--split-pressed);
+    --button-hover: var(--split-pressed);
   }
   .chevron {
     display: block;

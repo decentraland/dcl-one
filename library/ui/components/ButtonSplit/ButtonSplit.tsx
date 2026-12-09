@@ -117,7 +117,6 @@ export function ButtonSplit({
             variant={variant}
             size={size}
             viewport={viewport}
-            aria-disabled={menuDisabled || undefined}
             forceState={forced('menu')}
             data-open={open || undefined}
           >

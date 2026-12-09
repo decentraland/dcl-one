@@ -174,7 +174,11 @@ describe('ButtonSplit', () => {
       <ButtonSplit label="Publish" menuLabel="More" items={items()} whileOpen={whileOpen} onMenuClosed={onMenuClosed} />
     )
     const menu = screen.getByRole('button', { name: 'More' })
+    const host = vi.fn((event: KeyboardEvent) => event.defaultPrevented)
+    document.addEventListener('keydown', host)
     fireEvent.keyDown(menu, { key: 'ArrowDown' })
+    document.removeEventListener('keydown', host)
+    expect(host).toHaveReturnedWith(false)
     expect(screen.queryByRole('menu')).toBeNull()
     fireEvent.click(menu)
     expect(screen.getByRole('menu')).toBeInTheDocument()
@@ -201,6 +205,13 @@ describe('ButtonSplit', () => {
     expect(chevron).toMatch(/transition:\s*transform \d+ms/)
     const reduced = /@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n {2}\}/.exec(css)?.[1] ?? ''
     expect(reduced).toMatch(/\.root\[data-size\] :is\(\.main, \.menu\),\s*\.chevron \{\s*transition: none;/)
+  })
+
+  it('keeps the pressed fill on the open menu part while it is hovered', () => {
+    const css = readFileSync(join(process.cwd(), 'components/ButtonSplit/ButtonSplit.module.css'), 'utf8')
+    const open = /\.root\[data-size\] \.menu\[data-open\] \{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(open).toMatch(/--button-background:\s*var\(--split-pressed\);/)
+    expect(open).toMatch(/--button-hover:\s*var\(--split-pressed\);/)
   })
 
   it('forces the hover or pressed look on one part only', () => {

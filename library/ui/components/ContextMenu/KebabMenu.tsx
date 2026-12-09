@@ -27,6 +27,8 @@ export interface MenuTriggerProps {
   'aria-expanded': boolean
   onClick: MouseEventHandler<HTMLButtonElement>
   onKeyDown: KeyboardEventHandler<HTMLButtonElement>
+  /** Set while the menu is `disabled`. */
+  'aria-disabled'?: true
 }
 
 export interface KebabMenuProps {
@@ -79,7 +81,10 @@ export function KebabMenu({
   const [position, setPosition] = useState<{ top: number; right: number } | null>(null)
   const closed = useRef(onClosed)
   const opened = useRef(whileOpen)
-  useEffect(() => {
+  // Whether the focus went into the open menu, by any means; a forced close gives it back to the button.
+  const focusedInside = useRef(false)
+  // A layout effect, so a close forced in the same render (`disabled`) calls this render's callbacks.
+  useLayoutEffect(() => {
     closed.current = onClosed
     opened.current = whileOpen
   })
@@ -89,6 +94,7 @@ export function KebabMenu({
     }
     focusOnOpen.current = false
     returnFocus.current = false
+    focusedInside.current = false
     setPosition(null)
     setOpen(false)
     closed.current?.()
@@ -151,7 +157,7 @@ export function KebabMenu({
     if (!disabled || !open) return
     // Entries that went away with the menu's availability can have taken the focus with them, to the body.
     const active = document.activeElement
-    if (surface.current?.contains(active) || (returnFocus.current && (active == null || active === document.body))) {
+    if (surface.current?.contains(active) || (focusedInside.current && (active == null || active === document.body))) {
       trigger.current?.focus({ preventScroll: true })
     }
     close()
@@ -175,6 +181,7 @@ export function KebabMenu({
     'aria-label': label,
     'aria-haspopup': 'menu',
     'aria-expanded': open,
+    'aria-disabled': disabled || undefined,
     onClick: (event) => {
       if (disabled) return
       if (open) close()
@@ -209,6 +216,9 @@ export function KebabMenu({
     <div
       ref={surface}
       className={portal ? styles.kebabPortal : styles.kebabMenu}
+      onFocus={() => {
+        focusedInside.current = true
+      }}
       style={portal ? (position ?? { visibility: 'hidden' }) : undefined}
       onKeyDown={(event) => {
         // Without the host's cancel or a dialog's, Escape and Tab close the menu here.
@@ -246,7 +256,6 @@ export function KebabMenu({
           variant="faint"
           size={size}
           active={open}
-          aria-disabled={disabled || undefined}
           {...triggerProps}
         >
           <svg viewBox="0 0 24 24" width={dots} height={dots} fill="currentColor" aria-hidden="true">

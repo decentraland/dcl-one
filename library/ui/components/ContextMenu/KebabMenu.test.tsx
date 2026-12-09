@@ -253,4 +253,43 @@ describe('KebabMenu', () => {
     render(<KebabMenu label="Options" items={() => []} className="split" />)
     expect(screen.getByRole('button', { name: 'Options' }).parentElement).toHaveClass('split')
   })
+
+  it("calls this render's onClosed when it turns disabled, and returns a focus that reached the menu by any means", () => {
+    const before = vi.fn()
+    const after = vi.fn()
+    const { rerender } = render(
+      <KebabMenu label="Options" items={() => [{ label: 'A' }]} whileOpen={() => () => undefined} onClosed={before} />
+    )
+    const button = screen.getByRole('button', { name: 'Options' })
+    fireEvent.click(button, { detail: 1 })
+    const row = screen.getByRole('menuitem', { name: 'A' })
+    expect(row).not.toHaveFocus()
+    act(() => row.focus())
+    rerender(
+      <KebabMenu label="Options" items={() => []} whileOpen={() => () => undefined} onClosed={after} disabled />
+    )
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(before).not.toHaveBeenCalled()
+    expect(after).toHaveBeenCalledTimes(1)
+    expect(button).toHaveFocus()
+  })
+
+  it('hands aria-disabled to a custom trigger while disabled', () => {
+    render(
+      <KebabMenu
+        label="Options"
+        items={() => [{ label: 'A' }]}
+        disabled
+        trigger={(props) => (
+          <button type="button" {...props}>
+            more
+          </button>
+        )}
+      />
+    )
+    const button = screen.getByRole('button', { name: 'Options' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(button)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
 })
