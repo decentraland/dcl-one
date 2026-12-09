@@ -50,6 +50,7 @@ import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredi
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { LANDS_KEY, landPageCount, useLands, type ShopLand } from './landsQuery'
+import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
 import { Button, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import styles from './InWorldShop.module.css'
@@ -204,20 +205,32 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const [landsPage, setLandsPage] = useState(0)
   const landsScroller = useRef<HTMLDivElement>(null)
 
-  // Any change of what is listed starts again at its first page, at the top. From the All home or Names, a
-  // filter or a sort is a way into the wearables catalogue.
+  // Any change of what is listed starts again at its first page, at the top, in the catalogue: the only section that
+  // offers filters and sorts.
   const patch = useCallback((next: Partial<CatalogueFilters>) => {
     setFilters((f) => ({ ...f, ...next }))
     setPage(0)
     setSection((s) => (isCatalogue(s) ? s : 'wearables'))
   }, [])
+  // The search box searches the section it is in (searchable): the catalogue's items, RESALE NAME's NAMEs, the LAND on
+  // sale. From the All home a typed search goes into the wearables catalogue, and on Names into RESALE NAME (UNIQUE NAME's
+  // own field is its search), only if the player has picked no section or NAMEs tab since typing it (`picks`): their
+  // pick wins, even one that comes back to the same section. The debounce's first run (an empty box) goes nowhere.
+  const sectionNow = useRef(section)
+  sectionNow.current = section
+  const picks = useRef(0)
   useEffect(() => {
     const search = draft.trim().toLowerCase()
+    const typedIn = sectionNow.current
+    const picksThen = picks.current
     const t = setTimeout(() => {
-      // Only a typed search leaves the All home or Names; the debounce's first run (an empty box) doesn't.
       setFilters((f) => (f.search === search ? f : { ...f, search }))
       setPage(0)
-      if (search !== '') setSection((s) => (isCatalogue(s) ? s : 'wearables'))
+      setResalePage(0)
+      setLandsPage(0)
+      if (search === '' || picks.current !== picksThen || sectionNow.current !== typedIn) return
+      if (typedIn === 'all') setSection('wearables')
+      if (typedIn === 'names') setNameTab('resale')
     }, SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(t)
   }, [draft])
@@ -274,7 +287,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   useEffect(() => {
     if (favouritesScroller.current) favouritesScroller.current.scrollTop = 0
   }, [favouritesShown])
-  const lands = useLands(landsPage, shop.open && section === 'lands' && marketplaceFlag)
+  const lands = useLands(landsPage, shop.open && section === 'lands' && marketplaceFlag, filters.search)
   useEffect(() => {
     if (landsScroller.current) landsScroller.current.scrollTop = 0
   }, [landsPage])
@@ -285,10 +298,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (landsTotal == null) return
     const last = landPageCount(landsTotal) - 1
     if (landsPage <= last) return
-    queryClient.removeQueries({ queryKey: [...LANDS_KEY, landsPage], exact: true })
+    queryClient.removeQueries({ queryKey: [...LANDS_KEY, filters.search, landsPage], exact: true })
     void queryClient.invalidateQueries({ queryKey: LANDS_KEY, refetchType: 'none' })
     setLandsPage(last)
-  }, [landsTotal, landsPage, queryClient])
+  }, [landsTotal, landsPage, filters.search, queryClient])
   // Lands is left for the Shop home if the Marketplace goes away under it (another login, the rollout off).
   useEffect(() => {
     if (section === 'lands' && flagsKnown && !marketplaceFlag) setSection('all')
@@ -332,7 +345,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // RESALE NAME is the Marketplace's: without it the section stays on UNIQUE NAME and the resale feed is never read.
   const namesTab: ShopNamesTab = marketplaceFlag ? nameTab : 'unique'
   const nameCheck = useNameCheck(nameDraft, shop.open && section === 'names' && namesTab === 'unique')
-  const resales = useNameResales(resalePage, shop.open && section === 'names' && namesTab === 'resale')
+  const resales = useNameResales(resalePage, shop.open && section === 'names' && namesTab === 'resale', filters.search)
   // The pick is its listing as the page on screen reads it now (a new asking price included), and holds only while the page
   // still lists it: one sold since (the page read again without it) is left behind, its nametag and panel with it. So is
   // one a sale on an earlier page moved onto another: rare, and the player picks it again where it now stands.
@@ -358,10 +371,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (resaleTotal == null) return
     const last = resalePageCount(resaleTotal) - 1
     if (resalePage <= last) return
-    queryClient.removeQueries({ queryKey: [...NAME_RESALES_KEY, resalePage], exact: true })
+    queryClient.removeQueries({ queryKey: [...NAME_RESALES_KEY, filters.search, resalePage], exact: true })
     void queryClient.invalidateQueries({ queryKey: NAME_RESALES_KEY, refetchType: 'none' })
     setResalePage(last)
-  }, [resaleTotal, resalePage, queryClient])
+  }, [resaleTotal, resalePage, filters.search, queryClient])
   const onHome = shop.open && section === 'all'
   const outfits = useShopOutfits(onHome)
   // Each outfit's items, for its tile's price (wearing it reads the same query).
@@ -702,7 +715,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }
   // The tab already open keeps its filters, page, panel and try-on when clicked again.
   const pickSection = (next: Section): void => {
+    picks.current += 1
     if (next !== section) enterSection(next)
+  }
+  // UNIQUE NAME or RESALE NAME as the player picks it.
+  const pickNameTab = (tab: ShopNamesTab): void => {
+    picks.current += 1
+    setNameTab(tab)
   }
   // As on the web Shop, both rows lead to the catalogue as it opens (its items grid, `/items`): on sale and
   // newest first, New's own order. No status is picked for the player, so a search still widens to all.
@@ -833,6 +852,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
 
   const p = profile.data
   const sortLabel = CATALOGUE_SORTS.find((s) => s.id === filters.sort)?.label ?? CATALOGUE_SORTS[0].label
+  // The search box's prompt in each section it searches; none where there is nothing it could search: Favourites, and
+  // Names without RESALE NAME.
+  const searchPlaceholder: string | null =
+    section === 'names' ? (marketplaceFlag ? 'Search NAMEs' : null) : section === 'lands' ? 'Search LAND' : section === 'favourites' ? null : 'Search'
   // A new page or filter set shows the last rows, dimmed, until it answers.
   const stale = grid.isPlaceholderData
   // Only a narrowed feed has somewhere wider to go. The status counts as it reads: "On sale" picked by hand
@@ -902,6 +925,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           <h1 className={styles.title}>Shop</h1>
           <Tabs variant="shop" items={marketplaceFlag ? SECTIONS : SECTIONS_WITHOUT_LANDS} value={section} onChange={pickSection} aria-label="Shop sections" />
           <div className={styles.tools}>
+            {/* Filters and Sort are the catalogue's: its rarities, prices and orders mean nothing to a NAME or a LAND. */}
+            {isCatalogue(section) && (
             <>
                 <div className={styles.menuWrap}>
                   <Button appearance="hud" variant="light" className={styles.toolBtn} aria-expanded={menu === 'filters'} onClick={() => setMenu((m) => (m === 'filters' ? null : 'filters'))}>
@@ -923,9 +948,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   )}
                 </div>
             </>
-            <div className={styles.searchWrap}>
-              <SearchField variant="light" value={draft} onChange={setDraft} placeholder="Search" />
-            </div>
+            )}
+            {searchPlaceholder != null && (
+              <div className={styles.searchWrap}>
+                <SearchField variant="light" value={draft} onChange={setDraft} placeholder={searchPlaceholder} />
+              </div>
+            )}
             {credits != null && <CreditsPill credits={credits} onBuy={buyCredits && ((e) => buyCredits(pressedWith(e)))} />}
             {/* The MANA that pays for what the section sells: Ethereum's beside NAMEs and LAND, priced in it, once the buyer's
                 wallet is read there (shown as any balance is: none under a hundredth); Polygon's elsewhere, and where no
@@ -1019,19 +1047,23 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
               <ShopNames
                 fit={modal}
                 tab={namesTab}
-                onTab={setNameTab}
+                onTab={pickNameTab}
                 resale={
                   marketplaceFlag ? (
                   <SectionBody scroller={resaleScroller} panel={resalePanel}>
                     {resales.isPending ? (
-                      <GridSkeleton className={styles.nameGrid} label="Loading the NAMEs on resale" />
+                      <GridSkeleton className={styles.nameGrid} column={NAME_COLUMN} label="Loading the NAMEs on resale" />
                     ) : resales.isError && resales.data == null ? (
                       <LoadError title="Couldn't load the NAMEs on resale" onRetry={() => void resales.refetch()} />
                     ) : resales.data.total === 0 ? (
-                      <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
+                      filters.search !== '' ? (
+                        <EmptyState variant="inline" title={`No NAMEs on resale match “${filters.search}”`} subtitle="Try another search." />
+                      ) : (
+                        <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
+                      )
                     ) : (
                       <>
-                        <CardGrid className={styles.nameGrid} stale={resales.isPlaceholderData}>
+                        <CardGrid className={styles.nameGrid} column={NAME_COLUMN} stale={resales.isPlaceholderData}>
                           {resales.data.items.map((r) => (
                             <ShopNameCard
                               key={`${r.contract}:${r.tokenId}`}
@@ -1103,7 +1135,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 ) : lands.isError && lands.data == null ? (
                   <LoadError title="Couldn't load the LAND on sale" onRetry={() => void lands.refetch()} />
                 ) : lands.data.total === 0 ? (
-                  <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                  filters.search !== '' ? (
+                    <EmptyState variant="inline" title={`No LAND on sale matches “${filters.search}”`} subtitle="Try another search." />
+                  ) : (
+                    <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                  )
                 ) : (
                   <>
                     <CardGrid stale={lands.isPlaceholderData}>
@@ -1257,11 +1293,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
  * state or its grid and pager, and the item panel at its right while one is open.
  */
 function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<HTMLDivElement | null>; panel?: React.ReactNode; children: React.ReactNode }): React.JSX.Element {
+  // The grids space their columns by the width with no panel open, and keep it while one is (cardColumns.ts).
+  const closedWidth = useClosedWidth(scroller, panel != null)
   return (
     <div className={`${styles.body} ${panel != null ? styles.withPanel : ''}`.trim()}>
       <div className={styles.scrollWrap}>
         <div ref={scroller} className={styles.scroller}>
-          {children}
+          <ClosedWidth.Provider value={closedWidth}>{children}</ClosedWidth.Provider>
         </div>
         <ScrollThumb target={scroller} length={THUMB_LENGTH} className={styles.thumb} />
       </div>
@@ -1270,10 +1308,14 @@ function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<
   )
 }
 
+/** The grids' columns, as InWorldShop.module.css draws them: the catalogue's 203px cards, RESALE NAME's 197px ones. */
+const CARD_COLUMN = 203
+const NAME_COLUMN = 197
+
 /** A grid's placeholder cards while its first page loads. */
-function GridSkeleton({ label, count = 12, className = styles.grid }: { label: string; count?: number; className?: string }): React.JSX.Element {
+function GridSkeleton({ label, count = 12, className = styles.grid, column = CARD_COLUMN }: { label: string; count?: number; className?: string; column?: number }): React.JSX.Element {
   return (
-    <div className={className} role="status" aria-label={label}>
+    <div className={className} style={useCardColumns(column)} role="status" aria-label={label}>
       {Array.from({ length: count }, (_, i) => (
         <ShopCardSkeleton key={i} />
       ))}
@@ -1287,9 +1329,9 @@ function LoadError({ title, onRetry }: { title: string; onRetry: () => void }): 
 }
 
 /** A page of cards, dimmed and busy while the next page loads in its place. */
-function CardGrid({ stale, className = styles.grid, children }: { stale: boolean; className?: string; children: React.ReactNode }): React.JSX.Element {
+function CardGrid({ stale, className = styles.grid, column = CARD_COLUMN, children }: { stale: boolean; className?: string; column?: number; children: React.ReactNode }): React.JSX.Element {
   return (
-    <div className={`${className} ${stale ? styles.stale : ''}`.trim()} aria-busy={stale}>
+    <div className={`${className} ${stale ? styles.stale : ''}`.trim()} style={useCardColumns(column)} aria-busy={stale}>
       {children}
     </div>
   )
