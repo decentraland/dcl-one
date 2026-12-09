@@ -32,6 +32,11 @@ export type FilterSectionProps = {
   summary?: string
   /** Ends the section with the filter-section's divider (Transparencies/White 20). */
   divider?: boolean
+  /**
+   * Starts the title, and the closed summary, at the content's edge instead of space/12 in, as Figma's filter-price
+   * sets its title over the price range's fields. The chevron keeps its space/12 from the right.
+   */
+  flush?: boolean
   /** The header button's test id. */
   testId?: string
   children: ReactNode
@@ -42,11 +47,20 @@ export type FilterSectionProps = {
  * the pointer) with a 16px chevron, down while closed and up while open, and its content space/8 under it. The
  * header names the content it controls (`aria-expanded`, `aria-controls`); closed content is inert, so Tab skips it.
  */
-export function FilterSection({ title, open, onToggle, summary, divider = false, testId, children }: FilterSectionProps) {
+export function FilterSection({
+  title,
+  open,
+  onToggle,
+  summary,
+  divider = false,
+  flush = false,
+  testId,
+  children
+}: FilterSectionProps) {
   const id = useId()
   return (
     <>
-      <section className={styles.section}>
+      <section className={styles.section} data-flush={flush || undefined}>
         <button
           type="button"
           className={styles.head}

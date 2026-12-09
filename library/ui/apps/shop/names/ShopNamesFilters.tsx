@@ -107,6 +107,7 @@ export function ShopNamesFilters({
       <hr className={styles.divider} />
       <ShopFilterSection
         variant="filterSection"
+        flush
         title="Price"
         open={openPrice}
         onToggle={() => setOpenPrice((o) => !o)}

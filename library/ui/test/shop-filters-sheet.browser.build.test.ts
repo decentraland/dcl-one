@@ -113,6 +113,30 @@ describe('when a filter section is open', () => {
   })
 })
 
+describe('when the filter sections draw their titles', () => {
+  it("should start the Price title at the price fields' edge, as filter-price does, and keep space/12 elsewhere", async () => {
+    await open()
+    const edges = await browser.evaluate<{
+      price: number
+      min: number
+      field: number
+      rarity: number
+      chevrons: number[]
+    }>(`(()=>{
+      const head = (name) => [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim() === name)
+      const left = (e) => Math.round(e.getBoundingClientRect().left)
+      const price = head('Price'), rarity = head('Rarity')
+      const input = document.querySelector('input[aria-label="Minimum price in Credits"]')
+      const label = input.labels[0]
+      const field = [...input.closest('[data-surface]').children].find((c) => c !== label && c.contains(input))
+      const chevron = (h) => { const s = h.querySelectorAll('svg'); return Math.round(h.getBoundingClientRect().right - s[s.length - 1].getBoundingClientRect().right) }
+      return { price: left(price.querySelector('span')) - left(price), min: left(label.firstElementChild ?? label) - left(price), field: left(field) - left(price),
+        rarity: left(rarity.querySelector('span')) - left(rarity), chevrons: [chevron(price), chevron(rarity)] }
+    })()`)
+    expect(edges).toEqual({ price: 0, min: 0, field: 0, rarity: 12, chevrons: [12, 12] })
+  })
+})
+
 describe('when the price range shows its fields', () => {
   it("should label them with input-semi-transparent's title, body/sm in text/secondary 2px over the field", async () => {
     await open()

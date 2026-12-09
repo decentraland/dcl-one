@@ -245,6 +245,7 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
             <ShopFilterSection
               variant="filterSection"
               divider
+              flush
               title={t('filter.price')}
               open={openPrice}
               onToggle={() => setOpenPrice((o) => !o)}

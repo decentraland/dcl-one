@@ -18476,7 +18476,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "1db65ce314749c40a0b378df622c4c50c810c1b72cbca113452feca6a7eb10ae"
+      "sha256": "3f16da165bbf5e79cae51a1331424d7ead5ca22deb933c22109f50074c84cb76"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
@@ -18488,7 +18488,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
-      "sha256": "f05a112598b2c0903f779bc5f9daa79fc19a4e8ab11910a153c4dd6afef8bd7c"
+      "sha256": "39ae07795443f9b0e93b6d575ac94e59b01ab229ecb59ae50653d902b5e56eea"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryGlyph.tsx",
@@ -18952,7 +18952,7 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "sha256": "da924a9532cf3cff57eb2c91b325a45ad3a6ee17f8784a809c4d5f4d7d999ce9"
+      "sha256": "1dcd163591c5114ffbf532e90fdd78bd5532f9217ac15f608b30b0fdd0bc7756"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.module.css",
@@ -21364,11 +21364,11 @@
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
-      "sha256": "977fea628415e8211d80aa3a5dbf3a064b3e3aafbeeb9696499eee29f623dae8"
+      "sha256": "6eaf126a5103b506e0537e6808387103130605b8d289d7bcd1ba71f837963087"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.tsx",
-      "sha256": "d107bbb4f817c43f6c45f0884ab72736fbb7ac05b141943ee78342e56a685a30"
+      "sha256": "74df34fb62f06e0243179fcfa9087691575897ffa6643391825019d5e9f9d9ea"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",

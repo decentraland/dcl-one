@@ -34,6 +34,11 @@
   .head:hover {
     background: var(--dcl-bg-hover);
   }
+  /* filter-price: the title starts at the price range's edge; the chevron keeps its space/12. */
+  .section[data-flush] .head,
+  .section[data-flush] .summary {
+    padding-left: 0;
+  }
   .head:focus-visible {
     outline: 2px solid var(--dcl-brand-purple);
     outline-offset: 2px;
