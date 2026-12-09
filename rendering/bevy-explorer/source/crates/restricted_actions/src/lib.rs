@@ -436,10 +436,18 @@ fn apply_player_move(
         );
     }
 
-    if let Some(mut out_of_world) = maybe_out_of_world {
-        if matches!(out_of_world.landing, Landing::Stay(_)) {
-            out_of_world.landing = Landing::Stay(world_target);
+    let held = maybe_out_of_world
+        .as_ref()
+        .is_some_and(|out_of_world| matches!(out_of_world.landing, Landing::Stay(_)));
+    let pending = match pending {
+        PendingPlayerMove::Walk { response, .. } if held => {
+            response.send(false);
+            return;
         }
+        pending => pending,
+    };
+    if let Some(mut out_of_world) = maybe_out_of_world.filter(|_| held) {
+        out_of_world.landing = Landing::Stay(world_target);
     }
 
     match pending {
@@ -451,6 +459,7 @@ fn apply_player_move(
             camera_rotation,
             origin,
         } => {
+            let duration = duration.filter(|_| !held);
             // The facing the request asks for: applied at once by a teleport, on arrival by a
             // timed move.
             let requested_rotation = looking_at.map(|looking_at| {
@@ -3867,12 +3876,12 @@ mod player_move_tests {
     }
 
     #[test]
-    fn a_timed_move_while_a_reload_holds_the_player_is_where_they_land() {
+    fn a_timed_move_while_a_reload_holds_the_player_takes_them_there_at_once() {
         let (mut app, player, _) = app();
         app.world_mut().entity_mut(player).insert(OutOfWorld {
             landing: Landing::Stay(Vec3::new(3.0, 5.0, -3.0)),
         });
-        let (response, _moved) = RpcResultSender::<bool>::channel();
+        let (response, mut moved) = RpcResultSender::<bool>::channel();
 
         app.world_mut()
             .send_event(RpcCallEvent::engine(RpcCall::move_player(
@@ -3884,8 +3893,44 @@ mod player_move_tests {
             )));
         app.update();
 
+        let target = Vec3::new(8.0, 0.0, -8.0);
+        assert_eq!(moved.poll_once(), Ok(Some(true)));
+        assert!(!app.world().entity(player).contains::<ActivePlayerMove>());
+        assert_eq!(
+            app.world().get::<Transform>(player).unwrap().translation,
+            target
+        );
         let landing = &app.world().get::<OutOfWorld>(player).unwrap().landing;
-        assert_eq!(landing, &Landing::Stay(Vec3::new(8.0, 0.0, -8.0)));
+        assert_eq!(landing, &Landing::Stay(target));
+        assert!(!app
+            .world()
+            .resource::<EngineMovementControl>()
+            .suppress_avatar_physics
+            .contains("player_move"));
+    }
+
+    #[test]
+    fn a_walk_while_a_reload_holds_the_player_is_refused() {
+        let (mut app, player, _) = app();
+        let held = Vec3::new(3.0, 5.0, -3.0);
+        app.world_mut().entity_mut(player).insert(OutOfWorld {
+            landing: Landing::Stay(held),
+        });
+        let (response, mut walked) = RpcResultSender::<bool>::channel();
+
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::WalkPlayer {
+                to: Vec3::new(8.0, 0.0, -8.0),
+                stop_threshold: 0.5,
+                timeout: None,
+                response,
+            }));
+        app.update();
+
+        assert_eq!(walked.poll_once(), Ok(Some(false)));
+        assert!(!app.world().entity(player).contains::<ActivePlayerMove>());
+        let landing = &app.world().get::<OutOfWorld>(player).unwrap().landing;
+        assert_eq!(landing, &Landing::Stay(held));
     }
 }
 
