@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Spinner } from '../../../components/Spinner/Spinner'
 import { t } from '../../../../shop/discovery/intl'
 import { shapeLabel, type BodyShapeUrn } from '../../../../shop/detail/lib/bodyShape'
@@ -92,6 +92,12 @@ type ControlsProps = {
   emote?: { replay: number; play: () => void }
   show?: () => void
 }
+/**
+ * How long a loading preview stays hidden behind its thumbnail. Past it the preview shows as it is, with its own loader
+ * (a Babylon frame has no load deadline of its own, so one that never reports would otherwise stay hidden for good).
+ */
+export const PREVIEW_REVEAL_CEILING_MS = 20_000
+
 export function PreviewSurface({
   children,
   status,
@@ -108,11 +114,25 @@ export function PreviewSurface({
 }: ControlsProps) {
   // The 3D preview loading under its thumbnail: the picture a size smaller with a spinner under it, and the preview
   // itself hidden (ItemPreview.module.css) until it has drawn, so its own loader and stand-in avatar never show through.
-  const pending = overlay && status === 'loading' && !!thumbnail
-  // Hidden while it loads, the preview is inert too: the keyboard and the pointer pass it by until it has drawn.
-  const hidden = overlay && status === 'loading'
+  // It shows at once when drawn, as the thumbnail goes. Hidden, it is inert too: the keyboard and the pointer pass it by.
+  const waiting = overlay && status === 'loading'
+  const [overdue, setOverdue] = useState(false)
+  if (!waiting && overdue) setOverdue(false)
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setTimeout(() => setOverdue(true), PREVIEW_REVEAL_CEILING_MS)
+    return () => clearTimeout(timer)
+  }, [waiting])
+  const hidden = waiting && !overdue
+  const pending = hidden && !!thumbnail
   return (
-    <div className={`shop-preview ${styles.root}`} data-status={status} data-renderer={renderer} data-overlay={overlay || undefined}>
+    <div
+      className={`shop-preview ${styles.root}`}
+      data-status={status}
+      data-renderer={renderer}
+      data-overlay={overlay || undefined}
+      data-hidden={hidden || undefined}
+    >
       <div className={styles.stage} inert={hidden || undefined} data-testid="preview-stage">
         {children}
       </div>

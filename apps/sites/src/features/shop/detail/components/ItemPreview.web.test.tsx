@@ -2,6 +2,7 @@
 import "../../test-setup";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { PREVIEW_REVEAL_CEILING_MS } from "@dcl/one-ui/apps/shop/preview/PreviewControls";
 // The item preview on the web: the wearable-preview iframe decentraland.org's Shop embeds, mounted once with its final
 // avatar and renderer, told later changes in place, and trusted only for messages its own frame sends.
 
@@ -109,7 +110,7 @@ describe("what the iframe mounts with", () => {
     const surface = frame()!.closest(".shop-preview")!;
     // the frame is mounted and loading: ItemPreview.module.css hides it (opacity 0) while data-status is loading
     expect(surface.getAttribute("data-status")).toBe("loading");
-    expect(surface.hasAttribute("data-overlay")).toBe(true);
+    expect(surface.hasAttribute("data-hidden")).toBe(true);
     expect(thumb()!.hasAttribute("data-pending")).toBe(true);
     const pending = screen.getByTestId("preview-pending");
     expect(pending.getAttribute("role")).toBe("status");
@@ -120,16 +121,47 @@ describe("what the iframe mounts with", () => {
 
     fromPreview({ type: "load", payload: { renderer: "unity" } });
     expect(surface.getAttribute("data-status")).toBe("ready");
+    expect(surface.hasAttribute("data-hidden")).toBe(false);
     expect(screen.queryByTestId("preview-pending")).toBeNull();
     expect(thumb()).toBeNull();
     expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(false);
   });
 
-  test("the preview is hidden at once when it loads again, and fades in only as it is revealed", () => {
-    // jsdom applies no CSS modules: the rules are read from the stylesheet
-    const css = readFileSync(join(process.cwd(), "../../library/ui/apps/shop/preview/ItemPreview.module.css"), "utf8");
-    expect(css).toMatch(/\.root\[data-overlay\]\[data-status='loading'\] :is\(iframe, canvas\) \{\s*opacity: 0;\s*transition: none;\s*\}/);
-    expect(css).toMatch(/\.root\[data-overlay\] :is\(iframe, canvas\) \{\s*transition: opacity 0\.3s ease;\s*\}/);
+  test("the hidden preview's rule hides the frame, with no fade that would leave the box empty as the thumbnail goes", () => {
+    // jsdom applies no CSS modules: the rule is read from the stylesheet, next to this file's tree
+    const css = readFileSync(join(__dirname, "../../../../../../../library/ui/apps/shop/preview/ItemPreview.module.css"), "utf8");
+    const rule = (selector: RegExp) => new RegExp(`${selector.source}[^{]*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    expect(rule(/\[data-hidden\]/)).toMatch(/opacity:\s*0\b/);
+    // PreviewFrame's own frame fades its opacity: under the thumbnail's overlay it is switched off
+    expect(rule(/\[data-overlay\] :is\(iframe, canvas\)/)).toMatch(/transition:\s*none\b/);
+    expect(css).not.toMatch(/transition:[^;]*opacity/);
+  });
+
+  test("a Babylon frame that never reports shows as it is past the ceiling, no longer hidden or inert", () => {
+    vi.useFakeTimers();
+    try {
+      flag(false);
+      render(<ItemPreview item={item()} renderer="full" />);
+      const surface = frame()!.closest(".shop-preview")!;
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 1);
+      });
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(surface.getAttribute("data-status")).toBe("loading");
+      expect(surface.hasAttribute("data-hidden")).toBe(false);
+      expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(false);
+      expect(screen.queryByTestId("preview-pending")).toBeNull();
+      // the thumbnail stays over it at full size, as before this loading state
+      expect(thumb()!.hasAttribute("data-pending")).toBe(false);
+      fromPreview({ type: "load", payload: { renderer: "babylon" } });
+      expect(thumb()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("the thumbnail alone, before the preview is mounted, has no spinner", () => {
