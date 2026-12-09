@@ -84,6 +84,18 @@ describe('world access domain', () => {
     expect(h.session().worldPassword.pending).toMatchObject({ link: true })
   })
 
+  it("signing out drops the session's refusal and prompt", async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit(DENIED)
+    act(() => h.session().logout())
+    expect(h.session().worldPassword.denied).toBeNull()
+    await enterAsGuest(h)
+    h.driver.emit(LINK_REQ)
+    act(() => h.session().logout())
+    expect(h.session().worldPassword.pending).toBeNull()
+  })
+
   it("an explorer travel's refusal opens no denial: the player stays where they were", async () => {
     const h = renderSession()
     await enterAsGuest(h)

@@ -1943,6 +1943,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // The link's travel the HUD sent after the terms (releaseLink) has not landed: its world's
   // prompt and refusal are a link's, as the engine marks those of a link it enters itself.
   const linkPending = useRef(false)
+  const linkWorld = useRef('')
   const worldDeniedRef = useRef<WorldAccessDeniedMessage | null>(null)
   const [portables, setPortables] = useState<PortableInfo[]>([])
   // Each portable's last reported state, for the change toasts (null: no list yet). Toasts start
@@ -2852,8 +2853,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (!msg.ok) {
             if (banned) setBanRefusedTravel(true)
             // a link's refusal is the denial dialog, which offers somewhere else to go: offered
-            // afresh when a jump from it fails
-            else if (worldDeniedRef.current != null) setWorldDenied({ ...worldDeniedRef.current })
+            // afresh when a jump from it fails, as the engine re-asks a link it holds itself
+            else if (worldDeniedRef.current != null || linkPending.current) {
+              worldDeniedRef.current = worldDeniedRef.current ?? {
+                kind: 'worldAccessDenied',
+                world: linkWorld.current,
+                reason: msg.message ?? 'unknown error',
+                inviteOnly: false,
+                link: true
+              }
+              setWorldPassword(null)
+              setWorldDenied({ ...worldDeniedRef.current })
+            }
             else if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
           }
           if (lobbyRef.current) {
@@ -4384,6 +4395,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     welcomeLink.current = null
     if (dest !== undefined && !lobbyRef.current) {
       linkPending.current = dest?.kind === 'world'
+      if (dest?.kind === 'world') linkWorld.current = dest.realm
       travelFromLobby(dest)
     }
   }, [travelFromLobby])
@@ -5021,6 +5033,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // out); without it (Cancel on Verifying, a sign-in that failed) the next visit still finds it.
   const signOut = useCallback((forget: boolean) => {
     signOuts.current += 1
+    // a world's prompt or refusal belongs to the session it was for
+    linkPending.current = false
+    worldDeniedRef.current = null
+    setWorldDenied(null)
+    setWorldPassword(null)
     // a /goto still waiting for its answer has no chat of this session to post it in
     gotoReplies.current.clear()
     // the next sign-in starts with the whole UI shown; sent before the logout, while the engine listens
