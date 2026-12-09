@@ -5,10 +5,10 @@
 //       v2 ui3/src/marketplace/pages/MkAssetDetailView.tsx, MkAssetPage.tsx (superseded)
 // Licence of the Marketplace parts: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
 
-import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, ShopBadgeSkeleton, ShopOfferStock, ShopSaleTimer, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon } from "@dcl/one-ui";
+import { Button, EmptyState, RarityTag, ShopBadgeSkeleton, ShopOfferStock, ShopSaleTimer, Tag, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
@@ -37,10 +37,11 @@ import { useSaleActive } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../discovery/catalogue-document";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
-import { categoryHref, rarityHref, smartHref } from "@shop/discovery/lib/chip-links";
-import { categoryIcon, genderIcon } from "../discovery/lib/itemIcons";
+import type { IconName } from "@shop/discovery/lib/iconName";
+import { categoryHref, genderHref, rarityHref, smartHref } from "@shop/discovery/lib/chip-links";
+import { genderIcon, slotIcon } from "../discovery/lib/itemIcons";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
-import { MAX_SUPPLY, rarityCardPalette, rarityDescription, rarityGlowCoreRgb, rarityGlowRgb, rarityLabel } from "@shop/discovery/lib/rarity";
+import { MAX_SUPPLY, rarityDescription, rarityGlowCoreRgb, rarityGlowRgb, rarityLabel } from "@shop/discovery/lib/rarity";
 import { recordViewed } from "../discovery/lib/recently-viewed";
 import { itemRoute, routeSegment, tokenRoute } from "@shop/discovery/lib/routes";
 import { saleDiscountPct, saleUnitsHint } from "@shop/discovery/lib/sale";
@@ -112,6 +113,23 @@ function genderLabel(gender: CatalogItem["gender"]): string | null {
   if (gender === "female") return t("itemDetail.genderFemale");
   if (gender === "unisex") return t("itemDetail.genderUnisex");
   return null;
+}
+
+const TAG_RARITIES = new Set<string>(["base", "common", "uncommon", "rare", "epic", "legendary", "exotic", "mythic", "unique"]);
+
+/** The rarity tag's colour: the item's rarity, or Common's for one the design has no colour for. */
+function tagRarity(rarity: string): RarityTagRarity {
+  const key = rarity.toLowerCase();
+  return (TAG_RARITIES.has(key) ? key : "common") as RarityTagRarity;
+}
+
+/** Figma's item-category-tag: the item's category, gender or trait with its icon, 26px (24 on one column). */
+function ItemTag({ icon, testId, children }: { icon: IconName | null; testId?: string; children: ReactNode }) {
+  return (
+    <Tag variant="item" viewport="responsive" icon={icon ? <Icon name={icon} size={16} /> : undefined} data-testid={testId}>
+      {children}
+    </Tag>
+  );
 }
 
 function categoryLabel(item: Pick<CatalogItem, "category" | "wearableCategory">): string {
@@ -657,7 +675,7 @@ export default function ItemDetail() {
 
   const rarity = current.rarity || "common";
   const gender = genderLabel(current.gender);
-  const catIco = categoryIcon(current);
+  const catIco = slotIcon(current);
   const genderIco = genderIcon(current.gender);
   const itemHref = isTokenRoute ? tokenRoute(contractAddress, routeTokenId!) : itemRoute(contractAddress, pageItemId ?? "");
   const eligibility = cardEligibility(current, session);
@@ -766,121 +784,124 @@ export default function ItemDetail() {
             </div>
           ) : (
             <>
-              {showCompareAt ? <SaleTag pct={saleDiscountPct(current.compareAtCredits!, current.priceCredits)} size="lg" testId="detail-sale-badge" /> : null}
-              <div className="shop-pdp__head">
-                <h1 className="shop-pdp__title">
-                  {current.name}
-                  {isTokenRoute && current.issuedId ? ` #${current.issuedId}` : ""}
-                </h1>
-                {favItemId ? <FavoriteButton contractAddress={contractAddress} itemId={favItemId} name={current.name} placement="title" /> : null}
-              </div>
-              <div className="shop-detail__chips">
-                <Tooltip anchor={rarityAnchor} label={rarityTip(rarity)} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
-                  {rarityHref(rarity) ? (
-                    <Link ref={setRarityAnchor} className="shop-detail__chip" data-variant="rarity" to={rarityHref(rarity)!} style={{ "--chip-bg": rarityCardPalette(rarity).label } as CSSProperties} data-testid="detail-rarity-link">
-                      {rarityLabel(rarity)}
-                    </Link>
-                  ) : (
-                    <span ref={setRarityAnchor} className="shop-detail__chip" data-variant="rarity" tabIndex={0} style={{ "--chip-bg": rarityCardPalette(rarity).label } as CSSProperties}>
-                      {rarityLabel(rarity)}
-                    </span>
-                  )}
-                </Tooltip>
-                {categoryHref(current) ? (
-                  <Link className="shop-detail__chip" to={categoryHref(current)!} title={t("filter.browseByCategory", { category: categoryLabel(current) })} data-testid="detail-category-link">
-                    {catIco ? <Icon name={catIco} size={18} /> : null}
-                    {categoryLabel(current)}
-                  </Link>
-                ) : (
-                  <span className="shop-detail__chip">
-                    {catIco ? <Icon name={catIco} size={18} /> : null}
-                    {categoryLabel(current)}
-                  </span>
-                )}
-                {gender ? (
-                  <span className="shop-detail__chip">
-                    {genderIco ? <Icon name={genderIco} size={18} /> : null}
-                    {gender}
-                  </span>
-                ) : null}
-                {current.isSmart ? (
-                  <Link className="shop-detail__chip" to={smartHref()} title={t("filter.browseBySmart")} data-testid="detail-smart">
-                    <Icon name="smart" size={18} />
-                    {t("itemDetail.smart")}
-                  </Link>
-                ) : null}
-                {emoteTraits.emoteLoop != null ? (
-                  <span className="shop-detail__chip" data-testid="detail-play-mode">
-                    <Icon name={emoteTraits.emoteLoop ? "play-loop" : "play-once"} size={18} />
-                    {emoteTraits.emoteLoop ? t("itemDetail.playLoop") : t("itemDetail.playOnce")}
-                  </span>
-                ) : null}
-                {emoteTraits.emoteHasSound ? (
-                  <span className="shop-detail__chip" data-testid="detail-sound">
-                    <Icon name="sound" size={18} />
-                    {t("itemDetail.emoteSound")}
-                  </span>
-                ) : null}
-                {emoteTraits.emoteHasProps ? (
-                  <span className="shop-detail__chip" data-testid="detail-props">
-                    <Icon name="props" size={18} />
-                    {t("itemDetail.emoteProps")}
-                  </span>
-                ) : null}
-                {vrmQ.data ? (
-                  <span className="shop-detail__chip" data-variant="blocked" tabIndex={0} title={t("itemDetail.exportBlockedTooltip")} aria-label={t("itemDetail.exportBlockedTooltip")} data-testid="detail-export-blocked">
-                    <Icon name="ban" size={16} />
-                    {t("itemDetail.exportBlocked")}
-                  </span>
+              {/* Figma pdp-info: the name and its tags, then the description, the utility and the creator, each a section. */}
+              <div className="shop-pdp__about">
+                <div className="shop-pdp__intro">
+                  <div className="shop-pdp__name">
+                    {showCompareAt ? <SaleTag pct={saleDiscountPct(current.compareAtCredits!, current.priceCredits)} size="lg" testId="detail-sale-badge" /> : null}
+                    <div className="shop-pdp__head">
+                      <h1 className="shop-pdp__title">
+                        {current.name}
+                        {isTokenRoute && current.issuedId ? ` #${current.issuedId}` : ""}
+                      </h1>
+                      {favItemId ? <FavoriteButton contractAddress={contractAddress} itemId={favItemId} name={current.name} placement="title" /> : null}
+                    </div>
+                  </div>
+                  <div className="shop-detail__chips" data-testid="detail-tags">
+                    <Tooltip anchor={rarityAnchor} label={rarityTip(rarity)} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
+                      {rarityHref(rarity) ? (
+                        <Link ref={setRarityAnchor} className="shop-pdp__tag" to={rarityHref(rarity)!} data-testid="detail-rarity-link">
+                          <RarityTag rarity={tagRarity(rarity)} label={rarityLabel(rarity)} viewport="responsive" />
+                        </Link>
+                      ) : (
+                        <span ref={setRarityAnchor} className="shop-pdp__tag" tabIndex={0}>
+                          <RarityTag rarity={tagRarity(rarity)} label={rarityLabel(rarity)} viewport="responsive" />
+                        </span>
+                      )}
+                    </Tooltip>
+                    {categoryHref(current) ? (
+                      <Link className="shop-pdp__tag" to={categoryHref(current)!} title={t("filter.browseByCategory", { category: categoryLabel(current) })} data-testid="detail-category-link">
+                        <ItemTag icon={catIco}>{categoryLabel(current)}</ItemTag>
+                      </Link>
+                    ) : (
+                      <ItemTag icon={catIco}>{categoryLabel(current)}</ItemTag>
+                    )}
+                    {gender && genderHref(current) ? (
+                      <Link className="shop-pdp__tag" to={genderHref(current)!} title={t("filter.browseByCategory", { category: gender })} data-testid="detail-gender-link">
+                        <ItemTag icon={genderIco}>{gender}</ItemTag>
+                      </Link>
+                    ) : gender ? (
+                      <ItemTag icon={genderIco}>{gender}</ItemTag>
+                    ) : null}
+                    {current.isSmart ? (
+                      <Link className="shop-pdp__tag" to={smartHref()} title={t("filter.browseBySmart")} data-testid="detail-smart">
+                        <ItemTag icon="smart">{t("itemDetail.smart")}</ItemTag>
+                      </Link>
+                    ) : null}
+                    {emoteTraits.emoteLoop != null ? (
+                      <ItemTag icon={emoteTraits.emoteLoop ? "play-loop" : "play-once"} testId="detail-play-mode">
+                        {emoteTraits.emoteLoop ? t("itemDetail.playLoop") : t("itemDetail.playOnce")}
+                      </ItemTag>
+                    ) : null}
+                    {emoteTraits.emoteHasSound ? (
+                      <ItemTag icon="sound" testId="detail-sound">
+                        {t("itemDetail.emoteSound")}
+                      </ItemTag>
+                    ) : null}
+                    {emoteTraits.emoteHasProps ? (
+                      <ItemTag icon="props" testId="detail-props">
+                        {t("itemDetail.emoteProps")}
+                      </ItemTag>
+                    ) : null}
+                    {vrmQ.data ? (
+                      <Tag
+                        variant="item"
+                        viewport="responsive"
+                        className="shop-pdp__tag-blocked"
+                        icon={<Icon name="ban" size={16} />}
+                        tabIndex={0}
+                        title={t("itemDetail.exportBlockedTooltip")}
+                        aria-label={t("itemDetail.exportBlockedTooltip")}
+                        data-testid="detail-export-blocked"
+                      >
+                        {t("itemDetail.exportBlocked")}
+                      </Tag>
+                    ) : null}
+                    {utility ? (
+                      <ItemTag icon="utility" testId="detail-utility-chip">
+                        {t("itemDetail.utility")}
+                      </ItemTag>
+                    ) : null}
+                  </div>
+                </div>
+
+                {description ? (
+                  <section className="shop-pdp__section" data-testid="detail-description">
+                    <h2 className="shop-detail__label">{t("itemDetail.description")}</h2>
+                    <ClampedDescription key={description} text={description} />
+                  </section>
                 ) : null}
                 {utility ? (
-                  <span className="shop-detail__chip" data-testid="detail-utility-chip">
-                    <Icon name="utility" size={18} />
-                    {t("itemDetail.utility")}
-                  </span>
+                  <section className="shop-pdp__section" data-testid="detail-utility">
+                    <h2 className="shop-detail__label">{t("itemDetail.utility")}</h2>
+                    <p className="shop-pdp__text">{utility}</p>
+                  </section>
+                ) : null}
+                {permissionsQ.data?.length ? (
+                  <ul className="shop-detail__permissions" data-testid="detail-permissions">
+                    {permissionsQ.data.map((p) => (
+                      <li key={p}>{p}</li>
+                    ))}
+                  </ul>
+                ) : null}
+
+                {showCreator || collectionQ.data?.name || collectionPending || showOwner ? (
+                  <div className="shop-detail__meta" data-testid="detail-meta">
+                    {showCreator ? <DetailCreator address={current.creator} /> : null}
+                    {collectionQ.data?.name ? (
+                      <DetailCollection contractAddress={contractAddress} name={collectionQ.data.name} thumbnails={collectionThumbs} label={(name) => <>{t("itemDetail.collection")} {name}</>} />
+                    ) : collectionPending ? (
+                      <ShopBadgeSkeleton testId="collection-loading" />
+                    ) : null}
+                    {showOwner ? (
+                      <div className="shop-pdp__col">
+                        <h2 className="shop-detail__label">{t("itemDetail.owner")}</h2>
+                        <span className="shop-pdp__owner" data-testid="detail-owner">{shortAddress(current.seller!)}</span>
+                      </div>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
-
-              {description || utility ? (
-                <div className="shop-detail__desc">
-                  {description ? (
-                    <div className="shop-pdp__col">
-                      <h2 className="shop-detail__label">{t("itemDetail.description")}</h2>
-                      <ClampedDescription key={description} text={description} />
-                    </div>
-                  ) : null}
-                  {utility ? (
-                    <div className="shop-pdp__col" data-testid="detail-utility">
-                      <h2 className="shop-detail__label">{t("itemDetail.utility")}</h2>
-                      <p data-expanded>{utility}</p>
-                    </div>
-                  ) : null}
-                  {permissionsQ.data?.length ? (
-                    <ul className="shop-detail__permissions" data-testid="detail-permissions">
-                      {permissionsQ.data.map((p) => (
-                        <li key={p}>{p}</li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {showCreator || collectionQ.data?.name || collectionPending || showOwner ? (
-                <div className="shop-detail__meta" data-testid="detail-meta">
-                  {showCreator ? <DetailCreator address={current.creator} /> : null}
-                  {collectionQ.data?.name ? (
-                    <DetailCollection contractAddress={contractAddress} name={collectionQ.data.name} thumbnails={collectionThumbs} label={(name) => <>{t("itemDetail.collection")} {name}</>} />
-                  ) : collectionPending ? (
-                    <ShopBadgeSkeleton testId="collection-loading" />
-                  ) : null}
-                  {showOwner ? (
-                    <div className="shop-pdp__col">
-                      <h2 className="shop-detail__label">{t("itemDetail.owner")}</h2>
-                      <span className="shop-pdp__owner" data-testid="detail-owner">{shortAddress(current.seller!)}</span>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
 
               <hr className="shop-detail__divider" />
 

@@ -38,6 +38,35 @@ export function categoryIcon(item: Pick<CatalogItem, "category" | "wearableCateg
   return null;
 }
 
+// Figma's item-category-tag draws each slot's own backpack icon; the cards' chip groups slots under one.
+const SLOT_ICON: Record<string, IconName> = {
+  head: "cat-head",
+  hat: "cat-hat",
+  hair: "cat-hair",
+  facial_hair: "cat-facial-hair",
+  eyes: "cat-eyes",
+  eyebrows: "cat-eyebrows",
+  mouth: "cat-mouth",
+  mask: "cat-mask",
+  helmet: "cat-helmet",
+  tiara: "cat-tiara",
+  top_head: "cat-top-head",
+  upper_body: "cat-upper",
+  hands_wear: "cat-handwear",
+  lower_body: "cat-lower",
+  feet: "cat-feet",
+  earring: "cat-earring",
+  eyewear: "cat-eyewear",
+  skin: "cat-skins",
+};
+
+/** The product page's category tag icon: the slot's own icon, else the card's. */
+export function slotIcon(item: Pick<CatalogItem, "category" | "wearableCategory">): IconName | null {
+  const key = item.wearableCategory?.toLowerCase();
+  if (item.category !== "emote" && key && SLOT_ICON[key]) return SLOT_ICON[key]!;
+  return categoryIcon(item);
+}
+
 export function genderIcon(gender: CatalogItem["gender"]): IconName | null {
   if (gender === "male") return "gender-male";
   if (gender === "female") return "gender-female";
