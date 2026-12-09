@@ -85,7 +85,11 @@ are external. Explorer images: pipeline.
   and draws a base avatar in the image with a read-only root and two CPUs, up to three attempts. Pull requests build it when its packaging changes. It sets
   `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
   and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
-  mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its entrypoint is `tini`, which runs
+  the worker must see the tree `serve` reads: mount `serve`'s blob volume at `/data`, or, where `/data` is a
+  per-pod volume (the Kubernetes deployment), mount the shared content volume at `/data/content/contents` as `serve` does
+  (a `ReadWriteMany` Amazon S3 Files volume in the [node volume layout](../../docs/adr/2026-11-24-node-volume-layout.md), so
+  a worker on any node stores what `serve` on another reads), with a writable `/data` for the worker's home directory and
+  the store's other trees, and a writable `/tmp`. Its entrypoint is `tini`, which runs
   `catalyst` and reaps the renderer's script sidecar: the renderer does not wait for it, so each run would
   otherwise leave a zombie under `catalyst`. Its home directory is `/data`, as the APIs
   image's, and Mesa's shader cache defaults to a folder under the home directory, so the image sets

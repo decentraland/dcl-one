@@ -163,8 +163,11 @@ event bus and no separate service for social events.
     backlog;
   - each worker takes a full batch, so workers do not split a small backlog between them;
   - after a renderer that could not start, a worker claims nothing for a minute;
-  - every worker needs the node's blob store directory. How several worker pods share it
-    is not settled here.
+  - every worker needs the node's blob store directory, so its pods mount the same shared
+    volume as `serve`: a `ReadWriteMany` volume, such as the Amazon S3 Files mount of the
+    [node volume layout](2026-11-24-node-volume-layout.md), which every pod on any node reads
+    and writes. A volume only one node can attach (`ReadWriteOnce`) would keep every worker
+    on the node that holds it, and cap them at that node's capacity.
 - The worker answers one health check on its metrics listener, `/health`
   ([readiness](2026-11-24-serve-readiness.md#one-health-endpoint-per-process)): 200 only once
   its loop has reached the database and not after a renderer that could not start, until one
