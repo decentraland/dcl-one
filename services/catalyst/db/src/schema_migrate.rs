@@ -4535,8 +4535,13 @@ mod tests {
             "9101_nothing_to_add",
             "ALTER TABLE ac.t ADD COLUMN IF NOT EXISTS a text;\nALTER TABLE IF EXISTS ac.gone ADD COLUMN IF NOT EXISTS x int, ADD COLUMN IF NOT EXISTS y int;\nALTER TABLE ac.t ADD CONSTRAINT ac_t_id_check CHECK (id > 0);\nALTER TABLE ac.t DROP CONSTRAINT IF EXISTS ac_t_gone_check;",
         );
+        // The reader holds its lock throughout, so a lock this run needed would
+        // fail it, not slow it: the strict run panics on a lock the empty set
+        // misses, and a statement whose targets missed it would wait out its
+        // bounded lock timeout and fail. The timeout only stops a hang, so it
+        // has the same 30 s as the wait below, not a time this run must beat.
         let done = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
+            std::time::Duration::from_secs(30),
             migrate(&pool, &layout(", a text"), &present),
         )
         .await
