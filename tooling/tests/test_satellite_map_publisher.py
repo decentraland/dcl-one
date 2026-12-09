@@ -203,6 +203,67 @@ class MapPublisherTests(unittest.TestCase):
         self.assertNotEqual(self.manifest(), original)
         self.assertFalse(self.jobs)
 
+    def test_first_publication_keeps_unaffected_checkpoints_after_a_redeploy(self):
+        self.state["rows"] = [scene(A, "-149,150")]
+
+        def redeploy(job, output):
+            self.fixture_capture(job, output)
+            self.state["rows"] = [scene(B, "-149,150")]
+
+        self.assertFalse(self.publish(capture=redeploy))
+        self.assertEqual(len(self.jobs), 64)
+        self.assertFalse((self.root / "manifest.json").exists())
+        self.jobs.clear()
+        self.assertTrue(self.publish())
+        self.assertEqual(len(self.jobs), 1)
+        self.assertEqual(self.jobs[0]["scenes"][0]["entityId"], B)
+
+    def test_pruning_rejects_a_directory_outside_the_private_retirement_tree(self):
+        elsewhere = self.root / "sections/0,0"
+        version = elsewhere / ("bevy-" + "a" * 56)
+        version.mkdir(parents=True)
+        with self.assertRaises(ValueError):
+            self.pub.remove_expired(self.root, (0, 0), elsewhere)
+        self.assertTrue(version.is_dir())
+
+    def test_pruning_protects_recent_retirements_and_removes_expired_receipts(self):
+        self.assertTrue(self.publish())
+        first = self.manifest()["0,0"]
+        directory = self.root / "sections/0,0"
+        receipt = self.root / ".publisher/receipts/0,0" / (first + ".json")
+        # A long-lived current version was still advertised immediately before the switch.
+        os.utime(directory / first, (1, 1))
+        self.state["rows"] = [scene(A, "-149,150")]
+        self.assertTrue(self.publish())
+        second = self.manifest()["0,0"]
+        self.assertTrue(receipt.is_file())
+        self.assertTrue((directory / first).is_dir())
+        os.utime(directory / first, (1, 1))
+        self.state["rows"] = [scene(B, "-149,150")]
+        self.assertTrue(self.publish())
+        self.assertFalse((directory / first).exists())
+        self.assertFalse(receipt.exists())
+        self.assertTrue((directory / second).is_dir())
+        self.pub.rollback(self.root, (0, 0), second)
+        self.assertEqual(self.manifest()["0,0"], second)
+
+    def test_hold_set_during_capture_wins_the_manifest_switch(self):
+        self.assertTrue(self.publish())
+        original = self.manifest()["0,0"]
+        self.state["rows"] = [scene(A, "-149,150")]
+
+        def hold(job, output):
+            self.pub.rollback(self.root, (0, 0), original)
+            self.fixture_capture(job, output)
+
+        self.assertTrue(self.publish(capture=hold))
+        self.assertEqual(self.manifest()["0,0"], original)
+        self.pub.resume(self.root, (0, 0))
+        self.jobs.clear()
+        self.assertTrue(self.publish())
+        self.assertNotEqual(self.manifest()["0,0"], original)
+        self.assertFalse(self.jobs)
+
     def test_conflicting_parcel_owners_fail_closed(self):
         self.state["rows"] = [scene(A, "0,0"), scene(B, "0,0")]
         self.assertFalse(self.publish())

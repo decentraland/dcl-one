@@ -210,7 +210,7 @@ opens connections as requests need them and closes one idle for 60 s, so the tab
 not what an idle node holds.
 
 With the defaults, one primary that syncs, three API replicas and an indexer can hold
-80 + 3 Ã— 64 + 64 = 336 connections, beside Pulse and the message router. A PostgreSQL left at
+80 + 3 × 64 + 64 = 336 connections, beside Pulse and the message router. A PostgreSQL left at
 `max_connections = 100` admits 97 of them. Set `PG_POOL_SIZE` on each process and
 `max_connections` on the server so the sum fits, with room for migrations, `psql` and monitoring.
 `PG_POOL_SIZE` has no measured value for a replica yet; the pool's use under production load is
@@ -402,7 +402,7 @@ then roll out the API. While the walk catches up, and whenever it stalls past th
 builder's third-party routes answer 503. With the index switched off, the dedicated third-party
 routes answer the same 503 as the provider routes: `/lambdas/users/{address}/third-party-wearables`
 named or not, `/lambdas/collections/wearables-by-owner` with a third-party `collectionId`, and
-`/explorer/{address}/wearables?thirdPartyCollectionId=â€¦`, which asks for that leg alone. The
+`/explorer/{address}/wearables?thirdPartyCollectionId=…`, which asks for that leg alone. The
 backpack with no provider named keeps its base and on-chain items and answers an empty third-party
 leg, so a node that never enabled the index still dresses its players.
 A node whose `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names a Polygon chain its catalogue does not serve
@@ -775,7 +775,11 @@ python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" \
   --capture-image "$CAPTURE_IMAGE" --section 3,3 watch
 ```
 
-Deploy a visible change in section (3,3) and verify that its new version reaches both an already-open map and a fresh map. Stop this canary watcher before enabling the full-map service. The worker reads active scenes again before switching the manifest. A superseded or unavailable snapshot keeps the previous version visible. A deployment that reaches the authority after that read is picked up on a later pass. Catalyst can cache the active scene list for up to five seconds. The worker reuses complete batches whose scene and terrain inputs match, resumes interrupted captures on restart, and retains published versions for clients with earlier manifests.
+Deploy a visible change in section (3,3) and verify that its new version reaches both an already-open map and a fresh map. Stop this canary watcher before enabling the full-map service. The worker reads active scenes again before switching the manifest. A superseded or unavailable snapshot keeps the previous version visible. A deployment that reaches the authority after that read is picked up on a later pass. Catalyst can cache the active scene list for up to five seconds.
+
+The worker reuses completed batches whose scene and terrain inputs still match after an interruption or a superseding deployment. An individual scene or asset failure is logged and the worker renders the geometry that loaded. Landscape, pipeline and readback failures stop publication. Check the worker logs for missing geometry during the canary.
+
+Each retired version remains available for at least 24 hours after the section switches, including a rollback. The publisher removes expired versions and their receipts on later passes. The current version and any held rollback stay available. Size the volume for a day of changes alongside the active map and staging space.
 
 For unattended updates on Linux, put the checkout at `/opt/dcl-one` and install the user unit under the service account. Set `MAP_DIRECTORY`, `REALM_ORIGIN`, `CONTENT_URL` and the digest-pinned `CAPTURE_IMAGE` in `~/.config/dcl-one/satellite-map.env`, one `NAME=value` per line. For rootless Docker, also set `DOCKER_HOST` to the service account’s Docker socket URI. Pull the pinned capture image before starting the unit. Run these commands from the checkout.
 

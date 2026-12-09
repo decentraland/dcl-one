@@ -31,6 +31,9 @@ WORLD_WEST, WORLD_NORTH = -152, 153
 TILE_PIXELS = {3: 512, **dict.fromkeys(range(4, 9), 1024)}
 MAX_RESPONSE = 32 * 1024 * 1024
 MAX_JPEG = 8 * 1024 * 1024
+# HUD polls once a minute, Shop every five. Start the grace period at retirement,
+# including when a long-lived current version is replaced by a rollback.
+RETENTION_SECONDS = 24 * 60 * 60
 VERSION = re.compile(r"bevy-[0-9a-f]{56}")
 POINTER = re.compile(r"-?(?:0|[1-9]\d{0,6}),-?(?:0|[1-9]\d{0,6})", re.ASCII)
 
@@ -191,6 +194,11 @@ def read_manifest(root):
 
 def advance(root, section, version):
     manifest = read_manifest(root)
+    previous = manifest["sections"].get(key(section))
+    if previous and previous != version:
+        old = stored_version(root, section, previous)
+        if not old.is_symlink() and old.is_dir():
+            os.utime(old)
     manifest["sections"][key(section)] = version
     atomic_json(root / "manifest.json", manifest)
     LOG.info("published section %s %s", key(section), version)
@@ -332,17 +340,20 @@ def build_leaves(work, snapshot, realm, content, section, capture, digests, prev
         marker = work / f"complete-{bx},{by}"
         tiles = [{"level": 8, "x": x, "y": y} for y in range(by, by + 4)
                  for x in range(bx, bx + 4)]
-        if marker.is_file():
+        batch = key((bx, by))
+        if read_json(marker, None) == digests[batch]:
             try:
                 for tile in tiles:
                     checked_jpeg(tile_path(work / "tiles", 8, tile["x"], tile["y"]), 8)
                 continue
             except (OSError, ValueError, Image.DecompressionBombError):
-                marker.unlink()
-        batch = key((bx, by))
+                LOG.warning("recapturing damaged checkpoint %s", batch)
+        # A partial rewrite must never become reusable if the authority later reverts.
+        marker.unlink(missing_ok=True)
+        sync_directory(work)
         if prior_digests.get(batch) == digests[batch] and reuse_batch(previous, leaves, tiles):
             sync_directory(leaves)
-            atomic_json(marker, True)
+            atomic_json(marker, digests[batch])
             continue
         job = {"realm": realm, "contentServer": content, "tiles": tiles,
                "occupiedParcels": snapshot.occupied,
@@ -357,7 +368,7 @@ def build_leaves(work, snapshot, realm, content, section, capture, digests, prev
                 leaf = tile_path(output, 8, tile["x"], tile["y"])
                 write_jpeg_bytes(leaves / leaf.name, checked_jpeg(leaf, 8))
         sync_directory(leaves)
-        atomic_json(marker, True)
+        atomic_json(marker, digests[batch])
 
 
 def build_parents(tiles, section):
@@ -404,6 +415,38 @@ def stored_version(root, section, version):
     return root / "sections" / key(section) / version
 
 
+def retire_versions(root, section, current, trash):
+    """Move expired versions out of the public tree while holding the manifest lock."""
+    name = key(section)
+    held = read_json(holds_path(root), {}).get(name)
+    directory = root / "sections" / name
+    if directory.resolve() != root.resolve() / "sections" / name:
+        raise ValueError("invalid satellite section directory")
+    if not directory.is_dir():
+        return
+    cutoff = time.time() - RETENTION_SECONDS
+    for path in directory.iterdir():
+        if path.name in (current, held) or not VERSION.fullmatch(path.name):
+            continue
+        if path.is_symlink() or not path.is_dir() or path.stat().st_mtime >= cutoff:
+            continue
+        trash.mkdir(parents=True, exist_ok=True)
+        os.rename(path, trash / path.name)
+        sync_directory(directory)
+
+
+def remove_expired(root, section, trash):
+    # Only the section writer does this. A crash leaves a private directory for its next pass.
+    if trash.resolve() != root.resolve() / ".publisher" / "expired" / key(section):
+        raise ValueError("invalid satellite retirement directory")
+    if trash.is_dir():
+        for path in trash.iterdir():
+            if VERSION.fullmatch(path.name) and path.is_dir() and path.resolve() == trash.resolve() / path.name:
+                receipt = root / ".publisher" / "receipts" / key(section) / (path.name + ".json")
+                receipt.unlink(missing_ok=True)
+                shutil.rmtree(path)
+
+
 def validate_version(path, section):
     sx, sy = section
     for level in range(3, 9):
@@ -414,8 +457,11 @@ def validate_version(path, section):
 
 
 def rollback(root, section, version):
-    validate_version(stored_version(root, section, version), section)
+    target = stored_version(root, section, version)
+    validate_version(target, section)
     with lock(root / ".publisher" / "manifest.lock"):
+        if not target.is_dir():
+            raise ValueError("the requested version expired")
         path = holds_path(root)
         holds = read_json(path, {})
         holds[key(section)] = version
@@ -435,7 +481,9 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
     private = root / ".publisher"
     name = key(section)
     manifest_lock = private / "manifest.lock"
+    trash = private / "expired" / name
     with lock(private / f"{name}.lock", wait=False):
+        remove_expired(root, section, trash)
         with lock(manifest_lock):
             current = read_manifest(root)["sections"].get(name)
             held = read_json(holds_path(root), {}).get(name)
@@ -446,6 +494,8 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
                         raise ValueError("missing held version")
                     advance(root, section, held)
                 return True
+            retire_versions(root, section, current, trash)
+        remove_expired(root, section, trash)
         desired = snapshot.version(section, realm, source.content, revision)
         target = stored_version(root, section, desired)
         if current == desired and target.is_dir():
@@ -454,9 +504,6 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
         receipts = private / "receipts" / name
         digests = snapshot.batch_digests(section, realm, source.content, revision)
         if not target.is_dir():
-            if read_json(work / "version.json", None) != desired:
-                reset_work(work, private / "staging")
-                atomic_json(work / "version.json", desired)
             previous = None
             prior_digests = {}
             if isinstance(current, str) and VERSION.fullmatch(current):
@@ -467,12 +514,12 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
             build_parents(work / "tiles", section)
         else:
             validate_version(target, section)
+        latest = source.read()
         with lock(manifest_lock):
             if name in read_json(holds_path(root), {}):
                 return True
-            latest = source.read()
             if latest.version(section, realm, source.content, revision) != desired:
-                LOG.info("discarding superseded section %s %s", name, desired)
+                LOG.info("retaining checkpoints for superseded section %s %s", name, desired)
                 return False
             if not target.is_dir():
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -482,6 +529,8 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
                 sync_directory(root)
             atomic_json(receipts / (desired + ".json"), digests)
             advance(root, section, desired)
+            retire_versions(root, section, desired, trash)
+        remove_expired(root, section, trash)
         if work.is_dir():
             reset_work(work, private / "staging")
         return True
