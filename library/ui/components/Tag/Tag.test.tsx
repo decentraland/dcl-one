@@ -146,6 +146,20 @@ describe('when a community supplies a role label', () => {
   })
 })
 
+describe('when an item names its kind', () => {
+  it('should draw the caller icon, decorative, before the text', () => {
+    const { container } = render(
+      <Tag variant="item" icon={<svg data-testid="kind" />}>
+        Estate · 2 parcels
+      </Tag>
+    )
+    const tag = container.firstElementChild!
+    expect(tag).toHaveAttribute('data-variant', 'item')
+    expect(screen.getByTestId('kind').parentElement).toHaveAttribute('aria-hidden', 'true')
+    expect(tag).toHaveTextContent('Estate · 2 parcels')
+  })
+})
+
 describe('when a location sits over a map', () => {
   it('should keep its pin and text in the overlay appearance', () => {
     const { container } = render(<Tag variant="location" appearance="overlay">12, -4</Tag>)
@@ -196,5 +210,26 @@ describe('when another variant is given a tone or a size', () => {
     const tag = screen.getByText('Owner')
     expect(tag).not.toHaveAttribute('data-tone')
     expect(tag).not.toHaveAttribute('data-size')
+  })
+})
+
+describe('when it is a generic label', () => {
+  it('shows the text on the light surface in primary text by default', () => {
+    render(<Tag variant="label">Processing</Tag>)
+    const tag = screen.getByText('Processing').closest('[data-variant="label"]')
+    expect(tag).toHaveAttribute('data-container', 'light')
+    expect(tag).toHaveAttribute('data-emphasis', 'primary')
+    expect(tag).not.toHaveAttribute('data-tone')
+  })
+
+  it('takes the dark or no surface and the secondary text', () => {
+    render(
+      <Tag variant="label" container="dark" emphasis="secondary">
+        Pending
+      </Tag>
+    )
+    const tag = screen.getByText('Pending').closest('[data-variant="label"]')
+    expect(tag).toHaveAttribute('data-container', 'dark')
+    expect(tag).toHaveAttribute('data-emphasis', 'secondary')
   })
 })

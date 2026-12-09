@@ -49,6 +49,21 @@ orchestrated headless server drops the response to keep the shared host running.
 scene host checks outbound frame size and open reply channels per scene and ends the scene that
 exceeds either limit.
 
+The shared native host connects to the engine, applies the requested OS policy, and reports
+readiness before accepting scenes. Wasmtime initializes when first used. A V8 debug build can
+opt in to V8, which initializes before the report. Confinement applies before either runtime can
+start threads and disables the V8 inspector. The engine admits scenes only once the report
+satisfies the requested mode. A second readiness report ends the connection. In every mode,
+the engine captures and sanitizes the host's stdout and stderr before logging its diagnostics.
+
+Desktop defaults to `off`. On Linux, `DCL_SCENE_HOST_SANDBOX=on` opts into available
+confinement and `require` demands seccomp, `no_new_privs` and Landlock filesystem ABI 3 or
+later. Invalid overrides stop startup and report the setting in the session log. The `on` mode
+keeps the desktop profile path for kernels that cannot enforce the filesystem policy. When
+Landlock blocks the scene storage path, Wasmtime keeps `localStorage` in memory for the scene's
+lifetime.
+V8's file-backed `localStorage` reports a storage error.
+
 ## Rules
 
 **Privilege is granted in Rust, never checked in JS.** Anything a scene must not be able to do
@@ -212,14 +227,60 @@ digest only if it is exactly 64 lowercase hexadecimal characters. It places the 
 launch domains `decentraland.org`, `decentraland.zone` and `decentraland.today` select
 `org`, `zone` and `today` respectively. Other domains use `org`.
 
-Body-bearing calls require a signer that returns a valid body hash in its signed metadata. If a
-new scene runtime is paired with an older engine that does not supply one, the call is rejected
-before `signedFetch` sends a request. Bodyless calls retain their existing compatibility. The
+Body-bearing calls require a signer that returns a valid body hash in its signed metadata;
+without one the call is rejected before `signedFetch` sends a request. The
 signature binds the normalized request path. Callers using `getHeaders` must send the same method,
 URL and body they supplied for signing.
 
 A service that relies on a signed body must require `hashPayload` and compare it
 with the SHA-256 of the bytes it receives before it processes the request.
+
+## Scene storage
+
+`~system/SceneStorage.request` takes a method, a storage route path (`/values...`,
+`/players...` or `/env...`), a query and a body, and no host. Only a server holding the scene's
+storage delegation answers it (`restricted_actions::scene_storage`): it sends the request to its
+configured storage service, prefixed by that service's base path, signed with the delegation over
+the exact path sent, with the client it also sends Credits requests with
+(`restricted_actions::signed_service`): the scene client's base (user agent, TLS, connect
+timeout, public-only resolver) with no redirects and a 15 second timeout. A storage response
+is at most 10 MiB. A storage service that is neither an https URL nor the in-cluster form below
+is refused per request with `SSE_UNAVAILABLE`, and warned of once. A storage request, and a scene's `signedFetch`
+while the engine signs or sends it, holds one of the scene's five request slots, shared with its
+fetches, from before the engine gets it until the answer; more wait for a slot. The engine also
+refuses a scene's storage requests past 16 in flight.
+Anywhere else the answer is `SSE_UNAVAILABLE`. The path is checked segment by segment and is sent
+exactly as the scene gave it, still percent-encoded.
+
+The storage service is HTTPS, without credentials, query or fragment, or exactly
+`http://<name>.<namespace>.svc.cluster.local[:port]`: name and namespace are each one lowercase
+RFC 1123 label, the port is 1-65535, and there is no path, credentials, query, fragment,
+trailing dot, IP literal or short form. A server with any other storage value runs and refuses
+each storage request. The rule applies to the URL the engine parses from `--storage`, so another
+spelling of one such origin (uppercase letters, a zero-padded or default port, surrounding
+whitespace, a percent-encoded host character) is that origin, and nothing else passes. An
+in-cluster service is reached over plain HTTP inside the cluster network by a client with the
+same settings as the one above, built on the scene client's base with the private network
+allowed (`scene_client_builder(true)`: still no link-local or metadata address). Only storage
+requests to that exact in-cluster URL use it: Credits requests, https storage and scene requests
+never do.
+
+Compatibility for scenes built before `~system/SceneStorage`: on a server, a scene's
+`signedFetch` to exactly `https://storage.decentraland.org` or `https://storage.decentraland.zone`
+(default port, no credentials) goes through the same path, with its scheme and host dropped, and
+its response is the `signedFetch` result. A path outside the storage routes is answered 404.
+Clients sign and send every signed fetch as before. `signedFetch` and `getHeaders` are one
+scene-to-engine call (`RpcCall::SignRequest`), answered with the headers to add or, only to a
+caller that says it can take one, with the response of a request the engine sent. Only the wasm
+runtime's `signedFetch` says so: `getHeaders`, the V8 debugging runtime and the web runtime are
+always answered with headers, so a server's `getHeaders` to those hosts is signed as for any
+other host and a server run with `--v8` does not reach storage through them.
+This path can be removed once those scenes are rebuilt.
+
+Scenes reach storage only through the engine: `~system/SceneStorage`, and on a server this
+compatibility path. No signing request is signed with the storage delegation, whatever its host,
+the configured storage service included: `getHeaders`, a `signedFetch` the engine does not send
+itself and the V8 debugging runtime's signing are signed as for any other host.
 
 ## Reviewing the scene sandbox
 
@@ -312,20 +373,25 @@ which checks apply, which evidence is missing, and why any check is out of scope
   redirects and excluded desktop-only capabilities. Verify preview and desktop system-scene
   private-network exceptions separately from ordinary desktop and authoritative production policy.
 - **Native host startup and isolation.** For host changes, check the production child environment,
-  IPC admission and cancellation before privileged side effects. The [shared sidecar](#the-model)
-  relies on the isolation between its guests and starts without an in-host OS policy or readiness handshake. The
+  IPC admission and cancellation before privileged side effects. Verify that scene assignment
+  waits for the readiness report and that required confinement fails closed before any scene runs.
+  Linux Test Suite exercises Fetch and WebSocket on a shared host with confinement explicitly
+  required. Linux CI sets `DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX=1`; use that setting and the
+  embedded scene runtime to run the required-confinement fixtures on a development machine
+  with Landlock ABI 3, seccomp and the Ubuntu CA bundle. Headless Smoke checks the packaged
+  sidecar and explicitly requires confinement for standalone and orchestrated launches. The
   [image smoke](../../../../apps/bevy-explorer/image-smoke.py) exercises container restrictions.
-  Review newly introduced startup controls as changes to that baseline. Check Landlock or seccomp
-  where the reviewed Linux headless configuration uses them. For required in-host confinement,
-  verify that startup fails closed before any scene runs. When a readiness handshake is present, verify scene
-  assignment waits for it. For image enforcement, require evidence from the production image launch
+  For image enforcement, require evidence from the production image launch
   with the claimed controls enabled.
+  Use the [scene-node preflight](../../../../apps/bevy-explorer/README.md#scene-node-preflight)
+  to gather that evidence for Landlock, seccomp and TLS before promoting the managed image.
 - **Native build and CI.** The Explorer's default sidecar links no V8; what follows is for a build
   that does, and for Catalyst. Check each prebuilt `librusty_v8` archive against the consuming workspace
   and target. Explorer's [native Nix package](../../../../infra/packages/bevy-explorer-native.nix)
-  derives the version from the [Explorer lockfile](../../source/Cargo.lock). Verify that
-  `v8Hashes.x86_64-linux` matches the archive for that target. For Catalyst, compare the
-  [Nix archive default](../../../../infra/packages/librusty-v8.nix) with the
+  derives the version from the [Explorer lockfile](../../source/Cargo.lock) and names the archive
+  built with the v8 crate features the workspace turns on (`v8Features`, `_simdutf` for
+  deno_core). Verify that `v8Hashes.x86_64-linux` matches the archive for that target. For
+  Catalyst, compare the [Nix archive default](../../../../infra/packages/librusty-v8.nix) with the
   [Catalyst lockfile](../../../../services/catalyst/Cargo.lock). Check the selected platform hashes.
   For an archive change, use build evidence that consumes the revised archive on the affected
   target. Examples are `nix build .#bevy-explorer` on x86_64-linux, `nix build .#catalyst`, and the

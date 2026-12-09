@@ -2,6 +2,7 @@ import type { ViteDevServer } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
 import { serveConsumerPage } from './consumer-page.helpers'
+import { HARNESS_START_TIMEOUT } from './harness-timeout'
 
 let server: ViteDevServer | undefined
 let disruptions: string[] = []
@@ -33,20 +34,12 @@ beforeAll(async () => {
       'test/consumer/store-badges-browser.tsx',
       '<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}</style>'
     ))
-    session = await openSession(
-      await findBrowser([
-        process.env.BROWSER_PATH,
-        process.env.CHROME_PATH,
-        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-        '/usr/bin/google-chrome',
-        '/usr/bin/chromium'
-      ])
-    )
+    session = await openSession(await findBrowser())
   } catch (error) {
     await server?.close()
     throw error
   }
-}, 60_000)
+}, HARNESS_START_TIMEOUT)
 
 afterAll(async () => {
   try {

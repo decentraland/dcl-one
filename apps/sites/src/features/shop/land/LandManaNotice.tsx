@@ -1,25 +1,87 @@
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { Button, GeneralMana } from "@dcl/one-ui";
-import styles from "./LandManaNotice.module.css";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import BuyManaModal from "../mana/BuyManaModal";
+import { MANA_ON_ITS_WAY, ManaNotice, manaNoticeActionClass } from "../mana/ManaNotice";
+import { useBuyManaByCard } from "../mana/useBuyManaByCard";
+import { useBuyManaPending, type BuyManaPace } from "../mana/useBuyManaPending";
 
-/** Where Buy MANA leads until the Shop sells MANA by card: the account's wallets. */
+/** Where Buy MANA leads when the card dialog can't open (signed out, or a node that doesn't sell MANA by card). */
 export const BUY_MANA_HREF = "/account/wallets";
 
-/** Figma `banner` (LAND, Design System | Web 3806:90068): LAND is paid in MANA, with a way to get some. Above the LAND results, on the list and the map. */
-export default function LandManaNotice({ className }: { className?: string }) {
+/**
+ * Figma `mana-notice` (LAND, Design System | Web 3742:474): LAND is paid in MANA, with a way to get some. Above the
+ * LAND results, on the list and the map. Buy MANA opens the card dialog on Ethereum, where LAND is priced; without it,
+ * the account's wallets. While a card order is on its way (B4, state=processing) the notice says so and offers View
+ * status, and follows the order; when it ends, the dialog opens on that end.
+ *
+ * The notice is one element in both states (its words are a live region, its button keeps focus), and its one dialog
+ * sits outside what the states swap, so a change of state never closes it.
+ */
+export default function LandManaNotice({ className, pace = {} }: { className?: string; pace?: BuyManaPace }) {
   const navigate = useNavigate();
+  const { account } = useShopWallet();
+  const byCard = useBuyManaByCard();
+  // The wallet the buying dialog was opened for: another wallet closes it.
+  const [buying, setBuying] = useState<string | null>(null);
+  if (buying && buying !== account) setBuying(null);
+  const { pending, dialog, viewStatus, closeDialog } = useBuyManaPending(account ?? null, { pollMs: pace.noticePollMs, followMs: pace.followMs });
+  const action = useRef<HTMLButtonElement>(null);
+  const toWallets = () => navigate(BUY_MANA_HREF);
+
+  let modal = null;
+  if (dialog && account) {
+    modal = (
+      <BuyManaModal
+        key={`${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
+        account={account}
+        network={dialog.network}
+        resume={dialog}
+        pollMs={pace.dialogPollMs}
+        followMs={pace.followMs}
+        returnFocusRef={action}
+        onClose={closeDialog}
+        onViewBalance={toWallets}
+      />
+    );
+  } else if (buying && buying === account) {
+    modal = (
+      <BuyManaModal
+        key="buy"
+        account={account}
+        network="ethereum"
+        pollMs={pace.dialogPollMs}
+        followMs={pace.followMs}
+        returnFocusRef={action}
+        onClose={() => setBuying(null)}
+        onViewBalance={toWallets}
+      />
+    );
+  }
+
   return (
-    <div className={[styles.root, className].filter(Boolean).join(" ")} role="note">
-      <span className={styles.chip} aria-hidden="true">
-        <GeneralMana size={16} />
-      </span>
-      <p className={styles.text}>
-        <strong>LAND purchases require MANA.</strong> Don&apos;t have any? You can buy MANA with a credit or debit card.
-      </p>
-      <Button size="md" variant="secondary" className={styles.buy} startIcon={<GeneralMana size={20} aria-hidden="true" />} onClick={() => navigate(BUY_MANA_HREF)}>
-        Buy MANA
-      </Button>
-    </div>
+    <ManaNotice
+      className={className}
+      processing={pending !== null}
+      live
+      lead={pending ? MANA_ON_ITS_WAY.lead : "LAND purchases require MANA."}
+      rest={pending ? MANA_ON_ITS_WAY.rest : "Don't have any? You can buy MANA with a credit or debit card."}
+      action={
+        <Button
+          ref={action}
+          size="md"
+          variant="secondary"
+          className={manaNoticeActionClass}
+          startIcon={pending ? undefined : <GeneralMana size={20} aria-hidden="true" />}
+          onClick={pending ? viewStatus : () => (account && byCard === "on" ? setBuying(account) : toWallets())}
+        >
+          {pending ? "View status" : "Buy MANA"}
+        </Button>
+      }
+    >
+      {modal}
+    </ManaNotice>
   );
 }

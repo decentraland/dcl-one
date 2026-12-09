@@ -963,6 +963,7 @@ fn update_url_params(
             hold_world: false,
             session_id: None,
             campaign_anon_user_id: None,
+            referrer: None,
             ..launched.client
         },
     };

@@ -1402,7 +1402,6 @@ mod tests {
                 crate::sync_deployer::SyncValidation::AuthChainOnly,
             )),
             Arc::new(crate::failed_deployments_store::LiveFailedDeploymentsStore::new(pool)),
-            crate::bloom_filter::BloomFilter::with_capacity(10),
         );
         let report = Arc::new(DeploymentReport::new(metrics::SyncSource::snapshots()));
         let cancel = CancellationToken::new();

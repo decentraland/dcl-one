@@ -1487,6 +1487,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         stage5.scene_host.clone(),
     );
     social.media.spawn_jobs(&jobs);
+    social.profile_images.spawn_jobs(&jobs);
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);
     if presence_badges {
@@ -2023,6 +2024,10 @@ mod shop_cors_mount_tests {
             .unwrap(),
         );
         shop_routes(shop::States {
+            campaign_images: Arc::new(shop::campaigns::images::ImageState {
+                market: market.clone(),
+                storage: outfits.storage.clone(),
+            }),
             market,
             credits,
             economy,

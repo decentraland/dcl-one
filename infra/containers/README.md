@@ -9,6 +9,7 @@ are external. Explorer images: pipeline.
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
+| `image-profile-images` (`foundation-profile-images:nix`, in `legacyPackages`) | `catalyst profile-images`; `avatar_render` under lavapipe | `/data` (`serve`'s blobs), `/tmp`; PostgreSQL |
 | `image-multiplayer` (`foundation-multiplayer:nix`) | `catalyst-multiplayer`: the scene pod controller and its mint endpoint (5213, `/metrics` on 5009) | none |
 | `services/catalyst/scene-supervisor/Dockerfile` | `catalyst-scene-supervisor` (9090), the scene pod's sidecar | `/run/scene-control`, `/run/scene-supervisor` |
 | `image-scene-insights` (`foundation-scene-insights:nix`) | `catalyst-scene-insights`: the creator read API over the scene telemetry store (5000; `/health/live`, `/health/ready` on 5001) | none |
@@ -68,6 +69,66 @@ are external. Explorer images: pipeline.
   reader password and nothing else secret. Open 5000 to the gateway alone (it trusts the gateway's single
   `X-Real-IP`, `SCENE_INSIGHTS_TRUSTED_PROXY_CIDRS`) and probe 5001.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
+- Profile pictures are drawn by `catalyst profile-images`, a process beside `serve`
+  ([decision](../../docs/adr/2026-12-01-profile-image-worker.md)). The APIs image does not carry its
+  renderer, the Explorer's `avatar_render`; the profile-images image does (`.#image-profile-images`,
+  `infra/containers/profile-images.nix`, which Nix builds on AMD64 and ARM64): the same `catalyst`, the renderer and its
+  scene sidecar built by `infra/packages/avatar-render.nix`, and Mesa's software Vulkan driver, lavapipe,
+  so it needs no GPU. Run it from the same commit as the APIs image. `profile-images-images.yml` builds
+  it for linux/arm64 alone and publishes it to `QUAY_PROFILE_IMAGES_REPOSITORY`. On `main` it runs for
+  every commit that changes its `catalyst`, its renderer's Nix inputs or the image. A push replaces a run
+  still pending, as in the other image workflows, so a commit can end with no build: pair the image with
+  an APIs commit by the newest build at or before it only after checking that no later commit's run was
+  cancelled or failed. A change to the Explorer's own files alone (its Rust source, vendored crates and
+  scene runtime) or to build tooling alone reaches the image with the next such commit: the pairing is
+  about the `catalyst`, and the renderer may trail its commit. Its smoke test runs `profile-images --help`
+  and draws a base avatar in the image with a read-only root and two CPUs, up to three attempts. Pull requests build it when its packaging changes. It sets
+  `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
+  and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
+  mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its entrypoint is `tini`, which runs
+  `catalyst` and reaps the renderer's script sidecar: the renderer does not wait for it, so each run would
+  otherwise leave a zombie under `catalyst`. Its home directory is `/data`, as the APIs
+  image's, and Mesa's shader cache defaults to a folder under the home directory, so the image sets
+  `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep it off `serve`'s volume. It also needs `DATABASE_URL` (after
+  `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
+  host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
+  `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
+  `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`), answers `/metrics` and its health check, `/health`:
+  200 once the worker has reached the database and 503 with the reason before that, while the database
+  is unreachable and after a renderer that could not start. Probe `/health` for readiness. It is not a
+  restart signal: a worker that cannot reach the database answers 503, and restarting it does not mend
+  the database. `/health/ready` gives the same answer and `/health/live` answers 200 while the process
+  is up, for probes already set on those paths. A probe or a scraper outside the pod cannot reach a loopback address:
+  set the bind to the pod's (`0.0.0.0:5009`), as for Pulse and the message router, and restrict access
+  to that port. Set
+  `PROFILE_IMAGES_RENDER_ENABLED=true` on `serve` only where such a worker runs: `serve` then queues a
+  picture nobody stored and waits for the worker, and answers 503 while none draws it. Each such wait holds
+  one of `serve`'s 16 picture productions for up to 25 s, so with the switch on and the worker down,
+  16 waiting readers make every other picture that is not stored answer 503, those the origin could serve
+  included (a known gap, in the decision record). The warming of listed faces queues its jobs and does not
+  wait. A drawn picture does not
+  age out, so set `PROFILE_IMAGES_CACHE_MAX_BYTES` on the worker as well as on `serve` (0, the default,
+  keeps every picture ever drawn): each process evicts only after its own writes, the worker after the
+  pictures it draws and `serve` after the origin's pictures it copies. Several workers on
+  one database are safe, and each runs one renderer process at a time: capacity is the number of workers,
+  which an autoscaler (KEDA) is to set from the backlog (the job table, or the workers' gauges
+  `profile_images_jobs_open` and `profile_images_jobs_oldest_due_seconds`). `PROFILE_IMAGES_RENDER_MAX_CONCURRENT`
+  is gone and is ignored where it is still set. Keep one worker up where `serve` has
+  `PROFILE_IMAGES_RENDER_ENABLED`: a reader waits 25 s at most, and deployments stop queuing jobs once no
+  worker was seen for seven days. `tooling/profile-images-smoke.py` runs `serve` and this image that way,
+  on one PostgreSQL and one blob volume, and draws two real profiles through `serve`'s route: one queued by
+  its deployment, one by its reader (the ARM run of `profile-images-benchmark.yml`).
+  With `PROFILE_IMAGES_ORIGIN_URL` set (the mirror posture's), the worker draws only the profiles deployed
+  on its node: it asks the peers sync takes profiles from for each entity first and leaves the ones they hold to
+  the origin, so it needs to reach those peers too, and to see sync's settings as `serve` sees them:
+  `SYNC_ENABLED` and `READ_THROUGH_ENABLED` (with both off it asks no peer), `SYNC_SOURCE`, `SYNC_FROM_DAO`
+  with `ETH_RPC_URL` and `ETH_NETWORK` (the DAO catalyst list), and `PUBLIC_URL` and `CONTENT_URL` (on a
+  node in that list, without them it would ask itself and draw nothing).
+  On a host without a GPU set `PROFILE_IMAGES_RENDER_BATCH=1`: measured under software Vulkan, one avatar to
+  a run draws a backlog 2.4 to 3.6 times faster than the default runs of eight.
+  On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
+  allow it at least 30 s before it is killed (scaling in included): a killed worker's jobs wait for their
+  leases, the renderer's time limit plus a minute.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
   `POST /cast-presenter-service/presentations` does not answer 503
@@ -460,6 +521,13 @@ six settings:
 Without them, the routes answer 503 naming them. A partial set fails startup.
 Run `catalyst schema migrate` before deploying: it creates
 `shop.transak_access_token`, the one access token the replicas share.
+
+The Sites ask whether a node sells MANA by card with an unsigned
+`GET /shop-api/v1/transak/orders/availability`, once per tab every 10 minutes,
+from the wallets page and the LAND MANA notice. That request expects 503 on an
+unconfigured node and 401 on a configured one, before any Transak call. So a
+steady trickle of 503s or 401s on `/v1/transak/orders/{id}` in
+`dcl_http_requests_total` is that check, not a failure.
 
 **Never configure a node with the Transak partner key marketplace-server is
 serving with.** Transak invalidates the previous token on each refresh, and
