@@ -410,8 +410,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   the finished clips reported to scenes; and up to 32 `clips`, each with its `scene` (the base
   parcel), `entity`, `clip`, `state`, `weight`, `speed`, `seekSeconds`, `durationSeconds` and
   `looping`).
-- Movement: `/movement_state` reads the locomotion settings, the last movement step and the
-  height over the ground. `/move_player_to <x> <y> <z> [duration] [--camera-target x y z]
+- Movement: `/movement_state` reads the locomotion settings, the last movement step, the
+  height over the ground and whether walking is toggled on.
+  `/move_player_to <x> <y> <z> [duration] [--camera-target x y z]
   [--avatar-target x y z] [--wait [--timeout-seconds S]]` moves the player as a scene's
   `movePlayerTo` does, aiming the camera and turning the avatar the same way; with `--wait` it
   replies JSON (`position`, `parcel`, `settled`, `settleMs`, `warning`) once the player has landed and is still,

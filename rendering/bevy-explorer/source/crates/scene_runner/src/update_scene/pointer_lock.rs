@@ -881,6 +881,40 @@ mod tests {
     }
 
     #[test]
+    fn a_right_press_in_the_frame_after_a_click_is_the_next_click() {
+        let mut rig = Rig::new(true);
+        // a fast double click: the first within one frame, the second pressed in the next
+        rig.press(MouseButton::Right);
+        rig.release(MouseButton::Right);
+        rig.frame();
+        assert!(rig.camera_locked(), "the first click toggles the lock on");
+        rig.right_click();
+        assert!(
+            !rig.camera_locked() && !rig.crdt_lock(),
+            "the second click toggles it off"
+        );
+    }
+
+    #[test]
+    fn a_right_button_let_go_and_pressed_again_in_one_frame_is_two_clicks() {
+        let mut rig = Rig::new(true);
+        rig.press(MouseButton::Right);
+        rig.frame();
+        // a fast double click at a low frame rate: one frame brings the first release and the
+        // second press
+        rig.release(MouseButton::Right);
+        rig.press(MouseButton::Right);
+        rig.frame();
+        assert!(rig.camera_locked(), "the first click toggles the lock on");
+        rig.release(MouseButton::Right);
+        rig.frame();
+        assert!(
+            !rig.camera_locked() && !rig.crdt_lock(),
+            "the second click toggles it off"
+        );
+    }
+
+    #[test]
     fn a_click_released_after_a_long_frame_frees_a_locked_cursor() {
         let mut rig = Rig::new(true);
         rig.right_click();

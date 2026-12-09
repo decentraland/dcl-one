@@ -68,7 +68,11 @@ impl TapOrHold {
                 }
             }
             ClickState::Held => {
-                if edges.up {
+                // one of two inputs bound to the action let go while the other is still down
+                // (Ctrl and a pad button): the press goes on. A tap of the second within one frame
+                // while the first is held reads as a release and a new press
+                let other_still_down = edges.held && !edges.down;
+                if edges.up && !other_still_down {
                     // timed by how long the button was seen down. The frame that brings the
                     // release is left out: a slow frame before it delays it, and that must not
                     // turn a tap into a hold. A hold that no frame after the press saw down is a
@@ -191,6 +195,23 @@ mod tests {
         assert_eq!(press.update(0.5, HELD), ClickState::Held);
         // timed from the second press
         assert_eq!(press.update(0.6, UP), ClickState::Clicked);
+    }
+
+    #[test]
+    fn letting_go_of_one_of_two_inputs_held_together_goes_on_with_the_press() {
+        let mut press = TapOrHold::default();
+        let one_of_two_up = PressEdges {
+            down: false,
+            up: true,
+            held: true,
+        };
+        assert_eq!(press.update(0.0, DOWN), ClickState::Held);
+        // the second input goes down while the first is held, and the first is let go
+        assert_eq!(press.update(0.1, DOWN), ClickState::Held);
+        assert_eq!(press.update(0.2, one_of_two_up), ClickState::Held);
+        assert_eq!(press.update(0.4, HELD), ClickState::Held);
+        // the last let go ends it: a hold, timed from the first press
+        assert_eq!(press.update(0.5, UP), ClickState::Released);
     }
 
     #[test]

@@ -4,8 +4,13 @@
 //!
 //! Scenes see the result as the key: [`InputManager::iter_scene_just_down`] and
 //! [`InputManager::iter_scene_just_up`] report `IaWalk` down when walking starts and up when it
-//! stops, so a scene reads it held while walking is toggled on. Photo mode reads the key itself:
-//! its camera slows while the key is held, not while walking is toggled on.
+//! stops, so a scene's root events show it held while walking is toggled on. They are the scene's
+//! root events: an entity's pointer events hear the key itself go down and up, as any button's,
+//! so a press an entity captures ends with the key. The SDK's `isPressed` takes the latest down or
+//! up from the root and the entities together, so in a scene with an entity that listens for the
+//! key's up, a tap's up reads it let go while walking stays on, and a hold's down and up reach the
+//! scene twice, at the root and at the entity. Unbinding the key stops walking. Photo mode reads
+//! the key itself: its camera slows while the key is held, not while walking is toggled on.
 
 use bevy::prelude::*;
 use common::inputs::CommonInputAction;
@@ -32,6 +37,11 @@ pub struct WalkToggle {
 }
 
 impl WalkToggle {
+    /// A tap turned walking on, until the next tap (`/movement_state` reads it).
+    pub fn toggled(&self) -> bool {
+        self.toggled
+    }
+
     /// Walking started this frame.
     pub(crate) fn started(&self) -> bool {
         self.active && !self.was_active
@@ -42,9 +52,16 @@ impl WalkToggle {
         !self.active && self.was_active
     }
 
-    /// Moves on one frame at `now` (seconds) with the walk key's edges.
-    pub(crate) fn step(&mut self, now: f64, edges: PressEdges) {
+    /// Moves on one frame at `now` (seconds) with the walk key's edges. With no key `bound` to walk
+    /// nothing could stop walking toggled on, so it stops.
+    pub(crate) fn step(&mut self, now: f64, edges: PressEdges, bound: bool) {
         self.was_active = self.active;
+        if !bound {
+            self.press = TapOrHold::default();
+            self.toggled = false;
+            self.active = false;
+            return;
+        }
         let state = self.press.update(now, edges);
         if state == ClickState::Clicked {
             self.toggled = !self.toggled;
@@ -53,14 +70,19 @@ impl WalkToggle {
     }
 }
 
-pub(crate) fn update_walk_toggle(
+/// Steps [`WalkToggle`] on the frame's walk key. `InputManagerPlugin` runs it; a rig that reads the
+/// walk edges without the plugin adds it.
+pub fn update_walk_toggle(
     mut params: ParamSet<(InputManager, ResMut<WalkToggle>)>,
     time: Res<Time>,
 ) {
-    let edges = params
-        .p0()
-        .press_edges(CommonInputAction::IaWalk, WALK_PRIORITY);
-    params.p1().step(time.elapsed_secs_f64(), edges);
+    let input = params.p0();
+    let edges = input.press_edges(CommonInputAction::IaWalk, WALK_PRIORITY);
+    let bound = input
+        .inputs(CommonInputAction::IaWalk.into())
+        .next()
+        .is_some();
+    params.p1().step(time.elapsed_secs_f64(), edges, bound);
 }
 
 #[cfg(test)]
@@ -252,6 +274,53 @@ mod tests {
         rig.release();
         rig.frame(100);
         assert_eq!(rig.seen(), (1, 1, false));
+    }
+
+    /// The input map, to change the walk key's bindings.
+    fn walk_bindings(rig: &mut Rig) -> Mut<'_, InputMap> {
+        rig.0.world_mut().resource_mut::<InputMap>()
+    }
+
+    #[test]
+    fn letting_go_of_one_of_two_walk_keys_held_together_walks_on() {
+        let mut rig = Rig::new();
+        walk_bindings(&mut rig)
+            .inputs
+            .get_mut(&Action::Scene(CommonInputAction::IaWalk))
+            .unwrap()
+            .push(InputIdentifier::Key(KeyCode::KeyV));
+        rig.keys().press(KeyCode::KeyV);
+        rig.frame(16);
+        for _ in 0..5 {
+            rig.frame(100);
+        }
+        rig.tap();
+        assert_eq!(rig.seen(), (1, 0, true), "the other key still holds it");
+        rig.keys().release(KeyCode::KeyV);
+        rig.frame(16);
+        assert_eq!(
+            rig.seen(),
+            (1, 1, false),
+            "the last key let go ends the hold"
+        );
+    }
+
+    #[test]
+    fn unbinding_the_walk_key_stops_walking_toggled_on() {
+        let mut rig = Rig::new();
+        rig.tap();
+        walk_bindings(&mut rig)
+            .inputs
+            .remove(&Action::Scene(CommonInputAction::IaWalk));
+        rig.frame(100);
+        assert_eq!(rig.seen(), (1, 1, false), "scenes see the key let go");
+        walk_bindings(&mut rig).inputs.insert(
+            Action::Scene(CommonInputAction::IaWalk),
+            vec![InputIdentifier::Key(KeyCode::ControlLeft)],
+        );
+        rig.frame(100);
+        rig.tap();
+        assert_eq!(rig.seen(), (2, 1, true), "bound again, a tap toggles it on");
     }
 
     #[test]

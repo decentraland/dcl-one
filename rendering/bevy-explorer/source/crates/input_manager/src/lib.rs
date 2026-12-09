@@ -33,7 +33,7 @@ mod tap_or_hold;
 mod walk;
 
 pub use tap_or_hold::{ClickState, PressEdges, TapOrHold};
-pub use walk::WalkToggle;
+pub use walk::{update_walk_toggle, WalkToggle};
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Default, Debug)]
 #[repr(u32)]
