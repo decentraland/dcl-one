@@ -22,7 +22,7 @@ vi.mock("../shop/mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
 import { advance, fakeTimers, nodeOrder, transakNode, widgetSays } from "../shop/mana/buyManaTestkit";
-import { readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../shop/mana/pendingManaOrder";
+import { clearPendingManaOrder, readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../shop/mana/pendingManaOrder";
 import { WalletsSettings } from "./WalletsSettings";
 
 const SIGNER = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
@@ -193,6 +193,21 @@ describe("WalletsSettings buying MANA by card", () => {
       expect(screen.queryByRole("button", { name: /^Buy .* MANA$/ })).toBeNull();
       expect(screen.queryByRole("button", { name: "Continue to Transak" })).toBeNull();
       expect(node.widgets()).toBe(0);
+    });
+
+    it("leaves focus where it was when the notice goes while nothing on it was focused", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      writePendingManaOrder(SIGNER, record());
+      show();
+      await screen.findByRole("button", { name: "View status" });
+      expect(document.activeElement).toBe(document.body);
+      // Another tab ends the order.
+      clearPendingManaOrder(SIGNER, "o-1");
+      await waitFor(() => expect(notice()).toBeNull());
+      await screen.findByRole("button", { name: "Buy Polygon MANA" });
+      await advance(PACE.noticePollMs * 5);
+      expect(document.activeElement).toBe(document.body);
     });
 
     it("after an end in View status's dialog, returns focus to the Buy MANA of the network the MANA went to", async () => {

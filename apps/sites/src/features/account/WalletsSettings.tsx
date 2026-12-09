@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { Button, SHOP_MANA_ON_ITS_WAY, ShopManaNotice, WalletBalance, WalletsPanel, shopManaNoticeActionClass, type WalletNetworkDisplay } from "@dcl/one-ui";
 import { GeneralEthereum, GeneralMana, GeneralPolygonMana, GeneralPolygonMatic } from "@dcl/one-ui";
@@ -88,13 +88,17 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
     }
   }, [focusStatus, pending, account]);
   // The notice leaves with focus on its View status (an order dropped as never paid, one another tab ended): focus goes
-  // to the Buy MANA of that order's network, back with the notice gone, rather than to the page.
+  // to the Buy MANA of that order's network, back with the notice gone, rather than to the page. Only then: a notice
+  // that leaves while nothing on it was focused leaves focus where it was.
   const shown = useRef<PendingManaOrder | null>(null);
+  const leftWithFocus = useRef(false);
   useEffect(() => {
     const before = shown.current;
     shown.current = pending;
     if (!before || pending) return;
-    if (document.activeElement === null || document.activeElement === document.body) buyRefs[before.network].current?.focus();
+    const had = leftWithFocus.current;
+    leftWithFocus.current = false;
+    if (had && (document.activeElement === null || document.activeElement === document.body)) buyRefs[before.network].current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `buyRefs` holds refs
   }, [pending]);
 
@@ -142,18 +146,7 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
 
   return (
     <WalletsPanel label={ACCOUNT_COPY.sections.wallets}>
-      {pending ? (
-        <ShopManaNotice
-          processing
-          lead={SHOP_MANA_ON_ITS_WAY.lead}
-          rest={SHOP_MANA_ON_ITS_WAY.rest}
-          action={
-            <Button ref={viewStatusRef} size="md" variant="secondary" className={shopManaNoticeActionClass} onClick={viewStatus}>
-              View status
-            </Button>
-          }
-        />
-      ) : null}
+      {pending ? <OnItsWayNotice viewStatusRef={viewStatusRef} onViewStatus={viewStatus} leftWithFocus={leftWithFocus} /> : null}
       {NETWORKS.map((network) => (
         <WalletBalanceCard
           key={network}
@@ -165,5 +158,38 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
       ))}
       {modal}
     </WalletsPanel>
+  );
+}
+
+/**
+ * The notice while an order is on its way. As it leaves the page it records whether focus was on its View status: its
+ * layout cleanup runs before React removes its elements, while the browser still says where focus is.
+ */
+function OnItsWayNotice({
+  viewStatusRef,
+  onViewStatus,
+  leftWithFocus,
+}: {
+  viewStatusRef: RefObject<HTMLButtonElement | null>;
+  onViewStatus: () => void;
+  leftWithFocus: RefObject<boolean>;
+}) {
+  useLayoutEffect(
+    () => () => {
+      leftWithFocus.current = viewStatusRef.current !== null && document.activeElement === viewStatusRef.current;
+    },
+    [leftWithFocus, viewStatusRef],
+  );
+  return (
+    <ShopManaNotice
+      processing
+      lead={SHOP_MANA_ON_ITS_WAY.lead}
+      rest={SHOP_MANA_ON_ITS_WAY.rest}
+      action={
+        <Button ref={viewStatusRef} size="md" variant="secondary" className={shopManaNoticeActionClass} onClick={onViewStatus}>
+          View status
+        </Button>
+      }
+    />
   );
 }
