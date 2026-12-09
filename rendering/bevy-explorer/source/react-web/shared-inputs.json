@@ -6869,6 +6869,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopManaNotice.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopManaNotice.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopManaNotice.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopMyItemsView.module.css",
           "kind": "regular"
         },
@@ -18428,6 +18440,14 @@
       "sha256": "b7f1268a938d48c50a01ed56439f9868a49e0f2a64fca988a7e4a1ce44db3ef9"
     },
     {
+      "path": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "sha256": "b63e4b7ecf1d2368dd9c5948cbeb3f7f66dc1597327b4a1245d05c8089c8911c"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "sha256": "39d9ffbb57eeb1346b10cda0867ab078a37917f1622a01f4366c912aedcdc8a8"
+    },
+    {
       "path": "library/ui/apps/shop/ShopMyItemsView.module.css",
       "sha256": "f1d2c45767192e7deaa5b10b4fbee4abacc11567795a1687aa04a35e45b8653c"
     },
@@ -18721,7 +18741,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "464215268733e2765eba8e33310a8fda0a13ae76303711550b752ef5829dcd30"
+      "sha256": "2c9ec672d2b4e274fd82417f186e1abb1c39a50a7d015f66949bd937154b2973"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -64514,6 +64534,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopMyItemsView.tsx",
       "to": "library/ui/apps/shop/ShopMyItemsView.module.css",
       "kind": "native:runtime"
@@ -65966,6 +66031,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87346,6 +87426,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
       "kind": "type"
     },
     {

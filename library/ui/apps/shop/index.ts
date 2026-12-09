@@ -20,6 +20,12 @@ export {
   type ShopBuyManaOutcome,
   type ShopBuyManaStep
 } from './ShopBuyManaDialog'
+export {
+  SHOP_MANA_ON_ITS_WAY,
+  ShopManaNotice,
+  shopManaNoticeActionClass,
+  type ShopManaNoticeProps
+} from './ShopManaNotice'
 export { ShopCatalogueFilters, type ShopCatalogueFiltersProps } from './ShopCatalogueFilters'
 export {
   ShopLandFilters,

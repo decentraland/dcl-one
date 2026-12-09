@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
-import { Button, WalletBalance, WalletsPanel, type WalletNetworkDisplay } from "@dcl/one-ui";
+import { Button, SHOP_MANA_ON_ITS_WAY, ShopManaNotice, WalletBalance, WalletsPanel, shopManaNoticeActionClass, type WalletNetworkDisplay } from "@dcl/one-ui";
 import { GeneralEthereum, GeneralMana, GeneralPolygonMana, GeneralPolygonMatic } from "@dcl/one-ui";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { formatManaAmount, type WalletNetwork } from "@/data/lib/account/wallet";
 
 import BuyManaModal from "../shop/mana/BuyManaModal";
-import { MANA_ON_ITS_WAY, ManaNotice, manaNoticeActionClass } from "../shop/mana/ManaNotice";
 import { readPendingManaOrder, usePendingManaOrder, type PendingManaOrder } from "../shop/mana/pendingManaOrder";
 import { useBuyManaByCard } from "../shop/mana/useBuyManaByCard";
 import { useBuyManaPending, type BuyManaPace } from "../shop/mana/useBuyManaPending";
@@ -144,12 +143,12 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
   return (
     <WalletsPanel label={ACCOUNT_COPY.sections.wallets}>
       {pending ? (
-        <ManaNotice
+        <ShopManaNotice
           processing
-          lead={MANA_ON_ITS_WAY.lead}
-          rest={MANA_ON_ITS_WAY.rest}
+          lead={SHOP_MANA_ON_ITS_WAY.lead}
+          rest={SHOP_MANA_ON_ITS_WAY.rest}
           action={
-            <Button ref={viewStatusRef} size="md" variant="secondary" className={manaNoticeActionClass} onClick={viewStatus}>
+            <Button ref={viewStatusRef} size="md" variant="secondary" className={shopManaNoticeActionClass} onClick={viewStatus}>
               View status
             </Button>
           }
