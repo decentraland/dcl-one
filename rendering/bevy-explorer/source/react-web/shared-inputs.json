@@ -16209,7 +16209,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "sha256": "ebbc6812a5b27238dc1e1efbd4bd0e3054092386ad443889da8fae94390f736f"
+      "sha256": "7e6ca067d7b49126e6862e60578af482437827818f1d8c6ad2751cc327d61bff"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ChatIcons.tsx",
@@ -17829,7 +17829,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
-      "sha256": "cba4f227d9debb5996e505383333c37d5551b651bd559a587527b0ca4aa9eaba"
+      "sha256": "97d6f929eebf0c6f66cdd15839547148474808b88c7fd3fb297e672075952caf"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.render.test.tsx",
@@ -54384,6 +54384,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
       "to": "library/ui/apps/hud/features/chat/Chat.tsx",
       "kind": "native:runtime"
     },
@@ -54425,6 +54440,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
       "to": "library/ui/apps/hud/features/chat/emojiData.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
       "kind": "test:runtime"
     },
     {
