@@ -7021,6 +7021,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopSaleTag.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopSaleTag.tsx",
           "kind": "regular"
         },
@@ -9689,6 +9693,10 @@
           "kind": "directory"
         },
         {
+          "name": "ButtonSplit",
+          "kind": "directory"
+        },
+        {
           "name": "CampaignBanner",
           "kind": "directory"
         },
@@ -10025,10 +10033,6 @@
           "kind": "directory"
         },
         {
-          "name": "ToggleIconTextButton",
-          "kind": "directory"
-        },
-        {
           "name": "Tooltip",
           "kind": "directory"
         },
@@ -10263,10 +10267,6 @@
         {
           "name": "Button.tsx",
           "kind": "regular"
-        },
-        {
-          "name": "buttonSize.module.css",
-          "kind": "regular"
         }
       ]
     },
@@ -10296,6 +10296,27 @@
       "entries": [
         {
           "name": "ButtonFrame.module.css",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ButtonSplit",
+      "entries": [
+        {
+          "name": "ButtonSplit.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.tsx",
           "kind": "regular"
         }
       ]
@@ -12140,27 +12161,6 @@
         },
         {
           "name": "Toast.tsx",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/components/ToggleIconTextButton",
-      "entries": [
-        {
-          "name": "ToggleIconTextButton.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ToggleIconTextButton.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ToggleIconTextButton.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "ToggleIconTextButton.tsx",
           "kind": "regular"
         }
       ]
@@ -18715,11 +18715,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSaleTag.module.css",
-      "sha256": "e24890ce8ee924ec0a2425300812ac4c6593493a4adcc1313b2613d0f301f1be"
+      "sha256": "4cac93dae85a7be3f1fe0c2ef81f2fb7af414d0f879f3586144fb67d36dd26fa"
     },
     {
       "path": "library/ui/apps/shop/ShopSaleTag.tsx",
-      "sha256": "7e2fefe3aab3a3d54b9c2b231763653df74c492f40989b0da55db4530107e721"
+      "sha256": "699e030e7dc4f364c3a757a052f89dcd94ea5450ee7d95ac14e3a94c63abf8ed"
     },
     {
       "path": "library/ui/apps/shop/ShopSearch.module.css",
@@ -20683,7 +20683,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "3545ab62caa4b307fe4fb1bb47b266b3afefe530f61fe2e0337dacd70b65d010"
+      "sha256": "e5fe325f8e36ffbebb572af6d22d0dfc91f0c2a67cc3bc10fa9c20271b0af9bc"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -20692,10 +20692,6 @@
     {
       "path": "library/ui/components/Button/Button.tsx",
       "sha256": "59dd5a3a5105e124a3a2331502592681163fb876d70837c5f5a46a6aa6bc5b1f"
-    },
-    {
-      "path": "library/ui/components/Button/buttonSize.module.css",
-      "sha256": "769e6e87f892e280c11035be16f63f03586f2a00840d7be93ff7a9b0a760b71f"
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
@@ -20708,6 +20704,14 @@
     {
       "path": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
       "sha256": "7ce53b9ea5181158e77cced021b7a24f76985b42b00b18264ff4dae037dc9021"
+    },
+    {
+      "path": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "sha256": "1b81cbd93c5162f0bbf53da8019ab0d20fd27150a7fc1dc1bef2c1a0f250170a"
+    },
+    {
+      "path": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "sha256": "4b7db569e926d3737ec6e5b831b509be62650f3058c5fd4087ef9cafb83f549d"
     },
     {
       "path": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
@@ -20827,7 +20831,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
-      "sha256": "ec39ee3aef1a194cbba694c7e740ed9b6f6b22d281203c58c08a0ad1bf674f73"
+      "sha256": "59592bc3ad9d0f4cfacd830d7b9d47cd6e53e6c01eb519d82b65b6785c38df15"
     },
     {
       "path": "library/ui/components/ContextMenu/MenuHeader.module.css",
@@ -21331,11 +21335,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "bd0a21b674b3b6b12c025e48b2b1ff31a9533536bd522d85c3de970a7a22190e"
+      "sha256": "879f204ded89e66eb3de85af070821f9c80e1a684bc0fe075d3486d9209dd289"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "e989de252a4fc437dca059e0ff1f93e4001130ec5b7ec15e8799daaab98cb0a6"
+      "sha256": "6960078eb7ffb0cc7f320d96f256441fe95f5535e0e6ea2fcbb1d0f38f1d46e9"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -21460,14 +21464,6 @@
     {
       "path": "library/ui/components/Toast/Toast.tsx",
       "sha256": "2140100ff139026cd3473c84f74b897ec570db07c0ded700d66f491a3fcbfa3e"
-    },
-    {
-      "path": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "sha256": "18fbce28f36d2ebc5bc7365ee6e4ccbd57f2537c9c70549128f8da3a33d911e5"
-    },
-    {
-      "path": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "sha256": "52106a7de1d1c644e2fb086db03c44d3bb223105cdc405f27c09407a1c074352"
     },
     {
       "path": "library/ui/components/Tooltip/ModalPortalContext.ts",
@@ -21635,7 +21631,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "0dd2ffe25ef1dd9bfe79cff53f4771eaccfb770cf59e223f06fd3a7495ce482f"
+      "sha256": "e030eafa3cc4379f305916b5fd01f50785adb827e5ce3addc05fbb2a375a3925"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -65675,6 +65671,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopSaleTag.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSaleTag.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSaleTag.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopSearch.tsx",
       "to": "library/shop/discovery/intl.ts",
       "kind": "native:runtime"
@@ -77390,21 +77401,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/Button/Button.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/components/Button/Button.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/components/Button/Button.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "test:composes"
-    },
-    {
       "from": "library/ui/components/Button/Button.tsx",
       "to": "library/ui/components/Button/Button.module.css",
       "kind": "native:runtime"
@@ -77522,6 +77518,51 @@
     {
       "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
       "to": "library/ui/link.helpers.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81245,36 +81286,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/Tooltip/Tooltip.tsx",
       "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "kind": "native:runtime"
@@ -81992,6 +82003,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
       "kind": "test:runtime"
     },
     {
@@ -83327,21 +83353,6 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Toast/Toast.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
       "kind": "test:runtime"
     },
     {
@@ -89011,6 +89022,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "kind": "type"
     },
@@ -89512,11 +89528,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Toast/Toast.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
       "kind": "type"
     },
     {
