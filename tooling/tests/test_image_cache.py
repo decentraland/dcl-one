@@ -128,7 +128,9 @@ class CachePlanTest(unittest.TestCase):
             env = {'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': 'refs/heads/main', 'GITHUB_OUTPUT': str(output)}
             argv = ['image-cache.py', 'keys', '--arch', 'arm64', '--group', 'apis', '--group', 'catalyst',
                     '--group', 'apis']
-            with patch.dict(cache.os.environ, env, clear=True), patch('sys.argv', argv),                     patch.object(cache.subprocess, 'check_output', return_value=json.dumps(selected)) as run,                     patch('sys.stdout', new_callable=io.StringIO):
+            with patch.dict(cache.os.environ, env, clear=True), patch('sys.argv', argv), \
+                    patch.object(cache.subprocess, 'check_output', return_value=json.dumps(selected)) as run, \
+                    patch('sys.stdout', new_callable=io.StringIO):
                 cache.main()
             run.assert_called_once()
             evaluated = re.findall(r'"([^"]+)" = packages', run.call_args.args[0][-1])
@@ -138,7 +140,8 @@ class CachePlanTest(unittest.TestCase):
             expected = {key: value for key, value in full.items()
                         if key == 'save' or key.startswith(('apis-', 'catalyst-'))}
             self.assertEqual(values, expected)
-        with patch('sys.argv', ['image-cache.py', 'keys', '--arch', 'arm64', '--group', 'other']),                 patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
+        with patch('sys.argv', ['image-cache.py', 'keys', '--arch', 'arm64', '--group', 'other']), \
+                patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
             cache.main()
 
 

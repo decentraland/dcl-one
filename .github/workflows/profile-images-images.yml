@@ -95,9 +95,10 @@ jobs:
     timeout-minutes: 120
     env:
       IMAGE: foundation-profile-images:nix
-      # The runs that write this workflow's caches: first attempts of `main` pushes, and of manual
-      # runs, whose entries GitHub scopes to the branch they ran on.
-      SAVES: ${{ github.run_attempt == '1' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+      # The runs that write this workflow's caches: first attempts of `main` pushes and manual runs on
+      # `main`. A branch's entries would stay until GitHub expires them: the sweep keeps only `main`'s
+      # and pull requests' in check.
+      SAVES: ${{ github.run_attempt == '1' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     steps:
       - name: Preserve disk headroom on small runners
         run: |
@@ -117,13 +118,13 @@ jobs:
         id: cache-keys
         run: |
           # One evaluation for both: it evaluates the Explorer's patched sources.
+          # shellcheck disable=SC2016 # Nix interpolates these, not the shell
           drvs=$(nix eval --raw .#avatar-render --apply 'renderer: "${renderer.drvPath} ${renderer.deps.drvPath}"')
           read -r renderer deps <<< "$drvs"
           test -n "$deps"
-          for name in renderer deps; do
-            hash=${!name#/nix/store/}
-            echo "$name=${hash%%-*}" | tee -a "$GITHUB_OUTPUT"
-          done
+          store_hash() { local name=${1#/nix/store/}; echo "${name%%-*}"; }
+          echo "renderer=$(store_hash "$renderer")" | tee -a "$GITHUB_OUTPUT"
+          echo "deps=$(store_hash "$deps")" | tee -a "$GITHUB_OUTPUT"
           python3 tooling/image-cache.py keys --arch arm64 --group apis --group catalyst
       - name: Restore the compiled renderer
         id: renderer-cache
@@ -153,9 +154,9 @@ jobs:
           path: .cache/catalyst-nix
           key: ${{ steps.cache-keys.outputs.catalyst-key }}
           restore-keys: ${{ steps.cache-keys.outputs.catalyst-main-key }}
-      # Unsigned: only first attempts of `main` pushes and of manual runs save these, after their
-      # smoke tests, here or in apis-sites-images.yml (a pull request's entries, and a branch's, stay
-      # scoped to it). So what `main` restores was built and tested on `main`.
+      # Unsigned: only first attempts of `main` pushes and of manual runs on `main` save these, after
+      # their smoke tests, here or in apis-sites-images.yml (a pull request's entries, and a branch's,
+      # stay scoped to it). So what `main` restores was built and tested on `main`.
       - name: Import the cached store paths
         run: |
           shopt -s nullglob
