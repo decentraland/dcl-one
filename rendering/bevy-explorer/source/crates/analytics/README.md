@@ -34,9 +34,10 @@ Native runs, forced development builds, and launches in the editor, in preview, 
 local realm have no deployment label. A hosted session also omits the label on events queued
 in a local scene. Only page events carrying the current engine session get a label. Events
 restored from the saved page queue omit it even if a sign-in redirect reused the same session.
-The engine drops page and HUD properties named `deployment`, `environment`, `is_local_scene`,
-or `renderer_version` in any letter case. The Analytics debug section shows the current
-environment and deployment.
+The engine reserves `deployment`, `environment`, `is_local_scene`, and `renderer_version` from
+page and HUD properties. It also drops variants that differ in case, spaces, underscores, or
+hyphens so that Segment warehouse columns keep the engine values. The Analytics debug section
+shows the current environment and deployment.
 
 Nothing leaves before the user has accepted the terms (`AppConfig::terms_accepted()`, set on the
 welcome page). Events queue meanwhile (2000, the oldest dropped) and go out on the first tick

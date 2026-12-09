@@ -674,7 +674,7 @@ pub fn build_segment_event_batch_item(
     }
 
     let mut properties = serde_json::to_value(common)?;
-    // Warehouse routing comes from the engine even when the HUD supplies event properties.
+    // Segment normalizes property names before writing warehouse columns.
     let routing_fields = [
         "deployment",
         "environment",
@@ -684,7 +684,7 @@ pub fn build_segment_event_batch_item(
     for (key, value) in event_properties.as_object().unwrap() {
         if !routing_fields
             .iter()
-            .any(|field| field.eq_ignore_ascii_case(key))
+            .any(|field| crate::normalized_wire_name(field).eq(crate::normalized_wire_name(key)))
         {
             properties[key] = value.clone();
         }
@@ -885,6 +885,10 @@ mod tests {
                 ("DEPLOYMENT".into(), "dcl_dev".into()),
                 ("environment".into(), "dev".into()),
                 ("is_local_scene".into(), true.into()),
+                ("isLocalScene".into(), true.into()),
+                ("is-local-scene".into(), true.into()),
+                ("rendererVersion".into(), "page override".into()),
+                ("screen_name".into(), "MAP".into()),
             ]),
             timestamp: "2026-07-02T13:38:08.243Z".into(),
         };
@@ -893,6 +897,11 @@ mod tests {
         assert!(wire["properties"].get("DEPLOYMENT").is_none());
         assert_eq!(wire["properties"]["environment"], "prod");
         assert_eq!(wire["properties"]["is_local_scene"], false);
+        assert!(wire["properties"].get("isLocalScene").is_none());
+        assert!(wire["properties"].get("is-local-scene").is_none());
+        assert!(wire["properties"].get("rendererVersion").is_none());
+        assert_eq!(wire["properties"]["renderer_version"], "1.0");
+        assert_eq!(wire["properties"]["screen_name"], "MAP");
     }
 
     #[test]
