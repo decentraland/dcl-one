@@ -11,6 +11,7 @@ import {
   GeneralReminderOn,
   GeneralTime
 } from '../../foundations/icons/general'
+import { CardActionButton, CardActionLink } from '../CardActionButton/CardActionButton'
 import { CardImage } from '../CardImage/CardImage'
 import styles from './EventCard.module.css'
 
@@ -331,6 +332,11 @@ export function EventCardAction({
   type = 'button',
   ...rest
 }: EventCardActionProps) {
+  if (!label) {
+    return (
+      <CardActionButton {...rest} type={type} className={[styles.action, className].filter(Boolean).join(' ')} icon={icon} />
+    )
+  }
   return (
     <button
       {...rest}
@@ -354,8 +360,6 @@ export type EventCardActionLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorEleme
 /** An icon-only action of an EventCard that goes somewhere, e.g. Add to calendar. */
 export function EventCardActionLink({ icon, className, ...rest }: EventCardActionLinkProps) {
   return (
-    <a {...rest} className={[styles.action, className].filter(Boolean).join(' ')}>
-      {icon}
-    </a>
+    <CardActionLink {...rest} className={[styles.action, className].filter(Boolean).join(' ')} icon={icon} />
   )
 }

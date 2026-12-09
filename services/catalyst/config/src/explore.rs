@@ -138,8 +138,9 @@ pub struct ExploreConfig {
     /// this API; the mirror posture leaves those writes off by default.
     /// `NODE_POSTURE=mirror` sets `https://score.snapshot.org/`; island,
     /// journey and a node with no posture leave it empty. Empty asks none
-    /// and scores every voter 0, and a node with user writes on logs a
-    /// startup warning.
+    /// and scores every voter 0: with user writes on, `catalyst serve` under
+    /// `NODE_POSTURE=mirror` refuses to start (`catalyst index` records no
+    /// vote and starts) and every other node logs a startup warning.
     #[arg(long, env = "SNAPSHOT_SCORE_URL", default_value = "")]
     pub snapshot_score_url: String,
 
@@ -233,7 +234,9 @@ pub struct ExploreConfig {
 
     /// The genesis manifest served at `/world-manifest.json`, mirrored with
     /// the explorer mirrors (the old worldManifestMirror; the mirror
-    /// posture's); empty runs no manifest mirror.
+    /// posture's); empty runs no manifest mirror, and the node serves the
+    /// manifest it computes from its own active scenes instead. Read through
+    /// [`ExploreConfig::world_manifest_upstream`].
     #[arg(long, env = "WORLD_MANIFEST_UPSTREAM_URL", default_value = "")]
     pub world_manifest_upstream_url: String,
 
@@ -281,6 +284,17 @@ pub struct ExploreConfig {
     /// The realm document's `bff.publicUrl`.
     #[arg(long, env = "BFF_URL", default_value = "/bff")]
     pub bff_url: String,
+}
+
+impl ExploreConfig {
+    /// `WORLD_MANIFEST_UPSTREAM_URL` trimmed and without trailing slashes,
+    /// so a blank or a bare `/` names no copy. The route's copy mode and the
+    /// startup warning both read this one value, so they cannot disagree.
+    pub fn world_manifest_upstream(&self) -> &str {
+        self.world_manifest_upstream_url
+            .trim()
+            .trim_end_matches('/')
+    }
 }
 
 /// The imposter store and its bakes.
