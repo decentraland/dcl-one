@@ -12496,7 +12496,11 @@ transaction:
 3. It recomputes the touched rows from current sources.
 4. Under a shared collection, a commit adds the absent catalogue keys its rows reference to `shop.account_listing_missing`. Under an exclusive one, it recomputes them: exactly at READ COMMITTED; at REPEATABLE READ or SERIALIZABLE an absent key keeps its entry.
 
-A cursor move or the passage of time writes no row.
+A cursor move or the passage of time writes no row. An update of
+`land_authz.token_right` that leaves `token_address`, `token_id`, `owner` and
+`updated_block` as they were captures nothing, since the rows read no other
+column of it, so a backfill of another column never overflows. Its trigger
+still fires on each row.
 
 **Bounds of a commit phase.** A source transaction that touches a whole
 network (a trade verdict rewind and its refold, a full NFT fold) would
