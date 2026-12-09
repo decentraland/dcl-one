@@ -15,6 +15,7 @@ use common::sync::MutexExt;
 use common::{
     perf::{HudMainThreadCostDataPoint, LongAnimationFrameSums, ReactCommitSums},
     rpc::RpcResultSender,
+    sets::SceneSets,
     structs::{
         AppConfig, CurrentRealm, EditorMode, PreviewMode, PrimaryUser, StartupScenes, WorldHold,
     },
@@ -663,7 +664,9 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
     app.add_systems(Update, update_winit_fps)
         .add_systems(Update, update_url_params)
         .add_systems(Update, update_text_focus)
-        .add_systems(Update, exit_fullscreen)
+        // in the frame of the Cancel: the HUD hears of it apart from the frames and may close
+        // the debug panel before the next, and then its Cancel would leave fullscreen too
+        .add_systems(Update, exit_fullscreen.after(SceneSets::Input))
         .add_systems(Last, engine_heartbeat_system);
     if perf_output::stream::started() {
         app.add_systems(Update, perf_stream_drain)

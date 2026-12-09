@@ -7,11 +7,12 @@
 //
 // In fullscreen Chrome keeps only its own fullscreen keys, so Ctrl+W and the rest already reach the
 // engine. There the bound keys and Escape are locked (navigator.keyboard.lock, which only the
-// top-level page may call; Escape alone if the browser refuses the list) so that Escape does too: the browser no longer leaves fullscreen on a
-// single Escape (holding it does), and the engine asks for it (bevy-shell:exit-fullscreen) when the
-// player's Cancel found nothing to close. Escape is locked whatever Cancel is bound to: the engine
-// decides what it does, and F11 leaves fullscreen as well. The app
-// (library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx) sends the bound keys and the hold.
+// top-level page may call; Escape alone if the browser refuses the list) so that Escape does too:
+// the browser no longer leaves fullscreen on a single Escape (holding it does), and the engine asks
+// for it (bevy-shell:exit-fullscreen) when the player's Cancel found nothing to close. Escape is
+// locked whatever Cancel is bound to: the engine decides what it does, and F11 leaves fullscreen as
+// well. The app (library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx) sends the bound keys
+// and the hold.
 
 /** navigator.keyboard's lock (Chromium only). */
 export interface KeyboardLock {

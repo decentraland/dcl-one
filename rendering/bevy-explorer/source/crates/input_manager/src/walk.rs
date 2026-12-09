@@ -241,6 +241,20 @@ mod tests {
     }
 
     #[test]
+    fn a_double_tap_let_go_and_pressed_again_in_one_frame_toggles_on_and_back_off() {
+        let mut rig = Rig::new();
+        // at about 10 fps: the first tap's release and the second press in one frame
+        rig.press();
+        rig.frame(100);
+        rig.release();
+        rig.press();
+        rig.frame(100);
+        rig.release();
+        rig.frame(100);
+        assert_eq!(rig.seen(), (1, 1, false));
+    }
+
+    #[test]
     fn a_text_field_holding_the_keyboard_keeps_the_key() {
         let mut rig = Rig::new();
         rig.0

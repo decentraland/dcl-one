@@ -122,6 +122,21 @@ describe('the keyboard lock in fullscreen', () => {
     expect(keyboard.lock).toHaveBeenCalledTimes(1)
   })
 
+  it('does not lock Escape alone for a refusal a newer lock made stale', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { doc, keyboard, guard } = rig()
+    let refuse: (error: Error) => void = () => {}
+    keyboard.lock.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => (refuse = reject)))
+    guard.bindings(['KeyW', 'NoSuchKey'])
+    doc.enter(true)
+    // new bindings in fullscreen lock again before the browser refuses the first list
+    guard.bindings(['KeyQ'])
+    refuse(new DOMException('not a key code', 'InvalidAccessError'))
+    await vi.waitFor(() => expect(console.warn).toHaveBeenCalled())
+    expect(keyboard.lock).toHaveBeenCalledTimes(2)
+    expect(keyboard.lock).toHaveBeenLastCalledWith(['KeyQ', 'Escape'])
+  })
+
   it('warns when the browser refuses the lock', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const { doc, guard } = rig(Promise.reject(new Error('not top-level')))
