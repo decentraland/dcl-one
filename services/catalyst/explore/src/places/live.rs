@@ -12,8 +12,8 @@
 //! `user_count` the catalogue mirrors from the old places service is never
 //! shown or ordered on, and without a fresh snapshot every row answers 0. A
 //! failed read keeps the last good counts until their snapshot passes the
-//! bound, and is retried after
-//! [`FAILURE_TTL`]; each read's outcome is counted
+//! bound; it, and a read that found no fresh snapshot, is read again after
+//! [`FAILURE_TTL`]. Each read's outcome is counted
 //! (`dcl_places_live_counts_reads_total`) and a stale, missing or failing
 //! snapshot is logged once per change. Connected wallets come from the comms
 //! module's LiveKit rooms through [`Participants`], attached once comms is up
@@ -33,8 +33,9 @@ use super::rows::{PlaceListFilters, PlaceRow};
 use crate::shared::cache::TtlMap;
 
 const COUNTS_TTL: Duration = Duration::from_secs(30);
-/// How long a failed read is answered before a request reads again: short,
-/// so a passing database fault costs seconds, not a whole [`COUNTS_TTL`].
+/// How long a failed read, or one that found no fresh snapshot, is answered
+/// before a request reads again: short, so a passing database fault or a
+/// collector that just recovered costs seconds, not a whole [`COUNTS_TTL`].
 pub const FAILURE_TTL: Duration = Duration::from_secs(5);
 /// The collector's default interval (`PRESENCE_SNAPSHOT_INTERVAL_SECS`);
 /// `ExploreState` passes the configured one (`Live::with_snapshot_interval`).
@@ -110,10 +111,12 @@ struct Held {
 impl Held {
     /// How long the read is answered without reading again: [`COUNTS_TTL`],
     /// or less when its snapshot passes the bound first, so a cached fresh
-    /// read never answers 0 while a newer snapshot waits to be read.
+    /// read never answers 0 while a newer snapshot waits to be read. A read
+    /// that found no fresh snapshot is answered for [`FAILURE_TTL`], so a
+    /// collector that recovers shows its counts within seconds.
     fn answered_for(&self) -> Duration {
         self.snapshot_left
-            .map_or(COUNTS_TTL, |left| left.min(COUNTS_TTL))
+            .map_or(FAILURE_TTL, |left| left.min(COUNTS_TTL))
     }
 }
 const PARTICIPANTS_TTL: Duration = Duration::from_secs(30);
@@ -790,6 +793,30 @@ mod tests {
         live.failed.backdate(&(), FAILURE_TTL);
         assert_eq!(live.live_user_counts().await.places, [("1,2".into(), 30)]);
         assert!(FAILURE_TTL < COUNTS_TTL);
+        db.drop().await;
+    }
+
+    /// A read that found no fresh snapshot is answered only for the short
+    /// window: once the collector writes one, the counts show within seconds.
+    #[tokio::test]
+    async fn a_read_without_a_fresh_snapshot_is_answered_only_briefly() {
+        let Some(db) = presence_db("places_empty_read_brief").await else {
+            return;
+        };
+        let live = Live::new(db.pool.clone());
+        assert!(live.live_user_counts().await.places.is_empty());
+
+        busy_snapshot(&db.pool, "1 minute").await;
+        assert!(
+            live.live_user_counts().await.places.is_empty(),
+            "within the short window the empty read is answered"
+        );
+        live.counts.backdate(&(), FAILURE_TTL);
+        assert_eq!(
+            live.live_user_counts().await.places,
+            [("1,2".into(), 30)],
+            "past it, well within 30 s, the new snapshot is read"
+        );
         db.drop().await;
     }
 

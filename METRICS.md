@@ -2,7 +2,7 @@
 
 ## Places live player counts (2026-12-08)
 
-Places reads the presence collector's latest snapshot at most once per 30 s per serve process, sooner when that snapshot passes its bound first, and once per 5 s while reads fail. Concurrent requests wait on one read and share its answer or its failure ([places](services/catalyst/docs/places.md#player-counts)). A snapshot older than three collector intervals (`PRESENCE_SNAPSHOT_INTERVAL_SECS`, 300 s by default) is not read.
+Places reads the presence collector's latest snapshot at most once per 30 s per serve process, sooner when that snapshot passes its bound first, and once per 5 s while reads fail or find no fresh snapshot. Concurrent requests wait on one read and share its answer or its failure ([places](services/catalyst/docs/places.md#player-counts)). A snapshot older than three collector intervals (`PRESENCE_SNAPSHOT_INTERVAL_SECS`, 300 s by default) is not read.
 
 **Series.**
 
@@ -12,7 +12,7 @@ Places reads the presence collector's latest snapshot at most once per 30 s per 
 
 **Before,** a failed read was logged at `debug`, and every row answered 0 for 30 s. Nothing told a stale snapshot from a missing one or from a working collector.
 
-**After,** in the tests of `places::live`: a failed read keeps the last good counts while their snapshot is within the bound, and is retried after 5 s. Each outcome increments its series once. Eight concurrent requests make one read, both while the pool cannot hand out a connection and once it can. A good read whose snapshot has 20 s left is read again after 21 s and finds the newer snapshot.
+**After,** in the tests of `places::live`: a failed read keeps the last good counts while their snapshot is within the bound, and is retried after 5 s. Each outcome increments its series once. Eight concurrent requests make one read, both while the pool cannot hand out a connection and once it can. A good read whose snapshot has 20 s left is read again after 21 s and finds the newer snapshot. A read that found no snapshot is read again after 5 s and finds the one written since.
 
 **To measure after the deploy:**
 - `sum by (outcome) (rate(dcl_places_live_counts_reads_total{job="catalyst-serve"}[15m]))`. Any `stale` or `missing` rate means every count reads 0 on that process. A steady `failed` rate is a database fault.
