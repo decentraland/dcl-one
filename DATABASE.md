@@ -6783,7 +6783,14 @@ the cursor row `FOR UPDATE`, the batch's progress writes through
 back and the next tick reads the same rows; a row an evaluator cannot read is
 logged and passed. Invariants: a cursor never moves past a row it did not
 pass; its first pass records the source's head and replays no history; a
-recount's first pass writes no notification.
+recount's first pass writes no notification. At the cutover from the upstream
+processor, `tooling/migration/sources/badges/cutover.sql` creates the
+`deployments`, `client_events` and three sales cursors at the import boundary
+before the processor first runs, only ever moving an existing one forward
+(and dropping the gaps below it); it refuses while the sales inputs fail the
+readiness the sales job reads, and while a cursor is already strictly ahead
+of its seed unless the operator passes `allow_ahead` (`tooling/migration/sources/badges/MAPPING.md`,
+"Processor cutover").
 
 The id cursors (`client_events` by `seq`, `deployments` by `id`) never skip a
 committed row. A sequence value is drawn before its transaction commits, so
