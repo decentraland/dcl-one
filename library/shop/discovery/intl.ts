@@ -89,14 +89,6 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "filter.emoteWithSound": "With sound",
   "filter.emoteWithProps": "With props",
   "filter.deals": "Deals",
-  "picker.creators": "Creators",
-  "picker.searchCreators": "Search creators",
-  "picker.topCreators": "Top creators",
-  "picker.collection": "Collection",
-  "picker.searchCollections": "Search collections",
-  "picker.noResults": "No results",
-  "picker.loadError": "Could not load suggestions.",
-  "picker.remove": "Remove {name}",
   "filter.browseByCategory": "Browse all {category}",
   "filter.browseBySmart": "Browse all smart wearables",
 
@@ -128,6 +120,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "categories.wearables": "Wearables",
   "categories.emotes": "Emotes",
   "categories.names": "NAMEs",
+  "categories.lands": "Lands",
   "categories.collections": "Collections",
   "categories.head": "Head",
   "categories.upperBody": "Upper Body",
@@ -221,6 +214,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "freshness.retry": "Try again",
 
   "event.loading": "Loading the event…",
+  "event.loadError": "The event could not be loaded.",
   "event.unavailable": "The event's collections could not be loaded.",
 
   "itemDetail.genderMale": "Male",

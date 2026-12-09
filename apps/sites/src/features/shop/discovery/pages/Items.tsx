@@ -6,15 +6,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, Pager, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery } from "@dcl/one-ui";
+import { Button, Pager, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters, ChromeLink } from "@dcl/one-ui";
 import { SHOP_BASE } from "@shop/route-aliases";
 import AssetCard from "../components/AssetCard";
-import Filters from "../components/Filters";
 import { type FilterStatus } from "@shop/discovery/lib/itemsGrid";
-import { useCollectionName, useCreatorNames } from "../components/PickerFilters";
+import { useCollectionName, useCreatorNames } from "../components/filterNames";
 
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
 import { useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
+import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { useShopFlags } from "@dcl/one-ui/apps/shop/flags";
 import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { useScrollTopOnChange, useUrlFilters } from "../navigation";
@@ -26,6 +26,7 @@ import { listingKey } from "@shop/discovery/lib/listingKey";
 import { RARITIES, rarityLabel } from "@shop/discovery/lib/rarity";
 import { NAMES_ROUTE } from "@shop/discovery/lib/routes";
 import searchEmpty from "./assets/search-empty.svg?url";
+import gridPager from "../components/GridPager.module.css";
 import "../components/browselayout.css";
 import "./items.css";
 import { shopReads } from "@/data/lib/shop/reads";
@@ -148,11 +149,16 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
       <BrowseLayout
         open={filtersOpen}
         onClose={() => setFiltersOpen(false)}
+        sidebarWidth={291}
         sidebar={
           <Filters
             category={category}
             subCategory={subCategory}
             onCategory={pickCategory}
+            // The LAND page is a Marketplace page (its route's MarketplaceGate) and, as the Shop's LAND tab, not offered in
+            // the iOS web view: its row only where both let the visitor through.
+            landsHref={marketplace && !isIapMode() ? `${SHOP_BASE}/lands` : undefined}
+            linkComponent={ChromeLink}
             onSub={(v) => setFilters({ subCategory: v })}
             priceMin={priceMin}
             priceMax={priceMax}
@@ -171,12 +177,6 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
             hideNames={hideNames}
             smart={smart}
             onSmart={(v) => setFilters({ smart: v })}
-            creators={creators}
-            onCreators={contracts ? undefined : (v) => setFilters({ creators: v })}
-            collection={collection}
-            onCollection={contracts ? undefined : (v) => setFilters({ collection: v ?? "" })}
-            // The collections route's on-sale flag means "the creator still sells it"; resales in the grid need every collection.
-            collectionOnSale={isUnified && (!marketplace || listingType === "primary")}
             {...emoteFilters.props}
             deals={deals}
             onDeals={flags.creatorSales ? (v) => setFilters({ deals: v, sort: defaultSortFor(!!q, v) }) : undefined}
@@ -241,7 +241,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
             {!paginated ? <LoadMore hasNextPage={infinite.hasNextPage} isFetching={infinite.isFetchingNextPage} isError={infinite.isFetchNextPageError} onLoadMore={infinite.fetchNextPage} /> : null}
           </>
         )}
-        {paginated && !correctingPage ? <Pager variant="catalogue" previousLabel={t("overview.previous")} nextLabel={t("overview.next")} page={page} count={Math.max(pages, page + 1)} label={t("overview.carouselPages", { title: t("nav.collectibles") })} onChange={pickPage} /> : null}
+        {paginated && !correctingPage ? <Pager variant="catalogue" className={gridPager.pager} previousLabel={t("overview.previous")} nextLabel={t("overview.next")} page={page} count={Math.max(pages, page + 1)} label={t("overview.carouselPages", { title: t("nav.collectibles") })} onChange={pickPage} /> : null}
       </BrowseLayout>
     </div>
   );

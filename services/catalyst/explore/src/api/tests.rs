@@ -3083,7 +3083,7 @@ async fn map_grid_revisions_follow_the_stored_row_not_the_process() {
     let slow = map::fetch_stored(&db.pool).await.unwrap().unwrap();
     assert!(map::reload_if_newer(&a.state).await.unwrap());
     assert_eq!(a.state.map.last_updated_at(), y.last_updated_at);
-    let stale = map::Grid::from_tiles(x.tiles.clone(), x.last_updated_at, x.fetched_at);
+    let stale = map::Grid::from_tiles(x.tiles.to_hash_map(), x.last_updated_at, x.fetched_at);
     assert!(
         !a.state.map.install_newer(stale),
         "an older revision is refused"
@@ -4175,6 +4175,112 @@ async fn continued_map_passes_publish_what_a_fresh_process_builds() {
         Some(second),
         "its whole read builds the stored body byte for byte: no new revision"
     );
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn map_pass_and_read_land_since_propagate_estate_description() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let settings = crate::land_authz::Settings::for_tests();
+    seed_land(&db.pool, &settings).await;
+    sqlx::query(
+        "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) \
+         VALUES (92, 0, $1, 7, 'Seven', 'First estate description')",
+    )
+    .bind(&settings.estate_registry)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    publish_land(&db.pool, &settings).await;
+
+    let mut unfloored = Settings::for_tests(Sources::defaults());
+    unfloored.map_min_publish_interval = Duration::ZERO;
+    let market = Arc::new(FixedLandMarket(Mutex::new(Ok(
+        map::LandMarketSnapshot::default(),
+    ))));
+    let a = node_with_db(unfloored.clone(), db.pool.clone()).await;
+    a.state.attach_land_authz(land_authz_on(&db.pool));
+    a.state.attach_land_market(market.clone());
+    map::run_pass(&a.state, &ctx).await.unwrap();
+
+    let app_a = router(a.state.clone());
+    let token_path = format!(
+        "/api/v2/contracts/{}/tokens/7",
+        unfloored.estate_contract_address
+    );
+    for path in ["/api/v2/estates/7", token_path.as_str()] {
+        let (status, body) = call_json(&app_a, "GET", path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        assert_eq!(body["name"], "Seven");
+        assert_eq!(body["description"], "First estate description");
+    }
+
+    // A description-only update (name unchanged) at a new folded block still bumps the grid
+    // revision via continued read and propagates to replicas.
+    let first_revision = a.state.map.last_updated_at();
+    sqlx::query(
+        "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) \
+         VALUES (101, 0, $1, 7, 'Seven', 'Updated estate description')",
+    )
+    .bind(&settings.estate_registry)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 101, folded_block = 101, folded_at = timezone('UTC', now()) WHERE network = $1")
+        .bind(&settings.network)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    map::run_pass(&a.state, &ctx).await.unwrap();
+    assert!(
+        a.state.map.last_updated_at() > first_revision,
+        "description-only update must publish a newer grid revision"
+    );
+    assert_eq!(
+        a.state
+            .map
+            .continued_land_reads
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    let follower = node_with_db(unfloored, db.pool.clone()).await;
+    map::follow(&follower.state).await.unwrap();
+    let app_b = router(follower.state.clone());
+    for app in [&app_a, &app_b] {
+        for path in ["/api/v2/estates/7", token_path.as_str()] {
+            let (status, body) = call_json(app, "GET", path, None).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            assert_eq!(body["name"], "Seven");
+            assert_eq!(body["description"], "Updated estate description");
+        }
+    }
+
+    // A subsequent NULL description clears back to "" on both publisher and follower.
+    sqlx::query(
+        "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) \
+         VALUES (102, 0, $1, 7, 'Seven, cleared', NULL)",
+    )
+    .bind(&settings.estate_registry)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 102, folded_block = 102, folded_at = timezone('UTC', now()) WHERE network = $1")
+        .bind(&settings.network)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    map::run_pass(&a.state, &ctx).await.unwrap();
+    map::follow(&follower.state).await.unwrap();
+    for app in [&app_a, &app_b] {
+        let (status, body) = call_json(app, "GET", "/api/v2/estates/7", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["name"], "Seven, cleared");
+        assert_eq!(body["description"], "");
+    }
+
     db.teardown().await;
 }
 

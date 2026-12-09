@@ -408,12 +408,6 @@
     font-weight: 400;
   }
 
-  /* Ethereum MANA's mark in Decentraland's red, as the Marketplace and the in-world Shop draw it; Polygon MANA's
-     stays in the text's colour. */
-  .ethereumMana {
-    color: var(--dcl-brand-ruby);
-  }
-
   .price > span {
     display: inline-flex;
     align-items: center;

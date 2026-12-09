@@ -225,21 +225,21 @@ remain requirements for the mounted-layout rollout.
 
 ## Generator work volumes
 
-`GENERATOR_CONFINEMENT=off` (the default) preserves the configured renderer and
-baker behavior. `GENERATOR_CONFINEMENT=strict` requires Linux Landlock ABI 3 or
+`GENERATOR_CONFINEMENT=off` (the default) preserves the configured baker
+behavior. `GENERATOR_CONFINEMENT=strict` requires Linux Landlock ABI 3 or
 newer, a supported ext4 or XFS block filesystem and a separate work volume for
-each enabled generator. Set `PROFILE_IMAGES_RENDER_WORKDIR` for the Bevy avatar
-renderer and `IMPOSTER_BAKES_DIR` for the imposter baker to existing absolute
-directories on those volumes. The confinement limits writes only: a child may
-read anything its user can, and Landlock does not cover metadata changes (mode,
-timestamps, extended attributes) to files that user owns. A confined child gets
-only the environment its caller sets plus the search path, locale, display and
-GPU driver variables, CA bundle, proxies and Rust logging
-(`generator_work::inherited`), never the node's secrets. Strict mode refuses the Godot avatar renderer and
-a baker display wrapper. It refuses startup when the work mount shares its
-filesystem with the configured blob trees, uploads, caches, publications or the
-other enabled generator. Missing protected directories are checked using their
-nearest existing ancestor; mount all final storage before starting the node.
+the imposter baker. Set `IMPOSTER_BAKES_DIR` to an existing absolute directory
+on that volume. The confinement limits writes only: a child may read anything
+its user can, and Landlock does not cover metadata changes (mode, timestamps,
+extended attributes) to files that user owns. A generator child gets only the
+environment its caller sets plus the search path, locale, display and GPU driver
+variables, CA bundle, proxies and Rust logging (`generator_work::inherited`),
+never the node's secrets; unconfined, it also keeps the node's `HOME`, `TMPDIR`,
+`XDG_RUNTIME_DIR`, `USER` and `LOGNAME`. Strict mode refuses a baker display wrapper. It
+refuses startup when the work mount shares its filesystem with the configured
+blob trees, uploads, caches or publications. Missing protected directories are
+checked using their nearest existing ancestor; mount all final storage before
+starting the node.
 With `ASSET_BUNDLES_DIR` or `IMPOSTERS_DIR` set, the matching pod-local store
 (`AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT`) is never created, opened, swept
 or evicted, and every request starts as a miss on the shared root. A store left
@@ -316,6 +316,13 @@ survive a restart and a change of lease holder. `IMPOSTER_BAKES_DIR` then
 holds only the renderer's staging, and stays local to the baker.
 `/bvimposters/status` shows the queue on each of those replicas, at most 10 seconds
 old, with the queued rebakes in `bake_queue_rebakes`.
+
+Profile pictures are drawn by the separate `catalyst profile-images` worker,
+not by `serve`; it scales by its job backlog and keeps its render work in its
+own container. It opens the blob store from the same `STORAGE_*` settings as
+`serve` and stores pictures through the same store lock, so set the same
+`STORAGE_*_DIR` values on both. `GENERATOR_CONFINEMENT` does not apply to the
+worker's renderer; confining it is a follow-up.
 
 Each caller keeps its existing ownership lock through execution, reading the
 result and publication. The child and its descendants receive write access only

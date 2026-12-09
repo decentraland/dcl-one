@@ -1,0 +1,275 @@
+//! Profile picture drawing in a process of its own, with a listener for its
+//! metrics and health checks: the worker of the profile image jobs
+//! (`social::profile_images::worker`). It needs what `serve` has no use for,
+//! the avatar renderer and a GPU or a software Vulkan, and seconds per
+//! avatar, so it runs beside `serve` on the same database and blob store.
+//!
+//! The listener (`PROFILE_IMAGES_METRICS_BIND`) answers `/metrics`, `/health`
+//! (`OK` while the process is up), `/health/live` (`alive`) and
+//! `/health/ready`: 200 once the worker's loop has reached the database, 503
+//! with the reason before that, while the database is unreachable and after
+//! a renderer that could not start, until one starts again.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use anyhow::Context;
+use tokio_util::sync::CancellationToken;
+
+use crate::social::profile_images::cache::ImageCache;
+use crate::social::profile_images::render::{AvatarRenderer, RenderSettings};
+use crate::social::profile_images::worker::{self, Worker, WorkerSettings};
+use crate::social::profile_images::{self, jobs};
+use crate::{config::Config, content, db, storage};
+
+pub async fn run(mut config: Config) -> anyhow::Result<()> {
+    config.node.init_tracing();
+    tracing::info!("{}", catalyst_config::posture::startup_line(&config));
+    config.resolve_secret_files()?;
+    // Loopback by default. A cluster that probes or scrapes the worker from
+    // outside its pod sets another address, as for Pulse and the message
+    // router, and restricts access to it.
+    let metrics_bind: SocketAddr = config
+        .node
+        .profile_images_metrics_bind
+        .parse()
+        .with_context(|| {
+            format!(
+                "PROFILE_IMAGES_METRICS_BIND `{}`",
+                config.node.profile_images_metrics_bind
+            )
+        })?;
+    let health = Arc::new(worker::Health::default());
+    registry()?.listen_with(
+        dcl_metrics::PrometheusBuilder::new(),
+        metrics_bind,
+        health_routes(health.clone()),
+    )?;
+    tracing::info!(%metrics_bind, "profile-images /metrics and /health listening");
+
+    let content_public_url = content::Settings::from_config(&config).content_public_url;
+    let raw = crate::settings::profile_images_raw(&config, content_public_url);
+    let render = RenderSettings::parse(&raw).context("PROFILE_IMAGES_* configuration")?;
+    let settings =
+        profile_images::Settings::parse(raw).context("PROFILE_IMAGES_* configuration")?;
+
+    let pool = db::connect_pool(
+        &config.node.database_url,
+        &db::PoolSettings {
+            max_connections: config.node.pg_pool_size,
+            ..Default::default()
+        },
+    )
+    .await
+    .context("connecting the profile-images worker to DATABASE_URL")?;
+    db::bootstrap(&pool).await?;
+    let storage = open_store(&config, &pool).await?;
+    let cache = ImageCache::new(
+        pool.clone(),
+        storage.clone(),
+        settings.cache_ttl_seconds,
+        settings.cache_max_bytes,
+    );
+    let worker_settings = WorkerSettings {
+        batch: render.batch,
+        poll: WorkerSettings::POLL,
+        max_attempts: WorkerSettings::MAX_ATTEMPTS,
+        stop_grace: WorkerSettings::STOP_GRACE,
+        fault_pause: WorkerSettings::FAULT_PAUSE,
+    };
+    tracing::info!(
+        batch = worker_settings.batch,
+        renderer = %render.bin,
+        "profile-images worker started"
+    );
+    let renderer = AvatarRenderer::new(render, settings.content_public_url.clone());
+    let worker = Arc::new(
+        Worker::new(
+            pool.clone(),
+            storage,
+            cache,
+            Arc::new(renderer),
+            worker_settings,
+        )
+        .with_health(health),
+    );
+
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(worker.run(cancel.clone()));
+    crate::serve::shutdown_signal().await;
+    cancel.cancel();
+    running
+        .await
+        .context("the profile-images worker panicked")?;
+    pool.close().await;
+    Ok(())
+}
+
+/// The blob store `serve` opens, from the same storage settings and bound the same way, so the
+/// pictures land in the content tree `serve` reads and its collector keeps by their rows.
+async fn open_store(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<storage::Storage>> {
+    Ok(Arc::new(
+        crate::settings::open_node_storage(&config.node.storage, pool).await?,
+    ))
+}
+
+/// Queues every active profile that has no job, a page of pointers at a time,
+/// so a node that held profiles before the jobs existed gets their pictures
+/// drawn. A profile that has a job keeps it: the command can be stopped and
+/// run again. Answers how many profiles it went over.
+pub async fn backfill(
+    pool: &sqlx::PgPool,
+    since: Option<chrono::NaiveDateTime>,
+    page: i64,
+) -> anyhow::Result<i64> {
+    let mut after = String::new();
+    let mut seen = 0;
+    loop {
+        let (count, last) = jobs::backfill_page(pool, &after, since, page.max(1)).await?;
+        seen += count;
+        let Some(last) = last else {
+            return Ok(seen);
+        };
+        after = last;
+    }
+}
+
+/// The worker's families: it runs no leased job and serves no HTTP but its
+/// own listener's.
+fn registry() -> anyhow::Result<dcl_metrics::Registry> {
+    dcl_metrics::Registry::new(&[worker::FAMILIES])
+}
+
+/// The probes beside `/metrics` and `/health`: `/health/live` while the
+/// process answers, `/health/ready` while the worker can draw.
+fn health_routes(health: Arc<worker::Health>) -> axum::Router {
+    use crate::shared::routing::get;
+    axum::Router::new()
+        .route("/health/live", get(|| async { "alive" }))
+        .route(
+            "/health/ready",
+            get(move || {
+                let readiness = health.readiness();
+                async move {
+                    let code = if readiness.is_ready() {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    };
+                    (code, readiness.label())
+                }
+            }),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    use crate::social::profile_images::worker::Health;
+
+    async fn ask(app: &axum::Router, path: &str) -> (StatusCode, String) {
+        let response = app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_worker_is_alive_at_once_and_ready_only_while_it_can_draw() {
+        let health = Arc::new(Health::default());
+        let app = super::health_routes(health.clone());
+        assert_eq!(
+            ask(&app, "/health/live").await,
+            (StatusCode::OK, "alive".into())
+        );
+        assert_eq!(
+            ask(&app, "/health/ready").await,
+            (StatusCode::SERVICE_UNAVAILABLE, "starting".into())
+        );
+        health.database(true);
+        assert_eq!(
+            ask(&app, "/health/ready").await,
+            (StatusCode::OK, "ready".into())
+        );
+        health.renderer(false);
+        assert_eq!(
+            ask(&app, "/health/ready").await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the avatar renderer cannot start".into()
+            )
+        );
+        health.renderer(true);
+        health.database(false);
+        assert_eq!(
+            ask(&app, "/health/ready").await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the database is unreachable".into()
+            )
+        );
+        // Still alive: a restart would not mend the database.
+        assert_eq!(ask(&app, "/health/live").await.0, StatusCode::OK);
+    }
+
+    /// With the content tree moved by `STORAGE_CONTENT_DIR`, the worker stores pictures in the
+    /// tree `serve` reads, not under `STORAGE_ROOT_FOLDER`.
+    #[tokio::test]
+    async fn the_worker_opens_the_content_tree_serve_opens() {
+        let base = std::env::temp_dir().join(format!(
+            "catalyst-profile-images-store-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let content = base.join("content");
+        let config = crate::config::Config::parse_for_tests(&[
+            "x",
+            "--database-url",
+            "postgres:///catalyst",
+            "--storage-root-folder",
+            root.to_str().unwrap(),
+            "--storage-content-dir",
+            content.to_str().unwrap(),
+        ])
+        .unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres:///catalyst")
+            .unwrap();
+        let worker = super::open_store(&config, &pool).await.unwrap();
+        let serve = crate::settings::open_node_storage(&config.node.storage, &pool)
+            .await
+            .unwrap();
+        assert_eq!(worker.root(), content);
+        assert_eq!(worker.root(), serve.root());
+        assert!(!root.join("contents").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_worker_registry_declares_its_families() {
+        let recorder = super::registry()
+            .unwrap()
+            .build_recorder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        dcl_metrics::counter!("profile_images_jobs_total", "outcome" => "done").increment(1);
+        dcl_metrics::gauge!("profile_images_renderers").set(1.0);
+        let rendered = recorder.handle().render();
+        for line in [
+            "# HELP profile_images_jobs_total Profile image jobs the worker finished, by outcome.",
+            "profile_images_renderers 1",
+        ] {
+            assert!(rendered.contains(line), "missing {line}:\n{rendered}");
+        }
+    }
+}
