@@ -187,4 +187,16 @@ describe('ShopFiltersSheet', () => {
     await user.click(screen.getByRole('button', { name: 'Close filters' }))
     expect(onClose).toHaveBeenCalled()
   })
+  // Checked by the typecheck, not at run time: each line fails to compile without its directive.
+  it('should not type-check with the Modal content a filters sheet never draws', () => {
+    const close = () => undefined
+    // @ts-expect-error A filters sheet draws no checkbox.
+    void (<ShopFiltersSheet title="Filters" actionLabel="Show items" onClose={close} checkbox={{ label: 'x', checked: false, onChange: close }}>{null}</ShopFiltersSheet>)
+    // @ts-expect-error A filters sheet has no cover image.
+    void (<ShopFiltersSheet title="Filters" actionLabel="Show items" onClose={close} image={<img alt="" />}>{null}</ShopFiltersSheet>)
+    // @ts-expect-error A filters sheet has no description.
+    void (<ShopFiltersSheet title="Filters" actionLabel="Show items" onClose={close} description="x">{null}</ShopFiltersSheet>)
+    // @ts-expect-error A filters sheet is never page content.
+    void (<ShopFiltersSheet title="Filters" actionLabel="Show items" onClose={close} pageContent>{null}</ShopFiltersSheet>)
+  })
 })

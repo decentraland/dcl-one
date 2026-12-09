@@ -80,21 +80,6 @@
       transition: none;
     }
   }
-  @media (min-width: 901px) {
-    .filter_section[data-static] .filter_collapse {
-      grid-template-rows: 1fr;
-    }
-    .filter_section[data-static] .filter_head {
-      cursor: default;
-    }
-    .filter_section[data-static] .filter_head:hover {
-      background: transparent;
-    }
-    .filter_section[data-static] .filter_head > svg,
-    .filter_section[data-static] .filter_summary {
-      display: none;
-    }
-  }
   @media (max-width: 900px) {
     .filter_head {
       height: 52px;

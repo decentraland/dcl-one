@@ -100,7 +100,10 @@ export function FilterSwitchRow({ icon, label, upper = false, checked, onChange,
   )
 }
 
-export type ShopFiltersSheetProps = Omit<ModalProps, 'layout' | 'actions' | 'title'> & {
+/** The Modal props a filters sheet takes: whether it is open, its close, and the dialog's own attributes. */
+export type ShopFiltersSheetProps = Pick<ModalProps, 'open' | 'onClose' | 'closeLabel' | 'className' | 'id'> & {
+  /** Attributes for the dialog, such as `data-testid` or `data-open`. */
+  [attribute: `data-${string}`]: string | boolean | undefined
   title: string
   /** The full-width button under the filters, "Show items" in the design. */
   actionLabel: string

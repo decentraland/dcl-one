@@ -47,6 +47,8 @@
   /* general/down-chevron closed and general/up-chevron open: the down chevron turned over. */
   .chevron {
     flex: none;
+    width: 16px;
+    height: 16px;
     color: var(--dcl-text-primary);
     transition: transform 0.15s ease;
   }
@@ -58,7 +60,7 @@
     padding: 0 var(--dcl-space-12);
     color: var(--dcl-neutrals-gray);
     font-weight: 400;
-    font-size: 12px;
+    font-size: var(--dcl-font-size-body-xs);
     line-height: normal;
     text-transform: capitalize;
   }

@@ -1,4 +1,4 @@
-import { Fragment, useId, type ComponentType, type ReactNode } from 'react'
+import { useId, type ComponentType, type ReactNode } from 'react'
 import { t } from '../../../shop/discovery/intl'
 import { CATEGORIES, type Sub } from '../../../shop/discovery/lib/categories'
 import { RARITIES, rarityColor, rarityLabel } from '../../../shop/discovery/lib/rarity'
@@ -203,7 +203,6 @@ export function ShopFilterSection({
   open,
   onToggle,
   summary,
-  desktopStatic,
   testId,
   variant = 'default',
   divider = false,
@@ -214,19 +213,18 @@ export function ShopFilterSection({
   onToggle: () => void
   summary?: string
   testId?: string
-  /** Ends the section with the filter-section's divider (Transparencies/White 20), as shop-filters draws each one. */
-  divider?: boolean
   children: ReactNode
 } & (
   | {
-      /** `default` is the catalogue's section; `desktopStatic` keeps it open with no toggle on desktop. */
+      /** `default` is the catalogue's own section, with no divider. */
       variant?: 'default'
-      desktopStatic?: boolean
+      divider?: never
     }
   | {
       /** The design system's filter-section, the shared FilterSection. */
       variant: 'filterSection'
-      desktopStatic?: never
+      /** Ends the section with the filter-section's divider (Transparencies/White 20), as shop-filters draws each one. */
+      divider?: boolean
     }
 )) {
   const id = useId()
@@ -237,8 +235,8 @@ export function ShopFilterSection({
       </FilterSection>
     )
   }
-  const section = (
-    <section className={styles.filter_section} data-static={desktopStatic || undefined}>
+  return (
+    <section className={styles.filter_section}>
       <button
         type="button"
         className={styles.filter_head}
@@ -261,21 +259,13 @@ export function ShopFilterSection({
       {!open && summary ? <p className={styles.filter_summary}>{summary}</p> : null}
       <div
         id={id}
-        inert={(!open && !desktopStatic) || undefined}
+        inert={!open || undefined}
         className={styles.filter_collapse}
         data-open={open || undefined}
       >
         <div className={styles.filter_inner}>{children}</div>
       </div>
     </section>
-  )
-  return divider ? (
-    <Fragment>
-      {section}
-      <hr className={styles.filter_divider} />
-    </Fragment>
-  ) : (
-    section
   )
 }
 
