@@ -67,8 +67,8 @@
 
   /* The children lay out against the dialog itself, as if the body around them were not there. */
   .root[data-layout='bare'] > .body,
-  .root[data-layout='bare'] .text,
-  .root[data-layout='bare'] .content {
+  .root[data-layout='bare'] > .body > .text,
+  .root[data-layout='bare'] > .body > .content {
     display: contents;
   }
 

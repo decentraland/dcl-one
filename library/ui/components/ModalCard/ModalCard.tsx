@@ -2,7 +2,16 @@
 // footer), ModalShell (the three laid out) and ModalBackdrop (the layer that centres a card over the screen). Modal
 // is the dialog itself, with its own backdrop and focus.
 
-import { Children, Fragment, isValidElement, type HTMLAttributes, type ReactNode, type Ref } from 'react'
+import {
+  Children,
+  Fragment,
+  isValidElement,
+  useContext,
+  type HTMLAttributes,
+  type ReactNode,
+  type Ref
+} from 'react'
+import { ModalPortalContext } from '../Tooltip/ModalPortalContext'
 import styles from './ModalCard.module.css'
 
 export interface ModalCardProps {
@@ -17,7 +26,9 @@ export interface ModalCardProps {
 
 /**
  * Not in Figma: the Explorer HUD's dialog card. It is presentational: whoever hosts it owns the scrim, the scale,
- * the entrance animation, the focus trap and Escape. A click on the card does not reach the host's scrim.
+ * the entrance animation, the focus trap and Escape. A click on the card does not reach the host's scrim. Inside the
+ * shared Modal (the `/play` shell's dialogs) that dialog is the modal one, so a `dialog` card is a named group there
+ * and no card sets `aria-modal`.
  */
 export function ModalCard({
   children,
@@ -27,12 +38,13 @@ export function ModalCard({
   modal = true,
   className = ''
 }: ModalCardProps) {
+  const inDialog = useContext(ModalPortalContext) !== null
   return (
     <div
       className={`${styles.card} ${className}`.trim()}
       style={{ width }}
-      role={role}
-      aria-modal={modal}
+      role={inDialog && role === 'dialog' ? 'group' : role}
+      aria-modal={inDialog ? undefined : modal}
       aria-label={ariaLabel}
       onClick={(e) => e.stopPropagation()}
     >

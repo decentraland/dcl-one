@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { ModalPortalContext } from '../Tooltip/ModalPortalContext'
 import { ModalActions, ModalBackdrop, ModalCard, ModalShell, ModalTitle } from './ModalCard'
 
 describe('ModalCard', () => {
@@ -30,6 +31,33 @@ describe('ModalCard', () => {
     const card = screen.getByRole('alertdialog', { name: 'Crash' })
     expect(card.style.width).toBe('420px')
     expect(card).toHaveAttribute('aria-modal', 'false')
+  })
+})
+
+describe('when a ModalCard is inside the shared Modal', () => {
+  const inside = { portal: null, register: () => () => {} }
+
+  it('should be a named group, the shared dialog being the modal one', () => {
+    render(
+      <ModalPortalContext.Provider value={inside}>
+        <ModalCard ariaLabel="Send Gift to Alice">body</ModalCard>
+      </ModalPortalContext.Provider>
+    )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Send Gift to Alice' })).not.toHaveAttribute('aria-modal')
+  })
+
+  it('should keep an alert dialog an alert dialog, without aria-modal', () => {
+    render(
+      <ModalPortalContext.Provider value={inside}>
+        <ModalCard ariaLabel="Something Went Wrong" role="alertdialog">
+          body
+        </ModalCard>
+      </ModalPortalContext.Provider>
+    )
+    expect(screen.getByRole('alertdialog', { name: 'Something Went Wrong' })).not.toHaveAttribute(
+      'aria-modal'
+    )
   })
 })
 

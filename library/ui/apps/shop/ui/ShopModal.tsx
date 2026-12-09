@@ -6,7 +6,9 @@
 // the card's padding while the close-button stays put. Presentational: the host draws the scrim, places the card and owns
 // focus and Escape.
 
+import { useContext } from 'react'
 import { CloseButton } from '@dcl/one-ui'
+import { ModalPortalContext } from '../../../components/Tooltip/ModalPortalContext'
 import styles from './ShopModal.module.css'
 
 export interface ShopModalProps {
@@ -26,8 +28,10 @@ export interface ShopModalProps {
 }
 
 export function ShopModal({ label, children, actions, busy = false, size = 'md', onClose, closeLabel = 'Close' }: ShopModalProps): React.JSX.Element {
+  const inDialog = useContext(ModalPortalContext) !== null
   return (
-    <div className={styles.modal} data-size={size} role="dialog" aria-modal="true" aria-label={label} aria-busy={busy || undefined}>
+    // Inside the shared Modal (the /play shell's dialogs) that dialog is the modal one: the card is a named group.
+    <div className={styles.modal} data-size={size} role={inDialog ? 'group' : 'dialog'} aria-modal={inDialog ? undefined : true} aria-label={label} aria-busy={busy || undefined}>
       {onClose != null && <CloseButton variant="filled" className={styles.close} aria-label={closeLabel} onClick={onClose} />}
       <div className={styles.scroll}>
         <div className={styles.content}>

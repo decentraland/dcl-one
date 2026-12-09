@@ -3,6 +3,8 @@
 // and the host's page blocking and return of the focus to the app.
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ModalCard } from '@dcl/one-ui'
+import { ShopModal } from '@dcl/one-ui/apps/shop/ui'
 import { createShellDialogHost, ShellDialog } from '../shell/dialogOverlay'
 
 let focus: ReturnType<typeof vi.spyOn>
@@ -43,6 +45,22 @@ describe('ShellDialog', () => {
     expect(shell().open).toBe(true)
     expect(screen.getByRole('heading', { name: 'Buy Credits', hidden: true })).toBeInTheDocument()
     expect(shell().getAttribute('aria-labelledby')).toBe(screen.getByRole('heading', { name: 'Buy Credits', hidden: true }).id)
+  })
+
+  it("is the only modal boundary: the HUD's and the Shop's cards inside it are named groups", () => {
+    render(
+      <ShellDialog title="Send Gift" step="a" view={{}} quiet={false} onEscape={() => {}}>
+        <ModalCard ariaLabel="Send Gift to Alice">
+          <button type="button">Cancel</button>
+        </ModalCard>
+        <ShopModal label="Confirm in your wallet">
+          <p>Waiting</p>
+        </ShopModal>
+      </ShellDialog>
+    )
+    expect(screen.getAllByRole('dialog')).toEqual([shell()])
+    expect(screen.getByRole('group', { name: 'Send Gift to Alice' })).not.toHaveAttribute('aria-modal')
+    expect(screen.getByRole('group', { name: 'Confirm in your wallet' })).not.toHaveAttribute('aria-modal')
   })
 
   it('closes on Escape when the dialog allows, and on nothing while it may not be closed', () => {

@@ -130,7 +130,7 @@ function BareModalDemo() {
               style={{
                 display: 'grid',
                 gap: 24,
-                width: 420,
+                width: 'min(420px, calc(100vw - 32px))',
                 padding: 32,
                 borderRadius: 24,
                 background: 'var(--dcl-bg-surface-brand)'
