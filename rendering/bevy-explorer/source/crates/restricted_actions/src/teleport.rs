@@ -308,7 +308,15 @@ pub(crate) fn handle_out_of_world(
         ),
         With<SceneHash>,
     >,
-    mut player: Query<(Entity, &mut Transform, &OutOfWorld), With<PrimaryUser>>,
+    mut player: Query<
+        (
+            Entity,
+            &mut Transform,
+            &OutOfWorld,
+            Option<&mut AvatarDynamicState>,
+        ),
+        With<PrimaryUser>,
+    >,
     pointers: Res<ScenePointers>,
     live_scenes: Res<LiveScenes>,
     foreign_players: Query<&GlobalTransform, With<ForeignPlayer>>,
@@ -316,9 +324,16 @@ pub(crate) fn handle_out_of_world(
     bans: comms::SceneBanGate,
     mut returned: EventWriter<LoadingEvent>,
 ) {
-    let Ok((player, mut t, out_of_world)) = player.single_mut() else {
+    let Ok((player, mut t, out_of_world, dynamics)) = player.single_mut() else {
         return;
     };
+
+    if let Landing::Stay(position) = out_of_world.landing {
+        t.translation = position;
+        if let Some(mut dynamics) = dynamics {
+            dynamics.velocity = Vec3::ZERO;
+        }
+    }
 
     debug!("out of world!");
 
@@ -718,6 +733,43 @@ mod tests {
         );
         assert_eq!(returned(&world), vec![ReturnedToWorld::SceneReady]);
         assert_eq!(last_named(&world, player), None);
+    }
+
+    #[test]
+    fn a_held_player_who_drifts_off_their_reloading_scene_stays_where_they_stood() {
+        let (mut world, player) = landing(None, Some((None, vec![])));
+        world
+            .resource_mut::<ScenePointers>()
+            .insert(IVec2::new(1, 0), PointerResult::Nothing);
+        let scene = world.resource::<LiveScenes>().scenes["scene"];
+        world
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .tick_number = 0;
+        let stood = Vec3::new(8.0, 3.0, -8.0);
+        world.entity_mut(player).insert((
+            OutOfWorld {
+                landing: Landing::Stay(stood),
+            },
+            Transform::from_xyz(20.0, 0.0, -8.0),
+            AvatarDynamicState {
+                velocity: Vec3::new(4.0, -9.0, 0.0),
+                ..Default::default()
+            },
+        ));
+
+        world.run_system_once(handle_out_of_world).unwrap();
+
+        assert!(world.entity(player).contains::<OutOfWorld>());
+        assert_eq!(
+            world.entity(player).get::<Transform>().unwrap().translation,
+            stood
+        );
+        assert_eq!(
+            world.entity(player).get::<AvatarDynamicState>().unwrap().velocity,
+            Vec3::ZERO
+        );
+        assert_eq!(returned(&world), vec![]);
     }
 
     #[test]
