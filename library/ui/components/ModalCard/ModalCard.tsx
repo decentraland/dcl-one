@@ -6,12 +6,11 @@ import {
   Children,
   Fragment,
   isValidElement,
-  useContext,
   type HTMLAttributes,
   type ReactNode,
   type Ref
 } from 'react'
-import { ModalPortalContext } from '../Tooltip/ModalPortalContext'
+import { useInsideModal } from '../Tooltip/ModalPortalContext'
 import styles from './ModalCard.module.css'
 
 export interface ModalCardProps {
@@ -38,7 +37,7 @@ export function ModalCard({
   modal = true,
   className = ''
 }: ModalCardProps) {
-  const inDialog = useContext(ModalPortalContext) !== null
+  const inDialog = useInsideModal()
   return (
     <div
       className={`${styles.card} ${className}`.trim()}
