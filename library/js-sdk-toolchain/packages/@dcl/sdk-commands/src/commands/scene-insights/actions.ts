@@ -1,7 +1,6 @@
 import type { InsightsClient } from './client'
 import { formatExecutions, formatLogEntry, formatMetricNames, formatMetricSeries } from './format'
 import type { LogLevel } from './inputs'
-import { LOG_LEVELS } from './inputs'
 import type { ExecutionsResult, LogEntry, MetricNamesResult, MetricSeries } from './types'
 
 /**
@@ -88,22 +87,11 @@ export async function runLogs(client: InsightsClient, params: LogsParams, output
 export interface TailParams {
   /** Replay the newest N lines before following */
   lines?: number
-  /** Only print lines at this level or above */
+  /** Only lines at this level or above (filtered by the service) */
   level?: LogLevel
-  /** Only print lines containing this text (case-insensitive) */
+  /** Only lines containing this text, ASCII case-insensitive (filtered by the service) */
   query?: string
   signal?: AbortSignal
-}
-
-/** Whether an entry passes the tail's local filters (the tail endpoint has none of its own). */
-export function matchesTailFilters(entry: LogEntry, params: Pick<TailParams, 'level' | 'query'>): boolean {
-  if (params.level && LOG_LEVELS.indexOf(entry.level) < LOG_LEVELS.indexOf(params.level)) {
-    return false
-  }
-  if (params.query && !entry.message.toLowerCase().includes(params.query.toLowerCase())) {
-    return false
-  }
-  return true
 }
 
 /** Follows the live tail until interrupted or `signal` aborts. */
@@ -111,11 +99,11 @@ export async function runTail(client: InsightsClient, params: TailParams, output
   output.note('Following the scene logs')
   await client.tail({
     lines: params.lines,
+    level: params.level,
+    query: params.query,
     signal: params.signal,
     onLog(entry) {
-      if (matchesTailFilters(entry, params)) {
-        output.write(output.json ? JSON.stringify(entry) : formatLogEntry(entry, output.color))
-      }
+      output.write(output.json ? JSON.stringify(entry) : formatLogEntry(entry, output.color))
     }
   })
 }
@@ -139,6 +127,9 @@ export async function runMetrics(
     const names = await client.listMetrics({ from: params.from, to: params.to })
     if (output.json) return names
     formatMetricNames(names).forEach((line) => output.write(line))
+    if (names.truncated) {
+      output.note(`Listed the first ${names.metrics.length} metrics; more have data. Narrow --from/--to.`)
+    }
     if (names.metrics.length > 0) {
       output.note('Chart one with: scene-insights metrics <name>')
     }
@@ -165,5 +156,8 @@ export async function runExecutions(
   const result = await client.listExecutions({ from: params.from, to: params.to })
   if (output.json) return result
   formatExecutions(result).forEach((line) => output.write(line))
+  if (result.truncated) {
+    output.note(`Listed the first ${result.executions.length} executions; more ran. Narrow --from/--to.`)
+  }
   return result
 }

@@ -96,10 +96,12 @@ describe('when building the scene target', () => {
       world = 'myworld.dcl.eth'
     })
 
-    it('should sign the world as sceneId and realmName without a parcel', () => {
-      expect(JSON.parse(buildSceneTarget(world, undefined).metadata)).toEqual({
-        sceneId: 'myworld.dcl.eth',
-        realmName: 'myworld.dcl.eth'
+    it('should have no scene route and sign the world for the previous service', () => {
+      expect(buildSceneTarget(world, undefined)).toEqual({
+        label: 'myworld.dcl.eth',
+        realm: 'myworld.dcl.eth',
+        world: 'myworld.dcl.eth',
+        legacyMetadata: JSON.stringify({ sceneId: 'myworld.dcl.eth', realmName: 'myworld.dcl.eth' })
       })
     })
   })
@@ -113,11 +115,14 @@ describe('when building the scene target', () => {
       parcel = '10,10'
     })
 
-    it('should also sign the parcel, to pick one scene of a multi-scene world', () => {
-      expect(JSON.parse(buildSceneTarget(world, parcel).metadata)).toEqual({
-        sceneId: 'myworld.dcl.eth',
-        realmName: 'myworld.dcl.eth',
-        parcel: '10,10'
+    it('should target the scene under the world realm with the raw parcel', () => {
+      expect(buildSceneTarget(world, parcel)).toEqual({
+        label: 'myworld.dcl.eth 10,10',
+        realm: 'myworld.dcl.eth',
+        world: 'myworld.dcl.eth',
+        parcel: '10,10',
+        path: '/v1/realms/myworld.dcl.eth/scenes/10,10',
+        legacyMetadata: JSON.stringify({ sceneId: 'myworld.dcl.eth', realmName: 'myworld.dcl.eth', parcel: '10,10' })
       })
     })
   })
@@ -132,8 +137,10 @@ describe('when building the scene target', () => {
     it('should target the Genesis City scene by parcel on the main realm', () => {
       expect(buildSceneTarget(undefined, parcel)).toEqual({
         label: 'Genesis City -125,-96',
-        metadata: JSON.stringify({ parcel: '-125,-96', realmName: 'main' }),
-        parcel: '-125,-96'
+        realm: 'main',
+        parcel: '-125,-96',
+        path: '/v1/realms/main/scenes/-125,-96',
+        legacyMetadata: JSON.stringify({ parcel: '-125,-96', realmName: 'main' })
       })
     })
   })

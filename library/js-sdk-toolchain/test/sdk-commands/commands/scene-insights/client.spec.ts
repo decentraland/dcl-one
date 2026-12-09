@@ -11,7 +11,9 @@ import type { InsightsSession } from '../../../../packages/@dcl/sdk-commands/src
 import type { LogEntry } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/types'
 
 const BASE_URL = 'https://insights.example.com'
-const METADATA = '{"sceneId":"example.dcl.eth"}'
+const SCENE_PATH = '/v1/realms/example.dcl.eth/scenes/-1,2'
+const METADATA = '{}'
+const LEGACY_METADATA = '{"sceneId":"example.dcl.eth","realmName":"example.dcl.eth","parcel":"-1,2"}'
 
 function logEntry(id: string, message: string): LogEntry {
   return {
@@ -130,7 +132,7 @@ describe('when using the insights client', () => {
       },
       `${BASE_URL}/`,
       session,
-      METADATA
+      { path: SCENE_PATH, legacyMetadata: LEGACY_METADATA }
     )
   })
 
@@ -145,11 +147,11 @@ describe('when using the insights client', () => {
     })
 
     it('should send only the defined query parameters', () => {
-      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}/v1/logs?level=error&q=boom`)
+      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}${SCENE_PATH}/logs?level=error&q=boom`)
     })
 
-    it('should sign the pathname without the query, with the scene metadata', () => {
-      expect(signMock).toHaveBeenCalledWith('GET', '/v1/logs', METADATA)
+    it('should sign the scene path without the query, with empty metadata', () => {
+      expect(signMock).toHaveBeenCalledWith('GET', `${SCENE_PATH}/logs`, METADATA)
     })
 
     it('should send the signed headers', () => {
@@ -164,7 +166,7 @@ describe('when using the insights client', () => {
     })
 
     it('should request the metrics collection', () => {
-      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}/v1/metrics?from=1d`)
+      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}${SCENE_PATH}/metrics?from=1d`)
     })
   })
 
@@ -175,11 +177,11 @@ describe('when using the insights client', () => {
     })
 
     it('should put the metric in the path and the rest in the query', () => {
-      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}/v1/metrics/dcl.scene.cpu.run_ms/series?step=60`)
+      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}${SCENE_PATH}/metrics/dcl.scene.cpu.run_ms/series?step=60`)
     })
 
     it('should sign the path that names the metric', () => {
-      expect(signMock).toHaveBeenCalledWith('GET', '/v1/metrics/dcl.scene.cpu.run_ms/series', METADATA)
+      expect(signMock).toHaveBeenCalledWith('GET', `${SCENE_PATH}/metrics/dcl.scene.cpu.run_ms/series`, METADATA)
     })
   })
 
@@ -277,6 +279,19 @@ describe('when using the insights client', () => {
     })
   })
 
+  describe('and the result is too large', () => {
+    beforeEach(() => {
+      fetchMock.mockResolvedValueOnce(new Response('{"error":"The result is too large"}', { status: 422 }))
+    })
+
+    it('should throw an unavailable error telling to narrow the query', async () => {
+      await expect(client.searchLogs({})).rejects.toMatchObject({
+        name: 'SCENE_INSIGHTS_UNAVAILABLE',
+        message: expect.stringContaining('narrow --from/--to or the filters')
+      })
+    })
+  })
+
   describe('and the service cannot be reached', () => {
     beforeEach(() => {
       fetchMock.mockRejectedValueOnce(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }))
@@ -302,7 +317,14 @@ describe('when using the insights client', () => {
 
       beforeEach(async () => {
         fetchMock
-          .mockResolvedValueOnce(sse(': connected\n\n', logFrame(logEntry('e1', 'one'), 'c1'), 'retry: 1\n\n'))
+          .mockResolvedValueOnce(
+            sse(
+              ': connected\n\n',
+              logFrame(logEntry('e0', 'zero'), 's0'),
+              logFrame(logEntry('e1', 'one'), 'c1'),
+              'retry: 1\n\n'
+            )
+          )
           .mockResolvedValueOnce(
             sse(
               logFrame(logEntry('e1', 'one'), 'c1'),
@@ -316,13 +338,13 @@ describe('when using the insights client', () => {
       })
 
       it('should deliver every line once, in order', () => {
-        expect(received).toEqual(['one', 'two'])
+        expect(received).toEqual(['zero', 'one', 'two'])
       })
 
       it('should stop asking for the replay once a live line gave a resume id', () => {
         expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
-          `${BASE_URL}/v1/logs/tail?lines=20`,
-          `${BASE_URL}/v1/logs/tail`
+          `${BASE_URL}${SCENE_PATH}/logs?limit=20`,
+          `${BASE_URL}${SCENE_PATH}/logs`
         ])
       })
 
@@ -355,8 +377,8 @@ describe('when using the insights client', () => {
 
       it('should ask for the replay again', () => {
         expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
-          `${BASE_URL}/v1/logs/tail?lines=20`,
-          `${BASE_URL}/v1/logs/tail?lines=20`
+          `${BASE_URL}${SCENE_PATH}/logs?limit=20`,
+          `${BASE_URL}${SCENE_PATH}/logs?limit=20`
         ])
       })
 
@@ -365,6 +387,35 @@ describe('when using the insights client', () => {
       })
 
       it('should show the replayed history once, then the live line', () => {
+        expect(received).toEqual(['one', 'two', 'three'])
+      })
+    })
+
+    describe('and the stream drops during a replay whose lines carry the start position', () => {
+      beforeEach(async () => {
+        fetchMock
+          .mockResolvedValueOnce(
+            sse(logFrame(logEntry('e1', 'one'), 's0'), logFrame(logEntry('e2', 'two'), 's0'), 'retry: 1\n\n')
+          )
+          .mockResolvedValueOnce(
+            sse(
+              logFrame(logEntry('e1', 'one'), 's1'),
+              logFrame(logEntry('e2', 'two'), 's1'),
+              logFrame(logEntry('e3', 'three'), 's1'),
+              'event: error\ndata: {"error":"access revoked"}\n\n'
+            )
+          )
+        await client.tail({ lines: 20, onLog: (entry) => received.push(entry.message) }).catch(() => undefined)
+      })
+
+      it('should ask for the replay again instead of resuming past it', () => {
+        expect(fetchMock.mock.calls.map((call) => [call[0], call[1].headers['Last-Event-ID']])).toEqual([
+          [`${BASE_URL}${SCENE_PATH}/logs?limit=20`, undefined],
+          [`${BASE_URL}${SCENE_PATH}/logs?limit=20`, undefined]
+        ])
+      })
+
+      it('should show every replayed line once', () => {
         expect(received).toEqual(['one', 'two', 'three'])
       })
     })
@@ -383,6 +434,23 @@ describe('when using the insights client', () => {
 
       it('should show every one of them instead of treating them as repeats', () => {
         expect(received).toEqual(['first without id', 'second without id'])
+      })
+    })
+
+    describe('and it filters by level and text', () => {
+      beforeEach(async () => {
+        fetchMock.mockResolvedValueOnce(sse('event: error\ndata: {"error":"done"}\n\n'))
+        await client
+          .tail({ level: 'warn', query: 'player', onLog: (entry) => received.push(entry.message) })
+          .catch(() => undefined)
+      })
+
+      it('should ask the service to filter, without a replay', () => {
+        expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}${SCENE_PATH}/logs?level=warn&q=player`)
+      })
+
+      it('should ask for an event stream', () => {
+        expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ Accept: 'text/event-stream' })
       })
     })
 
@@ -488,6 +556,145 @@ describe('when using the insights client', () => {
           message: expect.stringContaining('404: Unknown world')
         })
       })
+    })
+  })
+})
+
+describe('when the insights client reads a host that has only the previous service', () => {
+  let fetchMock: jest.Mock
+  let signMock: jest.Mock
+  let session: InsightsSession
+  let components: Parameters<typeof createInsightsClient>[0]
+  let client: InsightsClient
+
+  beforeEach(() => {
+    fetchMock = jest.fn()
+    signMock = jest.fn().mockReturnValue({ 'x-identity-auth-chain-0': 'signed' })
+    session = { address: '0xexample', expiration: new Date(), sign: signMock }
+    components = {
+      fetch: { fetch: fetchMock },
+      logger: { log: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }
+    } as unknown as Parameters<typeof createInsightsClient>[0]
+    client = createInsightsClient(components, BASE_URL, session, {
+      path: SCENE_PATH,
+      legacyMetadata: LEGACY_METADATA
+    })
+  })
+
+  afterEach(() => {
+    jest.resetAllMocks()
+  })
+
+  describe('and the scene route answers a plain Not found', () => {
+    beforeEach(async () => {
+      fetchMock
+        .mockResolvedValueOnce(new Response('Not found', { status: 404 }))
+        .mockResolvedValueOnce(Response.json({ sceneKey: 'k', executions: [], retentionStart: 'x' }))
+        .mockResolvedValueOnce(Response.json({ sceneKey: 'k', from: 'a', to: 'b', metrics: [] }))
+      await client.listExecutions({ from: '1d' })
+      await client.listMetrics({})
+    })
+
+    it('should send the request again on the previous route, then keep using it', () => {
+      expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+        `${BASE_URL}${SCENE_PATH}/executions?from=1d`,
+        `${BASE_URL}/v1/executions?from=1d`,
+        `${BASE_URL}/v1/metrics`
+      ])
+    })
+
+    it('should sign the previous routes with the scene metadata', () => {
+      expect(signMock.mock.calls.slice(1)).toEqual([
+        ['GET', '/v1/executions', LEGACY_METADATA],
+        ['GET', '/v1/metrics', LEGACY_METADATA]
+      ])
+    })
+  })
+
+  describe('and the scene route answers a 404 about the scene', () => {
+    beforeEach(() => {
+      fetchMock.mockResolvedValueOnce(new Response('{"error":"No deployed scene at -1,2"}', { status: 404 }))
+    })
+
+    it('should throw a not found error without trying the previous route', async () => {
+      await expect(client.listExecutions({})).rejects.toMatchObject({ name: 'SCENE_INSIGHTS_NOT_FOUND' })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('and neither route exists', () => {
+    beforeEach(() => {
+      fetchMock
+        .mockResolvedValueOnce(new Response('Not found', { status: 404 }))
+        .mockResolvedValueOnce(new Response('Not found', { status: 404 }))
+    })
+
+    it('should throw a request failed error naming the host', async () => {
+      await expect(client.listExecutions({})).rejects.toMatchObject({
+        name: 'SCENE_INSIGHTS_REQUEST_FAILED',
+        message: `${BASE_URL} does not serve the scene insights routes`
+      })
+    })
+  })
+
+  describe('and the scene is known only by its World name', () => {
+    beforeEach(() => {
+      client = createInsightsClient(components, BASE_URL, session, { legacyMetadata: '{"sceneId":"example.dcl.eth"}' })
+    })
+
+    describe('and the host has the previous service', () => {
+      beforeEach(async () => {
+        fetchMock.mockResolvedValueOnce(Response.json({ sceneKey: 'k', executions: [], retentionStart: 'x' }))
+        await client.listExecutions({})
+      })
+
+      it('should request the previous route directly', () => {
+        expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}/v1/executions`)
+      })
+    })
+
+    describe('and the host has only the scene routes', () => {
+      beforeEach(() => {
+        fetchMock.mockResolvedValueOnce(new Response('{"error":"No such route"}', { status: 404 }))
+      })
+
+      it('should throw a missing scene error asking for --position', async () => {
+        await expect(client.listExecutions({})).rejects.toMatchObject({
+          name: 'SCENE_INSIGHTS_MISSING_SCENE',
+          message: expect.stringContaining('--position')
+        })
+      })
+    })
+  })
+
+  describe('and it follows the tail', () => {
+    let received: string[]
+
+    beforeEach(async () => {
+      received = []
+      fetchMock
+        .mockResolvedValueOnce(new Response('Not found', { status: 404 }))
+        .mockResolvedValueOnce(
+          sse(
+            logFrame({ ...logEntry('e1', 'too quiet'), level: 'info' }),
+            logFrame({ ...logEntry('e2', 'player crashed'), level: 'error' }, 'c2'),
+            'event: error\ndata: {"error":"done"}\n\n'
+          )
+        )
+      await client
+        .tail({ lines: 20, level: 'warn', query: 'player', onLog: (entry) => received.push(entry.message) })
+        .catch(() => undefined)
+    })
+
+    it('should follow the previous tail route with only the replay size', () => {
+      expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+        `${BASE_URL}${SCENE_PATH}/logs?level=warn&q=player&limit=20`,
+        `${BASE_URL}/v1/logs/tail?lines=20`
+      ])
+    })
+
+    it('should filter the lines itself', () => {
+      expect(received).toEqual(['player crashed'])
     })
   })
 })

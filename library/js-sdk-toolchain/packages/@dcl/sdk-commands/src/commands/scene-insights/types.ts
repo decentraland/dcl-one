@@ -1,4 +1,4 @@
-// Response shapes of multiplayer-scenes-insights-service (its docs/openapi.yaml).
+// Response shapes of the scene insights service (catalyst-scene-insights).
 
 export interface LogEntry {
   id: string
@@ -30,6 +30,8 @@ export interface Execution {
 export interface ExecutionsResult {
   sceneKey: string
   executions: Execution[]
+  /** Whether more executions exist than the service returns (1000) */
+  truncated?: boolean
   retentionStart: string
 }
 
@@ -44,6 +46,8 @@ export interface MetricNamesResult {
   from: string
   to: string
   metrics: MetricName[]
+  /** Whether more metrics exist than the service returns (1000) */
+  truncated?: boolean
 }
 
 export interface GaugePoint {

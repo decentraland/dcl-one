@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 import { initComponents } from '../../../../packages/@dcl/sdk-commands/src/components'
@@ -92,10 +92,141 @@ describe('when running scene-insights', () => {
 
   describe('and logs are requested without a session and without a terminal', () => {
     beforeEach(async () => {
-      await main({ args: parseArgs(['logs', '--world', 'example', '--json'], args), components })
+      await main({ args: parseArgs(['logs', '--world', 'example', '--position', '0,0', '--json'], args), components })
     })
 
     it('should exit with the sign-in needed code', () => {
+      expect(process.exitCode).toBe(3)
+    })
+  })
+
+  describe('and a world is given without a parcel outside its project', () => {
+    let fetchMock: jest.SpyInstance
+
+    beforeEach(async () => {
+      process.env.DCL_PRIVATE_KEY = '0x' + '11'.repeat(32)
+      fetchMock = jest
+        .spyOn(components.fetch, 'fetch')
+        .mockResolvedValue(Response.json({ sceneKey: 'k', executions: [], retentionStart: 'x' }) as any)
+      await main({ args: parseArgs(['executions', '--world', 'example', '--json'], args), components })
+    })
+
+    it('should read the World by name from the previous service route', () => {
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        'https://multiplayer-scenes-insights-service.decentraland.org/v1/executions'
+      )
+    })
+  })
+
+  describe('and a world is given with a --dir that is not a project', () => {
+    beforeEach(async () => {
+      await main({ args: parseArgs(['logs', '--world', 'example', '--dir', directory, '--json'], args), components })
+    })
+
+    it('should report why the project could not be read instead of asking for --position', () => {
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining('PROJECT_VALIDATIONS_PACKAGE_JSON_REQUIRED'))
+    })
+  })
+
+  describe('and the scene is read from a World project', () => {
+    let project: string
+    let fetchMock: jest.SpyInstance
+
+    beforeEach(() => {
+      project = mkdtempSync(path.join(tmpdir(), 'scene-insights-project-'))
+      writeFileSync(path.join(project, 'package.json'), '{}')
+      writeFileSync(
+        path.join(project, 'scene.json'),
+        JSON.stringify({
+          main: 'bin/index.js',
+          scene: { base: '3,4', parcels: ['3,4'] },
+          worldConfiguration: { name: 'example.dcl.eth' }
+        })
+      )
+      process.env.DCL_PRIVATE_KEY = '0x' + '11'.repeat(32)
+      fetchMock = jest
+        .spyOn(components.fetch, 'fetch')
+        .mockResolvedValue(
+          Response.json({ sceneKey: 'k', executions: [], truncated: false, retentionStart: 'x' }) as any
+        )
+    })
+
+    afterEach(() => {
+      rmSync(project, { recursive: true, force: true })
+    })
+
+    describe('and --world names the same World', () => {
+      beforeEach(async () => {
+        await main({
+          args: parseArgs(['executions', '--world', 'example', '--dir', project, '--json'], args),
+          components
+        })
+      })
+
+      it("should read the scene at the project's base parcel", () => {
+        expect(fetchMock.mock.calls[0][0]).toContain('/v1/realms/example.dcl.eth/scenes/3,4/executions')
+      })
+    })
+
+    describe('and --world names another World', () => {
+      beforeEach(async () => {
+        await main({
+          args: parseArgs(['executions', '--world', 'other', '--dir', project, '--json'], args),
+          components
+        })
+      })
+
+      it("should not use the project's parcel, reading the World by name instead", () => {
+        expect(fetchMock.mock.calls[0][0]).toContain('/v1/executions')
+      })
+    })
+
+    describe('and only --position is given', () => {
+      let warn: jest.SpyInstance
+
+      beforeEach(async () => {
+        warn = jest.spyOn(components.logger, 'warn')
+        await main({
+          args: parseArgs(['executions', '--position', '1,1', '--dir', project, '--json'], args),
+          components
+        })
+      })
+
+      it('should read the Genesis City parcel', () => {
+        expect(fetchMock.mock.calls[0][0]).toContain('/v1/realms/main/scenes/1,1/executions')
+      })
+
+      it("should warn how to read the project's World instead", () => {
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('add --world example.dcl.eth'))
+      })
+    })
+  })
+
+  describe('and --query is shorter than 3 characters', () => {
+    let fetchMock: jest.SpyInstance
+
+    beforeEach(async () => {
+      fetchMock = jest.spyOn(components.fetch, 'fetch')
+      await main({
+        args: parseArgs(['tail', '--position', '0,0', '--query', 'ab', '--json'], args),
+        components
+      })
+    })
+
+    it('should exit with the invalid arguments code without a request', () => {
+      expect({ exitCode: process.exitCode, requests: fetchMock.mock.calls.length }).toEqual({
+        exitCode: 2,
+        requests: 0
+      })
+    })
+  })
+
+  describe('and --query has 3 characters', () => {
+    beforeEach(async () => {
+      await main({ args: parseArgs(['logs', '--position', '0,0', '--query', 'abc', '--json'], args), components })
+    })
+
+    it('should accept it and go on to sign in', () => {
       expect(process.exitCode).toBe(3)
     })
   })
@@ -235,7 +366,7 @@ describe('when running scene-insights', () => {
           setImmediate(() => (interrupt as () => void)())
           return openStream(init.signal) as any
         })
-        await main({ args: parseArgs(['tail', '--world', 'example', '--json'], args), components })
+        await main({ args: parseArgs(['tail', '--world', 'example', '--position', '0,0', '--json'], args), components })
       })
 
       it('should stop, removing the SIGINT listener it added', () => {
@@ -255,7 +386,10 @@ describe('when running scene-insights', () => {
           .spyOn(components.fetch, 'fetch')
           .mockImplementation(async (_url: any, init: any) => openStream(init.signal) as any)
         startedAt = Date.now()
-        await main({ args: parseArgs(['tail', '--world', 'example', '--for', '1s', '--json'], args), components })
+        await main({
+          args: parseArgs(['tail', '--world', 'example', '--position', '0,0', '--for', '1s', '--json'], args),
+          components
+        })
         elapsed = Date.now() - startedAt
       })
 
