@@ -97,6 +97,18 @@
     --button-hover: var(--dcl-neutrals-black);
     --button-pressed: var(--dcl-neutrals-black);
   }
+  /* Figma's secondary-dark: 40% black, black on hover and press. Disabled and loading it also draws a 2px charcoal
+     rim inside its edge. */
+  .root[data-variant='secondaryDark'] {
+    --button-background: var(--dcl-transparencies-black-40);
+    --button-color: var(--dcl-text-primary);
+    --button-hover: var(--dcl-neutrals-black);
+    --button-pressed: var(--dcl-neutrals-black);
+    border-width: 0;
+  }
+  .root[data-variant='secondaryDark'][aria-disabled='true'] {
+    box-shadow: inset 0 0 0 2px var(--dcl-neutrals-charcoal);
+  }
   .root[data-variant='outline'] {
     --button-background: transparent;
     --button-color: var(--dcl-neutrals-snow);

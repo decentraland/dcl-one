@@ -16,6 +16,7 @@ type Variant =
   | 'primary'
   | 'secondary'
   | 'secondaryLight'
+  | 'secondaryDark'
   | 'outline'
   | 'dark'
   | 'text'

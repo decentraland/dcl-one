@@ -308,3 +308,9 @@
   width: 100%;
   padding-bottom: var(--dcl-space-48);
 }
+
+/* A 200px square, the size the Explorer community form gives its picture. */
+.square200 {
+  width: 200px;
+  height: 200px;
+}

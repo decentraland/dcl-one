@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import {
   Checkbox,
+  CoverUploader,
   CheckboxLabel,
   Dropdown,
   GeneralSearch,
@@ -154,7 +155,7 @@ function SingleDropdownDemo({
   variant
 }: {
   initial: Network | null
-  variant?: 'light' | 'dark' | 'secondary'
+  variant?: 'light' | 'dark' | 'secondary' | 'white'
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -869,6 +870,22 @@ export const formEntries: GalleryEntry[] = [
     examples: [
       ...inputExamples(InputExplorerNames),
       {
+        id: 'textarea',
+        title: 'textarea-white: empty, with a description, and with an error',
+        render: () => (
+          <div className={`${layout.stack} ${layout.field}`}>
+            <InputExplorerNames multiline label="Description" placeholder="Write here" />
+            <InputExplorerNames
+              multiline
+              label="Description"
+              description="Be as descriptive as you can"
+              defaultValue="Complete the parkour challenge"
+            />
+            <InputExplorerNames multiline label="Description" error="Add a description" />
+          </div>
+        )
+      },
+      {
         id: 'hud',
         title:
           'Explorer HUD: the dark field, the light field, an invalid value, an action, the large field and a multi-line one',
@@ -903,6 +920,42 @@ export const formEntries: GalleryEntry[] = [
               multiline
               label="About me"
               placeholder="Tell people about yourself"
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'CoverUploader',
+    group: 'Forms',
+    summary: "Figma's cover-uploader, vertical: picks or takes a dropped picture.",
+    components: ['CoverUploader'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, error, and empty with the edit button at 200px',
+        render: () => (
+          <div className={layout.row}>
+            <CoverUploader
+              label="Choose a cover"
+              title="Select an event cover"
+              description="Choose a picture from your gallery or drop it here"
+              sizeHint="Recommended size: 1340 × 670"
+              onSelect={() => {}}
+            />
+            <CoverUploader
+              label="Choose a cover"
+              title="Select an event cover"
+              description="Choose a picture from your gallery or drop it here"
+              error="The file is too large. Max 500kb."
+              onSelect={() => {}}
+            />
+            <CoverUploader
+              label="Choose a picture"
+              editLabel="Edit picture"
+              className={layout.square200}
+              onSelect={() => {}}
             />
           </div>
         )
@@ -1070,6 +1123,12 @@ export const formEntries: GalleryEntry[] = [
         title: 'Secondary (the Shop results bar)',
         note: "Figma's dropdown-secondary: the label inside the trigger, no container until hovered or open, and its dropdown-panel.",
         render: () => <SingleDropdownDemo initial="ethereum" variant="secondary" />
+      },
+      {
+        id: 'white',
+        title: 'White (the Explorer dropdown-field)',
+        note: "Figma's dropdown-field over a White dropdown-trigger, and the White dropdown-panel.",
+        render: () => <SingleDropdownDemo initial="ethereum" variant="white" />
       },
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {

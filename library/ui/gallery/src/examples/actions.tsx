@@ -1,5 +1,6 @@
 import {
   Button,
+  ButtonIcon,
   ButtonSplit,
   BarButton,
   CardActionButton,
@@ -39,6 +40,7 @@ const variants = [
   'primary',
   'secondary',
   'secondaryLight',
+  'secondaryDark',
   'outline',
   'dark',
   'text',
@@ -55,6 +57,30 @@ const splitItems = [
 const friendStatuses: FriendCTAStatus[] = ['add', 'sent', 'friend', 'reject', 'blocked']
 
 export const actionEntries: GalleryEntry[] = [
+  {
+    name: 'ButtonIcon',
+    group: 'Actions',
+    summary: "Figma's button-icon: a square icon-only button with its label as a tooltip.",
+    components: ['ButtonIcon'],
+    examples: [
+      {
+        id: 'sizes',
+        title: 'Squared Dark, every size',
+        render: () => (
+          <div className={layout.row}>
+            {(['xl', 'lg', 'md', 'sm', 'xs', 'xxs'] as const).map((size) => (
+              <ButtonIcon key={size} icon={<GeneralEdit />} label={`Edit (${size})`} size={size} />
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'disabled',
+        title: 'Disabled',
+        render: () => <ButtonIcon icon={<GeneralEdit />} label="Edit" size="sm" disabled />
+      }
+    ]
+  },
   {
     name: 'Button',
     group: 'Actions',

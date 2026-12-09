@@ -1,0 +1,71 @@
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+/* Figma's button-icon. The 4px corners of xxs have no token. */
+@layer dcl.components {
+  .root {
+    --button-icon-box: 40px;
+    --button-icon-glyph: 24px;
+    box-sizing: border-box;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: var(--button-icon-box);
+    height: var(--button-icon-box);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--dcl-radius-md);
+    color: var(--dcl-icon-default);
+    cursor: pointer;
+  }
+  .root[data-size='xl'] {
+    --button-icon-box: 56px;
+    --button-icon-glyph: 40px;
+    border-radius: var(--dcl-radius-lg);
+  }
+  .root[data-size='lg'] {
+    --button-icon-box: 48px;
+    --button-icon-glyph: 32px;
+  }
+  .root[data-size='sm'] {
+    --button-icon-box: 32px;
+    --button-icon-glyph: 22px;
+    border-radius: var(--dcl-radius-sm);
+  }
+  .root[data-size='xs'] {
+    --button-icon-box: 22px;
+    --button-icon-glyph: 16px;
+    border-radius: var(--dcl-radius-xs);
+  }
+  .root[data-size='xxs'] {
+    --button-icon-box: 16px;
+    --button-icon-glyph: 14px;
+    border-radius: 4px;
+  }
+  .root[data-shape='squaredDark'] {
+    background: var(--dcl-transparencies-black-40);
+  }
+  .root[data-shape='squaredDark']:hover:not(:disabled) {
+    background: var(--dcl-transparencies-white-10);
+  }
+  .root:focus-visible {
+    outline: 2px solid var(--dcl-neutrals-white);
+    outline-offset: 2px;
+  }
+  .root:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .icon {
+    display: inline-flex;
+    flex: none;
+    width: var(--button-icon-glyph);
+    height: var(--button-icon-glyph);
+  }
+  .icon > svg {
+    flex: none;
+    width: 100%;
+    height: 100%;
+  }
+}

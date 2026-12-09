@@ -153,17 +153,36 @@ describe('when a native Button becomes unavailable', () => {
 })
 
 describe('when using the native Button contract', () => {
-  it.each(['primary', 'secondary', 'secondaryLight', 'tertiary', 'quaternary', 'inverse'] as const)(
-    'should render %s with consumer content and a leading icon',
-    (variant) => {
-      render(
-        <Button variant={variant} size="md" leadingIcon={<svg />} className="wide">
-          Join the world
-        </Button>
-      )
-      expect(screen.getByRole('button', { name: 'Join the world' })).toHaveClass('wide')
-    }
-  )
+  it.each([
+    'primary',
+    'secondary',
+    'secondaryLight',
+    'secondaryDark',
+    'tertiary',
+    'quaternary',
+    'inverse'
+  ] as const)('should render %s with consumer content and a leading icon', (variant) => {
+    render(
+      <Button variant={variant} size="md" leadingIcon={<svg />} className="wide">
+        Join the world
+      </Button>
+    )
+    expect(screen.getByRole('button', { name: 'Join the world' })).toHaveClass('wide')
+  })
+
+  it('should mark the secondary-dark look and keep it unavailable while disabled', async () => {
+    const click = vi.fn()
+    render(
+      <Button variant="secondaryDark" size="lg" disabled onClick={click}>
+        Cancel
+      </Button>
+    )
+    const button = screen.getByRole('button', { name: 'Cancel' })
+    expect(button).toHaveAttribute('data-variant', 'secondaryDark')
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(button)
+    expect(click).not.toHaveBeenCalled()
+  })
 
   describe.each(['primary', 'outline'] as const)(
     'when a destructive %s button is disabled',
