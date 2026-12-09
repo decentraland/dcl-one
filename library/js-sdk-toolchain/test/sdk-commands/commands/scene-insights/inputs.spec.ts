@@ -96,11 +96,13 @@ describe('when building the scene target', () => {
       world = 'myworld.dcl.eth'
     })
 
-    it('should sign the world as sceneId and realmName without a parcel', () => {
-      expect(JSON.parse(buildSceneTarget(world, undefined).metadata)).toEqual({
-        sceneId: 'myworld.dcl.eth',
-        realmName: 'myworld.dcl.eth'
-      })
+    it('should throw a missing scene error asking for a parcel of the world', () => {
+      expect(() => buildSceneTarget(world, undefined)).toThrow(
+        expect.objectContaining({
+          name: 'SCENE_INSIGHTS_MISSING_SCENE',
+          message: expect.stringContaining('--position')
+        })
+      )
     })
   })
 
@@ -113,11 +115,13 @@ describe('when building the scene target', () => {
       parcel = '10,10'
     })
 
-    it('should also sign the parcel, to pick one scene of a multi-scene world', () => {
-      expect(JSON.parse(buildSceneTarget(world, parcel).metadata)).toEqual({
-        sceneId: 'myworld.dcl.eth',
-        realmName: 'myworld.dcl.eth',
-        parcel: '10,10'
+    it('should target the scene under the world realm with the raw parcel', () => {
+      expect(buildSceneTarget(world, parcel)).toEqual({
+        label: 'myworld.dcl.eth 10,10',
+        realm: 'myworld.dcl.eth',
+        parcel: '10,10',
+        world: 'myworld.dcl.eth',
+        path: '/v1/realms/myworld.dcl.eth/scenes/10,10'
       })
     })
   })
@@ -132,8 +136,9 @@ describe('when building the scene target', () => {
     it('should target the Genesis City scene by parcel on the main realm', () => {
       expect(buildSceneTarget(undefined, parcel)).toEqual({
         label: 'Genesis City -125,-96',
-        metadata: JSON.stringify({ parcel: '-125,-96', realmName: 'main' }),
-        parcel: '-125,-96'
+        realm: 'main',
+        parcel: '-125,-96',
+        path: '/v1/realms/main/scenes/-125,-96'
       })
     })
   })

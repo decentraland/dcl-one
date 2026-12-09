@@ -11,7 +11,8 @@ import type { InsightsSession } from '../../../../packages/@dcl/sdk-commands/src
 import type { LogEntry } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/types'
 
 const BASE_URL = 'https://insights.example.com'
-const METADATA = '{"sceneId":"example.dcl.eth"}'
+const SCENE_PATH = '/v1/realms/example.dcl.eth/scenes/-1,2'
+const METADATA = '{}'
 
 function logEntry(id: string, message: string): LogEntry {
   return {
@@ -130,7 +131,7 @@ describe('when using the insights client', () => {
       },
       `${BASE_URL}/`,
       session,
-      METADATA
+      SCENE_PATH
     )
   })
 
@@ -145,11 +146,11 @@ describe('when using the insights client', () => {
     })
 
     it('should send only the defined query parameters', () => {
-      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}/v1/logs?level=error&q=boom`)
+      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}${SCENE_PATH}/logs?level=error&q=boom`)
     })
 
-    it('should sign the pathname without the query, with the scene metadata', () => {
-      expect(signMock).toHaveBeenCalledWith('GET', '/v1/logs', METADATA)
+    it('should sign the scene path without the query, with empty metadata', () => {
+      expect(signMock).toHaveBeenCalledWith('GET', `${SCENE_PATH}/logs`, METADATA)
     })
 
     it('should send the signed headers', () => {
@@ -164,7 +165,7 @@ describe('when using the insights client', () => {
     })
 
     it('should request the metrics collection', () => {
-      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}/v1/metrics?from=1d`)
+      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}${SCENE_PATH}/metrics?from=1d`)
     })
   })
 
@@ -175,11 +176,11 @@ describe('when using the insights client', () => {
     })
 
     it('should put the metric in the path and the rest in the query', () => {
-      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}/v1/metrics/dcl.scene.cpu.run_ms/series?step=60`)
+      expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}${SCENE_PATH}/metrics/dcl.scene.cpu.run_ms/series?step=60`)
     })
 
     it('should sign the path that names the metric', () => {
-      expect(signMock).toHaveBeenCalledWith('GET', '/v1/metrics/dcl.scene.cpu.run_ms/series', METADATA)
+      expect(signMock).toHaveBeenCalledWith('GET', `${SCENE_PATH}/metrics/dcl.scene.cpu.run_ms/series`, METADATA)
     })
   })
 
@@ -277,6 +278,19 @@ describe('when using the insights client', () => {
     })
   })
 
+  describe('and the result is too large', () => {
+    beforeEach(() => {
+      fetchMock.mockResolvedValueOnce(new Response('{"error":"The result is too large"}', { status: 422 }))
+    })
+
+    it('should throw an unavailable error telling to narrow the query', async () => {
+      await expect(client.searchLogs({})).rejects.toMatchObject({
+        name: 'SCENE_INSIGHTS_UNAVAILABLE',
+        message: expect.stringContaining('narrow --from/--to or the filters')
+      })
+    })
+  })
+
   describe('and the service cannot be reached', () => {
     beforeEach(() => {
       fetchMock.mockRejectedValueOnce(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }))
@@ -321,8 +335,8 @@ describe('when using the insights client', () => {
 
       it('should stop asking for the replay once a live line gave a resume id', () => {
         expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
-          `${BASE_URL}/v1/logs/tail?lines=20`,
-          `${BASE_URL}/v1/logs/tail`
+          `${BASE_URL}${SCENE_PATH}/logs?limit=20`,
+          `${BASE_URL}${SCENE_PATH}/logs`
         ])
       })
 
@@ -355,8 +369,8 @@ describe('when using the insights client', () => {
 
       it('should ask for the replay again', () => {
         expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
-          `${BASE_URL}/v1/logs/tail?lines=20`,
-          `${BASE_URL}/v1/logs/tail?lines=20`
+          `${BASE_URL}${SCENE_PATH}/logs?limit=20`,
+          `${BASE_URL}${SCENE_PATH}/logs?limit=20`
         ])
       })
 
@@ -383,6 +397,23 @@ describe('when using the insights client', () => {
 
       it('should show every one of them instead of treating them as repeats', () => {
         expect(received).toEqual(['first without id', 'second without id'])
+      })
+    })
+
+    describe('and it filters by level and text', () => {
+      beforeEach(async () => {
+        fetchMock.mockResolvedValueOnce(sse('event: error\ndata: {"error":"done"}\n\n'))
+        await client
+          .tail({ level: 'warn', query: 'player', onLog: (entry) => received.push(entry.message) })
+          .catch(() => undefined)
+      })
+
+      it('should ask the service to filter, without a replay', () => {
+        expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}${SCENE_PATH}/logs?level=warn&q=player`)
+      })
+
+      it('should ask for an event stream', () => {
+        expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ Accept: 'text/event-stream' })
       })
     })
 

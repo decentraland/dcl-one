@@ -1,15 +1,17 @@
 import { CliError } from '../../logic/error'
 
-/** The scene a request targets, as the insights service reads it from the signed metadata. */
+/** The scene a request targets: the realm and parcel of its path. */
 export interface SceneTarget {
   /** Human-readable description, for the terminal and the linker dApp */
   label: string
-  /** Signed `x-identity-metadata` JSON */
-  metadata: string
-  /** World name sent as `sceneId`, when the scene is in a World */
+  /** `main` for Genesis City, else the World name */
+  realm: string
+  /** A parcel of the scene, `x,y` */
+  parcel: string
+  /** The World name, when the scene is in a World */
   world?: string
-  /** Parcel sent as `parcel`, when one was given or read from scene.json */
-  parcel?: string
+  /** `/v1/realms/{realm}/scenes/{parcel}`, with the parcel raw: the signature covers the path */
+  path: string
 }
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const
@@ -60,28 +62,25 @@ export function normalizeParcel(raw: string): string {
 }
 
 /**
- * Builds the scene target. A World is addressed by name (`sceneId`), plus the parcel of one of its
- * scenes when it has several; a Genesis City scene by any of its parcels.
+ * Builds the scene target. Every route names a parcel of the scene, so a World needs one too:
+ * `--position`, or the base parcel of its scene.json.
  */
 export function buildSceneTarget(world: string | undefined, parcel: string | undefined): SceneTarget {
-  if (world) {
-    return {
-      label: parcel ? `${world} ${parcel}` : world,
-      metadata: JSON.stringify({ sceneId: world, realmName: world, ...(parcel && { parcel }) }),
-      world,
-      parcel
-    }
-  }
   if (!parcel) {
     throw new CliError(
       'SCENE_INSIGHTS_MISSING_SCENE',
-      'Provide --world (with an optional --position) for a World, or --position for a Genesis City scene'
+      world
+        ? `Provide --position with a parcel of the ${world} scene, or run from its project (scene.json)`
+        : 'Provide --world with --position for a World, or --position for a Genesis City scene'
     )
   }
+  const realm = world ?? 'main'
   return {
-    label: `Genesis City ${parcel}`,
-    metadata: JSON.stringify({ parcel, realmName: 'main' }),
-    parcel
+    label: world ? `${world} ${parcel}` : `Genesis City ${parcel}`,
+    realm,
+    parcel,
+    ...(world && { world }),
+    path: `/v1/realms/${realm}/scenes/${parcel}`
   }
 }
 

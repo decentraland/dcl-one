@@ -92,11 +92,25 @@ describe('when running scene-insights', () => {
 
   describe('and logs are requested without a session and without a terminal', () => {
     beforeEach(async () => {
-      await main({ args: parseArgs(['logs', '--world', 'example', '--json'], args), components })
+      await main({ args: parseArgs(['logs', '--world', 'example', '--position', '0,0', '--json'], args), components })
     })
 
     it('should exit with the sign-in needed code', () => {
       expect(process.exitCode).toBe(3)
+    })
+  })
+
+  describe('and a world is given without a parcel outside its project', () => {
+    beforeEach(async () => {
+      await main({ args: parseArgs(['logs', '--world', 'example', '--dir', directory, '--json'], args), components })
+    })
+
+    it('should exit with the invalid arguments code', () => {
+      expect(process.exitCode).toBe(2)
+    })
+
+    it('should ask for --position on stderr', () => {
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining('Provide --position'))
     })
   })
 
@@ -235,7 +249,7 @@ describe('when running scene-insights', () => {
           setImmediate(() => (interrupt as () => void)())
           return openStream(init.signal) as any
         })
-        await main({ args: parseArgs(['tail', '--world', 'example', '--json'], args), components })
+        await main({ args: parseArgs(['tail', '--world', 'example', '--position', '0,0', '--json'], args), components })
       })
 
       it('should stop, removing the SIGINT listener it added', () => {
@@ -255,7 +269,10 @@ describe('when running scene-insights', () => {
           .spyOn(components.fetch, 'fetch')
           .mockImplementation(async (_url: any, init: any) => openStream(init.signal) as any)
         startedAt = Date.now()
-        await main({ args: parseArgs(['tail', '--world', 'example', '--for', '1s', '--json'], args), components })
+        await main({
+          args: parseArgs(['tail', '--world', 'example', '--position', '0,0', '--for', '1s', '--json'], args),
+          components
+        })
         elapsed = Date.now() - startedAt
       })
 

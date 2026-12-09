@@ -1,6 +1,5 @@
 import type { Output } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/actions'
 import {
-  matchesTailFilters,
   runExecutions,
   runLogs,
   runMetrics
@@ -139,32 +138,6 @@ describe('when running the logs subcommand', () => {
   })
 })
 
-describe('when filtering tailed lines', () => {
-  describe('and the line is below the minimum level', () => {
-    it('should drop it', () => {
-      expect(matchesTailFilters(logEntry('1', 'x', { level: 'info' }), { level: 'warn' })).toBe(false)
-    })
-  })
-
-  describe('and the line is at the minimum level', () => {
-    it('should keep it', () => {
-      expect(matchesTailFilters(logEntry('1', 'x', { level: 'warn' }), { level: 'warn' })).toBe(true)
-    })
-  })
-
-  describe('and the line contains the query in another case', () => {
-    it('should keep it', () => {
-      expect(matchesTailFilters(logEntry('1', 'Player Joined'), { query: 'player joined' })).toBe(true)
-    })
-  })
-
-  describe('and the line does not contain the query', () => {
-    it('should drop it', () => {
-      expect(matchesTailFilters(logEntry('1', 'heartbeat'), { query: 'error' })).toBe(false)
-    })
-  })
-})
-
 describe('when running the metrics subcommand', () => {
   let client: InsightsClient
   let written: string[]
@@ -194,6 +167,29 @@ describe('when running the metrics subcommand', () => {
 
     it('should print a table of the metrics with data', () => {
       expect(written).toEqual(['METRIC                   TYPE   UNIT', 'dcl.scene.mem.heap_used  gauge  bytes'])
+    })
+  })
+
+  describe('and the service cut the list of metrics', () => {
+    let note: jest.Mock
+
+    beforeEach(async () => {
+      note = jest.fn()
+      output = { ...output, note }
+      client = {
+        listMetrics: jest.fn().mockResolvedValueOnce({
+          sceneKey: 'k',
+          from: 'a',
+          to: 'b',
+          metrics: [{ name: 'dcl.scene.mem.heap_used', type: 'gauge', unit: 'bytes' }],
+          truncated: true
+        })
+      } as unknown as InsightsClient
+      await runMetrics(client, {}, output)
+    })
+
+    it('should say that more metrics have data', () => {
+      expect(note).toHaveBeenCalledWith(expect.stringContaining('Listed the first 1 metrics; more have data'))
     })
   })
 
@@ -325,5 +321,31 @@ describe('when formatting a value', () => {
 describe('when drawing a sparkline of equal values', () => {
   it('should draw the lowest bar for each', () => {
     expect(sparkline([3, 3, 3])).toBe('▁▁▁')
+  })
+})
+
+describe('when running the executions subcommand and the service cut the list', () => {
+  let client: InsightsClient
+  let note: jest.Mock
+
+  beforeEach(async () => {
+    note = jest.fn()
+    client = {
+      listExecutions: jest.fn().mockResolvedValueOnce({
+        sceneKey: 'k',
+        executions: [],
+        truncated: true,
+        retentionStart: 'x'
+      })
+    } as unknown as InsightsClient
+    await runExecutions(client, {}, { write: jest.fn(), note, json: false, color: false })
+  })
+
+  afterEach(() => {
+    jest.resetAllMocks()
+  })
+
+  it('should say that more executions ran', () => {
+    expect(note).toHaveBeenCalledWith(expect.stringContaining('more ran'))
   })
 })

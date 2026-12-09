@@ -20,16 +20,22 @@ const TAIL_SEEN_IDS = 10_000
 export interface InsightsClient {
   searchLogs(query: Query): Promise<LogSearchResult>
   listExecutions(query: Query): Promise<ExecutionsResult>
-  /** The metrics with data for the scene (`GET /v1/metrics`). */
+  /** The metrics with data for the scene (`GET <scene>/metrics`). */
   listMetrics(query: Query): Promise<MetricNamesResult>
-  /** One metric's series (`GET /v1/metrics/<metric>/series`); the metric name is part of the signed path. */
+  /** One metric's series (`GET <scene>/metrics/<metric>/series`); the metric name is part of the signed path. */
   getMetricSeries(metric: string, query: Query): Promise<MetricSeries>
   /**
    * Follows the live tail until `signal` aborts or the service ends the stream with an error.
    * Reconnects on its own after a dropped connection or a server restart, resuming from the last
    * event, and never delivers the same line twice.
    */
-  tail(options: { lines?: number; signal?: AbortSignal; onLog: (entry: LogEntry) => void }): Promise<void>
+  tail(options: {
+    lines?: number
+    level?: string
+    query?: string
+    signal?: AbortSignal
+    onLog: (entry: LogEntry) => void
+  }): Promise<void>
 }
 
 export interface ServerSentEvent {
@@ -118,6 +124,7 @@ const ERRORS_BY_STATUS: Record<number, { name: CliErrorName; hint?: string }> = 
     hint: "check the server reason: the login must grant the requested Insights operation, and the wallet needs logsPermissions, World owner/deployment access covering the entire scene, or Genesis City owner or delegated LAND manager rights on the scene's base parcel"
   },
   404: { name: 'SCENE_INSIGHTS_NOT_FOUND', hint: 'no deployed scene matches the World or parcel' },
+  422: { name: 'SCENE_INSIGHTS_UNAVAILABLE', hint: 'the result is too large; narrow --from/--to or the filters' },
   429: { name: 'SCENE_INSIGHTS_UNAVAILABLE', hint: 'too many requests; try again shortly' },
   503: { name: 'SCENE_INSIGHTS_UNAVAILABLE', hint: 'try again shortly' },
   504: { name: 'SCENE_INSIGHTS_UNAVAILABLE', hint: 'the query timed out; narrow --from/--to or the filters' }
@@ -173,15 +180,19 @@ const sleep = (ms: number, signal?: AbortSignal) =>
     signal?.addEventListener('abort', done, { once: true })
   })
 
+/** Every route names the scene in its path, which the signature covers; nothing else is signed. */
+const METADATA = '{}'
+
 /**
- * Client of multiplayer-scenes-insights-service. Every request is signed with the session for the
- * target scene (the service reads the scene from the signed metadata, never from the query).
+ * Client of the scene insights service, for the scene at `scenePath`
+ * (`/v1/realms/{realm}/scenes/{parcel}`, the parcel raw: an encoded comma would not match the
+ * path the service checks the signature against).
  */
 export function createInsightsClient(
   components: Pick<CliComponents, 'fetch' | 'logger'>,
   baseUrl: string,
   session: InsightsSession,
-  metadata: string
+  scenePath: string
 ): InsightsClient {
   const { fetch, logger } = components
   const base = baseUrl.replace(/\/+$/, '')
@@ -199,7 +210,7 @@ export function createInsightsClient(
       let response: Response
       try {
         response = await fetch.fetch(urlFor(pathname, query), {
-          headers: { ...session.sign('GET', pathname, metadata), Accept: 'application/json' }
+          headers: { ...session.sign('GET', pathname, METADATA), Accept: 'application/json' }
         })
       } catch (error) {
         throw unreachable(base, error)
@@ -236,8 +247,8 @@ export function createInsightsClient(
     }
   }
 
-  async function tail({ lines, signal, onLog }: Parameters<InsightsClient['tail']>[0]): Promise<void> {
-    const pathname = '/v1/logs/tail'
+  async function tail({ lines, level, query, signal, onLog }: Parameters<InsightsClient['tail']>[0]): Promise<void> {
+    const pathname = `${scenePath}/logs`
     const seen = createRecentIds(TAIL_SEEN_IDS)
     let lastEventId: string | undefined
     let reconnectMs = TAIL_RECONNECT_MIN_MS
@@ -247,11 +258,11 @@ export function createInsightsClient(
       let streamError: string | undefined
 
       try {
-        // Replayed lines carry no resume id: until a live line gives one, a
-        // reconnect asks for the history again and `seen` drops what was shown.
-        const response = await fetch.fetch(urlFor(pathname, !lastEventId && lines ? { lines } : {}), {
+        // a resumed stream continues after its last event, so only the first connection replays
+        const filters = { level, q: query, limit: lastEventId ? undefined : lines || undefined }
+        const response = await fetch.fetch(urlFor(pathname, filters), {
           headers: {
-            ...session.sign('GET', pathname, metadata),
+            ...session.sign('GET', pathname, METADATA),
             Accept: 'text/event-stream',
             ...(lastEventId && { 'Last-Event-ID': lastEventId })
           },
@@ -318,10 +329,11 @@ export function createInsightsClient(
   }
 
   return {
-    searchLogs: (query) => get<LogSearchResult>('/v1/logs', query),
-    listExecutions: (query) => get<ExecutionsResult>('/v1/executions', query),
-    listMetrics: (query) => get<MetricNamesResult>('/v1/metrics', query),
-    getMetricSeries: (metric, query) => get<MetricSeries>(`/v1/metrics/${encodeURIComponent(metric)}/series`, query),
+    searchLogs: (query) => get<LogSearchResult>(`${scenePath}/logs`, query),
+    listExecutions: (query) => get<ExecutionsResult>(`${scenePath}/executions`, query),
+    listMetrics: (query) => get<MetricNamesResult>(`${scenePath}/metrics`, query),
+    getMetricSeries: (metric, query) =>
+      get<MetricSeries>(`${scenePath}/metrics/${encodeURIComponent(metric)}/series`, query),
     tail
   }
 }

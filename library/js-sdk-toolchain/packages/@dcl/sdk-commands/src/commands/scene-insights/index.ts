@@ -129,8 +129,9 @@ export function help(options: Options) {
     for login, session and reads. Set DCL_SCENE_INSIGHTS_RPC_URL for a custom target's network.
     Without a terminal (scripts, AI agents) a missing session is an error, never a browser prompt.
 
-    Runs from any directory with --world and/or --position; otherwise reads scene.json
-    (worldConfiguration.name and scene.base).
+    Runs from any directory with --position (and --world for a World); otherwise reads
+    scene.json (worldConfiguration.name and scene.base). --world alone takes the scene.json
+    base parcel when that project is the same World.
 
     Subcommands:
       login                     Sign in (always asks for a new signature)
@@ -144,8 +145,8 @@ export function help(options: Options) {
 
     Scene:
       -w, --world       [name]  World name (myworld, myworld.dcl.eth or any ENS name)
-      --position        [x,y]   A parcel of the scene: Genesis City, or one scene of a multi-scene
-                                World (use the =value form for negative coordinates)
+      --position        [x,y]   Any parcel of the scene, in Genesis City or a World (use the
+                                =value form for negative coordinates)
       --dir             [path]  Project directory for the scene.json fallback
 
     Time range (logs, metrics, executions):
@@ -156,7 +157,7 @@ export function help(options: Options) {
 
     logs:
       -l, --level       [level] Minimum level: debug, info, warn or error
-      -q, --query       [text]  Literal text to match (case-insensitive)
+      -q, --query       [text]  Literal text to match, 3-256 characters (case-insensitive)
       --source          [list]  Comma-separated sources: scene, engine, stderr
       --execution       [id]    Only this execution (see "executions")
       -n, --limit       [n]     Lines to print, 1-10000 (default 100)
@@ -192,7 +193,7 @@ export function help(options: Options) {
       $ sdk-commands scene-insights logs --from 6h --level error
 
     - Search a World from any directory:
-      $ sdk-commands scene-insights logs --world myworld --query "player joined" --limit 500
+      $ sdk-commands scene-insights logs --world myworld --position 0,0 --query "player joined" --limit 500
 
     - Follow a Genesis City scene for 2 minutes, replaying the last 50 lines:
       $ sdk-commands scene-insights tail --position=-125,-96 --lines 50 --for 2m
@@ -201,28 +202,41 @@ export function help(options: Options) {
       $ sdk-commands scene-insights metrics mem.heap_used --from 1d --step 600
 
     - Use the development (.zone) service, signing with a private key:
-      $ DCL_PRIVATE_KEY=0x... sdk-commands scene-insights executions --world myworld \\
+      $ DCL_PRIVATE_KEY=0x... sdk-commands scene-insights executions --world myworld --position 0,0 \\
           --target https://multiplayer-scenes-insights-service.decentraland.zone
 `)
 }
 
-/** Resolves the scene from --world/--position, falling back to scene.json. */
-async function resolveTarget(options: Options): Promise<SceneTarget> {
-  const worldArg = options.args['--world']
-  const positionArg = options.args['--position']
-  if (worldArg || positionArg) {
-    return buildSceneTarget(
-      worldArg ? normalizeWorldName(worldArg) : undefined,
-      positionArg ? normalizeParcel(positionArg) : undefined
-    )
-  }
-
+/** The World and base parcel of the scene.json in --dir (or the current directory). */
+async function readSceneJson(options: Options): Promise<{ world?: string; base?: string }> {
   const projectRoot = resolve(process.cwd(), options.args['--dir'] || '.')
   await getValidWorkspace(options.components, projectRoot)
   const sceneJson = await getValidSceneJson(options.components, projectRoot)
   const world = sceneJson.worldConfiguration?.name
   const base = sceneJson.scene?.base
-  return buildSceneTarget(world ? normalizeWorldName(world) : undefined, base ? normalizeParcel(base) : undefined)
+  return {
+    world: world ? normalizeWorldName(world) : undefined,
+    base: base ? normalizeParcel(base) : undefined
+  }
+}
+
+/**
+ * Resolves the scene from --world/--position, falling back to scene.json. A --world without
+ * --position takes the scene.json base parcel only when that project is the same World.
+ */
+async function resolveTarget(options: Options): Promise<SceneTarget> {
+  const worldArg = options.args['--world']
+  const positionArg = options.args['--position']
+  if (positionArg) {
+    return buildSceneTarget(worldArg ? normalizeWorldName(worldArg) : undefined, normalizeParcel(positionArg))
+  }
+  if (worldArg) {
+    const world = normalizeWorldName(worldArg)
+    const project = await readSceneJson(options).catch(() => undefined)
+    return buildSceneTarget(world, project?.world === world ? project.base : undefined)
+  }
+  const { world, base } = await readSceneJson(options)
+  return buildSceneTarget(world, base)
 }
 
 /**
@@ -333,8 +347,9 @@ async function run(options: Options): Promise<unknown> {
   const followFor = a['--for'] !== undefined ? parseDuration(a['--for'], '--for') : undefined
   const step = a['--step'] !== undefined ? parseInteger(a['--step'], '--step', 10, 86_400) : undefined
   const query = a['--query']
-  if (query !== undefined && (query.length < 1 || query.length > 256)) {
-    throw new CliError('SCENE_INSIGHTS_INVALID_ARGUMENT', '--query must be 1 to 256 characters')
+  // characters, as the service counts them; below 3 its index cannot narrow the search
+  if (query !== undefined && ([...query].length < 3 || [...query].length > 256)) {
+    throw new CliError('SCENE_INSIGHTS_INVALID_ARGUMENT', '--query must be 3 to 256 characters')
   }
   const metric = positional ? normalizeMetricName(positional) : undefined
 
@@ -344,7 +359,7 @@ async function run(options: Options): Promise<unknown> {
   const { session } = await getSession(components, target, sessionOptions)
   components.logger.info(`Signed in as ${session.address}`)
 
-  const client = createInsightsClient(components, baseUrl, session, target.metadata)
+  const client = createInsightsClient(components, baseUrl, session, target.path)
   const output: Output = {
     write,
     note: (message) => components.logger.info(message),
