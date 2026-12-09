@@ -530,6 +530,34 @@ describe("LandManaNotice", () => {
       expect(words()).toHaveTextContent("Your MANA is on its way.");
     });
 
+    it("leaves the window's end to the window whose notice took its lease while a read ran past it", async () => {
+      let reply: (answer: Answer) => void = () => undefined;
+      const node = transakNode(() => new Promise<Answer>((resolve) => (reply = resolve)));
+      clients.signed = node.client;
+      // The order's 30-minute window closes 3 s from now.
+      writePendingManaOrder(ACCOUNT, record({ startedAt: Date.now() - TRANSAK_FOLLOW_MS + 3_000 }));
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      // This read outlasted its 2 s lease, and another window's notice took it.
+      await advance(2_500);
+      localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", by: "notice", until: Date.now() + 60_000 }));
+      // The read comes back still pending once the window has closed.
+      await advance(1_000);
+      reply(nodeOrder({ id: "o-1", status: "PROCESSING" }));
+      await advance(5);
+      expect(screen.queryByRole("heading", { name: "We stopped checking this order" })).toBeNull();
+      expect(readPendingManaOrder(ACCOUNT)).not.toBeNull();
+      expect(words()).toHaveTextContent("Your MANA is on its way.");
+      await advance(3_000);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(node.reads("o-1")).toBe(1);
+      // The window that holds the lease ends the order: this one goes quiet with no dialog of its own.
+      anotherTabWrites(pendingManaOrderKey(ACCOUNT), null);
+      await waitFor(() => expect(words()).toHaveTextContent("LAND purchases require MANA."));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(node.reads("o-1")).toBe(1);
+    });
+
     it("gives its lease up when it stops reading, so another window's notice can read at once", async () => {
       const node = transakNode();
       clients.signed = node.client;

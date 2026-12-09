@@ -147,6 +147,9 @@ export function followTransakOrder({
     }
     if (stopped) return;
     if (Date.now() + delay > until) {
+      // As at the other ends: a follower whose lease another window took over (a read slower than the lease) leaves the
+      // end to that window, so only one of them announces it.
+      if (!holds()) return yieldFor(pollMs);
       onStop("window");
       return;
     }
