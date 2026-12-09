@@ -3,7 +3,7 @@ use bevy_console::ConsoleCommand;
 use common::structs::{CurrentRealm, NoRenderApp, PreviewMode};
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 
-use super::{reload_hash, reload_hold::ReloadHold, LiveScenes, ParcelReloadTarget};
+use super::{reload_hash, LiveScenes, ParcelReloadTarget};
 
 const MIN_INTERVAL: f64 = 0.1;
 const MAX_INTERVAL: f64 = 60.0;
@@ -212,8 +212,8 @@ fn command(
 
 fn tick(
     mut state: ResMut<RapidReload>,
+    mut commands: Commands,
     mut live: ResMut<LiveScenes>,
-    mut hold: ResMut<ReloadHold>,
     targets: ParcelReloadTarget,
     realm: Res<CurrentRealm>,
     preview: Res<PreviewMode>,
@@ -242,7 +242,7 @@ fn tick(
     };
     match step {
         Step::Reload => {
-            if reload_hash(&mut live, &mut hold, &target.hash).is_some() {
+            if reload_hash(&mut live, &targets, &mut commands, &target.hash).is_some() {
                 state.cycles += 1;
                 state.status = "Waiting for scene to restart";
             } else {
