@@ -21,7 +21,8 @@
     --results-blog-entry-hover: var(--dcl-neutrals-pearl);
   }
 
-  /* Figma product=semi-transparent. The words the term starts are one step brighter and strong. */
+  /* Figma product=semi-transparent. The words the term starts are one step brighter and strong. The dimmer
+     rest is the named exception `resultsblogentry-text-contrast` in docs/ui-standards.md. */
   .root[data-product='web'] {
     --results-blog-entry-title: var(--dcl-text-secondary);
     --results-blog-entry-title-match: var(--dcl-text-primary);
