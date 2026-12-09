@@ -124,6 +124,8 @@ describe("BuyManaModal", () => {
   });
 
   describe("when the widget reports an order", () => {
+    beforeEach(fakeTimers);
+
     it("follows a paid order to its delivery with the node's amount, then refreshes the balances that show it", async () => {
       const { client, sent } = opened({
         orders: [
@@ -214,7 +216,7 @@ describe("BuyManaModal", () => {
       widgetSays("TRANSAK_ORDER_CANCELLED", { id: "o-6c", status: "CANCELLED" });
       expect(await screen.findByRole("heading", { name: "The purchase was cancelled" })).toBeInTheDocument();
       expect(screen.queryByRole("heading", { name: "Your MANA is on its way!" })).toBeNull();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await advance(50);
       expect(reads(sent, "o-6c")).toHaveLength(1);
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       expect(screen.getByRole("button", { name: "Continue to Transak" })).toBeInTheDocument();
@@ -227,7 +229,7 @@ describe("BuyManaModal", () => {
       await openWidget();
       widgetSays("TRANSAK_ORDER_FAILED", { id: "o-6f", status: "FAILED" });
       expect(await screen.findByRole("heading", { name: "The payment didn't go through" })).toBeInTheDocument();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await advance(50);
       expect(reads(sent, "o-6f")).toHaveLength(1);
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       expect(screen.getByRole("button", { name: "Continue to Transak" })).toBeInTheDocument();
@@ -288,6 +290,8 @@ describe("BuyManaModal", () => {
   });
 
   describe("when it follows an order", () => {
+    beforeEach(fakeTimers);
+
     it("stops on an order the node won't read, says the MANA still arrives, and offers no second purchase", async () => {
       const { client, sent } = opened({ orders: [{ status: 401, body: { error: "Unauthorized" } }] });
       clients.signed = client;
@@ -296,7 +300,7 @@ describe("BuyManaModal", () => {
       widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-8", status: "PROCESSING" });
       expect(await screen.findByRole("heading", { name: "We stopped checking this order" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await advance(50);
       expect(reads(sent, "o-8")).toHaveLength(1);
     });
 
@@ -322,12 +326,14 @@ describe("BuyManaModal", () => {
       await openWidget();
       widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-10", status: "PROCESSING" });
       expect(await screen.findByRole("heading", { name: "We stopped checking this order" })).toBeInTheDocument();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await advance(50);
       expect(reads(sent, "o-10")).toHaveLength(1);
     });
   });
 
   describe("when the widget closes", () => {
+    beforeEach(fakeTimers);
+
     it("closes the dialog when no order was made, as the old marketplace did", async () => {
       const onClose = vi.fn();
       const { client } = opened();
@@ -449,10 +455,8 @@ describe("BuyManaModal", () => {
       fireEvent.click(screen.getByRole("button", { name: "Buy MANA again" }));
       expect(screen.getByRole("button", { name: "Continue to Transak" })).toBeInTheDocument();
       // The old check answers "no purchase": the new dialog stays open.
-      await act(async () => {
-        release({ status: 200, body: nodeOrder({ id: "o-16", status: "AWAITING_PAYMENT_FROM_USER" }) });
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      });
+      release({ status: 200, body: nodeOrder({ id: "o-16", status: "AWAITING_PAYMENT_FROM_USER" }) });
+      await advance(20);
       expect(closes).toHaveBeenCalledTimes(1);
       expect(screen.getByRole("button", { name: "Continue to Transak" })).toBeInTheDocument();
     });
