@@ -2654,8 +2654,12 @@
             "skill-kit-followups"
           ]
         },
+        "library/ui/figma/src/contract/library-paths.test.ts": {
+          "sha256": "d68bd7d7243d5199e0f27bebc8d0c851d377cdc0b83a0a39121fb040b296ff55",
+          "fds": null
+        },
         "library/ui/figma/src/contract/library.ts": {
-          "sha256": "854bbc13986a32583d0fda8451392f17f4d42ee55de648e6a54f3a4f045e19ef",
+          "sha256": "388c9b109a6139119c991f6f62b6e21cd21341fc3ac316df3ab7c6038549f75e",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/library.ts",
             "sha256": "1f2980c104eb9fe6605e9af63931f52a7629cf73376ea088bfe6be88947ea7ae"
@@ -2719,7 +2723,7 @@
           ]
         },
         "library/ui/figma/src/contract/name-identity.ts": {
-          "sha256": "9a13c4bd35f1696db42e30b1de189dc72d7f89fdf3cd31d3f0dcf4f91e3612de",
+          "sha256": "fd345835dd6f83d98e679a58e6298666c8716b7ceb14ad7dc78238808d69de35",
           "fds": null,
           "deviation": [
             "name-identity",
@@ -2743,7 +2747,7 @@
           ]
         },
         "library/ui/figma/src/contract/resolve.ts": {
-          "sha256": "625e4cd8c53aefbaf719bde48bf37d0e1e549d1491dc00361dd410405ac562ae",
+          "sha256": "e927688f843fc180416d28e61dec1064fb937090215332e26b5b8d08471a2d84",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/resolve.ts",
             "sha256": "cac48b26148bef9db5d087d2857a7e9eaf89ae33745125d47957678de71dc596"
@@ -2767,7 +2771,7 @@
           "deviation": "predates"
         },
         "library/ui/figma/src/contract/validate.ts": {
-          "sha256": "982d1e0dbd5393def27b5d3c64e5a71633c43952e0523d980b2f2db4b1a5ef5a",
+          "sha256": "5d4765f0432fc3cb6eae2ca6585eb99bf12d46dec5162936d24ee1f32a5def61",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/validate.ts",
             "sha256": "69353e7bcb258082797fffb4dee35c1d2f5a430161f37db389daa0074b9a2f80"
