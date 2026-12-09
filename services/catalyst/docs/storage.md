@@ -231,10 +231,11 @@ newer, a supported ext4 or XFS block filesystem and a separate work volume for
 the imposter baker. Set `IMPOSTER_BAKES_DIR` to an existing absolute directory
 on that volume. The confinement limits writes only: a child may read anything
 its user can, and Landlock does not cover metadata changes (mode, timestamps,
-extended attributes) to files that user owns. A confined child gets only the
+extended attributes) to files that user owns. A generator child gets only the
 environment its caller sets plus the search path, locale, display and GPU driver
 variables, CA bundle, proxies and Rust logging (`generator_work::inherited`),
-never the node's secrets. Strict mode refuses a baker display wrapper. It
+never the node's secrets; unconfined, it also keeps the node's `HOME`, `TMPDIR`,
+`XDG_RUNTIME_DIR`, `USER` and `LOGNAME`. Strict mode refuses a baker display wrapper. It
 refuses startup when the work mount shares its filesystem with the configured
 blob trees, uploads, caches or publications. Missing protected directories are
 checked using their nearest existing ancestor; mount all final storage before
