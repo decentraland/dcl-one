@@ -8,9 +8,9 @@
 // minute, then every 10 s for ten more. Closing the dialog stops nothing: an order paid after it was closed is
 // still granted by the node, and the app is still told, so its balance is read again.
 //
-// The node's card switch (`dapps-shop-credits-card`, its credits read's `cardPurchases`) decides who may buy: closed to
-// the login, the app is told Buy Credits is unavailable, and a dialog opened from this page says why instead of listing
-// packs. A read that fails leaves it to the node, which refuses the order itself.
+// The node's card switch (`dapps-shop-credits-card`, its credits read's `cardPurchases`) decides whether anyone may buy:
+// off, the app is told Buy Credits is unavailable, and a dialog opened from this page says why instead of listing packs.
+// A read that fails leaves it to the node, which refuses the order itself.
 
 import type { ReviewToken } from '@shop/model/review'
 import { isShopApiError } from '@shop/api/client'
@@ -65,7 +65,7 @@ export interface ShellTopUpServices {
   packs(client: ShopClient): Promise<CreditPack[]>
   /** The account's whole Credits. */
   balance(account: string, client: ShopClient): Promise<number>
-  /** The node's card switch for the account. */
+  /** The node's card switch, as the account's credits read tells it. */
   cardPurchases(account: string, client: ShopClient): Promise<CardPurchases>
   /** `review`: the top-up still open (`@shop/model/review`), read before the order is created and once it is. */
   checkout(packId: string, client: ShopClient, review: ReviewToken): Promise<CheckoutSession>
@@ -178,7 +178,7 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
     if (!caps.available || buyer == null) return caps
     const card = await cardFor(buyer)
     if (card === 'open') return caps
-    return { v: CREDITS_PROTOCOL, available: false, reason: card === 'paused' ? 'paused' : 'notAllowed' }
+    return { v: CREDITS_PROTOCOL, available: false, reason: 'paused' }
   }
 
   const cardFor = (buyer: string): Promise<CardPurchases> => svc.cardPurchases(buyer, client(buyer)).catch(() => 'open' as const)
@@ -369,7 +369,7 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
           return await capabilities()
         case CREDITS_METHODS.open: {
           const req = parseCreditsOpen(params)
-          // The login alone: a dialog opened for a login the switch is closed to says why itself.
+          // The login alone: a dialog opened while the switch is off says why itself.
           const caps = loginCapabilities()
           if (!caps.available) throw new ShellError(CREDITS_UNAVAILABLE, `Buy Credits is unavailable (${caps.reason ?? 'unknown'})`)
           if (!begin(req.input)) throw new ShellError(CREDITS_BUSY, 'a dialog is already open')

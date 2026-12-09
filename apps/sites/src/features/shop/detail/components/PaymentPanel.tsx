@@ -49,7 +49,7 @@ export type PaymentPanelProps = {
   wallet: WalletView;
   item: { name: string; href: string };
   creditsBalance?: UsdCents | null;
-  /** The node's card switch for the buyer, from its credits read: closed, a short purse gets no top-up link, and a note says why. */
+  /** The node's card switch, from the buyer's credits read: off, a short purse gets no top-up link, and a note says why. */
   cardPurchases?: CardPurchases;
   manaBalance?: ManaWei | null;
   inCart?: boolean;
@@ -90,7 +90,7 @@ function OptionPrice({ row, listing, network, testId = `price-${row.method}` }: 
 
 export default function PaymentPanel(props: PaymentPanelProps) {
   const { offer, status, listing, session, wallet, item } = props;
-  const cardClosed = props.cardPurchases === "paused" || props.cardPurchases === "not-allowed" ? props.cardPurchases : null;
+  const cardClosed = props.cardPurchases === "paused" ? props.cardPurchases : null;
   const groupName = useId();
   const split = useCreditsManaSplit();
   const presentation = offer ? presentPayment(offer, session, { creditsBalance: props.creditsBalance, manaBalance: props.manaBalance, split }) : null;

@@ -48,12 +48,12 @@ function CardOpen({ children }: { children: ReactNode }) {
   const { account } = useShopWallet();
   const balance = useBalance(account);
   const card = !account || balance.isError ? "open" : cardPurchasesOf(balance.data);
-  return card === "paused" || card === "not-allowed" ? null : <>{children}</>;
+  return card === "paused" ? null : <>{children}</>;
 }
 
 /**
- * The subnav's Buy Credits, unless the node's card switch (its credits read's `cardPurchases`) is closed to the
- * signed-in buyer. Signed out, loading, or a read that failed, it shows: the Credits page says the rest.
+ * The subnav's Buy Credits, unless the node's card switch is off (`cardPurchases` on the signed-in buyer's credits
+ * read). Signed out, loading, or a read that failed, it shows: the Credits page says the rest.
  */
 export function WhileCardOpen({ children }: { children: ReactNode }) {
   return (

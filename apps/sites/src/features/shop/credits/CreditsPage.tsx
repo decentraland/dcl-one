@@ -289,7 +289,7 @@ function CreditsScreen() {
   const account = wallet.account;
   const qc = useQueryClient();
   const { packs, isLoading } = useCreditPacks();
-  // The node's card switch for this wallet (`cardPurchases` on its balance read). Signed out, the packs show and a pick
+  // The node's card switch (`cardPurchases` on the wallet's balance read). Signed out, the packs show and a pick
   // asks for sign-in; a balance that can't be read leaves the node's own refusal to say so.
   const balance = useBalance(account);
   const card = !account || balance.isError ? "open" : cardPurchasesOf(balance.data);

@@ -83,11 +83,8 @@ pub(crate) async fn user_credits_body(
         .await?;
     let spendable = Credits::spendable_on(&mut *tx, wallet).await?;
     let held = Credits::held_on(&mut *tx, wallet).await?;
-    let mut response = user_credits_response(
-        spendable.spendable_cents(),
-        held,
-        state.card_purchases().admits(wallet),
-    );
+    let mut response =
+        user_credits_response(spendable.spendable_cents(), held, state.card_purchases());
     let (credits, total, _) =
         crate::credits::goals::user_credits_on(&mut tx, wallet, status).await?;
     response.credits = credits;

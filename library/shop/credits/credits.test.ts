@@ -141,16 +141,15 @@ describe("the card switch the credits read carries (cardPurchases)", () => {
     expect(decodeUserCredits({}).cardPurchases).toBe("open");
     expect(decodeUserCredits({ cardPurchases: "open" }).cardPurchases).toBe("open");
     expect(decodeUserCredits({ cardPurchases: "paused" }).cardPurchases).toBe("paused");
-    expect(decodeUserCredits({ cardPurchases: "not-allowed" }).cardPurchases).toBe("not-allowed");
-    for (const unknown of ["limited", "OPEN", null, true, 1]) expect(decodeUserCredits({ cardPurchases: unknown }).cardPurchases).toBe("paused");
+    for (const unknown of ["not-allowed", "limited", "OPEN", null, true, 1]) expect(decodeUserCredits({ cardPurchases: unknown }).cardPurchases).toBe("paused");
   });
 
   it("rides on the balance, with or without a usd block, and is unknown until the read lands", async () => {
     const paused = await getUsdBalance("0xa", read({ usd: { balanceCents: 1234 }, cardPurchases: "paused" }));
     expect(paused).toMatchObject({ credits: 123, cardPurchases: "paused" });
     expect(cardPurchasesOf(paused)).toBe("paused");
-    const empty = await getUsdBalance("0xa", read({ cardPurchases: "not-allowed" }));
-    expect(empty).toMatchObject({ credits: 0, cardPurchases: "not-allowed" });
+    const empty = await getUsdBalance("0xa", read({ cardPurchases: "paused" }));
+    expect(empty).toMatchObject({ credits: 0, cardPurchases: "paused" });
     expect(cardPurchasesOf(await getUsdBalance("0xa", read({ usd: { balanceCents: 0 } })))).toBe("open");
     expect(cardPurchasesOf({ balanceCents: 0 as never, credits: 0 })).toBe("open");
     expect(cardPurchasesOf(undefined)).toBeUndefined();
@@ -159,7 +158,7 @@ describe("the card switch the credits read carries (cardPurchases)", () => {
   it("names the node's refusal of a pack order by its code alone", () => {
     const refused = (code: string) => new ShopApiError("refused", 403, "/shop-api/v1/pack-orders", { code }, code);
     expect(cardRefusal(refused("CARD_PURCHASES_PAUSED"))).toBe("paused");
-    expect(cardRefusal(refused("CARD_PURCHASES_NOT_ALLOWED"))).toBe("not-allowed");
+    expect(cardRefusal(refused("CARD_PURCHASES_NOT_ALLOWED"))).toBeNull();
     expect(cardRefusal(refused("NEW_ACCOUNT_CARD_LIMIT"))).toBeNull();
     expect(cardRefusal(new Error("card purchases are paused"))).toBeNull();
     expect(cardRefusal(null)).toBeNull();

@@ -134,8 +134,8 @@ describe('PaymentStep', () => {
   })
 
   describe('when the creator is short of Credits', () => {
-    it("should offer to buy them only while the node's card switch is open to the creator", async () => {
-      for (const card of ['open', 'paused', 'not-allowed'] as const) {
+    it("should offer to buy them only while the node's card switch is on", async () => {
+      for (const card of ['open', 'paused'] as const) {
         vi.mocked(fetchCreditsBalance).mockResolvedValueOnce({ credits: 0, balanceCents: 0, cardPurchases: card })
         renderStep()
         const credits = await screen.findByTestId('payment-method-credits')

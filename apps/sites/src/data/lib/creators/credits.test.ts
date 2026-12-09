@@ -41,10 +41,10 @@ describe('fetchCreditsBalance', () => {
     await expect(fetchCreditsBalance(ADDRESS)).resolves.toEqual({ credits: 0, balanceCents: 0, cardPurchases: 'open' })
   })
 
-  it("carries the node's card switch for the creator, closed for any answer it does not know", async () => {
+  it("carries the node's card switch, closed for any answer it does not know", async () => {
     for (const [sent, read] of [
       ['paused', 'paused'],
-      ['not-allowed', 'not-allowed'],
+      ['not-allowed', 'paused'],
       ['open', 'open'],
       ['limited', 'paused']
     ] as const) {

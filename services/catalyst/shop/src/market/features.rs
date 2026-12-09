@@ -39,72 +39,23 @@ pub const CREDITS_MANA_SPLIT: &str = "shop-credits-mana-split";
 /// the Shop's pages read to show the studio.
 pub const OUTFIT_CREATORS: &str = "shop-outfit-creators";
 
-/// Buying Credits by card (Stripe). Off, this node starts and reopens no card payment: `POST /packs/{sku}/intent`,
-/// `POST /credits/checkout` and `POST /credits/orders/{id}/resume` refuse at every mount (403
-/// `CARD_PURCHASES_PAUSED`), and the credits read tells the pages (`cardPurchases`) so they hide the purchase. Its
-/// variant's payload, when it has one, is the wallets it is open to, comma- or line-separated as the outfit creators'
-/// (`CARD_PURCHASES_NOT_ALLOWED` for the rest); a payload that is not text opens it to no one. The Stripe webhook is
-/// never gated: a payment already made is credited, refunded or disputed whatever the flag says.
+/// Buying Credits by card (Stripe), on or off for everyone. Off, this node starts and reopens no card payment:
+/// `POST /packs/{sku}/intent`, `POST /credits/checkout` and `POST /credits/orders/{id}/resume` refuse at every mount
+/// (403 `CARD_PURCHASES_PAUSED`), and the credits read tells the pages (`cardPurchases`) so they hide the purchase. A
+/// variant's payload is not read. The Stripe webhook is never gated: a payment already made is credited, refunded
+/// or disputed whatever the flag says.
 pub const CREDITS_CARD: &str = "shop-credits-card";
 
-/// Who may start a card purchase of Credits now ([`CREDITS_CARD`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CardPurchases {
-    /// The flag is off, unset, or not held.
-    Paused,
-    /// On, with no list in its variant.
-    Open,
-    /// On, for these wallets alone (lowercase); empty admits no one.
-    Listed(Vec<String>),
-}
-
-/// Whether one wallet may start a card purchase of Credits ([`CardPurchases::admits`]), as the credits read
-/// answers it (`cardPurchases`).
+/// Whether a card purchase of Credits may start now ([`CREDITS_CARD`]), as the credits read answers it
+/// (`cardPurchases`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "credits/"))]
 pub enum CardAccess {
+    /// The flag is on.
     Open,
+    /// The flag is off, unset, or not held.
     Paused,
-    NotAllowed,
-}
-
-impl CardPurchases {
-    /// The flag's payload as it is held: `None` while off, `Null` (no variant, or no payload) or blank text for
-    /// every wallet, other text for the wallets it names, and anything else for no one.
-    fn from_payload(payload: Option<Value>) -> Self {
-        match payload {
-            None => Self::Paused,
-            Some(Value::Null) => Self::Open,
-            Some(Value::String(raw)) if raw.trim().is_empty() => Self::Open,
-            Some(Value::String(raw)) => Self::Listed(listed_wallets(&raw)),
-            Some(_) => Self::Listed(Vec::new()),
-        }
-    }
-
-    /// What `wallet` (any case) gets.
-    pub fn admits(&self, wallet: &str) -> CardAccess {
-        match self {
-            Self::Paused => CardAccess::Paused,
-            Self::Open => CardAccess::Open,
-            Self::Listed(wallets) if wallets.iter().any(|w| w.eq_ignore_ascii_case(wallet)) => {
-                CardAccess::Open
-            }
-            Self::Listed(_) => CardAccess::NotAllowed,
-        }
-    }
-}
-
-/// The addresses in a list payload, lowercase; an entry that is not an address is skipped.
-fn listed_wallets(raw: &str) -> Vec<String> {
-    let mut out: Vec<String> = raw
-        .split([',', '\n', '\r'])
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| super::is_valid_eth_address(s))
-        .collect();
-    out.sort();
-    out.dedup();
-    out
 }
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -180,9 +131,13 @@ impl DappsFlags {
         self.enabled(CREDITS_MANA_SPLIT)
     }
 
-    /// Who may start a card purchase of Credits (see [`CREDITS_CARD`]).
-    pub fn card_purchases(&self) -> CardPurchases {
-        CardPurchases::from_payload(self.variant_value(CREDITS_CARD))
+    /// Whether a card purchase of Credits may start (see [`CREDITS_CARD`]).
+    pub fn card_purchases(&self) -> CardAccess {
+        if self.enabled(CREDITS_CARD) {
+            CardAccess::Open
+        } else {
+            CardAccess::Paused
+        }
     }
 }
 
@@ -422,75 +377,47 @@ mod tests {
     }
 
     #[test]
-    fn the_card_key_reads_off_until_it_says_true_and_its_variant_names_the_wallets() {
+    fn the_card_key_reads_off_until_it_says_true_and_ignores_a_variant() {
         // REMOTE_FLAG has no card key: the pages read the node's answer (`cardPurchases`), never the file.
         assert_eq!(format!("{APP}-{CREDITS_CARD}"), "dapps-shop-credits-card");
-        let a = "0x00000000000000000000000000000000000000aa";
-        let b = "0x00000000000000000000000000000000000000bb";
-        assert_eq!(DappsFlags::new().card_purchases(), CardPurchases::Paused);
+        assert_eq!(DappsFlags::new().card_purchases(), CardAccess::Paused);
         let flags = DappsFlags::for_tests(&[]);
-        assert_eq!(flags.card_purchases(), CardPurchases::Paused);
+        assert_eq!(flags.card_purchases(), CardAccess::Paused);
         flags.snapshot.replace_sourced(
             json!({ "flags": { "dapps-shop-credits-card": "true" } }),
             false,
         );
         assert_eq!(
             flags.card_purchases(),
-            CardPurchases::Paused,
+            CardAccess::Paused,
             "only `true` turns it on"
         );
         flags.set_for_tests(CREDITS_CARD, true);
-        assert_eq!(flags.card_purchases(), CardPurchases::Open, "no variant");
+        assert_eq!(flags.card_purchases(), CardAccess::Open);
+        // On or off for everyone: a payload, a wallet included, changes nothing.
         let payload = |value: Value| json!({ "enabled": true, "payload": { "type": "string", "value": value } });
-        for blank in [Value::Null, json!(""), json!(" \n ")] {
-            flags.set_variant_object_for_tests(CREDITS_CARD, true, payload(blank.clone()));
-            assert_eq!(flags.card_purchases(), CardPurchases::Open, "{blank}");
-        }
-        flags.set_variant_object_for_tests(
-            CREDITS_CARD,
-            true,
-            payload(json!(format!("{}, junk,\r\n{a},{b}", a.to_uppercase()))),
-        );
-        let listed = flags.card_purchases();
-        assert_eq!(
-            listed,
-            CardPurchases::Listed(vec![a.to_string(), b.to_string()])
-        );
-        assert_eq!(listed.admits(&a.to_uppercase()), CardAccess::Open);
-        assert_eq!(listed.admits(b), CardAccess::Open);
-        assert_eq!(
-            listed.admits("0x00000000000000000000000000000000000000cc"),
-            CardAccess::NotAllowed
-        );
-        // A list that names no address, or a payload that is not text, opens it to no one.
-        for closed in [
-            json!("junk, 0x12"),
-            json!([a]),
-            json!({ "wallets": a }),
+        let wallet = "0x00000000000000000000000000000000000000aa";
+        for any in [
+            Value::Null,
+            json!(""),
+            json!(wallet),
+            json!([wallet]),
             json!(1),
         ] {
-            flags.set_variant_object_for_tests(CREDITS_CARD, true, payload(closed.clone()));
-            assert_eq!(
-                flags.card_purchases(),
-                CardPurchases::Listed(Vec::new()),
-                "{closed}"
-            );
-            assert_eq!(
-                flags.card_purchases().admits(a),
-                CardAccess::NotAllowed,
-                "{closed}"
-            );
+            flags.set_variant_object_for_tests(CREDITS_CARD, true, payload(any.clone()));
+            assert_eq!(flags.card_purchases(), CardAccess::Open, "{any}");
         }
-        flags.set_variant_object_for_tests(CREDITS_CARD, false, payload(json!(a)));
+        flags.set_variant_object_for_tests(CREDITS_CARD, false, payload(json!(wallet)));
         assert_eq!(
-            flags.card_purchases().admits(a),
+            flags.card_purchases(),
             CardAccess::Paused,
             "a variant without the flag"
         );
+        flags.set_for_tests(CREDITS_CARD, false);
+        assert_eq!(flags.card_purchases(), CardAccess::Paused, "off again");
         assert_eq!(
-            serde_json::to_value([CardAccess::Open, CardAccess::Paused, CardAccess::NotAllowed])
-                .unwrap(),
-            json!(["open", "paused", "not-allowed"])
+            serde_json::to_value([CardAccess::Open, CardAccess::Paused]).unwrap(),
+            json!(["open", "paused"])
         );
     }
 

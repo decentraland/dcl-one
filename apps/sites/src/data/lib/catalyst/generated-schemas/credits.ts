@@ -71,7 +71,7 @@ export const BalanceOutSchema = z.object({
   available: z.string(),
 });
 
-export const CardAccessSchema = z.enum(["open", "paused", "not-allowed"]);
+export const CardAccessSchema = z.enum(["open", "paused"]);
 
 export const CheckoutSessionOutSchema = z.object({
   orderId: z.string(),

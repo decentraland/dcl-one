@@ -126,7 +126,7 @@ pub async fn create_checkout(
     body: axum::body::Bytes,
 ) -> Result<Json<CheckoutSessionOut>, ApiError> {
     let signer = signer_from(&state, &headers, "post", "/credits/checkout", &original).await?;
-    super::require_card(&state, &signer)?;
+    super::require_card(&state)?;
     let body: CheckoutRequestBody =
         serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("invalid request body"))?;
     let auth_ts = headers
@@ -376,7 +376,7 @@ pub async fn resume_order(
         Ok(signer) => signer,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = super::require_card(&state, &signer) {
+    if let Err(e) = super::require_card(&state) {
         return e.into_response();
     }
     match resume(&state, &order_id, signer.as_str()).await {

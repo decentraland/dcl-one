@@ -40,10 +40,9 @@ pub enum ApiError {
         weekly: i64,
         remaining: i64,
     },
-    /// `dapps-shop-credits-card` refuses this wallet a card purchase: off (`not_allowed` false), or on for other
-    /// wallets (`market::features::CREDITS_CARD`).
-    #[error("{}", if *not_allowed { "card purchases are not open to this wallet" } else { "card purchases are paused" })]
-    CardPurchasesClosed { not_allowed: bool },
+    /// `dapps-shop-credits-card` is off: no card purchase starts (`market::features::CREDITS_CARD`).
+    #[error("card purchases are paused")]
+    CardPurchasesPaused,
     #[error("Claim would exceed a mana cap (weekly: {weekly})")]
     ClaimCap { weekly: bool },
     #[error("{message}")]
@@ -151,9 +150,9 @@ impl ApiError {
             }
             Self::Unauthorized(_) | Self::ClaimBlocked { .. } => StatusCode::UNAUTHORIZED,
             Self::PaymentRequired(_) => StatusCode::PAYMENT_REQUIRED,
-            Self::Forbidden(_)
-            | Self::NewAccountCardLimit { .. }
-            | Self::CardPurchasesClosed { .. } => StatusCode::FORBIDDEN,
+            Self::Forbidden(_) | Self::NewAccountCardLimit { .. } | Self::CardPurchasesPaused => {
+                StatusCode::FORBIDDEN
+            }
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Locked(_) => StatusCode::LOCKED,
@@ -216,16 +215,11 @@ impl IntoResponse for ApiError {
             )
                 .into_response();
         }
-        if let Self::CardPurchasesClosed { not_allowed } = &self {
+        if let Self::CardPurchasesPaused = self {
             let message = self.to_string();
-            let code = if *not_allowed {
-                "CARD_PURCHASES_NOT_ALLOWED"
-            } else {
-                "CARD_PURCHASES_PAUSED"
-            };
             return (
                 StatusCode::FORBIDDEN,
-                Json(json!({ "ok": false, "error": message, "message": message, "code": code })),
+                Json(json!({ "ok": false, "error": message, "message": message, "code": "CARD_PURCHASES_PAUSED" })),
             )
                 .into_response();
         }

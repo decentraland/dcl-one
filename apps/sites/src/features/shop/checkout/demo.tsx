@@ -33,8 +33,8 @@ export type DemoScenario = {
   offers?: "live" | "outage" | "failing" | "repriced" | "sold";
   balanceCents?: number;
   held?: { cents: number; credits: number; releasesAtSeconds: number | null; purchases?: unknown[] };
-  /** The node's card switch for the buyer (`cardPurchases`); unset, the answer has none, as a node without the switch. */
-  cardPurchases?: "open" | "paused" | "not-allowed";
+  /** The node's card switch (`cardPurchases`); unset, the answer has none, as a node without the switch. */
+  cardPurchases?: "open" | "paused";
   authorize?: "ok" | "insufficient" | "disabled";
   relay?: "ok" | "refuse" | "down";
   confirm?: "success" | "reverted" | "none";

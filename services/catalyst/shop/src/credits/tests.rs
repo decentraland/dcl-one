@@ -3783,13 +3783,13 @@ pub(super) async fn deliver(app: &Router, body: &str) -> (StatusCode, Value) {
 }
 
 /// `dapps-shop-credits-card` (`market::features::CREDITS_CARD`) gates the three routes that start or reopen a card
-/// payment, at both mounts, right after the signature: off, or on for other wallets, they answer the coded 403 before
-/// the provider or the order is read (this state has neither, so a route the switch lets through answers 501, 503 or
-/// 404). A listed wallet passes in any case. The webhook is never gated, and the credits read tells each wallet what
-/// it gets.
+/// payment, at both mounts, right after the signature: off, they answer the coded 403 before the provider or the
+/// order is read (this state has neither, so a route the switch lets through answers 501, 503 or 404). It is on or off
+/// for everyone: a variant naming one wallet changes nothing. The webhook is never gated, and the credits read tells
+/// the pages which it is.
 #[tokio::test]
 async fn the_card_switch_gates_starting_and_reopening_a_card_payment_and_nothing_else() {
-    use crate::market::features::{CREDITS_CARD, CardPurchases, DappsFlags};
+    use crate::market::features::{CREDITS_CARD, CardAccess, DappsFlags};
     let Some(pool) = pool().await else { return };
     let mut state = test_state(
         pool.clone(),
@@ -3834,50 +3834,49 @@ async fn the_card_switch_gates_starting_and_reopening_a_card_payment_and_nothing
             StatusCode::NOT_FOUND,
         ),
     ];
-    let expect = async |w: &Wallet, admitted: Option<&str>, case: &str| {
+    let expect = async |w: &Wallet, open: bool, case: &str| {
         for (path, body, past) in &routes {
             let (status, out) = call(&api, w, "post", path, &[], body.clone()).await;
-            match admitted {
-                None => assert_eq!(status, *past, "{case} {path}: {out}"),
-                Some(code) => {
-                    assert_eq!(status, StatusCode::FORBIDDEN, "{case} {path}: {out}");
-                    assert_eq!(out["code"], code, "{case} {path}");
-                }
+            if open {
+                assert_eq!(status, *past, "{case} {path}: {out}");
+            } else {
+                assert_eq!(status, StatusCode::FORBIDDEN, "{case} {path}: {out}");
+                assert_eq!(out["code"], "CARD_PURCHASES_PAUSED", "{case} {path}");
             }
         }
         let read = format!("/credits/users/{}/credits", w.address);
         let (status, out) = call(&api, w, "get", &read, &[], None).await;
         assert_eq!(status, StatusCode::OK, "{case}: {out}");
-        let shown = match admitted {
-            None => "open",
-            Some("CARD_PURCHASES_PAUSED") => "paused",
-            Some(_) => "not-allowed",
-        };
-        assert_eq!(out["cardPurchases"], shown, "{case}");
+        assert_eq!(
+            out["cardPurchases"],
+            if open { "open" } else { "paused" },
+            "{case}"
+        );
     };
 
     // Off: the flag unset, then anything but `true`.
-    expect(&wallet, Some("CARD_PURCHASES_PAUSED"), "unset").await;
+    expect(&wallet, false, "unset").await;
     flags.set_for_tests(CREDITS_CARD, false);
-    expect(&wallet, Some("CARD_PURCHASES_PAUSED"), "false").await;
+    expect(&wallet, false, "false").await;
 
     // On for every wallet.
     flags.set_for_tests(CREDITS_CARD, true);
-    expect(&wallet, None, "on").await;
-    expect(&other, None, "on").await;
+    expect(&wallet, true, "on").await;
+    expect(&other, true, "on").await;
 
-    // On for the wallets its variant names, in any case; the rest get their own code.
+    // A variant that names one wallet changes nothing: the other still gets in.
     flags.set_variant_object_for_tests(
         CREDITS_CARD,
         true,
-        json!({ "enabled": true, "payload": { "type": "string", "value": format!(" not-an-address,\n{} ", wallet.address.to_uppercase()) } }),
+        json!({ "enabled": true, "payload": { "type": "string", "value": wallet.address.clone() } }),
     );
-    expect(&wallet, None, "listed").await;
-    expect(&other, Some("CARD_PURCHASES_NOT_ALLOWED"), "not listed").await;
+    expect(&wallet, true, "variant").await;
+    expect(&other, true, "variant, the wallet it does not name").await;
 
     // Off again with a payment under way: the webhook still credits it.
     flags.set_for_tests(CREDITS_CARD, false);
-    expect(&wallet, Some("CARD_PURCHASES_PAUSED"), "off again").await;
+    expect(&wallet, false, "off again").await;
+    expect(&other, false, "off again").await;
     let pack = PackRow {
         sku: "card-switch".into(),
         title: "Card switch".into(),
@@ -3901,7 +3900,7 @@ async fn the_card_switch_gates_starting_and_reopening_a_card_payment_and_nothing
     // A node without the market's flags holds none: paused.
     let mut bare = test_state(pool.clone(), StateCfg::default());
     Arc::get_mut(&mut bare).unwrap().dapps_flags = None;
-    assert_eq!(bare.card_purchases(), CardPurchases::Paused);
+    assert_eq!(bare.card_purchases(), CardAccess::Paused);
 }
 
 #[tokio::test]

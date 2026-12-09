@@ -95,11 +95,10 @@ describe('who may buy Credits here', () => {
     expect(await setup({}, { login: null }).topUp.request('credits.capabilities', undefined)).toMatchObject({ available: false, reason: 'signedOut' })
   })
 
-  it("the node's card switch closed to the login: Buy Credits is unavailable, saying which; a read that fails leaves it to the node", async () => {
+  it("the node's card switch off: Buy Credits is unavailable, saying why; a read that fails leaves it to the node", async () => {
     const asked = vi.fn(async () => 'paused' as const)
     expect(await setup({ cardPurchases: asked }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: false, reason: 'paused' })
     expect(asked).toHaveBeenCalledWith(BUYER, CLIENT)
-    expect(await setup({ cardPurchases: async () => 'not-allowed' }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: false, reason: 'notAllowed' })
     expect(await setup({ cardPurchases: async () => Promise.reject(new Error('down')) }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: true })
     // Signed out or a guest, the node is not asked.
     const unasked = vi.fn(async () => 'open' as const)
@@ -108,17 +107,15 @@ describe('who may buy Credits here', () => {
     expect(unasked).not.toHaveBeenCalled()
   })
 
-  it('a dialog opened while the switch is closed to the login says why, with no packs, no retry and no payment tab', async () => {
-    for (const card of ['paused', 'not-allowed'] as const) {
-      const t = setup({ cardPurchases: async () => card })
-      await t.open()
-      expect(t.steps()).toEqual(['loading', 'failed'])
-      expect(t.views.at(-1)).toEqual({ step: 'failed', message: CARD_CLOSED[card], retry: false })
-      expect(t.handlers().onBuy).toBeUndefined()
-      expect(t.handlers().onRetry).toBeUndefined()
-      expect(t.tabs).toHaveLength(0)
-      expect(t.services.checkout).not.toHaveBeenCalled()
-    }
+  it('a dialog opened while the switch is off says why, with no packs, no retry and no payment tab', async () => {
+    const t = setup({ cardPurchases: async () => 'paused' })
+    await t.open()
+    expect(t.steps()).toEqual(['loading', 'failed'])
+    expect(t.views.at(-1)).toEqual({ step: 'failed', message: CARD_CLOSED.paused, retry: false })
+    expect(t.handlers().onBuy).toBeUndefined()
+    expect(t.handlers().onRetry).toBeUndefined()
+    expect(t.tabs).toHaveLength(0)
+    expect(t.services.checkout).not.toHaveBeenCalled()
   })
 
   it('refuses to open for a guest, while another dialog is up, and while its own is', async () => {
@@ -291,16 +288,14 @@ describe('a payment that does not start', () => {
     expect(t.posts).toEqual([])
   })
 
-  it.each([
-    ['CARD_PURCHASES_PAUSED', 'paused'],
-    ['CARD_PURCHASES_NOT_ALLOWED', 'not-allowed']
-  ] as const)("a 403 %s (the switch closed since the packs were shown) names the switch, with no RETRY", async (code, card) => {
+  it("a 403 CARD_PURCHASES_PAUSED (the switch turned off since the packs were shown) names the switch, with no RETRY", async () => {
+    const code = 'CARD_PURCHASES_PAUSED'
     const refused = new ShopApiError('refused', 403, 'https://node.test/shop-api/v1/pack-orders', { code }, code)
     const t = setup({ checkout: async () => Promise.reject(refused) })
     await t.open()
     t.handlers().onBuy!('pack_5')
     await t.settled()
-    expect(t.views.at(-1)).toEqual({ step: 'failed', message: CARD_CLOSED[card], retry: false })
+    expect(t.views.at(-1)).toEqual({ step: 'failed', message: CARD_CLOSED.paused, retry: false })
     expect(t.tabs).toEqual([{ went: [], closed: true }])
   })
 

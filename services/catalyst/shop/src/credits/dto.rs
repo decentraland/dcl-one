@@ -228,7 +228,7 @@ pub struct UserCreditsResponse {
     pub total_credits: f64,
     pub totals: CreditsTotals,
     pub usd: UsdCredits,
-    /// Whether this wallet may buy Credits by card now (`dapps-shop-credits-card`): the pages offer the purchase
+    /// Whether Credits can be bought by card now (`dapps-shop-credits-card`): the pages offer the purchase
     /// only while it reads `open`.
     #[serde(rename = "cardPurchases")]
     pub card_purchases: crate::market::features::CardAccess,

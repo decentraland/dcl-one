@@ -7,7 +7,7 @@ import type { UserCreditItem } from "./UserCreditItem";
 
 export type UserCreditsResponse = { message?: string, reason?: CreditFlagReason, isBlockedForClaiming?: boolean, credits: Array<UserCreditItem>, totalCredits: number, totals: CreditsTotals, usd: UsdCredits, 
 /**
- * Whether this wallet may buy Credits by card now (`dapps-shop-credits-card`): the pages offer the purchase
+ * Whether Credits can be bought by card now (`dapps-shop-credits-card`): the pages offer the purchase
  * only while it reads `open`.
  */
 cardPurchases: CardAccess, };

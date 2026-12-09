@@ -442,20 +442,14 @@ describe("Buy now's dialog", () => {
     expect(authorizations(demo)).toHaveLength(0);
   });
 
-  it("short on Credits with the node's card switch closed to the buyer: the shortfall and why, no packs and no Buy", async () => {
-    for (const [card, wording] of [
-      ["paused", "Buying Credits by card is paused for now."],
-      ["not-allowed", "Buying Credits by card isn't open to this account yet."],
-    ] as const) {
-      const { demo, unmount } = renderBuy({ session: "web2", balanceCents: 30, cardPurchases: card });
-      const dialog = await settledDialog();
-      expect(within(dialog).getByTestId("buy-modal-insufficient")).toHaveTextContent(`Insufficient Funds. You will need to buy 9 Credits to purchase this item. ${wording}`);
-      expect(within(dialog).getByTestId("buy-modal-card-closed")).toHaveAttribute("data-card", card);
-      expect(within(dialog).queryAllByTestId("credit-pack")).toHaveLength(0);
-      expect(within(dialog).queryByTestId("buy-modal-topup")).toBeNull();
-      expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
-      unmount();
-    }
+  it("short on Credits with the node's card switch off: the shortfall and why, no packs and no Buy", async () => {
+    const { demo } = renderBuy({ session: "web2", balanceCents: 30, cardPurchases: "paused" });
+    const dialog = await settledDialog();
+    expect(within(dialog).getByTestId("buy-modal-insufficient")).toHaveTextContent("Insufficient Funds. You will need to buy 9 Credits to purchase this item. Buying Credits by card is paused for now.");
+    expect(within(dialog).getByTestId("buy-modal-card-closed")).toHaveAttribute("data-card", "paused");
+    expect(within(dialog).queryAllByTestId("credit-pack")).toHaveLength(0);
+    expect(within(dialog).queryByTestId("buy-modal-topup")).toBeNull();
+    expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
   });
 
   it("short on Credits, the switch closed after the dialog read it: the node's refusal says why", async () => {

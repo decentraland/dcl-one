@@ -299,12 +299,12 @@ export function NoFundsBody(props: {
     };
   }, []);
   const iap = isIapMode();
-  // The node's card switch for the buyer (`cardPurchases` on its balance read): closed, the packs and Buy give way to a
+  // The node's card switch (`cardPurchases` on the buyer's balance read): off, the packs and Buy give way to a
   // line saying so, as in the app. A balance that can't be read leaves the node's own refusal to say so.
   const { account } = useShopWallet();
   const balance = useBalance(account);
   const card = !account || balance.isError ? "open" : cardPurchasesOf(balance.data);
-  const closed = card === "paused" || card === "not-allowed" ? card : null;
+  const closed = card === "paused" ? card : null;
   const noPacks = iap || closed != null;
 
   async function buy() {

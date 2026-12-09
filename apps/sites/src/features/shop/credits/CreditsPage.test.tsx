@@ -95,22 +95,16 @@ describe("the credits page", () => {
     expect(onSignIn).toHaveBeenCalled();
   });
 
-  it("the node's card switch closed to the buyer: a note says so in place of the packs, and nothing is ordered", async () => {
-    for (const [card, wording] of [
-      ["paused", /paused for now/],
-      ["not-allowed", /isn't open to this account yet/],
-    ] as const) {
-      const { demo, unmount } = renderCredits({ cardPurchases: card });
-      const note = await screen.findByTestId("credits-card-closed");
-      expect(note).toHaveAttribute("data-card", card);
-      expect(note).toHaveTextContent(wording);
-      expect(screen.queryAllByTestId("pack")).toHaveLength(0);
-      expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
-      unmount();
-    }
+  it("the node's card switch off: a note says so in place of the packs, and nothing is ordered", async () => {
+    const { demo } = renderCredits({ cardPurchases: "paused" });
+    const note = await screen.findByTestId("credits-card-closed");
+    expect(note).toHaveAttribute("data-card", "paused");
+    expect(note).toHaveTextContent(/paused for now/);
+    expect(screen.queryAllByTestId("pack")).toHaveLength(0);
+    expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
   });
 
-  it("the switch open to the buyer, or a node without one: the packs, held as skeletons until the read lands", async () => {
+  it("the switch on, or a node without one: the packs, held as skeletons until the read lands", async () => {
     for (const card of ["open", undefined] as const) {
       const { unmount } = renderCredits(card ? { cardPurchases: card } : {});
       expect(screen.queryAllByTestId("pack")).toHaveLength(0);

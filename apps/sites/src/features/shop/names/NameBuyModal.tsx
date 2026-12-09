@@ -94,7 +94,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   // figure "ready" until its reload effect runs, so its status alone would paint the old balance for a frame. A
   // reload aborts the load in flight, so only one started after the purchase marks the balance fresh.
   const [balanceFresh, setBalanceFresh] = useState(true);
-  // The node's card switch for the buyer, from the same read (`cardPurchases`): closed, no Credits are offered for sale
+  // The node's card switch, from the same read (`cardPurchases`): off, no Credits are offered for sale
   // here, and a note says why. Unknown until the read lands.
   const [card, setCard] = useState<CardPurchases | undefined>(undefined);
   const credits = useResource(
@@ -110,7 +110,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       : null,
     [wallet.account, client],
   );
-  const cardClosed = card === "paused" || card === "not-allowed" ? card : null;
+  const cardClosed = card === "paused" ? card : null;
   const ethMana = useResource<bigint>(
     wallet.session.kind === "web3" && wallet.account ? (signal) => readContract<bigint>(reader(ethChain), landNetwork(ethChain).mana, erc20Abi, "balanceOf", [wallet.account], signal) : null,
     [wallet.account, wallet.session.kind, ethChain],
