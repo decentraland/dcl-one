@@ -274,6 +274,11 @@
   .root[data-layout='titled'] {
     padding: 0;
     border-top: 1px solid var(--dcl-transparencies-white-10);
+    text-align: start;
+  }
+
+  /* The Modal Glow surface, shared by the titled and the purchase layouts. */
+  .root:is([data-layout='titled'], [data-layout='purchase']) {
     background:
       radial-gradient(
         62% 45% at 92% -12%,
@@ -286,11 +291,77 @@
         transparent 100%
       ),
       var(--dcl-bg-surface-brand);
-    text-align: start;
   }
 
   .root[data-layout='titled'][open] {
     align-items: stretch;
+  }
+
+  /* Figma `shop-purchase-modal` (4766:228150) and its `shop-modal-header` (4766:228130): the card is 560px wide, the
+   * screen less 32px on a phone (358px at 390), with 12px of padding on top and 16px at the sides and under the
+   * actions; a card without actions keeps 32px under its children, as the component's description asks. The top edge
+   * and the header's line are 1px and 2px of White 20, the variable the instances bind (the descriptions say White
+   * 10). The header, the children and the actions are 32px apart. */
+  .root[data-layout='purchase'] {
+    padding: var(--dcl-space-12) var(--dcl-space-16) var(--dcl-space-32);
+    border-top: 1px solid var(--dcl-transparencies-white-20);
+    text-align: start;
+  }
+
+  .root[data-layout='purchase'][data-actions] {
+    padding-bottom: var(--dcl-space-16);
+  }
+
+  .root[data-layout='purchase'][open] {
+    align-items: stretch;
+    gap: var(--dcl-space-32);
+  }
+
+  /* The header is 60px high in Figma, with 16px of padding the balance line runs into: its line sits 1px above the
+   * divider. Drawn as a 60px minimum with that 1px, so a title that wraps still grows the header. */
+  .purchaseHeader {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+    box-sizing: border-box;
+    min-height: 60px;
+    padding-bottom: 1px;
+    border-bottom: 2px solid var(--dcl-transparencies-white-20);
+  }
+
+  /* The title row: the optional 32px icon, the heading/4 title and the 32px close button, 8px apart. */
+  /* As tall as the close button, so the title stays put while a busy step hides it. */
+  .titleRow {
+    display: flex;
+    gap: var(--dcl-space-8);
+    align-items: center;
+    min-width: 0;
+    min-height: 32px;
+  }
+
+  .titleRow > .title:not([data-hidden]) {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+  }
+
+  .titleIcon {
+    display: inline-flex;
+    flex: none;
+    width: var(--dcl-space-32);
+    height: var(--dcl-space-32);
+  }
+
+  .titleIcon > svg,
+  .titleIcon > img {
+    width: 100%;
+    height: 100%;
+  }
+
+  /* The purchase header's balance line is body/sm-strong. */
+  .purchaseHeader > .subtitle {
+    font-size: var(--dcl-font-size-body-sm-strong);
+    font-weight: 600;
   }
 
   .titleBar {
@@ -446,6 +517,11 @@
 
     .title {
       font-size: var(--dcl-font-size-heading-5);
+    }
+
+    /* The purchase header keeps heading/4 on a phone, as its mobile frames draw it. */
+    .titleRow > .title {
+      font-size: var(--dcl-font-size-heading-4);
     }
 
     .description {
