@@ -9681,6 +9681,10 @@
           "kind": "directory"
         },
         {
+          "name": "ButtonSplit",
+          "kind": "directory"
+        },
+        {
           "name": "CampaignBanner",
           "kind": "directory"
         },
@@ -10251,6 +10255,27 @@
       "entries": [
         {
           "name": "ButtonFrame.module.css",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ButtonSplit",
+      "entries": [
+        {
+          "name": "ButtonSplit.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.tsx",
           "kind": "regular"
         }
       ]
@@ -20573,6 +20598,14 @@
       "sha256": "7ce53b9ea5181158e77cced021b7a24f76985b42b00b18264ff4dae037dc9021"
     },
     {
+      "path": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "sha256": "1b81cbd93c5162f0bbf53da8019ab0d20fd27150a7fc1dc1bef2c1a0f250170a"
+    },
+    {
+      "path": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "sha256": "4b7db569e926d3737ec6e5b831b509be62650f3058c5fd4087ef9cafb83f549d"
+    },
+    {
       "path": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
       "sha256": "20e0159cd372a863299d4f8817c370deba179558c2dc32fe28b382c77381cfc9"
     },
@@ -20682,7 +20715,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
-      "sha256": "ec39ee3aef1a194cbba694c7e740ed9b6f6b22d281203c58c08a0ad1bf674f73"
+      "sha256": "59592bc3ad9d0f4cfacd830d7b9d47cd6e53e6c01eb519d82b65b6785c38df15"
     },
     {
       "path": "library/ui/components/ContextMenu/MenuHeader.module.css",
@@ -21466,7 +21499,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "805c6a1881b0b6e2038e802aa0b922eeacaccbb9601170b9070306976189d489"
+      "sha256": "13a73464d0ef851dda8da18cd15834746b6509b180cf3f6540ac80d6262d0e62"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -77341,6 +77374,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
@@ -81553,6 +81631,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
       "kind": "test:runtime"
     },
     {
@@ -88508,6 +88601,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
       "kind": "type"
     },
     {
