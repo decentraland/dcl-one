@@ -17002,7 +17002,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "bacacb37b092b2a7f9f6a5f87f70540d22ee78331128e06dc4d9ece696e0cd0a"
+      "sha256": "59159e4fc96d27ea752727e8201047a83b1a82777533dc9342f606fe17560118"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -17262,11 +17262,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.module.css",
-      "sha256": "5cdddf1fd0006c6e52f662a0eca277db5ab0a4feab51a7e99d68c50458d1f47c"
+      "sha256": "df84298fa9551e60207667ffd11f0ef8be6a2ef5e6d4d0e8aa8744c34ab3301b"
     },
     {
       "path": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
-      "sha256": "dffd6c857d485419188678abc98dc524324fe6135d97beffd4104c56327c2264"
+      "sha256": "1f8f48464030dac3bb25fbd1625aae6a4c7429466d1a00196ece956f5a3a1c63"
     },
     {
       "path": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
@@ -18002,7 +18002,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
-      "sha256": "79b57e5f324e69e745b7de2c1fa379587540ddd2d5a7668b833c2368cae51229"
+      "sha256": "1ad0bc60a57c705680bd082f06cf15ed837b3a7c4604a28de1fa78298e3d3a36"
     },
     {
       "path": "library/ui/apps/hud/test/hudInset.test.tsx",
