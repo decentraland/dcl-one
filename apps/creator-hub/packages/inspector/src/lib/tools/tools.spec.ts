@@ -148,7 +148,6 @@ describe('createToolContext', () => {
       importAsset: vi.fn(async () => ({})),
       removeFiles: vi.fn(async () => ({})),
       discardFiles: vi.fn(async () => ({})),
-      removeTracked: vi.fn(async () => true),
       saveFile: vi.fn(async () => ({})),
     };
   });
@@ -344,29 +343,14 @@ describe('createToolContext', () => {
   describe('when a commit stops using model files', () => {
     const model = (src: string) => ({ 'core::GltfContainer': { src } });
 
-    beforeEach(() => {
-      const other = addChild(engine)(engine.RootEntity, 'Other');
-      core.GltfContainer.create(other, { src: 'assets/other/shared.glb' });
-    });
-
-    it('should delete the tool files nothing uses any more inside the same undo step', async () => {
+    it('should keep the replaced model files, which an undo step may point back at', async () => {
       const ctx = build();
       await ctx.commit({
-        ecs: [
-          { op: 'createEntity', ref: 'a', name: 'A', components: model('assets/test/a.glb') },
-          { op: 'createEntity', ref: 'b', name: 'B', components: model('assets/test/b.glb') },
-          { op: 'createEntity', ref: 'c', name: 'C', components: model('assets/test/b.glb') },
-        ],
+        ecs: [{ op: 'createEntity', ref: 'a', name: 'A', components: model('assets/test/a.glb') }],
       });
-      const [a, b] = Array.from(engine.getEntitiesWith(core.GltfContainer))
+      const [a] = Array.from(engine.getEntitiesWith(core.GltfContainer))
         .filter(([, v]) => v.src.startsWith('assets/test/'))
         .map(([e]) => e);
-      dispatch.mockClear();
-      dispatch.mockImplementation(async () => {
-        // The deletion lands before the CRDT changes, inside the host's merge window.
-        expect(dataLayer.removeTracked).toHaveBeenCalled();
-        await engine.update(1);
-      });
 
       await ctx.commit({
         files: { 'assets/test/a2.glb': new Uint8Array([1]) },
@@ -377,29 +361,11 @@ describe('createToolContext', () => {
             component: 'core::GltfContainer',
             value: { src: 'assets/test/a2.glb' },
           },
-          {
-            op: 'put',
-            entity: b,
-            component: 'core::GltfContainer',
-            value: { src: 'assets/test/a2.glb' },
-          },
         ],
       });
 
-      // b.glb is still what C shows, and another tool's file is never the tool's to delete.
-      expect(dataLayer.removeTracked).toHaveBeenCalledTimes(1);
-      expect(dataLayer.removeTracked).toHaveBeenCalledWith({ filePaths: ['assets/test/a.glb'] });
       expect(dataLayer.removeFiles).not.toHaveBeenCalled();
       expect(dataLayer.discardFiles).not.toHaveBeenCalled();
-    });
-
-    it('should delete nothing when every model stays in use', async () => {
-      const ctx = build();
-      await ctx.commit({
-        files: { 'assets/test/a.glb': new Uint8Array([1]) },
-        ecs: [{ op: 'createEntity', ref: 'a', name: 'A', components: model('assets/test/a.glb') }],
-      });
-      expect(dataLayer.removeTracked).not.toHaveBeenCalled();
     });
   });
 

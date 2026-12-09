@@ -70,17 +70,6 @@ export function dataLayerFor(): ToolDataLayer {
       return dataLayer.removeFiles(req);
     },
     discardFiles: req => dataLayer.removeFiles(req),
-    removeTracked: async ({ filePaths }) => {
-      try {
-        await dataLayer.removeAssets({ paths: filePaths });
-        return true;
-      } catch (error) {
-        // An older host without the batch removal: removing the files one by one there could
-        // end the pending undo step early, so leave them to the next load's cleanup.
-        console.warn('Could not remove replaced tool files in the undo step', error);
-        return false;
-      }
-    },
   };
 }
 

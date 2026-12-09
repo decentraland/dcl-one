@@ -131,10 +131,6 @@ describe('the terrain session with model previews', () => {
       }),
       removeFiles: vi.fn(async req => remove(req)),
       discardFiles: vi.fn(async req => remove(req)),
-      removeTracked: vi.fn(async ({ filePaths }) => {
-        remove({ filePaths });
-        return true;
-      }),
       saveFile: vi.fn(async ({ path, content }) => write(path, content)),
     } as any;
     surface = {
@@ -281,7 +277,7 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
-  it('should delete a replaced chunk only inside the undo step, which can write it back', async () => {
+  it('should keep a replaced chunk on disk, so one undo always finds its model', async () => {
     const session = await start();
     const before = chunkFiles();
     pointer('move', 8, 8);
@@ -292,15 +288,8 @@ describe('the terrain session with model previews', () => {
       () => surface.setPreviewModel.mock.calls.at(-1)?.[1] === null && !session.getState().saving,
     );
 
-    const gone = before.filter(path => !files.has(path));
-    expect(gone.length).toBeGreaterThan(0);
-    const tracked = dataLayer.removeTracked.mock.calls.flatMap(([req]: any) => req.filePaths);
-    for (const path of gone) expect(tracked).toContain(path);
-    const untracked = [
-      ...dataLayer.removeFiles.mock.calls,
-      ...dataLayer.discardFiles.mock.calls,
-    ].flatMap(([req]: any) => req.filePaths);
-    for (const path of before) expect(untracked).not.toContain(path);
+    expect(chunkFiles().length).toBeGreaterThan(before.length);
+    for (const path of before) expect(files.has(path)).toBe(true);
     session.dispose();
   });
 

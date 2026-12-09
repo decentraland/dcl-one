@@ -304,7 +304,11 @@ toggle is shown and honoured only in non-production builds. A change reloads the
 - **Limits:** heights stay between 0 and the scene's height limit, `log2(parcels + 1) × 20` m.
   With the edge lock on, the scene's outer border stays at 0 so the terrain meets its
   neighbours; borders between the scene's own parcels are free.
-- Chunk files that no component points to are deleted once per editor load. A WS host's undo
+- A save never deletes the model files it replaces, because an undo step may point back at
+  them. The host joins a commit's file changes and its scene changes into one undo step only
+  when the scene changes arrive within 100 ms of the last file change. A deletion sent with
+  the save could land in a step of its own, and one undo would then show a deleted model.
+  Chunk files that no component points to are deleted once per editor load. A WS host's undo
   history outlives the editor, so there this runs only while that history is empty.
 - **Stroke and save:** the brush interpolates between pointer samples, so a fast drag leaves
   no gaps. Previews are baked by the worker one request at a time, for the parcels changed
