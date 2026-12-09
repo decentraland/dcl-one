@@ -18,11 +18,21 @@ A start no longer repeats a catalogue mirror's pass that completed within its in
 
 **Series.** A deferred run counts as a successful pass. `dcl_job_runs_total{worker, outcome="success"}` gains one for it, and `dcl_job_duration_seconds{worker}` gets a near-zero sample (one statement). The mirrors' duration histogram therefore mixes passes with deferred runs: read pass durations from the `place catalogue mirrored from upstream` line (and its worlds and events counterparts), and count deferrals from the `mirror pass deferred` info line, which carries `mirror` and `wait_s`. A deferred run also sets `dcl_job_last_success_timestamp_seconds{worker}` to its time: for a mirror that gauge says the job ran, not that the copy is fresh. The copy's freshness is `/api/status`'s `mirrors[].lag`, from `last_complete_pass_at`.
 
-**To measure after the deploy:**
+**After the deploy,** on the development deployment, 2026-12-09 (up at 11:42Z):
 
-- the places mirror's upsert in `pg_stat_statements`: about 263 calls per hour of wall time, from the hourly pass alone, with no step at a deploy. Read it per hour, not per deploy, or the hourly pass looks like a regression;
-- `PRUNE` and `RECLAIM_LOCAL`: under 50 buffers a call;
-- one `mirror pass deferred` line per mirror after each deploy that lands within the interval.
+- Both indexes were valid and ready by 11:42Z. They were built concurrently after the migrate transaction.
+- The deploy ran no pass. Each mirror logged one `mirror pass deferred` line: places with `wait_s` 2,230, events 2,166 and worlds 2,172. `explore.place` took 3 updates instead of a 26k-row rewrite. Each mirror's next pass started at the time its line named, between 12:18:30 and 12:19:33.
+- In `pg_stat_statements` from 11:43Z to 12:30Z, a window with one places pass:
+  - the upsert ran 263 calls, at 6,840 buffers and 50 ms a call;
+  - `PRUNE` ran 9 calls at 6.3 buffers a call;
+  - `RECLAIM_LOCAL` ran 5 calls at 1 buffer a call.
+
+  Before the deploy, those two averaged 12,956 and 13,490 buffers a call.
+- The read-only forms, measured as counts:
+  - `PRUNE` read 3 buffers at 11:42Z, by bitmap scan of `place_source_fetched_idx`. At 11:28Z it read 16,757 by sequential scan.
+  - `RECLAIM_LOCAL` read 1 buffer at 11:42Z, by index-only scan of `place_local_upstream_idx`. At 11:28Z it read 16,732.
+
+Read the upsert per hour, not per deploy, or the hourly pass looks like a regression.
 
 ## Shared failures of cached reads (2026-12-07)
 
