@@ -2266,3 +2266,61 @@ async fn scene_screens_belong_to_one_deployment_and_are_bounded() {
         vec![screen(7, "c")]
     );
 }
+
+#[tokio::test]
+async fn scene_screens_take_a_write_from_an_admin_while_the_grant_is_active() {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        eprintln!("GUARDED scene screens admin write: CATALYST_TEST_DATABASE_URL unset");
+        return;
+    };
+    let mut state = comms_state(pool.clone(), Settings::for_tests());
+    state.scenes = Arc::new(ToolkitScenes);
+    state.policy = Arc::new(ActorPolicy {
+        pool: Some(pool.clone()),
+        unavailable: false,
+        protected: BTreeSet::new(),
+    });
+    let app = super::super::router(Arc::new(state));
+    let scene = metadata("MiXeD.dcl.eth", "SceneA", "0,0");
+    let other = metadata("MiXeD.dcl.eth", "SceneB", "1,1");
+    let path = "/scene-screens";
+    let admin_key = random_key();
+    let admin = json!({"admin": address_of(&admin_key)});
+    let screen = |src: &str| json!({"entity": 512, "src": src});
+
+    // A wallet with no grant is a visitor.
+    let (status, _) = call(&app, "PUT", path, &scene, screen("a.mp4"), &admin_key).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The owner grants it on SceneA: it writes there, and not on another scene of the world.
+    let (status, body) = call(&app, "POST", "/scene-admin", &scene, admin.clone(), KEY).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, _) = call(&app, "PUT", path, &scene, screen("a.mp4"), &admin_key).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(&app, "PUT", path, &other, screen("a.mp4"), &admin_key).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(&app, "GET", path, &scene, json!({}), OUTSIDER_KEY)
+            .await
+            .1,
+        json!({"screens": [screen("a.mp4")]})
+    );
+    assert_eq!(
+        call(&app, "GET", path, &other, json!({}), OUTSIDER_KEY)
+            .await
+            .1,
+        json!({"screens": []})
+    );
+
+    // Once the grant is removed the wallet writes no more; what it set stays.
+    let (status, body) = call(&app, "DELETE", "/scene-admin", &scene, admin, KEY).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, _) = call(&app, "PUT", path, &scene, screen("b.mp4"), &admin_key).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(&app, "GET", path, &scene, json!({}), OUTSIDER_KEY)
+            .await
+            .1,
+        json!({"screens": [screen("a.mp4")]})
+    );
+}
