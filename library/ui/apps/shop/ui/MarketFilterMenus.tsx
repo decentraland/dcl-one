@@ -133,7 +133,15 @@ export function LandFilterMenu({
       <section className={styles.section} role="radiogroup" aria-label="Status">
         <span className={styles.label}>Status</span>
         {LAND_STATUSES.map((s) => (
-          <button key={s.id} type="button" role="radio" aria-checked={filters.status === s.id} className={styles.choice} onClick={() => onChange({ status: s.id })}>
+          <button
+            key={s.id}
+            type="button"
+            role="radio"
+            aria-checked={filters.status === s.id}
+            className={styles.choice}
+            // a status with no price section drops the price bounds, so going back to one does not reapply them
+            onClick={() => onChange(s.id === 'rent' || s.id === 'unlisted' ? { status: s.id, minPrice: '', maxPrice: '' } : { status: s.id })}
+          >
             <span className={styles.radio} aria-hidden="true" />
             {s.label}
           </button>
@@ -221,6 +229,7 @@ function RangeField({
   steps,
   top,
   ends,
+  valueText,
   onChange
 }: {
   min: string
@@ -235,6 +244,8 @@ function RangeField({
   /** The slider's top amount, which stands for no maximum. */
   top: number
   ends: [ReactNode, ReactNode]
+  /** What a screen reader hears for a handle's amount ("2,500 MANA", "8 parcels"). */
+  valueText: (amount: number) => string
   onChange: (min: string, max: string) => void
 }): React.JSX.Element {
   const [lo, setLo] = useState(min)
@@ -277,6 +288,7 @@ function RangeField({
           max={steps}
           value={loPos}
           aria-label={`${label} minimum slider`}
+          aria-valuetext={amountOf(lo) == null ? 'No minimum' : valueText(Number(lo))}
           onChange={(e) => {
             const pos = Math.min(Number(e.target.value), hiPos)
             // meeting the maximum takes its exact amount: its step would round a typed 2,400.5 onto 2,500
@@ -292,6 +304,7 @@ function RangeField({
           max={steps}
           value={hiPos}
           aria-label={`${label} maximum slider`}
+          aria-valuetext={amountOf(hi) == null ? 'No maximum' : valueText(Number(hi))}
           onChange={(e) => {
             const pos = Math.max(Number(e.target.value), loPos)
             // meeting the minimum takes its exact amount, as above
@@ -321,6 +334,7 @@ function ManaRange({ min, max, onChange }: { min: string; max: string; onChange:
       toAmount={landSliderPosToPrice}
       steps={LAND_PRICE_SLIDER_STEPS}
       top={LAND_PRICE_SLIDER_MAX}
+      valueText={(amount) => `${amount.toLocaleString('en-US')} MANA`}
       ends={[
         <>
           <ShopManaMark size={12} network="ethereum" />0
@@ -359,7 +373,21 @@ function LadderRange({
     return i < 0 ? steps : i + 1
   }
   const toAmount = (pos: number): number => (pos <= 0 ? 0 : (ladder[Math.min(pos, steps) - 1] ?? ladder[steps - 1]!))
-  return <RangeField min={min} max={max} what={what} decimal={false} toPos={toPos} toAmount={toAmount} steps={steps} top={ladder[steps - 1]!} ends={ends} onChange={onChange} />
+  return (
+    <RangeField
+      min={min}
+      max={max}
+      what={what}
+      decimal={false}
+      toPos={toPos}
+      toAmount={toAmount}
+      steps={steps}
+      top={ladder[steps - 1]!}
+      ends={ends}
+      valueText={(amount) => `${amount.toLocaleString('en-US')} ${amount === 1 ? 'parcel' : 'parcels'}`}
+      onChange={onChange}
+    />
+  )
 }
 
 /** Near a plaza's distance, in parcels: a two-handle slider over 1 to 10, applied on release. */
@@ -376,8 +404,8 @@ function PlazaDistance({ min, max, onChange }: { min: number; max: number; onCha
     <div className={styles.price} role="group" aria-label="Distance from a plaza (parcels)">
       <span className={styles.distance}>Distance from a plaza (parcels)</span>
       <div className={styles.track} style={{ '--lo': `${((lo - PLAZA_DISTANCE_MIN) / span) * 100}%`, '--hi': `${((hi - PLAZA_DISTANCE_MIN) / span) * 100}%` } as React.CSSProperties}>
-        <input type="range" className={styles.thumb} min={PLAZA_DISTANCE_MIN} max={PLAZA_DISTANCE_MAX} value={lo} aria-label="Minimum distance from a plaza" onChange={(e) => setLo(Math.min(Number(e.target.value), hi))} onPointerUp={commit} onKeyUp={commit} />
-        <input type="range" className={styles.thumb} min={PLAZA_DISTANCE_MIN} max={PLAZA_DISTANCE_MAX} value={hi} aria-label="Maximum distance from a plaza" onChange={(e) => setHi(Math.max(Number(e.target.value), lo))} onPointerUp={commit} onKeyUp={commit} />
+        <input type="range" className={styles.thumb} min={PLAZA_DISTANCE_MIN} max={PLAZA_DISTANCE_MAX} value={lo} aria-label="Minimum distance from a plaza" aria-valuetext={`${lo} ${lo === 1 ? 'parcel' : 'parcels'}`} onChange={(e) => setLo(Math.min(Number(e.target.value), hi))} onPointerUp={commit} onKeyUp={commit} />
+        <input type="range" className={styles.thumb} min={PLAZA_DISTANCE_MIN} max={PLAZA_DISTANCE_MAX} value={hi} aria-label="Maximum distance from a plaza" aria-valuetext={`${hi} ${hi === 1 ? 'parcel' : 'parcels'}`} onChange={(e) => setHi(Math.max(Number(e.target.value), lo))} onPointerUp={commit} onKeyUp={commit} />
       </div>
       <div className={styles.ends}>
         <span>{lo}</span>

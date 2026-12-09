@@ -181,6 +181,7 @@ describe('in-world shop lands', () => {
     expect(within(menu).queryByText('Rarity')).toBeNull()
     expect(within(menu).getByRole('radio', { name: 'On Sale' })).toHaveAttribute('aria-checked', 'true')
 
+    expect(lastAsk().get('sortBy')).toBe('recently_listed')
     await userEvent.click(within(menu).getByRole('checkbox', { name: 'Estates' }))
     await waitFor(() => expect(lastAsk().get('category')).toBe('estate'))
     expect(lastAsk().get('isLand')).toBeNull()
@@ -203,11 +204,22 @@ describe('in-world shop lands', () => {
     expect(within(menu).queryByRole('textbox', { name: 'Minimum price' })).toBeNull()
     await waitFor(() => expect(lastAsk().get('isOnRent')).toBe('true'))
     expect(lastAsk().get('minPrice')).toBeNull()
+    // each status's own first order, as the web browse's
+    expect(lastAsk().get('sortBy')).toBe('rental_listing_date')
+    // the hidden price is dropped, not kept for later: back on On Sale it is not reapplied
+    // (that page is the one read before the minimum was typed, answered from the cache: no new read to inspect)
+    await userEvent.click(within(menu).getByRole('radio', { name: 'On Sale' }))
+    expect(within(menu).getByRole('textbox', { name: 'Minimum price' })).toHaveValue('')
+    const asks = (): URLSearchParams[] => f.mock.calls.map(([input]) => new URL(String(input instanceof Request ? input.url : input), location.href)).filter((u) => u.pathname.endsWith('/v1/nfts')).map((u) => u.searchParams)
+    const before = asks().length
     // Not for Sale has no price at all either, and asks for LAND with no open order
     await userEvent.click(within(menu).getByRole('radio', { name: 'Not for Sale' }))
     expect(within(menu).queryByRole('textbox', { name: 'Minimum price' })).toBeNull()
     await waitFor(() => expect(lastAsk().get('isOnSale')).toBe('false'))
     expect(lastAsk().get('minPrice')).toBeNull()
+    expect(lastAsk().get('sortBy')).toBe('newest')
+    // no read since On Sale carried the dropped minimum
+    expect(asks().slice(before).some((q) => q.get('minPrice') != null)).toBe(false)
 
     // Parcels alone have no estate size to pick
     expect(within(menu).getByText('Estate size (parcels)')).toBeInTheDocument()
@@ -396,6 +408,12 @@ describe('in-world shop lands', () => {
     const unpriced = (await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })).closest('[data-rarity]') as HTMLElement
     expect(unpriced.querySelector('[data-network]')).toBeNull()
     expect(within(unpriced).queryByText('12,500')).toBeNull()
+    // one with no open sale order is only viewed on the web Shop, not bought there
+    await userEvent.click(screen.getByRole('button', { name: 'Parcel 23,-14' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('This LAND opens on its page in the web Shop.')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/LAND purchases require MANA/)).toBeNull()
+    await userEvent.click(within(dialog).getByRole('button', { name: /cancel/i }))
     const onPolygon = screen.getByText('Parcel 1,2').closest('[data-rarity]') as HTMLElement
     expect(within(onPolygon).getByText('3,000')).toBeInTheDocument()
     expect(onPolygon.querySelector('[data-network]')?.getAttribute('data-network')).toBe('polygon')

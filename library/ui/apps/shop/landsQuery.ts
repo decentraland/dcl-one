@@ -2,7 +2,7 @@
 // (shop/land/api, recently listed first), a page at a time. Each is bought on its page on the web Shop, in MANA.
 
 import { keepPreviousData, queryOptions, useQuery } from '@tanstack/react-query'
-import { DEFAULT_LAND_FILTERS, fetchLandNfts, LAND_PAGE_SIZE, landData, type LandFilters } from '@shop/land/api'
+import { DEFAULT_LAND_FILTERS, fetchLandNfts, LAND_PAGE_SIZE, landData, landSortsFor, type LandFilters } from '@shop/land/api'
 import { parseManaWei, type ManaWei } from '@shop/model/money'
 import { shopClient } from '@shop-host'
 import { nodeMapImage } from '../../../web-core/thumbnail'
@@ -55,8 +55,11 @@ const landQueries = {
       queryFn: async ({ signal }): Promise<{ lands: ShopLand[]; total: number }> => {
         // No price bound for rentals: the index's bounds read the sale order, not the daily rate (the popover offers none).
         const priced = filters.status === 'rent' ? { ...filters, minPrice: '', maxPrice: '' } : filters
+        // each status's own first order, as the web Shop's browse picks it: the rentals by their listing date, LAND not
+        // for sale (and all of it) newest first
+        const sort = landSortsFor(filters.status)[0] ?? DEFAULT_LAND_FILTERS.sort
         const { results, total } = await fetchLandNfts(
-          { ...DEFAULT_LAND_FILTERS, ...priced, search, page: page + 1 },
+          { ...DEFAULT_LAND_FILTERS, ...priced, sort, search, page: page + 1 },
           { client: shopClient(), signal }
         )
         const lands = results.flatMap((r): ShopLand[] => {

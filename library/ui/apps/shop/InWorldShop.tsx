@@ -323,7 +323,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const lands = useLands(landsPage, shop.open && section === 'lands' && marketplaceFlag, filters.search, landFilters)
   useEffect(() => {
     if (landsScroller.current) landsScroller.current.scrollTop = 0
-  }, [landsPage])
+  }, [landsPage, landFilters])
   // A page past the end (its LAND sold since the pager was drawn) goes back to the last one there is, once its own answer
   // says how many are left, before it paints; the other pages are read again, as RESALE NAME's are.
   const landsTotal = lands.isPlaceholderData ? undefined : lands.data?.total
@@ -391,7 +391,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [resalePicked, resaleShown, resales.data, resales.isPlaceholderData])
   useEffect(() => {
     if (resaleScroller.current) resaleScroller.current.scrollTop = 0
-  }, [resalePage])
+  }, [resalePage, nameFilters])
   // Another page, tab or section of the Shop leaves the pick behind (and its nametag with it).
   useEffect(() => {
     setResalePicked(null)
@@ -926,7 +926,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const openLand = (land: ShopLand): Promise<void> =>
     openWebShop(webTokenUrl(land.contract, land.tokenId), 'Shop', undefined, {
       title: 'You’ll Be Redirected to Your Browser',
-      body: 'LAND purchases require MANA and can only be completed in the web Shop.'
+      // LAND with no open sale order (listed For Rent, not for sale) is only viewed there
+      body: land.priceWei != null ? 'LAND purchases require MANA and can only be completed in the web Shop.' : 'This LAND opens on its page in the web Shop.'
     })
   // A NAME on resale is bought on its page on the web Marketplace.
   const openNameResale = (resale: NameResale): void => void openWebShop(webTokenUrl(resale.contract, resale.tokenId), 'Marketplace')

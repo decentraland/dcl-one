@@ -442,10 +442,14 @@ describe('the in-world Shop’s Names', () => {
     const menu = screen.getByRole('dialog', { name: 'Filters' })
     expect(within(menu).getByRole('checkbox', { name: 'On Sale' })).toHaveAttribute('aria-checked', 'true')
     expect(within(menu).queryByText('Rarity')).toBeNull()
+    // the sliders read out amounts, not their step positions
+    expect(within(menu).getByRole('slider', { name: 'Price minimum slider' })).toHaveAttribute('aria-valuetext', 'No minimum')
+    expect(within(menu).getByRole('slider', { name: 'Price maximum slider' })).toHaveAttribute('aria-valuetext', 'No maximum')
 
     await userEvent.type(within(menu).getByRole('textbox', { name: 'Maximum price' }), '300{Enter}')
     await waitFor(() => expect(last().get('maxPrice')).toBe('300'))
     expect(last().get('skip')).toBe('0')
+    expect(within(menu).getByRole('slider', { name: 'Price maximum slider' })).toHaveAttribute('aria-valuetext', '300 MANA')
     // a typed minimum past the maximum clears the maximum
     await userEvent.type(within(menu).getByRole('textbox', { name: 'Minimum price' }), '500{Enter}')
     await waitFor(() => expect(last().get('minPrice')).toBe('500'))
