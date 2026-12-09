@@ -1381,10 +1381,14 @@ async fn a_busy_store_lock_ends_the_cleanup_run() {
     }
 
     deploy.commit().await.unwrap();
-    assert_eq!(
-        cleanup_expired(&pool, &storage, &limits).await.unwrap(),
-        ids.len()
-    );
+    // A hold stops unlinking after `UNLINK_HOLD`: on a slow disk later runs finish the rest.
+    let (mut cleaned, mut runs) = (0, 0);
+    while cleaned < ids.len() {
+        assert!(runs < ids.len(), "each run settles at least one upload");
+        cleaned += cleanup_expired(&pool, &storage, &limits).await.unwrap();
+        runs += 1;
+    }
+    assert_eq!(cleaned, ids.len());
     assert_eq!(pending_among(&pool, &ids).await, 0);
     use crate::series::*;
     let rendered = recorder.handle().render();
@@ -1402,7 +1406,7 @@ async fn a_busy_store_lock_ends_the_cleanup_run() {
             PARTIAL_CLEANUP_RUNS.descriptor.name,
             &[("outcome", "success")]
         ),
-        Some(1.0)
+        Some(runs as f64)
     );
     assert_eq!(
         sample(

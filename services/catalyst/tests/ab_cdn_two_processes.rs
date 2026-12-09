@@ -6,7 +6,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -169,6 +168,7 @@ struct Node {
     /// Killed on drop.
     _child: Child,
     url: String,
+    log: PathBuf,
 }
 
 impl Node {
@@ -228,9 +228,10 @@ fn serve_command(
         .env("TEMP", &home)
         .env("TMP", &home)
         .env("TMPDIR", &home)
-        .kill_on_drop(true)
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(home.join("serve.log")).unwrap());
+        .env("RUST_LOG", "info")
+        .kill_on_drop(true);
+    let log = std::fs::File::create(home.join("serve.log")).unwrap();
+    cmd.stdout(log.try_clone().unwrap()).stderr(log);
     (cmd, home, port)
 }
 
@@ -247,15 +248,21 @@ async fn start(
     cmd.env(catalyst::explore::api::LOOPBACK_UPSTREAMS_ENV, "true");
     let mut child = cmd.spawn().unwrap();
     let url = format!("http://127.0.0.1:{port}");
+    let log = home.join("serve.log");
+    // Another process may take the picked port first: only this one's listening line counts.
+    let listening = format!("127.0.0.1:{port}");
     let probe = client();
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             assert!(
                 child.try_wait().unwrap().is_none(),
                 "serve {name} exited during startup: {}",
-                tail(&home.join("serve.log"))
+                tail(&log)
             );
-            if let Ok(resp) = probe.get(format!("{url}/health")).send().await
+            let own = std::fs::read_to_string(&log)
+                .is_ok_and(|text| text.contains("catalyst listening") && text.contains(&listening));
+            if own
+                && let Ok(resp) = probe.get(format!("{url}/health")).send().await
                 && resp.status() == StatusCode::OK
             {
                 return;
@@ -265,7 +272,11 @@ async fn start(
     })
     .await
     .expect("serve did not become healthy");
-    Node { _child: child, url }
+    Node {
+        _child: child,
+        url,
+        log,
+    }
 }
 
 /// Two serve processes over one database and one mount.
@@ -705,7 +716,15 @@ async fn concurrent_cold_requests_on_both_processes_publish_once() {
         node.get(&key)
     });
     for (status, _, got) in futures::future::join_all(requests).await {
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}\nupstream asked {} times\na: {}\nb: {}",
+            String::from_utf8_lossy(&got),
+            f.upstream.hits(&key),
+            tail(&f.a.log),
+            tail(&f.b.log),
+        );
         assert!(got == body, "every request gets the bytes");
     }
     f.wait_published(&key, &body).await;
