@@ -9813,6 +9813,10 @@
           "kind": "directory"
         },
         {
+          "name": "Footer",
+          "kind": "directory"
+        },
+        {
           "name": "FriendCTA",
           "kind": "directory"
         },
@@ -10928,6 +10932,23 @@
         },
         {
           "name": "FieldLabel.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/Footer",
+      "entries": [
+        {
+          "name": "Footer.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "Footer.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Footer.tsx",
           "kind": "regular"
         }
       ]
@@ -19934,11 +19955,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.module.css",
-      "sha256": "296a540e3432c168ac994f9437857bd038a61bc64bfdee79ae64f6022e2455b6"
+      "sha256": "9a0556e744420ed9f78966b6993e9a9948bd8c7471b44fa33cae3dca5767001d"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "sha256": "96272fb88771a373565af1f7818d5c8cb9fce918acf31bc5133d39436905e2af"
+      "sha256": "42f686f6488bf5ec12df1d454ee236c89bae705e3bfd4eaf182c9f20f5bf1d2f"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
@@ -21053,6 +21074,14 @@
       "sha256": "be49aa0bb181350d299c9ef028baf9b28c87c1e1b5940b243bd456c5dbc1676b"
     },
     {
+      "path": "library/ui/components/Footer/Footer.module.css",
+      "sha256": "cc0a9cc7fa8b99eaa461db572fd97a9c95a0b10a1e83ecfb974ccb3063ad97a8"
+    },
+    {
+      "path": "library/ui/components/Footer/Footer.tsx",
+      "sha256": "3593270876447d6b54240660b890a1b14b866382bd85f09bec69bb0c66c26277"
+    },
+    {
       "path": "library/ui/components/FriendCTA/FriendCTA.module.css",
       "sha256": "0948ef69c581ee0d1b87f1221c551de975a1ee27c7dda28e839c3b738a4f5f86"
     },
@@ -21758,7 +21787,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "5081c16991a4cf656028e82c300aa3e8242dabbdbe565a3ca20593bf2de47342"
+      "sha256": "6bfa1247ab0861a830c4bc03701adbd73996e233ca961baae45b90ea76190395"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -69294,32 +69323,32 @@
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "to": "library/ui/components/AppChrome/chrome-nav.ts",
+      "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "to": "library/ui/components/AppChrome/chrome-nav.ts",
+      "to": "library/ui/components/Button/Button.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "to": "library/ui/components/AppChrome/chrome-nav.ts",
+      "to": "library/ui/components/Button/Button.tsx",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/components/Footer/Footer.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/components/Footer/Footer.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/components/Footer/Footer.tsx",
       "kind": "test:runtime"
     },
     {
@@ -79298,6 +79327,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/Footer/Footer.tsx",
+      "to": "library/ui/components/AppChrome/chrome-nav.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Footer/Footer.tsx",
+      "to": "library/ui/components/AppChrome/chrome-nav.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Footer/Footer.tsx",
+      "to": "library/ui/components/AppChrome/chrome-nav.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Footer/Footer.tsx",
+      "to": "library/ui/components/Footer/Footer.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Footer/Footer.tsx",
+      "to": "library/ui/components/Footer/Footer.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Footer/Footer.tsx",
+      "to": "library/ui/components/Footer/Footer.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/FriendCTA/FriendCTA.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -82895,6 +82954,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/FieldLabel/FieldLabel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Footer/Footer.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Footer/Footer.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Footer/Footer.tsx",
       "kind": "test:runtime"
     },
     {
@@ -89695,6 +89769,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/FieldLabel/FieldLabel.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/Footer/Footer.tsx",
       "kind": "type"
     },
     {
