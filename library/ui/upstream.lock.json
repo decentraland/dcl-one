@@ -2656,7 +2656,10 @@
         },
         "library/ui/figma/src/contract/library-paths.test.ts": {
           "sha256": "d68bd7d7243d5199e0f27bebc8d0c851d377cdc0b83a0a39121fb040b296ff55",
-          "fds": null
+          "fds": null,
+          "deviation": [
+            "contract-posix-paths"
+          ]
         },
         "library/ui/figma/src/contract/library.ts": {
           "sha256": "388c9b109a6139119c991f6f62b6e21cd21341fc3ac316df3ab7c6038549f75e",
@@ -2666,7 +2669,8 @@
           },
           "deviation": [
             "resolver-contract",
-            "resolver-followups"
+            "resolver-followups",
+            "contract-posix-paths"
           ]
         },
         "library/ui/figma/src/contract/manifest-refresh.test.ts": {
@@ -2728,7 +2732,8 @@
           "deviation": [
             "name-identity",
             "skill-kit-followups",
-            "resolver-followups"
+            "resolver-followups",
+            "contract-posix-paths"
           ]
         },
         "library/ui/figma/src/contract/resolve.test.ts": {
@@ -2759,7 +2764,8 @@
             "accepted-limits",
             "skill-kit-followups",
             "resolver-followups",
-            "mapping-manifest"
+            "mapping-manifest",
+            "contract-posix-paths"
           ]
         },
         "library/ui/figma/src/contract/test-fixtures.ts": {
@@ -2778,7 +2784,8 @@
           },
           "deviation": [
             "predates",
-            "resolver-contract"
+            "resolver-contract",
+            "contract-posix-paths"
           ]
         },
         "library/ui/figma/src/figma/client.test.ts": {
@@ -4522,6 +4529,7 @@
         "cli-exit-flush": "The CLI exits only after stdout and stderr have flushed: process.exit dropped what a pipe had not taken yet, so port verify read the check-mappings report cut at the 64 KiB pipe buffer and failed. A test reads the library's own mapping report, which is longer than that buffer, through a pipe.",
         "component-install-integrity": "Install components through the verified-cache transaction and check emitted output provenance, complete input identities, CSS Modules exports and internal registry lifecycle.",
         "consumer-skill": "dcl-one owns the consumer skill and the agent kit (owner decision). The skill leads a contributor from a Figma link to library code with the CLI first and the MCP optional, both with --mapping-only: preflight, read the design without persisting the link or key, resolve each instance, follow each diagnostic's action, stop and report a missing mapping to the contributor with name, code, variant properties, library version and capture revision, compose per docs/ui-standards.md, repeat limits, and report the screenshot comparison as non-blocking and relative to the pinned capture. The kit installs the skill into the repository root (committed, checked in CI); the .agents/skills link is opt-in, an existing entry that is not the kit's link is a conflict refused before any write (--force replaces only a foreign symlink, never a directory), check reports agents-link-mismatch, and a repeated install leaves matching skills untouched. Review follow-up: check reports agents-link-mismatch only when an install asked for the link (recorded as agentsLink in the manifest), so a consumer-owned .agents/skills never fails it; the link is compared by resolved path, and an .agents that is a symlink or a file is a conflict. The skill reports any failure in one Unresolved component form filled from context, names the result fields under resolved, uses component set ids, and points at the mappings for the supported set.",
+        "contract-posix-paths": "The contract modules report every path relative to the library root through relativeToLibrary, which reuses the guard module's toPosix, so check-mappings, resolve and their diagnostics give POSIX paths on Windows too (#4112). library-paths.test.ts covers it with path.win32.",
         "dcl-one-only": "Files with no counterpart in figma-design-system at the code base: this tree's own tooling (key guard, LFS prefetch, lock digests, port verification, fetch-source, check-build), its orphan ledger, its allowlists, the synthetic test capture and the tests built on it.",
         "evidence-removed": "The guard no longer knows the removed Review evidence: the references, renders and fidelity aggregates, owned paths and image rules are gone, and the whole of review/public/dcl-ui-review is a guarded directory with no owned file, so any file planted there (a PNG in references/, renders/, icons/ or at its root) is unowned and rejected. capture-retry.mjs (the staged renders/fidelity publisher) is removed and capture-browser.mjs defines its own CaptureTimeout. Comments that described comparison renders and fidelity metrics are reworded.",
         "foundation-review": "Foundation review hardening regenerates source.json from the verified capture and committed generator identities while preserving the owner bindings. An uncommitted generator or edited provenance template fails before publication.",
