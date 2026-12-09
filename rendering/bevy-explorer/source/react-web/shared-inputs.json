@@ -20999,11 +20999,11 @@
     },
     {
       "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "sha256": "4e56885bb1f77d9a4cf9a97f78d7aaba41d57d06e32ae837c18be90a74d19455"
+      "sha256": "43bd7bdf5c0be66f136bf01654269bc23f86153f6cb1ae0c07a3a196644f7be9"
     },
     {
       "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "sha256": "d9455eefee9e1e1501d8c0c42934dcb9b6619b3a17b6245cfb039d3509cd8409"
+      "sha256": "0caa41eaa29131d00e88effb67390898722ab2f470123f5f13b81b2a284f44d8"
     },
     {
       "path": "library/ui/components/ResultsBlogEntry/highlight.ts",
@@ -79783,6 +79783,21 @@
     {
       "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
       "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/text-styles.ts",
       "kind": "test:runtime"
     },
     {
