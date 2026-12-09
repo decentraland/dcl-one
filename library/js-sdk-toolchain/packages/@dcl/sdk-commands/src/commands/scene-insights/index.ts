@@ -221,6 +221,16 @@ async function readSceneJson(options: Options): Promise<{ world?: string; base?:
 }
 
 /**
+ * The scene.json of --dir, or of the current directory when it has one; undefined when neither
+ * applies. A project that is there but invalid still fails, with its own error.
+ */
+async function readProjectSceneJson(options: Options): Promise<{ world?: string; base?: string } | undefined> {
+  const inProject = await options.components.fs.fileExists(resolve(process.cwd(), 'scene.json'))
+  if (!options.args['--dir'] && !inProject) return undefined
+  return readSceneJson(options)
+}
+
+/**
  * Resolves the scene from --world/--position, falling back to scene.json. A --world without
  * --position takes the scene.json base parcel only when that project is the same World.
  */
@@ -228,11 +238,21 @@ async function resolveTarget(options: Options): Promise<SceneTarget> {
   const worldArg = options.args['--world']
   const positionArg = options.args['--position']
   if (positionArg) {
-    return buildSceneTarget(worldArg ? normalizeWorldName(worldArg) : undefined, normalizeParcel(positionArg))
+    const parcel = normalizeParcel(positionArg)
+    if (!worldArg) {
+      // only a hint: a broken project must not stop reading a Genesis City parcel
+      const project = await readProjectSceneJson(options).catch(() => undefined)
+      if (project?.world) {
+        options.components.logger.warn(
+          `Reading Genesis City ${parcel}; add --world ${project.world} to read this project's World`
+        )
+      }
+    }
+    return buildSceneTarget(worldArg ? normalizeWorldName(worldArg) : undefined, parcel)
   }
   if (worldArg) {
     const world = normalizeWorldName(worldArg)
-    const project = await readSceneJson(options).catch(() => undefined)
+    const project = await readProjectSceneJson(options)
     return buildSceneTarget(world, project?.world === world ? project.base : undefined)
   }
   const { world, base } = await readSceneJson(options)

@@ -257,9 +257,14 @@ export function createInsightsClient(
       let serverRetryMs: number | undefined
       let streamError: string | undefined
 
+      // Replayed lines all carry the stream's start position, so a different id marks the first
+      // live line. Until one arrives the replay may be incomplete, and a reconnect asks for it
+      // again (`seen` drops what was already shown) rather than resuming past it.
+      const replaying = !lastEventId && !!lines
+      let replayId: string | undefined
+
       try {
-        // a resumed stream continues after its last event, so only the first connection replays
-        const filters = { level, q: query, limit: lastEventId ? undefined : lines || undefined }
+        const filters = { level, q: query, limit: replaying ? lines : undefined }
         const response = await fetch.fetch(urlFor(pathname, filters), {
           headers: {
             ...session.sign('GET', pathname, METADATA),
@@ -289,7 +294,11 @@ export function createInsightsClient(
               }
               streamError = stripControlCharacters(streamError)
             } else if (event.event === 'log') {
-              if (event.id) lastEventId = event.id
+              if (event.id && replaying && (replayId === undefined || replayId === event.id)) {
+                replayId = event.id
+              } else if (event.id) {
+                lastEventId = event.id
+              }
               // skipped rather than thrown: a throw here reads as a dropped connection and resumes at the same line
               let entry: unknown
               try {

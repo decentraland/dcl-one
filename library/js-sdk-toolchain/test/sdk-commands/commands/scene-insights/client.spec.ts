@@ -316,7 +316,14 @@ describe('when using the insights client', () => {
 
       beforeEach(async () => {
         fetchMock
-          .mockResolvedValueOnce(sse(': connected\n\n', logFrame(logEntry('e1', 'one'), 'c1'), 'retry: 1\n\n'))
+          .mockResolvedValueOnce(
+            sse(
+              ': connected\n\n',
+              logFrame(logEntry('e0', 'zero'), 's0'),
+              logFrame(logEntry('e1', 'one'), 'c1'),
+              'retry: 1\n\n'
+            )
+          )
           .mockResolvedValueOnce(
             sse(
               logFrame(logEntry('e1', 'one'), 'c1'),
@@ -330,7 +337,7 @@ describe('when using the insights client', () => {
       })
 
       it('should deliver every line once, in order', () => {
-        expect(received).toEqual(['one', 'two'])
+        expect(received).toEqual(['zero', 'one', 'two'])
       })
 
       it('should stop asking for the replay once a live line gave a resume id', () => {
@@ -379,6 +386,35 @@ describe('when using the insights client', () => {
       })
 
       it('should show the replayed history once, then the live line', () => {
+        expect(received).toEqual(['one', 'two', 'three'])
+      })
+    })
+
+    describe('and the stream drops during a replay whose lines carry the start position', () => {
+      beforeEach(async () => {
+        fetchMock
+          .mockResolvedValueOnce(
+            sse(logFrame(logEntry('e1', 'one'), 's0'), logFrame(logEntry('e2', 'two'), 's0'), 'retry: 1\n\n')
+          )
+          .mockResolvedValueOnce(
+            sse(
+              logFrame(logEntry('e1', 'one'), 's1'),
+              logFrame(logEntry('e2', 'two'), 's1'),
+              logFrame(logEntry('e3', 'three'), 's1'),
+              'event: error\ndata: {"error":"access revoked"}\n\n'
+            )
+          )
+        await client.tail({ lines: 20, onLog: (entry) => received.push(entry.message) }).catch(() => undefined)
+      })
+
+      it('should ask for the replay again instead of resuming past it', () => {
+        expect(fetchMock.mock.calls.map((call) => [call[0], call[1].headers['Last-Event-ID']])).toEqual([
+          [`${BASE_URL}${SCENE_PATH}/logs?limit=20`, undefined],
+          [`${BASE_URL}${SCENE_PATH}/logs?limit=20`, undefined]
+        ])
+      })
+
+      it('should show every replayed line once', () => {
         expect(received).toEqual(['one', 'two', 'three'])
       })
     })
