@@ -91,7 +91,7 @@ describe('TextArrow', () => {
     const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
 
     it('should draw the arrow in the primary action colour and the label in Snow', () => {
-      expect(css).toMatch(/\.chevron \{[^}]*color: var\(--dcl-action-primary\);/)
+      expect(css).toMatch(/\.chevron \{[^}]*color: var\(--dcl-primary-primary\);/)
       expect(css).toMatch(/\.root \{[^}]*color: var\(--dcl-neutrals-snow\);/)
     })
 
