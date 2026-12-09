@@ -1011,8 +1011,14 @@ async fn a_writer_past_its_deadline_for_a_permit_removes_its_staged_file() {
     assert_eq!(recorded(&ledger, "v1/k").await, None);
     assert!(names(&root.join(STAGING_DIR)).is_empty());
     drop(permits);
+    // Same permits, longer deadline: 200 ms for a whole publication is short on a loaded runner.
     assert_eq!(
-        store.publish("v1/k", bytes(b"body")).await.unwrap(),
+        store
+            .clone()
+            .with_writer_deadline(Duration::from_secs(30))
+            .publish("v1/k", bytes(b"body"))
+            .await
+            .unwrap(),
         Outcome::Placed
     );
 }

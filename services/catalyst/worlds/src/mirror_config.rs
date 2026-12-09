@@ -20,6 +20,10 @@ pub struct MirrorSettings {
     pub limit: Option<usize>,
     /// Only these worlds (lowercased); empty means the whole catalogue.
     pub names: Vec<String>,
+    /// A further name filter for scheduled scene passes.
+    pub scheduled_names: Vec<String>,
+    /// Require an accessible upstream /about and unrestricted access before copying.
+    pub public_only: bool,
     /// This node's own origins: a source or a scene base URL that names one
     /// of them is a mirror loop.
     own_origins: Vec<String>,
@@ -42,6 +46,14 @@ fn origin_of(url: &url::Url) -> Option<String> {
 
 fn is_loopback_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1")
+}
+
+fn parse_names(names: &str) -> Vec<String> {
+    names
+        .split(',')
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 impl MirrorSettings {
@@ -72,6 +84,8 @@ impl MirrorSettings {
         )
         .context("WORLDS_CONTENT_MIRROR_* configuration")?;
         settings.scheduled = scheduled;
+        settings.scheduled_names = parse_names(&worlds.worlds_content_mirror_scheduled_names);
+        settings.public_only = worlds.worlds_content_mirror_public_only;
         settings.trust_upstream_grants = worlds.worlds_read_through_trust_upstream_grants;
         Ok(Some(settings))
     }
@@ -159,18 +173,15 @@ impl MirrorSettings {
         if interval.is_zero() {
             bail!("WORLDS_CONTENT_MIRROR_INTERVAL_SECS must be at least 1");
         }
-        let names: Vec<String> = names
-            .split(',')
-            .map(|n| n.trim().to_ascii_lowercase())
-            .filter(|n| !n.is_empty())
-            .collect();
         Ok(Self {
             source,
             interval,
             concurrency,
             blob_concurrency,
             limit: (limit > 0).then_some(limit),
-            names,
+            names: parse_names(names),
+            scheduled_names: Vec::new(),
+            public_only: false,
             own_origins,
             allow_private_source,
             trust_upstream_grants: false,

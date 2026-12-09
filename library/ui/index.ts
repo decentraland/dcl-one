@@ -230,8 +230,18 @@ export { SwapLabel } from './components/SwapLabel/SwapLabel'
 export type { SwapLabelProps } from './components/SwapLabel/SwapLabel'
 export { RarityTag } from './components/RarityTag/RarityTag'
 export type { RarityTagProps, RarityTagRarity } from './components/RarityTag/RarityTag'
+export { MarkAsFavorite } from './components/MarkAsFavorite/MarkAsFavorite'
+export type {
+  MarkAsFavoriteProps,
+  MarkAsFavoriteSize,
+  MarkAsFavoriteViewport
+} from './components/MarkAsFavorite/MarkAsFavorite'
 export { Tag } from './components/Tag/Tag'
 export type { TagProps, TagTone, TagVariant } from './components/Tag/Tag'
+export { TextArrow } from './components/TextArrow/TextArrow'
+export type { TextArrowProps } from './components/TextArrow/TextArrow'
+export { ToggleIconTextButton } from './components/ToggleIconTextButton/ToggleIconTextButton'
+export type { ToggleIconTextButtonProps } from './components/ToggleIconTextButton/ToggleIconTextButton'
 
 export { FriendCTA } from './components/FriendCTA/FriendCTA'
 export type {
