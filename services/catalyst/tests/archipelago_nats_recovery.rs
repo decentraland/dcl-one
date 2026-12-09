@@ -509,6 +509,8 @@ impl ControlledLivekit {
         let count = removals.clone();
         let fault = unknown.clone();
         let app = Router::new()
+            // Every asked room is hosted: listed, with no participant.
+            .route("/twirp/livekit.RoomService/ListRooms", post(|Json(body): Json<serde_json::Value>| async move { Json(serde_json::json!({"rooms":body["names"].as_array().into_iter().flatten().map(|name| serde_json::json!({"name":name,"sid":"RM_1"})).collect::<Vec<_>>()})) }))
             .route("/twirp/livekit.RoomService/GetParticipant", post(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({"code":"not_found","msg":"participant does not exist"}))) }))
             .route("/twirp/livekit.RoomService/RemoveParticipant", post(move || { let count = count.clone(); let fault = fault.clone(); async move {
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

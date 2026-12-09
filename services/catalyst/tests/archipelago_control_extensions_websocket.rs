@@ -575,6 +575,13 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
     let bus = Arc::new(BrokerBus::new(Some(broker.url()), "catalyst-comms"));
     use axum::{Json, Router, http::StatusCode, routing::post};
     let media = Router::new()
+        // Every asked room is hosted: listed, with no participant.
+        .route(
+            "/twirp/livekit.RoomService/ListRooms",
+            post(|Json(body): Json<serde_json::Value>| async move {
+                Json(serde_json::json!({"rooms":body["names"].as_array().into_iter().flatten().map(|name| serde_json::json!({"name":name,"sid":"RM_1"})).collect::<Vec<_>>()}))
+            }),
+        )
         .route(
             "/twirp/livekit.RoomService/GetParticipant",
             post(|| async {

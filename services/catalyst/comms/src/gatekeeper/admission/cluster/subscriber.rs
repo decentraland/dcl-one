@@ -78,6 +78,17 @@ impl GatewayError {
     }
 }
 
+/// A failed island occupant read, with the provider's error for logs.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct OccupantError(pub String);
+
+impl From<GatewayError> for OccupantError {
+    fn from(error: GatewayError) -> Self {
+        Self(error.to_string())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IslandOccupant {
     Absent,
@@ -137,14 +148,17 @@ pub trait ClusterGateway: Send + Sync {
         &self,
         room: &str,
         wallet: &str,
-    ) -> Result<IslandOccupant, GatewayError> {
-        self.holds_participant(room, wallet).await.map(|held| {
-            if held {
-                IslandOccupant::Unattributed
-            } else {
-                IslandOccupant::Absent
-            }
-        })
+    ) -> Result<IslandOccupant, OccupantError> {
+        self.holds_participant(room, wallet)
+            .await
+            .map(|held| {
+                if held {
+                    IslandOccupant::Unattributed
+                } else {
+                    IslandOccupant::Absent
+                }
+            })
+            .map_err(OccupantError::from)
     }
 }
 
@@ -1598,18 +1612,26 @@ impl ClusterSubscriber {
         wallet: &str,
         room: &str,
     ) -> Option<IslandOccupant> {
-        match self.gateway.island_occupant(room, wallet).await {
+        let occupant = self.gateway.island_occupant(room, wallet).await;
+        if let Some(authority) = &self.assignment_fence {
+            match &occupant {
+                Ok(_) => authority.selected_occupant_read(wallet),
+                Err(_) => authority.selected_occupant_failed(wallet),
+            }
+        }
+        match occupant {
             Ok(occupant @ (IslandOccupant::Absent | IslandOccupant::Session(_))) => Some(occupant),
             Ok(IslandOccupant::Unattributed) => {
                 crate::gatekeeper::admission::cluster::metrics::cluster_reannounce_suppressed();
                 None
             }
-            Err(_) => {
+            Err(error) => {
                 crate::gatekeeper::admission::cluster::metrics::cluster_reannounce_check_failed();
                 tracing::warn!(
                     %wallet,
                     %room,
                     reason = "gateway failure",
+                    %error,
                     "cannot safely recover a fenced island assignment"
                 );
                 None
@@ -1620,12 +1642,13 @@ impl ClusterSubscriber {
     async fn recovery_room_available(&self, wallet: &str, session: &str, room: &str) -> bool {
         let occupant = match self.gateway.island_occupant(room, wallet).await {
             Ok(occupant) => occupant,
-            Err(_) => {
+            Err(error) => {
                 crate::gatekeeper::admission::cluster::metrics::cluster_reannounce_check_failed();
                 tracing::warn!(
                     %wallet,
                     %room,
                     reason = "gateway failure",
+                    %error,
                     "cannot tell whether the wallet already holds its island; not re-announcing"
                 );
                 return false;

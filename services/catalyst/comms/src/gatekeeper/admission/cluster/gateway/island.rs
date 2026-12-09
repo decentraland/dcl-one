@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::gatekeeper::admission::cluster::fence::TokenFence;
 use crate::gatekeeper::admission::cluster::subscriber::{
-    GatewayError, IslandOccupant, is_session_key,
+    GatewayError, IslandOccupant, OccupantError, is_session_key,
 };
 use crate::gatekeeper::livekit::{
     AccessToken, ParticipantInfo, RoomServiceClient, build_adapter_url, join_grants,
@@ -139,15 +139,16 @@ fn mint_island_connection_string_inner(
     Ok(build_adapter_url(ws_url, &token))
 }
 
+/// An island room `ListRooms` does not list has nobody in it, so its wallet is `Absent`.
 pub async fn island_occupant(
     service: &RoomServiceClient<'_>,
     room: &str,
     wallet: &str,
-) -> Result<IslandOccupant, GatewayError> {
+) -> Result<IslandOccupant, OccupantError> {
     let participant = service
-        .get_participant(room, wallet)
+        .listed_participant(room, wallet)
         .await
-        .map_err(|_| GatewayError::new("cannot inspect island participant"))?;
+        .map_err(|error| OccupantError(error.to_string()))?;
     let Some(participant) = participant else {
         return Ok(IslandOccupant::Absent);
     };
@@ -409,6 +410,117 @@ mod tests {
                 },
                 "{invalid}"
             );
+        }
+    }
+
+    /// LiveKit with psrpc participant reads: `ListRooms` lists `listed` (`None`: it fails), and
+    /// `GetParticipant` answers `hosted` rooms, any other 503 `unavailable`.
+    async fn livekit(
+        listed: Option<&'static str>,
+        hosted: bool,
+    ) -> (
+        String,
+        std::sync::Arc<parking_lot::Mutex<Vec<&'static str>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::{Json, http::StatusCode, routing::post};
+        let calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (rooms, reads) = (calls.clone(), calls.clone());
+        let app = axum::Router::new()
+            .route(
+                "/twirp/livekit.RoomService/ListRooms",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    rooms.lock().push("ListRooms");
+                    async move {
+                        match listed {
+                            Some(room) => (
+                                StatusCode::OK,
+                                Json(if body["names"][0] == room {
+                                    serde_json::json!({"rooms":[{"name":room,"sid":"RM_1"}]})
+                                } else {
+                                    serde_json::json!({"rooms":[]})
+                                }),
+                            ),
+                            None => (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(serde_json::json!({"code":"internal"})),
+                            ),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/twirp/livekit.RoomService/GetParticipant",
+                post(move || {
+                    reads.lock().push("GetParticipant");
+                    async move {
+                        if hosted {
+                            (
+                                StatusCode::NOT_FOUND,
+                                Json(serde_json::json!({"code":"not_found","msg":"participant does not exist"})),
+                            )
+                        } else {
+                            (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                Json(serde_json::json!({"code":"unavailable","msg":"no response from servers"})),
+                            )
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, calls, server)
+    }
+
+    #[tokio::test]
+    async fn an_unlisted_island_room_is_absent_without_a_participant_read() {
+        let http = reqwest::Client::new();
+        let (url, calls, server) = livekit(Some("island-other"), false).await;
+        let service = RoomServiceClient::new(&http, &url, "key", "secret");
+        assert_eq!(
+            island_occupant(&service, "island-c1", WALLET)
+                .await
+                .unwrap(),
+            IslandOccupant::Absent
+        );
+        assert_eq!(*calls.lock(), vec!["ListRooms"]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_listed_island_room_is_read_and_its_failures_carry_the_livekit_error() {
+        let http = reqwest::Client::new();
+        let (url, calls, server) = livekit(Some("island-c1"), true).await;
+        let service = RoomServiceClient::new(&http, &url, "key", "secret");
+        assert_eq!(
+            island_occupant(&service, "island-c1", WALLET)
+                .await
+                .unwrap(),
+            IslandOccupant::Absent
+        );
+        assert_eq!(*calls.lock(), vec!["ListRooms", "GetParticipant"]);
+        server.abort();
+        for (listed, reads, error) in [
+            (None, 0, "livekit returned status 500"),
+            (Some("island-c1"), 1, "livekit returned status 503"),
+        ] {
+            let (url, calls, server) = livekit(listed, false).await;
+            let service = RoomServiceClient::new(&http, &url, "key", "secret");
+            let failed = island_occupant(&service, "island-c1", WALLET)
+                .await
+                .unwrap_err();
+            assert_eq!(failed.to_string(), error);
+            assert_eq!(
+                calls
+                    .lock()
+                    .iter()
+                    .filter(|c| **c == "GetParticipant")
+                    .count(),
+                reads
+            );
+            server.abort();
         }
     }
 }
