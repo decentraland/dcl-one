@@ -19,7 +19,7 @@ import { CHAIN } from "@shop/model/chain";
 import { controllerAbi, NAME_PRICE_WEI, registrarAbi, useCreditsAbi } from "./names";
 import NamesHub from "./NamesHub";
 import NamesPage from "./NamesPage";
-import { interimNameOffer } from "./offer";
+import { interimNameOffer, NameAlreadyRegisteredError } from "./offer";
 import { RESUME_NAME_KEY } from "./resume";
 import type { EvmAddress } from "@shop/model/address";
 import type { PurchaseOffer } from "@shop/model/purchase";
@@ -158,7 +158,12 @@ describe("NAME registration search", () => {
     setup({ session: "web3", available: false });
     type("taken");
     expect(await screen.findByRole("link", { name: "Make offer" })).toHaveAttribute("href", "/shop/names?section=resale&search=taken");
-    expect(screen.getByRole("button", { name: "Claim name" })).toBeDisabled();
+    expect(screen.getByText("This NAME is taken. Choose another NAME or make an offer to the owner.")).toBeInTheDocument();
+    expect(screen.queryByText("5/15")).toBeNull();
+    // As the design draws it: disabled, still showing the registration price, which it reads out too.
+    const claim = screen.getByRole("button", { name: "Claim name for 500 Credits" });
+    expect(claim).toBeDisabled();
+    expect(claim).toHaveTextContent("500");
   });
 
   it("without the Marketplace (a web2 session), a taken NAME only asks for another: an offer is a Marketplace bid", async () => {
@@ -177,7 +182,7 @@ describe("NAME registration search", () => {
     expect(screen.queryByText(/MANA from your wallet/)).toBeNull();
   });
 
-  it("an offer the rule judges a resale is a taken NAME: no credit price, no credits wording, a link to the resale browse", async () => {
+  it("an offer the rule judges a resale is a taken NAME: no credits wording, a link to the resale browse", async () => {
     onTestFinished(marketplaceOn());
     const resale: PurchaseOffer = { ...nameRegistration({ kind: "web3", wallet: BUYER as EvmAddress }), sale: "secondary" };
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -188,15 +193,47 @@ describe("NAME registration search", () => {
     );
     type("Nacho");
     expect(await screen.findByRole("link", { name: "Make offer" })).toHaveAttribute("href", "/shop/names?section=resale&search=Nacho");
-    expect(screen.getByRole("button", { name: "Claim name" })).toBeDisabled();
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
     expect(screen.queryByText(/Credits/)).toBeNull();
+  });
+
+  it("shows a NAME it couldn't check as an error with TRY AGAIN in place of the counter, and checks it again", async () => {
+    let down = true;
+    const offerSource = vi.fn(async (label: string): Promise<PurchaseOffer> => {
+      throw down ? new Error("down") : new NameAlreadyRegisteredError(label);
+    });
+    render(
+      <ShopHarness session="web2" path="/shop/names" route="/shop/names">
+        <NamesHub offerSource={offerSource} loadBanned={async () => []} debounceMs={0} />
+      </ShopHarness>,
+    );
+    type("Nacho");
+    expect(await screen.findByText("We couldn’t check that NAME right now.")).toBeInTheDocument();
+    expect(screen.queryByText("5/15")).toBeNull();
+    // TRY AGAIN sits between the field and CLAIM NAME, which can't be reached while it shows.
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
+    down = false;
+    const calls = offerSource.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("This NAME is taken. Choose another NAME.")).toBeInTheDocument();
+    expect(offerSource.mock.calls.length).toBeGreaterThan(calls);
+  });
+
+  it("shows a banned NAME as an error with no action", async () => {
+    setup({ session: "web2" });
+    type("banned");
+    expect(await screen.findByText("This NAME is not available.")).toBeInTheDocument();
+    expect(screen.queryByText("6/15")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Make offer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("sends a signed-out visitor to sign in", async () => {
     const onSignIn = vi.fn();
     setup({ session: "signedOut", host: { onSignIn } });
     type("Nacho");
-    fireEvent.click(await screen.findByRole("button", { name: "Claim name for 500 Credits" }));
+    await screen.findByText("Nacho is available!");
+    fireEvent.click(screen.getByRole("button", { name: "Claim name for 500 Credits" }));
     expect(onSignIn).toHaveBeenCalled();
   });
 

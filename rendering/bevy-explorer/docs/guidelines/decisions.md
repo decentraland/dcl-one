@@ -737,6 +737,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Pulse only.** unity-explorer falls back to LiveKit-only after five failed start-up attempts,
   through dual-transport proxies and LiveKit broadcast targeting. Here Pulse is the only
   avatar-state transport and none of that exists, so a retryable failure is retried without limit.
+  Movement and emotes go to Pulse alone, with no copy to a scene's `authoritative-server`: a
+  server of this engine reads avatar state from Pulse and drops it from byte transports
+  (`global_crdt.rs`). Profile announcements still go to that participant on every LiveKit room
+  as well, because the server consumes them there (`lib.rs` `Broadcast::copy_to_auth_server`).
   When a peer's Pulse membership ends, its avatar and nametag disappear, its avatar collider is
   removed, and it leaves Nearby and the map's People layer. Overlapping SDK player triggers see
   an exit when the collider is removed and an enter if it overlaps again on rejoin. Peers can
@@ -856,6 +860,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
   first-person camera then comes back with the aim it had when the player last left first person.
   Here the camera has one aim, so first person looks along the heading and pitch the drone had.
+- **A scene camera transition takes at most 60 s.** A virtual camera's `defaultTransition` time,
+  or the time its speed gives over the distance, is capped at 60 s; a time or speed of 0, a
+  negative or a value that is not a finite number is instant. Unity applies neither. Without the
+  cap an infinite or very long time kept the camera and its post-processing blend from ever
+  reaching the virtual camera; a scene that wants a slower move animates the virtual camera's
+  entity.
 - **The Camera Zoom sensitivity setting scales photo mode only.** The player camera reads which
   way the wheel turned, not how far, so the setting has nothing to scale there.
 - **Photo mode follows the engine's cursor convention.** unity-explorer's in-world camera has its
@@ -1676,6 +1686,41 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - An avatar the engine animates itself, with no scene animation, keeps the engine's marks
     (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s of its 1 s clip, run 0.21 and
     0.54 s of its 0.667 s clip), so such an avatar steps at other times than the local player.
+  - No movement sound varies its pitch. unity-explorer plays each step, jump, landing and slide
+    sound up to 5 % higher or lower at random; `MovementAnimation.sounds` names only the file.
+- **The local player's slide sounds on Slide's four marks.** While a fall state plays Slide, the
+  movement scene (`movement-scene/src/sounds.ts`) plays one of the three slide sounds at random
+  on the clip's frames 0, 10, 20 and 30 (0, 1/6, 1/3 and 1/2 s of its 0.667 s loop), the times of
+  unity-explorer's slide events, with no least interval and off the ground. The marks count from
+  where the clip starts, as the steps' do: Slide takes over part way, from the fall loop's
+  normalized time, so its first sound is the next mark after that start, and the mark at frame 0
+  sounds as the clip loops. A fall state plays Slide (see "Sliding down a steep face plays one
+  clip instead of weights" above) from its start when it starts at a slide blend of 0.5 or more,
+  as after the avatar stuck on a face slips; otherwise once the blend reaches 0.6 while it falls.
+  Slide gives way to the fall loop once the blend drops below 0.4. Kept differences:
+  - unity-explorer's Down and Long Fall trees hold Slide at a `SlideBlend` of 1, and its
+    animator is expected to fire Slide's events at any weight above 0 (not checked in a running
+    client). Its slide sounds would then start as the blend leaves 0 and stop as it returns to
+    0. The blend moves 7 a second in both clients, so here the sounds stop about 0.06 s sooner
+    (the fall from 0.4). In a fall that meets the face they also start about 0.09 s later (the
+    climb to 0.6), about 0.14 s less in all, and a touch of the face too short for the blend to
+    reach 0.6 sounds nothing. When the avatar stuck on a face slips at a blend of 0.5 or more,
+    both clients start Slide as the fall state starts, so the start matches. After a shorter
+    stick the fall state starts on the fall loop here and turns to Slide once the blend reaches
+    0.6, up to about 0.09 s later, while unity-explorer weighs Slide in from the start. For
+    unity-explorer this is read from its animator controller, not checked in a running client.
+  - While Long Fall's tree weighs Slide in part, unity-explorer plays the tree at a pace between
+    the long fall loop's 48 frames and Slide's 40, so its marks come further apart. Here Slide
+    always plays at its own pace.
+  - A Slide that starts at frame 0 (the avatar stuck on a face slips at a blend of 0.5 or more,
+    or Down restarts the Slide that Long Fall played) does not sound the mark it starts on: its
+    first sound comes 1/6 s later, at frame 10, as a step does not sound on the mark its clip
+    starts on. unity-explorer's animator is expected to fire the frame-0 event as the state
+    starts (not checked in a running client), so its first sound would come at once.
+  - On the tick the scene turns back to the fall loop, the engine's report is still of the last
+    engine frame in which Slide played, and a mark Slide crossed in that frame does not sound, as
+    a step's mark does not on the tick its clip gives way. The same holds on the tick the fall
+    state gives way to Grounded or Hard Landing: only a fall state's Slide sounds.
 - **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
   With a `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
@@ -1867,11 +1912,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     one-shots keep playing under an area: the movement scene can't tell that an area hides the
     avatar. Blocking and banning don't reach the loops either way: they play for the local player
     only, whom neither hides.
-- **The glider's opening and closing sounds play 8 dB under Unity's.** Every sound a scene lists
-  in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps and
-  landings; Unity plays the glider's at 1.0. The engine knows a movement sound only by its file,
-  so it cannot tell a glider sound from a step. This holds until the volume is a protocol field
-  beside `MovementAnimation.sounds`, which the scene sets per sound.
+- **The glider's opening and closing sounds and the slide's play 8 dB under Unity's.** Every sound
+  a scene lists in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps
+  and landings; Unity plays the glider's and the slide's at 1.0. The engine knows a movement sound
+  only by its file, so it cannot tell a glider or slide sound from a step. This holds until the
+  volume is a protocol field beside `MovementAnimation.sounds`, which the scene sets per sound.
 - **Movement sounds fall as exact `1 / d` to 32 m, then fade to silence at 50 m.**
   unity-explorer keys the movement sounds' rolloff at each doubling of distance from 1 m to
   32 m, gain halving from 1 to 1/32, and interpolates between the keys. Those keys sample the
@@ -2087,6 +2132,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene it is dropped. The flag is true only while that room is connected. A client's room carries
   the scene the player is in. In a local preview or a world with one scene it carries every scene
   of the realm.
+- **A Cast presentation bot's topic messages reach the scene.** A scene message from a sender
+  that is not a wallet is dropped, except from `authoritative-server` and, on the `presentation`
+  topic only, from a non-empty `presentation-bot:` identity arriving on a LiveKit transport of
+  the receiving context that carries the destination scene, which the scene reads as the
+  message's `sender`. A transport whose `ConnectionHealth` is not connected delivers none; only
+  socket rooms carry that component, so the connection state of a LiveKit room does not gate the
+  message. The gatekeeper mints that identity for a holder of the place's streaming key and
+  LiveKit stamps each packet with the identity of its sender's token, so a player, whose identity
+  is a wallet address, cannot send as the bot.
 - **Native HUD preferences are persisted by the engine** (`hud-prefs.json`), because CEF's
   `localStorage` does not survive.
 - **Web is Chrome only.**
