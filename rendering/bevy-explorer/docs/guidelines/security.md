@@ -369,9 +369,10 @@ which checks apply, which evidence is missing, and why any check is out of scope
 - **Native build and CI.** The Explorer's default sidecar links no V8; what follows is for a build
   that does, and for Catalyst. Check each prebuilt `librusty_v8` archive against the consuming workspace
   and target. Explorer's [native Nix package](../../../../infra/packages/bevy-explorer-native.nix)
-  derives the version from the [Explorer lockfile](../../source/Cargo.lock). Verify that
-  `v8Hashes.x86_64-linux` matches the archive for that target. For Catalyst, compare the
-  [Nix archive default](../../../../infra/packages/librusty-v8.nix) with the
+  derives the version from the [Explorer lockfile](../../source/Cargo.lock) and names the archive
+  built with the v8 crate features the workspace turns on (`v8Features`, `_simdutf` for
+  deno_core). Verify that `v8Hashes.x86_64-linux` matches the archive for that target. For
+  Catalyst, compare the [Nix archive default](../../../../infra/packages/librusty-v8.nix) with the
   [Catalyst lockfile](../../../../services/catalyst/Cargo.lock). Check the selected platform hashes.
   For an archive change, use build evidence that consumes the revised archive on the affected
   target. Examples are `nix build .#bevy-explorer` on x86_64-linux, `nix build .#catalyst`, and the
