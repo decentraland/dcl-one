@@ -194,9 +194,25 @@ MAPPING.md "Start over".
 
 A configured `worlds-content-server` import also requires
 `--worlds-blocked-names blocked-names.json`: export its effective
-`BLOCKED_WORLD_NAMES` configuration as a JSON array. An explicit `[]` is
-accepted. A nonempty list stops the import until exact-name blocking has a
-compatible target policy; the target's global denylist is not equivalent.
+`BLOCKED_WORLD_NAMES` configuration as a JSON array. For a nonempty list,
+configure exact-name blocking on the target and pass its effective setting as
+`--target-worlds-blocked-names target-blocked-names.json`. The import checks
+that the target includes every source name after trimming and lowercasing.
+Existing target blocks may also be present. Use the target's
+`BLOCKED_WORLD_NAMES` setting because the global denylist matches names
+differently.
+
+When a target already hosts local World deployments or settings, pass their
+names as a JSON array with `--worlds-preserve-target-names` on the Places and
+Worlds runs. Those Worlds keep their settings, scenes, permission grants,
+and Places records. Use the same set of names when resuming a run.
+
+To refresh the communities connected to those Worlds, select the
+`social-service-ea` steps `communities`, `community_bans`, `community_members`
+and `community_places` and pass `--community-ids communities.json`. This
+limits those steps and membership reconciliation to the community UUIDs in
+the file. Each scoped run keeps its own checkpoints. Run Places and Worlds
+together when the target has yet to complete a full Places run.
 
 Import financial state only at the service handover, with upstream writers
 stopped, in-flight operations settled and the replacement's money-moving

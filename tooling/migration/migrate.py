@@ -11,6 +11,7 @@ import contextlib
 import csv
 import dataclasses
 import datetime
+import hashlib
 import importlib.util
 import itertools
 import json
@@ -23,6 +24,7 @@ import sys
 import tempfile
 import tomllib
 import urllib.parse
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -302,10 +304,19 @@ class Step:
     whole: bool = False
     allow_empty: bool = False
     requires: str | None = None
+    preserve_worlds: tuple[str, ...] = ()
+    community_ids: tuple[str, ...] = ()
 
     @property
     def cursor(self):
         return ([self.watermark] if self.watermark else []) + self.key
+
+    @property
+    def checkpoint_name(self):
+        if not self.preserve_worlds and not self.community_ids:
+            return self.name
+        scope = json.dumps([self.preserve_worlds, self.community_ids]).encode()
+        return f'{self.name}@{hashlib.sha256(scope).hexdigest()[:16]}'
 
 
 @dataclasses.dataclass
@@ -764,6 +775,22 @@ def without_missing_source(step, source_url):
     return step if present.strip() == 't' else dataclasses.replace(step, extract=None)
 
 
+PRESERVED_WORLD_COLUMNS = {
+    ('places', 'place'): 'world_name',
+    ('places', 'world_scene_place'): 'world_name',
+    ('worlds-content-server', 'world'): 'name',
+    ('worlds-content-server', 'world_scene'): 'world_name',
+    ('worlds-content-server', 'world_scene_place'): 'world_name',
+    ('worlds-content-server', 'world_permission'): 'world_name',
+}
+SCOPED_COMMUNITY_COLUMNS = {
+    'communities': 'id',
+    'community_bans': 'community_id',
+    'community_members': 'community_id',
+    'community_places': 'community_id',
+}
+
+
 def extract_sql(step, walk_since, cursor, flagged=True):
     """The walk's one COPY: every row from `cursor` on, in cursor order, in a single snapshot. Text
     format keeps one row per line (newlines in values are escaped), so batches split on lines.
@@ -775,6 +802,14 @@ def extract_sql(step, walk_since, cursor, flagged=True):
     extract = extract_text(step)
     cols = ', '.join(f'e.{ident(c)}' for c, _ in step.columns)
     conditions = []
+    if step.preserve_worlds:
+        column = ident(PRESERVED_WORLD_COLUMNS[step.source, step.name])
+        names = ', '.join(literal(name) for name in step.preserve_worlds)
+        conditions.append(f'NOT coalesce(e.{column} IN ({names}), false)')
+    if step.community_ids:
+        column = ident(SCOPED_COMMUNITY_COLUMNS[step.name])
+        communities = ', '.join(literal(community) for community in step.community_ids)
+        conditions.append(f'e.{column} IN ({communities})')
     order = ', '.join(f'e.{ident(c)}' for c in step.cursor)
     key = f'ROW({order})' if len(step.cursor) > 1 else order
     at_cursor = 'false'
@@ -1103,6 +1138,12 @@ def step_vars(step, dry_run):
         variables.append(f'\\set camera_api_url {literal(camera_api_url())}')
     if step.source == 'builder-server' and step.name == 'collection':
         variables.append(f'\\set forum_url {literal(forum_url())}')
+    if (step.source, step.name) == ('worlds-content-server', 'world_permission'):
+        value = literal(json.dumps(step.preserve_worlds))
+        variables.append(f"SELECT set_config('dcl_migration.preserve_worlds', {value}, false) \\g /dev/null")
+    if (step.source, step.name) == ('social-service-ea', 'community_members'):
+        value = literal(json.dumps(step.community_ids) if step.community_ids else '')
+        variables.append(f"SELECT set_config('dcl_migration.community_ids', {value}, false) \\g /dev/null")
     return variables
 
 
@@ -1124,7 +1165,7 @@ def batch_script(step, walk, *, batch_size, expected, publication=(), dry=False,
     defs = ', '.join(f'{ident(c)} {t}' for c, t in step.columns)
     col_list = ', '.join(ident(c) for c, _ in step.columns)
     last_cursor = ', '.join(f'{ident(c)}::text' for c in step.cursor)
-    src, name = literal(step.source), literal(step.name)
+    src, name = literal(step.source), literal(step.checkpoint_name)
     lines = ['\\set ON_ERROR_STOP 1', *step_vars(step, dry), "\\set batch_cursor ''", 'BEGIN;']
     if dry:
         lines.append(CHECKPOINT_DDL)
@@ -1136,7 +1177,7 @@ def batch_script(step, walk, *, batch_size, expected, publication=(), dry=False,
                  f' AND cursor IS NOT DISTINCT FROM {cursor}'
                  f' AND walk_started_at = {literal(expected[1])}::timestamptz)')
     lines += [
-        f"SELECT pg_advisory_xact_lock(hashtextextended('dcl_migration:' || {src} || ':' || {name}, 0)) \\g /dev/null",
+        f"SELECT pg_advisory_xact_lock(hashtextextended('dcl_migration:' || {src} || ':' || {literal(step.name)}, 0)) \\g /dev/null",
         'DO $guard$ BEGIN\n'
         f'  IF NOT {found.format(src, name)} THEN\n'
         f"    RAISE EXCEPTION 'checkpoint of %/% changed under this run; is another run active?', {src}, {name};\n"
@@ -1166,7 +1207,7 @@ def batch_script(step, walk, *, batch_size, expected, publication=(), dry=False,
 
 def checkpoint_upsert(step, walk, batch_size, first_batch):
     """Records the batch staged in `stage` (its last cursor is :'batch_cursor')."""
-    src, name = literal(step.source), literal(step.name)
+    src, name = literal(step.source), literal(step.checkpoint_name)
     since = f'{literal(walk.since)}::timestamptz' if walk.since else 'NULL'
     started = f'{literal(walk.started_at)}::timestamptz'
     prior = literal(json.dumps(walk.cursor)) + '::jsonb' if walk.cursor is not None else 'NULL'
@@ -1412,17 +1453,38 @@ def cmd_check(args, sources):
     return 1 if failures else 0
 
 
-def validate_worlds_blocked_names(path):
-    if path is None:
-        raise MigrationError('worlds-content-server requires --worlds-blocked-names: export BLOCKED_WORLD_NAMES as a JSON array (including [] when empty)')
+def read_world_name_export(path, option):
     try:
         names = json.loads(Path(path).read_text())
     except (OSError, ValueError) as error:
-        raise MigrationError(f'cannot read world blocked-name export: {error}') from error
-    if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
-        raise MigrationError('world blocked-name export must be a JSON array of strings')
-    if names:
-        raise MigrationError('nonempty BLOCKED_WORLD_NAMES cannot yet be migrated with exact-name semantics; resolve the target blocking policy before cutover')
+        raise MigrationError(f'cannot read {option} export: {error}') from error
+    if not isinstance(names, list) or any(not isinstance(name, str) or ',' in name for name in names):
+        raise MigrationError(f'{option} must be a JSON array with one world name per entry')
+    return {name.strip().lower() for name in names if name.strip()}
+
+
+def validate_worlds_blocked_names(source_path, target_path=None):
+    if source_path is None:
+        raise MigrationError('worlds-content-server requires --worlds-blocked-names: export BLOCKED_WORLD_NAMES as a JSON array (including [] when empty)')
+    source = read_world_name_export(source_path, '--worlds-blocked-names')
+    if target_path is None:
+        if source:
+            raise MigrationError('a nonempty source BLOCKED_WORLD_NAMES requires --target-worlds-blocked-names from the running target')
+        return
+    target = read_world_name_export(target_path, '--target-worlds-blocked-names')
+    missing = source - target
+    if missing:
+        raise MigrationError(f'target BLOCKED_WORLD_NAMES omits {len(missing)} source exact-name blocks; configure the target before importing')
+
+
+def read_community_ids(path):
+    try:
+        values = json.loads(path.read_text())
+        if not isinstance(values, list) or not values or any(not isinstance(value, str) for value in values):
+            raise ValueError('expected a nonempty JSON array of UUIDs')
+        return tuple(sorted({str(uuid.UUID(value)) for value in values}))
+    except (OSError, ValueError) as error:
+        raise MigrationError('--community-ids requires a nonempty JSON array of valid community UUIDs') from error
 
 
 def completed(source, checkpoints):
@@ -1453,7 +1515,17 @@ def cmd_run(args, sources):
               flush=True)
     if any(source.name == 'worlds-content-server' and os.environ.get(source.database_env)
            for source in selected):
-        validate_worlds_blocked_names(args.worlds_blocked_names)
+        validate_worlds_blocked_names(args.worlds_blocked_names, args.target_worlds_blocked_names)
+    preserve_worlds = ()
+    if args.worlds_preserve_target_names is not None:
+        preserve_worlds = tuple(sorted(read_world_name_export(args.worlds_preserve_target_names,
+                                                             '--worlds-preserve-target-names')))
+    community_ids = ()
+    if args.community_ids is not None:
+        social = next((src for src in selected if src.name == 'social-service-ea'), None)
+        if social is None or any(step.name not in SCOPED_COMMUNITY_COLUMNS for step in social.steps):
+            raise MigrationError('--community-ids requires explicit community steps from social-service-ea')
+        community_ids = read_community_ids(args.community_ids)
     timeouts = Timeouts(int(args.lock_timeout.total_seconds() * 1000),
                         int(args.statement_timeout.total_seconds() * 1000))
     for source in selected:
@@ -1483,7 +1555,11 @@ def cmd_run(args, sources):
         running.add(source.name)
         source_url = database_url(source.database_env)
         for step in source.steps:
-            walk = plan_walk(step, checkpoints.get((source.name, step.name)), since=since,
+            if preserve_worlds and (step.source, step.name) in PRESERVED_WORLD_COLUMNS:
+                step = dataclasses.replace(step, preserve_worlds=preserve_worlds)
+            if community_ids and source.name == 'social-service-ea':
+                step = dataclasses.replace(step, community_ids=community_ids)
+            walk = plan_walk(step, checkpoints.get((source.name, step.checkpoint_name)), since=since,
                              since_last=args.since == 'last', overlap=args.overlap, restart=args.restart)
             plans.append((step, source_url, walk))
     # Sources whose loaded rows name blobs end with the --verify check: a store GC'd or copied
@@ -1496,7 +1572,7 @@ def cmd_run(args, sources):
     if args.dry_run:
         for step, source_url, walk in plans:
             if step.source == CAMERA:
-                run_step(step, source_url, target_url, walk, checkpoints.get((step.source, step.name)),
+                run_step(step, source_url, target_url, walk, checkpoints.get((step.source, step.checkpoint_name)),
                          batch_size=args.batch_size, log=log, store=store, dry=True, work_dir=args.work_dir, timeouts=timeouts)
         other = [plan for plan in plans if plan[0].source != CAMERA]
         if other or not plans:
@@ -1510,7 +1586,7 @@ def cmd_run(args, sources):
                 log(f'{current}:')
             log(f'  {step.name}: {walk.reason}')
             rows, writes = run_step(step, source_url, target_url, walk,
-                                    checkpoints.get((step.source, step.name)), batch_size=args.batch_size, log=log,
+                                    checkpoints.get((step.source, step.checkpoint_name)), batch_size=args.batch_size, log=log,
                                     store=store, work_dir=args.work_dir, timeouts=timeouts)
             log(f'  {step.name}: done, {rows} rows in this walk; {writes}')
         for name in verify:
@@ -1529,15 +1605,16 @@ def cmd_status(args, sources):
     checkpoints = read_checkpoints(target_url)
     for source in ordered(sources, args.sources or ['all']):
         for step in source.steps:
-            cp = checkpoints.get((source.name, step.name))
-            if cp is None:
+            matching = [(name, cp) for (src, name), cp in checkpoints.items()
+                        if src == source.name and (name == step.name or name.startswith(step.name + '@'))]
+            if not matching:
                 print(f'{source.name}/{step.name}: never run')
-                continue
-            state = f'complete at {cp.completed_at}' if cp.completed_at else 'interrupted'
-            since = f', since {cp.since}' if cp.since else ''
-            print(f'{source.name}/{step.name}: {state}; walk started {cp.walk_started_at}{since},'
-                  f' {cp.walk_rows} rows this walk, {cp.total_rows} rows loaded in all,'
-                  f' cursor {json.dumps(cp.cursor)}')
+            for name, cp in sorted(matching):
+                state = f'complete at {cp.completed_at}' if cp.completed_at else 'interrupted'
+                since = f', since {cp.since}' if cp.since else ''
+                print(f'{source.name}/{name}: {state}; walk started {cp.walk_started_at}{since},'
+                      f' {cp.walk_rows} rows this walk, {cp.total_rows} rows loaded in all,'
+                      f' cursor {json.dumps(cp.cursor)}')
     return 0
 
 
@@ -2314,7 +2391,13 @@ def parser():
     status.add_argument('sources', nargs='*')
     run = sub.add_parser('run', help='migrate sources (`all` excludes credits, shop and marketplace)')
     run.add_argument('sources', nargs='+')
-    run.add_argument('--worlds-blocked-names', type=Path, help='JSON export of source BLOCKED_WORLD_NAMES; currently only an empty list is supported')
+    run.add_argument('--worlds-blocked-names', type=Path, help='JSON export of the source BLOCKED_WORLD_NAMES')
+    run.add_argument('--target-worlds-blocked-names', type=Path,
+                     help='JSON export of the effective target BLOCKED_WORLD_NAMES; required when the source list is nonempty')
+    run.add_argument('--worlds-preserve-target-names', type=Path,
+                     help='JSON array of Worlds whose target settings, scenes, permissions and Places rows should be kept')
+    run.add_argument('--community-ids', type=Path,
+                     help='JSON array of community UUIDs for selected communities, community_bans, community_members and community_places steps')
     run.add_argument('--dry-run', action='store_true', help='load every batch, then roll it back')
     run.add_argument('--step', action='append', help='only this step (repeatable)')
     run.add_argument('--since', help="ISO 8601 timestamp, or 'last'")

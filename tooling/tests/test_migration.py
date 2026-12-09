@@ -254,6 +254,52 @@ class CutoverSelection(unittest.TestCase):
                     migrate.cmd_run(args, self.sources)
                 connect.assert_not_called()
 
+    def test_world_blocklist_accepts_the_effective_target_exact_name_set(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'source.json'
+            target = Path(folder) / 'target.json'
+            source.write_text(json.dumps([' blocked.eth ', 'BLOCKED.ETH', 'other.eth']))
+            target.write_text(json.dumps(['BLOCKED.ETH', ' other.eth ', 'target-only.eth']))
+            self.assertIsNone(migrate.validate_worlds_blocked_names(source, target))
+
+    def test_world_blocklist_refuses_target_blocks_with_different_matching_semantics(self):
+        source = self.sources['worlds-content-server']
+        os.environ[source.database_env] = 'postgres://worlds/test'
+        with tempfile.TemporaryDirectory() as folder:
+            origin = Path(folder) / 'source.json'
+            target = Path(folder) / 'target.json'
+            origin.write_text(json.dumps(['blocked.eth']))
+            target.write_text(json.dumps(['blocked', 'block']))
+            args = migrate.parser().parse_args(['run', source.name, '--dry-run',
+                                                 '--worlds-blocked-names', str(origin),
+                                                 '--target-worlds-blocked-names', str(target)])
+            with unittest.mock.patch.object(migrate, 'database_url') as connect:
+                with self.assertRaisesRegex(migrate.MigrationError, 'omits 1 source exact-name block'):
+                    migrate.cmd_run(args, self.sources)
+                connect.assert_not_called()
+
+    def test_world_retention_applies_to_settings_scenes_and_places_extracts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'blocked.json'
+            source.write_text('[]')
+            preserved = Path(folder) / 'preserved.json'
+            preserved.write_text('[" Local.ETH "]')
+            for name in ('worlds-content-server', 'places'):
+                os.environ[self.sources[name].database_env] = 'postgres://upstream/test'
+            args = migrate.parser().parse_args(['run', 'places', 'worlds-content-server', '--dry-run',
+                                                 '--worlds-blocked-names', str(source),
+                                                 '--worlds-preserve-target-names', str(preserved)])
+            with unittest.mock.patch.object(migrate, 'database_url', return_value='postgres://target/test'), \
+                    unittest.mock.patch.object(migrate, 'read_checkpoints', return_value={}), \
+                    unittest.mock.patch.object(migrate, 'dry_run') as dry, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(migrate.cmd_run(args, self.sources), 0)
+            by_name = {(step.source, step.name): step for step, _, _ in dry.call_args.args[0]}
+            for key, column in migrate.PRESERVED_WORLD_COLUMNS.items():
+                self.assertIn(f"""NOT coalesce(e."{column}" IN ('local.eth'), false)""",
+                              migrate.extract_sql(by_name[key], None, None))
+            self.assertEqual(by_name['worlds-content-server', 'quota_block'].preserve_worlds, ())
+
     def test_when_a_cutover_step_is_explicitly_selected_it_should_include_its_guard_first(self):
         for source, step, guard in [('credits-server', 'ledger', 'cutover_guard'),
                                     ('credits-server', 'card_dispute', 'cutover_guard'),
