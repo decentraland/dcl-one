@@ -23,11 +23,13 @@ export interface ShopModalProps {
   onClose?: () => void
   /** The close-button's accessible name. */
   closeLabel?: string
+  /** `alertdialog` for a step that reports a failure. */
+  role?: 'dialog' | 'alertdialog'
 }
 
-export function ShopModal({ label, children, actions, busy = false, size = 'md', onClose, closeLabel = 'Close' }: ShopModalProps): React.JSX.Element {
+export function ShopModal({ label, children, actions, busy = false, size = 'md', onClose, closeLabel = 'Close', role = 'dialog' }: ShopModalProps): React.JSX.Element {
   return (
-    <div className={styles.modal} data-size={size} role="dialog" aria-modal="true" aria-label={label} aria-busy={busy || undefined}>
+    <div className={styles.modal} data-size={size} role={role} aria-modal="true" aria-label={label} aria-busy={busy || undefined}>
       {onClose != null && <CloseButton variant="filled" className={styles.close} aria-label={closeLabel} onClick={onClose} />}
       <div className={styles.scroll}>
         <div className={styles.content}>
