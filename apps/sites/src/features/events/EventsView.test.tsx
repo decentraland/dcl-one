@@ -632,7 +632,7 @@ describe("when calendar occupancy is available or unknown", () => {
       live = [
         { ...soon("counted", "Counted live", -0.5), live: true, connected_addresses: ["0x1", "0x2", "0x3"] },
         { ...soon("zero", "Empty live", -0.5), live: true, connected_addresses: [] },
-        { ...soon("later", "Later show", 3), connected_addresses: ["0x9"] },
+        { ...soon("later", "Later show", 3), live: true, connected_addresses: ["0x9"] },
       ];
     });
 
