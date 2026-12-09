@@ -4385,7 +4385,8 @@ Writers, all through `social.enqueue_profile_image_job`:
   worker's row and, while a worker is seen, one more insert and one function call; other entity
   types pay the `WHEN` test. An insert that hits `ON CONFLICT (entity_id) DO NOTHING` fires no
   row trigger. Sync also inserts profiles that are replaced already; the worker closes their
-  jobs `superseded` without a render;
+  jobs `superseded` without a render. With `PROFILE_IMAGES_ORIGIN_URL` set it closes the jobs
+  of profiles a sync source holds `skipped`: the origin draws those;
 - `serve`, for a `/profile-images` request that found nothing stored while
   `PROFILE_IMAGES_RENDER_ENABLED` is set, priority 0, and only for the profile its address has
   now (`deleter_deployment IS NULL`): anyone can name the entity id of a replaced profile, so
