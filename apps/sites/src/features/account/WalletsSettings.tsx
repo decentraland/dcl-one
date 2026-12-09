@@ -105,7 +105,7 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
     const landed = dialog.end?.read.network ?? dialog.network;
     modal = (
       <BuyManaModal
-        key={`${account}:${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
+        key={`${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
         account={account}
         network={dialog.network}
         resume={dialog}
@@ -123,7 +123,7 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
     modal = (
       // The balance is on this page already: "View balance" closes the dialog onto it.
       <BuyManaModal
-        key={`${account}:buy`}
+        key="buy"
         account={account}
         network={buying.network}
         pollMs={pace.dialogPollMs}

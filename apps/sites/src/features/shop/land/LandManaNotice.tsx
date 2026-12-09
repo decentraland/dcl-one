@@ -35,7 +35,7 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
   if (dialog && account) {
     modal = (
       <BuyManaModal
-        key={`${account}:${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
+        key={`${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
         account={account}
         network={dialog.network}
         resume={dialog}
@@ -49,7 +49,7 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
   } else if (buying && buying === account) {
     modal = (
       <BuyManaModal
-        key={`${account}:buy`}
+        key="buy"
         account={account}
         network="ethereum"
         pollMs={pace.dialogPollMs}

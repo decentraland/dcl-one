@@ -349,6 +349,17 @@ describe("LandManaNotice", () => {
       expect(node.reads("o-1")).toBe(2);
     });
 
+    it("starts a new order's follow with no backoff of its own, even right after the last one's failed read", async () => {
+      const node = transakNode((id) => (id === "o-1" ? { status: 503, body: { ok: false, error: { code: "unavailable" } } } : nodeOrder({ id, status: "PROCESSING" })));
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      anotherTabWrites(pendingManaOrderKey(ACCOUNT), JSON.stringify({ v: 1, ...record({ orderId: "o-2", startedAt: Date.now() }) }));
+      await advance(0);
+      expect(node.reads("o-2")).toBe(1);
+    });
+
     it("reads nothing while the page is hidden", async () => {
       const node = transakNode();
       clients.signed = node.client;
