@@ -2856,7 +2856,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             // afresh when a jump from it fails, as the engine re-asks a link it holds itself
             else if (worldDeniedRef.current != null || linkPending.current) {
               // the link's own refusal keeps the engine's words; a failed jump says where it failed
-              const own = worldOfRealm(msg.realm) === linkWorld.current
+              const own = (worldOfRealm(msg.realm) ?? msg.realm) === linkWorld.current
               if (!own || worldDeniedRef.current == null) {
                 worldDeniedRef.current = {
                   kind: 'worldAccessDenied',
@@ -4400,10 +4400,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     heldDest.current = undefined
     welcomeLink.current = null
     if (dest !== undefined && !lobbyRef.current) {
-      // a link to a world, not any realm: only a world refuses with nowhere to stay
-      const world = dest?.kind === 'world' ? worldOfRealm(dest.realm) : null
-      linkPending.current = world != null
-      if (world != null) linkWorld.current = world
+      // a link's realm held with nothing loaded: a refusal or failure there has nowhere to stay,
+      // whatever the realm, so it is offered somewhere else to go
+      linkPending.current = dest?.kind === 'world'
+      if (dest?.kind === 'world') linkWorld.current = worldOfRealm(dest.realm) ?? dest.realm
       travelFromLobby(dest)
     }
   }, [travelFromLobby])
