@@ -1,5 +1,7 @@
 //! The strict scene room reads through the mounted gatekeeper router, against a local Twirp
-//! fixture: anything but a complete LiveKit answer is a 503, never an empty room.
+//! fixture: anything but a complete LiveKit answer is a 503, never an empty room. The fixture
+//! answers as LiveKit with psrpc participant reads: a room `ListRooms` does not list answers
+//! `ListParticipants` 503 `unavailable`.
 
 use super::*;
 use crate::shared::test_keys::{Shape, signed_at};
@@ -8,10 +10,14 @@ type Reply = (u16, String);
 
 const NO_ROOMS: &str = r#"{"rooms":[]}"#;
 const NO_PARTICIPANTS: &str = r#"{"participants":[]}"#;
+const NO_RESPONSE: &str = r#"{"code":"unavailable","msg":"no response from servers"}"#;
 
 #[derive(Default)]
 struct Twirp {
+    /// The unfiltered `ListRooms` answer; a non-2xx one also answers a filtered `ListRooms`.
     rooms: parking_lot::Mutex<Option<Reply>>,
+    /// The rooms a filtered `ListRooms` lists; any other room answers participant reads 503.
+    listed: parking_lot::Mutex<Vec<String>>,
     participants: parking_lot::Mutex<Option<Reply>>,
     asked: parking_lot::Mutex<Vec<String>>,
     /// Never answer, as a LiveKit that accepted the call and stalled.
@@ -32,13 +38,30 @@ async fn twirp(fixture: Arc<Twirp>) -> (Settings, tokio::task::JoinHandle<()>) {
     let app = axum::Router::new()
         .route(
             "/twirp/livekit.RoomService/ListRooms",
-            axum::routing::post(move || {
+            axum::routing::post(move |Json(body): Json<serde_json::Value>| {
                 let rooms = rooms.clone();
                 async move {
                     if rooms.hang.load(std::sync::atomic::Ordering::Relaxed) {
                         std::future::pending::<()>().await;
                     }
-                    reply(rooms.rooms.lock().clone().unwrap_or((200, NO_ROOMS.into())))
+                    let set = rooms.rooms.lock().clone();
+                    let names = body["names"].as_array().cloned().unwrap_or_default();
+                    if names.is_empty() {
+                        return reply(set.unwrap_or((200, NO_ROOMS.into())));
+                    }
+                    if let Some(failed @ (status, _)) = set
+                        && !(200..300).contains(&status)
+                    {
+                        return reply(failed);
+                    }
+                    let listed: Vec<_> = rooms
+                        .listed
+                        .lock()
+                        .iter()
+                        .filter(|room| names.iter().any(|name| name == room.as_str()))
+                        .map(|room| serde_json::json!({ "name": room, "sid": "RM_listed" }))
+                        .collect();
+                    reply((200, serde_json::json!({ "rooms": listed }).to_string()))
                 }
             }),
         )
@@ -47,12 +70,13 @@ async fn twirp(fixture: Arc<Twirp>) -> (Settings, tokio::task::JoinHandle<()>) {
             axum::routing::post(move |Json(body): Json<serde_json::Value>| {
                 let fixture = fixture.clone();
                 async move {
-                    fixture
-                        .asked
-                        .lock()
-                        .push(body["room"].as_str().unwrap_or_default().to_owned());
+                    let room = body["room"].as_str().unwrap_or_default().to_owned();
+                    fixture.asked.lock().push(room.clone());
                     if fixture.hang.load(std::sync::atomic::Ordering::Relaxed) {
                         std::future::pending::<()>().await;
+                    }
+                    if !fixture.listed.lock().contains(&room) {
+                        return reply((503, NO_RESPONSE.into()));
                     }
                     reply(
                         fixture
@@ -211,6 +235,7 @@ async fn genesis_rooms_are_named_with_the_node_realm() {
         ]})
         .to_string(),
     ));
+    *fixture.listed.lock() = vec!["scene:other:bafkreigenesis".into()];
     *fixture.participants.lock() = Some((
         200,
         serde_json::json!({ "participants": [participant(&wallet, "PA_1")] }).to_string(),
@@ -248,6 +273,13 @@ async fn genesis_rooms_are_named_with_the_node_realm() {
 async fn the_roster_lists_each_wallet_once_and_never_the_server() {
     let wallet = address_of(KEY);
     let fixture = Arc::new(Twirp::default());
+    *fixture.listed.lock() = vec![
+        "scene:main:bafkreigenesis".into(),
+        crate::rooms::worlds_service_scene_room(
+            &crate::world_identity::WorldName::parse("boedo.dcl.eth").unwrap(),
+            &crate::world_identity::SceneId::parse("bafkreiworld").unwrap(),
+        ),
+    ];
     *fixture.participants.lock() = Some((
         200,
         serde_json::json!({ "participants": [
@@ -352,6 +384,7 @@ async fn only_a_complete_roster_reads_empty() {
         ),
     ] {
         let fixture = Arc::new(Twirp::default());
+        *fixture.listed.lock() = vec!["scene:main:bafkreigenesis".into()];
         *fixture.participants.lock() = Some(answer.clone());
         let (settings, task) = twirp(fixture).await;
         let (status, body) = read(settings, Some(AUTHORITATIVE_KEY), "", ROSTER).await;
@@ -361,6 +394,41 @@ async fn only_a_complete_roster_reads_empty() {
         } else {
             assert_eq!(body["error"], "livekit-unavailable");
         }
+        task.abort();
+    }
+}
+
+/// LiveKit lists a room while anyone is in it, so an unlisted room is empty without a
+/// participant read, which for a room no node hosts would wait for psrpc and answer 503.
+#[tokio::test]
+async fn an_unlisted_room_is_an_empty_roster_without_a_participant_read() {
+    let fixture = Arc::new(Twirp::default());
+    *fixture.listed.lock() = vec!["scene:main:bafkreiother".into()];
+    let (settings, task) = twirp(fixture.clone()).await;
+    for local in [ROSTER, "/v1/scene-rooms/boedo.dcl.eth/bafkreiworld"] {
+        let (status, body) = read(settings.clone(), Some(AUTHORITATIVE_KEY), "", local).await;
+        assert_eq!(status, StatusCode::OK, "{local}: {body}");
+        assert_eq!(body["participants"], serde_json::json!([]), "{local}");
+    }
+    assert!(fixture.asked.lock().is_empty());
+    task.abort();
+}
+
+/// A failed `ListRooms` is an outage, and a listed room no node answers for is a leftover room:
+/// neither is an empty roster.
+#[tokio::test]
+async fn a_failed_room_list_or_a_listed_room_without_a_node_is_a_503() {
+    let down = Arc::new(Twirp::default());
+    *down.rooms.lock() = Some((500, r#"{"code":"internal","msg":"boom"}"#.into()));
+    let leftover = Arc::new(Twirp::default());
+    *leftover.listed.lock() = vec!["scene:main:bafkreigenesis".into()];
+    *leftover.participants.lock() = Some((503, NO_RESPONSE.into()));
+    for (fixture, asked) in [(down, 0), (leftover, 1)] {
+        let (settings, task) = twirp(fixture.clone()).await;
+        let (status, body) = read(settings, Some(AUTHORITATIVE_KEY), "", ROSTER).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"], "livekit-unavailable");
+        assert_eq!(fixture.asked.lock().len(), asked);
         task.abort();
     }
 }

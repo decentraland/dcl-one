@@ -76,9 +76,16 @@ The wallets in the room of scene `sceneId` (the entity hash) in `realm`.
 - `realm` and `sceneId` echo the path.
 - `participants` are distinct lowercase wallets, sorted. The `authoritative-server` identity and
   other non-wallet identities are left out, so a room holding only the server is empty.
-- A room that does not exist is empty (`[]`): LiveKit's store answers `ListParticipants` for it
-  with `200 {"participants": []}`, and its room node (with psrpc participant reads enabled) with
-  `404 {"code": "not_found", "msg": "requested room does not exist"}`. Every other non-2xx is an
+- The route first asks LiveKit's `ListRooms` for the room. LiveKit stores a room before any node
+  hosts it and lists it while anyone is in it, so a room it does not list is empty (`[]`) and
+  its participants are not read. A failed `ListRooms` is an error, not an empty room.
+- A listed room's participants are read with `ListParticipants`. With psrpc participant reads
+  on, that read goes to the node hosting the room; for a room no node hosts it waits for the
+  psrpc timeout (about 3 s) and answers `503 {"code": "unavailable", "msg": "no response from
+  servers"}`, which is an error. This happens for a room LiveKit's store still lists after its
+  node stopped without closing it, and the gatekeeper logs a warning for it.
+  `200 {"participants": []}`, and `404 {"code": "not_found", "msg": "requested room does not
+  exist"}` from a room closing between the two calls, are empty. Every other non-2xx is an
   error, any other 404 included. A 2xx without the `participants` array, or with a duplicate
   identity, is a malformed answer.
 
@@ -121,13 +128,14 @@ The gatekeeper error envelope, `{"error": "<label or message>", "message"?: "...
 | 403 | `{"error": "Access denied, invalid server public key"}` | a valid chain by a wallet other than `AUTHORITATIVE_SERVER_ADDRESS` | configuration fault |
 | 503 | `{"error": "authority-not-configured", "message": "..."}` | `AUTHORITATIVE_SERVER_ADDRESS` unset | keep the last known state |
 | 503 | `{"error": "genesis-not-hosted", "message": "..."}` | a canonical `main` roster on a node whose `REALM_NAME` cannot name a Genesis room (logged at startup) | keep the last known state |
-| 503 | `{"error": "livekit-unavailable", "message": "LiveKit could not be read"}` | LiveKit unconfigured, unreachable, timed out, a non-2xx answer (except the roster's missing-room 404, which is empty), or a malformed answer | keep the last known state: do not stamp a room empty, retry next pass |
+| 503 | `{"error": "livekit-unavailable", "message": "LiveKit could not be read"}` | LiveKit unconfigured, unreachable, timed out, a non-2xx answer (except the roster's closing-room 404, which is empty), a listed room no node answers for, or a malformed answer | keep the last known state: do not stamp a room empty, retry next pass |
 
 Every 503 carries `Retry-After: 1`.
 
-Each route makes one LiveKit call under the gatekeeper's 5 s admin deadline. The controller's
-5 s client timeout covers the whole request, so it usually fires first; either way the
-controller gets an error, never an empty room.
+The list makes one LiveKit call, and the roster one or two (`ListRooms`, then
+`ListParticipants` for a listed room), under the gatekeeper's 5 s admin deadline. The
+controller's 5 s client timeout covers the whole request, so it usually fires first; either
+way the controller gets an error, never an empty room.
 
 Both `200` answers carry `Cache-Control: no-store`: a stored roster would read a room as it no
 longer is.
@@ -141,11 +149,13 @@ longer is.
   and for an empty room): `ListRooms` writes
   `num_participants` (snake case, a number) for every room, `0` included; `ListParticipants` for
   a room that does not exist answers `200 {"participants": []}`; with no rooms, `ListRooms`
-  answers `200 {"rooms": []}`. Upstream's psrpc path for `ListParticipants` answers a missing
-  room with twirp `not_found` instead, which the roster also reads as empty.
+  answers `200 {"rooms": []}`. With `api.enable_psrpc_for_get_list_participants: true`
+  (livekit-server 1.13.10 with Redis), `ListParticipants` for a room no node hosts answers 503
+  `unavailable` after about 3 s, a hosted empty room `200 {"participants": []}`, and `ListRooms`
+  lists a room a participant created while it is occupied.
 - Not verified here: how soon `num_participants` follows a join. A room whose count still reads
   `0` is found on the next pass.
-- Cost: one LiveKit call per request; no fan-out.
+- Cost: one LiveKit call per list request, at most two per roster request; no fan-out.
 - Bound: the filter bounds what the list answers, not what LiveKit sends. `ListRooms` has no
   pagination and returns every room, including rooms of realms players name, so a LiveKit
   answer over the 8 MiB admin limit makes the list a 503 until rooms close.
