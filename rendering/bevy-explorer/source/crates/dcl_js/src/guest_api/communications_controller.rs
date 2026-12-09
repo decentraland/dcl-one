@@ -20,7 +20,7 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
             }));
             let total: u64 = groups
                 .iter()
-                .map(|(data, recipients)| (data.len() * recipients.len()) as u64)
+                .map(|(data, recipients)| data.len() as u64 * recipients.len() as u64)
                 .sum();
             let mut done = 0u64;
             'send: for (data, recipients) in &groups {
@@ -35,7 +35,7 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
                         .await
                         .map_err(text)?;
                         if !sent {
-                            comms::op_comms_drop_binary(state.clone(), total - done);
+                            comms::op_comms_drop_binary(state.clone(), total.saturating_sub(done));
                             break 'send;
                         }
                     }
