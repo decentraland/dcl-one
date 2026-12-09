@@ -81,6 +81,91 @@ describe('PagedRail', () => {
     })
   })
 
+  describe('when the keyboard focuses a card', () => {
+    const focusables = (count: number) =>
+      Array.from({ length: count }, (_, index) => (
+        <div key={index}>
+          <button type="button">Card {index + 1}</button>
+        </div>
+      ))
+
+    /** Focuses a card as the keyboard does (`keyboard`) or as a pointer does. */
+    const matches = Element.prototype.matches
+    function focusCard(name: string, keyboard: boolean) {
+      vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+        return selector === ':focus-visible' ? keyboard : matches.call(this, selector)
+      })
+      act(() => button(name)!.focus())
+    }
+
+    async function renderNine() {
+      // Nine 100px cards, three a page, in a 300px viewport: pages start at 0, 300 and 600.
+      layout(100, 300, 900)
+      const calls = scrolling(600)
+      await renderSettled(
+        <PagedRail perPage={3} gap={0}>
+          {focusables(9)}
+        </PagedRail>
+      )
+      return calls
+    }
+
+    it('should bring in the whole page of a card past the one shown', async () => {
+      const calls = await renderNine()
+      focusCard('Card 4', true)
+      expect(calls.at(-1)).toMatchObject({ left: 300 })
+      expect(current()).toEqual(['Page 2'])
+    })
+
+    it('should bring in the last page, at the end of the cards, for a card on it', async () => {
+      const calls = await renderNine()
+      focusCard('Card 9', true)
+      expect(calls.at(-1)).toMatchObject({ left: 600 })
+      expect(current()).toEqual(['Page 3'])
+      expect(button('Next')).toBeNull()
+    })
+
+    it('should bring the first page back for a card on it, from the last', async () => {
+      const calls = await renderNine()
+      focusCard('Card 9', true)
+      focusCard('Card 1', true)
+      expect(calls.at(-1)).toMatchObject({ left: 0 })
+      expect(current()).toEqual(['Page 1'])
+    })
+
+    it('should not scroll for a card on the page already shown', async () => {
+      const calls = await renderNine()
+      focusCard('Card 3', true)
+      expect(calls).toEqual([])
+    })
+
+    it('should leave the browser scroll when the page holds more cards than the viewport shows', async () => {
+      // Three 100px cards a page with 10px gaps in a 210px viewport: card 3 starts at 220px, past page 1's view.
+      layout(100, 210, 1090)
+      const calls = scrolling(880)
+      await renderSettled(
+        <PagedRail perPage={3} gap={10}>
+          {focusables(9)}
+        </PagedRail>
+      )
+      focusCard('Card 3', true)
+      expect(calls).toEqual([])
+    })
+
+    it('should leave the scroll where it is when a pointer focuses the card', async () => {
+      const calls = await renderNine()
+      focusCard('Card 4', false)
+      expect(calls).toEqual([])
+    })
+
+    it('should not scroll when the focus lands on an arrow or a dot', async () => {
+      const calls = await renderNine()
+      focusCard('Page 3', true)
+      focusCard('Next', true)
+      expect(calls).toEqual([])
+    })
+  })
+
   describe('when every card fits', () => {
     it('should show neither arrows nor dots for one card', async () => {
       layout(194, 600, 600)

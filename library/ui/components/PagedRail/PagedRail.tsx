@@ -152,6 +152,15 @@ function pageAt(el: HTMLDivElement, pages: number, perPage: number | 'fit', gap:
 
 const pageName = (page: number): string => `Page ${page}`
 
+/** Whether the focus came from the keyboard: Chrome's `:focus-visible`, and true where the selector is unknown. */
+function keyboardFocus(el: Element): boolean {
+  try {
+    return el.matches(':focus-visible')
+  } catch {
+    return true
+  }
+}
+
 type CarrouselControlsProps = {
   /** How many pages there are, two at least for anything to show. */
   count: number
@@ -304,6 +313,36 @@ export function PagedRail({
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
   }, [bleed, cardsPerPage, countPages, gap, setPage])
+
+  useEffect(() => {
+    const el = viewport.current
+    if (el == null) return
+    // The browser scrolls a card the keyboard focuses only as far as it takes to show it, which can leave the row
+    // between two pages, an arrow hidden with cards still past it. A card focused from the keyboard brings in its
+    // whole page instead; a pointer's focus leaves the scroll where the hand put it.
+    const onFocusIn = (event: FocusEvent): void => {
+      const target = event.target
+      if (!(target instanceof Element) || !keyboardFocus(target)) return
+      const track = el.firstElementChild
+      const card = track == null ? -1 : Array.prototype.findIndex.call(track.children, (child: Element) =>
+        child.contains(target)
+      )
+      if (card < 0) return
+      const total = measuredPages(el, cardsPerPage, gap, bleed, countPages)
+      const perShownPage = cardsPerPage === 'fit' ? fittingCards(el, gap, bleed) : cardsPerPage
+      const cardPage = Math.min(total - 1, Math.floor(card / perShownPage))
+      const left = pageOffset(el, cardPage, total, cardsPerPage, gap, bleed)
+      if (Math.abs(el.scrollLeft - left) <= 1) return
+      // A fixed number of cards a page can hold more than the viewport shows: leave the browser's scroll then.
+      const width = cardWidth(el)
+      const start = bleed + card * (width + gap)
+      if (start < left - 1 || start + width > left + el.clientWidth + 1) return
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      el.scrollTo({ left, behavior: reduce ? 'auto' : 'smooth' })
+    }
+    el.addEventListener('focusin', onFocusIn)
+    return () => el.removeEventListener('focusin', onFocusIn)
+  }, [bleed, cardsPerPage, countPages, gap])
 
   // A new number of cards, not the first, takes the rail back to its first page. With `keepPage` it moves the
   // cards to where the page now starts, the last page when that page is gone: the end of the cards moves with
