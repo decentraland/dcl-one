@@ -1,10 +1,9 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { Button, GeneralMana } from "@dcl/one-ui";
+import { Button, GeneralMana, SHOP_MANA_ON_ITS_WAY, ShopManaNotice, shopManaNoticeActionClass } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import BuyManaModal from "../mana/BuyManaModal";
-import { MANA_ON_ITS_WAY, ManaNotice, manaNoticeActionClass } from "../mana/ManaNotice";
 import { useBuyManaByCard } from "../mana/useBuyManaByCard";
 import { useBuyManaPending, type BuyManaPace } from "../mana/useBuyManaPending";
 
@@ -62,18 +61,18 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
   }
 
   return (
-    <ManaNotice
+    <ShopManaNotice
       className={className}
       processing={pending !== null}
       live
-      lead={pending ? MANA_ON_ITS_WAY.lead : "LAND purchases require MANA."}
-      rest={pending ? MANA_ON_ITS_WAY.rest : "Don't have any? You can buy MANA with a credit or debit card."}
+      lead={pending ? SHOP_MANA_ON_ITS_WAY.lead : "LAND purchases require MANA."}
+      rest={pending ? SHOP_MANA_ON_ITS_WAY.rest : "Don't have any? You can buy MANA with a credit or debit card."}
       action={
         <Button
           ref={action}
           size="md"
           variant="secondary"
-          className={manaNoticeActionClass}
+          className={shopManaNoticeActionClass}
           startIcon={pending ? undefined : <GeneralMana size={20} aria-hidden="true" />}
           onClick={pending ? viewStatus : () => (account && byCard === "on" ? setBuying(account) : toWallets())}
         >
@@ -82,6 +81,6 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
       }
     >
       {modal}
-    </ManaNotice>
+    </ShopManaNotice>
   );
 }

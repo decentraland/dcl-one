@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Hex } from "viem";
 import { useLocation } from "react-router";
@@ -610,14 +610,99 @@ describe("NAMEs being resold", () => {
     expect(new URL(client.requests[1]!.url).searchParams.get("isOnSale")).toBeNull();
   });
 
-  it("says the index is catching up instead of an empty market", async () => {
-    const client = stubClient({ "GET /shop-api/v1/nfts": { status: 503, body: { error: "Service Unavailable", message: "nft-indexer is catching up" } } });
+  it("says the index is catching up instead of an empty market, without the index's own message", async () => {
+    const client = stubClient({ "GET /shop-api/v1/nfts": { status: 503, body: { error: "Service Unavailable", message: "read ran past its 10 s statement bound" } } });
     render(
       <ShopHarness session="web3" path="/shop/names?section=resale" route="/shop/names">
         <NamesHub client={client} />
       </ShopHarness>,
     );
-    expect(await screen.findByText(/nft-indexer is catching up.*not an empty market/)).toBeInTheDocument();
+    expect(await screen.findByText("NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/statement bound/);
+  });
+
+  describe("while another search's NAMEs are kept", () => {
+    const NACHO = nameResult("Nacho", { price: (5n * MANA).toString(), tokenId: "1" });
+    const MOJO = nameResult("Mojo", { price: (6n * MANA).toString(), tokenId: "2" });
+    const FOUND = nameResult("0123", { price: (7n * MANA).toString(), tokenId: "3" });
+    type Answered = { status?: number; body: unknown };
+
+    /** Every NAME at once; each search for "0123" takes the next answer in `searches`, held until it is released. */
+    const browse = async (searches: ("held" | Answered)[]) => {
+      const held: ((a: Answered) => void)[] = [];
+      const client = stubClient({
+        "GET /shop-api/v1/nfts": (_req, url) => {
+          if (!url.searchParams.get("search")) return { body: { data: [NACHO, MOJO], total: 2 } };
+          const next = searches.shift() ?? "held";
+          return next === "held" ? new Promise<Answered>((resolve) => held.push(resolve)) : next;
+        },
+      });
+      render(
+        <ShopHarness session="web3" path="/shop/names?section=resale" route="/shop/names">
+          <NamesHub client={client} />
+        </ShopHarness>,
+      );
+      await screen.findByRole("link", { name: "Nacho.dcl.eth, 5 MANA" });
+      const user = userEvent.setup();
+      await user.type(screen.getByRole("textbox", { name: "Search NAMEs" }), "0123{Enter}");
+      const release = async (a: Answered) => {
+        await waitFor(() => expect(held.length).toBeGreaterThan(0));
+        await act(async () => held.shift()!(a));
+      };
+      return { user, release };
+    };
+    const kept = () => screen.queryByRole("link", { name: /Nacho|Mojo/ });
+
+    it("shows skeletons in their place while a new search loads, as many as were showing, then the new results", async () => {
+      const { release } = await browse(["held"]);
+      await waitFor(() => expect(screen.getAllByTestId("skeleton-card")).toHaveLength(2));
+      expect(kept()).toBeNull();
+      expect(screen.queryByTestId("names-grid")).toBeNull();
+      expect(screen.getByTestId("browse-count-skeleton")).toBeInTheDocument();
+      await release({ body: { data: [FOUND], total: 1 } });
+      expect(await screen.findByRole("link", { name: "0123.dcl.eth, 7 MANA" })).toBeInTheDocument();
+      expect(screen.queryByTestId("skeleton-card")).toBeNull();
+      expect(kept()).toBeNull();
+    });
+
+    it("shows skeletons, not every NAME, when Try again follows a failed search", async () => {
+      const { user, release } = await browse([{ status: 503, body: { error: "Service Unavailable", message: "read ran past its 10 s statement bound" } }, "held"]);
+      await screen.findByText(/cannot be shown right now/);
+      expect(kept()).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(screen.getAllByTestId("skeleton-card")).toHaveLength(2));
+      expect(kept()).toBeNull();
+      await release({ body: { data: [FOUND], total: 1 } });
+      expect(await screen.findByRole("link", { name: "0123.dcl.eth, 7 MANA" })).toBeInTheDocument();
+      expect(kept()).toBeNull();
+    });
+  });
+
+  it("keeps the pager, and the focus on the page pressed, while the next page loads", async () => {
+    const PAGE_TWO = nameResult("Zeta", { price: (8n * MANA).toString(), tokenId: "9" });
+    const held: ((a: { body: unknown }) => void)[] = [];
+    const client = stubClient({
+      "GET /shop-api/v1/nfts": (_req, url) =>
+        url.searchParams.get("skip") === "0"
+          ? { body: { data: [nameResult("Nacho", { price: (5n * MANA).toString(), tokenId: "1" })], total: 30 } }
+          : new Promise<{ body: unknown }>((resolve) => held.push(resolve)),
+    });
+    render(
+      <ShopHarness session="web3" path="/shop/names?section=resale" route="/shop/names">
+        <NamesHub client={client} />
+      </ShopHarness>,
+    );
+    await screen.findByRole("link", { name: "Nacho.dcl.eth, 5 MANA" });
+    const pager = screen.getByRole("navigation", { name: "NAMEs pages" });
+    const user = userEvent.setup();
+    await user.click(within(pager).getByRole("button", { name: "2" }));
+    await waitFor(() => expect(screen.getAllByTestId("skeleton-card")).toHaveLength(1));
+    expect(screen.getByRole("navigation", { name: "NAMEs pages" })).toBe(pager);
+    expect(pager).toContainElement(document.activeElement as HTMLElement);
+    await waitFor(() => expect(held.length).toBeGreaterThan(0));
+    await act(async () => held.shift()!({ body: { data: [PAGE_TWO], total: 30 } }));
+    expect(await screen.findByRole("link", { name: "Zeta.dcl.eth, 8 MANA" })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "NAMEs pages" })).toBe(pager);
   });
 
   describe("the NAME search, from an applied search in the URL", () => {
