@@ -378,46 +378,32 @@ fn apply_foot_ik(
             .map(|e| if e.is_idle() { 1.0 } else { 0.0 })
             .unwrap_or(0.0);
         let cur_w = runtime.anim_w;
-        let next_w = if target == 0.0 && cur_w == 0.0 {
-            0.0
+        let transition = active_emote
+            .map(|e| e.transition_seconds())
+            .unwrap_or(config.min_transition_seconds)
+            .max(config.min_transition_seconds);
+        let next_w = if target > cur_w {
+            (cur_w + dt / transition).min(target)
         } else {
-            let transition = active_emote
-                .map(|e| e.transition_seconds())
-                .unwrap_or(config.min_transition_seconds)
-                .max(config.min_transition_seconds);
-            if target > cur_w {
-                (cur_w + dt / transition).min(target)
-            } else {
-                (cur_w - dt / transition).max(target)
-            }
+            (cur_w - dt / transition).max(target)
         };
-        // When IK strength has fully ramped out and is not ramping back in, skip
-        // the 10 TransformHelper walks and ground raycasts. Clear `legs[i].engaged`
-        // so stale engagement never leaks onto unreachable ground when idle resumes;
-        // on the first solved frame after an inactive frame, snap `engaged` to
-        // `target_eng` so `w_anim` controls ramp-in cleanly without changing
-        // initial spawn ramp-in.
+        // While the weight is zero and not rising the legs are not solved. The first
+        // solved frame after that sets `engaged` straight from the ground; clearing it
+        // here also restarts the foot's velocity limit on that frame.
         if next_w <= 1e-4 && target == 0.0 {
-            if cur_w != next_w
-                || !runtime.skipped_inactive_frame
-                || runtime.legs.iter().any(|leg| leg.engaged != 0.0)
-            {
-                runtime.anim_w = next_w;
-                runtime.skipped_inactive_frame = true;
-                for leg in &mut runtime.legs {
-                    leg.engaged = 0.0;
-                }
+            runtime.anim_w = next_w;
+            runtime.skipped_inactive_frame = true;
+            for leg in &mut runtime.legs {
+                leg.engaged = 0.0;
             }
             continue;
-        }
-        if cur_w != next_w {
-            runtime.anim_w = next_w;
         }
         let w_anim = next_w;
         // Phase 1: fresh globals (see `read_avatar_globals`).
         let Some(g) = read_avatar_globals(avatar_ent, rig, &tx.p1(), &parents) else {
             continue;
         };
+        runtime.anim_w = w_anim;
         let resumed_after_skip = std::mem::replace(&mut runtime.skipped_inactive_frame, false);
         let avatar_global = g.avatar;
         // Scale world-unit thresholds by the avatar's Y scale so a non-unit
@@ -817,22 +803,26 @@ mod tests {
             .init_resource::<PortableScenes>()
             .add_systems(Update, (cache_foot_ik_rig, apply_foot_ik).chain());
 
-        // Floor box covering x, z in [-5, 5] with top surface at y = 0.15 so IK bends the legs.
+        // Floor boxes 10 m wide around x = 0 and x = 100. The first has its top at y = 0.15 so
+        // IK bends the legs; the second at y = -0.43, which the raycast hits and the legs
+        // cannot reach.
         let mut col_data = SceneColliderData::default();
         let group = Group::from_bits_truncate(GROUND_COLLISION_MASK);
-        let floor = ColliderBuilder::cuboid(5.0, 0.5, 5.0)
-            .translation(Vec3::new(0.0, -0.35, 0.0).as_dvec3().into())
-            .collision_groups(InteractionGroups::new(
-                group,
-                group,
-                InteractionTestMode::And,
-            ))
-            .build();
-        col_data.set_collider(
-            &ColliderId::new(dcl_component::SceneEntityId::new(10, 0), None, 0),
-            floor,
-            None,
-        );
+        for (index, (x, top)) in [(0.0, 0.15), (100.0, -0.43)].into_iter().enumerate() {
+            let floor = ColliderBuilder::cuboid(5.0, 0.5, 5.0)
+                .translation(Vec3::new(x, top - 0.5, 0.0).as_dvec3().into())
+                .collision_groups(InteractionGroups::new(
+                    group,
+                    group,
+                    InteractionTestMode::And,
+                ))
+                .build();
+            col_data.set_collider(
+                &ColliderId::new(dcl_component::SceneEntityId::new(10, 0), None, index as u32),
+                floor,
+                None,
+            );
+        }
         app.world_mut().spawn((GlobalGroundCollider, col_data));
 
         let root = app
@@ -923,7 +913,7 @@ mod tests {
             "zero-weight walking frame must not write leg bone rotations"
         );
 
-        // Move over empty void (unreachable ground) and resume idle: engaged must stay 0.0.
+        // Move over ground the legs cannot reach and resume idle: the legs stay unbent.
         app.world_mut()
             .get_mut::<Transform>(avatar)
             .unwrap()
