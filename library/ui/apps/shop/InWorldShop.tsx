@@ -728,6 +728,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setPage(0)
     setFavouritesPage(0)
     setLandsPage(0)
+    // RESALE NAME keeps its page across a visit elsewhere, unless this applies a new search to it: then it starts over
+    if (draft.trim().toLowerCase() !== searchNow.current) setResalePage(0)
   }
   // The tab already open keeps its filters, page, panel and try-on when clicked again.
   const pickSection = (next: Section): void => {

@@ -683,6 +683,28 @@ describe('the in-world Shop’s Names', () => {
     expect(screen.queryByRole('button', { name: 'First0.dcl.eth' })).toBeNull()
   })
 
+  it('opens a new search on RESALE NAME at its first page, even when a section change applied it', async () => {
+    const page = (prefix: string) => Array.from({ length: 24 }, (_, i) => ({ name: `${prefix}${i}`, priceWei: '1000000000000000000' }))
+    const f = serve({ flags: MARKETPLACE_ON, resales: (skip) => (skip === 0 ? { names: page('First'), total: 48 } : { names: page('Second'), total: 48 }) })
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    await userEvent.click(screen.getByRole('button', { name: '2' }))
+    await screen.findByRole('button', { name: 'Second0.dcl.eth' })
+    // "moj" typed, then Wearables picked before the debounce: the section change applies the search
+    await userEvent.type(screen.getByPlaceholderText('Search NAMEs'), 'moj')
+    await userEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    // back to Names, which reopens on RESALE NAME
+    await userEvent.click(screen.getByRole('tab', { name: 'Names' }))
+    // the search's results from their first page
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    const reads = f.mock.calls.map(([input]) => new URL(String(input), 'http://shop.test')).filter((url) => url.searchParams.get('search') === 'moj')
+    expect(reads.length).toBeGreaterThan(0)
+    expect(reads.every((url) => (url.searchParams.get('skip') ?? '0') === '0')).toBe(true)
+  })
+
   it('reads an emptied page anew once NAMEs listed later bring it back', async () => {
     // Page 2's one NAME sells, then another is listed: page 2's old answer (none, 24 in all) must not send the
     // player back again.
