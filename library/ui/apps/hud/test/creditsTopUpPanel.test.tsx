@@ -100,7 +100,7 @@ describe('the Buy Credits panel', () => {
 
   it('waits for the payment in the other tab, with a way back to its page', () => {
     const handlers = show({ step: 'waiting', pack: SMALL, url: 'https://pay.test/c/1' })
-    expect(screen.getByText('COMPLETE YOUR TRANSACTION IN THE BROWSER WINDOW')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Complete your transaction in the browser window' })).toBeTruthy()
     const link = screen.getByRole('link', { name: 'Open the payment page' })
     expect(link.getAttribute('href')).toBe('https://pay.test/c/1')
     expect(link.getAttribute('target')).toBe('_blank')
@@ -140,6 +140,37 @@ describe('the Buy Credits panel', () => {
     view.rerender(<CreditsTopUpPanel view={{ step: 'failed', message: 'Purchase cancelled. You were not charged.', retry: true }} handlers={{ onClose: vi.fn(), onRetry }} />)
     act(() => screen.getByRole('button', { name: 'RETRY' }).click())
     expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it("draws every step in the Explorer modal the Shop's steps use, the close-button at its corner", () => {
+    const views: CreditsTopUpView[] = [
+      { step: 'loading' },
+      { step: 'packsFailed' },
+      { step: 'creating', pack: SMALL },
+      { step: 'waiting', pack: SMALL, url: 'https://pay.test/c/1' },
+      { step: 'unsettled', pack: SMALL },
+      { step: 'credited', credits: 40, balance: 52 },
+      { step: 'failed', message: 'Card payments are not available right now.', retry: true }
+    ]
+    for (const view of views) {
+      const onClose = vi.fn()
+      const { unmount } = render(<CreditsTopUpPanel view={view} handlers={{ onClose, onRetry: vi.fn() }} />)
+      const dialog = screen.getByRole(view.step === 'failed' ? 'alertdialog' : 'dialog')
+      // ShopModal's card: md, or wide for the loading step, which the packs replace in place
+      expect(dialog.getAttribute('data-size'), view.step).toBe(view.step === 'loading' ? 'wide' : 'md')
+      expect(within(dialog).getByRole('heading', { level: 2 }), view.step).toBeTruthy()
+      act(() => within(dialog).getByRole('button', { name: 'Close' }).click())
+      expect(onClose, view.step).toHaveBeenCalledTimes(1)
+      unmount()
+    }
+  })
+
+  it('loads the packs in their own wide card, under their title, busy', () => {
+    show({ step: 'loading' })
+    const dialog = screen.getByRole('dialog', { name: 'Choose your Credits Pack' })
+    expect(dialog).toHaveAttribute('aria-busy', 'true')
+    expect(within(dialog).getByRole('heading', { name: 'Choose your Credits Pack' })).toBeTruthy()
+    expect(within(dialog).getByRole('status', { name: 'Loading the Credits packs' })).toBeTruthy()
   })
 
   it('writes a price in dollars, with cents only when it has them', () => {

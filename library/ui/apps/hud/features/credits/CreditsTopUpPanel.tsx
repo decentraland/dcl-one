@@ -2,10 +2,14 @@
 // buyer picks a pack, the host opens the payment page in another tab, and the panel waits for the payment there.
 // Its steps: loading, the packs (or that they couldn't be read), the payment page being asked for, waiting for the
 // payment, a payment not seen in the watch's time, the Credits granted, and failed (RETRY where it can help).
+// Every step is the Explorer modal the Shop's own purchase steps use (ShopModal: the title in heading/3, the text in
+// body/md, the CTA row last, the close-button at the corner). Only the packs step has a design of its own (Figma
+// "Choose your Credits Pack · DCL-ONE"): the loading step keeps its wide card, so the packs replace the spinner in place,
+// and the others are drawn as the Shop's Processing, Purchase successful and error steps are.
 
 import { Button, ShopCredits, Spinner, Tag } from '@dcl/one-ui'
-import { Modal, ModalActions, ModalTitle, useArmed } from '../../design'
-import { ShopModal } from '../../../shop/ui/ShopModal'
+import { useArmed } from '../../design'
+import { ShopModal, ShopModalHeader } from '../../../shop/ui/ShopModal'
 import coin from '../../assets/sidebar-shop/credits.svg?no-inline'
 import packCoins from '../../assets/credits/pack-coins.webp'
 import packStack1 from '../../assets/credits/pack-stack1.webp'
@@ -71,26 +75,37 @@ function Pack({ pack, art, onBuy }: { pack: TopUpPack; art: string; onBuy?: (pac
   )
 }
 
-function Close({ onClose, label = 'CLOSE' }: { onClose: () => void; label?: string }): React.JSX.Element {
+/** A step's way out, as the Shop's steps draw it: the dark dialog button. */
+function Close({ onClose }: { onClose: () => void }): React.JSX.Element {
   return (
-    <ModalActions>
-      <Button appearance="hud" variant="secondary" onClick={onClose}>
-        {label}
-      </Button>
-    </ModalActions>
+    <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>
+      CLOSE
+    </Button>
+  )
+}
+
+/** RETRY, the step's main action. */
+function Retry({ onRetry }: { onRetry?: () => void }): React.JSX.Element {
+  return (
+    <Button appearance="hud" size="dialog" onClick={onRetry}>
+      RETRY
+    </Button>
   )
 }
 
 export function CreditsTopUpPanel({ view, handlers }: { view: CreditsTopUpView; handlers: CreditsTopUpHandlers }): React.JSX.Element {
   switch (view.step) {
     case 'loading':
+      // The packs' wide card, its title over the spinner: the packs take its place without the card changing size.
       return (
-        <Modal ariaLabel={TITLE} width={480}>
-          <ModalTitle title={TITLE} onClose={handlers.onClose} />
-          <div className={styles.loading}>
-            <Spinner variant="thin" />
+        <ShopModal label={TITLE} size="wide" busy onClose={handlers.onClose}>
+          <div className={styles.header}>
+            <h2 className={styles.heading}>{TITLE}</h2>
           </div>
-        </Modal>
+          <div className={styles.working} role="status" aria-label="Loading the Credits packs">
+            <Spinner variant="thick" size={30} />
+          </div>
+        </ShopModal>
       )
     case 'packs': {
       // Figma "Choose your Credits Pack · DCL-ONE": the wide Explorer modal, its title and the balance centred over the
@@ -112,29 +127,35 @@ export function CreditsTopUpPanel({ view, handlers }: { view: CreditsTopUpView; 
     }
     case 'packsFailed':
       return (
-        <Modal ariaLabel={TITLE} width={480}>
-          <ModalTitle title={TITLE} onClose={handlers.onClose} />
-          <p className={styles.message}>The Credits packs couldn&apos;t be loaded. Please try again.</p>
-          <ModalActions>
-            <Button appearance="hud" variant="secondary" onClick={handlers.onClose}>
-              CLOSE
-            </Button>
-            <Button appearance="hud" onClick={handlers.onRetry}>
-              RETRY
-            </Button>
-          </ModalActions>
-        </Modal>
+        <ShopModal
+          label={TITLE}
+          onClose={handlers.onClose}
+          actions={
+            <>
+              <Close onClose={handlers.onClose} />
+              <Retry onRetry={handlers.onRetry} />
+            </>
+          }
+        >
+          <ShopModalHeader>
+            <h2 className={styles.heading}>{TITLE}</h2>
+          </ShopModalHeader>
+          <p className={styles.text}>The Credits packs couldn&apos;t be loaded. Please try again.</p>
+        </ShopModal>
       )
     case 'creating':
     case 'waiting':
+      // As the Shop's Confirm in your wallet: the spinner over the title, then what to do.
       return (
-        <Modal ariaLabel="Complete your transaction in the browser window" width={480}>
+        <ShopModal label="Complete your transaction in the browser window" busy onClose={handlers.onClose} actions={<Close onClose={handlers.onClose} />}>
           <div className={styles.status} role="status">
-            <span className={styles.title}>COMPLETE YOUR TRANSACTION IN THE BROWSER WINDOW</span>
-            <Spinner variant="thin" />
-            <span className={styles.note}>
+            <ShopModalHeader>
+              <Spinner variant="thick" size={30} />
+              <h2 className={styles.heading}>Complete your transaction in the browser window</h2>
+            </ShopModalHeader>
+            <p className={styles.text}>
               {view.step === 'creating' ? 'Opening the payment page...' : 'Continue the purchase in your browser. Your Credits are added here once the payment completes.'}
-            </span>
+            </p>
             {view.step === 'waiting' && view.url && (
               <a className={styles.link} href={view.url} target="_blank" rel="noopener noreferrer">
                 Open the payment page
@@ -142,51 +163,59 @@ export function CreditsTopUpPanel({ view, handlers }: { view: CreditsTopUpView; 
             )}
           </div>
           {/* Closing stops nothing: a payment made in the other tab is still granted. */}
-          <Close onClose={handlers.onClose} />
-        </Modal>
+        </ShopModal>
       )
     case 'unsettled':
       return (
-        <Modal ariaLabel="We haven't seen your payment yet" width={480}>
+        <ShopModal label="We haven't seen your payment yet" onClose={handlers.onClose} actions={<Close onClose={handlers.onClose} />}>
           <div className={styles.status} role="status">
-            <span className={styles.title}>We haven&apos;t seen your payment yet</span>
-            <span className={styles.note}>If you completed it, your {wholeCredits(view.pack.credits)} Credits are added to your balance as soon as it is confirmed. You can close this window.</span>
+            <ShopModalHeader>
+              <h2 className={styles.heading}>We haven&apos;t seen your payment yet</h2>
+            </ShopModalHeader>
+            <p className={styles.text}>If you completed it, your {wholeCredits(view.pack.credits)} Credits are added to your balance as soon as it is confirmed. You can close this window.</p>
           </div>
-          <Close onClose={handlers.onClose} />
-        </Modal>
+        </ShopModal>
       )
     case 'credited':
+      // As the Shop's Purchase successful: the picture over the title, then what was added and the new balance.
       return (
-        <Modal ariaLabel="You're stocked up!" width={480}>
-          <div className={styles.status} role="status">
-            <img className={styles.granted} src={view.artUrl ?? coin} alt="" draggable={false} />
-            <span className={styles.title}>You&apos;re stocked up!</span>
-            <span className={styles.grantedCredits}>+{wholeCredits(view.credits)} Credits</span>
-            <Balance credits={view.balance} />
-          </div>
-          <ModalActions>
-            <Button appearance="hud" onClick={handlers.onClose}>
+        <ShopModal
+          label="You're stocked up!"
+          onClose={handlers.onClose}
+          actions={
+            <Button appearance="hud" size="dialog" onClick={handlers.onClose}>
               DONE
             </Button>
-          </ModalActions>
-        </Modal>
+          }
+        >
+          <div className={styles.status} role="status">
+            <ShopModalHeader>
+              <img className={styles.granted} src={view.artUrl ?? coin} alt="" draggable={false} />
+              <h2 className={styles.heading}>You&apos;re stocked up!</h2>
+              <span className={styles.grantedCredits}>+{wholeCredits(view.credits)} Credits</span>
+              <Balance credits={view.balance} className={styles.headerBalance} />
+            </ShopModalHeader>
+          </div>
+        </ShopModal>
       )
     case 'failed':
       return (
-        <Modal ariaLabel="Something Went Wrong" width={420} role="alertdialog">
-          <ModalTitle title="Something Went Wrong" onClose={handlers.onClose} />
-          <p className={styles.message}>{view.message}</p>
-          <ModalActions>
-            <Button appearance="hud" variant="secondary" onClick={handlers.onClose}>
-              CLOSE
-            </Button>
-            {view.retry && (
-              <Button appearance="hud" onClick={handlers.onRetry}>
-                RETRY
-              </Button>
-            )}
-          </ModalActions>
-        </Modal>
+        <ShopModal
+          label="Something Went Wrong"
+          role="alertdialog"
+          onClose={handlers.onClose}
+          actions={
+            <>
+              <Close onClose={handlers.onClose} />
+              {view.retry && <Retry onRetry={handlers.onRetry} />}
+            </>
+          }
+        >
+          <ShopModalHeader>
+            <h2 className={styles.heading}>Something Went Wrong</h2>
+          </ShopModalHeader>
+          <p className={styles.text}>{view.message}</p>
+        </ShopModal>
       )
   }
 }
