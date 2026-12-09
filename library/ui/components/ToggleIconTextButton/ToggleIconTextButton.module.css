@@ -29,6 +29,8 @@
     font-size: var(--dcl-font-size-body-md-strong);
     font-weight: 600;
     line-height: 1.25;
+    /* Figma: button labels are always upper case, in every product and size. */
+    text-transform: uppercase;
     overflow-wrap: anywhere;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
@@ -59,7 +61,7 @@
     --toggle-color: var(--dcl-neutrals-shadow);
   }
 
-  /* White on action/secondary is 2.66:1: accessibility exception toggleicontextbutton-selected-contrast in
+  /* White on action/secondary is 2.69:1: accessibility exception toggleicontextbutton-selected-contrast in
      docs/ui-standards.md. */
   .root[data-product='explorer'][aria-pressed='true'] {
     --toggle-fill: var(--dcl-action-secondary);

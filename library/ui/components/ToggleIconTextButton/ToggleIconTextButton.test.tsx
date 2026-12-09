@@ -120,6 +120,11 @@ describe('ToggleIconTextButton', () => {
       return start < 0 ? '' : css.slice(start, css.indexOf('}', start))
     }
 
+    it('should draw its label upper case in every product and size', () => {
+      expect(block('.root')).toContain('text-transform: uppercase;')
+      expect(css.match(/text-transform:/g)).toHaveLength(1)
+    })
+
     it('should take its heights from Button\'s size table', () => {
       expect(block('.root')).toContain("composes: sized from '../Button/buttonSize.module.css'")
       expect(block('.root')).toContain('min-height: var(--button-height)')
