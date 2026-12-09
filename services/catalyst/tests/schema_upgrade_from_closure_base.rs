@@ -129,11 +129,16 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0117_land_authz_token_rank",
             "0118_builder_terms_forward_claim",
             "0119_shop_trade_item_contract",
+            "0120_stripe_dispute_identity",
             "0121_shop_land_listing_map_mana",
             "0122_shop_nft_autovacuum",
             "0123_shop_land_listing_geography",
             "0125_shop_land_listing_minted_at",
+            "0126_credits_card_admission",
+            "0127_credits_card_evidence",
             "0128_shop_account_listing_legacy_price",
+            "0129_content_deleter_queue_any_status",
+            "0130_shop_campaign_content",
         ])
         .collect()
 }
@@ -823,7 +828,12 @@ async fn a_database_stamped_with_the_closure_base_upgrades_to_head_with_its_rows
         captcha_after.0, captcha_before,
         "migration keeps the live answer, expiry and consumption state"
     );
-    let wallet_after:serde_json::Value=sqlx::query_scalar("SELECT to_jsonb(w) FROM credits.wallets w WHERE address='0x2222222222222222222222222222222222222222'").fetch_one(pool).await.unwrap();
+    let mut wallet_after:serde_json::Value=sqlx::query_scalar("SELECT to_jsonb(w) FROM credits.wallets w WHERE address='0x2222222222222222222222222222222222222222'").fetch_one(pool).await.unwrap();
+    assert_eq!(
+        wallet_after.as_object_mut().unwrap().remove("enrolled_at"),
+        Some(serde_json::Value::Null),
+        "an existing wallet supplies no historical enrollment date"
+    );
     assert_eq!(
         wallet_before, wallet_after,
         "new goal relations never alter paid balances"

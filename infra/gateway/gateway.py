@@ -79,6 +79,17 @@ WORLDS_DEPLOY_ERRORS = [
 # answered 429 and retried.
 WEBHOOK_RATE = 300
 WEBHOOK_BURST = 600
+# Raw request paths the storage maps refuse: dot segments (also percent-encoded)
+# and empty segments, which a decoding upstream could resolve to another route.
+DOT_SEGMENT = r"[^?]*/(\.|%2e){1,2}([/?]|$)"
+EMPTY_SEGMENT = r"[^?]*//"
+# GATEWAY_MODE values; unset or empty renders the full gateway.
+SCENE_STORAGE_MODE = "scene-storage"
+# The scene storage server: what one scene pod may hold open and in flight.
+SCENE_STORAGE_PORT = 8081
+SCENE_STORAGE_CONNECTIONS_PER_ADDRESS = 16
+SCENE_STORAGE_UPLOADS_PER_ADDRESS = 4
+SCENE_STORAGE_CONNECTIONS = 256
 
 
 def words(value):
@@ -176,7 +187,11 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
     primary = [upstream(value) for value in words(env.get("GATEWAY_PRIMARY_UPSTREAMS", ""))]
     if len(primary) > 1:
         raise ValueError("GATEWAY_PRIMARY_UPSTREAMS names one upstream")
+    mode = env.get("GATEWAY_MODE", "").strip()
+    if mode not in ("", SCENE_STORAGE_MODE):
+        raise ValueError(f"GATEWAY_MODE must be unset or {SCENE_STORAGE_MODE}")
     return {
+        "mode": mode,
         "domain": domain, "hosts": aliases, "resolvers": " ".join(resolvers),
         "read_rate": read_rate, "read_burst": read_burst,
         "apis": apis,
@@ -222,8 +237,28 @@ SCENE_INSIGHTS_PREFIX = "/multiplayer-scenes-insights-service"
 # page; /cast/... is the gatekeeper's, except the stream and watch links below.
 SITES_EXACT_PAGES = ("/cast",)
 
+# Bare Catalyst API mounts which also accept browser navigation on the apex.
+# Service suffixes, versioned routes and file requests are matched separately.
+APEX_API_ROOTS = """
+    _gateway _scene about accounts address admin api archipelago-ea-stats
+    archipelago-ea-ws-connector asset-bundle-registry assets-cdn audit available-content badges
+    banned-names bans bvimposters camera-reel captcha cast challenge comms comms-gatekeeper
+    community-voice-chat config confirm-email content contents contracts core-status credits
+    dcl-lists denylist deployments entities events events-assets-099ac00 events-notifier explorer failed-deployments
+    feature-flags federation flags forwarding get-comms-adapter get-scene-adapter
+    get-server-scene-adapter health hot-scenes identities images internal ipfs islands lamb2 lambdas
+    livekit-webhook market media metrics mirrors notifications onboarding opensea outfits parcels
+    peers ping places pointer-changes pois poster poster-vertical presence price profile-images
+    profiles queries realm-provider-ea realms rental-listings rentals-index rentals-listings
+    report-user rpc satellite scene-admin scene-bans scene-participants scene-state scenes set-email
+    snapshot snapshots social-rpc stats status subscription translate twirp unsubscribe usage-index
+    voice-calls wallet wallets world world-storage worlds writes ws
+""".split()
+
 
 def render(table, cfg, mime):
+    if cfg.get("mode") == SCENE_STORAGE_MODE:
+        return render_scene_storage(cfg, mime)
     if not cfg["apis"] or not cfg["sites"]:
         raise ValueError("Both API and Sites upstreams are required")
     prefixes = site_prefixes(table["sites"])
@@ -510,7 +545,16 @@ def render(table, cfg, mime):
                    + security_headers)
     locations += location("= /__protected_storage", "return 404;")
     locations += location("^~ /__protected_storage/", storage)
-    locations += location("/", proxy("apis"))
+    # Request the ordinary HTML representation only on the apex document catch-all.
+    locations += location("/", proxy("apis", "set $site_error_document $apex_document;"))
+    reserved = set(APEX_API_ROOTS)
+    for route in table["node"]:
+        reserved.add(route["path"].split("/")[1])
+    for alias in table["aliases"]:
+        literal = re.match(r"^(?:= |\^~ )?/([\w-]+)(?:/|$)", alias["key"])
+        if literal:
+            reserved.add(literal[1])
+    api_roots = "|".join(re.escape(root) for root in sorted(reserved))
     # $uri is normalized by nginx (percent decoding, dot segments and repeated
     # slashes). Case-insensitive gates also cover React Router's matching rules.
     return f"""
@@ -560,6 +604,17 @@ http {{
         {apex_hosts}
         "~^(?<gateway_sub>[a-z0-9-]+)\\.{domain}$" $gateway_sub;
     }}
+    map $uri $document_path {{
+        default 1;
+        "~*^/({api_roots}|v[0-9]+|[^/]+-(api|server|service|service-ea|cdn))(/|$)" 0;
+        "~*[.]html?$" 1;
+        "~[.][^/]+$" 0;
+    }}
+    map "$gateway_subdomain:$request_method:$http_sec_fetch_mode:$http_sec_fetch_dest:$document_path" $apex_document {{
+        default "";
+        ":GET:navigate:document:1" 1;
+        ":HEAD:navigate:document:1" 1;
+    }}
     map $gateway_subdomain $content_root {{
         default apis;
         "" sites;
@@ -589,8 +644,8 @@ http {{
     # Dot segments and empty segments keep the normalized rewrite.
     map "$gateway_subdomain:$request_uri" $storage_raw_uri {{
         default "";
-        "~*^[^:]*:[^?]*/(\\.|%2e){{1,2}}([/?]|$)" "";
-        "~^[^:]*:[^?]*//" "";
+        "~*^[^:]*:{DOT_SEGMENT}" "";
+        "~^[^:]*:{EMPTY_SEGMENT}" "";
         "~^(storage|world-storage):/world-storage([/?]|$)" "";
         "~^(storage|world-storage):(?<storage_raw>/.*)$" /world-storage$storage_raw;
         "~^gateway:/storage(?<storage_rest>/.*)$" /world-storage$storage_rest;
@@ -681,6 +736,7 @@ http {{
     proxy_set_header True-Client-IP "";
     proxy_set_header Forwarded "";
     proxy_set_header X-Catalyst-Admin-Gate $admin_gate;
+    proxy_set_header X-Dcl-Site-Error-Document $site_error_document;
     proxy_set_header x-original-path $original_path;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_keepalive;
@@ -695,6 +751,7 @@ http {{
     server {{
         listen 8080;
         server_name {domain_names};
+        set $site_error_document "";
         if ($storage_raw_uri) {{ rewrite ^ /__gateway_storage_raw last; }}
         if ($ambiguous_path) {{ return 400; }}
         if ($gateway_uri) {{ rewrite ^ $gateway_uri; }}
@@ -703,6 +760,107 @@ http {{
         client_max_body_size 1m;
         limit_req zone=read burst={read_burst} nodelay;
         {locations}
+    }}
+}}
+"""
+
+
+def render_scene_storage(cfg, mime):
+    """Only scene storage on SCENE_STORAGE_PORT, and the health check on 8080.
+
+    Independent of Host and of forwarded headers: every key and forwarded
+    address is the TCP peer.
+    """
+    if not cfg["apis"]:
+        raise ValueError("An API upstream is required")
+    servers = "\n".join(f"server {host} resolve max_fails=2 fail_timeout=10s;" for host in cfg["apis"])
+    too_large = json.dumps(STORAGE_TOO_LARGE, separators=(",", ":"))
+    return f"""
+worker_processes auto;
+pid /tmp/gateway/nginx.pid;
+error_log /dev/stderr warn;
+events {{ worker_connections 1024; }}
+http {{
+    include {mime};
+    server_tokens off;
+    access_log /dev/stdout;
+    client_body_temp_path /tmp/gateway/client;
+    proxy_temp_path /tmp/gateway/proxy;
+    fastcgi_temp_path /tmp/gateway/fastcgi;
+    uwsgi_temp_path /tmp/gateway/uwsgi;
+    scgi_temp_path /tmp/gateway/scgi;
+    resolver {cfg["resolvers"]} valid=10s;
+    resolver_timeout 5s;
+    upstream apis {{ zone apis 64k; {servers} keepalive 32; }}
+    # The scene SDK's storage paths, as sent: an encoded `/` or `?` in a key
+    # reaches the service. Anything else is empty and answered 404.
+    map $request_uri $scene_storage_path {{
+        default "";
+        "~*^{DOT_SEGMENT}" "";
+        "~^{EMPTY_SEGMENT}" "";
+        "~^/(values|players|env)([/?]|$)" $request_uri;
+    }}
+    map $request_method $scene_storage_write_key {{
+        default $realip_remote_addr;
+        GET "";
+        HEAD "";
+        OPTIONS "";
+    }}
+    limit_req_zone $realip_remote_addr zone=scene_storage:10m rate=100r/s;
+    limit_req_zone $scene_storage_write_key zone=scene_storage_write:10m rate=30r/s;
+    limit_conn_zone $realip_remote_addr zone=scene_storage_connections:10m;
+    limit_conn_zone $scene_storage_write_key zone=scene_storage_uploads:10m;
+    limit_conn_zone $server_name zone=scene_storage_total:1m;
+    limit_req_status 429;
+    limit_conn_status 429;
+    proxy_http_version 1.1;
+    # Answers stream to the client; only request bodies use /tmp.
+    proxy_buffering off;
+    proxy_max_temp_file_size 0;
+    server {{
+        listen 8080 default_server;
+        server_name _;
+        location = /_gateway/healthz {{ access_log off; return 200 "ok\\n"; }}
+        location / {{ return 404; }}
+    }}
+    server {{
+        listen {SCENE_STORAGE_PORT} default_server;
+        server_name _;
+        client_header_timeout 10s;
+        client_body_timeout 10s;
+        keepalive_timeout 15s;
+        send_timeout 10s;
+        if ($scene_storage_path = "") {{ return 404; }}
+        location / {{
+            limit_req zone=scene_storage burst=400 nodelay;
+            limit_req zone=scene_storage_write burst=60 nodelay;
+            limit_conn scene_storage_connections {SCENE_STORAGE_CONNECTIONS_PER_ADDRESS};
+            limit_conn scene_storage_uploads {SCENE_STORAGE_UPLOADS_PER_ADDRESS};
+            limit_conn scene_storage_total {SCENE_STORAGE_CONNECTIONS};
+            client_max_body_size {STORAGE_BODY_CAP_BYTES};
+            error_page 413 = @scene_storage_too_large;
+            proxy_connect_timeout 5s;
+            proxy_read_timeout 30s;
+            proxy_set_header Host $proxy_host;
+            proxy_set_header X-Forwarded-Host "";
+            proxy_set_header X-Forwarded-Proto http;
+            proxy_set_header X-Forwarded-For $realip_remote_addr;
+            proxy_set_header X-Real-IP $realip_remote_addr;
+            proxy_set_header CF-Connecting-IP $realip_remote_addr;
+            proxy_set_header True-Client-IP "";
+            proxy_set_header Forwarded "";
+            proxy_set_header X-Catalyst-Admin-Gate "";
+            proxy_set_header X-Dcl-Site-Error-Document "";
+            proxy_set_header x-original-path $request_uri;
+            proxy_set_header Upgrade "";
+            proxy_set_header Connection "";
+            proxy_pass http://apis/world-storage$scene_storage_path;
+        }}
+        location @scene_storage_too_large {{
+            default_type application/json;
+            add_header X-Content-Type-Options nosniff always;
+            return 413 '{too_large}';
+        }}
     }}
 }}
 """
@@ -720,7 +878,7 @@ def primary_warning(cfg):
     One name that resolves to several processes looks like one server here, so the
     absence of a warning does not prove the node runs one API process.
     """
-    if len(cfg["apis"]) > 1 and not cfg["primary"]:
+    if len(cfg["apis"]) > 1 and not cfg["primary"] and cfg.get("mode") != SCENE_STORAGE_MODE:
         return ("warning: GATEWAY_APIS_UPSTREAMS names several servers and GATEWAY_PRIMARY_UPSTREAMS "
                 "is unset: /ws, the connector sockets and /cast-presenter-service are spread over "
                 "them, and only the primary serve process answers those routes")

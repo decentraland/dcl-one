@@ -5,9 +5,8 @@
 //! snapshot, whatever the gate decided.
 
 use super::*;
-use crate::market::item_offer::Gate;
+use crate::market::item_offer::{Gate, LiveReason, ReadPath, WinnersPath};
 
-/// One request of the grouped read per sort, filter and page.
 /// The items grid's requests (`/v3/catalog/items`): the price sorts on sale
 /// or not, the default pages, the credit and MANA price ranges (the MANA
 /// ones read live), sold out, a category, a search, a creator and one item.
@@ -136,6 +135,7 @@ fn grid_rows(rows: &[sqlx::postgres::PgRow]) -> GridRows {
         .collect()
 }
 
+/// One request of the grouped read per sort, filter and page.
 fn requests() -> Vec<String> {
     let mut requests: Vec<String> = [
         "",
@@ -437,7 +437,11 @@ impl Fx {
 
     async fn sent_live(&self, label: &str, reason: &str) {
         let (gate, _) = self.read_parity(label).await;
-        assert_eq!(gate, Gate::Live(reason.to_string()), "{label}");
+        let named = match &gate {
+            Gate::Live(reason) => Some(reason.label()),
+            Gate::Serve { .. } => None,
+        };
+        assert_eq!(named, Some(reason), "{label}: {gate:?}");
     }
 
     async fn rename(&self, network: &str, contract: &str, item: i64, name: &str) {
@@ -757,7 +761,7 @@ async fn the_gated_read_is_todays_read() {
     let (gate, _) = fx
         .read_parity_at("before the cutoff", fx.now - 11 * MINUTE)
         .await;
-    assert_eq!(gate, Gate::Live("clock".to_string()));
+    assert_eq!(gate, Gate::Live(LiveReason::Clock));
 
     // A cancellation owes the refresh a rebuild.
     fx.sql(&format!(
@@ -878,6 +882,70 @@ impl Fx {
             .unwrap()
     }
 
+    /// [`Fx::gate_over`], which must name every key the refresh's mapping
+    /// (`item_offer::mapped_keys_sql`) names for `entry` at the stored
+    /// cutoff: a key the refresh would re-decide that a read served from the
+    /// offers would be served stale.
+    async fn gate_covering(&self, entry: &str) -> Gate {
+        let gate = self.gate_over(entry).await;
+        let redecided = self.refresh_keys(entry).await;
+        assert!(
+            !redecided.is_empty(),
+            "the refresh maps the entry to no key: {entry}"
+        );
+        if let Gate::Serve { live } = &gate {
+            let missing: Vec<_> = redecided.iter().filter(|key| !live.contains(key)).collect();
+            assert!(
+                missing.is_empty(),
+                "the gate leaves out keys the refresh re-decides: {missing:?} (gate {live:?})"
+            );
+        }
+        gate
+    }
+
+    /// The keys the refresh's mapping names for `entry` at the stored cutoff.
+    async fn refresh_keys(&self, entry: &str) -> Vec<(String, String, String)> {
+        type Batch = (
+            Vec<String>,
+            Vec<Option<String>>,
+            Vec<Option<Uuid>>,
+            Vec<Option<Uuid>>,
+            Vec<Option<String>>,
+            Vec<Option<String>>,
+            Vec<Option<String>>,
+        );
+        let mut tx = self.snapshot().await;
+        let (kinds, networks, trades, assets, contracts, tokens, items): Batch =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT array_agg(e.kind), array_agg(e.network), array_agg(e.trade_id), array_agg(e.asset_id), \
+                 array_agg(e.contract_address::text), array_agg(e.token_id::text), array_agg(e.item_id::text) \
+                 FROM ({entry}) e"
+            )))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let cutoff: chrono::NaiveDateTime =
+            sqlx::query_scalar("SELECT cutoff FROM shop.item_offer_state")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        let mut keys: Vec<(String, String, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(item_offer::mapped_keys_sql()))
+                .bind(kinds)
+                .bind(networks)
+                .bind(trades)
+                .bind(assets)
+                .bind(contracts)
+                .bind(tokens)
+                .bind(items)
+                .bind(cutoff)
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        keys.sort();
+        keys
+    }
+
     async fn uuid(&self, sql: &str) -> Uuid {
         sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
             .fetch_one(&self.pool)
@@ -888,7 +956,9 @@ impl Fx {
 
 /// Each arm of the gate's mapping names the keys only it can name: over a
 /// journal written by hand, after a change the triggers would also have
-/// journaled under other arms.
+/// journaled under other arms. For one entry of every kind the gate maps,
+/// it names every key the refresh's mapping names ([`Fx::gate_covering`]);
+/// on the two kinds it doesn't map, it owes.
 #[tokio::test]
 async fn each_mapping_arm_names_the_keys_only_it_can() {
     let Some(fx) = Fx::new("itemofferarms").await else {
@@ -901,7 +971,7 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
          '{POLY}'::varchar(42) AS contract_address, NULL::numeric(78,0) AS token_id, 5::numeric(78,0) AS item_id"
     );
     assert_eq!(
-        fx.gate_over(&item_entry).await,
+        fx.gate_covering(&item_entry).await,
         Gate::Serve {
             live: vec![live_key("matic", POLY, 5)]
         },
@@ -922,7 +992,7 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
     ))
     .await;
     assert_eq!(
-        fx.gate_over(&journal_row(
+        fx.gate_covering(&journal_row(
             "trade",
             "matic",
             Some(moved),
@@ -952,7 +1022,7 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
     ))
     .await;
     assert_eq!(
-        fx.gate_over(&journal_row(
+        fx.gate_covering(&journal_row(
             "asset",
             "matic",
             None,
@@ -979,7 +1049,7 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
     ))
     .await;
     assert_eq!(
-        fx.gate_over(&journal_row(
+        fx.gate_covering(&journal_row(
             "nft",
             "matic",
             None,
@@ -1002,7 +1072,7 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
         trade_listing::drain(&fx.pool, net).await.unwrap();
     }
     assert_eq!(
-        fx.gate_over(&journal_row(
+        fx.gate_covering(&journal_row(
             "nft",
             "matic",
             None,
@@ -1016,37 +1086,236 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
         },
         "an nft entry of a leg"
     );
+
+    // The two kinds the gate owes on rather than map.
+    assert_eq!(
+        fx.gate_over(&journal_row(
+            "collection",
+            "matic",
+            None,
+            None,
+            Some(POLY),
+            None
+        ))
+        .await,
+        Gate::Live(LiveReason::OwedCollection),
+        "a collection entry"
+    );
+    assert_eq!(
+        fx.gate_over(&journal_row("rebuild", "matic", None, None, None, None))
+            .await,
+        Gate::Live(LiveReason::OwedRebuild),
+        "a rebuild entry"
+    );
     fx.drop().await;
 }
 
-/// Every reason the gate's statement can name is a label of the reads'
-/// metric.
-/// The items grid winners' family labels every path a read takes: the
-/// offers, each of the gate's reasons, the switch and the MANA price
-/// filters; no reason falls to `unknown`, and no grouped-read-only path
-/// (`legacy_secondary`) is among them.
+/// A gate whose statement fails sends the read live on its snapshot, which
+/// the read then takes today's statement on: a row another connection
+/// commits after the read's snapshot stays out of it once the gate has
+/// failed. A gate cancelled by its bound is the read's error, so the read
+/// answers the bound's 503.
+#[tokio::test]
+async fn a_failed_gate_sends_the_read_live_on_its_snapshot() {
+    let Some(fx) = Fx::new("itemoffergatefails").await else {
+        return;
+    };
+    seed(&fx).await;
+    fx.settle().await;
+    sqlx::query("CREATE TABLE public.item_offer_snapshot_probe (id int)")
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    let entry = |item_id: &str| {
+        format!(
+            "SELECT 'item'::text AS kind, 'matic'::text AS network, NULL::uuid AS trade_id, NULL::uuid AS asset_id, \
+             '{POLY}'::varchar(42) AS contract_address, NULL::numeric(78,0) AS token_id, {item_id} AS item_id"
+        )
+    };
+    let mut tx = fx.snapshot().await;
+    let before = current_snapshot(&mut tx).await;
+    sqlx::query("INSERT INTO public.item_offer_snapshot_probe VALUES (1)")
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    let gate = item_offer::gate_over_for_tests(
+        &mut tx,
+        &entry("(SELECT 1 / (count(*) - count(*)) FROM shop.item_offer)::numeric(78,0)"),
+        clock(fx.now),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gate, Gate::Live(LiveReason::GateError), "an SQL error");
+    let committed_since: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.item_offer_snapshot_probe")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        committed_since, 0,
+        "the read's snapshot: a row committed after it is not visible"
+    );
+    assert_eq!(
+        current_snapshot(&mut tx).await,
+        before,
+        "the read's snapshot"
+    );
+
+    // A live key the reader's binding would drop is a failure too.
+    let gate = item_offer::gate_over_for_tests(&mut tx, &entry("5.0::numeric"), clock(fx.now))
+        .await
+        .unwrap();
+    assert_eq!(
+        gate,
+        Gate::Live(LiveReason::GateError),
+        "a non-canonical item ID"
+    );
+    let gate = item_offer::gate_over_for_tests(&mut tx, &entry("5::numeric(78,0)"), clock(fx.now))
+        .await
+        .unwrap();
+    assert_eq!(
+        gate,
+        Gate::Serve {
+            live: vec![live_key("matic", POLY, 5)]
+        },
+        "the same key, canonical"
+    );
+    tx.rollback().await.unwrap();
+
+    let mut tx = fx.snapshot().await;
+    sqlx::query("SET LOCAL statement_timeout = '100ms'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let error = item_offer::gate_over_for_tests(
+        &mut tx,
+        &entry("(SELECT 5 FROM pg_sleep(1))::numeric(78,0)"),
+        clock(fx.now),
+    )
+    .await
+    .unwrap_err();
+    assert!(crate::db::read_scope::is_cancelled(&error), "{error}");
+    drop(tx);
+    fx.drop().await;
+}
+
+/// A failed gate whose savepoint can't be restored answers with the
+/// rollback's error when Postgres cancelled the rollback (the bound's 503),
+/// and with the gate's own otherwise (a 500). Real errors: a division by
+/// zero (22012) and a statement cut by its timeout (57014).
+#[tokio::test]
+async fn a_cancelled_rollback_of_a_failed_gate_answers_the_bound() {
+    let Some(fx) = Fx::new("itemoffergaterollback").await else {
+        return;
+    };
+    let code = |error: &sqlx::Error| {
+        error
+            .as_database_error()
+            .and_then(|e| e.code())
+            .map(|c| c.into_owned())
+    };
+    let answered = item_offer::unrestored_for_tests(
+        divided_by_zero(&fx.pool).await,
+        timed_out(&fx.pool).await,
+    );
+    assert!(crate::db::read_scope::is_cancelled(&answered), "{answered}");
+    let answered = item_offer::unrestored_for_tests(
+        divided_by_zero(&fx.pool).await,
+        divided_by_zero(&fx.pool).await,
+    );
+    assert_eq!(code(&answered).as_deref(), Some("22012"), "{answered}");
+    assert!(
+        !crate::db::read_scope::is_cancelled(&answered),
+        "{answered}"
+    );
+    fx.drop().await;
+}
+
+/// A real division by zero (SQLSTATE 22012).
+async fn divided_by_zero(pool: &sqlx::PgPool) -> sqlx::Error {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 / (random() * 0)::int")
+        .execute(&mut *tx)
+        .await
+        .unwrap_err()
+}
+
+/// A real statement cut by its timeout (SQLSTATE 57014).
+async fn timed_out(pool: &sqlx::PgPool) -> sqlx::Error {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL statement_timeout = '50ms'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_sleep(1)")
+        .execute(&mut *tx)
+        .await
+        .unwrap_err()
+}
+
+async fn current_snapshot(tx: &mut sqlx::PgConnection) -> String {
+    sqlx::query_scalar("SELECT pg_current_snapshot()::text")
+        .fetch_one(tx)
+        .await
+        .unwrap()
+}
+
+/// `ITEM_OFFER_READS` reads the words `TRADE_LISTING_LEGS_READS` does, in
+/// any case and with spaces around; any other value is unknown (logged, and
+/// off outside the tests).
+#[test]
+fn the_switch_reads_the_legs_switch_words() {
+    for on in ["serve", "on", "true", "yes", "1", " Serve ", "ON"] {
+        assert_eq!(
+            item_offer::reads_switch_for_tests(Some(on)),
+            Some(true),
+            "{on:?}"
+        );
+    }
+    for off in ["off", "false", "no", "0", " OFF "] {
+        assert_eq!(
+            item_offer::reads_switch_for_tests(Some(off)),
+            Some(false),
+            "{off:?}"
+        );
+    }
+    for unknown in ["", "served", "enabled", "2"] {
+        assert_eq!(
+            item_offer::reads_switch_for_tests(Some(unknown)),
+            None,
+            "{unknown:?}"
+        );
+    }
+    assert_eq!(
+        item_offer::reads_switch_for_tests(None),
+        Some(true),
+        "unset, in the tests"
+    );
+}
+
+/// The items grid winners' family labels every path a read takes, each
+/// once: the offers, each of the gate's reasons (its failure's too), the
+/// switch and the MANA price filters. The grouped reads' `legacy_secondary`
+/// is not among them: no winners' path names it.
 #[test]
 fn every_winners_path_is_a_metric_label() {
-    let sql = item_offer::gate_sql_for_tests();
-    let reasons: Vec<&str> = sql
-        .split("THEN '")
-        .skip(1)
-        .map(|rest| rest.split('\'').next().unwrap())
+    let mut labels: Vec<&str> = LiveReason::CLAUSES
+        .into_iter()
+        .chain([LiveReason::GateError])
+        .map(WinnersPath::Live)
+        .chain([
+            WinnersPath::Offers,
+            WinnersPath::Off,
+            WinnersPath::ManaPrice,
+        ])
+        .map(WinnersPath::label)
         .collect();
-    assert_eq!(reasons.len(), 9);
-    let mut labels: Vec<&str> = reasons
-        .iter()
-        .copied()
-        .chain(["off", "mana_price"])
-        .map(|path| item_offer::winners_read_label_for_tests(Some(path)))
-        .collect();
-    labels.push(item_offer::winners_read_label_for_tests(None));
-    assert!(!labels.contains(&"unknown"), "{labels:?}");
     labels.sort_unstable();
     assert_eq!(
         labels,
         [
             "clock",
+            "gate_error",
             "legs_state",
             "mana_price",
             "off",
@@ -1060,12 +1329,11 @@ fn every_winners_path_is_a_metric_label() {
             "trade_events"
         ]
     );
-    assert_eq!(
-        item_offer::winners_read_label_for_tests(Some("legacy_secondary")),
-        "unknown"
-    );
 }
 
+/// The clauses the gate's statement names are [`LiveReason::CLAUSES`], in
+/// its order, so a clause the enum doesn't know can't reach the metric as
+/// an unknown label; and every path of a grouped read has its own label.
 #[test]
 fn every_gate_reason_is_a_metric_label() {
     let sql = item_offer::gate_sql_for_tests();
@@ -1088,9 +1356,16 @@ fn every_gate_reason_is_a_metric_label() {
             "clock"
         ]
     );
-    for reason in reasons {
-        assert!(item_offer::gate_clauses().contains(&reason), "{reason}");
-    }
+    assert_eq!(reasons, LiveReason::CLAUSES.map(LiveReason::label));
+    let mut labels: Vec<&str> = LiveReason::CLAUSES
+        .into_iter()
+        .chain([LiveReason::GateError])
+        .map(|reason| ReadPath::Live(reason).label())
+        .chain([ReadPath::Offers, ReadPath::LegacySecondary, ReadPath::Off].map(ReadPath::label))
+        .collect();
+    labels.sort_unstable();
+    labels.dedup();
+    assert_eq!(labels.len(), 13, "every path has its own label: {labels:?}");
 }
 
 /// A legs index read of a plan: its node, index, condition and filter, and
@@ -1393,5 +1668,114 @@ async fn the_gate_and_the_live_keys_read_the_accepted_legs_through_their_index()
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    fx.drop().await;
+}
+
+/// The items grid winners' family counts each read once, on the path it
+/// took: a price-sorted read the gate serves under `offers`, a MANA price
+/// read under `mana_price`.
+#[tokio::test(flavor = "current_thread")]
+async fn each_items_grid_winners_read_is_counted_on_its_path() {
+    use crate::market::items;
+    let Some(fx) = Fx::new("itemofferwinnersmetric").await else {
+        return;
+    };
+    seed(&fx).await;
+    fx.settle().await;
+    fx.served("settled", vec![]).await;
+    let recorder = dcl_metrics::Registry::new(&[item_offer::READ_FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let metrics = recorder.handle();
+    // Thread-local, held across the awaits: sound on this current-thread
+    // runtime only.
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let served = items::ServedItems::mainnets();
+    let feed = fx.feed(fx.now);
+    let mut tx = fx.snapshot().await;
+    for query in ["first=48&sortBy=cheapest", "first=48&minPrice=1"] {
+        let pairs = pairs(query);
+        let f = items::parse_filters(&pairs).unwrap();
+        let catalog = items::parse_catalog_items_params(&pairs);
+        items::items_rows(
+            &mut tx,
+            &f,
+            &served,
+            Some("0.5"),
+            Some(&catalog),
+            feed.now,
+            feed.since,
+        )
+        .await
+        .unwrap();
+    }
+    tx.rollback().await.unwrap();
+    let text = metrics.render();
+    for path in ["offers", "mana_price"] {
+        let line = format!("catalyst_shop_item_winners_reads_total{{path=\"{path}\"}} 1\n");
+        assert!(text.contains(&line), "{path}: {text}");
+    }
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.starts_with("catalyst_shop_item_winners_reads_total{"))
+            .count(),
+        2,
+        "{text}"
+    );
+    fx.drop().await;
+}
+
+/// A winners' read that fails after its path is known is not counted: the
+/// path counts once the read has answered, as the grouped reads' does. The
+/// gate reads no rate and answers, so a rate the statements can't cast fails
+/// only the winners' read: the stored one (`offers`) and the live one
+/// (`mana_price`) alike.
+#[tokio::test(flavor = "current_thread")]
+async fn a_winners_read_that_fails_is_not_counted() {
+    use crate::market::items;
+    let Some(fx) = Fx::new("itemofferwinnersfails").await else {
+        return;
+    };
+    seed(&fx).await;
+    fx.settle().await;
+    fx.served("settled", vec![]).await;
+    let recorder = dcl_metrics::Registry::new(&[item_offer::READ_FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let metrics = recorder.handle();
+    // Thread-local, held across the awaits: sound on this current-thread
+    // runtime only.
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let served = items::ServedItems::mainnets();
+    let feed = fx.feed(fx.now);
+    for query in ["first=48&sortBy=cheapest", "first=48&minPrice=1"] {
+        let pairs = pairs(query);
+        let f = items::parse_filters(&pairs).unwrap();
+        let catalog = items::parse_catalog_items_params(&pairs);
+        let mut tx = fx.snapshot().await;
+        let read = items::items_rows(
+            &mut tx,
+            &f,
+            &served,
+            Some("not-a-rate"),
+            Some(&catalog),
+            feed.now,
+            feed.since,
+        )
+        .await;
+        assert!(read.is_err(), "{query}");
+        tx.rollback().await.unwrap();
+    }
+    let text = metrics.render();
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.starts_with("catalyst_shop_item_winners_reads_total{")),
+        "{text}"
+    );
     fx.drop().await;
 }

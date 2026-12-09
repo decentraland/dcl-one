@@ -299,6 +299,10 @@ async fn maintained_rows_equal_a_rebuild_after_source_writes() {
     build(pool).await.unwrap();
     for sql in [
         order(1, SELLER, 4102444800000),
+        // Re-listed at the same expiry: the commit phase rewrites the row
+        // with an unchanged `legacy_expires_ms`, and the token row trigger
+        // reprices it all the same.
+        "UPDATE shop.nft_order SET price = 5, created_at = 2 WHERE token_id = 1".to_owned(),
         trade(1, SELLER, 2),
         trade(2, SELLER, 2),
         trade(3, OTHER, 3),
@@ -1944,12 +1948,112 @@ async fn a_second_runner_supersedes_the_first_pass() {
     db.drop().await;
 }
 
-/// The node types under the CTE `listed` of the every-seller page's plan that
-/// read `shop.account_listing_token`, for the narrow and wide statements under
-/// both plan cache modes, at the default `random_page_cost` (4, as on the
-/// dev database) and at an SSD-tuned 1.1, where a full index-only scan of a
-/// covering index would cost less than the table's scan.
-async fn listed_token_reads(pool: &PgPool) -> Vec<(String, String)> {
+/// The scalars after the every-seller page's six parameters: each
+/// network's bumped signers as `(caller, bits)`, the caller as 40 hex digits
+/// (strictly increasing for the joined shape), with the trade cursors caught
+/// up or not.
+fn listed_scalars(eth: &[(String, i16)], matic: &[(String, i16)], caught: bool) -> String {
+    let list = |signers: &[(String, i16)]| {
+        let callers: Vec<String> = signers
+            .iter()
+            .map(|(caller, _)| format!("\"\\\\x{caller}\""))
+            .collect();
+        let bits: Vec<String> = signers.iter().map(|(_, bits)| bits.to_string()).collect();
+        format!(
+            "'{{{}}}'::bytea[], '{{{}}}'::smallint[]",
+            callers.join(","),
+            bits.join(",")
+        )
+    };
+    format!(
+        "100, 100, 100, 100, {caught}, {caught}, 100, 0, 0, '{{}}', '{{}}', {}, {}",
+        list(eth),
+        list(matic)
+    )
+}
+
+/// One execution of the every-seller page ([`listed_page_sql`]), prepared in
+/// a transaction after `settings` (`SET LOCAL` statements) with `scalars`
+/// ([`listed_scalars`]): its plan, `EXPLAIN (FORMAT JSON)`, and its total.
+async fn listed_run(
+    pool: &PgPool,
+    wide: bool,
+    joined: bool,
+    settings: &str,
+    scalars: &str,
+) -> (serde_json::Value, i64) {
+    let types: Vec<&str> = LISTED_SCALARS.iter().map(|(_, ty)| *ty).collect();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "{settings}
+         PREPARE listed_plan(bigint, timestamp, timestamp, smallint[], bigint, bigint, {}) AS {}",
+        types.join(", "),
+        listed_page_sql(wide, TOTAL_CAP, joined)
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    // Literals: EXECUTE takes no subquery.
+    let execute = format!(
+        "EXECUTE listed_plan(4102444800000 - 1, '2026-01-01', NULL, '{{0,1,2}}', 24, 0, {scalars})"
+    );
+    let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (FORMAT JSON) {execute}"
+    )))
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let total: i64 = sqlx::query(sqlx::AssertSqlSafe(execute))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+        .get("total");
+    // A prepared statement outlives the transaction.
+    sqlx::raw_sql("DEALLOCATE listed_plan")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    (plan[0]["Plan"].clone(), total)
+}
+
+/// The every-seller page's plans, `EXPLAIN (FORMAT JSON)`, and its total,
+/// for the narrow and wide statements under both plan cache modes, at the
+/// default `random_page_cost` (4, as on the dev database) and at an
+/// SSD-tuned 1.1, where a full index-only scan of a covering index would
+/// cost less than the table's scan. `joined` names the shape
+/// ([`listed_page_sql`]); `signers` synthetic callers per network, matching
+/// no seller, are bumped past trade cursors that aren't caught up (with
+/// none, the cursors are).
+async fn listed_plans(
+    pool: &PgPool,
+    joined: bool,
+    signers: usize,
+) -> Vec<(String, serde_json::Value, i64)> {
+    let synthetic: Vec<(String, i16)> = (1..=signers).map(|g| (format!("ff{g:038x}"), 1)).collect();
+    let scalars = listed_scalars(&synthetic, &synthetic, signers == 0);
+    let mut plans = Vec::new();
+    for wide in [false, true] {
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            for page_cost in ["4", "1.1"] {
+                let settings = format!(
+                    "SET LOCAL plan_cache_mode = {mode}; SET LOCAL random_page_cost = {page_cost};"
+                );
+                let (plan, total) = listed_run(pool, wide, joined, &settings, &scalars).await;
+                plans.push((
+                    format!("wide={wide} {mode} random_page_cost={page_cost}"),
+                    plan,
+                    total,
+                ));
+            }
+        }
+    }
+    plans
+}
+
+/// The node types under the CTE `listed` of `plan` that read
+/// `shop.account_listing_token`.
+fn token_reads(plan: &serde_json::Value) -> String {
     fn walk(node: &serde_json::Value, under: bool, out: &mut Vec<String>) {
         let under = under || node["Subplan Name"].as_str() == Some("CTE listed");
         if under && node["Relation Name"].as_str() == Some("account_listing_token") {
@@ -1959,44 +2063,66 @@ async fn listed_token_reads(pool: &PgPool) -> Vec<(String, String)> {
             walk(child, under, out);
         }
     }
-    let types: Vec<&str> = LISTED_SCALARS.iter().map(|(_, ty)| *ty).collect();
-    let scalars = "100, 100, 100, 100, true, true, 100, 0, 0, '{}', '{}', '{}', '{}', '{}', '{}'";
-    let mut reads = Vec::new();
-    for wide in [false, true] {
-        for mode in ["force_custom_plan", "force_generic_plan"] {
-            for page_cost in ["4", "1.1"] {
-                let mut conn = pool.acquire().await.unwrap();
-                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                    "SET plan_cache_mode = {mode}; SET random_page_cost = {page_cost};
-                     PREPARE listed_plan(bigint, timestamp, timestamp, smallint[], bigint, bigint, {}) AS {}",
-                    types.join(", "),
-                    listed_page_sql(wide, TOTAL_CAP)
-                )))
-                .execute(&mut *conn)
-                .await
-                .unwrap();
-                let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    "EXPLAIN (FORMAT JSON) EXECUTE listed_plan(4102444800000 - 1, '2026-01-01', NULL, '{{0,1,2}}', 24, 0, {scalars})"
-                )))
-                .fetch_one(&mut *conn)
-                .await
-                .unwrap();
-                sqlx::raw_sql(
-                    "DEALLOCATE listed_plan; RESET plan_cache_mode; RESET random_page_cost",
-                )
-                .execute(&mut *conn)
-                .await
-                .unwrap();
-                let mut nodes = Vec::new();
-                walk(&plan[0]["Plan"], false, &mut nodes);
-                reads.push((
-                    format!("wide={wide} {mode} random_page_cost={page_cost}"),
-                    nodes.join(", "),
-                ));
-            }
+    let mut nodes = Vec::new();
+    walk(plan, false, &mut nodes);
+    nodes.join(", ")
+}
+
+/// Each function scan under the CTE `listed` of `plan`, by alias, with the
+/// node type of the join nearest above it, sorted.
+fn function_scan_joins(plan: &serde_json::Value) -> Vec<(String, String)> {
+    fn walk(node: &serde_json::Value, under: bool, join: &str, out: &mut Vec<(String, String)>) {
+        let under = under || node["Subplan Name"].as_str() == Some("CTE listed");
+        let kind = node["Node Type"].as_str().unwrap_or_default();
+        if under && kind == "Function Scan" {
+            let alias = node["Alias"].as_str().unwrap_or_default().to_owned();
+            out.push((alias, join.to_owned()));
+        }
+        let join = match kind {
+            "Hash Join" | "Nested Loop" | "Merge Join" => kind,
+            _ => join,
+        };
+        for child in node["Plans"].as_array().into_iter().flatten() {
+            walk(child, under, join, out);
         }
     }
-    reads
+    let mut scans = Vec::new();
+    walk(plan, false, "none", &mut scans);
+    scans.sort();
+    scans
+}
+
+/// Production-shaped rows, written directly (the plan is the subject):
+/// 2,000 sellers, nearly every row on sale by a live legacy order. The
+/// others are on sale by a v3 offer that only the probe decides: its bounds
+/// don't witness it (`v3_max_effective` is past the page's clock), and the
+/// offer row passes.
+async fn seed_listed_plan_rows(pool: &PgPool) {
+    exec(
+        pool,
+        "INSERT INTO shop.account_listing_token (seller, network, contract, token_id, kind, chain_id, owner_match,
+             minted, item_key, transferred_block, backing_owner_match, legacy_expires_ms, v3_max_expires,
+             v3_max_effective, v3_max_verdict)
+         SELECT decode(lpad(to_hex(g % 2000), 40, '0'), 'hex'), 'matic', '0x' || lpad(to_hex(g % 300), 40, '0'), g,
+             'collection', 137, true, 1000000 + g, 'matic:0x' || lpad(to_hex(g % 300), 40, '0') || ':0', 1, true,
+             CASE WHEN g % 33 = 0 THEN NULL ELSE 4102444800000 END,
+             CASE WHEN g % 33 = 0 THEN timestamp '2100-01-01' END,
+             CASE WHEN g % 33 = 0 THEN timestamp '2100-01-01' END,
+             CASE WHEN g % 33 = 0 THEN 0 END
+         FROM generate_series(1, 30000) g;
+         INSERT INTO shop.account_listing_offer (seller, network, contract, token_id, trade_id, recv_id, sent_id,
+             hashed_signature, chain_id, marketplace, venue_bit, created_at, expires_at, effective_since,
+             verdict_block, amount)
+         SELECT decode(lpad(to_hex(g % 2000), 40, '0'), 'hex'), 'matic', '0x' || lpad(to_hex(g % 300), 40, '0'), g,
+             gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'sig-' || g, 137,
+             '0x' || lpad('ab', 40, '0'), 1, timestamp '2025-01-01', timestamp '2100-01-01',
+             timestamp '2025-01-01', 0, 1
+         FROM generate_series(33, 30000, 33) g",
+    )
+    .await;
+    // One statement each: VACUUM refuses a multi-statement string.
+    exec(pool, "VACUUM ANALYZE shop.account_listing_token").await;
+    exec(pool, "VACUUM ANALYZE shop.account_listing_offer").await;
 }
 
 /// The every-seller page reads the table once under `listed`, by its
@@ -2005,31 +2131,331 @@ async fn listed_token_reads(pool: &PgPool) -> Vec<(String, String)> {
 /// plan holds while the CTE selects `kind`, which no index covers, not by a
 /// cost margin: with a covering index, or `kind_code` in its place, the
 /// narrow statement turns to an index-only scan at `random_page_cost` 1.1.
+/// Each plan also runs once: all 30,000 rows are on sale, the probe-decided
+/// ones included. It doesn't guard the `OFFSET 0` fence: with the fence
+/// removed, these rows still plan as the sequential scan, where the dev
+/// database's rows didn't.
 #[tokio::test]
 async fn every_sellers_page_reads_the_table_by_one_sequential_scan() {
     let Some(db) = OwnDb::create("account_listed_plan").await else {
         return;
     };
     let pool = &db.pool;
-    // Production-shaped rows, written directly (the plan is the subject):
-    // 2,000 sellers, nearly every row on sale by a live legacy order.
-    exec(
-        pool,
-        "INSERT INTO shop.account_listing_token (seller, network, contract, token_id, kind, chain_id, owner_match,
-             minted, item_key, transferred_block, backing_owner_match, legacy_expires_ms)
-         SELECT decode(lpad(to_hex(g % 2000), 40, '0'), 'hex'), 'matic', '0x' || lpad(to_hex(g % 300), 40, '0'), g,
-             'collection', 137, true, 1000000 + g, 'matic:0x' || lpad(to_hex(g % 300), 40, '0') || ':0', 1, true,
-             CASE WHEN g % 33 = 0 THEN NULL ELSE 4102444800000 END
-         FROM generate_series(1, 30000) g",
-    )
-    .await;
-    exec(pool, "VACUUM ANALYZE shop.account_listing_token").await;
-    let reads = listed_token_reads(pool).await;
+    seed_listed_plan_rows(pool).await;
+    let reads: Vec<_> = listed_plans(pool, false, 0)
+        .await
+        .into_iter()
+        .map(|(label, plan, total)| (label, token_reads(&plan), total))
+        .collect();
     let wrong: Vec<_> = reads
         .iter()
-        .filter(|(_, nodes)| nodes != "Seq Scan")
+        .filter(|(_, nodes, total)| nodes != "Seq Scan" || *total != 30_000)
         .collect();
     assert!(wrong.is_empty(), "{reads:#?}");
+    db.drop().await;
+}
+
+/// The joined shape reads each network's signers once: each `unnest` is
+/// joined by a hash join, or a merge join, never by a nested loop (rows
+/// times signers again), under both plan cache modes, past the lookup's
+/// limit and at the cap. The generic plan estimates an `unnest` of a
+/// parameter at 10 rows whatever its length, and the runtime's prepared
+/// statements may turn generic after five executions. Here every plan
+/// hashes but the custom ones at the cap, which merge on a sort of the
+/// fenced rows (as on the dev database, see METRICS.md). The table is still
+/// read by one sequential scan, and the total is the lookup's.
+#[tokio::test]
+async fn every_sellers_joined_page_hashes_each_networks_signers() {
+    let Some(db) = OwnDb::create("account_listed_joined_plan").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_listed_plan_rows(pool).await;
+    let mut plans = Vec::new();
+    for signers in [LISTED_SIGNER_LOOKUP + 1, LISTED_SIGNER_CAP] {
+        for (label, plan, total) in listed_plans(pool, true, signers).await {
+            let reads = token_reads(&plan);
+            plans.push((signers, label, reads, function_scan_joins(&plan), total));
+        }
+    }
+    assert_eq!(plans.len(), 16);
+    let joined = |joins: &[(String, String)]| {
+        joins
+            .iter()
+            .map(|(alias, _)| alias.as_str())
+            .eq(["jeth", "jmatic"])
+            && joins
+                .iter()
+                .all(|(_, join)| join == "Hash Join" || join == "Merge Join")
+    };
+    let wrong: Vec<_> = plans
+        .iter()
+        .filter(|(_, _, reads, joins, total)| {
+            reads != "Seq Scan" || !joined(joins) || *total != 30_000
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{plans:#?}");
+    db.drop().await;
+}
+
+/// At the cap, the joined page decides every row as the lookup does, merged
+/// and hashed. Each network's 10,000 signers hold every seller of the plan
+/// rows, ahead of synthetic ones, with bits that differ by network: on
+/// Polygon, the rows' network, a third of the sellers bumped the offers'
+/// venue and a third another venue; on Ethereum, a fifth bumped the offers'
+/// venue. The lookup's total drops exactly the probe-decided rows of the
+/// first third, and with the two lists swapped the joined page drops those
+/// of the fifth: each row reads its own network's bits.
+#[tokio::test]
+async fn every_sellers_joined_page_decides_as_the_lookup_at_the_cap() {
+    let Some(db) = OwnDb::create("account_listed_joined_cap").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_listed_plan_rows(pool).await;
+    // The plan rows' sellers are 0 to 1,999; the probe decides rows 33, 66,
+    // up to 29,997, whose offers are at venue bit 1.
+    let sellers = 2000;
+    let list = |bits: &dyn Fn(usize) -> i16| -> Vec<(String, i16)> {
+        (0..sellers)
+            .map(|s| (format!("{s:040x}"), bits(s)))
+            .chain((1..=LISTED_SIGNER_CAP - sellers).map(|g| (format!("ff{g:038x}"), 1)))
+            .collect()
+    };
+    let matic = list(&|s| [1, 2, 0][s % 3]);
+    let eth = list(&|s| i16::from(s % 5 == 0));
+    assert_eq!(
+        (eth.len(), matic.len()),
+        (LISTED_SIGNER_CAP, LISTED_SIGNER_CAP)
+    );
+    let dropped = |bumped: &dyn Fn(usize) -> bool| -> i64 {
+        (33..=30_000)
+            .step_by(33)
+            .filter(|g| bumped(g % sellers))
+            .count()
+            .try_into()
+            .unwrap()
+    };
+    let custom = "SET LOCAL plan_cache_mode = force_custom_plan;";
+    let merged =
+        format!("{custom} SET LOCAL enable_hashjoin = off; SET LOCAL enable_nestloop = off;");
+    let hashed =
+        format!("{custom} SET LOCAL enable_mergejoin = off; SET LOCAL enable_nestloop = off;");
+    let joins = |plan: &serde_json::Value| -> Vec<String> {
+        function_scan_joins(plan)
+            .into_iter()
+            .map(|(_, join)| join)
+            .collect()
+    };
+    let scalars = listed_scalars(&eth, &matic, false);
+    let (_, lookup) = listed_run(pool, false, false, custom, &scalars).await;
+    assert_eq!(lookup, 30_000 - dropped(&|s| s % 3 == 0));
+    let (plan, total) = listed_run(pool, false, true, &merged, &scalars).await;
+    assert_eq!(joins(&plan), ["Merge Join", "Merge Join"]);
+    assert_eq!(total, lookup, "merged");
+    let (plan, total) = listed_run(pool, false, true, &hashed, &scalars).await;
+    assert_eq!(joins(&plan), ["Hash Join", "Hash Join"]);
+    assert_eq!(total, lookup, "hashed");
+    let swapped = listed_scalars(&matic, &eth, false);
+    for settings in [&merged, &hashed] {
+        let (_, total) = listed_run(pool, false, true, settings, &swapped).await;
+        assert_eq!(
+            total,
+            30_000 - dropped(&|s| s % 5 == 0),
+            "swapped, {settings}"
+        );
+    }
+    db.drop().await;
+}
+
+/// The larger network's count of bumped signers picks the page statement:
+/// either network past the lookup's limit joins both, either past the cap
+/// reads exactly.
+#[test]
+fn the_larger_networks_signers_pick_the_every_seller_statement() {
+    let (lookup, cap) = (LISTED_SIGNER_LOOKUP, LISTED_SIGNER_CAP);
+    assert_eq!((lookup, cap), (16, 10_000));
+    for (eth, matic, shape) in [
+        (0, 0, ListedShape::Lookup),
+        (lookup, lookup, ListedShape::Lookup),
+        (lookup + 1, 0, ListedShape::Joined),
+        (0, lookup + 1, ListedShape::Joined),
+        (lookup + 1, lookup, ListedShape::Joined),
+        (lookup, lookup + 1, ListedShape::Joined),
+        (cap, cap, ListedShape::Joined),
+        (cap + 1, 0, ListedShape::Exact),
+        (0, cap + 1, ListedShape::Exact),
+    ] {
+        assert_eq!(listed_shape(eth, matic), shape, "{eth} and {matic} signers");
+    }
+}
+
+/// The join reads only strictly increasing callers, in `bytea` order (a
+/// common prefix first, the shorter before the longer): a repeated or
+/// misordered list sends the page to the exact reader. The lookup takes
+/// any list.
+#[test]
+fn only_strictly_increasing_signers_are_joined() {
+    let list = |items: &[&[u8]]| -> Vec<Vec<u8>> { items.iter().map(|b| b.to_vec()).collect() };
+    assert!(strictly_increasing(&[]));
+    assert!(strictly_increasing(&list(&[&[1]])));
+    assert!(strictly_increasing(&list(&[&[1], &[1, 0], &[2]])));
+    assert!(!strictly_increasing(&list(&[&[1], &[1]])));
+    assert!(!strictly_increasing(&list(&[&[2], &[1]])));
+    assert!(!strictly_increasing(&list(&[&[1, 0], &[1]])));
+    let many = |n: u8| -> Vec<Vec<u8>> { (0..n).map(|i| vec![i]).collect() };
+    let past = u8::try_from(LISTED_SIGNER_LOOKUP + 1).unwrap();
+    let mut repeated = many(past);
+    repeated[1] = repeated[0].clone();
+    let mut swapped = many(past);
+    swapped.swap(0, 1);
+    assert_eq!(listed_statement(&many(past), &[]), Some(true));
+    assert_eq!(listed_statement(&[], &many(past)), Some(true));
+    assert_eq!(listed_statement(&repeated, &[]), None);
+    assert_eq!(listed_statement(&[], &swapped), None);
+    assert_eq!(
+        listed_statement(&repeated[..16], &swapped[..16]),
+        Some(false)
+    );
+    // Past the cap with strictly increasing lists: the cap alone sends the
+    // page to the exact reader.
+    let over: Vec<Vec<u8>> = (0..=u32::try_from(LISTED_SIGNER_CAP).unwrap())
+        .map(|i| i.to_be_bytes().to_vec())
+        .collect();
+    assert!(strictly_increasing(&over));
+    assert_eq!(listed_statement(&over, &[]), None);
+    assert_eq!(listed_statement(&[], &over), None);
+}
+
+/// Whether `plan` groups `shop.trade_event`'s rows by hash: a hashed
+/// aggregate with a read of that table below it.
+fn hashes_trade_events(plan: &serde_json::Value) -> bool {
+    fn reads(node: &serde_json::Value) -> bool {
+        node["Relation Name"].as_str() == Some("trade_event")
+            || node["Plans"].as_array().into_iter().flatten().any(reads)
+    }
+    let hashed = plan["Node Type"].as_str() == Some("Aggregate")
+        && plan["Strategy"].as_str() == Some("Hashed");
+    (hashed && reads(plan))
+        || plan["Plans"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(hashes_trade_events)
+}
+
+/// The scalars give each network's bumped signers once each, strictly
+/// increasing, with the bits of every venue that bumped them: one caller
+/// bumps through two venues and twice through one, two others once (the
+/// higher first), and 64 lower signers written highest first, on each
+/// network; read as planned and with sorts priced out.
+#[tokio::test]
+async fn every_sellers_signer_arrays_are_unique_and_ordered_per_network() {
+    let Some(db) = OwnDb::create("account_signer_arrays").await else {
+        return;
+    };
+    let pool = &db.pool;
+    crate::market::trade_events::tests::publish_cursors_at(pool, None).await;
+    build(pool).await.unwrap();
+    let callers = [
+        "0x00000000000000000000000000000000000000f0",
+        "0x00000000000000000000000000000000000000e0",
+        "0x00000000000000000000000000000000000000d0",
+    ];
+    let extra: Vec<String> = (0x10..0x50).map(|i| format!("0x{i:040x}")).collect();
+    let mut bits = std::collections::HashMap::new();
+    for net in [ChainNet::Ethereum, ChainNet::Matic] {
+        let venues = crate::market::trade_events::marketplaces(net);
+        for (block, venue, caller) in [
+            (11, 0, callers[0]),
+            (12, 1, callers[0]),
+            (13, 0, callers[0]),
+            (14, 1, callers[1]),
+            (15, 0, callers[2]),
+        ] {
+            sqlx::query(
+                "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, new_index, tx_hash)
+                 VALUES ($1, $2, 0, 1, $3, 'signer_index_increased', $4, 1, '0x1')",
+            )
+            .bind(net.db_name())
+            .bind(block)
+            .bind(venues[venue].0)
+            .bind(caller)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        // Enough other signers, written highest first, that a grouping by
+        // hash would come back out of caller order.
+        for (block, caller) in (20_i32..).zip(extra.iter().rev()) {
+            sqlx::query(
+                "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, new_index, tx_hash)
+                 VALUES ($1, $2, 0, 1, $3, 'signer_index_increased', $4, 1, '0x1')",
+            )
+            .bind(net.db_name())
+            .bind(block)
+            .bind(venues[0].0)
+            .bind(caller.as_str())
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        for venue in &venues[..2] {
+            let bit: i16 = sqlx::query_scalar(
+                "SELECT bit FROM shop.account_listing_venue WHERE network = $1 AND address = $2",
+            )
+            .bind(net.db_name())
+            .bind(venue.0)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            bits.insert((net, venue.0), bit);
+        }
+    }
+    let bytes = |a: &str| hex::decode(a.trim_start_matches("0x")).unwrap();
+    // The order comes from the aggregate, not from the plan: once as
+    // planned, once with sorts priced out so the grouping hashes.
+    for sorts in [true, false] {
+        let mut tx = pool.begin().await.unwrap();
+        if !sorts {
+            sqlx::query("SET LOCAL enable_sort = off")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        let sql = scalars_sql("$1", "NULL::text", "NULL::text", true);
+        let clock = page_clock(Utc::now());
+        if !sorts {
+            // Priced out, the sort is gone: the signers are grouped by hash.
+            let plan: serde_json::Value =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (FORMAT JSON) {sql}")))
+                    .bind(clock)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+            assert!(hashes_trade_events(&plan[0]["Plan"]), "{plan:#}");
+        }
+        let sc = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(clock)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        for (net, prefix) in [(ChainNet::Ethereum, "s_eth"), (ChainNet::Matic, "s_matic")] {
+            let venues = crate::market::trade_events::marketplaces(net);
+            let bit = |i: usize| bits[&(net, venues[i].0)];
+            let got: Vec<Vec<u8>> = sc.get(format!("{prefix}_callers").as_str());
+            let got_bits: Vec<i16> = sc.get(format!("{prefix}_bits").as_str());
+            assert!(strictly_increasing(&got), "{net:?} sorts={sorts}");
+            let mut want: Vec<Vec<u8>> = extra.iter().map(|a| bytes(a)).collect();
+            want.extend([bytes(callers[2]), bytes(callers[1]), bytes(callers[0])]);
+            assert_eq!(got, want, "{net:?} sorts={sorts}");
+            assert_ne!(bit(0), bit(1));
+            let mut want_bits = vec![bit(0); extra.len()];
+            want_bits.extend([bit(0), bit(1), bit(0) | bit(1)]);
+            assert_eq!(got_bits, want_bits, "{net:?} sorts={sorts}");
+        }
+    }
     db.drop().await;
 }
 
