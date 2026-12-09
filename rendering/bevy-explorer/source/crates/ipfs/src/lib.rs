@@ -11,6 +11,7 @@ use common::sync::MutexExt;
 #[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
 use download::{InFlightDownloads, RequestMetrics};
+pub use failed_remotes::{may_pass_on_retry, DownloadFailed};
 use failed_remotes::{FailedRemotes, Repeat};
 mod priority_gate;
 pub use priority_gate::{PriorityGate, Ticket};
@@ -57,6 +58,8 @@ use bevy::{
         Diagnostic, DiagnosticMeasurement, DiagnosticPath, DiagnosticsStore, RegisterDiagnostic,
     },
     ecs::system::SystemParam,
+    gltf::GltfImageSettings,
+    image::{ImageLoaderSettings, ImageSampler},
     platform::collections::HashMap,
     prelude::*,
     reflect::TypePath,
@@ -247,13 +250,11 @@ impl AssetLoader for SceneJsLoader {
     ) -> Result<Self::Asset, Self::Error> {
         let mut bytes = Vec::default();
         reader.read_to_end(&mut bytes).await?;
-        Ok(SceneJsFile(Arc::new(String::from_utf8(bytes).map_err(
-            |e| std::io::Error::new(ErrorKind::InvalidData, e),
-        )?)))
+        SceneJsFile::from_bytes(bytes).map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))
     }
 
     fn extensions(&self) -> &[&str] {
-        &["js"]
+        &["js", "wasm"]
     }
 }
 
@@ -400,10 +401,46 @@ impl IpfsAssetServer<'_, '_> {
         content_hash: &str,
         settings: impl Fn(&mut S) + Send + Sync + 'static,
     ) -> Result<Handle<T>, anyhow::Error> {
-        let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
+        self.load_content_file_variant(file_path, content_hash, "", settings)
+    }
+
+    /// Loads an image file with `settings`, on the asset path of their
+    /// [`image_variant`](ipfs_path::image_variant): the path is named from the value the load
+    /// applies, so no two sets of settings share one.
+    pub fn load_image_variant(
+        &self,
+        file_path: &str,
+        content_hash: &str,
+        settings: GltfImageSettings,
+    ) -> Result<Handle<Image>, anyhow::Error> {
+        self.load_content_file_variant(
+            file_path,
+            content_hash,
+            &ipfs_path::image_variant(&settings),
+            move |s: &mut ImageLoaderSettings| {
+                s.is_srgb = settings.is_srgb;
+                s.sampler = ImageSampler::Descriptor(settings.sampler.clone());
+                s.asset_usage = settings.asset_usage;
+            },
+        )
+    }
+
+    /// As `load_content_file_with_settings`, on an asset path of its own when `variant` is not
+    /// empty: the asset server keeps one asset for a path, with the settings of its first load.
+    pub fn load_content_file_variant<T: Asset, S: Settings>(
+        &self,
+        file_path: &str,
+        content_hash: &str,
+        variant: &str,
+        settings: impl Fn(&mut S) + Send + Sync + 'static,
+    ) -> Result<Handle<T>, anyhow::Error> {
+        let mut ipfs_path = IpfsPath::new(IpfsType::new_content_file(
             content_hash.to_owned(),
             file_path.to_owned(),
         ));
+        if !variant.is_empty() {
+            ipfs_path = ipfs_path.with_keyvalue(IpfsKey::Variant, variant.to_owned());
+        }
         Ok(self
             .server
             .load_with_settings(PathBuf::from(&ipfs_path), settings))
@@ -2269,6 +2306,14 @@ impl IpfsIo {
             }
 
             let cache_key = ipfs_path.cache_key(&*self.context.read().await);
+            // a prefix load takes the first bytes of a whole file already held
+            let prefix_len = ipfs_path.prefix_len();
+            let prefix = |mut bytes: Vec<u8>| {
+                if let Some(len) = prefix_len {
+                    bytes.truncate(len);
+                }
+                bytes
+            };
 
             if let Some(key) = &cache_key {
                 debug!("hash: {}", key.name());
@@ -2276,7 +2321,7 @@ impl IpfsIo {
                     ipfs_io_read_state.send_failure(self.read_disk_cache(key).await)?
                 {
                     ipfs_io_read_state.send_cached(cached.len());
-                    return Ok(Box::new(VecReader::new(cached)));
+                    return Ok(Box::new(VecReader::new(prefix(cached))));
                 }
             }
 
@@ -2362,7 +2407,7 @@ impl IpfsIo {
             if sw_caches {
                 if let Some(cached) = web_cache::read(&remote).await {
                     ipfs_io_read_state.send_cached(cached.len());
-                    return Ok(Box::new(VecReader::new(cached)));
+                    return Ok(Box::new(VecReader::new(prefix(cached))));
                 }
             }
 
@@ -2382,6 +2427,14 @@ impl IpfsIo {
                 };
             }
 
+            // a prefix is fetched alone: never cached, and never shared with a whole-file download
+            if let Some(len) = prefix_len {
+                let scene = ipfs_path.scene_hash().map(str::to_owned);
+                let data = self.clone().fetch_prefix(&remote, len, scene).await;
+                let data = ipfs_io_read_state.send_failure(data)?;
+                return Ok(Box::new(VecReader::new(data)));
+            }
+
             // a failure is answered from memory for the retry window, or for the session when the
             // server said a content hash's url is wrong; preview always asks again
             let repeat = {
@@ -2392,23 +2445,25 @@ impl IpfsIo {
                     failed.forget(&remote);
                     None
                 } else {
-                    failed.repeat(
-                        &remote,
-                        Instant::now(),
-                        matches!(cache_key, Some(CacheKey::Content(_))),
-                    )
+                    // the answer may pass when the failure it repeats may
+                    failed
+                        .repeat(
+                            &remote,
+                            Instant::now(),
+                            matches!(cache_key, Some(CacheKey::Content(_))),
+                        )
+                        .map(|repeat| (repeat, failed.may_pass(&remote)))
                 }
             };
-            if let Some(repeat) = repeat {
+            if let Some((repeat, may_pass)) = repeat {
                 let message = match repeat {
                     Repeat::Recent => format!("(repeat request for failed `{remote}`)"),
                     Repeat::Session(status) => format!(
                         "(repeat request for `{remote}`, which answered {status} earlier this session)"
                     ),
                 };
-                return ipfs_io_read_state.send_failure(Err(AssetReaderError::Io(Arc::new(
-                    std::io::Error::other(message),
-                ))));
+                return ipfs_io_read_state
+                    .send_failure(Err(DownloadFailed::reader_error(message, may_pass)));
             }
 
             // the scene the file belongs to decides its place in the request slot queue

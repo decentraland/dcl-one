@@ -48,7 +48,7 @@ pub(crate) fn topic_u256(topic: &str) -> Option<String> {
 
 pub const INDEXER_MANA: &str = "mana_transfers";
 
-pub const INDEXER_COMMITTEE: &str = "committee";
+pub const INDEXER_COMMITTEE: &str = crate::chain_index::committee_index::INDEXER;
 
 pub use crate::chain_index::catalogue::INDEXER_COLLECTIONS;
 
@@ -237,15 +237,19 @@ pub struct IndexSettings {
     /// `MARKETPLACE_INDEX_STOP_BLOCK_{ETHEREUM,MATIC}`: index no further (never published).
     pub stop_block_ethereum: Option<u64>,
     pub stop_block_matic: Option<u64>,
-    /// `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (21,600): between two rebuilds of the item neighbours.
+    /// `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (86,400): from one build of the item neighbours to the
+    /// next, counted from the last build's `built_at`.
     pub neighbours_interval: Duration,
     /// `MARKETPLACE_COUPON_REFRESH_INTERVAL_SECS` (300): between two coupon state reads.
     pub coupon_refresh_interval: Duration,
-    /// `MARKETPLACE_INDEX_CHAIN_ID_{ETHEREUM,MATIC}` (1, 137): the chain the
-    /// NFT and trade-event walks of each network read. A catalogue database holds
+    /// `MARKETPLACE_INDEX_CHAIN_ID_{ETHEREUM,MATIC}` (the pair `ETH_NETWORK`
+    /// names): the chain each network's walks read. A catalogue database holds
     /// the mainnet pair or the Sepolia/Amoy pair.
     pub chain_id_ethereum: i64,
     pub chain_id_matic: i64,
+    /// `ACCOUNT_LISTINGS` (serve): what the index role does with the Account
+    /// on-sale rows (`account_listing::spawn_build`).
+    pub account_listings: super::account_listing::Switch,
 }
 
 impl Default for IndexSettings {
@@ -267,10 +271,11 @@ impl Default for IndexSettings {
             start_block_matic: None,
             stop_block_ethereum: None,
             stop_block_matic: None,
-            neighbours_interval: Duration::from_secs(6 * 3600),
+            neighbours_interval: Duration::from_secs(24 * 3600),
             coupon_refresh_interval: Duration::from_secs(300),
             chain_id_ethereum: ChainNet::Ethereum.chain_id(),
             chain_id_matic: ChainNet::Matic.chain_id(),
+            account_listings: super::account_listing::Switch::default(),
         }
     }
 }
@@ -286,14 +291,6 @@ impl IndexSettings {
 
     pub fn serves_mainnet(&self, net: ChainNet) -> bool {
         self.chain_id(net) == net.chain_id()
-    }
-
-    /// Whether this deployment walks the Polygon curation committee index:
-    /// `MARKETPLACE_COMMITTEE_INDEX_ENABLED` on a node serving mainnet
-    /// Polygon, where the committee contracts live. The posture turns the
-    /// switch on for testnets too, which schedule no committee walk.
-    pub fn walks_committee(&self) -> bool {
-        self.committee_enabled && self.serves_mainnet(ChainNet::Matic)
     }
 
     /// Refuses a chain that is neither the network's mainnet nor its
@@ -1284,6 +1281,7 @@ pub async fn ready_cursor_on(
         Ok(Some(c)) if is_ready_on(&c, chain_id, now) => Some(c),
         Ok(_) => None,
         Err(e) => {
+            crate::db::read_scope::observe(&e);
             tracing::warn!(error = %e, indexer, network = net.db_name(), "cannot read shop.chain_cursor; treating the index as not ready");
             None
         }
@@ -1419,8 +1417,8 @@ pub fn within_publish_lag(net: ChainNet, head: u64, indexed: u64) -> bool {
 pub trait ChainIndex: Send + Sync {
     fn indexer(&self) -> &'static str;
     fn net(&self) -> ChainNet;
-    /// The chain the index reads on `net`: mainnet for every index but
-    /// `trade_events`, which may read a testnet.
+    /// The chain the index reads on `net`: `net`'s mainnet chain, unless the
+    /// index is configured per chain and overrides it.
     fn chain_id(&self) -> i64 {
         self.net().chain_id()
     }
@@ -2845,20 +2843,6 @@ pub(crate) async fn test_owner(
 
 #[cfg(test)]
 mod tests {
-    /// The committee is walked only where the switch is on and the node
-    /// serves mainnet Polygon: a testnet pair schedules no committee walk.
-    #[test]
-    fn the_committee_is_walked_only_on_mainnet_polygon() {
-        let settings = |committee_enabled, chain_id_matic| super::IndexSettings {
-            committee_enabled,
-            chain_id_matic,
-            ..super::IndexSettings::default()
-        };
-        assert!(settings(true, 137).walks_committee());
-        assert!(!settings(true, 80_002).walks_committee());
-        assert!(!settings(false, 137).walks_committee());
-    }
-
     #[test]
     fn legacy_topic_decoders_preserve_prefix_width_and_integer_boundaries() {
         let address = format!("0x{}{}", "F".repeat(24), "AB".repeat(20));

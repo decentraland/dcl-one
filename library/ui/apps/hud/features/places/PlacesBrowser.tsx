@@ -4,13 +4,14 @@
 // pick action.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CheckBold, ChevronDown, Heart, Pin, Search } from '../../design'
+import { CheckBold, ChevronDown, Heart, Pin, SearchField, Tabs } from '../../design'
 import { PlaceCard } from './PlaceCard'
 import { usePlaces, type PlacesSection, type PlacesSort } from './usePlaces'
 import { isHiddenPlace, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
 import { placeAnalytics } from '@explorer-core/features/places/placesAnalytics'
 import { track } from '@explorer-core/lib/analytics'
 import { CAT_ICONS } from '../map/mapArt'
+import { PLACE_CATEGORIES } from './placeCategories'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import styles from './PlacesPage.module.css'
 import { BrowseLoading, Button, EmptyState } from '@dcl/one-ui'
@@ -32,7 +33,7 @@ const PILLS: { id: Pill; label: string; icon: React.JSX.Element; section: Places
   { id: 'my', label: 'My Places', icon: <Pin size={20} />, section: 'my' }
 ]
 
-const CATEGORIES = ['all', 'social', 'music', 'art', 'game', 'fashion', 'education', 'shop', 'sports', 'business']
+const CATEGORIES = ['all', ...PLACE_CATEGORIES.map((c) => c.id)]
 
 const SORT_OPTIONS: { label: string; value: PlacesSort }[] = [
   { label: 'Most active', value: 'most_active' },
@@ -117,12 +118,19 @@ export function PlacesBrowser({
     }
   }, [draft, setSearch])
 
+  const applySearch = (value: string): void => {
+    if (timer.current) clearTimeout(timer.current)
+    setSearch(value)
+  }
+
   // Escape closes the open sort list before the page
   useEffect(() => {
     if (sortOpen) return registerCancelLayer(() => setSortOpen(false))
   }, [sortOpen])
 
-  const pick = (next: (typeof PILLS)[number]): void => {
+  const pick = (id: Pill): void => {
+    const next = PILLS.find((p) => p.id === id)
+    if (!next) return
     setPill(next.id)
     setSection(next.section)
     setSortOpen(false)
@@ -149,14 +157,7 @@ export function PlacesBrowser({
     <div className={styles.browser}>
       <header className={styles.header}>
         <h1 className={styles.title}>Places</h1>
-        <div className={styles.pills} role="tablist" aria-label="Places sections">
-          {PILLS.map((p) => (
-            <button key={p.id} type="button" role="tab" aria-selected={p.id === pill} className={`${styles.pill} ${p.id === pill ? styles.pillOn : ''}`.trim()} onClick={() => pick(p)}>
-              {p.icon}
-              {p.label}
-            </button>
-          ))}
-        </div>
+        <Tabs variant="section" className={styles.sectionTabs} items={PILLS} value={pill} onChange={pick} aria-label="Places sections" />
         <div className={styles.tools}>
           <div className={styles.sortWrap}>
             <button type="button" className={styles.sort} aria-haspopup="listbox" aria-expanded={sortOpen} disabled={section !== 'all'} onClick={() => setSortOpen((o) => !o)}>
@@ -190,10 +191,8 @@ export function PlacesBrowser({
               </>
             )}
           </div>
-          <label className={styles.search}>
-            <Search size={18} />
-            <input type="search" value={draft} placeholder="Search" aria-label="Search places" onChange={(e) => setDraft(e.target.value)} />
-          </label>
+          {/* Enter applies the box at once; the cancel key empties it, and the next one leaves it to the session, which blurs it. */}
+          <SearchField variant="light" role="searchbox" label="Search places" placeholder="Search" value={draft} onChange={setDraft} onSubmit={applySearch} clearOnCancel />
           {headExtra}
         </div>
       </header>

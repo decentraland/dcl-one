@@ -241,6 +241,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .await
     .context("connecting to DATABASE_URL")?;
     db::bootstrap(&pool).await?;
+    crate::settings::warn_over_pg_budget(&config, &pool, config.node.serve_pg_connections()).await;
     let self_hosts = content::own_hosts(&config);
     let market_settings = crate::settings::market_settings(&config, &self_hosts)?;
     worlds::rooms::ensure_world_scene_ban_release(&pool).await?;
@@ -832,6 +833,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         ),
         polygon_rpc_url: Config::non_empty(&config.economy.rpc_endpoint_polygon),
         max_gas_price_allowed_in_wei: config.economy.max_gas_price_allowed_in_wei,
+        trusted_proxy_cidrs: config.node.http_trusted_proxy_cidrs.clone(),
+        rate_limit_max_requests: config.economy.rate_limit_max_requests,
+        rate_limit_window: Duration::from_millis(config.economy.rate_limit_window_ms.get()),
         max_gas_limit: config.economy.max_gas_limit,
         relayer_max_fee_per_gas_wei: config.economy.relayer_max_fee_per_gas_wei,
         trial_mode: config.shop.credits_trial_mode,
@@ -890,7 +894,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .context("economy configuration")?;
     let economy_state = Arc::new(
         shop::evm::State::new(pool.clone(), http_client.clone(), economy_settings)
-            .context("provisioning the economy relayers")?,
+            .context("provisioning the economy relayers")?
+            .with_flags(market.dapps_flags()),
     );
     shop::evm::spawn_jobs(&economy_state, &jobs);
     shop::checkout::spawn_jobs(&economy_state, &jobs);
@@ -1009,16 +1014,35 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         withheld_blobs = withheld,
         "creator routes"
     );
-    if builder.registry_indexed()
-        && !config
-            .marketplace
-            .marketplace_third_party_registry_index_enabled
+    if !config
+        .marketplace
+        .marketplace_third_party_registry_index_enabled
     {
         tracing::warn!(
-            "builder third parties: on Polygon the registry is read from the shop's published \
-             index, and this node does not run it; the third-party routes answer 503 unless \
-             another node publishes it on this database \
+            "builder third parties: the registry is read from the shop's published index, and \
+             this node does not run it; the third-party routes answer 503 unless another node \
+             publishes it on this database \
              (MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED=true)"
+        );
+    }
+    let committee_chain = market
+        .settings
+        .market
+        .indexes
+        .chain_id(shop::market::chain_walk::ChainNet::Matic);
+    if let Some(gap) = committee_index_gap(
+        market.settings.market.indexes.committee_enabled,
+        market.walks_committee(),
+        committee_chain,
+        builder.settings.network.chain_id,
+    ) {
+        tracing::warn!(
+            committee_index_chain_id = committee_chain,
+            builder_chain_id = builder.settings.network.chain_id,
+            "builder committee: the curation committee is read from the shop's published \
+             committee index, and {gap}, as this process is configured; the walk itself runs \
+             under `catalyst index`. Every committee decision answers 503 unless some node \
+             publishes the index on this database"
         );
     }
     if config.create.create_writes_enabled {
@@ -1055,6 +1079,15 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     stage5_ops
         .credits
         .attach_publications(Arc::new(adapters::BuilderPublications(builder.clone())));
+    stage5_ops
+        .credits
+        .credits
+        .attach_scene_evidence(Arc::new(adapters::SceneRewardEvidence {
+            land: land.clone(),
+            names: market.authorizing_names.clone(),
+            world_names: worlds.names.clone(),
+            denylist: content.denylist.clone(),
+        }));
 
     // The worlds permission core: ONE instance for the worlds product
     // surface, the storage routes, the scene host, archipelago's ban check
@@ -1136,11 +1169,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let primary = config.node.fleet_jobs_enabled;
     if primary {
         tracing::info!(
-            "FLEET_JOBS_ENABLED=true: this process serves /ws, /ws/v4 and the socket-reading connector routes and runs the island subscriber; run exactly one such process per node"
+            "FLEET_JOBS_ENABLED=true: this process serves /ws, /ws/v4, the socket-reading connector routes and /cast-presenter-service and runs the island subscriber; run exactly one such process per node"
         );
     } else {
         tracing::info!(
-            "FLEET_JOBS_ENABLED=false: this process serves no /ws, /ws/v4 or socket-reading connector route and mints no island; the primary serves them"
+            "FLEET_JOBS_ENABLED=false: this process serves no /ws, /ws/v4, socket-reading connector route or /cast-presenter-service and mints no island; the primary serves them"
         );
     }
     // The gatekeeper's room events feed the worlds access log. The badge
@@ -1454,6 +1487,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         stage5.scene_host.clone(),
     );
     social.media.spawn_jobs(&jobs);
+    social.profile_images.spawn_jobs(&jobs);
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);
     if presence_badges {
@@ -1536,15 +1570,21 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         Some(settings) => Some(
             worker::start(
                 settings,
-                db::connect_pool(
-                    &config.node.database_url,
-                    &db::PoolSettings {
-                        max_connections: config.node.sync_pool_size(),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .context("connecting the sync pool to DATABASE_URL")?,
+                if config.node.opens_sync_pool() {
+                    db::connect_pool(
+                        &config.node.database_url,
+                        &db::PoolSettings {
+                            max_connections: config.node.sync_pool_size(),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .context("connecting the sync pool to DATABASE_URL")?
+                } else {
+                    // FLEET_JOBS_ENABLED=false: the sync job stands down here, so
+                    // it gets no pool of its own.
+                    pool.clone()
+                },
                 storage.clone(),
                 sync_status,
                 sync_http.clone(),
@@ -1561,14 +1601,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                  development only, never a readiness signal"
             );
             worker::serve_unsynced(&config, &sync_status);
-            worker::spawn_startup_repair(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone());
             None
         }
         None => {
             tracing::info!(
                 "SYNC_ENABLED=false: no sync worker; the node reports the sync leader's state from the database, Bootstrapping until one has written it"
             );
-            worker::spawn_startup_repair(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone());
             None
         }
     };
@@ -1764,6 +1804,57 @@ mod staging_sweep_tests {
     }
 }
 
+/// What keeps this node's committee index from answering the builder's
+/// committee decisions, if anything does: the walk is off, it has no
+/// JSON-RPC endpoint for its Polygon chain, or it walks another chain than
+/// the builder reads. In each case every committee decision answers 503
+/// unless another node publishes the index on this database.
+fn committee_index_gap(
+    enabled: bool,
+    walks: bool,
+    index_chain: i64,
+    builder_chain: i64,
+) -> Option<&'static str> {
+    match (enabled, walks, index_chain == builder_chain) {
+        (false, ..) => Some("this node does not run it (MARKETPLACE_COMMITTEE_INDEX_ENABLED=true)"),
+        (true, false, _) => Some(
+            "this node runs it with no JSON-RPC endpoint for its Polygon chain (TRADE_RPC_URLS, \
+             or RPC_ENDPOINT_POLYGON where that is the chain ETH_NETWORK pairs), so the walk \
+             stays off",
+        ),
+        (true, true, false) => Some(
+            "this node walks it on another chain than the builder reads \
+             (MARKETPLACE_INDEX_CHAIN_ID_MATIC against the Polygon chain ETH_NETWORK pairs)",
+        ),
+        (true, true, true) => None,
+    }
+}
+
+#[cfg(test)]
+mod committee_index_gap_tests {
+    use super::committee_index_gap;
+
+    /// A node that walks the committee on the chain the builder reads has
+    /// no gap; each of the three ways the index cannot answer names itself.
+    #[test]
+    fn every_way_the_committee_index_cannot_answer_is_named() {
+        assert_eq!(committee_index_gap(true, true, 137, 137), None);
+        let named = |gap: Option<&str>, word: &str| gap.is_some_and(|g| g.contains(word));
+        assert!(named(
+            committee_index_gap(false, false, 137, 137),
+            "MARKETPLACE_COMMITTEE_INDEX_ENABLED"
+        ));
+        assert!(named(
+            committee_index_gap(true, false, 137, 137),
+            "no JSON-RPC endpoint"
+        ));
+        assert!(named(
+            committee_index_gap(true, true, 137, 80_002),
+            "another chain"
+        ));
+    }
+}
+
 /// The base of `/hot-scenes` thumbnails, the server the scenes are read from, as
 /// upstream Stats uses one URL for both. Trailing slashes are stripped from
 /// `CONTENT_URL` and this node's own `/content/` alike, as upstream does since
@@ -1933,6 +2024,10 @@ mod shop_cors_mount_tests {
             .unwrap(),
         );
         shop_routes(shop::States {
+            campaign_images: Arc::new(shop::campaigns::images::ImageState {
+                market: market.clone(),
+                storage: outfits.storage.clone(),
+            }),
             market,
             credits,
             economy,

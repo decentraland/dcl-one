@@ -393,6 +393,174 @@ async fn the_land_offers_gain_their_map_column_on_upgrade() {
     db.close().await;
 }
 
+/// A database from before the profile ownership index, already holding a
+/// 4,096-byte `wearable_id`: the migration builds the index concurrently
+/// over it (it holds bounded columns only); a second long row still writes;
+/// an index prebuilt concurrently with the layout's definition is kept, and
+/// one prebuilt without `transferred_block >= 0` is built again.
+#[tokio::test]
+async fn the_nft_owner_items_index_reaches_an_existing_database_with_long_wearable_ids() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    catalyst_db::apply_schema(pool).await.unwrap();
+    let long_row = |token: i64| {
+        format!(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, wearable_id, minted_block, minted_at, \
+                 transferred_block, transferred_log, transferred_at) \
+             SELECT 'ethereum', '0x00000000000000000000000000000000000000e1', {token}, '0x00000000000000000000000000000000000000aa', \
+                 string_agg(md5((k * {token})::text), '' ORDER BY k), 1, 0, 1, 0, 0 FROM generate_series(1, 128) k"
+        )
+    };
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP INDEX shop.nft_owner_items_idx; {};",
+        long_row(1)
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    let valid = "SELECT coalesce((SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('shop.nft_owner_items_idx')), false)";
+    assert!(
+        !sqlx::query_scalar::<_, bool>(valid)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    );
+    let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert!(changes.steps.is_empty(), "{:?}", changes.steps);
+    assert_eq!(
+        changes.built_concurrently,
+        [schema_migrate::Object::Index(
+            "shop.nft_owner_items_idx".into()
+        )]
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(valid)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        "the migration built the index over the long row"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(long_row(2)))
+        .execute(pool)
+        .await
+        .unwrap();
+    // An operator's concurrent prebuild of the layout's definition: kept.
+    sqlx::query("DROP INDEX shop.nft_owner_items_idx")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE INDEX CONCURRENTLY nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id) \
+         INCLUDE (transferred_block, transferred_log, token_id) WHERE owner IS NOT NULL AND transferred_block >= 0",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(valid)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    );
+    // A prebuild without `transferred_block >= 0`: built again to the layout's.
+    sqlx::raw_sql(
+        "DROP INDEX shop.nft_owner_items_idx; \
+         CREATE INDEX nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id) \
+         INCLUDE (transferred_block, transferred_log, token_id) WHERE owner IS NOT NULL",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let rebuilt = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(
+        rebuilt.built_concurrently,
+        [schema_migrate::Object::Index(
+            "shop.nft_owner_items_idx".into()
+        )]
+    );
+    let def: String =
+        sqlx::query_scalar("SELECT pg_get_indexdef('shop.nft_owner_items_idx'::regclass)")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(def.contains("transferred_block >= 0"), "{def}");
+    db.close().await;
+}
+
+/// A database from before the place catalogue's source and local-upstream
+/// indexes: the migration builds both concurrently, with no step, and a
+/// second migration finds nothing to do.
+#[tokio::test]
+async fn the_place_source_indexes_reach_an_existing_database_concurrently() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    catalyst_db::apply_schema(pool).await.unwrap();
+    sqlx::raw_sql(
+        "DROP INDEX explore.place_source_fetched_idx; DROP INDEX explore.place_local_upstream_idx; \
+         INSERT INTO explore.place (id, base_position, raw, origin) VALUES \
+           ('derived-0-0', '0,0', '{\"source\": \"content\"}', 'local'), \
+           ('left-upstream', '1,1', '{\"local\": true}', 'upstream');",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert!(changes.steps.is_empty(), "{:?}", changes.steps);
+    let mut built = changes.built_concurrently.clone();
+    built.sort_by_key(|o| format!("{o:?}"));
+    assert_eq!(
+        built,
+        [
+            schema_migrate::Object::Index("explore.place_local_upstream_idx".into()),
+            schema_migrate::Object::Index("explore.place_source_fetched_idx".into()),
+        ]
+    );
+    let valid: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_index WHERE indisvalid AND indexrelid IN \
+           (to_regclass('explore.place_source_fetched_idx'), to_regclass('explore.place_local_upstream_idx'))",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(valid, 2);
+    let partial: bool = sqlx::query_scalar(
+        "SELECT indpred IS NOT NULL FROM pg_index \
+         WHERE indexrelid = 'explore.place_source_fetched_idx'::regclass",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(
+        !partial,
+        "place_source_fetched_idx must not be partial: the planner uses an expression's \
+         statistics only from a non-partial index, and without them a node that derives \
+         most scenes reads the derive's primary-key lookups through a partial one"
+    );
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
 #[tokio::test]
 async fn pending_builder_terms_acceptance_survives_claim_upgrade_and_replay() {
     let Some(db) = Database::with_schema("").await else {
@@ -713,9 +881,16 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0117_land_authz_token_rank",
             "0118_builder_terms_forward_claim",
             "0119_shop_trade_item_contract",
+            "0120_stripe_dispute_identity",
             "0121_shop_land_listing_map_mana",
             "0122_shop_nft_autovacuum",
             "0123_shop_land_listing_geography",
+            "0125_shop_land_listing_minted_at",
+            "0126_credits_card_admission",
+            "0127_credits_card_evidence",
+            "0128_shop_account_listing_legacy_price",
+            "0129_content_deleter_queue_any_status",
+            "0130_shop_campaign_content",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

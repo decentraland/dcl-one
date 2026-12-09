@@ -2,14 +2,17 @@ import {
   Button,
   BarButton,
   CardActionButton,
+  CardActionLink,
   Chip,
   CloseButton,
   CopyFeedback,
   FriendCTA,
   GeneralAdd,
+  GeneralAddToCalendar,
   GeneralBell,
   GeneralCopy,
   GeneralEdit,
+  GeneralZoomIn,
   GeneralRightArrow,
   HintsButton,
   KeyCap,
@@ -134,7 +137,7 @@ export const actionEntries: GalleryEntry[] = [
       {
         id: 'round',
         title: 'Round icon-only and icon size',
-        note: 'round is 24, 28 or 34px across, in the text, outline or dark look; iconSize forces the icon of an icon-only Button to 14, 16, 20 or 24px.',
+        note: 'round is 24, 28, 32 or 34px across, in the text, outline, dark or translucent look; iconSize forces the icon of an icon-only Button to 14, 16, 20 or 24px.',
         render: () => (
           <div className={layout.row}>
             <Button variant="text" iconOnly round={24} iconSize={16} aria-label="Copy address">
@@ -145,6 +148,9 @@ export const actionEntries: GalleryEntry[] = [
             </Button>
             <Button variant="outline" iconOnly round={34} iconSize={16} aria-label="Copy link">
               <SocialLink />
+            </Button>
+            <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Zoom in">
+              <GeneralZoomIn />
             </Button>
             <Button variant="text" size="sm" iconOnly iconSize={20} aria-label="Copy">
               <GeneralCopy />
@@ -503,8 +509,8 @@ export const actionEntries: GalleryEntry[] = [
   {
     name: 'CardActionButton',
     group: 'Actions',
-    summary: 'The round icon action on a card.',
-    components: ['CardActionButton'],
+    summary: 'The icon action on a card, as a button or a link, with the toggle appearance.',
+    components: ['CardActionButton', 'CardActionLink'],
     examples: [
       {
         id: 'states',
@@ -515,6 +521,80 @@ export const actionEntries: GalleryEntry[] = [
             <CardActionButton aria-label="Share" icon={<MenusShare size={24} />} />
             <CardActionButton aria-label="Like" disabled />
             <CardActionButton aria-label="Share" size="sm" icon={<MenusShare size={24} />} />
+          </div>
+        )
+      },
+      {
+        id: 'toggle-sizes',
+        title: 'Toggle appearance: xl, lg, md and sm',
+        render: () => (
+          <div className={layout.row}>
+            {(['xl', 'lg', 'md', 'sm'] as const).map((size) => (
+              <CardActionButton
+                key={size}
+                appearance="toggle"
+                size={size}
+                aria-label={`Like ${size}`}
+              />
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'toggle-states',
+        title:
+          'Toggle appearance: off, on, disabled, without container, mobile and a calendar link',
+        render: () => (
+          <div className={layout.row}>
+            <CardActionButton appearance="toggle" aria-label="Like" aria-pressed={false} />
+            <CardActionButton appearance="toggle" aria-label="Like" aria-pressed />
+            <CardActionButton appearance="toggle" aria-label="Like" disabled />
+            <CardActionButton
+              appearance="toggle"
+              container={false}
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionButton
+              appearance="toggle"
+              viewport="mobile"
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionLink
+              appearance="toggle"
+              href="https://calendar.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Add to calendar"
+              icon={<GeneralAddToCalendar size={24} aria-hidden="true" />}
+            />
+          </div>
+        )
+      },
+      {
+        id: 'toggle-event-card',
+        title: "Toggle appearance: the event card's sm actions with a 24px glyph (iconSize)",
+        render: () => (
+          <div className={layout.row}>
+            <CardActionButton appearance="toggle" size="sm" iconSize={24} aria-label="Like" />
+            <CardActionButton
+              appearance="toggle"
+              size="sm"
+              iconSize={24}
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionLink
+              appearance="toggle"
+              size="sm"
+              iconSize={24}
+              href="https://calendar.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Add to calendar"
+              icon={<GeneralAddToCalendar size={24} aria-hidden="true" />}
+            />
           </div>
         )
       }
@@ -534,6 +614,7 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="solid" />
             <CloseButton variant="filled" />
             <CloseButton variant="plain" aria-label="Dismiss" />
+            <CloseButton variant="thick" />
           </div>
         )
       },
@@ -546,6 +627,7 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="solid" />
             <CloseButton variant="filled" />
             <CloseButton variant="plain" />
+            <CloseButton variant="thick" />
           </div>
         )
       }

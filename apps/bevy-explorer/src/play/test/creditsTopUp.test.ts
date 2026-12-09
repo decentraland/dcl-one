@@ -141,6 +141,18 @@ describe('buying a pack', () => {
     })
   })
 
+  it.each([
+    ['the second pack when the catalogue flags none, as the node’s never does', [{}, {}, {}], 'b'],
+    ['the catalogue’s flagged pack', [{}, {}, { bestValue: true }], 'c'],
+    ['no pack when there is only one', [{}], null]
+  ])('marks Recommended %s, as the web Shop’s Buy Credits page does', async (_case, flags, recommended) => {
+    const packs = flags.map((flag, i) => ({ id: 'abc'[i]!, usd: i + 1, credits: (i + 1) * 10, ...flag }))
+    const t = setup({ packs: async () => packs })
+    await t.open()
+    const view = t.views.at(-1)
+    expect(view?.step === 'packs' ? view.packs.filter((p) => p.bestValue).map((p) => p.id) : null).toEqual(recommended ? [recommended] : [])
+  })
+
   it('shows the packs without a balance that could not be read, and offers RETRY when the packs could not', async () => {
     const noBalance = setup({ balance: async () => Promise.reject(new Error('down')) })
     await noBalance.open()

@@ -23,7 +23,9 @@ import { itemAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { LAND_NETWORKS } from "@shop/land/contracts";
-import { catalogTransport, ShopHarness, type SessionKind } from "@/features/shop/discovery/fixtures";
+import { CAMPAIGN_KEYS } from "@shop/discovery/campaign";
+import { peekShopQuery } from "@shop/discovery/queryCache";
+import { campaignFixture, catalogClient, catalogTransport, ShopHarness, type SessionKind } from "@/features/shop/discovery/fixtures";
 import ChromeNavBridge from "@/features/components/chrome/ChromeNavBridge";
 import ShopChrome, { navSetFor, sectionFor, shopTabs } from "./ShopChrome";
 import ShopCreditsChip from "./ShopCreditsChip";
@@ -77,6 +79,12 @@ describe("the Shop frame", () => {
     expect(shopTabs({ iap: true, eventLabel: "Halloween" }).map((t) => t.id)).toEqual(["overview", "event", "collectibles"]);
   });
 
+  it("names the campaign's tab as given, in its own colours when it has them", () => {
+    const tab = shopTabs({ iap: false, eventLabel: "JollyDays", eventAccent: ["#ff3355", "#33ff99"] }).find((t) => t.id === "event");
+    expect(tab).toMatchObject({ label: "JollyDays", accent: "campaign", accentColors: ["#ff3355", "#33ff99"], href: "/shop/event" });
+    expect(shopTabs({ iap: false, eventLabel: "JollyDays" }).find((t) => t.id === "event")).not.toHaveProperty("accentColors");
+  });
+
   it("adds LAND between Collectibles and My Items for a visitor with the Marketplace, as the design's tabs bar, never in the iOS web view", () => {
     expect(shopTabs({ iap: false, eventLabel: null, marketplace: true }).map((t) => t.id)).toEqual(["overview", "collectibles", "lands", "my-items"]);
     expect(shopTabs({ iap: false, eventLabel: null, marketplace: true }).find((t) => t.id === "lands")?.href).toBe("/shop/lands");
@@ -84,7 +92,7 @@ describe("the Shop frame", () => {
     expect(shopTabs({ iap: false, eventLabel: null, marketplace: false }).map((t) => t.id)).not.toContain("lands");
   });
 
-  it("adds My Store after My Items for a creator, in the Shop's row and the Marketplace's, never in the iOS web view", () => {
+  it("adds My Store after My Items, in the Shop's row and the Marketplace's, never in the iOS web view", () => {
     expect(shopTabs({ iap: false, eventLabel: null, myStore: true }).map((t) => t.id)).toEqual(["overview", "collectibles", "my-items", "my-store"]);
     expect(shopTabs({ iap: false, eventLabel: null, myStore: true }).find((t) => t.id === "my-store")?.href).toBe("/shop/my-store");
     expect(shopTabs({ iap: false, eventLabel: null, set: "marketplace", myStore: true }).map((t) => t.id)).toEqual([
@@ -100,16 +108,14 @@ describe("the Shop frame", () => {
     expect(sectionFor("/shop/my-store")).toBe("my-store");
   });
 
-  it("shows My Store to a signed-in creator while its rollout is on, and not to an account with nothing published", async () => {
-    const rollout = { "dapps-shop-my-store": true };
-    const published = (total: number) =>
-      createShopClient({ base: "http://shop.test", mode: "canonical", transport: catalogTransport("ok", { "/v1/collections": { data: [], total } }), signer: null });
-    await chrome("/shop/my-store", "web3", published(1), false, rollout);
+  it("shows My Store to a signed-in account while its rollout is on, with nothing published too, and not with the rollout off", async () => {
+    const unpublished = createShopClient({ base: "http://shop.test", mode: "canonical", transport: catalogTransport("ok", { "/v1/collections": { data: [], total: 0 } }), signer: null });
+    await chrome("/shop/my-store", "web3", unpublished, false, { "dapps-shop-my-store": true });
     const tab = await within(screen.getAllByTestId("subnav")[0]!).findByRole("link", { name: "My Store" });
     expect(tab).toHaveAttribute("href", "/shop/my-store");
     expect(tab).toHaveAttribute("aria-current", "page");
     document.body.innerHTML = "";
-    await chrome("/shop/overview", "web3", published(0), false, rollout);
+    await chrome("/shop/overview", "web3", unpublished, false, { "dapps-shop-my-store": false });
     await act(async () => {});
     expect(within(screen.getAllByTestId("subnav")[0]!).queryByRole("link", { name: "My Store" })).toBeNull();
   });
@@ -261,7 +267,7 @@ describe("the Shop frame", () => {
     );
     await act(async () => {});
     const subnav = screen.getAllByTestId("subnav")[0]!;
-    const marks = () => [subnav.hasAttribute("data-scrolled"), document.body.hasAttribute("data-shop-scrolled")];
+    const marks = () => [subnav.hasAttribute("data-scrolled"), document.body.hasAttribute("data-page-scrolled")];
     expect(marks()).toEqual([false, false]);
     scrollTo(100);
     expect(marks()).toEqual([true, true]);
@@ -270,6 +276,41 @@ describe("the Shop frame", () => {
     scrollTo(0);
     expect(marks()).toEqual([false, false]);
     unmount();
-    expect(document.body.hasAttribute("data-shop-scrolled")).toBe(false);
+    expect(document.body.hasAttribute("data-page-scrolled")).toBe(false);
+  });
+});
+
+describe("the holiday campaign's decorations", () => {
+  const withTheme = (theme: string | null) => catalogClient("ok", { "/v1/campaigns/active": { ok: true, data: campaignFixture({ theme }) } });
+
+  it("hangs the lights under the bar and lets the snow fall behind and over the page", async () => {
+    await chrome("/shop/items", "signedOut", withTheme("holidays"));
+    const lights = await screen.findByTestId("holiday-lights");
+    expect(within(screen.getByTestId("subnav")).getByTestId("holiday-lights")).toBe(lights);
+    expect(lights).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByTestId("snowfall-back")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByTestId("snowfall-front")).toBeInTheDocument();
+  });
+
+  it("draws none of it for another theme, or without a campaign", async () => {
+    await chrome("/shop/items", "signedOut", withTheme("halloween"));
+    await screen.findByRole("link", { name: "JollyDays" });
+    expect(screen.queryByTestId("holiday-lights")).toBeNull();
+    expect(screen.queryByTestId("snowfall-back")).toBeNull();
+    cleanup();
+    await chrome("/shop/items", "signedOut", catalogClient("ok", {}));
+    // Nothing on screen tells "no campaign" from "not read yet": wait for the answer itself, then for the chrome to
+    // have drawn it.
+    await waitFor(() => expect(peekShopQuery(CAMPAIGN_KEYS.active)).toBeNull());
+    await act(async () => {});
+    expect(screen.queryByTestId("holiday-lights")).toBeNull();
+    expect(screen.queryByTestId("snowfall-back")).toBeNull();
+  });
+
+  it("keeps the store dashboard plain", async () => {
+    await chrome("/shop/my-store", "signedOut", withTheme("holidays"));
+    await screen.findByRole("link", { name: "JollyDays" });
+    expect(screen.queryByTestId("holiday-lights")).toBeNull();
+    expect(screen.queryByTestId("snowfall-front")).toBeNull();
   });
 });

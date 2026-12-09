@@ -4,7 +4,7 @@
 //   • open + active (hover/focus): full solid panel — navbar, emoji, members, borders
 // Incoming messages come from the bridge getChatStream relay; sends go via BevyApi.sendChat.
 
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChatLine, ChatState, Conversation } from '../session/useEngineSession'
 import type { DmUserState, MessageReaction, NearbyMember } from '@explorer-core/engine/protocol'
 import { Avatar, ControlButton, Translate, VerifiedBadge } from '../../design'
@@ -17,7 +17,6 @@ import { HeartIcon } from './ChatIcons'
 import { ConversationRail } from './ConversationRail'
 import { CommunityHeader } from './CommunityHeader'
 import { clearPingMode } from './ping'
-import { buttonSoundHandlers } from './buttonSounds'
 import { roleLabel } from '@explorer-core/features/communities/roles'
 import { displaySender, isSystem, memberLabel, senderColor, shortAddr, splitName, usePartner } from './chatIdentity'
 import { EMOJI_BY_CODE, EMOJI_BY_GLYPH, QUICK_REACTIONS, loadRecents, type Emoji } from './emojiData'
@@ -237,25 +236,6 @@ function ReactionPills({
           {r.from.length}
         </button>
       ))}
-    </div>
-  )
-}
-
-/** The hovered pill's tooltip, over the panel above the pill (not inside the scrolling list, whose
- *  overflow would clip it), centred on it as far as the panel's edges allow. */
-function PillTip({ label, top, center }: { label: string; top: number; center: number }): React.JSX.Element {
-  const ref = useRef<HTMLDivElement>(null)
-  const [left, setLeft] = useState<number | null>(null)
-  useLayoutEffect(() => {
-    const el = ref.current
-    const panel = el?.offsetParent as HTMLElement | null
-    if (el == null || panel == null) return
-    const EDGE = 4
-    setLeft(Math.min(Math.max(center - el.offsetWidth / 2, EDGE), panel.offsetWidth - el.offsetWidth - EDGE))
-  }, [label, center])
-  return (
-    <div ref={ref} className={styles.pillTip} role="tooltip" style={{ top, left: left ?? center, visibility: left == null ? 'hidden' : undefined }}>
-      {label}
     </div>
   )
 }
@@ -725,8 +705,8 @@ export function Chat({
   const pickerCancelledAt = useRef(-Infinity)
   const reactRef = useRef<HTMLDivElement>(null)
   const heartRef = useRef<HTMLSpanElement>(null)
-  // The hovered reaction pill's tooltip (where its pill's top and centre are, in the panel's px).
-  const [pillTip, setPillTip] = useState<{ label: string; top: number; center: number } | null>(null)
+  // The hovered reaction pill's or translation icon's tooltip, and the element it points at.
+  const [pillTip, setPillTip] = useState<{ label: string; anchor: HTMLElement } | null>(null)
   const pillTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const open = chat.open
@@ -1012,21 +992,14 @@ export function Chat({
   }, [])
   // Unity's: a short hover delay, so scrolling past pills doesn't flicker tooltips.
   const TOOLTIP_DELAY_MS = 300
-  const TOOLTIP_GAP = 6
   const hoverReaction = useCallback((label: string | null, pill?: HTMLElement) => {
     if (pillTimer.current != null) clearTimeout(pillTimer.current)
     pillTimer.current = null
-    const root = rootRef.current
-    if (label == null || pill == null || root == null) {
+    if (label == null || pill == null) {
       setPillTip(null)
       return
     }
-    pillTimer.current = setTimeout(() => {
-      const box = root.getBoundingClientRect()
-      const scale = root.offsetWidth > 0 ? box.width / root.offsetWidth : 1
-      const at = pill.getBoundingClientRect()
-      setPillTip({ label, top: (at.top - box.top) / scale - TOOLTIP_GAP, center: (at.left + at.width / 2 - box.left) / scale })
-    }, TOOLTIP_DELAY_MS)
+    pillTimer.current = setTimeout(() => setPillTip({ label, anchor: pill }), TOOLTIP_DELAY_MS)
   }, [])
   useEffect(() => () => {
     if (pillTimer.current != null) clearTimeout(pillTimer.current)
@@ -1146,7 +1119,6 @@ export function Chat({
     if (picker) chat.playSound('chatEmoji')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picker])
-  const buttonSounds = useMemo(() => buttonSoundHandlers(chat.playSound), [chat.playSound])
 
   const send = (): void => {
     if (!draft.trim()) return
@@ -1203,7 +1175,6 @@ export function Chat({
       ref={setRoot}
       className={`${styles.root} ${open ? styles.open : ''} ${active ? styles.active : ''} ${focused ? styles.focused : ''} ${active && showMembers ? styles.membersOpen : ''} ${hasRail ? styles.withRail : ''}`.trim()}
       onClick={focusFromPanel}
-      {...buttonSounds}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={syncWithin}
@@ -1443,7 +1414,25 @@ export function Chat({
           </ControlButton>
         )}
       </span>
-      {open && pillTip != null && <PillTip label={pillTip.label} top={pillTip.top} center={pillTip.center} />}
+      {open && pillTip != null && (
+        // Drawn on the page, outside the scrolling list that would clip it. The pill and the icon are named by
+        // the same text, so it names them rather than describing them twice.
+        <Tooltip
+          anchor={pillTip.anchor}
+          open
+          trigger="manual"
+          onOpenChange={(next) => {
+            if (!next) hoverReaction(null)
+          }}
+          label={pillTip.label}
+          side="top"
+          gap={6}
+          keepInViewport
+          maxWidth={300}
+          labelChild
+          tipClassName={styles.pillTip}
+        />
+      )}
       {open && reactingLine != null && reacting?.kind === 'line' && !reactPicker && (
         <div ref={reactRef} className={styles.reactionLayer}>
           <ReactionBar

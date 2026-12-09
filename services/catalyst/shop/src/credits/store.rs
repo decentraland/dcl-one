@@ -30,7 +30,8 @@ pub struct Credits {
     pub(crate) packs_reload: Arc<tokio::sync::Mutex<()>>,
     pub(crate) packs_revision: Arc<std::sync::atomic::AtomicI64>,
     /// The chain of a configured CreditUsed index (`usage.rs`): the expiry
-    /// sweep then waits for the index to read past a pledge's expiry.
+    /// sweep waits for the index to read past a pledge's expiry, and with
+    /// none it releases no pledge.
     pub(crate) usage_chain: Option<i64>,
     /// The grant notification's link (`SHOP_BASE_URL`).
     pub(crate) shop_base_url: Arc<str>,
@@ -39,6 +40,11 @@ pub struct Credits {
     /// Where the revenue events go (`events.rs`), attached by the node once
     /// it is built and shared by every clone; none leaves them unsent.
     pub(crate) revenue_events: Arc<std::sync::OnceLock<Arc<dyn super::events::RevenueEvents>>>,
+    /// What scene rewards are judged on that other areas own
+    /// (`scene_rewards.rs`), attached by the node and shared by every clone;
+    /// none pays no new scene reward.
+    pub(crate) scene_evidence:
+        Arc<std::sync::OnceLock<Arc<dyn super::scene_rewards::SceneEvidence>>>,
 }
 
 /// A wallet's balances in integer US cents at the peg (`floor(credits * 10)`;
@@ -85,7 +91,17 @@ impl Credits {
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.into(),
             notifications_cdn_url: crate::shared::notifications::DEFAULT_CDN_URL.into(),
             revenue_events: Arc::default(),
+            scene_evidence: Arc::default(),
         }
+    }
+
+    /// Judges scene rewards on `evidence`, for this `Credits` and every
+    /// clone of it; the first attachment wins.
+    pub fn attach_scene_evidence(
+        &self,
+        evidence: Arc<dyn super::scene_rewards::SceneEvidence>,
+    ) -> bool {
+        self.scene_evidence.set(evidence).is_ok()
     }
 
     /// Reports the revenue events (`events.rs`) to `events`, for this
@@ -132,9 +148,9 @@ impl Credits {
 
     pub async fn mark_started(&self, address: &str) -> Result<(), ApiError> {
         sqlx::query(
-            "INSERT INTO credits.wallets (address, has_started_program) \
-             VALUES ($1, TRUE) \
-             ON CONFLICT (address) DO UPDATE SET has_started_program = TRUE, updated_at = timezone('UTC', now())",
+            "INSERT INTO credits.wallets (address, has_started_program, enrolled_at) \
+             VALUES ($1, TRUE, timezone('UTC', now())) \
+             ON CONFLICT (address) DO UPDATE SET has_started_program = TRUE, enrolled_at = COALESCE(credits.wallets.enrolled_at, EXCLUDED.enrolled_at), updated_at = timezone('UTC', now())",
         )
         .bind(address)
         .execute(&self.pool)
