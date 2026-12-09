@@ -1821,4 +1821,9 @@ const MAIN_STEP_LOCKS: &str = r#"
 0128 shop.account_listing_token ACCESS EXCLUSIVE
 0129 -
 0129 -
+0130 shop.campaigns ACCESS EXCLUSIVE
+0130 shop.campaigns ACCESS EXCLUSIVE
+0130 shop.campaigns ACCESS EXCLUSIVE
+0130 shop.campaigns ACCESS EXCLUSIVE
+0130 -
 "#;
