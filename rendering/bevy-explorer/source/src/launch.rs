@@ -93,6 +93,25 @@ pub fn apply(app: &mut App, launch: &LaunchOptions, config: &AppConfig, boot_ser
     }
 }
 
+/// Checks the self-preview lists and inserts the session.
+fn start_self_preview(
+    app: &mut App,
+    collections: Option<&str>,
+    wearables: Option<&str>,
+    emotes: Option<&str>,
+    force_open_backpack: bool,
+) {
+    let (self_preview, warnings) =
+        restricted_actions::self_preview::from_launch(collections, wearables, emotes);
+    for warning in warnings {
+        warn!("{warning}");
+    }
+    app.insert_resource(self_preview);
+    if force_open_backpack {
+        app.insert_resource(restricted_actions::self_preview::ForceOpenBackpack::default());
+    }
+}
+
 /// `launch` for the shared options' client-only effects.
 pub fn apply_client(
     app: &mut App,
@@ -125,7 +144,19 @@ pub fn apply_client(
         autopilot_walk_to: _,
         autopilot_avatars: _,
         ff,
+        self_preview_builder_collections,
+        self_preview_wearables,
+        self_preview_emotes,
+        force_open_backpack,
     } = client;
+
+    start_self_preview(
+        app,
+        self_preview_builder_collections.as_deref(),
+        self_preview_wearables.as_deref(),
+        self_preview_emotes.as_deref(),
+        *force_open_backpack,
+    );
 
     // the flags the engine reads from the feature-flags service, under this option's overrides
     app.add_plugins(common::feature_flags::FeatureFlagsPlugin {
@@ -219,6 +250,7 @@ fn bevy_variants_routing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::self_preview::SelfPreview;
 
     const CDN: &str = "https://abgen-cdn.decentraland.org";
 
@@ -288,5 +320,30 @@ mod tests {
         // the rendering clients have no headless overrides
         let client = service_overrides(&args.launch, None).collect::<Vec<_>>();
         assert_eq!(client, vec![(Service::Catalyst, "https://c.example")]);
+    }
+
+    #[test]
+    fn a_self_preview_launch_starts_the_session_even_with_only_invalid_values() {
+        let mut app = App::new();
+        start_self_preview(&mut app, None, Some("not-an-urn"), None, true);
+        let preview = app.world().resource::<SelfPreview>();
+        assert!(preview.active && preview.wearables.is_empty());
+        assert!(app
+            .world()
+            .contains_resource::<restricted_actions::self_preview::ForceOpenBackpack>());
+
+        let mut app = App::new();
+        start_self_preview(
+            &mut app,
+            Some("0f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6"),
+            None,
+            None,
+            false,
+        );
+        let preview = app.world().resource::<SelfPreview>();
+        assert!(!preview.active, "builder collections alone save as usual");
+        assert!(!app
+            .world()
+            .contains_resource::<restricted_actions::self_preview::ForceOpenBackpack>());
     }
 }

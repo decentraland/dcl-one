@@ -10,6 +10,7 @@ pub mod portables;
 #[cfg(not(target_arch = "wasm32"))]
 mod scene_credits;
 pub mod scene_storage;
+pub mod self_preview;
 #[cfg(not(target_arch = "wasm32"))]
 mod signed_service;
 pub mod smart_wearables;
@@ -153,6 +154,7 @@ impl Plugin for RestrictedActionsPlugin {
         app.add_plugins(home::HomePlugin);
         app.add_plugins(map_pins::MapPinsPlugin);
         app.add_plugins(item_purchase::ItemPurchasePlugin);
+        app.add_plugins(self_preview::SelfPreviewPlugin);
     }
 }
 
@@ -1417,8 +1419,9 @@ fn get_user_data(
             .address()
             .filter(|owner| address.as_h160() == Some(*owner))
         {
+            // the HUD shows its own edits, including a self-preview session's local ones
             let committed = profile
-                .peer_profile()
+                .own_view()
                 .filter(|profile| profile.content.eth_address.as_h160() == Some(owner));
             response.send(committed.map(|profile| profile.content.clone()).ok_or(()));
             return None;

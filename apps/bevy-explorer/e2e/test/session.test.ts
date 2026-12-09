@@ -3,12 +3,28 @@ import { describe, test } from 'node:test'
 import { ConsoleError, FakeConsole } from '../driver/console.ts'
 import { Explorer, type WorldState } from '../driver/explorer.ts'
 import { type AuthIdentity, addressOf } from '../driver/identity.ts'
-import { MAX_BOOTS, NO_LANDING_POLLS, arrive, closeSession, closeSessions, enterWorld, keepBootFailure, openSession, parsePosition, sameRealm, signIn } from '../driver/session.ts'
+import { MAX_BOOTS, NO_LANDING_POLLS, arrive, launchArgs, withLaunchParams, closeSession, closeSessions, enterWorld, keepBootFailure, openSession, parsePosition, sameRealm, signIn } from '../driver/session.ts'
 import type { Target } from '../driver/target.ts'
 import { BootError } from '../driver/web.ts'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+
+describe('launch options', () => {
+  const launch = { selfPreviewWearables: 'urn:a,urn:b', forceOpenBackpack: true } as const
+
+  test('become kebab-case flags natively, a bare flag for true', () => {
+    assert.deepEqual(launchArgs(launch), ['--self-preview-wearables', 'urn:a,urn:b', '--force-open-backpack'])
+    assert.deepEqual(launchArgs(), [])
+  })
+
+  test('become entry-url params on the web', () => {
+    const url = withLaunchParams(new URL('https://play.example.test/?baseDomain=example.test'), launch)
+    assert.equal(url.searchParams.get('selfPreviewWearables'), 'urn:a,urn:b')
+    assert.equal(url.searchParams.get('forceOpenBackpack'), 'true')
+    assert.equal(url.searchParams.get('baseDomain'), 'example.test')
+  })
+})
 
 describe('keepBootFailure', () => {
   test("keeps the page's console with its credentials replaced", async () => {

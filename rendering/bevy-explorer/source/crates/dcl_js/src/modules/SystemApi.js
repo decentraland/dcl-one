@@ -275,6 +275,18 @@ module.exports.getHomeScene = async function() {
     return await Deno.core.ops.op_get_home_scene()
 }
 
+// {
+//   active: bool, // the session saves nothing: the wearable or emote list named a value
+//   builderCollections: string[], // builder collection ids, lowercase UUIDs
+//   wearables: string[], // wearable item urns
+//   emotes: string[], // emote item urns
+//   skipped: string[], // launch values left out
+// }
+// Inactive and empty when no self-preview option was given.
+module.exports.getSelfPreview = async function() {
+    return await Deno.core.ops.op_get_self_preview()
+}
+
 // { 
 //   realm: string, // about_url (e.g. `realm-provider.decentraland.org/main`)
 //   parcel: Vector2,

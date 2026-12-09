@@ -50,7 +50,9 @@ enum Handler {
 }
 
 /// A place link's launch options:
-/// `decentraland://open?realm=…&position=x,y&dclenv=org|zone&gateway=<url>`.
+/// `decentraland://open?realm=…&position=x,y&dclenv=org|zone&gateway=<url>`, plus the
+/// self-preview keys (`self-preview-builder-collections`, `self-preview-wearables`,
+/// `self-preview-emotes`, `force-open-backpack=true`).
 #[derive(Default, Debug, PartialEq)]
 pub struct PlaceLink {
     pub realm: Option<String>,
@@ -58,6 +60,10 @@ pub struct PlaceLink {
     pub base_domain: Option<String>,
     pub gateway: Option<String>,
     pub referrer: Option<String>,
+    pub self_preview_builder_collections: Option<String>,
+    pub self_preview_wearables: Option<String>,
+    pub self_preview_emotes: Option<String>,
+    pub force_open_backpack: bool,
 }
 
 /// Make sure a `decentraland://` link opened from the browser can reach us: either something
@@ -140,6 +146,16 @@ pub fn parse_place_link(link: &str) -> Result<PlaceLink, anyhow::Error> {
             "gateway" => (),
             "referrer" if !value.trim().is_empty() => place.referrer = Some(value),
             "referrer" => (),
+            "self-preview-builder-collections" if !value.trim().is_empty() => {
+                place.self_preview_builder_collections = Some(value)
+            }
+            "self-preview-wearables" if !value.trim().is_empty() => {
+                place.self_preview_wearables = Some(value)
+            }
+            "self-preview-emotes" if !value.trim().is_empty() => {
+                place.self_preview_emotes = Some(value)
+            }
+            "force-open-backpack" => place.force_open_backpack = value == "true",
             "dclenv" => {
                 place.base_domain = Some(match value.as_str() {
                     "org" => "decentraland.org".to_owned(),
@@ -233,6 +249,7 @@ mod test {
                 base_domain: None,
                 gateway: None,
                 referrer: None,
+                ..Default::default()
             }
         );
         assert_eq!(
@@ -246,6 +263,7 @@ mod test {
                 base_domain: Some("decentraland.zone".into()),
                 gateway: Some("https://gateway.decentraland.zone".into()),
                 referrer: Some("0xabcdef0123456789abcdef0123456789abcdef01".into()),
+                ..Default::default()
             }
         );
         // an empty gateway is absent, as on the web
@@ -255,7 +273,44 @@ mod test {
         ] {
             assert_eq!(parse_place_link(link).unwrap().gateway, None, "{link}");
         }
+    }
+
+    #[test]
+    fn self_preview_keys_are_read_and_unknown_keys_ignored() {
+        let link = parse_place_link(
+            "decentraland://open?realm=wemotes.dcl.eth&self-preview-builder-collections=a,b\
+             &self-preview-wearables=urn%3Aw&self-preview-emotes=urn%3Ae\
+             &force-open-backpack=true&self-preview-everything=yes",
+        )
+        .unwrap();
+        assert_eq!(
+            link,
+            PlaceLink {
+                realm: Some("wemotes.dcl.eth".into()),
+                self_preview_builder_collections: Some("a,b".into()),
+                self_preview_wearables: Some("urn:w".into()),
+                self_preview_emotes: Some("urn:e".into()),
+                force_open_backpack: true,
+                ..Default::default()
+            }
+        );
+        for value in ["false", "1", ""] {
+            let raw = format!("decentraland://open?force-open-backpack={value}");
+            assert!(
+                !parse_place_link(&raw).unwrap().force_open_backpack,
+                "{value}"
+            );
+        }
+        let empty = parse_place_link("decentraland://open?self-preview-wearables=").unwrap();
+        assert_eq!(empty.self_preview_wearables, None);
         assert!(parse_place_link("decentraland://open?dclenv=prod").is_err());
+        assert_eq!(
+            parse_place_link("decentraland://open?position=1,2").unwrap(),
+            PlaceLink {
+                position: Some("1,2".into()),
+                ..Default::default()
+            }
+        );
         assert!(parse_place_link("https://decentraland.org/?position=1,2").is_err());
     }
 }

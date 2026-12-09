@@ -2,7 +2,8 @@
 // catalog fetcher used by the generic `catalog` domain.
 //   from: catalyst GET /explorer/:address/wearables (owned catalog, paged),
 //         GET /lambdas/collections/wearables (equipped-by-urn resolve, via ./collections),
-//         the Backpack's look (equipped; ./avatarDraft, which deploys it on close).
+//         the Backpack's look (equipped; ./avatarDraft, which deploys it on close),
+//         the self-preview session's wearable URNs (./selfPreview), listed in place of the owned catalog.
 import { catalystBase, getJson } from '../http'
 import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
@@ -13,6 +14,7 @@ import { currentLook, editLook } from './avatarDraft'
 import { bodyShapesOf, splitBodyShape } from '@explorer-core/engine/bodyShape'
 import { itemHides, type HideData } from '@explorer-core/engine/avatarHides'
 import { identity } from '../identity'
+import { previewWearableUrns } from './selfPreview'
 
 // An item's shown name: its `i18n` English text when there is one, else `name`. Base wearables need it: their `name` is the item id
 // ("baggy_pullover") and their `i18n` holds "Baggy Pullover".
@@ -85,6 +87,9 @@ export async function fetchWearablesPage(
   address: string,
   p: CatalogPageParams
 ): Promise<{ items: Wearable[]; total: number; failed: boolean }> {
+  // The randomizer asks for collection types and keeps reading the owned and base catalogs.
+  const previewUrns = p.collectionTypes == null ? await previewWearableUrns() : null
+  if (previewUrns != null) return await fetchPreviewWearablesPage(previewUrns, p)
   const requestedFor = account
   const baseUrl = await catalystBase()
   let url = `${baseUrl}/explorer/${address}/wearables?pageNum=${p.page + 1}&pageSize=${p.pageSize}&includeEntities=${p.includeEntities !== false}`
@@ -125,6 +130,50 @@ export async function fetchWearablesPage(
     }
   })
   return { items, total: data?.totalAmount ?? items.length, failed }
+}
+
+// The self-preview session's wearables, in launch order: resolved by urn, then filtered and paged
+// here, since no catalog query covers an arbitrary urn list. Sort options do not apply.
+async function fetchPreviewWearablesPage(
+  urns: string[],
+  p: CatalogPageParams
+): Promise<{ items: Wearable[]; total: number; failed: boolean }> {
+  const baseUrl = await catalystBase()
+  const requested = [...new Set(urns.map(itemUrn))]
+  const { defs, failed } = await resolveDefsByUrnChecked('wearables', baseUrl, requested)
+  const look = currentLook()
+  const worn = look != null ? [look.bodyShape, ...look.wearables] : []
+  const categories = new Set([...(p.category != null && p.category !== 'all' ? [p.category] : []), ...(p.categories ?? [])])
+  const search = p.search?.trim().toLowerCase() ?? ''
+  const all = requested.flatMap((urn): Wearable[] => {
+    const def = defs.get(urn)
+    if (def == null) return []
+    const category = def.data?.category ?? 'unknown'
+    const name = displayName(def.name, def.i18n)
+    if (categories.size > 0 && !categories.has(category)) return []
+    if (search !== '' && !name.toLowerCase().includes(search)) return []
+    // The lambda's definition lists no files, so a smart wearable can't be told apart here.
+    if (p.smartOnly === true) return []
+    if (p.collectiblesOnly === true && (def.rarity ?? 'base') === 'base') return []
+    return [
+      {
+        urn,
+        name,
+        rarity: def.rarity ?? 'base',
+        category,
+        thumbnail: thumbnailUrl(baseUrl, urn),
+        equipped: worn.some((w) => w === urn || w.startsWith(`${urn}:`)),
+        bodyShapes: bodyShapesOf(def.data?.representations),
+        hides: itemHides(category, def.data, look?.bodyShape)
+      }
+    ]
+  })
+  const start = p.page * p.pageSize
+  return {
+    items: all.slice(start, start + p.pageSize),
+    total: all.length,
+    failed: requested.length > 0 && failed.size === requested.length
+  }
 }
 
 type ResolveOpts = {

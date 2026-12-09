@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, Tooltip } from '@dcl/one-ui'
+import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, Toast, Tooltip } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { Chip, ColorPicker, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirm, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
@@ -37,6 +37,7 @@ import { isEditableTarget } from '../../lib/bindingLabels'
 import { catalystThumbUrl } from '@explorer-core/lib/identity'
 import { CatalystImg } from '../../components/CatalystImg'
 import { CategoryIcon } from './categoryIcons'
+import { SELF_PREVIEW_NOTICE } from './selfPreview'
 import { AvatarDragSurface } from '../engine/AvatarDragSurface'
 import { EngineViewport } from '../engine/EngineViewport'
 import { MainMenuShell } from '../menu/MainMenuShell'
@@ -872,6 +873,12 @@ export function BackpackPage({
 
           {/* Right: the selected wearable/emote. Not in the lobby's modal, which has no room for it, nor in Saved Outfits, nor beside an empty wearables grid. */}
           {!modal && !inOutfits && !(tab === 'wearables' && !backpack.loading && pageItems.length === 0) && <DetailPanel item={selected} />}
+          {/* Stays while the session lasts: the landing toast can be dismissed. */}
+          {backpack.selfPreview.active && (
+            <Toast className={styles.previewNotice} appearance="hud" placement="inline" duration={0} aria-label="Preview session">
+              {SELF_PREVIEW_NOTICE}
+            </Toast>
+          )}
           </section>
           </div>
         </div>

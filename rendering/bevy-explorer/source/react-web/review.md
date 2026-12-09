@@ -479,6 +479,23 @@ shows them and stops or restarts them (`bridge-scene/src/domains/portables.ts`).
   arrived with (no burst at login).
 - Mock: `?mock=1&mockportables=1`. Tests: `library/ui/apps/hud/test/portables.test.tsx`.
 
+## Self preview
+
+A session launched with `selfPreviewWearables` or `selfPreviewEmotes` shows items the account
+does not own and saves nothing; `selfPreviewBuilderCollections` alone starts no session
+([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)). The engine answers the session
+(`getSelfPreview`); the bridge sends it as `selfPreview` on hello and on `getSelfPreview`
+(`bridge-scene/src/domains/selfPreview.ts`). Expectations:
+
+- **Grid**: with a wearables list the grid lists those URNs, resolved from the catalyst, filtered by
+  the category and search and paged locally; smart-only shows none. With an emotes list the Emotes
+  tab lists the base emotes and those URNs; no owned fetch runs in either.
+- **Notices**: a sticky, dismissible toast on landing (once per session), and a `status` notice
+  named `Preview session` under the Backpack card while it is open.
+- **Outfits**: a failed save while previewing shows the session's refusal, not the generic error.
+- Mock: `?mock=1&mockSelfPreview=on` (`failed` adds a failure). Tests:
+  `src/test/bridgeSelfPreview.test.ts`, `library/ui/apps/hud/test/hosted/selfPreview.test.tsx`.
+
 ## Reactions
 
 A situational reaction is an emoji the player picks from the chat's Reactions button. The engine
