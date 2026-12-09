@@ -171,7 +171,8 @@ mod tests {
             "5420c1a7-6e45-4408-100a-53bd4dcc2e26",
             valid,
         ];
-        let common = SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None);
+        let common =
+            SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None, "dev");
         let mut metrics = SegmentMetricsEvents::default();
         let now = chrono::Utc::now();
         for id in inputs {
@@ -218,10 +219,10 @@ mod tests {
             "engine".into(),
             "build".into(),
             Some("campaign".into()),
+            "dev",
         );
         common.dcl_eth_address = "signed-in-later".into();
         common.auth_chain = Some("later-delegation".into());
-        common.environment = "dev".into();
         common.dcl_dev_deployment = true;
         let mut item = TrackItem {
             event: "otp_verification_success".into(),
@@ -257,8 +258,7 @@ mod tests {
             r#"[{"event":"places_section_opened","properties":{"session_id":"engine"},"timestamp":"2026-07-02T13:38:08.243Z","restored":true},{"event":"places_section_opened","properties":{},"timestamp":"2026-07-02T13:38:08.243Z"},{"event":"places_section_opened","properties":{"session_id":"engine"},"timestamp":"2026-07-02T13:38:08.243Z"}]"#,
         );
         let mut common =
-            SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None);
-        common.environment = "dev".into();
+            SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None, "dev");
         common.dcl_dev_deployment = true;
         let items = decode(&payload).unwrap();
         assert_eq!(items.len(), 3);
@@ -292,7 +292,7 @@ mod tests {
             r#"[{"event":"open_support","preAuth":true,"properties":{"session_id":"engine"},"timestamp":"2026-07-02T13:38:08.243Z"},{"event":"open_support","properties":{"session_id":"engine"},"timestamp":"2026-07-02T13:38:09.243Z"}]"#,
         );
         let mut common =
-            SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None);
+            SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None, "dev");
         common.dcl_eth_address = "signed-in-later".into();
         common.auth_chain = Some("later-delegation".into());
         let mut metrics = SegmentMetricsEvents::default();
@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn page_cannot_queue_engine_observed_badge_events() {
         let mut common =
-            SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None);
+            SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None, "dev");
         common.dcl_eth_address = "signed-in".into();
         common.auth_chain = Some("delegation".into());
         let mut metrics = SegmentMetricsEvents::default();
@@ -362,7 +362,8 @@ mod tests {
         let payload = base64::engine::general_purpose::STANDARD.encode(
             r#"[{"event":"Shop Started Purchase","properties":["private"],"timestamp":"2026-07-02T13:38:08.243Z"},{"event":"Shop--Started_PURCHASE ","properties":{"wallet":"private"},"timestamp":"2026-07-02T13:38:08.243Z"},{"event":"donation_ended","properties":{"outcome":"sent","email":"private"},"timestamp":"2026-07-02T13:38:08.243Z"},{"event":"Screen Viewed","properties":{"screen_name":"LOBBY"},"timestamp":"2026-07-02T13:38:08.243Z"}]"#,
         );
-        let common = SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None);
+        let common =
+            SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None, "dev");
         let mut metrics = SegmentMetricsEvents::default();
         for item in decode(&payload).unwrap() {
             queue_item(&mut metrics, item, &common);
@@ -399,6 +400,7 @@ mod tests {
             "engine".into(),
             "1.0.0".into(),
             Some("landing-visitor".into()),
+            "dev",
         );
         let mut metrics = SegmentMetricsEvents::default();
         queue_item(&mut metrics, item, &common);

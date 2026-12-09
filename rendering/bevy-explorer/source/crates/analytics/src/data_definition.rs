@@ -91,7 +91,7 @@ pub struct SegmentEventCommonExplorerFields {
     pub session_id: String,
     // Explorer’s release used.
     pub renderer_version: String,
-    // `prod` or `dev` (`segment_system::environment`); the data stack filters on it.
+    // `prod` or `dev`; the data stack filters on it.
     pub environment: String,
     // Eligibility is captured from the engine's launch host. Each event also checks its scene.
     #[serde(skip)]
@@ -109,16 +109,7 @@ pub struct SegmentEventCommonExplorerFields {
 }
 
 impl SegmentEventCommonExplorerFields {
-    pub fn new(session_id: String, version: String, campaign_anon_user_id: Option<String>) -> Self {
-        Self::with_environment(
-            session_id,
-            version,
-            campaign_anon_user_id,
-            crate::segment_system::environment(),
-        )
-    }
-
-    pub(crate) fn with_environment(
+    pub fn new(
         session_id: String,
         version: String,
         campaign_anon_user_id: Option<String>,
@@ -875,7 +866,8 @@ mod tests {
     }
 
     fn signed_in() -> SegmentEventCommonExplorerFields {
-        let mut common = SegmentEventCommonExplorerFields::new("s-1".into(), "1.0".into(), None);
+        let mut common =
+            SegmentEventCommonExplorerFields::new("s-1".into(), "1.0".into(), None, "dev");
         common.dcl_eth_address = "0xabc".into();
         common.realm = "https://peer.decentraland.org/".into();
         common.auth_chain = Some(r#"[{"type":"SIGNER","payload":"0xabc","signature":""}]"#.into());
@@ -905,8 +897,8 @@ mod tests {
 
     #[test]
     fn dcl_dev_deployment_is_engine_owned_on_engine_and_page_events() {
-        let mut common = SegmentEventCommonExplorerFields::new("s".into(), "build".into(), None);
-        common.environment = "dev".into();
+        let mut common =
+            SegmentEventCommonExplorerFields::new("s".into(), "build".into(), None, "dev");
         common.dcl_dev_deployment = true;
         let engine = item(
             &common,
@@ -957,7 +949,6 @@ mod tests {
     #[test]
     fn payment_receipts_have_only_aggregate_fields_and_event_scoped_identity() {
         let mut common = signed_in();
-        common.environment = "dev".into();
         common.dcl_dev_deployment = true;
         let event = SegmentEvent::Page {
             name: "Shop Completed Purchase".into(),

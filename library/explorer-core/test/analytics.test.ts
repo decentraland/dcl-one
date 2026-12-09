@@ -154,4 +154,12 @@ describe('page analytics', () => {
       ['Google Tag Linked', { ga_client_id: '7.8', ga_session_id: null, session_id: sessionId() }]
     ])
   })
+
+  it('repeats a valid invite referrer from redirectTo onto the auth login URL', () => {
+    const mixed = '0xAbCdEf0123456789abcdef0123456789ABCDEF01'
+    const url = new URL(authLoginUrl(`https://play.example/?referrer=${mixed}`, []), 'https://play.example')
+    expect(url.searchParams.get('referrer')).toBe(mixed.toLowerCase())
+    const bad = new URL(authLoginUrl('https://play.example/?referrer=not-an-address', []), 'https://play.example')
+    expect(bad.searchParams.has('referrer')).toBe(false)
+  })
 })

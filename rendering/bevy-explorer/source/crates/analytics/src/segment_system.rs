@@ -249,16 +249,6 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 /// Rejections per error line after the first.
 const REJECTIONS_PER_LOG: u32 = 30;
 
-/// `prod` or `dev`, on every event: prod only against Decentraland's production site, unless the
-/// build was made with `BEVY_ANALYTICS_DEV=1` (CI does for a desktop build of a ref other than main
-/// or a tag). Natively the site is the resolved base domain (`--base-domain`, `decentraland.org` by
-/// default) in a release build, so a debug run and a build pointed at the zone staging domain are
-/// dev. The web engine is always a release build and one npm version serves every site, so there
-/// the page's host decides.
-pub fn environment() -> &'static str {
-    analytics_launch(false).environment
-}
-
 struct AnalyticsLaunch {
     environment: &'static str,
     dcl_dev_deployment: bool,
@@ -278,6 +268,12 @@ fn analytics_launch(boot_local: bool) -> AnalyticsLaunch {
     }
 }
 
+/// `prod` or `dev`, on every event: prod only against Decentraland's production site, unless the
+/// build was made with `BEVY_ANALYTICS_DEV=1` (CI does for a desktop build of a ref other than main
+/// or a tag). Natively the site is the resolved base domain (`--base-domain`, `decentraland.org` by
+/// default) in a release build, so a debug run and a build pointed at the zone staging domain are
+/// dev. The web engine is always a release build and one npm version serves every site, so there
+/// the page's host decides.
 fn resolved_launch(
     host: Option<&str>,
     hosted_web: bool,
@@ -561,7 +557,7 @@ impl SegmentConfig {
         boot_local: bool,
     ) -> Self {
         let launch = analytics_launch(boot_local);
-        let mut common = SegmentEventCommonExplorerFields::with_environment(
+        let mut common = SegmentEventCommonExplorerFields::new(
             session_id,
             version,
             campaign_anon_user_id,
@@ -878,7 +874,7 @@ pub(crate) mod tests {
     }
 
     fn common() -> SegmentEventCommonExplorerFields {
-        SegmentEventCommonExplorerFields::new("s".into(), "1.0".into(), None)
+        SegmentEventCommonExplorerFields::new("s".into(), "1.0".into(), None, "dev")
     }
 
     fn batch_items(
