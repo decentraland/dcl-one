@@ -19,8 +19,8 @@ use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
-        mesh::{MeshAabb, MeshTag},
-        primitives::Aabb,
+        mesh::{skinning::SkinnedMesh, MeshTag},
+        view::DynamicSkinnedMeshBounds,
     },
     scene::InstanceId,
 };
@@ -1335,9 +1335,9 @@ struct PlayParams<'w, 's> {
         (
             &'static Mesh3d,
             Option<&'static MeshMaterial3d<StandardMaterial>>,
+            Has<SkinnedMesh>,
         ),
     >,
-    prop_transforms: Query<'w, 's, &'static GlobalTransform>,
     meshes: ResMut<'w, Assets<Mesh>>,
     std_materials: Res<'w, Assets<StandardMaterial>>,
     scene_materials: ResMut<'w, Assets<SceneMaterial>>,
@@ -1559,7 +1559,7 @@ fn ensure_prop(
             .scene_spawner
             .iter_instance_entities(instance)
             .filter_map(|ent| params.prop_meshes.get(ent).ok())
-            .all(|(_, material)| {
+            .all(|(_, material, _)| {
                 material.is_none_or(|material| params.std_materials.contains(material))
             });
         if !materials_loaded {
@@ -1632,33 +1632,14 @@ fn show_prop(
     // prop would break the batch
     for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
         // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
-        if let Ok((mesh, material)) = params.prop_meshes.get(spawned_ent) {
+        if let Ok((mesh, material, skinned)) = params.prop_meshes.get(spawned_ent) {
             let mesh_id = mesh.id();
             upload_cpu_mesh(&mut params.meshes, mesh_id);
             let base = material.and_then(|material| params.std_materials.get(material));
             let mut mesh = commands.entity(spawned_ent);
             // skinning draws a prop off its vertices' rest box, which alone would cull it
-            if let (Ok(wrapper_gt), Ok(mesh_gt)) = (
-                params.prop_transforms.get(wrapper),
-                params.prop_transforms.get(spawned_ent),
-            ) {
-                let in_avatar = GlobalTransform::from(mesh_gt.reparented_to(wrapper_gt));
-                let avatar = crate::calculate_local_aabb(
-                    crate::AVATAR_BOUNDS_MIN,
-                    crate::AVATAR_BOUNDS_MAX,
-                    &in_avatar,
-                );
-                let rest = params
-                    .meshes
-                    .get(mesh_id)
-                    .and_then(|mesh| mesh.compute_aabb());
-                mesh.try_insert(match rest {
-                    Some(rest) => Aabb::from_min_max(
-                        rest.min().min(avatar.min()).into(),
-                        rest.max().max(avatar.max()).into(),
-                    ),
-                    None => avatar,
-                });
+            if skinned && crate::generate_joint_bounds(&mut params.meshes, mesh_id) {
+                mesh.try_insert(DynamicSkinnedMeshBounds);
             }
             if let (Some(material), Some(base)) = (material, base) {
                 let scene_material = params.prop_materials.get_or_add(
@@ -3532,103 +3513,81 @@ mod prop_tests {
     }
 
     #[test]
-    fn an_emote_prop_is_culled_by_the_avatars_box() {
-        use crate::{AVATAR_BOUNDS_MAX, AVATAR_BOUNDS_MIN};
-
-        let (app, lit, unlit) = played_prop(SceneBounds::unbounded(), false);
-
-        for mesh in [lit, unlit] {
-            let aabb = app
-                .world()
-                .get::<Aabb>(mesh)
-                .expect("a prop mesh is bounded");
-            assert_eq!(Vec3::from(aabb.min()), AVATAR_BOUNDS_MIN);
-            assert_eq!(Vec3::from(aabb.max()), AVATAR_BOUNDS_MAX);
-        }
-    }
-
-    #[test]
-    fn a_prop_larger_than_the_avatars_box_keeps_its_own_extent() {
-        use crate::{AVATAR_BOUNDS_MAX, AVATAR_BOUNDS_MIN};
-
-        const EPSILON: f32 = 1e-4;
-        let (vertices_min, vertices_max) = (Vec3::new(-5.0, -1.0, -0.2), Vec3::new(5.0, 0.5, 3.0));
+    fn a_skinned_prop_mesh_is_culled_by_its_joints() {
+        use bevy::{
+            ecs::system::RunSystemOnce,
+            render::{
+                mesh::{skinning::SkinnedMeshInverseBindposes, VertexAttributeValues},
+                primitives::Aabb,
+                view::visibility::update_skinned_mesh_bounds,
+            },
+        };
 
         let (mut app, _) = prop_app(SceneBounds::unbounded(), false);
+        app.register_type::<SkinnedMesh>()
+            .init_asset::<SkinnedMeshInverseBindposes>();
         let world = app.world_mut();
         // transforms propagate to the prop only under an avatar that has one
         let avatar = world
             .query_filtered::<Entity, With<AvatarAnimPlayer>>()
             .single(world)
             .expect("the fixture has one avatar");
-        world
-            .entity_mut(avatar)
-            .insert(Transform::from_xyz(4.0, 0.0, -3.0).with_rotation(Quat::from_rotation_y(-1.1)));
+        world.entity_mut(avatar).insert(Transform::default());
         for (_, mesh) in world.resource_mut::<Assets<Mesh>>().iter_mut() {
             mesh.insert_attribute(
                 Mesh::ATTRIBUTE_POSITION,
-                vec![vertices_min.to_array(), vertices_max.to_array(), [0.0; 3]],
+                vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
             );
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+            );
+            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
         }
+        let inverse_bindposes = world
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(vec![Mat4::IDENTITY]);
         for (_, scene) in world.resource_mut::<Assets<Scene>>().iter_mut() {
-            let mut armatures = scene.world.query::<(&Name, &mut Transform)>();
-            for (name, mut transform) in armatures.iter_mut(&mut scene.world) {
-                if name.as_str() == "Armature" {
-                    *transform = Transform::from_xyz(0.3, 1.5, -0.2)
-                        .with_rotation(Quat::from_rotation_y(0.7));
-                }
-            }
+            let scene = &mut scene.world;
+            let mut names = scene.query::<(Entity, &Name)>();
+            let find = |scene: &World, names: &mut QueryState<(Entity, &Name)>, name: &str| {
+                names
+                    .iter(scene)
+                    .find(|(_, n)| n.as_str() == name)
+                    .map(|(entity, _)| entity)
+                    .expect("the fixture names it")
+            };
+            let armature = find(scene, &mut names, "Armature");
+            let glider = find(scene, &mut names, "Glider");
+            let joint = scene
+                .spawn((Name::new("Joint"), Transform::default(), ChildOf(armature)))
+                .id();
+            scene.entity_mut(glider).insert(SkinnedMesh {
+                inverse_bindposes: inverse_bindposes.clone(),
+                joints: vec![joint],
+            });
         }
         app.update();
         app.update();
+
+        let (skinned, unskinned) = (named(&mut app, "Glider"), named(&mut app, "Trim"));
+        let joint = named(&mut app, "Joint");
+        let world = app.world_mut();
+        assert!(world.get::<DynamicSkinnedMeshBounds>(skinned).is_some());
+        assert!(world.get::<DynamicSkinnedMeshBounds>(unskinned).is_none());
+
+        world
+            .entity_mut(joint)
+            .insert(Transform::from_xyz(0.0, 5.0, 0.0));
+        world.entity_mut(skinned).insert(Aabb::default());
         app.update();
+        app.world_mut()
+            .run_system_once(update_skinned_mesh_bounds)
+            .unwrap();
 
-        let wrapper = app
-            .world_mut()
-            .query_filtered::<Entity, With<EmoteProp>>()
-            .single(app.world())
-            .expect("the prop has a wrapper");
-        let wrapper_gt = *app.world().get::<GlobalTransform>(wrapper).unwrap();
-        for name in ["Glider", "Trim"] {
-            let mesh = named(&mut app, name);
-            let world = app.world();
-            let aabb = world.get::<Aabb>(mesh).expect("a prop mesh is bounded");
-            let (min, max) = (Vec3::from(aabb.min()), Vec3::from(aabb.max()));
-            assert_ne!(
-                *world.get::<GlobalTransform>(mesh).unwrap(),
-                GlobalTransform::IDENTITY,
-                "{name} is placed"
-            );
-            assert!(
-                min.cmple(vertices_min + EPSILON).all() && max.cmpge(vertices_max - EPSILON).all(),
-                "{name}: {min}..{max} holds the mesh's vertices"
-            );
-
-            let to_mesh = world
-                .get::<GlobalTransform>(mesh)
-                .unwrap()
-                .reparented_to(&wrapper_gt)
-                .compute_affine()
-                .inverse();
-            for corner in 0..8 {
-                let pick = |bit: u32, low: f32, high: f32| {
-                    if corner & bit == 0 {
-                        low
-                    } else {
-                        high
-                    }
-                };
-                let corner = to_mesh.transform_point3(Vec3::new(
-                    pick(1, AVATAR_BOUNDS_MIN.x, AVATAR_BOUNDS_MAX.x),
-                    pick(2, AVATAR_BOUNDS_MIN.y, AVATAR_BOUNDS_MAX.y),
-                    pick(4, AVATAR_BOUNDS_MIN.z, AVATAR_BOUNDS_MAX.z),
-                ));
-                assert!(
-                    min.cmple(corner + EPSILON).all() && max.cmpge(corner - EPSILON).all(),
-                    "{name}: {min}..{max} holds the avatar's box corner {corner}"
-                );
-            }
-        }
+        let aabb = app.world().get::<Aabb>(skinned).unwrap();
+        assert!(Vec3::from(aabb.min()).abs_diff_eq(Vec3::new(0.0, 5.0, 0.0), 1e-4));
+        assert!(Vec3::from(aabb.max()).abs_diff_eq(Vec3::new(1.0, 6.0, 0.0), 1e-4));
     }
 
     #[test]

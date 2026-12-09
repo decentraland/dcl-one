@@ -352,8 +352,8 @@ fn dress_ghosts(
                     commands
                         .entity(entity)
                         .try_insert(crate::calculate_local_aabb(
-                            crate::AVATAR_BOUNDS_MIN + root_gt.translation(),
-                            crate::AVATAR_BOUNDS_MAX + root_gt.translation(),
+                            crate::EMOTE_AREA.0 + root_gt.translation(),
+                            crate::EMOTE_AREA.1 + root_gt.translation(),
                             gt,
                         ));
                 }

@@ -14,7 +14,7 @@ use bevy::{
     prelude::*,
     render::{
         mesh::{
-            skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
+            skinning::{SkinnedMesh, SkinnedMeshBounds, SkinnedMeshInverseBindposes},
             MeshAabb, MeshTag,
         },
         primitives::Aabb,
@@ -1902,10 +1902,9 @@ fn process_avatar(
         }
         processed += 1;
 
-        // https://docs.decentraland.org/creator/wearables/creating-wearables/#max-width-height-and-depth-dimension-of-the-wearables
         let aabb_bounds = (
-            Vec3::new(-1.24, 0.0, -0.7) + root_gt.translation(),
-            Vec3::new(1.24, 2.42, 0.7) + root_gt.translation(),
+            EMOTE_AREA.0 + root_gt.translation(),
+            EMOTE_AREA.1 + root_gt.translation(),
         );
 
         let bounds_key = bounds_bits(&def.bounds);
@@ -2776,10 +2775,11 @@ fn top_above_head(
     top().unwrap_or(f32::NEG_INFINITY)
 }
 
-/// the wearable bounds (`process_avatar`): animation moves meshes off their bind pose, so
-/// animated meshes are culled by these instead of their own extent
-pub(crate) const AVATAR_BOUNDS_MIN: Vec3 = Vec3::new(-1.24, 0.0, -0.7);
-pub(crate) const AVATAR_BOUNDS_MAX: Vec3 = Vec3::new(1.24, 2.42, 0.7);
+/// The emote animation area around the avatar's root, as (min, max)
+/// (<https://docs.decentraland.org/creator/wearables-and-emotes/emotes/creating-emotes#ground-reference-and-animation-area>).
+/// Animation moves the avatar's meshes off their bind pose, so they are culled by this box
+/// instead of their own extent.
+pub(crate) const EMOTE_AREA: (Vec3, Vec3) = (Vec3::new(-2.0, 0.0, -2.0), Vec3::new(2.0, 4.0, 2.0));
 
 fn calculate_local_aabb(
     global_min: Vec3,
@@ -3085,6 +3085,29 @@ fn drop_vertex_colors(meshes: &mut Assets<Mesh>, mesh: impl Into<AssetId<Mesh>>)
             mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
         }
     }
+}
+
+/// Give a skinned mesh the per-joint boxes that `DynamicSkinnedMeshBounds` culls it by. False
+/// for a mesh that cannot have them.
+pub(crate) fn generate_joint_bounds(meshes: &mut Assets<Mesh>, id: AssetId<Mesh>) -> bool {
+    let Some(mesh) = meshes.get(id) else {
+        return false;
+    };
+    if mesh.skinned_mesh_bounds().is_some() {
+        return true;
+    }
+    // `Mesh::attribute` panics on a mesh kept for the GPU alone
+    if !mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) {
+        return false;
+    }
+    let Ok(bounds) = SkinnedMeshBounds::from_mesh(mesh) else {
+        return false;
+    };
+    // a mutable borrow uploads the mesh again
+    if let Some(mesh) = meshes.get_mut(id) {
+        mesh.set_skinned_mesh_bounds(Some(bounds));
+    }
+    true
 }
 
 /// Send a mesh loaded cpu-side only (a scene's glb settings) to the GPU as well.
