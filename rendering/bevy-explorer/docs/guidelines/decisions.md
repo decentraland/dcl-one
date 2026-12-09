@@ -2059,6 +2059,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   lone character comes out as in a label, but an emoji with a variation selector is drawn by
   the face in the text's colour where the face has its character (❤️ in Inter). The engine's own
   UI does not split emoji out either.
+- **Chinese and Japanese scene text is drawn from a face fetched on first use.** No bundled face
+  has kana or ideographs. `build_text_spans` puts a run of them the text's face lacks (`is_cjk`
+  in `update_world/fonts.rs`: kana, the ideographs of the basic multilingual plane, their
+  punctuation and full-width forms) in a span of its own, in the text's colour, in Noto Sans
+  SC's regular weight, bold and italic text included. The face is one 2.5 MB file at Fontsource
+  (jsDelivr), 7,946 characters, pinned to a package version. The first text with such a
+  character starts the fetch, and that text is drawn when it ends, like a text waiting for its
+  `fontSrc`; a failed fetch leaves the missing-glyph rectangle. A `TextShape` draws these
+  glyphs from an atlas of their own (`CJK_ATLAS` in `update_world/text_shape.rs`), so a text
+  with many distinct ideographs fills that atlas and no family's; a glyph that does not fit
+  there draws nothing. Kanji take Simplified Chinese forms, Hangul is not covered, and a scene
+  `Input`, a `Dropdown`, name tags and the engine's own UI do not split these runs out or start
+  the fetch: once another text has, glyph fallback reaches the face for them.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.

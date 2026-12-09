@@ -9,6 +9,9 @@
 //! Only the `latin` subset of a Fontsource family is loaded for now; other characters fall
 //! through to the built-in fonts via glyph fallback.
 //!
+//! Chinese and Japanese characters are drawn from one more face, Noto Sans SC, which is fetched
+//! the first time a text has one ([`SceneFontServer::cjk_face`]).
+//!
 //! Text is handed reserved handles which are filled once the source arrives, so a text
 //! entity never has to be re-evaluated when a font lands or fails: bevy's text systems wait
 //! for the handle to load, and on failure the handle is filled with the fallback font's data.
@@ -76,6 +79,27 @@ impl FamilyKey {
 pub struct SceneFonts {
     families: HashMap<FamilyKey, SceneFontFamily>,
     builtin_metrics: HashMap<FontName, FamilyMetrics>,
+    /// The Chinese and Japanese face, once a text has asked for it.
+    cjk: Option<Slot>,
+}
+
+/// Noto Sans SC's Simplified Chinese file at Fontsource, regular weight: 7,946 characters, the
+/// kana among them, in 2.5 MB. The version is pinned so the url-hashed cache stays valid.
+const CJK_FACE_URL: &str =
+    "https://cdn.jsdelivr.net/fontsource/fonts/noto-sans-sc@5.3.2/chinese-simplified-400-normal.ttf";
+
+/// Whether `c` is drawn from the Chinese and Japanese face where the text's own face lacks it:
+/// kana, the ideographs of the basic multilingual plane, and their punctuation and full-width
+/// forms.
+pub(crate) fn is_cjk(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3000}'..='\u{30ff}'
+            | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{ff00}'..='\u{ffef}'
+    )
 }
 
 struct SceneFontFamily {
@@ -232,6 +256,27 @@ impl SceneFontServer<'_, '_> {
 
     pub fn assets(&self) -> &Assets<Font> {
         &self.assets
+    }
+
+    /// The Chinese and Japanese face, if a text has asked for it.
+    pub(crate) fn requested_cjk_face(&self) -> Option<AssetId<Font>> {
+        self.families.cjk.as_ref().map(|slot| slot.handle.id())
+    }
+
+    /// The Chinese and Japanese face. The first call starts its fetch; the handle has data once
+    /// that ends, the sans-serif scene face's if it failed.
+    pub(crate) fn cjk_face(&mut self) -> Handle<Font> {
+        if let Some(slot) = &self.families.cjk {
+            return slot.handle.clone();
+        }
+        let path = IpfsPath::new_from_url(CJK_FACE_URL, "ttf");
+        let source = self.ipfas.asset_server().load::<Font>(PathBuf::from(&path));
+        let handle = self.assets.reserve_handle();
+        self.families.cjk = Some(Slot {
+            handle: handle.clone(),
+            source: SlotSource::Loading(source),
+        });
+        handle
     }
 
     pub fn family(
@@ -459,6 +504,24 @@ fn update_scene_fonts(mut fonts: SceneFontServer, scenes: Query<(), With<Rendere
     families
         .families
         .retain(|key, _| scenes.contains(key.scene));
+
+    if let Some(slot) = families.cjk.as_mut() {
+        if let SlotSource::Loading(source) = &slot.source {
+            let font = match ipfas.load_state(source.id()) {
+                LoadState::Loaded => assets.get(source.id()).cloned(),
+                LoadState::Failed(e) => {
+                    warn!("the Chinese and Japanese font failed to load: {e}");
+                    let fallback = user_font(FontName::SceneSans, WeightName::Regular);
+                    assets.get(fallback.id()).cloned()
+                }
+                _ => None,
+            };
+            if let Some(font) = font {
+                assets.insert(slot.handle.id(), font);
+                slot.source = SlotSource::Done;
+            }
+        }
+    }
 
     for (key, family) in families.families.iter_mut() {
         // stage transitions
