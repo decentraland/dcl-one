@@ -74,6 +74,7 @@ export {
 export { ShopFittingRoom } from './ShopFittingRoom'
 
 export { ShopLandCard } from './ShopPropertyCards'
+export type { ShopLandAerialShot } from './ShopLandAerial'
 export { ShopNameCard } from './ui/ShopNameCard'
 export { ShopNamesTabs, type ShopNamesSection, type ShopNamesTabsProps } from './names/ShopNamesTabs'
 export {

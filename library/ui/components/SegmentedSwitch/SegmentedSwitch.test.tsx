@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import postcss, { type AtRule, type Rule } from 'postcss'
 import { useState } from 'react'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -174,18 +175,28 @@ describe('SegmentedSwitchIcon', () => {
   })
 })
 
-// Vitest runs from library/ui (its config's root), where jsdom gives no file URL for this module.
-const css = readFileSync(join(process.cwd(), 'components/SegmentedSwitch/SegmentedSwitch.module.css'), 'utf8')
-const blockOf = (selector: string): string => {
-  const start = css.indexOf(`${selector} {`)
-  if (start < 0) throw new Error(`no rule ${selector}`)
-  return css.slice(start, css.indexOf('}', start))
+const sheet = postcss.parse(readFileSync(join(__dirname, 'SegmentedSwitch.module.css'), 'utf8'))
+/** Whitespace-insensitive form of a selector, media query or value, so formatting never changes what a test reads. */
+const squash = (text: string) => text.replace(/\s+/g, ' ').replace(/\s*([(),:])\s*/g, '$1').trim()
+/**
+ * The values `selector` declares for each property `matches` accepts, in source order, outside media queries or
+ * inside `@media <media>`, compared whitespace-insensitively.
+ */
+const declarations = (selector: string, matches: (prop: string) => boolean, media?: string): string[] => {
+  const values: string[] = []
+  sheet.walkRules((rule: Rule) => {
+    const parent = rule.parent?.type === 'atrule' ? (rule.parent as AtRule) : undefined
+    const inMedia = parent?.name === 'media' ? squash(parent.params) : undefined
+    if (inMedia !== (media && squash(media)) || !rule.selectors.some((s) => squash(s) === squash(selector))) return
+    rule.walkDecls((decl) => {
+      if (matches(decl.prop)) values.push(squash(decl.value))
+    })
+  })
+  return values
 }
-const mediaOf = (query: string): string => {
-  const start = css.indexOf(`@media (${query}) {`)
-  if (start < 0) throw new Error(`no @media (${query})`)
-  return css.slice(start, css.indexOf('\n  }\n', start))
-}
+/** The last value `selector` declares for `property`, as `declarations` reads it. */
+const declared = (selector: string, property: string, media?: string): string | undefined =>
+  declarations(selector, (prop) => prop === property, media).at(-1)
 const indicatorOf = (container: HTMLElement) => container.querySelector<HTMLElement>('[role="radiogroup"] > span[aria-hidden="true"]')
 
 describe('SegmentedSwitch indicator', () => {
@@ -254,29 +265,38 @@ describe('SegmentedSwitch indicator', () => {
 
   describe('the stylesheet', () => {
     it('should register the index so the pill slides, and transition only the index', () => {
-      expect(css).toMatch(/@property --ss-index \{\s*syntax: '<number>';\s*inherits: false;\s*initial-value: 0;/)
-      expect(blockOf('  .indicator')).toContain('transition: --ss-index 200ms ease-out')
-      expect(blockOf('  .indicator')).toContain('inset-inline-start: calc(var(--ss-pad) + var(--ss-index) *')
-      expect(blockOf('  .option')).toContain('transition: color 200ms ease-out')
+      let registered: Record<string, string> | undefined
+      sheet.walkAtRules('property', (rule) => {
+        if (rule.params !== '--ss-index') return
+        registered = {}
+        rule.walkDecls((decl) => {
+          registered![decl.prop] = decl.value
+        })
+      })
+      expect(registered).toEqual({ syntax: "'<number>'", inherits: 'false', 'initial-value': '0' })
+      expect(declared('.indicator', 'transition')).toBe(squash('--ss-index 200ms ease-out'))
+      expect(declared('.indicator', 'inset-inline-start')).toContain(squash('calc(var(--ss-pad) + var(--ss-index) *'))
+      expect(declared('.option', 'transition')).toBe(squash('color 200ms ease-out'))
     })
 
     it('should keep the columns equal, which the pill is computed from, by never shrinking below the content', () => {
-      expect(blockOf('  .root')).toContain('grid-auto-columns: 1fr')
-      expect(blockOf('  .root')).toContain('min-width: max-content')
+      expect(declared('.root', 'grid-auto-columns')).toBe('1fr')
+      expect(declared('.root', 'min-width')).toBe('max-content')
     })
 
     it('should not paint the selected option itself, so the pill is the only background that moves', () => {
-      expect(blockOf("  .option[aria-checked='true']")).not.toContain('background')
+      expect(declarations(".option[aria-checked='true']", (prop) => prop.startsWith('background'))).toEqual([])
     })
 
     it('should turn every transition off when the user prefers reduced motion', () => {
-      const reduced = mediaOf('prefers-reduced-motion: reduce')
-      expect(reduced).toContain('.indicator,\n    .option {\n      transition: none;')
+      expect(declared('.indicator', 'transition', '(prefers-reduced-motion: reduce)')).toBe('none')
+      expect(declared('.option', 'transition', '(prefers-reduced-motion: reduce)')).toBe('none')
     })
 
-    it('should move the pill at once in forced colors, where the selected label switches to HighlightText at once', () => {
-      const forced = mediaOf('forced-colors: active')
-      expect(forced).toMatch(/\.indicator \{[^}]*background: Highlight;[^}]*transition: none;/)
+    it('should turn the pill and label transitions off in forced colors, where the selected label switches to HighlightText at once', () => {
+      expect(declared('.indicator', 'background', '(forced-colors: active)')).toBe('Highlight')
+      expect(declared('.indicator', 'transition', '(forced-colors: active)')).toBe('none')
+      expect(declared('.option', 'transition', '(forced-colors: active)')).toBe('none')
     })
   })
 })
