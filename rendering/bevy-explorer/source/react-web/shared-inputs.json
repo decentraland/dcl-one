@@ -10546,6 +10546,22 @@
           "kind": "regular"
         },
         {
+          "name": "DropdownEntry.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "DropdownField.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "DropdownPanel.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "DropdownSecondary.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "HudDropdown.direction.test.tsx",
           "kind": "regular"
         },
@@ -10882,10 +10898,6 @@
       "path": "library/ui/components/Modal",
       "entries": [
         {
-          "name": "MessageModal.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "Modal.module.css",
           "kind": "regular"
         },
@@ -10903,14 +10915,6 @@
         },
         {
           "name": "ModalImg.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ModalImgConnection.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ModalPlusCheckbox.figma.ts",
           "kind": "regular"
         },
         {
@@ -11527,10 +11531,6 @@
       "path": "library/ui/components/SearchBar",
       "entries": [
         {
-          "name": "SearchBar.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "SearchBar.module.css",
           "kind": "regular"
         },
@@ -11760,10 +11760,6 @@
       "entries": [
         {
           "name": "TabsBar.composition.navigation.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "TabsBar.figma.ts",
           "kind": "regular"
         },
         {
