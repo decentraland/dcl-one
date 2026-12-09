@@ -556,6 +556,38 @@ describe('the terrain session with model previews', () => {
       session.dispose();
     });
 
+    it('should draw the copies of a stroke live and hand them over once the saved model shows', async () => {
+      files.set('assets/models/bush.glb', bush());
+      let show: (result: 'shown') => void = () => {};
+      const asked: Array<[number, string]> = [];
+      Object.assign(surface, {
+        instancing: true,
+        setInstances: vi.fn(),
+        whenModelShown: vi.fn((entity: number, src: string) => {
+          asked.push([entity, src]);
+          return new Promise(resolve => (show = resolve));
+        }),
+      });
+      const session = await start();
+      await session.perform({ type: 'addScatterModel', source: { src: 'assets/models/bush.glb' } });
+      await session.perform({ type: 'setMode', mode: 'scatter' });
+      await stroke(session, 8, 8, 200);
+      const calls = () => surface.setInstances.mock.calls as Array<[string, any]>;
+      const drawn = calls().filter(([id, set]) => id === 'scatter:0,0:bush' && set);
+      expect(drawn.length).toBeGreaterThan(0);
+      expect(drawn[0][1].src).toBe('assets/models/bush.glb');
+      expect(drawn.at(-1)![1].instances.size).toBe(session.getState().scatter[0].copies);
+      // The first stroke made the entity; the next one hides it and waits for its new model.
+      await stroke(session, 4, 4, 200);
+      await until(() => asked.length > 0);
+      expect(calls().at(-1)![1]).not.toBeNull();
+      expect(surface.setEntitiesHidden).toHaveBeenCalledWith([asked[0][0]], true);
+      show('shown');
+      await until(() => calls().at(-1)![1] === null);
+      expect(surface.setEntitiesHidden).toHaveBeenLastCalledWith([asked[0][0]], false);
+      session.dispose();
+    });
+
     it('should remove copies that reach outside the scene when the tool opens, in one undo step', async () => {
       files.set('assets/models/bush.glb', bush());
       const first = await start();

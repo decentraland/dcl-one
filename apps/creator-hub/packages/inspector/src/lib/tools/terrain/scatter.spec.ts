@@ -10,6 +10,8 @@ import {
   dropModel,
   dropOutside,
   eraseCopies,
+  placeScatter,
+  placementInScene,
   randomSource,
   readScatterSource,
   scatterDab,
@@ -108,6 +110,70 @@ describe('scatter', () => {
     expect(result.parcels).toEqual([parcel]);
     expect(copies.get('0,0')!.map(c => c.x)).toEqual([8, 15, 0.1]);
     expect(dropOutside(field, copies, model => (model === 0 ? 0.25 : undefined)).dropped).toBe(0);
+  });
+
+  it('places no more copies a dab than its budget, and says how many', () => {
+    const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
+    const copies: ScatterCopies = new Map();
+    const mix = [{ index: 0, model: bush, reach: 0 }];
+    const dab = scatterDab(field, copies, { x: 8, z: 8 }, 4, 1, mix, randomSource(7), undefined, 2);
+    expect(dab.placed).toBe(2);
+    expect(copies.get('0,0')!.length).toBe(2);
+    expect(
+      scatterDab(field, copies, { x: 8, z: 8 }, 4, 1, mix, randomSource(8), undefined, 0),
+    ).toHaveLength(0);
+  });
+
+  it('fills under copies of another model, keeping clear of their trunks', () => {
+    const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
+    const tree = { model: 1, x: 8, z: 8, turn: 0, tilt: 0, tiltDir: 0, scale: 1 };
+    const trees = Array.from({ length: 12 }, (_, i) => ({
+      ...tree,
+      x: 6 + (i % 4) * 1.3,
+      z: 6 + Math.floor(i / 4) * 1.3,
+    }));
+    const copies: ScatterCopies = new Map([['0,0', [...trees]]]);
+    const random = randomSource(5);
+    for (let i = 0; i < 40; i++) {
+      scatterDab(
+        field,
+        copies,
+        { x: 8, z: 8 },
+        4,
+        1,
+        [{ index: 0, model: bush, reach: 0.2 }],
+        random,
+        undefined,
+        Infinity,
+        model => (model === 1 ? 0.5 : 0.2),
+      );
+    }
+    const bushes = copies.get('0,0')!.filter(c => c.model === 0);
+    // Only bushes count toward the bushes' density, so the trees don't stop them.
+    expect(bushes.length).toBeGreaterThan(5);
+    for (const b of bushes) {
+      for (const t of trees) {
+        expect(Math.hypot(b.x - t.x, b.z - t.z)).toBeGreaterThanOrEqual(
+          0.3 * (0.2 * b.scale + 0.5),
+        );
+      }
+    }
+  });
+
+  it('places a live copy where its bake puts it, seen through the client mirror', () => {
+    const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
+    const turn = 0.7;
+    const copy = { model: 0, x: 4, z: 6, turn, tilt: 0, tiltDir: 0, scale: 1.1 };
+    const [placed] = placeScatter(field, parcel, 0, bush, [copy]);
+    expect(placed.translation[0]).toBe(-4);
+    const t = placementInScene(field, parcel, placed);
+    expect(t.position.x).toBeCloseTo(4, 5);
+    expect(t.position.z).toBeCloseTo(6, 5);
+    expect(t.position.y).toBeCloseTo(placed.translation[1], 5);
+    expect(t.scale).toEqual({ x: 1.1, y: 1.1, z: 1.1 });
+    // The bake turns by -turn in glTF space; the client mirror makes it +turn in the scene.
+    expect(t.rotation.y).toBeCloseTo(Math.sin(turn / 2), 5);
+    expect(t.rotation.w).toBeCloseTo(Math.cos(turn / 2), 5);
   });
 
   it('fills a dab to the model density, never closer than its spacing', () => {

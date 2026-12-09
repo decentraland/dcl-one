@@ -165,8 +165,8 @@ export function copiesNear(
   copies: ScatterCopies,
   center: { x: number; z: number },
   radius: number,
-): Array<{ x: number; z: number; model: number }> {
-  const out: Array<{ x: number; z: number; model: number }> = [];
+): Array<{ x: number; z: number; model: number; scale: number }> {
+  const out: Array<{ x: number; z: number; model: number; scale: number }> = [];
   for (const parcel of field.layout.parcels) {
     const origin = chunkOrigin(field, parcel);
     if (
@@ -180,7 +180,7 @@ export function copiesNear(
     for (const copy of copies.get(parcelKey(parcel)) ?? []) {
       const p = sceneOf(field, parcel, copy);
       if (Math.hypot(p.x - center.x, p.z - center.z) <= radius)
-        out.push({ ...p, model: copy.model });
+        out.push({ ...p, model: copy.model, scale: copy.scale });
     }
   }
   return out;
@@ -192,11 +192,28 @@ export type ScatterPick = { index: number; model: ScatterModel; reach: number };
 const DEG = Math.PI / 180;
 
 /**
+ * Clearance from a copy of a model the brush is not placing, as a share of the two copies'
+ * reach: they may stand close, as a fern under a tree, but not inside each other's trunk.
+ */
+const OTHER_MODEL_CLEARANCE = 0.3;
+
+/** How many copies one dab of the mix holds at most inside its circle. */
+export function scatterTarget(radius: number, strength: number, mix: ScatterPick[]): number {
+  if (mix.length === 0) return 0;
+  const totalWeight = mix.reduce((n, p) => n + p.model.weight, 0);
+  const mixed = mix.reduce((n, p) => n + p.model.density * p.model.weight, 0) / totalWeight;
+  const density = mixed * Math.max(0.05, strength);
+  return Math.ceil(((Math.PI * radius * radius) / DENSITY_AREA) * density);
+}
+
+/**
  * One dab of the scatter brush: add copies inside the circle until the mixed models'
- * density is reached, never closer to another copy than its spacing allows. Each copy's
- * model is picked by weight, its heading, lean and size by its model's ranges. A copy
- * goes only where `allowed` says (masks: locked ground, slope, layers, holes). Returns
- * the parcels that gained a copy.
+ * density is reached, never closer to another copy of them than its spacing allows, nor
+ * inside a copy of another model. Only the mixed models' copies count toward the density, so
+ * ferns fill in under trees. At most `budget` copies go in, so a held brush fills over time.
+ * Each copy's model is picked by weight, its heading, lean and size by its model's ranges. A
+ * copy goes only where `allowed` says (masks: locked ground, slope, layers, holes). Returns
+ * the parcels that gained a copy, and how many it placed.
  */
 export function scatterDab(
   field: TerrainField,
@@ -207,17 +224,30 @@ export function scatterDab(
   mix: ScatterPick[],
   random: () => number,
   allowed: (x: number, z: number, model: number) => boolean = () => true,
-): Coords[] {
-  if (mix.length === 0) return [];
+  budget = Infinity,
+  reachOf: (model: number) => number = () => 0,
+): Coords[] & { placed?: number } {
+  if (mix.length === 0 || budget < 1) return Object.assign([], { placed: 0 });
   const totalWeight = mix.reduce((n, p) => n + p.model.weight, 0);
   const mixed = mix.reduce((n, p) => n + p.model.density * p.model.weight, 0) / totalWeight;
   const density = mixed * Math.max(0.05, strength);
   const spacing = Math.sqrt(DENSITY_AREA / density) * MIN_SPACING;
   const area = Math.PI * radius * radius;
   const tries = Math.max(1, Math.ceil((area / DENSITY_AREA) * density * 2));
-  const nearby = copiesNear(field, copies, center, radius + spacing);
+  const brushModels = new Set(mix.map(p => p.index));
+  const widest = Math.max(...mix.map(p => p.reach * p.model.scaleMax));
+  const nearby = copiesNear(field, copies, center, radius + Math.max(spacing, widest * 2));
   const target = Math.ceil((area / DENSITY_AREA) * density);
-  let inside = nearby.filter(p => Math.hypot(p.x - center.x, p.z - center.z) <= radius).length;
+  let inside = nearby.filter(
+    p => brushModels.has(p.model) && Math.hypot(p.x - center.x, p.z - center.z) <= radius,
+  ).length;
+  let placed = 0;
+  const tooClose = (x: number, z: number, reach: number) =>
+    nearby.some(p => {
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (brushModels.has(p.model)) return d < spacing;
+      return d < OTHER_MODEL_CLEARANCE * (reach + reachOf(p.model) * p.scale);
+    });
   const changed = new Map<string, Coords>();
   const pick = () => {
     let r = random() * totalWeight;
@@ -227,7 +257,7 @@ export function scatterDab(
     }
     return mix[mix.length - 1];
   };
-  for (let i = 0; i < tries && inside < target; i++) {
+  for (let i = 0; i < tries && inside < target && placed < budget; i++) {
     const angle = random() * Math.PI * 2;
     const distance = Math.sqrt(random()) * radius;
     const x = center.x + Math.cos(angle) * distance;
@@ -235,7 +265,7 @@ export function scatterDab(
     const { index, model, reach } = pick();
     const scale = model.scaleMin + random() * (model.scaleMax - model.scaleMin);
     if (!fitsInScene(field, x, z, reach * scale)) continue;
-    if (nearby.some(p => Math.hypot(p.x - x, p.z - z) < spacing)) continue;
+    if (tooClose(x, z, reach * scale)) continue;
     if (!allowed(x, z, index)) continue;
     const cell = {
       col: Math.min(field.cellColumns - 1, Math.floor((x - field.xOf(0)) / field.cellSize)),
@@ -256,11 +286,12 @@ export function scatterDab(
       tiltDir: random() * Math.PI * 2,
     });
     copies.set(key, list);
-    nearby.push({ x, z, model: index });
+    nearby.push({ x, z, model: index, scale });
     inside++;
+    placed++;
     changed.set(key, parcel);
   }
-  return [...changed.values()];
+  return Object.assign([...changed.values()], { placed });
 }
 
 /**
@@ -390,46 +421,36 @@ export type BakedScatter = {
   triangles: number;
 };
 
+/** Where a baked copy stands: its holder node in the model file, x mirrored as glTF keeps it. */
+export type ScatterPlacement = {
+  copy: ScatterCopy;
+  translation: [number, number, number];
+  rotation: Quat;
+  scale: number;
+};
+
 /**
- * One parcel's copies of one model as a single model file: the source's node tree once
- * per copy, its meshes, materials and buffers stored once and its images beside it. Copies
- * stand on the ground as it is now, so scatter follows later sculpting. Null with no copies.
+ * Where each of a parcel's copies of one model stands as it would be baked now. A copy over a
+ * hole would hang in the air, and one where its water setting doesn't fit (a tree in the lake,
+ * a reed far from it) would look wrong; each is left out, stays in the source and returns once
+ * that changes.
  */
-export async function bakeScatter(
+export function placeScatter(
   field: TerrainField,
   parcel: Coords,
   index: number,
   model: ScatterModel,
-  source: ScatterSource,
   copies: ScatterCopy[],
   water: WaterProbe = noWater,
-): Promise<BakedScatter | null> {
-  const corner = chunkOrigin(field, parcel);
-  // A copy over a hole would hang in the air, and one where its water setting doesn't fit
-  // (a tree in the lake, a reed far from it) would look wrong; each stays in the source
-  // and returns once that changes.
-  const mine = copies.filter(c => {
-    if (c.model !== index) return false;
-    const x = corner.x + c.x;
-    const z = corner.z + c.z;
-    if (field.hasFlagAt(x, z, CELL_HOLE)) return false;
-    return fitsWater(water, model.water, x, z);
-  });
-  if (mine.length === 0) return null;
-  const document = await new WebIO().readJSON({
-    json: structuredClone(source.json),
-    resources: { ...source.resources },
-  });
-  const root = document.getRoot();
-  const scene = root.getDefaultScene() ?? root.listScenes()[0];
-  if (!scene) throw new Error(`${model.src} has no scene`);
-  const originals = scene.listChildren();
-  for (const node of originals) scene.removeChild(node);
-
+): ScatterPlacement[] {
   const origin = chunkOrigin(field, parcel);
-  mine.forEach((copy, i) => {
+  const out: ScatterPlacement[] = [];
+  for (const copy of copies) {
+    if (copy.model !== index) continue;
     const x = origin.x + copy.x;
     const z = origin.z + copy.z;
+    if (field.hasFlagAt(x, z, CELL_HOLE)) continue;
+    if (!fitsWater(water, model.water, x, z)) continue;
     const floats = model.water === 'floating';
     const y = standingHeight(field, water, model.water, x, z) + VISIBLE_LIFT - (floats ? 0 : SINK);
     // Clients mirror x when they load a glTF model, so positions and turns go out mirrored.
@@ -445,11 +466,59 @@ export async function bakeScatter(
       const axis = [-Math.sin(copy.tiltDir), Math.cos(copy.tiltDir)];
       rotation = multiply([-axis[0] * s, 0, axis[1] * s, Math.cos(copy.tilt / 2)], rotation);
     }
+    out.push({ copy, translation: [-copy.x, y, copy.z], rotation, scale: copy.scale });
+  }
+  return out;
+}
+
+/**
+ * A placement in scene space, as the transform of an entity holding the source model: the
+ * baked file's holder node seen through the client's x mirror, moved to the parcel's corner.
+ */
+export function placementInScene(field: TerrainField, parcel: Coords, placed: ScatterPlacement) {
+  const origin = chunkOrigin(field, parcel);
+  const [x, y, z] = placed.translation;
+  const [qx, qy, qz, qw] = placed.rotation;
+  const s = placed.scale;
+  return {
+    position: { x: origin.x - x, y, z: origin.z + z },
+    rotation: { x: qx, y: -qy, z: -qz, w: qw },
+    scale: { x: s, y: s, z: s },
+  };
+}
+
+/**
+ * One parcel's copies of one model as a single model file: the source's node tree once
+ * per copy, its meshes, materials and buffers stored once and its images beside it. Copies
+ * stand on the ground as it is now, so scatter follows later sculpting. Null with no copies.
+ */
+export async function bakeScatter(
+  field: TerrainField,
+  parcel: Coords,
+  index: number,
+  model: ScatterModel,
+  source: ScatterSource,
+  copies: ScatterCopy[],
+  water: WaterProbe = noWater,
+): Promise<BakedScatter | null> {
+  const mine = placeScatter(field, parcel, index, model, copies, water);
+  if (mine.length === 0) return null;
+  const document = await new WebIO().readJSON({
+    json: structuredClone(source.json),
+    resources: { ...source.resources },
+  });
+  const root = document.getRoot();
+  const scene = root.getDefaultScene() ?? root.listScenes()[0];
+  if (!scene) throw new Error(`${model.src} has no scene`);
+  const originals = scene.listChildren();
+  for (const node of originals) scene.removeChild(node);
+
+  mine.forEach((placed, i) => {
     const holder = document
       .createNode(`copy_${i}`)
-      .setTranslation([-copy.x, y, copy.z])
-      .setRotation(rotation)
-      .setScale([copy.scale, copy.scale, copy.scale]);
+      .setTranslation(placed.translation)
+      .setRotation(placed.rotation)
+      .setScale([placed.scale, placed.scale, placed.scale]);
     for (const node of originals) holder.addChild(i === 0 ? node : copyTree(document, node));
     scene.addChild(holder);
   });

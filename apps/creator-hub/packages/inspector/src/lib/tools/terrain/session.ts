@@ -1,6 +1,11 @@
 import type { Entity } from '@dcl/ecs';
 
-import type { ToolKeyEvent, ToolOverlayShape, ToolPointerEvent } from '../../renderer/types';
+import type {
+  ToolKeyEvent,
+  ToolOverlayShape,
+  ToolPointerEvent,
+  ToolTransform,
+} from '../../renderer/types';
 import type { EcsEdit, ToolCatalogModel, ToolContext, ToolSession } from '../types';
 import type { CellSize, Coords, EdgeSettings } from './field';
 import { CELL_HOLE, CELL_LOCK, MAX_PAINT_LAYERS, TerrainField, parcelKey } from './field';
@@ -88,7 +93,7 @@ import {
   wetParcels,
 } from './water';
 import type { WaterProbe } from './water';
-import type { ScatterCopies, ScatterSource } from './scatter';
+import type { ScatterCopies, ScatterPick, ScatterSource } from './scatter';
 import {
   bakeScatter,
   copiesNear,
@@ -96,9 +101,12 @@ import {
   dropOutside,
   dropModel,
   eraseCopies,
+  placeScatter,
+  placementInScene,
   randomSource,
   readScatterSource,
   scatterDab,
+  scatterTarget,
 } from './scatter';
 import { COVER_PRESETS, STARTER_LAYERS, starterTextureBytes } from './layers';
 import { readImageInfo, textureProblem } from './image';
@@ -142,6 +150,8 @@ const TRIANGLES_PER_PARCEL_BUDGET = 10_000;
 const PREVIEW_HANDOVER_MS = 700;
 /** Shortest time between two updates of the panel's counts while a stroke runs. */
 const COUNTS_INTERVAL_MS = 250;
+/** Seconds a held scatter brush takes to fill its circle to the models' density. */
+const SCATTER_FILL_SECONDS = 0.5;
 /** Most brush applications one frame spreads along the pointer's path. */
 const MAX_SUBSTEPS = 8;
 /** Longest brush step: a stall (a tab switch) must not dump seconds of brush at once. */
@@ -693,6 +703,31 @@ export async function startTerrainSession(
   /** Every scattered copy, by parcel key; parcels whose copies changed since their last save. */
   let scatterCopies: ScatterCopies = new Map();
   const scatterDirty = new Map<string, Coords>();
+  /** A number per copy, so the viewport's live copies move or go one by one. */
+  const copyKeys = new WeakMap<ScatterCopy, number>();
+  let nextCopyKey = 1;
+  const copyKey = (copy: ScatterCopy) => {
+    let key = copyKeys.get(copy);
+    if (key === undefined) copyKeys.set(copy, (key = nextCopyKey++));
+    return key;
+  };
+  /**
+   * (parcel, model) pairs drawn as live copies instead of their baked model, by `parcel|model`,
+   * with the baked entity hidden meanwhile, and the handover under way for each.
+   */
+  const liveScatter = new Map<
+    string,
+    { id: string; hidden: Entity | null; handover: { cancelled: boolean } | null }
+  >();
+  /** The pairs the stroke changed, to save and hand over; and those changed this frame. */
+  const strokeScatter = new Map<string, { parcel: Coords; index: number }>();
+  const frameScatter = new Map<string, { parcel: Coords; index: number }>();
+  /** Whether this stroke draws its copies live, decided when it starts. */
+  let strokeInstanced = false;
+  /** Copies the held brush may still place, building up with time. */
+  let scatterCarry = 0;
+  /** Models the viewport keeps loaded for live copies, by model id. */
+  const warmModels = new Map<string, string>();
   /** Scatter models read once per session, by scene path. */
   const scatterSources = new Map<string, Promise<ScatterSource>>();
   /** Each read source's sideways reach, so a dab keeps copies off the scene edge. */
@@ -980,6 +1015,102 @@ export async function startTerrainSession(
       .filter((e): e is Entity => e !== undefined);
     ctx.surface?.setEntitiesHidden(hidden, false);
     previewed.clear();
+    for (const key of [...liveScatter.keys()]) dropLiveScatter(key);
+  };
+
+  /** Show a pair's baked model again and take its live copies away. */
+  const dropLiveScatter = (key: string) => {
+    const live = liveScatter.get(key);
+    if (!live) return;
+    if (live.handover) live.handover.cancelled = true;
+    liveScatter.delete(key);
+    ctx.surface?.setInstances?.(live.id, null);
+    if (live.hidden !== null) ctx.surface?.setEntitiesHidden([live.hidden], false);
+  };
+
+  /**
+   * Draw the given pairs' copies live, as their bake would place them, and hide their baked
+   * models: a dab shows its copies the next frame, and an erased copy goes at once.
+   */
+  const showLiveScatter = (pairs: Iterable<{ parcel: Coords; index: number }>) => {
+    const surface = ctx.surface;
+    if (!field || !surface?.setInstances) return;
+    const ground = bakedNow();
+    const water = strokeWater();
+    for (const { parcel, index } of pairs) {
+      const model = settings.scatter[index];
+      if (!model) continue;
+      const key = scatterKey(parcel, model.id);
+      const instances = new Map<number, ToolTransform>();
+      const copies = scatterCopies.get(parcelKey(parcel)) ?? [];
+      for (const placed of placeScatter(ground, parcel, index, model, copies, water)) {
+        instances.set(copyKey(placed.copy), placementInScene(ground, parcel, placed));
+      }
+      let live = liveScatter.get(key);
+      if (!live) {
+        live = { id: `scatter:${parcelKey(parcel)}:${model.id}`, hidden: null, handover: null };
+        liveScatter.set(key, live);
+      }
+      // A pair's entity is known once the commit that made it lands, maybe mid-handover.
+      const baked = scatterEntities.get(key);
+      if (live.hidden === null && baked && baked.entity !== (-1 as Entity)) {
+        live.hidden = baked.entity;
+        surface.setEntitiesHidden([baked.entity], true);
+      }
+      if (live.handover) {
+        live.handover.cancelled = true;
+        live.handover = null;
+      }
+      surface.setInstances(live.id, { src: model.src, instances });
+    }
+  };
+
+  /** Keep the brush's models loaded in the viewport, so a first dab draws at once. */
+  const warmScatterModels = (indices: number[]) => {
+    const surface = ctx.surface;
+    if (!surface?.setInstances) return;
+    for (const index of indices) {
+      const model = settings.scatter[index];
+      if (!model || warmModels.get(model.id) === model.src) continue;
+      warmModels.set(model.id, model.src);
+      surface.setInstances(`scatter-warm:${model.id}`, { src: model.src, instances: new Map() });
+    }
+  };
+
+  /**
+   * Take the saved pairs' live copies away once the viewport shows their new baked model, and
+   * show that model again: before then it would show the copies from before the stroke.
+   */
+  const handOverScatter = (keys: Iterable<string>) => {
+    const swapMs = ctx.surface?.modelSwapMs ?? PREVIEW_HANDOVER_MS;
+    for (const key of keys) {
+      const live = liveScatter.get(key);
+      if (!live) continue;
+      if (live.handover) live.handover.cancelled = true;
+      const handover = { cancelled: false };
+      live.handover = handover;
+      const baked = scatterEntities.get(key);
+      const known = baked && baked.entity !== (-1 as Entity);
+      const shown: Promise<'shown' | 'failed' | 'unsupported'> = !known
+        ? Promise.resolve('shown') // every copy went: nothing to wait for
+        : ctx.surface?.whenModelShown
+          ? ctx.surface.whenModelShown(baked.entity, baked.src)
+          : Promise.resolve('unsupported');
+      void shown
+        .catch(() => 'unsupported' as const)
+        .then(result =>
+          result === 'unsupported'
+            ? new Promise<void>(resolve => setTimeout(resolve, swapMs))
+            : undefined,
+        )
+        .then(() => {
+          if (handover.cancelled || disposed) return;
+          if (known && baked.entity !== live.hidden) {
+            ctx.surface?.setEntitiesHidden([baked.entity], false);
+          }
+          dropLiveScatter(key);
+        });
+    }
   };
 
   /** Load, and on failure leave the panel in its error state instead of loading forever. */
@@ -1234,6 +1365,7 @@ export async function startTerrainSession(
     files: Record<string, Uint8Array>,
     ecs: EcsEdit[],
     baked0?: TerrainField,
+    only?: ReadonlySet<number>,
   ) => {
     if (!field) return;
     const key = parcelKey(parcel);
@@ -1246,6 +1378,8 @@ export async function startTerrainSession(
     let ground: TerrainField | null = null;
     let water: WaterProbe | null = null;
     for (const [index, model] of settings.scatter.entries()) {
+      // A scatter stroke changed only its models' copies: the others' files stay as they are.
+      if (only && !only.has(index)) continue;
       const entityKey = scatterKey(parcel, model.id);
       const existing = scatterEntities.get(entityKey);
       let baked = null;
@@ -1437,7 +1571,14 @@ export async function startTerrainSession(
     }
   };
 
-  type SaveWhat = { ground?: boolean; source?: boolean; water?: boolean; scatter?: boolean };
+  type SaveWhat = {
+    ground?: boolean;
+    source?: boolean;
+    water?: boolean;
+    scatter?: boolean;
+    /** Bake only these models' copies, by parcel key; absent: every model's. */
+    scatterModels?: ReadonlyMap<string, ReadonlySet<number>>;
+  };
 
   /**
    * What a save of the given parcels writes, frozen now: their heights rounded as files keep
@@ -1506,7 +1647,8 @@ export async function startTerrainSession(
         }
       }
       if (what.scatter ?? true) {
-        await saveScatter(parcel, root, files, ecs, snap.baked ?? undefined);
+        const only = what.scatterModels ? (what.scatterModels.get(key) ?? new Set()) : undefined;
+        await saveScatter(parcel, root, files, ecs, snap.baked ?? undefined, only);
       }
       await putGrass(parcel, grassOf.get(key) ?? null, root, files, ecs);
     }
@@ -2039,11 +2181,14 @@ export async function startTerrainSession(
         changed = eraseCopies(field, scatterCopies, at, radius, new Set(indices), unlocked);
       } else {
         const wet = strokeWater();
-        const mix = indices.map(index => {
+        const mix: ScatterPick[] = indices.map(index => {
           const model = settings.scatter[index];
           return { index, model, reach: reachOfModel(model) };
         });
-        changed = scatterDab(
+        // A held brush fills its circle over SCATTER_FILL_SECONDS rather than in one frame.
+        const target = Math.max(1, scatterTarget(radius, strength, mix));
+        scatterCarry = Math.min(target, scatterCarry + (target / SCATTER_FILL_SECONDS) * dt);
+        const dab = scatterDab(
           field,
           scatterCopies,
           at,
@@ -2053,9 +2198,23 @@ export async function startTerrainSession(
           random,
           (x, z, index) =>
             mask.point(x, z) && fitsWater(wet, settings.scatter[index]?.water ?? 'anywhere', x, z),
+          Math.floor(scatterCarry),
+          index => {
+            const model = settings.scatter[index];
+            return model ? reachOfModel(model) : 0;
+          },
         );
+        scatterCarry -= dab.placed ?? 0;
+        changed = dab;
       }
-      for (const parcel of changed) scatterDirty.set(parcelKey(parcel), parcel);
+      for (const parcel of changed) {
+        scatterDirty.set(parcelKey(parcel), parcel);
+        for (const index of indices) {
+          const pair = { parcel, index };
+          strokeScatter.set(`${parcelKey(parcel)}|${index}`, pair);
+          frameScatter.set(`${parcelKey(parcel)}|${index}`, pair);
+        }
+      }
     } else if (sculptKind() === 'stamp') {
       changed = pressStamp(at, mask);
     } else {
@@ -2080,11 +2239,14 @@ export async function startTerrainSession(
     lastFrame = now;
     if (field && hit) {
       // A fast drag moves the pointer several brush widths a frame: lay the brush down
-      // along the way, so the stroke stays one line instead of a row of dabs. Stamps and
-      // scatter keep their own spacing.
-      const spreads = strokeMode !== 'scatter' && sculptKind() !== 'stamp';
+      // along the way, so the stroke stays one line instead of a row of dabs. Stamps keep
+      // their own spacing; scatter dabs half a brush width apart.
+      const spreads = strokeLocks || strokeMode !== 'sculpt' || sculptKind() !== 'stamp';
       const from = spreads && lastApplied ? lastApplied : hit;
-      const spacing = Math.max(field.cellSize, state.brush.radius * 0.25);
+      const spacing = Math.max(
+        field.cellSize,
+        state.brush.radius * (strokeMode === 'scatter' ? 0.5 : 0.25),
+      );
       const steps = Math.min(
         MAX_SUBSTEPS,
         Math.max(1, Math.ceil(Math.hypot(hit.x - from.x, hit.z - from.z) / spacing)),
@@ -2105,8 +2267,10 @@ export async function startTerrainSession(
         if (modelPreview()) queueModelPreview(list);
         else drawPreview(list);
       } else if (list.length > 0) {
+        if (strokeInstanced && frameScatter.size > 0) showLiveScatter(frameScatter.values());
         showCountsSoon();
       }
+      frameScatter.clear();
       hit = { ...hit, y: field.sample(hit.x, hit.z) };
       drawCursor();
     }
@@ -2123,13 +2287,33 @@ export async function startTerrainSession(
     cancelAnimationFrame(frame);
     const parcels = [...strokeDirty.values()];
     strokeDirty.clear();
+    const pairs = [...strokeScatter.values()];
+    strokeScatter.clear();
+    frameScatter.clear();
     if (parcels.length === 0) return;
     // Scatter, grass and locks leave the ground's models as they are.
     const keepsGround = strokeMode === 'scatter' || strokeLocks;
     const grass = strokeMode === 'scatter' && state.brush.scatterMode === 'grass';
     const releasedAt = perfNow();
+    const scatterModels = new Map<string, Set<number>>();
+    for (const { parcel, index } of pairs) {
+      const key = parcelKey(parcel);
+      scatterModels.set(key, (scatterModels.get(key) ?? new Set()).add(index));
+    }
+    const liveKeys = pairs
+      .map(
+        ({ parcel, index }) =>
+          settings.scatter[index] && scatterKey(parcel, settings.scatter[index].id),
+      )
+      .filter((key): key is string => !!key && liveScatter.has(key));
     const what: SaveWhat = keepsGround
-      ? { ground: false, source: grass || strokeLocks, water: false, scatter: !grass }
+      ? {
+          ground: false,
+          source: grass || strokeLocks,
+          water: false,
+          scatter: !grass && !strokeLocks,
+          ...(!grass && !strokeLocks ? { scatterModels } : {}),
+        }
       : {};
     // Frozen now: the creator may start the next stroke before this one is saved.
     const snapshot = field && root !== null ? snapshotSave(parcels, what) : undefined;
@@ -2137,6 +2321,7 @@ export async function startTerrainSession(
       const saved = await saveParcels(parcels, what, snapshot);
       if (modelPreview() && !keepsGround) modelDirty.clear();
       await commit(saved);
+      if (liveKeys.length > 0) handOverScatter(liveKeys);
       if (keepsGround) showLists();
       else if (modelPreview()) await endModelPreview();
       else handOver(parcels);
@@ -2335,8 +2520,13 @@ export async function startTerrainSession(
         setState({ hint: 'Add a model to scatter first.' });
         return;
       }
+      strokeInstanced = false;
       if (!locks && !grass && state.mode === 'scatter') {
         for (const index of brushModels()) void scatterSource(settings.scatter[index]);
+        strokeInstanced = !!ctx.surface?.instancing && !!ctx.surface.setInstances;
+        if (strokeInstanced) warmScatterModels(brushModels());
+        // The press itself places a copy at once; holding on fills in.
+        scatterCarry = 1;
       }
       stroking = true;
       strokeMode = state.mode;
@@ -3311,6 +3501,8 @@ export async function startTerrainSession(
       for (const key of analysisShown) ctx.surface?.setPreviewMesh(`terrain-analysis:${key}`, null);
       analysisShown.clear();
       clearPreviews();
+      for (const id of warmModels.keys()) ctx.surface?.setInstances?.(`scatter-warm:${id}`, null);
+      warmModels.clear();
       hideForGenerate(false);
       for (const entity of modelShown.values()) ctx.surface?.setPreviewModel?.(entity, null);
       modelShown.clear();
