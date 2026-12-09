@@ -11,6 +11,7 @@ import type {
 } from '../../renderer/types';
 import { dispatchToolKey } from '../../renderer/tool-keys';
 import type { SceneContext } from './SceneContext';
+import { createToolInstances } from './tool-instances';
 
 /**
  * Babylon's {@link RendererToolSurface}. Babylon's world space is the scene's coordinate
@@ -46,6 +47,7 @@ export function createBabylonToolSurface(
   const listeners = new Set<(event: ToolPointerEvent) => void>();
   const overlays = new Map<string, BABYLON.Mesh[]>();
   const previews = new Map<string, BABYLON.Mesh>();
+  const instances = createToolInstances(context);
 
   const emit = (phase: ToolPointerEvent['phase'], event: PointerEvent | MouseEvent | null) => {
     if (listeners.size === 0) return;
@@ -275,6 +277,10 @@ export function createBabylonToolSurface(
       if (preview) applyPreview(id, preview);
       else removePreview(id);
     },
+    instancing: true,
+    setInstances(id, set) {
+      instances.set(id, set);
+    },
     setEntitiesHidden(entities: Entity[], hidden: boolean) {
       for (const entity of entities) {
         context.getEntityOrNull(entity)?.setEnabled(!hidden);
@@ -292,6 +298,7 @@ export function createBabylonToolSurface(
       for (const id of [...previews.keys()]) removePreview(id);
       for (const t of textures.values()) t.dispose();
       textures.clear();
+      instances.dispose();
     },
   };
 }

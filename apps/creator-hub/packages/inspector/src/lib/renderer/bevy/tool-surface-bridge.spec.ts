@@ -3,7 +3,7 @@ import type { Entity } from '@dcl/ecs';
 import type { ToolPointerEvent } from '../types';
 import { encodeEditorMeshPut } from '@dcl/inspector-bevy-protocol';
 
-import { createBevyToolSurface, editorMeshOf } from './tool-surface-bridge';
+import { createBevyToolSurface, editorMeshOf, instancesCommand } from './tool-surface-bridge';
 
 /**
  * Bevy's tool surface: the editor agent streams pointer rays and draws overlay lines
@@ -394,7 +394,7 @@ describe('createBevyToolSurface', () => {
       it('should fall back to model previews and send no mesh', () => {
         surface.setPreviewMesh('chunk', mesh);
         expect(surface.preview).toBe('model');
-        expect(calls).toEqual([['editor_mesh', 'version']]);
+        expect(calls.filter(c => c[0] === 'editor_mesh')).toEqual([['editor_mesh', 'version']]);
       });
     });
 
@@ -406,6 +406,110 @@ describe('createBevyToolSurface', () => {
 
       it('should fall back to model previews', () => {
         expect(surface.preview).toBe('model');
+      });
+    });
+  });
+
+  describe('copies of a model', () => {
+    const at = (x: number) => ({
+      position: { x, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 1, y: 1, z: 1 },
+    });
+    const set = (...xs: number[]) => ({
+      src: 'models/pine.glb',
+      instances: new Map(xs.map((x, i) => [i + 1, at(x)])),
+    });
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+    let calls: string[][];
+    let replies: Array<(ok: boolean) => void>;
+
+    const start = (version: string) => {
+      surface.disconnect();
+      calls = [];
+      replies = [];
+      surface = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        channel,
+        console: (cmd, args) => {
+          if (args[0] === 'version')
+            return Promise.resolve(cmd === 'editor_instances' ? version : '');
+          calls.push([cmd, ...args.slice(0, 2)]);
+          return new Promise((resolve, reject) =>
+            replies.push(ok => (ok ? resolve('ok') : reject(new Error('no set')))),
+          );
+        },
+      });
+    };
+
+    describe('instancesCommand', () => {
+      it('should put a new set whole, and nothing when nothing changed', () => {
+        expect(instancesCommand('a', undefined, set(1, 2))?.slice(0, 2)).toEqual(['put', 'a']);
+        expect(instancesCommand('a', set(1, 2), set(1, 2))).toBeNull();
+      });
+
+      it('should patch the copies that moved, came or went', () => {
+        const before = set(1, 2, 3, 4, 5);
+        const after = set(1, 2, 3, 9);
+        expect(instancesCommand('a', before, after)?.slice(0, 2)).toEqual(['patch', 'a']);
+      });
+
+      it('should put the set again for another model, and remove a cleared one', () => {
+        const other = { ...set(1), src: 'models/fern.glb' };
+        expect(instancesCommand('a', set(1), other)?.[0]).toBe('put');
+        expect(instancesCommand('a', set(1), null)).toEqual(['remove', 'a']);
+        expect(instancesCommand('a', undefined, null)).toBeNull();
+      });
+    });
+
+    describe('when the engine draws them', () => {
+      beforeEach(async () => {
+        start('editor_instances 1');
+        await flush();
+      });
+
+      it('should say so, and send the newest set after the one in flight as a patch', async () => {
+        expect(surface.instancing).toBe(true);
+        surface.setInstances!('pines', set(1, 2, 3));
+        surface.setInstances!('pines', set(1, 2, 4));
+        surface.setInstances!('pines', set(1, 2, 5));
+        expect(calls).toEqual([['editor_instances', 'put', 'pines']]);
+        replies.shift()!(true);
+        await flush();
+        expect(calls.at(-1)).toEqual(['editor_instances', 'patch', 'pines']);
+      });
+
+      it('should send a set whole again once the engine lost it', async () => {
+        surface.setInstances!('pines', set(1, 2, 3));
+        replies.shift()!(true);
+        await flush();
+        surface.setInstances!('pines', set(1, 2, 4));
+        replies.shift()!(false);
+        await flush();
+        expect(calls.at(-1)).toEqual(['editor_instances', 'put', 'pines']);
+      });
+
+      it('should remove its sets on disconnect', async () => {
+        surface.setInstances!('pines', set(1));
+        replies.shift()!(true);
+        await flush();
+        surface.disconnect();
+        expect(calls.at(-1)).toEqual(['editor_instances', 'remove', 'pines']);
+      });
+    });
+
+    describe('when the engine lacks the command', () => {
+      beforeEach(async () => {
+        start('');
+        await flush();
+      });
+
+      it('should say it cannot, and send nothing', () => {
+        surface.setInstances!('pines', set(1));
+        expect(surface.instancing).toBe(false);
+        expect(calls).toEqual([]);
       });
     });
   });

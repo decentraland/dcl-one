@@ -2,8 +2,11 @@ import type { Entity } from '@dcl/ecs';
 
 import {
   EDITOR_BUS_CHANNEL,
+  EDITOR_INSTANCES_VERSION,
   EDITOR_MESH_VERSION,
   editorMeshBase64,
+  encodeEditorInstancesPatch,
+  encodeEditorInstancesPut,
   encodeEditorMeshPut,
 } from '@dcl/inspector-bevy-protocol';
 import type {
@@ -16,7 +19,9 @@ import type {
   RendererToolSurface,
   ToolKeyEvent,
   ToolPointerEvent,
+  ToolInstanceSet,
   ToolPreviewMesh,
+  ToolTransform,
   Unsubscribe,
 } from '../types';
 import { dispatchToolKey } from '../tool-keys';
@@ -33,6 +38,9 @@ import { dispatchToolKey } from '../tool-keys';
  *    `setPreviewMesh` does nothing. Each mesh id has at most one command in flight; a newer
  *    mesh waits and replaces any older one still waiting, so a slow engine drops frames
  *    rather than queueing them.
+ *  - copies of a model: the engine's editor-only `/editor_instances` command. Each id keeps
+ *    what the engine was last sent; a newer set goes as a patch of the copies that changed,
+ *    after the command in flight, so a fast stroke sends only its latest state.
  * Buttons, modifiers and `pointerleave` come from the DOM (the engine iframe is
  * same-origin): a button release the engine missed would leave a stroke running.
  */
@@ -97,6 +105,51 @@ export type BevyToolSurface = RendererToolSurface & {
 const MODEL_SHOWN_TIMEOUT_MS = 10_000;
 /** How `/model_ready` says the model did not come: it could not load or ran out of time. */
 const MODEL_NOT_SHOWN = /could not load|not shown in time/;
+
+const sameTransform = (a: ToolTransform, b: ToolTransform) =>
+  a.position.x === b.position.x &&
+  a.position.y === b.position.y &&
+  a.position.z === b.position.z &&
+  a.rotation.x === b.rotation.x &&
+  a.rotation.y === b.rotation.y &&
+  a.rotation.z === b.rotation.z &&
+  a.rotation.w === b.rotation.w &&
+  a.scale.x === b.scale.x &&
+  a.scale.y === b.scale.y &&
+  a.scale.z === b.scale.z;
+
+const copyTransform = (t: ToolTransform): ToolTransform => ({
+  position: { x: t.position.x, y: t.position.y, z: t.position.z },
+  rotation: { x: t.rotation.x, y: t.rotation.y, z: t.rotation.z, w: t.rotation.w },
+  scale: { x: t.scale.x, y: t.scale.y, z: t.scale.z },
+});
+
+/**
+ * The `/editor_instances` arguments that take the engine from `sent` to `next`, or null when
+ * nothing changed. A change touching more copies than the set holds goes as a whole `put`.
+ */
+export function instancesCommand(
+  id: string,
+  sent: ToolInstanceSet | undefined,
+  next: ToolInstanceSet | null,
+): string[] | null {
+  if (!next) return sent ? ['remove', id] : null;
+  if (!sent || sent.src !== next.src) {
+    return ['put', id, editorMeshBase64(encodeEditorInstancesPut(next.src, next.instances))];
+  }
+  const set = new Map<number, ToolTransform>();
+  for (const [key, t] of next.instances) {
+    const before = sent.instances.get(key);
+    if (!before || !sameTransform(before, t)) set.set(key, t);
+  }
+  const drop: number[] = [];
+  for (const key of sent.instances.keys()) if (!next.instances.has(key)) drop.push(key);
+  if (set.size === 0 && drop.length === 0) return null;
+  if (set.size + drop.length >= next.instances.size) {
+    return ['put', id, editorMeshBase64(encodeEditorInstancesPut(next.src, next.instances))];
+  }
+  return ['patch', id, editorMeshBase64(encodeEditorInstancesPatch(set, drop))];
+}
 
 export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyToolSurface {
   const channel =
@@ -164,6 +217,68 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     if (liveMesh === 'yes') for (const [id, mesh] of meshes) sendMesh(id, mesh);
   };
   void probe().then(putAll);
+
+  // Copies of models: whether the engine draws them, the latest set of each id, what the
+  // engine was last sent, and the ids with a command in flight.
+  let liveInstances: 'unknown' | 'yes' | 'no' = 'unknown';
+  const instanceSets = new Map<string, ToolInstanceSet>();
+  const instancesSent = new Map<string, ToolInstanceSet>();
+  const instancesInFlight = new Set<string>();
+  const instancesStale = new Set<string>();
+  const probeInstances = () => {
+    if (!options.console) {
+      liveInstances = 'no';
+      return Promise.resolve();
+    }
+    return options
+      .console('editor_instances', ['version'])
+      .then(reply => {
+        liveInstances = reply.includes(`editor_instances ${EDITOR_INSTANCES_VERSION}`)
+          ? 'yes'
+          : 'no';
+      })
+      .catch(() => {
+        liveInstances = 'no';
+      });
+  };
+  const sendInstances = (id: string) => {
+    if (instancesInFlight.has(id)) {
+      instancesStale.add(id);
+      return;
+    }
+    const next = instanceSets.get(id) ?? null;
+    let args: string[] | null;
+    try {
+      args = instancesCommand(id, instancesSent.get(id), next);
+    } catch {
+      return; // over the engine's limits: the copies stay as they were
+    }
+    if (!args) return;
+    const sending: ToolInstanceSet | null = next && {
+      src: next.src,
+      instances: new Map([...next.instances].map(([key, t]) => [key, copyTransform(t)])),
+    };
+    instancesInFlight.add(id);
+    void options.console!('editor_instances', args)
+      .then(
+        () => {
+          if (sending) instancesSent.set(id, sending);
+          else instancesSent.delete(id);
+        },
+        // The engine lost the set (a reboot) or refused the change: send it whole next.
+        () => instancesSent.delete(id),
+      )
+      .finally(() => {
+        instancesInFlight.delete(id);
+        if (instancesStale.delete(id) || !instancesSent.has(id)) {
+          if (instanceSets.has(id) || instancesSent.has(id)) sendInstances(id);
+        }
+      });
+  };
+  const putAllInstances = () => {
+    if (liveInstances === 'yes') for (const id of instanceSets.keys()) sendInstances(id);
+  };
+  void probeInstances().then(putAllInstances);
 
   const post = (msg: PageToScene) => {
     const envelope: BusEnvelope = { to: 'scene', msg };
@@ -291,6 +406,14 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       else if (!meshes.delete(id)) return;
       if (liveMesh === 'yes') sendMesh(id, mesh);
     },
+    get instancing() {
+      return liveInstances === 'yes';
+    },
+    setInstances(id, set) {
+      if (set) instanceSets.set(id, set);
+      else if (!instanceSets.delete(id)) return;
+      if (liveInstances === 'yes') sendInstances(id);
+    },
     setPreviewModel(entity, src) {
       if (src === null) previewModels.delete(entity);
       else previewModels.set(entity, src);
@@ -318,6 +441,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       forward?.setToolHidden([...hidden], true);
       // A rebooted engine holds no meshes, and may be another build.
       void probe().then(putAll);
+      instancesSent.clear();
+      void probeInstances().then(putAllInstances);
     },
     disconnect() {
       capture = false;
@@ -328,6 +453,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       overlays.clear();
       if (liveMesh === 'yes') for (const id of meshes.keys()) sendMesh(id, null);
       meshes.clear();
+      instanceSets.clear();
+      if (liveInstances === 'yes') for (const id of [...instancesSent.keys()]) sendInstances(id);
       options.iframe?.removeEventListener('pointerleave', onLeave);
       options.hostWindow?.removeEventListener('pointerup', onUp, true);
       listenEngine(false);

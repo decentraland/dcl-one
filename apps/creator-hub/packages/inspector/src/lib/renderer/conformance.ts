@@ -238,6 +238,31 @@ export function createRendererConformanceSuite(options: RendererConformanceOptio
         tools.capturePointer(false);
       });
 
+      it('draws copies of a model only when it says it can, and accepts and clears them', () => {
+        const tools = renderer.tools;
+        if (!tools) return;
+        if (tools.instancing) expect(typeof tools.setInstances).toBe('function');
+        if (!tools.setInstances) return;
+        const at = (x: number) => ({
+          position: { x, y: 0, z: 1 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          scale: { x: 1, y: 1, z: 1 },
+        });
+        tools.setInstances('conformance', {
+          src: 'models/conformance.glb',
+          instances: new Map([
+            [1, at(1)],
+            [2, at(2)],
+          ]),
+        });
+        tools.setInstances('conformance', {
+          src: 'models/conformance.glb',
+          instances: new Map([[2, at(3)]]),
+        });
+        tools.setInstances('conformance', null);
+        tools.setInstances('conformance', null); // clearing twice is harmless
+      });
+
       it('names a preview kind, and accepts a textured, multi-part live mesh', () => {
         const tools = renderer.tools;
         if (!tools) return;

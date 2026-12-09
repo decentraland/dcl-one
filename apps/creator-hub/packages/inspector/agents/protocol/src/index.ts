@@ -596,3 +596,114 @@ export function editorMeshBase64(bytes: Uint8Array): string {
   }
   return out.join('');
 }
+
+// ---------------------------------------------------------------------------
+// Editor instances: many copies of one scene model, drawn by the engine
+// ---------------------------------------------------------------------------
+// `/editor_instances put <id> <base64>` draws copies of one model file of the
+// scene, each at its own transform; `patch <id> <base64>` sets, adds or drops
+// copies by key; `remove <id>` and `clear` take sets away; `version` answers
+// `editor_instances 1`. The engine loads the model once per set and shares its
+// meshes and materials across the copies. Copies are editor-only: never
+// pickable, never colliding, never part of the scene's state. The engine side is
+// `scene_inspector/src/editor_instances.rs` in bevy-explorer, which documents the
+// same layout.
+//
+// put:   u8 version, u8 1, u16 path bytes, u32 count, path (UTF-8, padded to 4),
+//        count x instance
+// patch: u8 version, u8 2, u16 0, u32 set count, u32 drop count,
+//        set count x instance, drop count x u32 key
+// instance: u32 key, f32 x 10 (position xyz, rotation xyzw, scale xyz), in
+//        scene space, as an entity's Transform. Little-endian throughout.
+// ---------------------------------------------------------------------------
+
+export const EDITOR_INSTANCES_VERSION = 1;
+export const EDITOR_INSTANCES_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+/** Most copies one set holds. */
+export const EDITOR_INSTANCES_MAX_COUNT = 16_384;
+/** Most sets the engine keeps at once. */
+export const EDITOR_INSTANCES_MAX_SETS = 256;
+export const EDITOR_INSTANCES_MAX_PATH_BYTES = 512;
+const INSTANCE_BYTES = 44;
+
+/** Where one copy stands, in scene space. */
+export interface EditorInstance {
+  position: BusVec3;
+  rotation: BusQuat;
+  scale: BusVec3;
+}
+
+function writeInstance(view: DataView, at: number, key: number, t: EditorInstance) {
+  view.setUint32(at, key >>> 0, true);
+  const values = [
+    t.position.x,
+    t.position.y,
+    t.position.z,
+    t.rotation.x,
+    t.rotation.y,
+    t.rotation.z,
+    t.rotation.w,
+    t.scale.x,
+    t.scale.y,
+    t.scale.z,
+  ];
+  for (let i = 0; i < 10; i++) view.setFloat32(at + 4 + i * 4, values[i], true);
+}
+
+/** The `put` payload's bytes; throws when the set is over the engine's limits. */
+export function encodeEditorInstancesPut(
+  src: string,
+  instances: ReadonlyMap<number, EditorInstance>,
+): Uint8Array {
+  const path = utf8(src);
+  if (path.length === 0 || path.length > EDITOR_INSTANCES_MAX_PATH_BYTES) {
+    throw new Error(
+      `a model path of ${path.length} bytes; 1 to ${EDITOR_INSTANCES_MAX_PATH_BYTES}`,
+    );
+  }
+  if (instances.size > EDITOR_INSTANCES_MAX_COUNT) {
+    throw new Error(`${instances.size} copies; at most ${EDITOR_INSTANCES_MAX_COUNT}`);
+  }
+  const start = 8 + path.length + pad4(path.length);
+  const bytes = new Uint8Array(start + instances.size * INSTANCE_BYTES);
+  const view = new DataView(bytes.buffer);
+  bytes.set([EDITOR_INSTANCES_VERSION, 1]);
+  view.setUint16(2, path.length, true);
+  view.setUint32(4, instances.size, true);
+  bytes.set(path, 8);
+  let at = start;
+  for (const [key, t] of instances) {
+    writeInstance(view, at, key, t);
+    at += INSTANCE_BYTES;
+  }
+  return bytes;
+}
+
+/** The `patch` payload's bytes: copies to set or add, and keys to drop. */
+export function encodeEditorInstancesPatch(
+  set: ReadonlyMap<number, EditorInstance>,
+  drop: Iterable<number>,
+): Uint8Array {
+  const dropped = [...drop];
+  const size = 12 + set.size * INSTANCE_BYTES + dropped.length * 4;
+  if (set.size + dropped.length > EDITOR_INSTANCES_MAX_COUNT * 2) {
+    throw new Error(
+      `${set.size + dropped.length} changes; at most ${EDITOR_INSTANCES_MAX_COUNT * 2}`,
+    );
+  }
+  const bytes = new Uint8Array(size);
+  const view = new DataView(bytes.buffer);
+  bytes.set([EDITOR_INSTANCES_VERSION, 2]);
+  view.setUint32(4, set.size, true);
+  view.setUint32(8, dropped.length, true);
+  let at = 12;
+  for (const [key, t] of set) {
+    writeInstance(view, at, key, t);
+    at += INSTANCE_BYTES;
+  }
+  for (const key of dropped) {
+    view.setUint32(at, key >>> 0, true);
+    at += 4;
+  }
+  return bytes;
+}

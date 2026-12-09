@@ -571,7 +571,32 @@ export interface RendererToolSurface {
   setPreviewMesh(id: string, mesh: ToolPreviewMesh | null): void;
   /** Hide entities' rendering without touching the scene, e.g. while a preview replaces them. */
   setEntitiesHidden(entities: Entity[], hidden: boolean): void;
+  /**
+   * True when {@link setInstances} draws copies. It may change while the viewport runs (Bevy
+   * learns what its engine supports after it boots), so read it when a stroke starts.
+   */
+  readonly instancing?: boolean;
+  /**
+   * Draw (or with null, remove) editor-only copies of one model file of the scene under an id
+   * the tool owns: each copy at its own transform, keyed by a number the tool chooses so a
+   * later call moves, adds or drops only what changed. The viewport loads the model once per
+   * id; copies are never pickable, never collide and are never saved.
+   */
+  setInstances?(id: string, set: ToolInstanceSet | null): void;
 }
+
+/** Where one copy of a {@link ToolInstanceSet} stands, in scene coordinates. */
+export type ToolTransform = {
+  position: Vector3;
+  rotation: { x: number; y: number; z: number; w: number };
+  scale: Vector3;
+};
+
+/** Copies of one model file (scene-relative), by key. */
+export type ToolInstanceSet = {
+  src: string;
+  instances: ReadonlyMap<number, ToolTransform>;
+};
 
 // ---------------------------------------------------------------------------
 // The core interface every renderer implements.
