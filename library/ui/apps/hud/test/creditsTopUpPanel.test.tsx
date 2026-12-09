@@ -109,6 +109,17 @@ describe('the Buy Credits panel', () => {
     expect(handlers.onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('is busy only while the payment page is asked for: waiting, its instruction and link are announced', () => {
+    const view = render(<CreditsTopUpPanel view={{ step: 'creating', pack: SMALL }} handlers={{ onClose: vi.fn() }} />)
+    expect(screen.getByRole('dialog')).toHaveAttribute('aria-busy', 'true')
+    view.rerender(<CreditsTopUpPanel view={{ step: 'waiting', pack: SMALL, url: 'https://pay.test/c/1' }} handlers={{ onClose: vi.fn() }} />)
+    // the step's status, the one around its text (the spinner in its header is a status of its own)
+    const status = screen.getAllByRole('status').find((el) => el.textContent?.includes('Continue the purchase in your browser.'))!
+    expect(status).toBeTruthy()
+    expect(within(status).getByRole('link', { name: 'Open the payment page' })).toBeTruthy()
+    expect(status.closest('[aria-busy="true"]')).toBeNull()
+  })
+
   it('has no link while the payment page is being asked for, or when there is none', () => {
     const view = render(<CreditsTopUpPanel view={{ step: 'creating', pack: SMALL }} handlers={{ onClose: vi.fn() }} />)
     expect(screen.queryByRole('link')).toBeNull()

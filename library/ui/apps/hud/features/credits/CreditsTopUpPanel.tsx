@@ -145,9 +145,16 @@ export function CreditsTopUpPanel({ view, handlers }: { view: CreditsTopUpView; 
       )
     case 'creating':
     case 'waiting':
-      // As the Shop's Confirm in your wallet: the spinner over the title, then what to do.
+      // As the Shop's Confirm in your wallet: the spinner over the title, then what to do. Busy only while the payment
+      // page is being asked for: waiting, the status (with the page's link, the way on if the browser blocked the tab)
+      // must be announced, which a busy dialog would defer for the whole wait.
       return (
-        <ShopModal label="Complete your transaction in the browser window" busy onClose={handlers.onClose} actions={<Close onClose={handlers.onClose} />}>
+        <ShopModal
+          label="Complete your transaction in the browser window"
+          busy={view.step === 'creating'}
+          onClose={handlers.onClose}
+          actions={<Close onClose={handlers.onClose} />}
+        >
           <div className={styles.status} role="status">
             <ShopModalHeader>
               <Spinner variant="thick" size={30} />
