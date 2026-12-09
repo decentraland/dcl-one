@@ -65,7 +65,9 @@ fn track_cmd(
             Ok(items) => {
                 let count = items.len();
                 for item in items {
-                    if old_session(&item, config.common()) && is_client_event(&item.event) {
+                    if old_session(page_session(&item), &config.common().session_id).is_some()
+                        && is_client_event(&item.event)
+                    {
                         // A restored badge action cannot use the delegation of the next login.
                         continue;
                     }
@@ -124,16 +126,17 @@ fn page_session(item: &TrackItem) -> Option<&str> {
     item.properties.get("session_id").and_then(|v| v.as_str())
 }
 
-fn old_session(item: &TrackItem, common: &SegmentEventCommonExplorerFields) -> bool {
-    page_session(item).is_some_and(|session| session != common.session_id)
+fn old_session<'a>(session: Option<&'a str>, current: &str) -> Option<&'a str> {
+    session.filter(|session| *session != current)
 }
 
 fn attribute_page_event(item: &TrackItem, common: &mut SegmentEventCommonExplorerFields) {
     let session = page_session(item);
-    if item.restored || session != Some(common.session_id.as_str()) {
+    let previous_session = old_session(session, &common.session_id);
+    if item.restored || session.is_none() || previous_session.is_some() {
         common.dcl_dev_deployment = false;
     }
-    if let Some(session) = session.filter(|session| *session != common.session_id) {
+    if let Some(session) = previous_session {
         common.reset_identity();
         common.campaign_anon_user_id = None;
         common.realm = "no-realm".into();
@@ -242,7 +245,10 @@ mod tests {
         item.pre_auth = false;
         item.properties
             .insert("session_id".into(), "previous".into());
-        assert!(old_session(&item, &common));
+        assert_eq!(
+            old_session(page_session(&item), &common.session_id),
+            Some("previous")
+        );
         attribute_page_event(&item, &mut common);
         assert_eq!(common.session_id, "previous");
         assert_eq!(common.realm, "no-realm");

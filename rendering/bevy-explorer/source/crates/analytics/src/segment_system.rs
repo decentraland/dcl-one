@@ -268,12 +268,13 @@ fn analytics_launch(boot_local: bool) -> AnalyticsLaunch {
     }
 }
 
-/// `prod` or `dev`, on every event: prod only against Decentraland's production site, unless the
-/// build was made with `BEVY_ANALYTICS_DEV=1` (CI does for a desktop build of a ref other than main
-/// or a tag). Natively the site is the resolved base domain (`--base-domain`, `decentraland.org` by
-/// default) in a release build, so a debug run and a build pointed at the zone staging domain are
-/// dev. The web engine is always a release build and one npm version serves every site, so there
-/// the page's host decides.
+/// Classifies the analytics environment and whether the launch is eligible for the dcl.dev label.
+/// The exact production host is `decentraland.org`. Subdomains, including the CDN and PR previews,
+/// use `dev`. Native release builds use the resolved `--base-domain`, which defaults to
+/// `decentraland.org`. Native debug builds use `dev`. The web engine uses the page's host
+/// because one release serves every site. `BEVY_ANALYTICS_DEV=1` forces `dev`. Desktop CI sets it
+/// for builds of refs other than main and tags. An event from a standard launch on the exact
+/// `dcl.dev` host remains `dev` and is eligible for the label on web if the boot was non-local.
 fn resolved_launch(
     host: Option<&str>,
     hosted_web: bool,
