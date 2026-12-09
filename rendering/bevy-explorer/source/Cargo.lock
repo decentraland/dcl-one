@@ -12220,6 +12220,7 @@ dependencies = [
  "bevy",
  "boimp",
  "common",
+ "half",
  "naga_oil",
  "nonmax",
  "pipeline_test",

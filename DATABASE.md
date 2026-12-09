@@ -58,6 +58,10 @@ the data and its operations.
    records it in `meta.schema_steps`; `services/catalyst/tests/`). A step
    that drops, renames, retypes or deletes is refused: that change is its own
    reviewed release (record the data-safe release procedure and evidence in the task report).
+   `DROP CONSTRAINT IF EXISTS` and `DROP INDEX IF EXISTS` are steps, but
+   never with `CASCADE`: what a cascade drops on other tables (a foreign key
+   that depends on a unique index or key, say) is outside the step's table
+   locks.
    A step may also set or reset a table's autovacuum storage parameters
    (`SET (autovacuum_… = …)`, `RESET (…)`; a SHARE UPDATE EXCLUSIVE lock, no
    row touched) to what the table's `WITH (…)` declares; any other storage
@@ -12492,7 +12496,11 @@ transaction:
 3. It recomputes the touched rows from current sources.
 4. Under a shared collection, a commit adds the absent catalogue keys its rows reference to `shop.account_listing_missing`. Under an exclusive one, it recomputes them: exactly at READ COMMITTED; at REPEATABLE READ or SERIALIZABLE an absent key keeps its entry.
 
-A cursor move or the passage of time writes no row.
+A cursor move or the passage of time writes no row. An update of
+`land_authz.token_right` that leaves `token_address`, `token_id`, `owner` and
+`updated_block` as they were captures nothing, since the rows read no other
+column of it, so a backfill of another column never overflows. Its trigger
+still fires on each row.
 
 **Bounds of a commit phase.** A source transaction that touches a whole
 network (a trade verdict rewind and its refold, a full NFT fold) would
