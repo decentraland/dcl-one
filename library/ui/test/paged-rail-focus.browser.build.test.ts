@@ -191,6 +191,32 @@ describe('PagedRail in Chrome, where a button loses the focus the moment it is h
     })
   })
 
+  describe('when the arrow the keyboard focused is then clicked with the pointer', () => {
+    it('should not move the focus to the other arrow at the end', async () => {
+      await tabTo('two', 'Next')
+      await click('two', 'Next')
+      await onPage('two', 'Page 2')
+      const state = await read('two')
+      expect(state).toMatchObject({ next: false, previous: true })
+      expect(state.focused).not.toBe('Previous')
+      expect(browser.session.runtimeErrors).toEqual([])
+    })
+
+    it('should hand the focus over again once the keyboard brings it back into the rail', async () => {
+      await tabTo('three', 'Next')
+      await click('three', 'Next')
+      await onPage('three', 'Page 2')
+      await tabTo('three', 'Next')
+      await press('Enter')
+      await onPage('three', 'Page 3')
+      expect(await read('three')).toMatchObject({
+        next: false,
+        focused: 'Previous',
+        focusVisible: true
+      })
+    })
+  })
+
   describe('when the arrow that hides does not have the keyboard focus', () => {
     it('should leave the focus where a pointer click put it, and fade the arrows once the pointer leaves', async () => {
       await click('three', 'Next')

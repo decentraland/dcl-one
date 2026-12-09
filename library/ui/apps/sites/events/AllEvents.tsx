@@ -149,11 +149,9 @@ function AllEvents({
   // An arrow is disabled at its end of the days; if it had the keyboard focus, the focus moves to the other one.
   const previousArrow = useRef<HTMLButtonElement>(null)
   const nextArrow = useRef<HTMLButtonElement>(null)
-  const noteArrowFocus = useArrowFocusHandoff(
-    previousArrow,
-    nextArrow,
-    `${days[0]?.key}/${days.length}/${canGoBack}/${canGoForward}`
-  )
+  // Keyed on the first day alone: a press moves it, while a resize that changes the columns (and so the count of days
+  // or which arrow can move) does not, so it neither uses up a press's note nor moves the focus with no press.
+  const noteArrowFocus = useArrowFocusHandoff(previousArrow, nextArrow, days[0]?.key)
   const panel = views ? { role: 'tabpanel', id: panelId } : {}
   return (
     <section
