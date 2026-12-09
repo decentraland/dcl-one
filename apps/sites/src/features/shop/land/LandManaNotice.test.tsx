@@ -228,9 +228,13 @@ describe("LandManaNotice", () => {
       writePendingManaOrder(ACCOUNT, record({ hint: "closed", startedAt: Date.now() }));
       show();
       fireEvent.click(await screen.findByRole("button", { name: "View status" }));
-      await waitFor(() => expect(readPendingManaOrder(ACCOUNT)).toBeNull());
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(readPendingManaOrder(ACCOUNT)).toBeNull();
       expect(words()).toHaveTextContent("LAND purchases require MANA.");
+      // Forgotten by the dialog as it closes, so the notice has nothing left to read: its own first read (never
+      // answered) and the dialog's one are all.
+      await advance(PACE.noticePollMs * 10);
+      expect(node.reads("o-1")).toBe(2);
     });
 
     it("drops it when the node says the buyer never paid", async () => {
