@@ -404,6 +404,8 @@ describe("NotificationsSettings", () => {
       it("should offer a read retry without reporting the old save as a new one", async () => {
         expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
         expect(screen.queryByText("Your email settings were saved.")).toBeNull();
+        expect(screen.queryByRole("status")).toBeNull();
+        expect(screen.getByRole("textbox", { name: "Email address" })).toBeTruthy();
       });
     });
 
