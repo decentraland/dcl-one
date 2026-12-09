@@ -4,14 +4,14 @@
 // from: decentraland-dapps@965326d:src/containers/BuyManaWithFiatModal (the flow) and src/modules/gateway/transak
 // (the widget's events and the order statuses). decentraland-dapps: Apache-2.0, Copyright Decentraland Foundation.
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 
 import { ShopBuyManaDialog, type ShopBuyManaOutcome, type ShopBuyManaStep } from "@dcl/one-ui";
 import { isShopApiError } from "@shop/api/client";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
-import { fetchTransakOrder, fetchTransakWidgetUrl, type TransakOrderStatus } from "@shop/checkout/lib/api";
+import { fetchTransakOrder, fetchTransakWidgetUrl } from "@shop/checkout/lib/api";
 import {
   TRANSAK_FOLLOW_MS,
   isTransakAwaitingPayment,
@@ -24,13 +24,26 @@ import { shopChainEnvironment } from "@web-core/shop-chain-env";
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
-import { followTransakOrder, type TransakFollowHint } from "./followTransakOrder";
+import { followTransakOrder, mergeRead, type TransakFollowHint, type TransakOrderRead } from "./followTransakOrder";
+import { clearPendingManaOrder, useCountedBuyManaDialog, writePendingManaOrder } from "./pendingManaOrder";
 
 /** How often an order on its way is read again. */
 export const ORDER_POLL_MS = 5_000;
 
-/** What the node's signed order read has said so far: the dialog shows only this. */
-type OrderRead = Pick<TransakOrderStatus, "cryptoAmount" | "network" | "transactionHash">;
+type OrderRead = TransakOrderRead;
+
+/**
+ * An order this dialog opens on, rather than on the introduction: the page's notice hands over the order it follows.
+ * Without `end`, the dialog follows the order until `startedAt` plus the follow window, as if it had never closed. With
+ * `end`, it shows how the order ended, which the notice already read.
+ */
+export type BuyManaResume = {
+  orderId: string;
+  network: TransakNetwork;
+  startedAt: number;
+  hint: TransakFollowHint;
+  end?: { outcome: Exclude<ShopBuyManaOutcome, "pending">; read: OrderRead; reason: string | null };
+};
 
 /** The dialog's state. `widget` and `status` keep the network Transak was opened with. */
 type Phase =
@@ -66,15 +79,6 @@ function mergeOrder(known: TransakOrderEvent | null, next: TransakOrderEvent): T
   return merged;
 }
 
-/** A later read's known fields over the earlier ones; a field it omits is kept. */
-function mergeRead(known: OrderRead, next: TransakOrderStatus): OrderRead {
-  return {
-    cryptoAmount: next.cryptoAmount ?? known.cryptoAmount,
-    network: next.network ?? known.network,
-    transactionHash: next.transactionHash ?? known.transactionHash,
-  };
-}
-
 /** The delivery on the network's explorer; `explorerTxUrl` builds it only for a well-formed 0x hash. */
 function explorerFor(network: TransakNetwork, hash: string | null | undefined): string | null {
   if (!hash) return null;
@@ -82,17 +86,29 @@ function explorerFor(network: TransakNetwork, hash: string | null | undefined): 
   return explorerTxUrl(network === "ethereum" ? selectEthereumChain(environment) : selectSettlementChain(environment), hash);
 }
 
+/** The dialog's first state: the introduction, or the order it resumes. */
+function initialPhase(resume: BuyManaResume | undefined): Phase {
+  if (!resume) return { kind: "intro", busy: false, error: null };
+  const order = { id: resume.orderId };
+  return resume.end
+    ? { kind: "status", outcome: resume.end.outcome, order, read: resume.end.read, reason: resume.end.reason, network: resume.network, hint: resume.hint }
+    : { kind: "status", outcome: "pending", order, read: {}, reason: null, network: resume.network, hint: resume.hint };
+}
+
 /**
  * The Buy MANA dialog for `account`, which receives the MANA, opening Transak on `network` (the LAND notice's Ethereum,
  * a wallet card's own). It starts on the introduction; Continue opens Transak, which asks for the amount. Closing
- * Transak without a purchase closes the dialog. Close stops following an order; the MANA still arrives, and the
- * balances show it on their next read.
+ * Transak without a purchase closes the dialog. An order it follows is kept in this browser (`pendingManaOrder`), so
+ * closing the dialog hands the order to the page's notice; whoever sees the order end forgets it.
  */
 export default function BuyManaModal({
   account,
   network,
   onClose,
   onViewBalance,
+  resume,
+  returnFocusRef,
+  returnFocusFallbackRef,
   pollMs = ORDER_POLL_MS,
   followMs = TRANSAK_FOLLOW_MS,
 }: {
@@ -101,13 +117,22 @@ export default function BuyManaModal({
   onClose: () => void;
   /** Where "You're all set!" sends the buyer to see the MANA; without it the dialog offers only Continue shopping. */
   onViewBalance?: () => void;
+  /** An order to open on (the notice's View status, or the end it saw), instead of the introduction. */
+  resume?: BuyManaResume;
+  /** Where focus goes when the dialog closes, instead of the control that opened it. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
+  /** Where focus goes when that control left the page while the dialog was open. */
+  returnFocusFallbackRef?: RefObject<HTMLElement | null>;
   /** How often an order on its way is read again (tests shorten it). */
   pollMs?: number;
   /** How long one order is followed before the dialog stops checking (tests shorten it). */
   followMs?: number;
 }) {
   const queryClient = useContext(QueryClientContext);
-  const [phase, setPhase] = useState<Phase>({ kind: "intro", busy: false, error: null });
+  const [phase, setPhase] = useState<Phase>(() => initialPhase(resume));
+  useCountedBuyManaDialog();
+  // When the followed order's follow started: a resumed order keeps its own, so its window never restarts.
+  const startedRef = useRef<{ orderId: string; at: number } | null>(resume ? { orderId: resume.orderId, at: resume.startedAt } : null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   // The order the widget created, kept apart from the phase: its successful and failed events may not repeat the id.
   const orderRef = useRef<TransakOrderEvent | null>(null);
@@ -217,13 +242,27 @@ export default function BuyManaModal({
   useEffect(() => {
     phaseRef.current = phase;
   });
+  // When `orderId`'s follow started: the first time it is asked, unless the order came resumed with its own.
+  const startedAt = (orderId: string) => {
+    if (startedRef.current?.orderId !== orderId) startedRef.current = { orderId, at: Date.now() };
+    return startedRef.current.at;
+  };
+  // The order is kept from the moment it is followed, not only on close, so a reload while this dialog follows still
+  // finds it; with the widget's hint, so whoever reads it next ends it the same way.
+  const followNetwork = phase.kind === "status" ? phase.network : network;
+  const followHint = phase.kind === "status" ? phase.hint : null;
+  useEffect(() => {
+    if (!following) return;
+    writePendingManaOrder(account, { orderId: following, network: followNetwork, startedAt: startedAt(following), hint: followHint });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `startedAt` reads a ref
+  }, [account, following, followNetwork, followHint]);
   useEffect(() => {
     if (!following) return;
     const update = (change: (now: Extract<Phase, { kind: "status" }>) => Phase) =>
       setPhase((now) => (now.kind === "status" && now.order?.id === following ? change(now) : now));
     return followTransakOrder({
       orderId: following,
-      until: Date.now() + followMs,
+      until: startedAt(following) + followMs,
       pollMs,
       hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null),
       onRead: (order, outcome) => {
@@ -232,6 +271,7 @@ export default function BuyManaModal({
           read: mergeRead(now.read, order),
           ...(outcome === "pending" ? null : { outcome, reason: order.errorMessage ?? null }),
         }));
+        if (outcome !== "pending") clearPendingManaOrder(account, following);
         if (outcome === "completed" && queryClient) {
           const now = phaseRef.current;
           const opened = now.kind === "status" ? now.network : network;
@@ -239,7 +279,10 @@ export default function BuyManaModal({
           invalidateAfterManaDelivered(queryClient, account, deliveredNetwork(known, now.kind === "status" ? now.order : null, opened));
         }
       },
-      onStop: () => update((now) => ({ ...now, outcome: "untracked" })),
+      onStop: () => {
+        clearPendingManaOrder(account, following);
+        update((now) => ({ ...now, outcome: "untracked" }));
+      },
     });
   }, [following, account, network, queryClient, pollMs, followMs]);
 
@@ -268,5 +311,7 @@ export default function BuyManaModal({
       onRetry: phase.outcome === "pending" || phase.outcome === "completed" || phase.outcome === "untracked" ? undefined : retry,
     };
   }
-  return <ShopBuyManaDialog step={step} onClose={onClose} />;
+  return (
+    <ShopBuyManaDialog step={step} onClose={onClose} returnFocusRef={returnFocusRef} returnFocusFallbackRef={returnFocusFallbackRef} />
+  );
 }

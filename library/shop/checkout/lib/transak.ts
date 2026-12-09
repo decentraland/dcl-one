@@ -86,10 +86,13 @@ export function readTransakMessage(message: unknown): TransakWidgetEvent | null 
   return kind ? { kind, order: orderOf(data) } : null;
 }
 
-/** How long a dialog follows one order before it stops and says the MANA still arrives. */
+/**
+ * How long one order is followed, by its dialog and then by the page's notice, before the follow stops and says the
+ * MANA still arrives.
+ */
 export const TRANSAK_FOLLOW_MS = 30 * 60_000;
 
-/** The longest wait between two reads after failures, in polls (12 × 5 s = 1 min). */
+/** The longest wait between two reads after failures, in polls: 1 min at the dialog's 5 s, 3 at the notice's 15 s. */
 const MAX_BACKOFF_POLLS = 12;
 
 /**
@@ -104,7 +107,7 @@ export type TransakOrderReadRetry = { kind: "stop" } | { kind: "retry"; delayMs:
 /**
  * After the `failures`-th failed order read in a row (1 for the first), with the node's HTTP `status` or null for a
  * network error: stop on a refusal that can't change, else read again after an exponential backoff from `pollMs` (×2,
- * ×4, ×8...) capped at one minute's worth of polls.
+ * ×4, ×8...) capped at 12 polls.
  */
 export function transakOrderReadRetry(status: number | null, failures: number, pollMs: number): TransakOrderReadRetry {
   if (status !== null && FINAL_READ_STATUSES.has(status)) return { kind: "stop" };
