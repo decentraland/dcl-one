@@ -314,15 +314,17 @@
   /* A home rail's arrows sit over its cards' edges: the scroller clips what stands past them, and the thumb is there. */
   --paged-rail-arrow-outset: 0px;
 }
-/* The design system's 219px cards (DS shop card 17087:98111), never stretched, as many as fit, the
-   row's spare width spread between them. The columns keep their width when the item panel opens, so no
+/* The design's Shop grid (Shop | DCL-1 Explorer 2.0, the Shop frames, 1:10790): explorer-shop-card at Fill, six to the
+   row beside the avatar, 16px apart, each card keeping 8px around its visible card for its ring. So the visible cards
+   stand 32px apart both ways: here 187px cards in the 1283px row (the design's 191px in a row that starts 22px further
+   left, under the chips' edge), never stretched, as many as fit, the row's spare width spread between them. The columns keep their width when the item panel opens, so no
    card resizes: only fewer fit. Once the row's width is measured (cardColumns.ts), the spread gap is set from the
    left edge instead, and kept while the panel is open, so the columns it leaves stay where they were. */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, 219px);
+  grid-template-columns: repeat(auto-fill, 187px);
   justify-content: space-between;
-  gap: 20px 12px;
+  gap: 32px 12px;
   align-content: start;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
@@ -348,8 +350,8 @@
   align-content: start;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
-/* With the item panel open, the same 219px columns beside it (fewer at the design's 1920, 872px: the spread
-   leaves them 20px apart there), the thumb 9px past them and the panel 23px after that, 8px in from the right. */
+/* With the item panel open, the same 187px columns beside it (four at the design's 1920, as its shop-grid has next to the
+   info panel), the thumb 9px past them and the panel 23px after that, 8px in from the right. */
 .withPanel .scroller {
   padding-right: 10px;
 }

@@ -1668,9 +1668,9 @@ function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<
   )
 }
 
-/** The grids' columns, as InWorldShop.module.css draws them: the catalogue's 219px cards (the design system's shop card,
- *  DS 17087:98111), RESALE NAME's 197px ones. 0 is a grid whose columns stretch to fill its row (Lands'), not spread. */
-const CARD_COLUMN = 219
+/** The grids' columns, as InWorldShop.module.css draws them: the catalogue's 187px cards (the design's Shop grid, six to
+ *  the row 32px apart), RESALE NAME's 197px ones. 0 is a grid whose columns stretch to fill its row (Lands'), not spread. */
+const CARD_COLUMN = 187
 const NAME_COLUMN = 197
 
 /** A grid's placeholder cards while its first page loads. */

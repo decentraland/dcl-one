@@ -1,14 +1,14 @@
-/* DS searchbar-white's list (product=explorer): a 364px light panel, radius/md, space/8 around its rows, 10px under the
-   field. Its rows are results-asset-entry: 72px, a 56px thumbnail on its rarity's Light colour with its rim, space/16,
+/* DS searchbar-white's list (product=explorer): a light panel as wide as its field (the design draws both 364px),
+   radius/md, space/8 around its rows, 10px under the field. Its rows are results-asset-entry: 72px, a 56px thumbnail on its rarity's Light colour with its rim, space/16,
    the name in body/md (the typed words body/md-strong, darker) over "By {creator}" in body/sm. */
 .panel {
   position: absolute;
   z-index: 5;
   top: calc(100% + 10px);
   right: 0;
+  left: 0;
   display: flex;
   flex-direction: column;
-  width: 364px;
   max-height: 704px;
   padding: 8px;
   overflow-y: auto;
