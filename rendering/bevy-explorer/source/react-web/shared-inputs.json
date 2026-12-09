@@ -9721,6 +9721,10 @@
           "kind": "directory"
         },
         {
+          "name": "CreditsButton",
+          "kind": "directory"
+        },
+        {
           "name": "CreditsCard",
           "kind": "directory"
         },
@@ -10557,6 +10561,27 @@
         },
         {
           "name": "CountBadge.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/CreditsButton",
+      "entries": [
+        {
+          "name": "CreditsButton.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.tsx",
           "kind": "regular"
         }
       ]
@@ -20652,6 +20677,14 @@
       "sha256": "e4d4e419272750efa3ccecbf741599a644772f1cefeca3dea8fc742bd3c0ba03"
     },
     {
+      "path": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "sha256": "5e840edd3b1614d9a97d2ac24d7ff8ab20f43c41052b2ed2f6bfaf7d88585670"
+    },
+    {
+      "path": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "sha256": "40e1a4df07abceda47ab9c866b85f06bd69d668aa1f31a00a87d3118b6c07e0a"
+    },
+    {
       "path": "library/ui/components/CreditsCard/CreditsCard.module.css",
       "sha256": "786d5fd5d43aca1f6dfea9654af33314e970e5c329ebc63205efef456a3e0002"
     },
@@ -21389,7 +21422,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "028745475af27e334ed7a24ad74cb51e9ecb051866dedddf2e49ca55e7884d5f"
+      "sha256": "f2711776b124f35d3cec697ed51945477b56fb42289eb792d219cdcc4aed8723"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -77969,6 +78002,96 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
@@ -81521,6 +81644,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/CountBadge/CountBadge.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
       "kind": "test:runtime"
     },
     {
@@ -88306,6 +88444,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CountBadge/CountBadge.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
       "kind": "type"
     },
     {
