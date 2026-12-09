@@ -531,10 +531,6 @@
     "primitives": 0,
     "tokens": 41
   },
-  "library/ui/apps/sites/profile/EmptyMessage.module.css": {
-    "primitives": 0,
-    "tokens": 12
-  },
   "library/ui/apps/sites/profile/PhotoViewer.module.css": {
     "primitives": 0,
     "tokens": 63
@@ -565,7 +561,7 @@
   },
   "library/ui/apps/sites/profile/ProfileOwnerActions.module.css": {
     "primitives": 0,
-    "tokens": 21
+    "tokens": 12
   },
   "library/ui/apps/sites/profile/ProfilePlaces.module.css": {
     "primitives": 0,
