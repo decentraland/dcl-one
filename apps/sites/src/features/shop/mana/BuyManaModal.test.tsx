@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 
+import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -389,6 +390,65 @@ describe("BuyManaModal", () => {
       widgetSays("TRANSAK_WIDGET_CLOSE");
       expect(await screen.findByRole("heading", { name: "We stopped checking this order" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Continue to Transak" })).toBeNull();
+    });
+
+    it("ignores the read of a dialog closed while it ran, so it can't close a dialog opened since", async () => {
+      // The node's answer to the close check is held until the test releases it.
+      let release: (answer: Answer) => void = () => undefined;
+      const held = new Promise<Answer>((resolve) => {
+        release = resolve;
+      });
+      clients.signed = createShopClient({
+        base: "http://shop.test",
+        mode: "canonical",
+        signer: null,
+        transport: async (request) => {
+          const path = new URL(request.url).pathname;
+          if (path === "/shop-api/v1/transak/widget-url") return { status: 200, body: JSON.stringify({ ok: true, data: WIDGET }) };
+          if (path.startsWith("/shop-api/v1/transak/orders/")) {
+            const answer = await held;
+            return { status: answer.status, body: JSON.stringify(answer.body) };
+          }
+          throw new Error(`Unexpected request: ${path}`);
+        },
+      });
+      // The entries' shape: the dialog is mounted only while it is open, and its close is the entry's own state.
+      const closes = vi.fn();
+      function Entry() {
+        const [open, setOpen] = useState(true);
+        const [round, setRound] = useState(1);
+        const close = () => {
+          closes();
+          setOpen(false);
+        };
+        return (
+          <>
+            <button onClick={() => (setRound((n) => n + 1), setOpen(true))}>Buy MANA again</button>
+            {open ? <BuyManaModal key={round} account={ACCOUNT} network="polygon" pollMs={10} onClose={close} /> : null}
+          </>
+        );
+      }
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Entry />
+        </QueryClientProvider>,
+      );
+      await openWidget();
+      widgetSays("TRANSAK_ORDER_CREATED", { id: "o-16", status: "AWAITING_PAYMENT_FROM_USER" });
+      widgetSays("TRANSAK_WIDGET_CLOSE");
+      expect(screen.getByRole("progressbar", { name: "Checking your order" })).toBeInTheDocument();
+      // The buyer closes the dialog while the check runs, then opens Buy MANA again.
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(closes).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Buy MANA again" }));
+      expect(screen.getByRole("button", { name: "Continue to Transak" })).toBeInTheDocument();
+      // The old check answers "no purchase": the new dialog stays open.
+      await act(async () => {
+        release({ status: 200, body: nodeOrder({ id: "o-16", status: "AWAITING_PAYMENT_FROM_USER" }) });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(closes).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("button", { name: "Continue to Transak" })).toBeInTheDocument();
     });
   });
 });

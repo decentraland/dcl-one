@@ -1,6 +1,8 @@
 use super::SettingCategory;
-use bevy::{core_pipeline::bloom::Bloom, ecs::system::SystemParamItem, prelude::*};
-use common::structs::{scatter_bloom, AppConfig, BloomSetting, UnprocessedCamera, BLOOM_SCATTER};
+use bevy::{ecs::system::SystemParamItem, prelude::*};
+use common::structs::{
+    scatter_bloom, AppConfig, BloomSetting, CameraLook, StageCamera, BLOOM_SCATTER,
+};
 
 use super::{AppSetting, EnumAppSetting};
 
@@ -59,18 +61,13 @@ impl AppSetting for BloomSetting {
             BloomSetting::Off => None,
             BloomSetting::On => Some(scatter_bloom(BLOOM_SCATTER)),
         };
-        // read when the command applies, so the marker counts whichever system ran first
+        // read when the command applies, so the stage's marker counts whichever system ran first
         cmds.queue_silenced(move |mut camera: EntityWorldMut| {
-            if camera.contains::<UnprocessedCamera>() {
+            if camera.contains::<StageCamera>() {
                 return;
             }
-            match bloom {
-                Some(bloom) => {
-                    camera.insert(bloom);
-                }
-                None => {
-                    camera.remove::<Bloom>();
-                }
+            if let Some(mut look) = camera.get_mut::<CameraLook>() {
+                look.bloom = bloom;
             }
         });
     }

@@ -1028,10 +1028,13 @@ const MAX_CHAT_LINES = 200
 const GOTO_CANCELED = '🔴 Error: The operation was canceled!'
 /** The notifications list keeps at most this many, the size of the bridge's full fetch. */
 export const NOTIFICATIONS_KEPT = 50
-// The least time between two plays of one repeating sound, an incoming line's or the chat input's:
-// lines of a conversation and typed characters each sound, and a flood of lines or a held key does
-// not restart the clip faster than it can be heard.
+// The least time between two plays of one repeating sound, an incoming line's, the chat input's or
+// a slider's step: lines of a conversation, typed characters and steps of a drag each sound, and a
+// flood of lines, a held key or a fast drag does not restart the clip faster than it can be heard.
 const SOUND_FLOOR_MS = 100
+/** The sounds the page plays that repeat faster than they can be heard. A control's highlight is
+ *  not one: the pointer crossing a row of buttons sounds each of them. */
+const REPEATING_SOUNDS: ReadonlySet<UiSound> = new Set(['chatInput', 'sliderStep'])
 
 /** Whether `sound` is past the floor since its last play in `playedAt`; a play that is due is noted. */
 function soundDue(playedAt: Map<UiSound, number>, sound: UiSound): boolean {
@@ -3375,9 +3378,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   )
 
   const playUiSound = useCallback((sound: UiSound) => {
-    // a held key repeats faster than the input's clip can be heard
-    if (sound === 'chatInput' && !soundDue(soundAtRef.current, sound)) return
-    driverRef.current?.send({ kind: 'playUiSound', sound })
+    const driver = driverRef.current
+    // Messages sent before the bridge scene answers are held and then sent together: a sound from
+    // the sign-in screens would be heard late, all of them at once.
+    if (driver == null || (typeof driver.bridgeReady === 'function' && !driver.bridgeReady())) return
+    if (REPEATING_SOUNDS.has(sound) && !soundDue(soundAtRef.current, sound)) return
+    driver.send({ kind: 'playUiSound', sound })
   }, [])
 
   // Chat send doubles as the slash-command interceptor (parity with bevy-ui-scene's `sendChatMessage`):
