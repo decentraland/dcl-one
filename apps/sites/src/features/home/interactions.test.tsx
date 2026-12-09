@@ -553,7 +553,7 @@ describe("ComeHangOut", () => {
 
     it("should link to the Play Store", () => {
       expect(anchor.getAttribute("href")).toContain("play.google.com");
-      expect(anchor.getAttribute("aria-label")).toBe("Get it on Google Play");
+      expect(anchor).toBe(screen.getByRole("link", { name: "Download on Google Play" }));
     });
 
     it("should not offer a desktop installer action", () => {

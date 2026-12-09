@@ -29,6 +29,7 @@ import { useResource } from "../land/useResource";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchNameResales, NAME_SORT_LABEL, nameOf, parsePriceBound, nameResaleQueryFromSearch, nameResaleQueryToSearch, NAMES_PAGE_SIZE, type NameResaleQuery } from "@shop/names/api";
 import NameCard from "./NameCard";
+import gridPager from "../discovery/components/GridPager.module.css";
 import "../discovery/components/browselayout.css";
 import "./names.css";
 
@@ -65,7 +66,12 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
     setDraft(query.search);
   }
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const results = useResource((signal) => fetchNameResales(query, { client: client ?? shopClient(), signal }), [nameResaleQueryToSearch(query), client]);
+  // Each answer carries the search it answers: the hook keeps the last answer while the next loads or fails.
+  const key = nameResaleQueryToSearch(query);
+  const results = useResource(
+    async (signal) => ({ key, page: await fetchNameResales(query, { client: client ?? shopClient(), signal }) }),
+    [key, client],
+  );
 
   // A price applied from the range (a handle moved step by step, a typed bound) replaces the entry: Back leaves the
   // range rather than stepping back through it.
@@ -77,9 +83,20 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
   };
 
   const outage = results.status === "error" ? indexOutage(results.error) : null;
-  const total = results.data?.total ?? 0;
-  const pages = Math.max(1, Math.ceil(total / NAMES_PAGE_SIZE));
-  const loading = results.status === "loading" && !results.data;
+  // Only this search's results are ever shown. While another search's are kept (a new search loading, or Try again
+  // after one failed), skeletons take their place, as Items does: as many as cards were showing, so the grid keeps its
+  // height, and 15 on a first load.
+  const shown = results.data?.key === key ? results.data.page : null;
+  const replaced = shown ? null : (results.data?.page ?? null);
+  const skeletonCount = replaced ? Math.max(replaced.results.length, 1) : 15;
+  const total = shown?.total ?? 0;
+  // Ready, but for another search, counts as loading: the render right after the URL changes, before the next request
+  // starts, draws skeletons rather than an empty grid and a zero count.
+  const loading = !shown && results.status !== "error";
+  // The pager stays through a load that replaces cards, counted from what was showing, at one place in the tree: a
+  // page button keeps focus and the bar below the grid doesn't jump.
+  const paged = shown ?? (loading ? replaced : null);
+  const pages = Math.max(1, Math.ceil((paged?.total ?? 0) / NAMES_PAGE_SIZE), query.page);
 
   const chips: FilterChip[] = [];
   if (query.search) chips.push({ key: "search", label: `“${query.search}”`, onRemove: () => update({ search: "" }) });
@@ -143,7 +160,7 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
         />
         {outage ? (
           <div className="shop-land-note shop-land-note--warn" role="status">
-            <p>NAMEs on resale cannot be shown right now: {outage.message} This is a delay in our index, not an empty market.</p>
+            <p>NAMEs on resale cannot be shown right now. This is a delay in our index, not an empty market.</p>
             <Button size="sm" variant="secondary" onClick={results.reload}>
               Try again
             </Button>
@@ -157,9 +174,9 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
           </div>
         ) : loading ? (
           <div className="shop-grid" aria-hidden="true">
-            <ShopSkeletonCards count={15} />
+            <ShopSkeletonCards count={skeletonCount} />
           </div>
-        ) : results.data && results.data.results.length === 0 ? (
+        ) : shown && shown.results.length === 0 ? (
           <EmptyState
             appearance="shop"
             titleAs="h2"
@@ -172,20 +189,20 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
             }
             subtitle="If nobody holds it yet, you can register it yourself from UNIQUE NAME."
           />
-        ) : results.data ? (
-          <>
-            <div className="shop-grid" data-testid="names-grid">
-              {results.data.results.map((r) => (
-                <NameCard
-                  key={r.nft.id}
-                  name={nameOf(r)}
-                  priceWei={r.order && r.order.status === "open" ? r.order.price : null}
-                  href={`${SHOP_BASE}/token/${r.nft.contractAddress.toLowerCase()}/${r.nft.tokenId}`}
-                />
-              ))}
-            </div>
-            <Pager variant="catalogue" page={query.page - 1} count={pages} label="NAMEs pages" onChange={(page) => update({ page: page + 1 })} />
-          </>
+        ) : shown ? (
+          <div className="shop-grid" data-testid="names-grid">
+            {shown.results.map((r) => (
+              <NameCard
+                key={r.nft.id}
+                name={nameOf(r)}
+                priceWei={r.order && r.order.status === "open" ? r.order.price : null}
+                href={`${SHOP_BASE}/token/${r.nft.contractAddress.toLowerCase()}/${r.nft.tokenId}`}
+              />
+            ))}
+          </div>
+        ) : null}
+        {paged && paged.results.length > 0 ? (
+          <Pager variant="catalogue" className={gridPager.pager} page={query.page - 1} count={pages} label="NAMEs pages" onChange={(page) => update({ page: page + 1 })} />
         ) : null}
       </BrowseLayout>
     </div>

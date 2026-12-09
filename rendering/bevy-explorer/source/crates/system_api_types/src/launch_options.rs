@@ -208,6 +208,10 @@ pub struct ClientOptions {
     #[arg(long, value_name = "uuid", help_heading = HOST)]
     pub campaign_anon_user_id: Option<String>,
 
+    /// Inviter wallet (`0x` + 40 hex digits; anything else is ignored) from the launcher or web URL
+    #[arg(long, value_name = "0x…", help_heading = HOST)]
+    pub referrer: Option<String>,
+
     /// Override the remote feature flags, a comma list: `name` forces a flag on, `name:variant`
     /// on with that variant, `-name` off; `-*` ignores the service entirely (nothing is fetched
     /// and every flag not forced on is off). Names the client does not read are dropped. A link
@@ -296,6 +300,7 @@ impl EngineRunOptions {
             &mut self.client.bevy_variants,
             &mut self.client.session_id,
             &mut self.client.campaign_anon_user_id,
+            &mut self.client.referrer,
             &mut self.client.ff,
         ] {
             if value.as_deref() == Some("") {

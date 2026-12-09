@@ -96,6 +96,19 @@
   max-width: 420px;
 }
 
+/* The purchase modal's brand surface (560px, 16px at the sides) for the pieces it holds. */
+.purchaseSurface {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-12);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 560px;
+  padding: var(--dcl-space-16);
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-bg-surface-brand);
+}
+
 /* The surface tokens a Tooltip host supplies, from the foundations. A portal tip takes them as its own class. */
 .tooltipHost {
   --panel: var(--dcl-neutrals-shadow);
