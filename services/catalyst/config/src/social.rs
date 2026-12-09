@@ -905,6 +905,8 @@ pub struct SocialConfig {
     )]
     pub profile_images_cache_dir: String,
 
+    /// How long a copy of the upstream service's picture is served; 0 = never
+    /// expires. A picture the node's worker drew does not age.
     #[arg(
         long,
         env = "PROFILE_IMAGES_CACHE_TTL_SECONDS",
@@ -920,6 +922,8 @@ pub struct SocialConfig {
     #[arg(long, env = "PROFILE_IMAGES_ORIGIN_URL", default_value = "")]
     pub profile_images_origin_url: String,
 
+    /// A `catalyst profile-images` worker serves this database: `serve` then
+    /// queues a job for a picture nobody stored and waits for it.
     #[arg(long, env = "PROFILE_IMAGES_RENDER_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub profile_images_render_enabled: bool,
 
@@ -971,12 +975,10 @@ pub struct SocialConfig {
     )]
     pub profile_images_render_timeout_seconds: u64,
 
-    #[arg(
-        long,
-        env = "PROFILE_IMAGES_RENDER_MAX_CONCURRENT",
-        default_value_t = 1
-    )]
-    pub profile_images_render_max_concurrent: u64,
+    /// The most avatars one renderer run draws. A `catalyst profile-images`
+    /// worker runs one renderer at a time; more capacity is more workers.
+    #[arg(long, env = "PROFILE_IMAGES_RENDER_BATCH", default_value_t = 8)]
+    pub profile_images_render_batch: u64,
 
     /// Empty = `<cache dir>/.render-tmp`.
     #[arg(long, env = "PROFILE_IMAGES_RENDER_WORKDIR", default_value = "")]

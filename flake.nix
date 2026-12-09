@@ -42,12 +42,25 @@
 
       # `nix build .#bevy-explorer` and `.#bevy-explorer.tests`. An evaluation of the Explorer
       # builds its patched sources, and `nix flake check` evaluates every attribute of
-      # `packages` and `checks`, so the Explorer is in neither.
-      legacyPackages.x86_64-linux = {
-        inherit bevy-explorer;
-        bevy-explorer-deps = bevy-explorer.deps;
-        bevy-explorer-bevy = bevy-explorer.bevy;
-      };
+      # `packages` and `checks`, so the Explorer is in neither. The same holds for its avatar
+      # renderer and the profile-images image that carries it (`nix build .#image-profile-images`),
+      # built for both Linux systems.
+      legacyPackages = nixpkgs.lib.genAttrs [ "aarch64-linux" "x86_64-linux" ] (system:
+        let
+          rust = rustPackages system;
+          avatar-render = import ./infra/packages/avatar-render.nix rust;
+        in { inherit avatar-render; }
+          // import ./infra/containers/profile-images.nix {
+            inherit (rust) pkgs;
+            inherit avatar-render;
+            inherit (self.packages.${system}) catalyst;
+            revision = self.rev or self.dirtyRev or "unversioned";
+          }
+          // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+            inherit bevy-explorer;
+            bevy-explorer-deps = bevy-explorer.deps;
+            bevy-explorer-bevy = bevy-explorer.bevy;
+          });
 
       checks.x86_64-linux.dev-service = import ./infra/dev/service-test {
         pkgs = import nixpkgs { system = "x86_64-linux"; overlays = [ pnpmOverlay ]; };
