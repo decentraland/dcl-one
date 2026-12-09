@@ -34,7 +34,7 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
   if (dialog && account) {
     modal = (
       <BuyManaModal
-        key={`${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
+        key={`${account}:${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
         account={account}
         network={dialog.network}
         resume={dialog}

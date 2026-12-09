@@ -10,7 +10,7 @@ import { TRANSAK_FOLLOW_MS } from "@shop/checkout/lib/transak";
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
 import type { BuyManaResume } from "./BuyManaModal";
-import { followTransakOrder, mergeRead, type FollowBackoff } from "./followTransakOrder";
+import { followTransakOrder, manaLandedOn, mergeRead, type FollowBackoff } from "./followTransakOrder";
 import {
   claimManaFollow,
   clearPendingManaOrder,
@@ -115,7 +115,7 @@ export function useBuyManaPending(
         // No purchase (a closed-on order never paid): the notice just returns to its default.
         if (outcome === "none") return;
         const known = mergeRead({}, read);
-        if (outcome === "completed" && queryClient) invalidateAfterManaDelivered(queryClient, account, known.network ?? order.network);
+        if (outcome === "completed" && queryClient) invalidateAfterManaDelivered(queryClient, account, manaLandedOn(known, order.network));
         setHeld({ account, dialog: { ...order, end: { outcome, read: known, reason: read.errorMessage ?? null } } });
       },
       onStop: () => {

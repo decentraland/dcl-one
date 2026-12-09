@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShopApiError } from "@shop/api/client";
 import type { TransakOrderStatus } from "@shop/checkout/lib/api";
 
-import { followOutcome, followTransakOrder, type FollowTransakOrderOptions } from "./followTransakOrder";
+import { followOutcome, followTransakOrder, manaLandedOn, type FollowTransakOrderOptions } from "./followTransakOrder";
 
 const order = (status: string): TransakOrderStatus => ({ status });
 
@@ -47,6 +47,15 @@ describe("followOutcome", () => {
     expect(followOutcome("PROCESSING", "closed")).toBe("pending");
     expect(followOutcome("COMPLETED", "closed")).toBe("completed");
     expect(followOutcome("FAILED", "closed")).toBe("failed");
+  });
+});
+
+describe("manaLandedOn", () => {
+  it("takes the node's read first, then what the widget said, then the network Transak was opened on", () => {
+    expect(manaLandedOn({ network: "polygon" }, "ethereum", "ethereum")).toBe("polygon");
+    expect(manaLandedOn({}, "ethereum", "polygon")).toBe("polygon");
+    expect(manaLandedOn({}, "ethereum", "solana")).toBe("ethereum");
+    expect(manaLandedOn({}, "polygon")).toBe("polygon");
   });
 });
 

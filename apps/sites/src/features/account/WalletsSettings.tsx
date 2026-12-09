@@ -7,6 +7,7 @@ import type { AuthIdentity } from "@/data/lib/auth/types";
 import { formatManaAmount, type WalletNetwork } from "@/data/lib/account/wallet";
 
 import BuyManaModal from "../shop/mana/BuyManaModal";
+import { manaLandedOn } from "../shop/mana/followTransakOrder";
 import { readPendingManaOrder, usePendingManaOrder, type PendingManaOrder } from "../shop/mana/pendingManaOrder";
 import { useBuyManaByCard } from "../shop/mana/useBuyManaByCard";
 import { useBuyManaPending, type BuyManaPace } from "../shop/mana/useBuyManaPending";
@@ -121,10 +122,10 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
   let modal = null;
   if (dialog) {
     // After an end the notice is gone and the cards offer Buy MANA again: focus goes to the one for where the MANA went.
-    const landed = dialog.end?.read.network ?? dialog.network;
+    const landed = manaLandedOn(dialog.end?.read ?? {}, dialog.network);
     modal = (
       <BuyManaModal
-        key={`${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
+        key={`${account}:${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
         account={account}
         network={dialog.network}
         resume={dialog}

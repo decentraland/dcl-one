@@ -5,7 +5,7 @@
 import type { ShopBuyManaOutcome } from "@dcl/one-ui";
 import { isShopApiError } from "@shop/api/client";
 import { fetchTransakOrder, type TransakOrderStatus } from "@shop/checkout/lib/api";
-import { isTransakAwaitingPayment, transakOrderReadRetry, transakOutcome } from "@shop/checkout/lib/transak";
+import { isTransakAwaitingPayment, transakOrderReadRetry, transakOutcome, type TransakNetwork } from "@shop/checkout/lib/transak";
 
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
 
@@ -21,6 +21,16 @@ export type FollowOutcome = ShopBuyManaOutcome | "none";
 
 /** What the node's signed order reads have said so far: a dialog shows only this. */
 export type TransakOrderRead = Pick<TransakOrderStatus, "cryptoAmount" | "network" | "transactionHash">;
+
+/**
+ * Where the MANA lands: the node's order read once it says it, else what the widget said (the buyer may switch networks
+ * inside Transak), else the network Transak was opened on. It picks the dialog's mark and explorer, the balances
+ * refreshed and where focus goes after an end, so every surface reads it here.
+ */
+export function manaLandedOn(read: TransakOrderRead, opened: TransakNetwork, widgetSaid?: string | null): TransakNetwork {
+  if (read.network) return read.network;
+  return widgetSaid === "ethereum" || widgetSaid === "polygon" ? widgetSaid : opened;
+}
 
 /** A later read's known fields over the earlier ones; a field it omits is kept. */
 export function mergeRead(known: TransakOrderRead, next: TransakOrderStatus): TransakOrderRead {
