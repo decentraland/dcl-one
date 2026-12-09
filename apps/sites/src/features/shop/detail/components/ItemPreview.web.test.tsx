@@ -102,6 +102,31 @@ describe("what the iframe mounts with", () => {
     expect(screen.queryByTestId("preview-toggle")).toBeNull();
   });
 
+  test("while the 3D preview loads, the thumbnail stands with a spinner under it, the frame hidden behind until it draws", () => {
+    render(<ItemPreview item={item()} renderer="full" />);
+    const surface = frame()!.closest(".shop-preview")!;
+    // the frame is mounted and loading: ItemPreview.module.css hides it (opacity 0) while data-status is loading
+    expect(surface.getAttribute("data-status")).toBe("loading");
+    expect(surface.hasAttribute("data-overlay")).toBe(true);
+    expect(thumb()!.hasAttribute("data-pending")).toBe(true);
+    const pending = screen.getByTestId("preview-pending");
+    expect(pending.getAttribute("role")).toBe("status");
+    expect(pending.textContent).toBe("Loading 3D preview…");
+
+    fromPreview({ type: "load", payload: { renderer: "unity" } });
+    expect(surface.getAttribute("data-status")).toBe("ready");
+    expect(screen.queryByTestId("preview-pending")).toBeNull();
+    expect(thumb()).toBeNull();
+  });
+
+  test("the thumbnail alone, before the preview is mounted, has no spinner", () => {
+    env.linkUndecided = true;
+    render(<ItemPreview item={item()} />);
+    expect(frame()).toBeNull();
+    expect(thumb()!.hasAttribute("data-pending")).toBe(false);
+    expect(screen.queryByTestId("preview-pending")).toBeNull();
+  });
+
   test("with the flag off, or on a lighter device, it asks for Babylon", () => {
     flag(false);
     const view = render(<ItemPreview item={item()} renderer="full" />);

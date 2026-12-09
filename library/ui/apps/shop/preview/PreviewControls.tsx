@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Spinner } from '../../../components/Spinner/Spinner'
 import { t } from '../../../../shop/discovery/intl'
 import { shapeLabel, type BodyShapeUrn } from '../../../../shop/detail/lib/bodyShape'
 import styles from './ItemPreview.module.css'
@@ -105,16 +106,26 @@ export function PreviewSurface({
   emote,
   show
 }: ControlsProps) {
+  // The 3D preview loading under its thumbnail: the picture a size smaller with a spinner under it, and the preview
+  // itself hidden (ItemPreview.module.css) until it has drawn, so its own loader and stand-in avatar never show through.
+  const pending = overlay && status === 'loading' && !!thumbnail
   return (
-    <div className={`shop-preview ${styles.root}`} data-status={status} data-renderer={renderer}>
+    <div className={`shop-preview ${styles.root}`} data-status={status} data-renderer={renderer} data-overlay={overlay || undefined}>
       {children}
       {thumbnail && (
         <img
           className={styles.thumb}
           data-cover={overlay || undefined}
+          data-pending={pending || undefined}
           src={thumbnail}
           alt={name}
         />
+      )}
+      {pending && (
+        <div className={styles.pending} role="status" data-testid="preview-pending">
+          <Spinner variant="light" size={30} aria-hidden="true" />
+          <span>{t('itemDetail.preview3dLoading')}</span>
+        </div>
       )}
       {loading && (
         <div className={styles.loading} role="status">

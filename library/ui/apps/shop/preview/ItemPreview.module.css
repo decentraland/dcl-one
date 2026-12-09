@@ -36,6 +36,39 @@
   left: 14%;
   z-index: 1;
 }
+/* While the 3D preview loads: the thumbnail a size smaller and raised, the spinner and its line under it. */
+.thumb[data-pending] {
+  top: 16%;
+  left: 25%;
+  width: 50%;
+  height: 50%;
+}
+.pending {
+  position: absolute;
+  top: 70%;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.5;
+}
+/* The preview stays hidden until it has drawn (the thumbnail stands in), then fades in over it. */
+.root[data-overlay] :is(iframe, canvas) {
+  transition: opacity 0.3s ease;
+}
+.root[data-overlay][data-status='loading'] :is(iframe, canvas) {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .root[data-overlay] :is(iframe, canvas) {
+    transition: none;
+  }
+}
 .loading,
 .note {
   position: absolute;
