@@ -130,7 +130,7 @@ const ring = new BurstEmitters(RING);
 const footDust = new FootDust();
 const vfx = new LocomotionVfx(dust, ring, footDust);
 // the effects' tint by the time of day the sky shows (sky-tint.ts)
-const skyTint = new SkyTint(async () => (await getWorldTime({})).seconds, (tint) => {
+const skyTint = new SkyTint(() => getWorldTime({}), (tint) => {
   dust.tint(tint);
   ring.tint(tint);
   footDust.tint(tint);

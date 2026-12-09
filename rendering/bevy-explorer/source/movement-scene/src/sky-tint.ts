@@ -55,29 +55,45 @@ export const TINT_POLL = 1;
 // a second or two, and the tint follows it a read at a time.
 export const TINT_STEP = 600;
 
+// What getWorldTime answers: the sky's time, s past midnight, and who sets it. A scene holds midnight, unlocked, off
+// the clock and stopped until the engine first sends it the sky's time.
+export type WorldTime = { seconds: number; locked?: boolean; speed?: number; followsClock?: boolean };
+
+// Whether `time` is the scene's own until the engine first sends the sky's time: a read then would tint the lumps for
+// midnight, and at any other hour they would flash to it once.
+export function unsent(time: WorldTime): boolean {
+  return time.seconds === 0 && !time.locked && !time.followsClock && !time.speed;
+}
+
 // Reads the sky's time once a TINT_POLL, one read at a time, and hands `apply` the tint of a time in another
-// TINT_STEP than the last it handed. A read that fails leaves the tint as it is.
+// TINT_STEP than the last it handed. A read before the engine sends the time is passed over. A read or an `apply` that
+// fails is logged and leaves the step as it was, so the next read tries again.
 export class SkyTint {
   private step: number | undefined = undefined;
   private reading = false;
   private lastRead = -Infinity;
 
-  constructor(private readonly read: () => Promise<number>, private readonly apply: (tint: Color4) => void) {}
+  constructor(
+    private readonly read: () => Promise<WorldTime>,
+    private readonly apply: (tint: Color4) => void,
+    private readonly log: (error: unknown) => void = (error) => console.error('sky tint:', error),
+  ) {}
 
   // A tick at `now` s, the scene's clock.
   update(now: number) {
     if (this.reading || now - this.lastRead < TINT_POLL) return;
     this.lastRead = now;
     this.reading = true;
-    this.read().then(
-      (seconds) => {
+    // a read that throws rejects here, so it lands in the catch
+    new Promise<WorldTime>((resolve) => resolve(this.read()))
+      .then((time) => {
         this.reading = false;
-        this.set(seconds);
-      },
-      () => {
+        if (!unsent(time)) this.set(time.seconds);
+      })
+      .catch((error) => {
         this.reading = false;
-      },
-    );
+        this.log(error);
+      });
   }
 
   // The sky's time, `seconds` past midnight.
@@ -85,7 +101,7 @@ export class SkyTint {
     if (!Number.isFinite(seconds)) return;
     const step = Math.floor(((seconds % DAY) + DAY) % DAY / TINT_STEP);
     if (step === this.step) return;
-    this.step = step;
     this.apply(skyTint(seconds));
+    this.step = step;
   }
 }

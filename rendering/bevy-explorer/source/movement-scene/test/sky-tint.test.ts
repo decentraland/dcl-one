@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { engine, Entity, ParticleSystem, PBParticleSystem_PlaybackState } from '@dcl/sdk/ecs'
 import { Color4 } from '@dcl/sdk/math'
 import { BurstEmitters, DUST, FootDust, RING } from '../src/locomotion-vfx'
-import { SkyTint, skyTint, TINT_POLL, TINT_STEP } from '../src/sky-tint'
+import { SkyTint, skyTint, TINT_POLL, TINT_STEP, WorldTime } from '../src/sky-tint'
 
 const HOUR = 3600
 // Rec. 709 luma of an sRGB colour
@@ -16,6 +16,9 @@ const near = (a: Color4, b: readonly number[], what: string) => {
   for (const [i, x] of [a.r, a.g, a.b].entries()) assert.ok(Math.abs(x - b[i]) < 1e-9, `${what}: ${[a.r, a.g, a.b]}`)
   assert.equal(a.a, 1)
 }
+// a time the engine sent: the player's clock
+const clock = (seconds: number): WorldTime => ({ seconds, locked: false, speed: 12, followsClock: true })
+const settle = () => new Promise((resolve) => setImmediate(resolve))
 
 test('at the hours it is fitted at, the tint is the fitted one, and noon is white', () => {
   near(skyTint(0), [0.86, 0.87, 0.97], '00:00')
@@ -47,8 +50,7 @@ test('night is a little darker than day and bluer; sunrise and sunset are warmer
 
 // The scene's effects with a sky whose time the test sets, read as index.ts reads it.
 class Sky {
-  seconds = 12 * HOUR
-  reads = 0
+  time: WorldTime = clock(12 * HOUR)
   tints: Color4[] = []
   // the effects' emitters, all of them
   readonly entities: Entity[]
@@ -63,10 +65,7 @@ class Sky {
     ring.init(engine.PlayerEntity)
     feet.init()
     this.entities = [...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity).filter((e) => !before.has(e))
-    this.tint = new SkyTint(async () => {
-      this.reads += 1
-      return this.seconds
-    }, (tint) => {
+    this.tint = new SkyTint(async () => this.time, (tint) => {
       this.tints.push(tint)
       this.dust.tint(tint)
       ring.tint(tint)
@@ -77,7 +76,7 @@ class Sky {
   // a tick at `now`, and the read it starts answered
   async tick(now: number) {
     this.tint.update(now)
-    await new Promise((resolve) => setImmediate(resolve))
+    await settle()
   }
 }
 
@@ -97,7 +96,7 @@ test("a change of the sky's time reaches every dust and ring emitter, which keep
   sky.dust.burst(0.5)
   const playing = sky.entities.filter((e) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING)
   assert.equal(playing.length, 1)
-  sky.seconds = 0
+  sky.time = clock(0)
   await sky.tick(TINT_POLL)
   tinted(skyTint(0))
   for (const entity of sky.entities) {
@@ -106,42 +105,113 @@ test("a change of the sky's time reaches every dust and ring emitter, which keep
   }
 
   // a time within the step changes nothing; one in the next step tints again
-  sky.seconds = TINT_STEP - 1
+  sky.time = clock(TINT_STEP - 1)
   await sky.tick(2 * TINT_POLL)
   assert.equal(sky.tints.length, 2, 'the same step')
-  sky.seconds = 18.5 * HOUR
+  sky.time = clock(18.5 * HOUR)
   await sky.tick(3 * TINT_POLL)
   assert.equal(sky.tints.length, 3)
   tinted(skyTint(18.5 * HOUR))
   assert.notDeepEqual(skyTint(18.5 * HOUR), skyTint(0))
 })
 
-test('the sky is read once a TINT_POLL, one read at a time, and a failed read leaves the tint', async () => {
-  let reads = 0
-  let answer: ((seconds: number) => void) | undefined
-  let fail: (() => void) | undefined
-  const tints: Color4[] = []
-  const tint = new SkyTint(() => {
-    reads += 1
-    return new Promise<number>((resolve, reject) => {
-      answer = resolve
-      fail = () => reject(new Error('no time'))
+// A SkyTint whose reads the test answers one by one.
+class Reads {
+  reads = 0
+  tints: Color4[] = []
+  errors: unknown[] = []
+  answer: ((time: WorldTime) => void) | undefined
+  fail: ((error: Error) => void) | undefined
+  readonly tint = new SkyTint(() => {
+    this.reads += 1
+    return new Promise<WorldTime>((resolve, reject) => {
+      this.answer = resolve
+      this.fail = reject
     })
-  }, (t) => tints.push(t))
-  const settle = () => new Promise((resolve) => setImmediate(resolve))
-  tint.update(0)
-  tint.update(5 * TINT_POLL)
-  assert.equal(reads, 1, 'one read in flight')
-  answer!(0)
+  }, (t) => this.tints.push(t), (error) => this.errors.push(error))
+}
+
+test('the sky is read once a TINT_POLL, one read at a time', async () => {
+  const sky = new Reads()
+  sky.tint.update(0)
+  sky.tint.update(5 * TINT_POLL)
+  assert.equal(sky.reads, 1, 'one read in flight')
+  sky.answer!(clock(0))
   await settle()
-  assert.deepEqual(tints, [skyTint(0)])
-  tint.update(5.5 * TINT_POLL)
-  assert.equal(reads, 2)
-  tint.update(6 * TINT_POLL)
-  assert.equal(reads, 2, 'not yet a TINT_POLL since the last read')
-  fail!()
+  assert.deepEqual(sky.tints, [skyTint(0)])
+  sky.tint.update(5.5 * TINT_POLL)
+  assert.equal(sky.reads, 2)
+  sky.answer!(clock(12 * HOUR))
   await settle()
-  tint.update(6.5 * TINT_POLL)
-  assert.equal(reads, 3, 'a failed read is read again')
-  assert.equal(tints.length, 1, 'the tint stays')
+  assert.equal(sky.tints.length, 2)
+  // the last read is answered, but a TINT_POLL has not passed since it started
+  sky.tint.update(6 * TINT_POLL)
+  sky.tint.update(6.49 * TINT_POLL)
+  assert.equal(sky.reads, 2, 'not yet a TINT_POLL since the last read')
+  sky.tint.update(6.5 * TINT_POLL)
+  assert.equal(sky.reads, 3)
+})
+
+test("until the engine sends the sky's time, a read changes nothing: no midnight flash on a day's start", async () => {
+  const sky = new Reads()
+  // the scene's own time before the engine sends one
+  sky.tint.update(0)
+  sky.answer!({ seconds: 0, locked: false, speed: 0, followsClock: false })
+  await settle()
+  sky.tint.update(TINT_POLL)
+  sky.answer!({ seconds: 0 })
+  await settle()
+  assert.deepEqual(sky.tints, [])
+  sky.tint.update(2 * TINT_POLL)
+  sky.answer!(clock(12 * HOUR))
+  await settle()
+  assert.deepEqual(sky.tints, [skyTint(12 * HOUR)])
+  // a scene that holds the sky at midnight
+  sky.tint.update(3 * TINT_POLL)
+  sky.answer!({ seconds: 0, locked: true, speed: 12, followsClock: false })
+  await settle()
+  assert.deepEqual(sky.tints, [skyTint(12 * HOUR), skyTint(0)])
+})
+
+test('a read or a tint that fails is logged, leaves the tint, and is tried again at the next read', async () => {
+  const sky = new Reads()
+  sky.tint.update(0)
+  sky.fail!(new Error('no time'))
+  await settle()
+  assert.equal(sky.errors.length, 1)
+  sky.tint.update(TINT_POLL)
+  assert.equal(sky.reads, 2, 'a failed read is read again')
+  sky.answer!(clock(0))
+  await settle()
+  assert.equal(sky.tints.length, 1)
+
+  // a read that throws before it gives a promise
+  const errors: unknown[] = []
+  let reads = 0
+  const throwing = new SkyTint(() => {
+    reads += 1
+    throw new Error('no runtime')
+  }, () => assert.fail('no tint'), (error) => errors.push(error))
+  throwing.update(0)
+  await settle()
+  throwing.update(TINT_POLL)
+  await settle()
+  assert.equal(reads, 2, 'it does not hold the reading')
+  assert.equal(errors.length, 2)
+
+  // a tint that throws: the same step is tinted again at the next read
+  const applied: Color4[] = []
+  const failing: unknown[] = []
+  let broken = true
+  const flaky = new SkyTint(async () => clock(0), (tint) => {
+    if (broken) throw new Error('no emitters')
+    applied.push(tint)
+  }, (error) => failing.push(error))
+  flaky.update(0)
+  await settle()
+  assert.equal(failing.length, 1)
+  broken = false
+  flaky.update(TINT_POLL)
+  await settle()
+  assert.deepEqual(applied, [skyTint(0)])
 })
