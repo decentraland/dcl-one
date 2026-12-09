@@ -116,6 +116,18 @@ describe('what the shell hears', () => {
     key('keydown', 'KeyW')
     expect(modifierPosts(rig)).toEqual([true, false, true, false])
   })
+
+  it('the hold kept after the question over at a new press of the modifier, which counts as usual from then on', () => {
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    // the question's dialog takes the focus, and the player presses Ctrl again
+    rig.shell({ type: 'bevy-shell:browser-chord' })
+    window.dispatchEvent(new Event('blur'))
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    expect(modifierPosts(rig)).toEqual([true])
+    // the press's own hold ends with the focus, which the question's hold would outlast
+    window.dispatchEvent(new Event('blur'))
+    expect(modifierPosts(rig)).toEqual([true, false])
+  })
 })
 
 describe('the notice after a kept chord', () => {
@@ -151,6 +163,15 @@ describe('the notice after a kept chord', () => {
     expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', leave: true }])
   })
 
+  it('comes once, for Ctrl+W, when the page has the focus back before the shell’s word', () => {
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    leaveFocus()
+    regainFocus()
+    rig.shell({ type: 'bevy-shell:browser-chord' })
+    vi.runAllTimers()
+    expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', leave: true }])
+  })
+
   it('waits for the player to be back on the page when the shell says it', () => {
     key('keydown', 'ControlLeft', { ctrlKey: true })
     leaveFocus()
@@ -160,12 +181,39 @@ describe('the notice after a kept chord', () => {
     expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', leave: true }])
   })
 
+  it('comes for Ctrl+T after a new press of Ctrl ends the hold the question kept', () => {
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    rig.shell({ type: 'bevy-shell:browser-chord' })
+    leaveFocus()
+    regainFocus()
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    leaveFocus()
+    regainFocus()
+    vi.runAllTimers()
+    expect(rig.toasts).toEqual([
+      { modifier: 'ControlLeft', leave: true },
+      { modifier: 'ControlLeft', leave: false }
+    ])
+  })
+
+  it('does not come once the guard stops while it waits a task for the shell’s word', () => {
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    leaveFocus()
+    regainFocus()
+    rig.stop()
+    vi.runAllTimers()
+    expect(rig.toasts).toEqual([])
+  })
+
   it('comes once the player is back after the page lost the focus with the bound Ctrl held (Ctrl+N)', () => {
     key('keydown', 'ControlLeft', { ctrlKey: true })
     leaveFocus()
     vi.advanceTimersByTime(5000)
     expect(rig.toasts).toEqual([])
     regainFocus()
+    // a task later: the shell's word for a Ctrl+W can still be on its way
+    expect(rig.toasts).toEqual([])
+    vi.advanceTimersByTime(0)
     expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', leave: false }])
   })
 
@@ -175,6 +223,7 @@ describe('the notice after a kept chord', () => {
     document.dispatchEvent(new Event('visibilitychange'))
     visibility.mockReturnValue('visible')
     document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(0)
     expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', leave: false }])
   })
 
@@ -190,6 +239,7 @@ describe('the notice after a kept chord', () => {
     key('keydown', 'ControlLeft', { ctrlKey: true })
     leaveFocus()
     regainFocus()
+    vi.runAllTimers()
     expect(rig.toasts).toEqual([])
   })
 
@@ -199,6 +249,7 @@ describe('the notice after a kept chord', () => {
       key('keydown', 'ControlLeft', { ctrlKey: true })
       leaveFocus()
       regainFocus()
+      vi.runAllTimers()
       expect(rig.toasts).toEqual([])
     } finally {
       delete (document as { fullscreenElement?: unknown }).fullscreenElement

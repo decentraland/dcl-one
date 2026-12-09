@@ -877,9 +877,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   HUD tells the player what happened from what the chord did: the shell asked and the player stayed
   (the shell tells the HUD as it asks), or the page was hidden or lost the focus with the bound
   modifier held. It says so once the player is back on the page. The question takes the focus, so
-  after it the hold counts until the page sees the modifier let go (its keyup, or a key or mouse
-  event without it). The notice follows the hold, not the chord: a mouse close, reload or Back while
-  Ctrl is still held after Cancel gets the Ctrl+W hint, and a focus loss with Ctrl held (another
+  after it the hold counts until the page sees the modifier let go or pressed anew (its keyup or
+  keydown, or a key or mouse event without it). The notice follows the hold, not the chord: a
+  mouse close, reload or Back while Ctrl is still held after Cancel gets the Ctrl+W hint, and a
+  focus loss with Ctrl held (another
   window clicked, Ctrl+Shift+Esc) the Ctrl+T one. In fullscreen (F11) the browser keeps only its
   fullscreen keys, so those chords already reach the engine. There the shell locks the bound keys
   and Escape (`navigator.keyboard.lock`, Chromium only) so that Escape reaches it too: Escape no

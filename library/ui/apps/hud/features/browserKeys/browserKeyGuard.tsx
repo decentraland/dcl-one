@@ -10,12 +10,14 @@
 // chord did instead. Ctrl+W, Ctrl+Shift+W and Ctrl+F4 go to leave the page: the shell asks first and
 // says so as it asks (bevy-shell:browser-chord), and the notice shows if the player stays. Ctrl+T,
 // Ctrl+N and Ctrl+Tab take the player to another tab or window: the page is hidden or loses the focus
-// with the bound modifier held. In fullscreen Chrome keeps only its fullscreen keys, so the chords
-// reach the page and no notice comes.
+// with the bound modifier held. The shell's word can come after the page has the focus back, so the
+// notice for another tab or window waits one task and gives way to it. In fullscreen Chrome keeps only
+// its fullscreen keys, so the chords reach the page and no notice comes.
 //
 // The question takes the focus from the page, so the keyup of a modifier let go meanwhile never
 // comes, and one still held after Stay sends no new keydown. So after the question the hold counts
-// until the page sees the modifier let go: its keyup, or a key or mouse event without it.
+// until the page sees the modifier let go or pressed anew: its keyup or keydown, or a key or mouse
+// event without it.
 
 import { KeyCap } from '@dcl/one-ui'
 import { showToast } from '../../design'
@@ -106,6 +108,8 @@ export function startBrowserKeyGuard({
   let waiting: BrowserChord | null = null
   // the bound modifier held when the shell asked, until the page sees it let go
   let asked: string | null = null
+  // the notice for another tab or window, a task after the player is back
+  let later: ReturnType<typeof setTimeout> | undefined
 
   const sync = (): void => {
     const holding = [...held].find((m) => bound.has(m)) ?? (asked != null && bound.has(asked) ? asked : undefined)
@@ -129,7 +133,13 @@ export function startBrowserKeyGuard({
     if (waiting == null || !back()) return
     const chord = waiting
     waiting = null
-    toast(chord)
+    if (chord.leave) return toast(chord)
+    // the shell's word that it asked (Ctrl+W) may come after the focus: it has this task to come
+    clearTimeout(later)
+    later = setTimeout(() => {
+      later = undefined
+      toast(chord)
+    }, 0)
   }
   // the page went from the player with the bound modifier held: a chord took them to another tab
   // or window. Not in fullscreen, where the chords reach the page, and not for the hold the
@@ -139,17 +149,20 @@ export function startBrowserKeyGuard({
   }
   const released = (e: KeyboardEvent | MouseEvent): void => {
     if (asked == null) return
-    if ((e instanceof KeyboardEvent && e.type === 'keyup' && e.code === asked) || !e.getModifierState(modifierKey(asked))) {
+    // a keydown of the modifier is a new press, whose hold counts as usual
+    if ((e instanceof KeyboardEvent && e.code === asked) || !e.getModifierState(modifierKey(asked))) {
       asked = null
       sync()
     }
   }
 
   const onKey = (e: KeyboardEvent): void => {
+    // the press first, so a new press that ends the question's hold leaves the modifier held
+    if (GUARD_MODIFIERS.has(e.code)) {
+      if (e.type === 'keydown') held.add(e.code)
+      else held.delete(e.code)
+    }
     released(e)
-    if (!GUARD_MODIFIERS.has(e.code)) return
-    if (e.type === 'keydown') held.add(e.code)
-    else held.delete(e.code)
     sync()
   }
   // a keyup the page never hears (the browser took the chord, another window took the focus)
@@ -167,6 +180,8 @@ export function startBrowserKeyGuard({
   const offBindings = onBindingsChange(relayBindings)
   // the shell asks before the page goes while the modifier is held: if the page stays, the player did
   const offLeave = listen('bevy-shell:browser-chord', () => {
+    clearTimeout(later)
+    later = undefined
     asked = lastModifier
     sync()
     waiting = { modifier: lastModifier, leave: true }
@@ -180,6 +195,7 @@ export function startBrowserKeyGuard({
   window.addEventListener('focus', showWhenBack)
   document.addEventListener('visibilitychange', onVisibility)
   return () => {
+    clearTimeout(later)
     offBindings()
     offLeave()
     window.removeEventListener('keydown', onKey, true)
