@@ -209,14 +209,22 @@ export function ShopFilterSection({
   open: boolean
   onToggle: () => void
   summary?: string
-  desktopStatic?: boolean
   testId?: string
-  /** `filterSection` is the design system's filter-section, the shared FilterSection. `default` is the catalogue's. */
-  variant?: 'default' | 'filterSection'
   /** Ends the section with the filter-section's divider (Transparencies/White 20), as shop-filters draws each one. */
   divider?: boolean
   children: ReactNode
-}) {
+} & (
+  | {
+      /** `default` is the catalogue's section; `desktopStatic` keeps it open with no toggle on desktop. */
+      variant?: 'default'
+      desktopStatic?: boolean
+    }
+  | {
+      /** The design system's filter-section, the shared FilterSection. */
+      variant: 'filterSection'
+      desktopStatic?: never
+    }
+)) {
   const id = useId()
   if (variant === 'filterSection') {
     return (

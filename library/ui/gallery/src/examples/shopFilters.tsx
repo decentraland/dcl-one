@@ -9,6 +9,7 @@ import {
   ShopFiltersSheet
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
+import styles from './layout.module.css'
 
 const STATUSES = [
   ['all', 'All'],
@@ -35,7 +36,7 @@ function FiltersExample({ allClosed = false }: { allClosed?: boolean }) {
           summary={types.join(', ')}
           divider
         >
-          <div role="group" aria-label="Type">
+          <div role="group" aria-label="Type" className={styles.stack}>
             {TYPES.map((type) => (
               <CheckboxLabel
                 key={type}
@@ -55,7 +56,7 @@ function FiltersExample({ allClosed = false }: { allClosed?: boolean }) {
           summary={status === 'all' ? '' : statusLabel}
           divider
         >
-          <div role="radiogroup" aria-label="Status">
+          <div role="radiogroup" aria-label="Status" className={styles.stack}>
             {STATUSES.map(([value, label]) => (
               <RadioLabel
                 key={value}

@@ -45,7 +45,6 @@
     line-height: 1.5;
   }
   .chevron {
-    flex: none;
     color: var(--dcl-text-primary);
   }
   .summary {

@@ -54,8 +54,8 @@ describe('FilterSection', () => {
       expect(screen.queryByText('On sale', { selector: 'p' })).toBeNull()
     })
 
-    it('ends with its divider', () => {
-      expect(document.querySelector('hr')).not.toBeNull()
+    it('ends with its divider, right after the section', () => {
+      expect(document.querySelector('section')?.nextElementSibling?.tagName).toBe('HR')
     })
   })
 
