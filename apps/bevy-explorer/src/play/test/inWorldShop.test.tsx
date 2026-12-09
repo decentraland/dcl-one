@@ -1141,7 +1141,8 @@ describe('in-world shop', () => {
       await waitFor(() => expect(row).toBeEnabled())
       await userEvent.click(row)
     }
-    // Two picks whose reads answer in the reverse order: the later pick stays open
+    // Two picks whose reads answer in the order asked: the older read lands while the newer one is pending, and the
+    // newer pick stays open
     await pick('Golden Armor')
     expect(await screen.findByRole('complementary', { name: 'Golden Armor' })).toBeInTheDocument()
     await pick('Silver Helm')
@@ -1161,6 +1162,120 @@ describe('in-world shop', () => {
     expect((props.preview as ReturnType<typeof vi.fn>).mock.calls.slice(previews).some(([urns]) => Array.isArray(urns) && urns.includes(BOOTS_URN))).toBe(false)
     rerender({ shop: { ...props.shop, open: true } })
     expect(screen.queryByRole('complementary')).toBeNull()
+  })
+
+  it('keeps the newer pick when the reads answer in reverse: the newer first, then the older', async () => {
+    const held: (() => void)[] = []
+    const row = (n: string, name: string): Record<string, unknown> => catalogueRow({ id: `${CONTRACT}-${n}`, itemId: n, name })
+    const base = serve({
+      listings: [[listingRow()]],
+      catalogue: [[catalogueRow()]],
+      byIds: [{ ...row('4', 'Red Cape'), name: 'Red Cape Read' }, { ...row('5', 'Blue Cape'), name: 'Blue Cape Read' }],
+      suggest: { items: { data: [row('4', 'Red Cape'), row('5', 'Blue Cape')], total: 2 }, collections: { data: [] } }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) await new Promise<void>((release) => held.push(release))
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    const field = screen.getByPlaceholderText('Search')
+    const pick = async (name: string): Promise<void> => {
+      await userEvent.type(field, 'c')
+      const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
+      const option = await within(panel).findByRole('button', { name: new RegExp(name) })
+      await waitFor(() => expect(option).toBeEnabled())
+      await userEvent.click(option)
+    }
+    await pick('Red Cape')
+    await pick('Blue Cape')
+    await waitFor(() => expect(held).toHaveLength(2))
+    await act(async () => held[1]!())
+    expect(await screen.findByRole('complementary', { name: 'Blue Cape Read' })).toBeInTheDocument()
+    await act(async () => held[0]!())
+    expect(screen.getByRole('complementary', { name: 'Blue Cape Read' })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: /Red Cape/ })).toBeNull()
+  })
+
+  it('holds BUY and ADD TO CART on a suggested item until its sale price is read', async () => {
+    let release: (() => void) | null = null
+    const base = serve({
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+      byIds: [{ ...catalogueRow(), priceCredits: 250 }],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) await new Promise<void>((done) => (release = done))
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    const { props } = renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).toBeEnabled())
+    await userEvent.click(option)
+    const panel = await screen.findByRole('complementary', { name: 'Golden Armor' })
+    // Tried on at once; the price it shows (the suggestion's) can't be bought until the read confirms it
+    expect(props.preview).toHaveBeenLastCalledWith(expect.arrayContaining([ARMOR_URN]))
+    expect(within(panel).getByRole('button', { name: 'Buy item' })).toBeDisabled()
+    expect(within(panel).getByRole('button', { name: /Add to cart/ })).toBeDisabled()
+    await userEvent.click(within(panel).getByRole('button', { name: 'Buy item' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(release).not.toBeNull())
+    await act(async () => release!())
+    await waitFor(() => expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByText('250')).toBeInTheDocument()
+  })
+
+  it('closes a suggested item whose sale price can’t be read, rather than offer a price it couldn’t confirm', async () => {
+    const base = serve({
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    withOutage(base, (url) => url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id'))
+    renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).toBeEnabled())
+    await userEvent.click(option)
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
+  })
+
+  it('keeps the other network’s twin card on TRY ON while the suggested item is on, and tries its own item on', async () => {
+    const ETH_URN = 'urn:decentraland:ethereum:collections-v1:golden_armor_eth:golden_armor'
+    const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1, urn: ETH_URN })
+    serve({
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[ethereum]],
+      byIds: [ethereum, catalogueRow()],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    const { props } = renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'armor')
+    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).toBeEnabled())
+    await userEvent.click(option)
+    expect(props.preview).toHaveBeenLastCalledWith(expect.arrayContaining([ARMOR_URN]))
+    const twin = (await findCard('Ethereum Armor')).closest('article') as HTMLElement
+    expect(within(twin).queryByRole('button', { name: 'TAKE OFF' })).toBeNull()
+    await userEvent.click(within(twin).getByRole('button', { name: 'TRY ON' }))
+    expect(props.preview).toHaveBeenLastCalledWith(expect.arrayContaining([ETH_URN]))
   })
 
   it('shows rows left from an earlier text disabled until the current text answers', async () => {

@@ -2,7 +2,7 @@
 // (shell/shop/overlay): what each step says and offers, and where the keyboard goes.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { ShopPurchaseDialog, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
+import { ShopConfirm, ShopPurchaseDialog, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
 import { ARM_MS } from '@dcl/one-ui/apps/hud/design'
 import { createShopOverlay } from '../shell/shop/overlay'
 import { createTopUpOverlay } from '../shell/credits/overlay'
@@ -885,5 +885,38 @@ describe('the purchase dialog over the app', () => {
     expect(document.activeElement).toBe(cancel)
     fireEvent.keyDown(cancel, { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(buy)
+  })
+})
+
+describe('the Shop confirm (Explorer modal)', () => {
+  afterEach(cleanup)
+
+  it('puts two choices in the CTA row, the last primary, and answers with the one pressed', () => {
+    const onChoose = vi.fn()
+    render(<ShopConfirm title="You will be redirected to the web Shop" choices={[{ id: 'cancel', label: 'CANCEL' }, { id: 'confirm', label: 'CONTINUE' }]} onChoose={onChoose}>Continuing will open the link in your browser.</ShopConfirm>)
+    const dialog = screen.getByRole('dialog', { name: 'You will be redirected to the web Shop' })
+    expect(within(dialog).getAllByRole('button').map((b) => b.textContent)).toEqual(['CANCEL', 'CONTINUE'])
+    expect(within(dialog).getByRole('button', { name: 'CONTINUE' })).toHaveAttribute('data-variant', 'primary')
+    expect(within(dialog).getByRole('button', { name: 'CANCEL' })).toHaveAttribute('data-variant', 'dark')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+    expect(onChoose).toHaveBeenCalledWith('confirm')
+  })
+
+  it('stands three choices in a column, the primary on top and the first one last, so each label fits its button', () => {
+    const onChoose = vi.fn()
+    render(
+      <ShopConfirm
+        title="You will be redirected to the web Shop"
+        choices={[{ id: 'cancel', label: 'CANCEL' }, { id: 'check', label: 'CHECK EARLIER REQUEST' }, { id: 'confirm', label: 'CONTINUE' }]}
+        onChoose={onChoose}
+      />
+    )
+    const buttons = within(screen.getByRole('dialog')).getAllByRole('button')
+    expect(buttons.map((b) => b.textContent)).toEqual(['CONTINUE', 'CHECK EARLIER REQUEST', 'CANCEL'])
+    // the column holds them all, inside the CTA row's one cell
+    expect(new Set(buttons.map((b) => b.parentElement)).size).toBe(1)
+    expect(buttons[0]!.parentElement!.className).toMatch(/column/)
+    fireEvent.click(buttons[1]!)
+    expect(onChoose).toHaveBeenCalledWith('check')
   })
 })

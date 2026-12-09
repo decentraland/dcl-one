@@ -186,8 +186,8 @@ export function SelectedItemPanel({
   showMana?: boolean
   onClose: () => void
   onOpenOnWeb: () => void
-  /** BUY ITEM. */
-  onBuy: (input: PressedWith) => void
+  /** BUY ITEM; absent while its price is still being read. */
+  onBuy?: (input: PressedWith) => void
   /** ADD TO CART; absent while the cart can't take it (or nothing is bought here). */
   onAddToCart?: () => void
   /** Whether the item is in the buyer's favourites. */

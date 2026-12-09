@@ -53,7 +53,8 @@ import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './f
 import { LANDS_KEY, landPageCount, useLands, type ShopLand } from './landsQuery'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
 import { InWorldSearch } from './InWorldSearch'
-import { sameListing, suggestedItemWithSale } from './searchSuggestions'
+import { listingKey, sameListing } from './listingKey'
+import { suggestedItemWithSale } from './searchSuggestions'
 import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
 import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopConfirm, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopConfirmChoice, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
@@ -237,7 +238,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const [menu, setMenu] = useState<'sort' | 'filters' | null>(null)
   const [selected, setSelected] = useState<CatalogItem | null>(null)
   const [tryingOn, setTryingOn] = useState<string | null>(null)
-  // The emote playing on the avatar (an item id), which STOP EMOTE stops.
+  // A suggested item whose running sale is still being read (its listingKey): its panel shows, but BUY and ADD TO CART
+  // wait for the price they would charge.
+  const [pricing, setPricing] = useState<string | null>(null)
+  // The emote playing on the avatar (its listingKey), which STOP EMOTE stops.
   const [playing, setPlaying] = useState<string | null>(null)
   const [cartOpen, setCartOpen] = useState(false)
   // Names: its tab, the NAME typed (letters and digits), whether its field has the focus, and RESALE NAME's page.
@@ -542,6 +546,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     }
     setSelected(null)
     setTryingOn(null)
+    setPricing(null)
     setMenu(null)
     setCartOpen(false)
     setToast(0)
@@ -625,6 +630,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     nametag(tagKey == null ? null : tagRef.current)
   }, [nametag, tagKey])
   useEffect(() => () => nametag(null), [nametag])
+  // The selection as of the last render, for a read that answers between renders (a suggested item's sale).
+  const selectedNow = useRef(selected)
+  selectedNow.current = selected
 
   if (!shop.open) return null
 
@@ -634,7 +642,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const urn = tryOnUrn(item)
     if (urn == null || !lookKnown || item.category === 'emote') return
     previewTicket.current++
-    setTryingOn(item.id)
+    setTryingOn(listingKey(item))
     previewing.current = true
     // Off with what it replaces, and with what would hide it (a skin, a one-piece that hides the legs): kept on, the
     // tried item would be worn but not seen, its card saying TAKE OFF over an avatar that doesn't show it. "Would hide"
@@ -659,14 +667,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const playEmote = (item: CatalogItem): void => {
     const urn = tryOnUrn(item)
     if (urn == null || !emoteTryOn) return
-    setPlaying(item.id)
+    setPlaying(listingKey(item))
     emoting.current = true
     emote(urn)
   }
   // A card's TRY ON / STOP. Trying an item on picks it (its panel opens, any other card is left), so one card at a time
   // is selected; stopping leaves it picked.
   const toggleTryOn = (item: CatalogItem): void => {
-    if (item.category === 'emote' ? playing === item.id : tryingOn === item.id) {
+    if (item.category === 'emote' ? playing === listingKey(item) : tryingOn === listingKey(item)) {
       if (item.category === 'emote') stopEmote()
       else takeOff()
       return
@@ -784,16 +792,27 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (item.category === 'emote') playEmote(item)
     else wearOn(item)
   }
-  // A suggested item opens at once, as the suggestion has it, then takes its running sale once that read answers: only
-  // while it is still the one selected (not after another pick, nor once the Shop has closed and cleared the panel).
-  const pickSuggestion = (item: CatalogItem): void => {
-    select(item)
-    void suggestedItemWithSale(queryClient, item).then((read) => setSelected((now) => (now != null && sameListing(now, item) ? read : now)))
-  }
   const closePanel = (): void => {
     setSelected(null)
     takeOff()
     stopEmote()
+  }
+  // A suggested item opens at once, as the suggestion has it, and is tried on; its BUY and ADD TO CART wait for its running
+  // sale, which then replaces it while it is still the one selected (not after another pick, nor once the Shop has closed
+  // and cleared the panel). A read that fails closes its panel, rather than offer a price it couldn't confirm.
+  const pickSuggestion = (item: CatalogItem): void => {
+    const key = listingKey(item)
+    select(item)
+    setPricing(key)
+    void suggestedItemWithSale(queryClient, item).then((read) => {
+      setPricing((now) => (now === key ? null : now))
+      const still = selectedNow.current != null && sameListing(selectedNow.current, item)
+      if (read != null) setSelected((now) => (now != null && sameListing(now, item) ? read : now))
+      else if (still) {
+        closePanel()
+        showToast("This item's price couldn't be loaded. Try again in a moment.", { tone: 'error' })
+      }
+    })
   }
   const enterSection = (next: Section): void => {
     reportedFilters.current = null
@@ -1016,8 +1035,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         showMana={capabilities?.mana === true}
         onClose={closePanel}
         onOpenOnWeb={() => void openOnWeb(shown)}
-        onBuy={(input) => buy(shown, input)}
-        onAddToCart={addToCart(shown)}
+        onBuy={pricing === listingKey(shown) ? undefined : (input) => buy(shown, input)}
+        onAddToCart={pricing === listingKey(shown) ? undefined : addToCart(shown)}
         saved={shownSaved}
         onSave={favouriteIds.data != null ? toggleFavourite(shown, shownSaved) : undefined}
       />
@@ -1267,7 +1286,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       <ShopCard
                         item={item}
                         selected={selected != null && sameListing(selected, item)}
-                        triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
+                        triedOn={item.category === 'emote' ? playing === listingKey(item) : tryingOn === listingKey(item)}
                         lookKnown={lookKnown}
                         onSelect={() => select(item)}
                         onTryOn={() => toggleTryOn(item)}
@@ -1359,7 +1378,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                               key={item.id}
                               item={item}
                               selected={selected != null && sameListing(selected, item)}
-                              triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
+                              triedOn={item.category === 'emote' ? playing === listingKey(item) : tryingOn === listingKey(item)}
                               lookKnown={lookKnown}
                               onSelect={() => select(item)}
                               onTryOn={() => toggleTryOn(item)}
@@ -1438,7 +1457,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                         key={item.id}
                         item={item}
                         selected={selected != null && sameListing(selected, item)}
-                        triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
+                        triedOn={item.category === 'emote' ? playing === listingKey(item) : tryingOn === listingKey(item)}
                         lookKnown={lookKnown}
                         onSelect={() => select(item)}
                         onTryOn={() => toggleTryOn(item)}

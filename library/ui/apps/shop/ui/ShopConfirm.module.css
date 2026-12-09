@@ -19,3 +19,9 @@
   text-align: center;
   overflow-wrap: anywhere;
 }
+/* Three or more choices: one under the other across the column, 16px apart. */
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}

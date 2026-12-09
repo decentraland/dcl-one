@@ -6,7 +6,8 @@
 
 import { keepPreviousData, useQueries, useQuery, type QueryClient } from '@tanstack/react-query'
 import { fetchCatalogRowsByIdsWithSales, fetchCollectionItems, fetchSuggestions } from '@shop/discovery/api'
-import { catalogNetwork, type CatalogItem } from '@shop/discovery/lib/catalogItem'
+import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
+import { sameListing } from './listingKey'
 import { shopReads } from '@shop-host'
 
 /** As many as the design's panel lists: five items, three collections (no creators in-world). */
@@ -35,13 +36,9 @@ export function useCollectionCovers(contracts: readonly string[]): (CatalogItem 
   })
 }
 
-/** Whether two rows are the same item: the same id on the same network. */
-export const sameListing = (a: Pick<CatalogItem, 'id' | 'chainId' | 'network'>, b: Pick<CatalogItem, 'id' | 'chainId' | 'network'>): boolean =>
-  a.id === b.id && catalogNetwork(a) === catalogNetwork(b)
-
 /** A suggested item with its running sale: the row of the read on the suggestion's own network; the suggestion as it came
- *  if the read fails or has no such row. */
-export async function suggestedItemWithSale(queryClient: QueryClient, item: CatalogItem): Promise<CatalogItem> {
+ *  when the read has no such row (nothing on sale to apply), and null when the read fails. */
+export async function suggestedItemWithSale(queryClient: QueryClient, item: CatalogItem): Promise<CatalogItem | null> {
   try {
     const rows = await queryClient.fetchQuery({
       queryKey: ['shop', 'suggested-item', item.id] as const,
@@ -50,6 +47,6 @@ export async function suggestedItemWithSale(queryClient: QueryClient, item: Cata
     })
     return rows.find((row) => sameListing(row, item)) ?? item
   } catch {
-    return item
+    return null
   }
 }
