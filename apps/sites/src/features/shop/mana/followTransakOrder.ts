@@ -121,6 +121,13 @@ export function followTransakOrder({
   };
   const next = async () => {
     if (!mayRead()) return yieldFor(pollMs);
+    // Past the window, a follower that already read once past it ends the follow as it takes the lease, with no further
+    // read. Two followers whose reads outlast their leases would otherwise hand the lease back and forth, each turn
+    // one more read and no end.
+    if (backoff.lastReadAt > until) {
+      onStop("window");
+      return;
+    }
     let delay = pollMs;
     try {
       const order = await read(orderId);

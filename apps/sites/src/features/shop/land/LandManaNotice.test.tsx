@@ -558,6 +558,28 @@ describe("LandManaNotice", () => {
       expect(node.reads("o-1")).toBe(1);
     });
 
+    it("ends the window as it takes the lease back after its read past the window, with no further read", async () => {
+      let reply: (answer: Answer) => void = () => undefined;
+      const node = transakNode(() => new Promise<Answer>((resolve) => (reply = resolve)));
+      clients.signed = node.client;
+      // The order's 30-minute window closes 3 s from now.
+      writePendingManaOrder(ACCOUNT, record({ startedAt: Date.now() - TRANSAK_FOLLOW_MS + 3_000 }));
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      // This read outlasted its 2 s lease, and another window's notice took it, for a read of its own as slow.
+      await advance(2_500);
+      localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", by: "notice", until: Date.now() + 1_500 }));
+      await advance(1_000);
+      reply(nodeOrder({ id: "o-1", status: "PROCESSING" }));
+      await advance(5);
+      expect(screen.queryByRole("heading", { name: "We stopped checking this order" })).toBeNull();
+      // The other window's lease lapses mid-read: this notice takes it back and ends the window, rather than reading.
+      await advance(1_500);
+      expect(await screen.findByRole("heading", { name: "We stopped checking this order" })).toBeInTheDocument();
+      expect(node.reads("o-1")).toBe(1);
+      expect(readPendingManaOrder(ACCOUNT)).toBeNull();
+    });
+
     it("gives its lease up when it stops reading, so another window's notice can read at once", async () => {
       const node = transakNode();
       clients.signed = node.client;
