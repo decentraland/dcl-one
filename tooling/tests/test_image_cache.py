@@ -118,6 +118,29 @@ class CachePlanTest(unittest.TestCase):
             values = dict(line.split('=', 1) for line in output.read_text().splitlines())
             self.assertEqual(values, self.plan())
 
+    def test_command_plans_only_the_groups_it_is_given(self):
+        # The profile-images workflow reads the APIs image's Catalyst entries under the same keys
+        # and evaluates no Sites package.
+        selected = {package: drv for package, drv in self.derivations.items()
+                    if package in cache.PACKAGES['catalyst'] + cache.PACKAGES['apis']}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'outputs'
+            env = {'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF': 'refs/heads/main', 'GITHUB_OUTPUT': str(output)}
+            argv = ['image-cache.py', 'keys', '--arch', 'arm64', '--group', 'apis', '--group', 'catalyst',
+                    '--group', 'apis']
+            with patch.dict(cache.os.environ, env, clear=True), patch('sys.argv', argv),                     patch.object(cache.subprocess, 'check_output', return_value=json.dumps(selected)) as run,                     patch('sys.stdout', new_callable=io.StringIO):
+                cache.main()
+            run.assert_called_once()
+            evaluated = re.findall(r'"([^"]+)" = packages', run.call_args.args[0][-1])
+            self.assertEqual(evaluated, list(cache.PACKAGES['apis'] + cache.PACKAGES['catalyst']))
+            values = dict(line.split('=', 1) for line in output.read_text().splitlines())
+            full = self.plan('push', 'refs/heads/main')
+            expected = {key: value for key, value in full.items()
+                        if key == 'save' or key.startswith(('apis-', 'catalyst-'))}
+            self.assertEqual(values, expected)
+        with patch('sys.argv', ['image-cache.py', 'keys', '--arch', 'arm64', '--group', 'other']),                 patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
+            cache.main()
+
 
 class CatalystSourceTest(unittest.TestCase):
     def test_every_library_path_the_backend_sources_name_is_in_the_nix_source_set(self):
@@ -594,6 +617,22 @@ class ImageRetentionTest(unittest.TestCase):
         for event in ('schedule', 'workflow_dispatch'):
             with self.subTest(event=event):
                 self.assertEqual(self.sweep(rows[::-1], event=event), expected)
+
+    def test_the_newest_profile_images_renderer_and_dependency_layer_stay_on_main(self):
+        # Each key names one derivation; only main's are swept, and a branch's expire on their own.
+        workflow = (Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml').read_text()
+        prefixes = sorted(set(re.findall(r'key: (profile-images-[a-z0-9-]+-)\$\{\{', workflow)))
+        self.assertEqual(prefixes, ['profile-images-renderer-arm64-', 'profile-images-renderer-deps-arm64-'])
+        rows = []
+        for ref in ('refs/heads/main', 'refs/heads/ci/profile-images-measure'):
+            for prefix in prefixes:
+                for name in ('a', 'b'):
+                    rows.append(dict(id=len(rows) + 1, ref=ref, key=prefix + name * 32,
+                                     created_at=f'2026-12-09T00:{len(rows):02d}:00Z'))
+        # Not a derivation hash: left alone.
+        rows.append(dict(id=len(rows) + 1, ref='refs/heads/main', key=prefixes[0] + 'c' * 31,
+                         created_at='2026-12-08T00:00:00Z'))
+        self.assertEqual(self.sweep(rows), {1, 3})
 
     def test_creation_time_then_id_not_listing_order_or_access_time(self):
         rows = [self.entry(i) for i in (1, 2, 3, 4)]

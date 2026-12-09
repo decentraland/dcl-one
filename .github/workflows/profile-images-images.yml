@@ -2,7 +2,7 @@ name: Profile images / Images
 # The profile-images worker's image (infra/containers/profile-images.nix): `catalyst profile-images`
 # with the engine's avatar renderer under lavapipe. Built, tested and published for linux/arm64 only:
 # the cluster that runs it has ARM64 nodes alone, and the renderer is a cold Explorer build (about
-# 27 minutes on four ARM cores) that a second architecture would double. A deployment pairs it with
+# 40 minutes on four ARM cores) that a second architecture would double. A deployment pairs it with
 # the APIs image of the same commit, as the gateway is paired, so `main` runs it for every commit that
 # changes its `catalyst`, its renderer's Nix inputs or the image itself. A change to the Explorer's own
 # files alone (its Rust source, vendored crates, scene runtime and the other files bevy-explorer.nix
@@ -10,6 +10,11 @@ name: Profile images / Images
 # `catalyst`, and the renderer may trail its commit. As in the other image workflows, a push
 # replaces a run still pending, so a commit can end with no build: the pairing also checks that no
 # later commit's run was cancelled or failed.
+#
+# Caches, all keyed by exact Nix derivations: the renderer, and its third-party crates
+# (`avatar-render.deps`), which an Explorer source change leaves as they are, so such a change
+# recompiles the workspace's own crates alone. The `catalyst` is the APIs image's: this workflow reads
+# apis-sites-images.yml's entries for it and its dependencies and writes none.
 on:
   push:
     branches: [main]
@@ -43,6 +48,7 @@ on:
       - 'infra/containers/profile-images.nix'
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
+      - 'tooling/image-cache.py'
       - 'tooling/patched-sources.py'
       - '.github/workflows/profile-images-images.yml'
       - '.github/actions/install-nix/**'
@@ -67,6 +73,7 @@ on:
       - 'infra/containers/profile-images.nix'
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
+      - 'tooling/image-cache.py'
       - 'tooling/patched-sources.py'
       - '.github/workflows/profile-images-images.yml'
       - '.github/actions/install-nix/**'
@@ -88,6 +95,9 @@ jobs:
     timeout-minutes: 120
     env:
       IMAGE: foundation-profile-images:nix
+      # The runs that write this workflow's caches: first attempts of `main` pushes, and of manual
+      # runs, whose entries GitHub scopes to the branch they ran on.
+      SAVES: ${{ github.run_attempt == '1' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     steps:
       - name: Preserve disk headroom on small runners
         run: |
@@ -100,27 +110,65 @@ jobs:
       - uses: ./.github/actions/install-nix
       - name: Test the publication guards
         run: python3 -m unittest discover -s tooling/tests -p test_image_publish.py -v
-      # Only the renderer is cached: the Explorer's patched sources are evaluated on every run, and its
-      # derivation changes with any Explorer source, so the key is that derivation.
-      - name: Identify the renderer's derivation
-        id: renderer
+      # The renderer's derivation changes with any Explorer source; that of its dependency layer only
+      # with the manifests, the lock file, the patched sources, the in-tree third-party trees and the
+      # toolchain (infra/packages/avatar-render.nix). The APIs image's keys come from its own tool.
+      - name: Identify the cached derivations
+        id: cache-keys
         run: |
-          drv=$(nix eval --raw .#avatar-render.drvPath)
-          name=${drv#/nix/store/}
-          echo "key=profile-images-renderer-arm64-${name%%-*}" >> "$GITHUB_OUTPUT"
+          # One evaluation for both: it evaluates the Explorer's patched sources.
+          drvs=$(nix eval --raw .#avatar-render --apply 'renderer: "${renderer.drvPath} ${renderer.deps.drvPath}"')
+          read -r renderer deps <<< "$drvs"
+          test -n "$deps"
+          for name in renderer deps; do
+            hash=${!name#/nix/store/}
+            echo "$name=${hash%%-*}" | tee -a "$GITHUB_OUTPUT"
+          done
+          python3 tooling/image-cache.py keys --arch arm64 --group apis --group catalyst
       - name: Restore the compiled renderer
         id: renderer-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/renderer-nix
-          key: ${{ steps.renderer.outputs.key }}
-      # Unsigned: only `main` push runs save this cache (a pull request's caches stay scoped to it), so
-      # what it restores is a renderer this workflow built and tested on `main`.
-      - name: Import the compiled renderer
-        if: steps.renderer-cache.outputs.cache-hit == 'true'
+          key: profile-images-renderer-arm64-${{ steps.cache-keys.outputs.renderer }}
+      - name: Restore the renderer's compiled dependencies
+        id: renderer-deps-cache
+        if: steps.renderer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/renderer-deps-nix
+          key: profile-images-renderer-deps-arm64-${{ steps.cache-keys.outputs.deps }}
+      # Both keys carry the same digest, so any match is this exact `catalyst`: nothing to compile.
+      - name: Restore the APIs image's compiled catalyst
+        id: apis-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/apis-nix
+          key: ${{ steps.cache-keys.outputs.apis-key }}
+          restore-keys: ${{ steps.cache-keys.outputs.apis-main-key }}
+      - name: Restore the catalyst's compiled dependencies
+        if: steps.apis-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/catalyst-nix
+          key: ${{ steps.cache-keys.outputs.catalyst-key }}
+          restore-keys: ${{ steps.cache-keys.outputs.catalyst-main-key }}
+      # Unsigned: only first attempts of `main` pushes and of manual runs save these, after their
+      # smoke tests, here or in apis-sites-images.yml (a pull request's entries, and a branch's, stay
+      # scoped to it). So what `main` restores was built and tested on `main`.
+      - name: Import the cached store paths
         run: |
-          nix copy --no-check-sigs --from "file://$PWD/.cache/renderer-nix" "$(nix eval --raw .#avatar-render.outPath)"
-          rm -rf .cache/renderer-nix
+          shopt -s nullglob
+          for cache in .cache/renderer-nix .cache/renderer-deps-nix .cache/apis-nix .cache/catalyst-nix; do
+            # Import canonical names; --all can enumerate hash-x aliases.
+            narinfo=("$cache"/*.narinfo)
+            if [ ${#narinfo[@]} -gt 0 ]; then
+              mapfile -t paths < <(sed -n 's/^StorePath: //p' "${narinfo[@]}")
+              nix copy --no-check-sigs --from "file://$PWD/$cache" "${paths[@]}"
+            fi
+            rm -rf "$cache"
+          done
+          df -h /
       - name: Build the profile-images image
         run: |
           mkdir -p .cache/profile-images-image
@@ -172,9 +220,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Export the tested renderer
         id: renderer-export
-        if: >-
-          steps.renderer-cache.outputs.cache-hit != 'true' && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' && github.run_attempt == '1'
+        if: env.SAVES == 'true' && steps.renderer-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p .cache/renderer-nix
           # Its runtime closure: the renderer, Mesa, LLVM and the Vulkan loader.
@@ -185,7 +231,23 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/renderer-nix
-          key: ${{ steps.renderer.outputs.key }}
+          key: profile-images-renderer-arm64-${{ steps.cache-keys.outputs.renderer }}
+      - name: Export the renderer's compiled dependencies
+        id: renderer-deps-export
+        if: >-
+          env.SAVES == 'true' && steps.renderer-cache.outputs.cache-hit != 'true' &&
+          steps.renderer-deps-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .cache/renderer-deps-nix
+          # One zstd archive of the target directory, with no store path in it: stored as it is.
+          nix copy --to "file://$PWD/.cache/renderer-deps-nix?compression=none" .#avatar-render.deps
+          du -sh .cache/renderer-deps-nix
+      - name: Save the renderer's compiled dependencies
+        if: steps.renderer-deps-export.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/renderer-deps-nix
+          key: profile-images-renderer-deps-arm64-${{ steps.cache-keys.outputs.deps }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: profile-images-image-linux-arm64-${{ github.sha }}
