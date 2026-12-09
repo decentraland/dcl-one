@@ -413,15 +413,22 @@ pub(crate) fn handle_out_of_world(
             // in a wall, so a single one that fits is found however many do not; a spawn area is drawn from
             // and each spot checked (below)
             let had_spawn_points = !spawn_points.is_empty();
+            // the first fixed point that fits, landed on if the draw takes no spot: spawn areas that lie
+            // outside the bounds can use up the draws however many fixed points fit
+            let mut reserve = None;
             if let Some(bounds) = bounds.as_deref() {
                 spawn_points.retain(|spawn_point| {
                     let (lo, hi) = spawn_point.position.bounding_box();
-                    lo != hi
-                        || bounds.holds_path(
-                            base_position + Vec3::new(lo.x, lo.y, -lo.z),
-                            base_position + Vec3::new(lo.x, lo.y, -lo.z),
-                            PLAYER_COLLIDER_RADIUS + LANDING_ROOM,
-                        )
+                    if lo != hi {
+                        return true;
+                    }
+                    let point = base_position + Vec3::new(lo.x, lo.y, -lo.z);
+                    let fits =
+                        bounds.holds_path(point, point, PLAYER_COLLIDER_RADIUS + LANDING_ROOM);
+                    if fits && reserve.is_none() {
+                        reserve = Some(point);
+                    }
+                    fits
                 });
             }
 
@@ -458,6 +465,10 @@ pub(crate) fn handle_out_of_world(
                         took_spawn = true;
                     }
                 }
+            }
+            if let (false, Some(point)) = (took_spawn, reserve) {
+                best_position = point;
+                took_spawn = true;
             }
 
             // a run held to its parcels (`--bounds`) lands inside them, clear of their walls: when no
@@ -904,6 +915,48 @@ mod tests {
                 Vec3::new(20.0, 0.0, -4.0)
             );
         }
+    }
+
+    #[test]
+    fn a_bounded_run_lands_on_the_fixed_spawn_point_that_fits_when_spawn_areas_outside_use_up_the_draws(
+    ) {
+        // 999 default spawn areas over 0,0 (a metre of height each) and one fixed point on 1,0, in a run held to
+        // 1,0: the 100 draws pick an area about nine times in ten, and every spot in one lies outside
+        let mut points: Vec<serde_json::Value> = (0..999)
+            .map(|n| serde_json::json!({ "name": format!("West{n}"), "default": true, "position": { "x": 8, "y": [0, 1], "z": 8 } }))
+            .collect();
+        points.push(serde_json::json!({ "name": "East", "default": true, "position": { "x": 20, "y": 0, "z": 4 } }));
+        let spawn = spawn_points(serde_json::Value::Array(points));
+        for _ in 0..4 {
+            let (mut world, player) = landing_on(
+                IVec2::X,
+                &[IVec2::ZERO, IVec2::X],
+                None,
+                Some((None, spawn.clone())),
+            );
+            world.insert_resource(PlayerBounds::new(vec![IVec2::X]));
+            world.run_system_once(handle_out_of_world).unwrap();
+            assert_eq!(
+                world.entity(player).get::<Transform>().unwrap().translation,
+                Vec3::new(20.0, 0.0, -4.0)
+            );
+        }
+        // with no spawn spot that fits at all, areas included, the landing still takes the parcel's middle
+        let outside = spawn_points(serde_json::json!([
+            { "name": "West", "default": true, "position": { "x": 8, "y": [0, 1], "z": 8 } },
+        ]));
+        let (mut world, player) = landing_on(
+            IVec2::X,
+            &[IVec2::ZERO, IVec2::X],
+            None,
+            Some((None, outside)),
+        );
+        world.insert_resource(PlayerBounds::new(vec![IVec2::X]));
+        world.run_system_once(handle_out_of_world).unwrap();
+        assert_eq!(
+            world.entity(player).get::<Transform>().unwrap().translation,
+            Vec3::new(24.0, 0.0, -8.0)
+        );
     }
 
     #[test]
