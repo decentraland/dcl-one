@@ -212,6 +212,10 @@
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
+  /* Scrolling across clips the row on every side: room for a focused chip's ring (2px out, 2px wide), taken back
+     outside so the chips sit where they did. */
+  padding: 4px;
+  margin: -4px;
 }
 .categories {
   display: flex;
