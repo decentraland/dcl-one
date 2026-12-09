@@ -81,7 +81,7 @@
     flex-shrink: 0;
     width: var(--text-arrow-chevron);
     height: var(--text-arrow-chevron);
-    color: var(--dcl-action-primary);
+    color: var(--dcl-primary-primary);
   }
 
   @media (forced-colors: active) {
