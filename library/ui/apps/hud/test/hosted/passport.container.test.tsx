@@ -322,6 +322,36 @@ describe('closing a passport with unsaved edits', () => {
     expect(screen.getByLabelText('About me')).toBeTruthy()
   })
 
+  it('asks before SHOP throws the edits away, and opens the Shop on the item only on Discard', async () => {
+    const urn = 'urn:decentraland:matic:collections-v2:0xc0ffee0000000000000000000000000000000000:3'
+    const tiara = { urn, name: 'Neon Tiara', rarity: 'legendary', category: 'tiara', equipped: true, shopUrl: 'https://decentraland.org/shop/item/0xc0ffee/3' }
+    const me = { ...RICH, address: '0xme', name: 'Me', equippedWearables: [tiara] } as Profile
+    receiveProfile('0xme', me)
+    const openItem = vi.fn()
+    await renderWithSession(<PopupHost />, (s) => {
+      s.profile = fakeProfileState({ data: me })
+      s.shop = { ...s.shop, openItem }
+    })
+    act(() => {
+      openPassport('0xme')
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
+    await userEvent.type(screen.getByLabelText('About me'), '!')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Shop' }))
+    expect(await screen.findByText('Discard changes?')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(openItem).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('About me')).toBeTruthy()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Shop' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+    expect(openItem).toHaveBeenCalledWith(urn)
+    expect(screen.queryByLabelText('About me')).toBeNull()
+    // the close went through without asking a second time
+    expect(screen.queryByText('Discard changes?')).toBeNull()
+  })
+
   it('closes the whole passport on Discard', async () => {
     await openSelfPassport()
     await act(async () => closeTopPopup())

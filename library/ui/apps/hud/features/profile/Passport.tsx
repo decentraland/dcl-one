@@ -3,7 +3,7 @@
 // openPassport() (from the profile card's "View Passport" and the sidebar's own profile), so it lives
 // in the HUD-wide popup layer and reads the session via useSession() like the profile card.
 import { offersInvite, useInviteToCommunityItems } from '../communities/InviteToCommunity'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { openPopup, showConfirm } from '../../design'
 import { useSession } from '../session/SessionContext'
 import { requestPassport, useProfile } from '../session/profileStore'
@@ -44,6 +44,34 @@ export function Passport({
   const session = useSession()
   const { requestOwnedNames } = session.profile
   const openShopItem = session.shop.openItem
+  // Unsaved edits, as the passport reports them: SHOP asks before it throws them away, as a close does.
+  const dirty = useRef(false)
+  const reportDirty = useCallback(
+    (d: boolean) => {
+      dirty.current = d
+      onDirtyChange?.(d)
+    },
+    [onDirtyChange]
+  )
+  // The Shop replaces the passport: only once the passport goes, which unsaved edits make it ask first.
+  const shopItem = (urn: string): void => {
+    if (openShopItem == null) return
+    const go = (): void => {
+      onClose()
+      openShopItem(urn)
+    }
+    if (!dirty.current) {
+      go()
+      return
+    }
+    void confirmDiscardEdits().then((discard) => {
+      if (!discard) return
+      if (discarded != null) discarded.current = true
+      // nothing is left to lose, so the close it asks for goes through at once
+      reportDirty(false)
+      go()
+    })
+  }
   // Fetch the rich profile (badges/about) on open; render identity-only until it lands.
   useEffect(() => {
     requestPassport(userId)
@@ -124,17 +152,9 @@ export function Passport({
       avatar={look != null ? (slot) => <PassportAvatar look={look} name={avatarName} {...slot} /> : undefined}
       avatarPending={!read && !waited}
       onPlayEmote={look != null ? playPassportEmote : undefined}
-      onShopItem={
-        openShopItem != null
-          ? (urn) => {
-              // the Shop replaces the passport
-              onClose()
-              openShopItem(urn)
-            }
-          : undefined
-      }
+      onShopItem={openShopItem != null ? shopItem : undefined}
       initialTab={initialTab}
-      onDirtyChange={onDirtyChange}
+      onDirtyChange={reportDirty}
       editing={
         isSelf && session.profile.data != null
           ? {
@@ -199,6 +219,15 @@ export function Passport({
   )
 }
 
+/** Asks before unsaved profile edits are thrown away: true when the player picks Discard. */
+const confirmDiscardEdits = (): Promise<boolean> =>
+  showConfirm({
+    title: 'Discard changes?',
+    body: 'Your edits to this profile will be lost.',
+    confirmLabel: 'Discard',
+    cancelLabel: 'Keep editing'
+  })
+
 /** Open a user's full-screen passport as a popup, on `tab` when given. */
 export function openPassport(userId: string, tab?: PassportTab): () => void {
   // Unsaved edits, kept current by the passport. A stray click on the scrim is refused outright;
@@ -226,12 +255,7 @@ export function openPassport(userId: string, tab?: PassportTab): () => void {
       // was; only an edit in progress opens the dialog.
       confirmClose: () =>
         !dirty.current ||
-        showConfirm({
-          title: 'Discard changes?',
-          body: 'Your edits to this profile will be lost.',
-          confirmLabel: 'Discard',
-          cancelLabel: 'Keep editing'
-        }).then((ok) => {
+        confirmDiscardEdits().then((ok) => {
           if (ok) discarded.current = true
           return ok
         })

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import * as hudDesign from '@hud/design'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -1506,11 +1507,21 @@ describe('in-world shop opened on an item', () => {
     expect(props.preview).not.toHaveBeenCalledWith([BODY, 'urn:jeans', ARMOR_URN])
   })
 
-  it('stays on its home for an item the catalogue does not list', async () => {
+  it('stays on its home for an item the catalogue does not list, and says so', async () => {
+    const notice = vi.spyOn(hudDesign, 'showToast')
     serve({ byIds: [], trending: [] })
     const { props } = renderShop({ shop: asked(ARMOR_URN) })
-    await new Promise((r) => setTimeout(r, 150))
+    await waitFor(() => expect(notice).toHaveBeenCalledWith("This item couldn't be found in the Shop.", { tone: 'error' }))
     expect(screen.queryByRole('complementary')).toBeNull()
+    expect(props.preview).not.toHaveBeenCalled()
+  })
+
+  it('opens a wearable without the try-on when the look never comes', async () => {
+    serve({ byIds: [catalogueRow()], trending: [] })
+    const { props } = renderShop({ shop: asked(ARMOR_URN), equipped: [] })
+    await new Promise((r) => setTimeout(r, 1000))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
     expect(props.preview).not.toHaveBeenCalled()
   })
 

@@ -154,6 +154,9 @@ async function openWebShop(
   if (go && (!beforeLeaving || await beforeLeaving())) window.open(url, '_blank', 'noopener')
 }
 
+/** How long an item asked for waits for the look to try it on before its panel opens without the try-on. */
+const ASKED_LOOK_WAIT_MS = 3000
+
 export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false }: InWorldShopProps): React.JSX.Element | null {
   // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
@@ -165,7 +168,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   searchNow.current = filters.search
   const [draft, setDraft] = useState('')
   // A search the player types: an item asked for and not opened yet is no longer wanted, so a late answer never opens
-  // it over the results (the box's first, empty run opens nothing and keeps the ask).
+  // it over the results. Only the field's own edits come here; the debounce below sets the draft itself.
   const typeSearch = (text: string): void => {
     setDraft(text)
     setAskedUrn(null)
@@ -619,9 +622,20 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (askedUrn == null || !shop.open) return
     if (askedFailed || askedItem === null) {
       setAskedUrn(null)
+      // the button that asked for it was a link to its page before: say why nothing opened
+      showToast("This item couldn't be found in the Shop.", { tone: 'error' })
       return
     }
-    if (askedItem == null || (askedItem.category !== 'emote' && !askedLookKnown) || selectLatest.current == null) return
+    if (askedItem == null || selectLatest.current == null) return
+    if (askedItem.category !== 'emote' && !askedLookKnown) {
+      // The look may never come (a passport opened before the player is ready): past a wait, the panel opens without
+      // the try-on, as a pick does; a look that comes first cancels this and tries the item on.
+      const timer = setTimeout(() => {
+        setAskedUrn(null)
+        selectLatest.current?.(askedItem)
+      }, ASKED_LOOK_WAIT_MS)
+      return () => clearTimeout(timer)
+    }
     setAskedUrn(null)
     selectLatest.current(askedItem)
   }, [askedUrn, askedItem, askedFailed, askedLookKnown, shop.open])
