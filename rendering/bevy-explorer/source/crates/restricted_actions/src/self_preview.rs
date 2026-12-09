@@ -77,11 +77,11 @@ pub fn from_launch(
 /// A `urn:` value whose segments hold only URN-safe characters, so it can reach a catalyst query
 /// as given. The collection parsers take any other value as an id of an unknown source.
 fn safe_urn(value: &str) -> bool {
-    let mut segments = value.split(':');
-    segments
-        .next()
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("urn"))
-        && segments.all(|segment| {
+    let Some((scheme, rest)) = value.split_once(':') else {
+        return false;
+    };
+    scheme.eq_ignore_ascii_case("urn")
+        && rest.split(':').all(|segment| {
             !segment.is_empty()
                 && segment
                     .chars()
@@ -236,16 +236,17 @@ mod tests {
         let (preview, warnings) = from_launch(
             None,
             Some("urn:decentraland:off-chain:base-avatars:eyebrows_00&x=1,urn:decentraland:matic:collections-v2:0xabc:0#frag"),
-            Some("garbage,urn:decentraland:off-chain:base-emotes:wave"),
+            Some("garbage,urn,urn:decentraland:off-chain:base-emotes:wave"),
         );
         assert!(preview.wearables.is_empty());
         assert_eq!(
             preview.emotes,
             ["urn:decentraland:off-chain:base-emotes:wave"]
         );
-        assert_eq!(preview.skipped.len(), 3);
-        assert_eq!(warnings.len(), 3);
+        assert_eq!(preview.skipped.len(), 4);
+        assert_eq!(warnings.len(), 4);
         assert!(preview.skipped.contains(&"garbage".to_owned()));
+        assert!(preview.skipped.contains(&"urn".to_owned()));
     }
 
     #[test]

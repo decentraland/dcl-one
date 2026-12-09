@@ -481,8 +481,8 @@ shows them and stops or restarts them (`bridge-scene/src/domains/portables.ts`).
 
 ## Self preview
 
-A session launched with `selfPreviewWearables`, `selfPreviewEmotes` or
-`selfPreviewBuilderCollections` shows items the account does not own and saves nothing
+A session launched with `selfPreviewWearables` or `selfPreviewEmotes` shows items the account
+does not own and saves nothing; `selfPreviewBuilderCollections` alone starts no session
 ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)). The engine answers the session
 (`getSelfPreview`); the bridge sends it as `selfPreview` on hello and on `getSelfPreview`
 (`bridge-scene/src/domains/selfPreview.ts`). Expectations:
