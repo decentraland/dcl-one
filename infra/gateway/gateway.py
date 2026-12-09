@@ -260,6 +260,22 @@ APEX_API_ROOTS = """
 """.split()
 
 
+# nginx's `combined` format plus how long the request took and how long the upstream took to answer
+# (`-` when none was asked, a comma-separated list after a retry). `combined` has no timing, so a
+# slow path could only be found by timing requests by hand. The scene storage server keeps the
+# same columns without the request headers and with the connection's own address, the only client
+# variables its configuration may name.
+def access_log(client, referer, agent):
+    return f"""    log_format timed '{client} - $remote_user [$time_local] "$request" $status $body_bytes_sent '
+                     '"{referer}" "{agent}" $request_time $upstream_response_time';
+    access_log /dev/stdout timed;
+"""
+
+
+ACCESS_LOG = access_log("$remote_addr", "$http_referer", "$http_user_agent")
+STORAGE_ACCESS_LOG = access_log("$realip_remote_addr", "-", "-")
+
+
 def render(table, cfg, mime):
     if cfg.get("mode") == SCENE_STORAGE_MODE:
         return render_scene_storage(cfg, mime)
@@ -569,8 +585,7 @@ events {{ worker_connections 1024; }}
 http {{
     include {mime};
     server_tokens off;
-    access_log /dev/stdout;
-    client_body_temp_path /tmp/gateway/client;
+{ACCESS_LOG}    client_body_temp_path /tmp/gateway/client;
     proxy_temp_path /tmp/gateway/proxy;
     fastcgi_temp_path /tmp/gateway/fastcgi;
     uwsgi_temp_path /tmp/gateway/uwsgi;
@@ -787,8 +802,7 @@ events {{ worker_connections 1024; }}
 http {{
     include {mime};
     server_tokens off;
-    access_log /dev/stdout;
-    client_body_temp_path /tmp/gateway/client;
+{STORAGE_ACCESS_LOG}    client_body_temp_path /tmp/gateway/client;
     proxy_temp_path /tmp/gateway/proxy;
     fastcgi_temp_path /tmp/gateway/fastcgi;
     uwsgi_temp_path /tmp/gateway/uwsgi;
