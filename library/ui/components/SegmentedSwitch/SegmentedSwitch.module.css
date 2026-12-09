@@ -1,5 +1,15 @@
+/* The selected pill's position, in options: registered so it transitions while the pill's size and offset are
+   recomputed from the group's live width, so a resize or a label change moves it at once and only a new
+   selection slides it. A browser without @property moves it without the slide. */
+@property --ss-index {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
 @layer dcl.components {
   .root {
+    position: relative;
     --ss-height: 48px;
     --ss-pad: var(--dcl-space-4);
     --ss-option-pad: var(--dcl-space-16);
@@ -8,6 +18,9 @@
     --ss-line: 1.5;
     display: inline-grid;
     grid-auto-columns: 1fr;
+    /* Never narrower than its content: squeezed, 1fr columns would size to their labels and the pill would not
+       cover its option. */
+    min-width: max-content;
     grid-auto-flow: column;
     gap: var(--ss-pad);
     box-sizing: border-box;
@@ -89,7 +102,22 @@
     opacity: 0.4;
   }
 
+  /* The grid's columns are equal (1fr) and the gap equals the padding, so the pill's box is computed, never
+     measured: it is right on first paint, on the server and in either direction (inset-inline-start). */
+  .indicator {
+    --ss-column: calc((100% - 2 * var(--ss-pad) - (var(--ss-count) - 1) * var(--ss-pad)) / var(--ss-count));
+    position: absolute;
+    inset-block: var(--ss-pad);
+    inset-inline-start: calc(var(--ss-pad) + var(--ss-index) * (var(--ss-column) + var(--ss-pad)));
+    width: var(--ss-column);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-neutrals-white);
+    pointer-events: none;
+    transition: --ss-index 200ms ease-out;
+  }
+
   .option {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -107,6 +135,7 @@
     line-height: var(--ss-line);
     white-space: nowrap;
     cursor: pointer;
+    transition: color 200ms ease-out;
   }
 
   .root[data-size='xxs'] .option {
@@ -114,7 +143,6 @@
   }
 
   .option[aria-checked='true'] {
-    background: var(--dcl-neutrals-white);
     color: var(--dcl-neutrals-shadow);
   }
 
@@ -149,10 +177,23 @@
     height: 100%;
   }
 
+  @media (prefers-reduced-motion: reduce) {
+    .indicator,
+    .option {
+      transition: none;
+    }
+  }
+
   @media (forced-colors: active) {
-    .option[aria-checked='true'] {
+    /* HighlightText switches with the selection, so the Highlight pill moves at once to stay under it. */
+    .indicator {
       forced-color-adjust: none;
       background: Highlight;
+      transition: none;
+    }
+
+    .option[aria-checked='true'] {
+      forced-color-adjust: none;
       color: HighlightText;
     }
 

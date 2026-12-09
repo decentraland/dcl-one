@@ -61,6 +61,7 @@ export type {
 export * from './components/CommunityCard/CommunityCard'
 export * from './components/CopyFeedback/CopyFeedback'
 export * from './components/EventCard/EventCard'
+export * from './components/ButtonDownload/ButtonDownload'
 export * from './components/JumpInCTA/JumpInCTA'
 export * from './components/NavCreditsBalance/NavCreditsBalance'
 export * from './components/NavMenuItem/NavMenuItem'

@@ -1,6 +1,7 @@
-/* Figma `banner` (3806:90068): a black-20 row with radius/lg, 16px in on the left and 8px elsewhere, 12px apart;
- * a 32px white-10 chip holding the 16px MANA mark; body/sm text, its first sentence semibold in text/primary and the
- * rest in text/secondary-on-brand; a secondary md Buy MANA button with the 20px MANA mark. */
+/* Figma `mana-notice` (Design System | Web 3742:474): a black-20 row with radius/lg, 16px in on the left and 8px
+ * elsewhere, 12px apart; a 32px white-10 chip holding the 16px MANA mark (state=default) or the 16px spinner
+ * (state=processing); body/sm text, its first sentence semibold in text/primary and the rest in
+ * text/secondary-on-brand; a secondary md button (Buy MANA with the 20px MANA mark, or View status). */
 .root {
   display: flex;
   align-items: center;
@@ -36,7 +37,7 @@
   font-weight: 600;
 }
 
-.buy {
+.action {
   flex: none;
 }
 
@@ -51,7 +52,7 @@
     flex-basis: calc(100% - 32px - var(--dcl-space-12));
   }
 
-  .buy {
+  .action {
     flex-basis: 100%;
   }
 }

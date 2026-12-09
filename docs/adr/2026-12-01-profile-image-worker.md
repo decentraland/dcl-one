@@ -68,6 +68,24 @@ event bus and no separate service for social events.
   colours): that entity's pictures are stored for this one. A wearable counts by its URN,
   not its content, so one redeployed under the same URN keeps the pictures drawn with its
   old content until the picture budget drops them.
+- **With an origin, only the profiles deployed here are drawn.** A node with
+  `PROFILE_IMAGES_ORIGIN_URL` mirrors a network whose pictures that origin draws. Before it
+  draws, and before it reuses another entity's pictures, the worker asks the sync sources,
+  the peers sync and the read-through read (the DAO catalyst list when sync reads one, in
+  place of `SYNC_SOURCE`, which the read-through still reads), for the entity file
+  (`GET {source}/contents/{entity}`, with sync's client); a source holds the profile when it
+  answers with that file, whose hash is the entity id. A profile a source holds closes
+  `skipped` (counted as `origin` in
+  `profile_images_jobs_total`), and `/profile-images` serves the origin's picture, or none
+  while the origin has none. A profile no source holds is drawn once one source answered 404
+  and the others had 2 s more to start a 2xx (one that has started finishes within its own
+  limit), so a source that is down or stalls does not hold back the profiles deployed here; when none answers,
+  the job goes back uncounted, as after a failed download. Without an origin, or on a node that
+  takes no profile from `SYNC_SOURCE` (neither sync nor the read-through on, or no peer named),
+  every profile is drawn. A claim asks only about profiles the checks that need no source
+  left open, four at a time, each of every source at once, and waits 25 s at most, inside its
+  lease; a profile not asked by then goes back
+  uncounted, to the next claim (metric outcome `not_asked`).
 - **A failure costs the avatar, not the batch.** The renderer writes nothing for a run that
   holds an avatar it refuses, and nothing when it crashes. Each entry of such a shared run
   runs again alone, uncounted. Alone, a job is retried after 60 s, then 120 s, and ends
@@ -107,7 +125,17 @@ event bus and no separate service for social events.
   share of a real sync flush is not measured.
 - Where a worker runs, a sync writes a job for every profile entity it stores, replaced
   ones included; the worker closes those `superseded` without a render, and `serve`'s hourly
-  retention pass drops them a day later.
+  retention pass drops them a day later. With an origin, each current one costs the worker
+  a request to each sync source (about 3.6 KB each) instead of a render. While a
+  source is down, a profile only it holds yet (the others behind it) is drawn here, and its
+  stored pictures then win over the origin's. While no source answers, the profiles deployed
+  here go back as after a failed download (counted as `unsure` in
+  `profile_images_jobs_total`); after about two hours of that their runs count, and they can
+  end `failed` until a reader's request reopens them. A peer that kept a copy of this node's
+  profiles (by syncing from it or proxying it) would hold them too, and they would get no
+  picture; sync's peers take nothing from a mirror.
+  A reader reopening a job left to the origin costs no request: the worker remembers what
+  the sources hold, until the set of sources changes.
 - A database no worker serves collects no jobs; a reader's request still queues one. After
   a worker stops, deployments keep queuing for seven days and their jobs are dropped seven
   days after that.
