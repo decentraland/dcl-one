@@ -837,10 +837,15 @@ fn enter_boot_world(
     boot.asked = true;
 }
 
-/// Whether realm changes wait for the held boot world: its own realm is still resolving, or there
-/// is no identity yet to check a world's access with.
-fn boot_entry_waits(boot: bool, realm: &CurrentRealm, signed_in: bool) -> bool {
-    boot && (realm.about_url.is_empty() || !signed_in)
+/// Whether realm changes wait for the held boot world's own realm, still resolving.
+fn boot_entry_waits(boot: bool, realm: &CurrentRealm) -> bool {
+    boot && realm.about_url.is_empty()
+}
+
+/// Whether a world asked for while held waits for an identity to check its access with. A server
+/// never checks one.
+fn held_world_waits(held: bool, asks_world: bool, signed_in: bool, server: bool) -> bool {
+    held && asks_world && !signed_in && !server
 }
 
 /// What the latest realm change's failure, into `world` when it was a world, leads to. While the
@@ -1114,13 +1119,19 @@ pub fn change_realm(
     }
 
     // A change asked while the held boot world's realm still resolves waits for it: the boot's
-    // own `set_realm` publishes when it ends, and would replace a change that landed first. It
-    // waits for an identity too: without one a world's access goes unchecked.
+    // own `set_realm` publishes when it ends, and would replace a change that landed first. A
+    // world asked for while any hold stands waits for an identity: without one its access would
+    // go unchecked, and entering it would release the hold.
     deferred.extend(change_realm_requests.read().cloned());
     let signed_in = wallet
         .as_deref()
         .is_some_and(|wallet| wallet.address().is_some());
-    if boot_entry_waits(boot.is_some(), &current_realm, signed_in) {
+    let asks_world = deferred
+        .iter()
+        .any(|change| world_access::world_name(&map_realm_name(&change.new_realm)).is_some());
+    if boot_entry_waits(boot.is_some(), &current_realm)
+        || held_world_waits(world_hold.is_some(), asks_world, signed_in, server_mode())
+    {
         return;
     }
     let requests = std::mem::take(&mut *deferred);
@@ -3107,7 +3118,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_change_asked_while_the_held_boot_world_resolves_or_has_no_identity_waits() {
+    fn a_change_asked_while_the_held_boot_world_resolves_waits_for_it() {
         use super::*;
 
         let (mut app, _) = realm_change_test_app();
@@ -3139,12 +3150,17 @@ mod tests {
         app.world_mut().resource_mut::<CurrentRealm>().about_url =
             "https://worlds.example/world/boot.dcl.eth/about".to_owned();
         app.update();
-        assert_eq!(requested(&mut app), 0, "held without an identity to check");
-        let mut wallet = Wallet::default();
-        wallet.finalize_as_guest_with_seed([7; 32]);
-        app.insert_resource(wallet);
-        app.update();
-        assert_eq!(requested(&mut app), 1, "asked once resolved and signed in");
+        assert_eq!(requested(&mut app), 1, "asked once it has resolved");
+    }
+
+    #[test]
+    fn a_world_asked_for_while_held_waits_for_an_identity() {
+        use super::*;
+        assert!(held_world_waits(true, true, false, false));
+        assert!(!held_world_waits(true, true, true, false), "signed in");
+        assert!(!held_world_waits(true, false, false, false), "not a world");
+        assert!(!held_world_waits(false, true, false, false), "not held");
+        assert!(!held_world_waits(true, true, false, true), "a server");
     }
 
     /// An `IpfsIo` caching under a fresh folder, and that folder.
