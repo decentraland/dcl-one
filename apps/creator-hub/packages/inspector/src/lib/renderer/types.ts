@@ -516,6 +516,10 @@ export type ToolPreviewMesh = {
      */
     texturePath?: string;
     roughness?: number;
+    /** Linear RGBA multiplied with `color`: the part's material colour, as a glTF base colour. */
+    color?: [number, number, number, number];
+    /** Drawn from below as well. */
+    doubleSided?: boolean;
   }>;
   /**
    * `lit`: a rough PBR surface lit by the scene, as a glTF model with the same material

@@ -428,6 +428,8 @@ export interface EditorMeshData {
     indices: Uint32Array;
     doubleSided?: boolean;
     roughness?: number;
+    /** Linear RGBA multiplied with `color`, as a glTF material's base colour factor. */
+    color?: [number, number, number, number];
     /** A file of the scene, drawn repeating. */
     texture?: string;
   }>;
@@ -483,7 +485,8 @@ export function encodeEditorMeshPut(mesh: EditorMeshData): Uint8Array {
   let size = 64 + vertices * 4 * (3 + (mesh.normals ? 3 : 0) + (mesh.colors ? 4 : 0));
   size += mesh.uvs ? vertices * 8 : 0;
   mesh.parts.forEach((part, i) => {
-    size += 12 + textures[i].length + pad4(textures[i].length) + part.indices.length * 4;
+    size += 12 + (part.color ? 16 : 0) + textures[i].length + pad4(textures[i].length);
+    size += part.indices.length * 4;
   });
   if (size > EDITOR_MESH_MAX_PAYLOAD_BYTES) {
     throw new Error(`${size} bytes; at most ${EDITOR_MESH_MAX_PAYLOAD_BYTES}`);
@@ -523,10 +526,14 @@ export function encodeEditorMeshPut(mesh: EditorMeshData): Uint8Array {
   floats(mesh.uvs);
   mesh.parts.forEach((part, i) => {
     view.setUint32(at, part.indices.length, true);
-    bytes[at + 4] = part.doubleSided ? 1 : 0;
+    bytes[at + 4] = (part.doubleSided ? 1 : 0) | (part.color ? 2 : 0);
     view.setUint16(at + 6, textures[i].length, true);
     view.setFloat32(at + 8, part.roughness ?? 1, true);
     at += 12;
+    for (const v of part.color ?? []) {
+      view.setFloat32(at, v, true);
+      at += 4;
+    }
     bytes.set(textures[i], at);
     at += textures[i].length + pad4(textures[i].length);
     for (let k = 0; k < part.indices.length; k++, at += 4) {

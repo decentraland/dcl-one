@@ -22,7 +22,7 @@ import { raycastTerrain } from './ray';
 import { perfMeasure, perfNow } from './perf';
 import { VISIBLE_LIFT, chunkOrigin } from './mesh';
 import type { ChunkMesh } from './mesh';
-import { bakeChunk, bakeField } from './bake';
+import { bakeChunk, bakeField, chunkPreviewMesh } from './bake';
 import type { EngineBake, EngineReply, EngineRequest, PreviewChunk } from './engine';
 import { fieldData, parcelPatch } from './engine';
 import { startTerrainEngine } from './engine-client';
@@ -1603,18 +1603,10 @@ export async function startTerrainSession(
     for (const { parcel, ground, parts, triangles } of drawn) {
       const key = parcelKey(parcel);
       chunkTriangles.set(key, triangles);
-      ctx.surface.setPreviewMesh(`terrain:${key}`, {
-        ...ground,
-        positions: inScene(ground, chunkOrigin(field, parcel)),
-        color: [1, 1, 1, 1],
-        shading: 'lit',
-        parts: parts.map(part => ({
-          indices: part.indices,
-          texture: layerUrls[part.layer] || undefined,
-          texturePath: settings.layers[part.layer]?.texture,
-          roughness: settings.layers[part.layer]?.roughness,
-        })),
-      });
+      ctx.surface.setPreviewMesh(
+        `terrain:${key}`,
+        chunkPreviewMesh(ground, parts, settings, chunkOrigin(field, parcel), layerUrls),
+      );
       if (!previewed.has(key)) {
         previewed.set(key, parcel);
         const entity = chunks.get(key)?.entity;

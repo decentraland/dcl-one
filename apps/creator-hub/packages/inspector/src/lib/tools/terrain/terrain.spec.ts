@@ -13,7 +13,7 @@ import { raycastTerrain } from './ray';
 import { VISIBLE_LIFT, buildChunkGeometry, chunkOrigin } from './mesh';
 import type { ChunkMesh } from './mesh';
 import { contentHash, toGltfSpace } from './glb';
-import { bakeChunk } from './bake';
+import { bakeChunk, chunkGeometry, chunkPreviewMesh } from './bake';
 import type { TerrainSettings } from './codec';
 import {
   DEFAULT_SETTINGS as NEW_TERRAIN_SETTINGS,
@@ -387,6 +387,51 @@ describe('baked chunk', () => {
     expect(primitive.getAttribute('TEXCOORD_0')).not.toBeNull();
     expect(primitive.getMaterial()!.getRoughnessFactor()).toBe(1);
     expect(collider.listPrimitives()[0].getAttribute('COLOR_0')).toBeNull();
+  });
+
+  it('draws the live preview with the UVs, colours and materials of the baked chunk', async () => {
+    const settings: TerrainSettings = {
+      ...DEFAULT_SETTINGS,
+      layers: DEFAULT_SETTINGS.layers.map((layer, i) =>
+        i === 1 ? { ...layer, color: [0.55, 0.5, 0.45], roughness: 0.3 } : layer,
+      ),
+    };
+    const field = new TerrainField(twoByTwo);
+    applyBrush(field, { ...raise, radius: 6 }, { x: 8, z: 8 }, 1);
+    applyPaint(field, { x: 8, z: 8 }, 3, 1);
+    const parcel = twoByTwo.parcels[0];
+    const geometry = chunkGeometry(field, parcel, settings);
+    const urls = settings.layers.map((_, i) => `blob:layer-${i}`);
+    const preview = chunkPreviewMesh(
+      geometry.ground,
+      geometry.parts,
+      settings,
+      chunkOrigin(field, parcel),
+      urls,
+    );
+
+    const { document } = await readChunk(bakeChunk(field, parcel, settings).bytes);
+    const primitives = document.getRoot().listMeshes()[0].listPrimitives();
+    expect(primitives.length).toBe(preview.parts!.length);
+    expect(preview.parts!.some(part => part.color?.[0] === 0.55)).toBe(true);
+    const uvs = primitives[0].getAttribute('TEXCOORD_0')!.getArray()!;
+    expect(Array.from(preview.uvs!)).toEqual(Array.from(uvs));
+    const colors = primitives[0].getAttribute('COLOR_0')!.getArray()!;
+    expect(preview.colors!.length).toBe(colors.length);
+    preview.colors!.forEach((c, i) =>
+      expect(Math.abs(c - colors[i] / 255)).toBeLessThan(0.5 / 255),
+    );
+    expect(preview.color).toEqual([1, 1, 1, 1]);
+    expect(preview.shading).toBe('lit');
+    primitives.forEach((primitive, i) => {
+      const part = preview.parts![i];
+      const material = primitive.getMaterial()!;
+      expect(part.color).toEqual(material.getBaseColorFactor());
+      expect(part.roughness).toBe(material.getRoughnessFactor());
+      expect(!!part.doubleSided).toBe(material.getDoubleSided());
+      expect(!!part.texturePath).toBe(material.getBaseColorTexture() !== null);
+      expect(part.indices.length).toBe(primitive.getIndices()!.getCount());
+    });
   });
 
   it('bakes the same model before and after its heights go through a file', () => {

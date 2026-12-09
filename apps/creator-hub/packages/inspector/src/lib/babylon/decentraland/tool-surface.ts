@@ -158,13 +158,14 @@ export function createBabylonToolSurface(
   type Part = NonNullable<ToolPreviewMesh['parts']>[number];
 
   const newMaterial = (name: string, preview: ToolPreviewMesh, part: Part) => {
-    const { color } = preview;
+    const tint = part.color ?? [1, 1, 1, 1];
+    const color = preview.color.map((c, i) => c * tint[i]);
     const url = part.texture;
     if (preview.shading === 'lit') {
       // What the glTF loader makes of the baked model's material, so the two match.
       const material = new BABYLON.PBRMaterial(name, scene);
       material.metallic = 0;
-      material.roughness = 1;
+      material.roughness = part.roughness ?? 1;
       // Preview triangles wind counter-clockwise seen from above; left-handed Babylon would cull those tops.
       material.backFaceCulling = false;
       material.albedoColor = new BABYLON.Color3(color[0], color[1], color[2]);
@@ -214,7 +215,11 @@ export function createBabylonToolSurface(
     // Opaque: vertex alpha would turn on blending.
     mesh.hasVertexAlpha = false;
 
-    const key = JSON.stringify([preview.color, preview.shading, parts.map(p => p.texture ?? '')]);
+    const key = JSON.stringify([
+      preview.color,
+      preview.shading,
+      parts.map(p => [p.texture ?? '', p.color, p.roughness]),
+    ]);
     if (materialKeys.get(id) !== key) {
       disposeMaterial(mesh);
       materialKeys.set(id, key);

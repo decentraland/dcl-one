@@ -1,13 +1,43 @@
 import type { Entity } from '@dcl/ecs';
 
 import type { ToolPointerEvent } from '../types';
-import { createBevyToolSurface } from './tool-surface-bridge';
+import { encodeEditorMeshPut } from '@dcl/inspector-bevy-protocol';
+
+import { createBevyToolSurface, editorMeshOf } from './tool-surface-bridge';
 
 /**
  * Bevy's tool surface: the editor agent streams pointer rays and draws overlay lines
  * over the editor bus, the page's DOM supplies the buttons, and preview models and
  * hiding go through the forward bridge. Driven with a fake channel and event targets.
  */
+describe('editorMeshOf', () => {
+  it('should send each part its material colour after its roughness', () => {
+    const data = editorMeshOf({
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      indices: new Uint32Array([0, 1, 2]),
+      color: [1, 1, 1, 1],
+      shading: 'lit',
+      parts: [
+        {
+          indices: new Uint32Array([0, 1, 2]),
+          roughness: 0.3,
+          color: [0.55, 0.5, 0.45, 1],
+          doubleSided: true,
+        },
+      ],
+    });
+    const bytes = encodeEditorMeshPut(data);
+    const view = new DataView(bytes.buffer);
+    const part = 64 + 9 * 4;
+    expect(bytes[part + 4]).toBe(1 | 2);
+    expect(view.getFloat32(part + 8, true)).toBeCloseTo(0.3);
+    const color = [0, 1, 2, 3].map(i => view.getFloat32(part + 12 + i * 4, true));
+    color.forEach((c, i) => expect(c).toBeCloseTo([0.55, 0.5, 0.45, 1][i]));
+    expect(view.getUint32(part + 28, true)).toBe(0);
+    expect(bytes.length).toBe(part + 28 + 12);
+  });
+});
+
 describe('createBevyToolSurface', () => {
   let posted: any[];
   let onmessage: ((ev: { data: unknown }) => void) | null;

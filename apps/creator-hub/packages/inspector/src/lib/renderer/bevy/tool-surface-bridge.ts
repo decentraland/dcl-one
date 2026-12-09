@@ -70,6 +70,8 @@ export function editorMeshOf(mesh: ToolPreviewMesh): EditorMeshData {
         indices: part.indices,
         texture: part.texturePath,
         roughness: part.roughness ?? 1,
+        color: part.color,
+        doubleSided: part.doubleSided,
       }))
     : [{ indices: mesh.indices, roughness: 1 }];
   return {
