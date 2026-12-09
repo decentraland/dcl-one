@@ -1,0 +1,130 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ShopApiError } from "@shop/api/client";
+import type { TransakOrderStatus } from "@shop/checkout/lib/api";
+
+import { followOutcome, followTransakOrder, type FollowTransakOrderOptions } from "./followTransakOrder";
+
+const order = (status: string): TransakOrderStatus => ({ status });
+
+/** A follow whose reads answer, in turn, from `answers` (an Error is thrown); it records every callback. */
+function follow(answers: (TransakOrderStatus | Error)[], options: Partial<FollowTransakOrderOptions> = {}) {
+  const reads: string[] = [];
+  const events: string[] = [];
+  const stop = followTransakOrder({
+    orderId: "o-1",
+    until: Date.now() + 60_000,
+    pollMs: 1_000,
+    hint: () => null,
+    onRead: (read, outcome) => events.push(`read ${read.status} ${outcome}`),
+    onStop: (why) => events.push(`stop ${why}`),
+    read: async (id) => {
+      reads.push(id);
+      const answer = answers.shift() ?? order("PROCESSING");
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+    ...options,
+  });
+  return { reads, events, stop };
+}
+
+describe("followOutcome", () => {
+  it("reads the node's status, and ends an order still awaiting payment on the widget's failure or cancellation", () => {
+    expect(followOutcome("COMPLETED", null)).toBe("completed");
+    expect(followOutcome("PROCESSING", null)).toBe("pending");
+    expect(followOutcome("AWAITING_PAYMENT_FROM_USER", null)).toBe("pending");
+    expect(followOutcome("AWAITING_PAYMENT_FROM_USER", "failed")).toBe("failed");
+    expect(followOutcome(undefined, "cancelled")).toBe("cancelled");
+    // A paid order may still deliver, whatever the widget said.
+    expect(followOutcome("PROCESSING", "failed")).toBe("pending");
+    expect(followOutcome("COMPLETED", "failed")).toBe("completed");
+  });
+});
+
+describe("followTransakOrder", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads now and every pollMs until the order ends, then stops reading", async () => {
+    const { reads, events } = follow([order("PROCESSING"), order("PROCESSING"), order("COMPLETED")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(events).toEqual(["read PROCESSING pending", "read PROCESSING pending", "read COMPLETED completed"]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads).toHaveLength(3);
+  });
+
+  it("applies the hint it is given to each answer", async () => {
+    const { events } = follow([order("AWAITING_PAYMENT_FROM_USER")], { hint: () => "failed" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events).toEqual(["read AWAITING_PAYMENT_FROM_USER failed"]);
+  });
+
+  it("stops at `until`, which a resumed follow sets in the past or near: no restart of the window", async () => {
+    const { reads, events } = follow([], { until: Date.now() + 2_500 });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Reads at 0, 1 s and 2 s; a fourth at 3 s would pass `until`.
+    expect(reads).toHaveLength(3);
+    expect(events.at(-1)).toBe("stop window");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads).toHaveLength(3);
+  });
+
+  it("still makes its first read when `until` has passed, and stops after it unless it ended", async () => {
+    const late = follow([order("PROCESSING")], { until: Date.now() - 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(late.reads).toHaveLength(1);
+    expect(late.events).toEqual(["read PROCESSING pending", "stop window"]);
+
+    const done = follow([order("COMPLETED")], { until: Date.now() - 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done.events).toEqual(["read COMPLETED completed"]);
+  });
+
+  it("backs off after failed reads, and stops for good on a refusal", async () => {
+    const backoff = follow([new Error("offline"), new Error("offline"), order("COMPLETED")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(backoff.reads).toHaveLength(1);
+    // 2 polls after the first failure, 4 after the second.
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(backoff.reads).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(backoff.reads).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(backoff.events).toEqual(["read COMPLETED completed"]);
+
+    const refused = follow([new ShopApiError("forbidden", 403, "/shop-api/v1/transak/orders/o-1")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refused.events).toEqual(["stop refused"]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(refused.reads).toHaveLength(1);
+  });
+
+  it("calls nothing after it is stopped, even for a read already on its way", async () => {
+    let answer: (status: TransakOrderStatus) => void = () => undefined;
+    const events: string[] = [];
+    const stop = followTransakOrder({
+      orderId: "o-1",
+      until: Date.now() + 60_000,
+      pollMs: 1_000,
+      hint: () => null,
+      onRead: (read) => events.push(read.status),
+      onStop: (why) => events.push(why),
+      read: () => new Promise((resolve) => (answer = resolve)),
+    });
+    stop();
+    answer(order("COMPLETED"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(events).toEqual([]);
+  });
+});

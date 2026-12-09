@@ -16,8 +16,6 @@ import {
   TRANSAK_FOLLOW_MS,
   isTransakAwaitingPayment,
   readTransakMessage,
-  transakOrderReadRetry,
-  transakOutcome,
   type TransakNetwork,
   type TransakOrderEvent,
 } from "@shop/checkout/lib/transak";
@@ -25,6 +23,8 @@ import { shopChainEnvironment } from "@web-core/shop-chain-env";
 
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
+
+import { followTransakOrder, type TransakFollowHint } from "./followTransakOrder";
 
 /** How often an order on its way is read again. */
 export const ORDER_POLL_MS = 5_000;
@@ -44,7 +44,7 @@ type Phase =
       reason: string | null;
       network: TransakNetwork;
       /** What the widget's message said when it named the order: a failure or a cancellation, or null (success, a close). */
-      hint: "failed" | "cancelled" | null;
+      hint: TransakFollowHint;
     };
 
 /**
@@ -161,7 +161,7 @@ export default function BuyManaModal({
     if (!widgetUrl) return;
     const origin = new URL(widgetUrl).origin;
     const opened = widgetNetwork;
-    const follow = (order: TransakOrderEvent, hint: "failed" | "cancelled" | null = null) =>
+    const follow = (order: TransakOrderEvent, hint: TransakFollowHint = null) =>
       setPhase({ kind: "status", outcome: "pending", order, read: {}, reason: null, network: opened, hint });
     // The widget closed on an order it named: only the node knows whether it was paid (the widget may close before it
     // reports a payment), so one signed read decides. Waiting for payment is no purchase. Anything else, a read that
@@ -219,60 +219,28 @@ export default function BuyManaModal({
   });
   useEffect(() => {
     if (!following) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let failures = 0;
-    const until = Date.now() + followMs;
     const update = (change: (now: Extract<Phase, { kind: "status" }>) => Phase) =>
       setPhase((now) => (now.kind === "status" && now.order?.id === following ? change(now) : now));
-    const read = async () => {
-      let delay = pollMs;
-      try {
-        const order = await fetchTransakOrder(following, sitesShopClient());
-        if (stopped) return;
-        failures = 0;
-        // The widget said the payment failed or was cancelled, and the node's order still awaits a payment: nothing was
-        // paid, so the order ends as the widget said, with another try. (The same read after a close means no purchase.)
-        // Any other status is followed as usual: a failure message with a PROCESSING read may still deliver.
-        const hint = phaseRef.current.kind === "status" ? phaseRef.current.hint : null;
-        const status = transakOutcome(order.status);
-        const outcome = status === "pending" && hint && isTransakAwaitingPayment(order.status) ? hint : status;
+    return followTransakOrder({
+      orderId: following,
+      until: Date.now() + followMs,
+      pollMs,
+      hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null),
+      onRead: (order, outcome) => {
         update((now) => ({
           ...now,
           read: mergeRead(now.read, order),
           ...(outcome === "pending" ? null : { outcome, reason: order.errorMessage ?? null }),
         }));
-        if (outcome !== "pending") {
-          if (outcome === "completed" && queryClient) {
-            const now = phaseRef.current;
-            const opened = now.kind === "status" ? now.network : network;
-            const known = now.kind === "status" ? mergeRead(now.read, order) : mergeRead({}, order);
-            invalidateAfterManaDelivered(queryClient, account, deliveredNetwork(known, now.kind === "status" ? now.order : null, opened));
-          }
-          return;
+        if (outcome === "completed" && queryClient) {
+          const now = phaseRef.current;
+          const opened = now.kind === "status" ? now.network : network;
+          const known = now.kind === "status" ? mergeRead(now.read, order) : mergeRead({}, order);
+          invalidateAfterManaDelivered(queryClient, account, deliveredNetwork(known, now.kind === "status" ? now.order : null, opened));
         }
-      } catch (error) {
-        if (stopped) return;
-        failures += 1;
-        const next = transakOrderReadRetry(isShopApiError(error) ? error.status : null, failures, pollMs);
-        if (next.kind === "stop") {
-          update((now) => ({ ...now, outcome: "untracked" }));
-          return;
-        }
-        delay = next.delayMs;
-      }
-      if (stopped) return;
-      if (Date.now() + delay > until) {
-        update((now) => ({ ...now, outcome: "untracked" }));
-        return;
-      }
-      timer = setTimeout(() => void read(), delay);
-    };
-    void read();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
+      },
+      onStop: () => update((now) => ({ ...now, outcome: "untracked" })),
+    });
   }, [following, account, network, queryClient, pollMs, followMs]);
 
   // Another try after an order that ended without MANA: back to the introduction.

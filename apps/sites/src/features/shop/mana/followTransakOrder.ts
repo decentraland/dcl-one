@@ -1,0 +1,89 @@
+// Following one Transak order to its end with the node's signed read: the Buy MANA dialog follows the order it opened,
+// and the pending notice follows it after the dialog closed. Both read the same way, end on the same outcomes and stop
+// at the same time, so the loop and its rules live here once.
+
+import type { ShopBuyManaOutcome } from "@dcl/one-ui";
+import { isShopApiError } from "@shop/api/client";
+import { fetchTransakOrder, type TransakOrderStatus } from "@shop/checkout/lib/api";
+import { isTransakAwaitingPayment, transakOrderReadRetry, transakOutcome } from "@shop/checkout/lib/transak";
+
+import { sitesShopClient } from "@/data/lib/auth/shop-client";
+
+/** What the widget's message said when it named the order: a failure or a cancellation, or null (success, a close). */
+export type TransakFollowHint = "failed" | "cancelled" | null;
+
+/**
+ * The outcome one node read means. The widget said the payment failed or was cancelled, and the node's order still
+ * awaits a payment: nothing was paid, so the order ends as the widget said, with another try. Any other status is read
+ * as usual: a failure message with a PROCESSING read may still deliver.
+ */
+export function followOutcome(status: string | null | undefined, hint: TransakFollowHint): ShopBuyManaOutcome {
+  const outcome = transakOutcome(status);
+  return outcome === "pending" && hint && isTransakAwaitingPayment(status) ? hint : outcome;
+}
+
+export type FollowTransakOrderOptions = {
+  orderId: string;
+  /** When the follow gives up (epoch ms). The first read is made even past it; no read is scheduled past it. */
+  until: number;
+  /** The wait between two reads that answered. */
+  pollMs: number;
+  /** The widget's hint for this order, read at each answer. */
+  hint: () => TransakFollowHint;
+  /** Each read that answered, with what it means. The follow ends after a read whose outcome isn't `pending`. */
+  onRead: (order: TransakOrderStatus, outcome: ShopBuyManaOutcome) => void;
+  /** The follow stopped without an end: the node refused the read for good, or `until` came. */
+  onStop: (why: "refused" | "window") => void;
+  /** The signed order read (tests replace it). */
+  read?: (orderId: string) => Promise<TransakOrderStatus>;
+};
+
+/**
+ * Reads the order now, then again every `pollMs` until it ends, the node refuses to read it, or `until` passes. A read
+ * that fails is tried again after a backoff (`transakOrderReadRetry`). Returns the function that stops it; after a stop
+ * no callback runs.
+ */
+export function followTransakOrder({
+  orderId,
+  until,
+  pollMs,
+  hint,
+  onRead,
+  onStop,
+  read = (id) => fetchTransakOrder(id, sitesShopClient()),
+}: FollowTransakOrderOptions): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0;
+  const next = async () => {
+    let delay = pollMs;
+    try {
+      const order = await read(orderId);
+      if (stopped) return;
+      failures = 0;
+      const outcome = followOutcome(order.status, hint());
+      onRead(order, outcome);
+      if (outcome !== "pending") return;
+    } catch (error) {
+      if (stopped) return;
+      failures += 1;
+      const retry = transakOrderReadRetry(isShopApiError(error) ? error.status : null, failures, pollMs);
+      if (retry.kind === "stop") {
+        onStop("refused");
+        return;
+      }
+      delay = retry.delayMs;
+    }
+    if (stopped) return;
+    if (Date.now() + delay > until) {
+      onStop("window");
+      return;
+    }
+    timer = setTimeout(() => void next(), delay);
+  };
+  void next();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
