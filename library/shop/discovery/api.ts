@@ -10,6 +10,7 @@ import type { SuggestionReason } from "@catalyst-api/market/SuggestionReason";
 import { type ShopClient } from "../api/shop";
 import { readFreshness, type IndexFreshness } from "./freshness";
 import { catalogRowsByIds, firstRowPerKey } from "./lib/catalogRows";
+import { itemIdFromUrn, itemUrn } from "../detail/lib/urn";
 import { catalogCategoryParams } from "./lib/categories";
 import { toCatalogItem, type CatalogItem, type CatalogNetwork, type ListingAcquisition, type ListingSource, type RawCollectionItem } from "./lib/catalogItem";
 import type { QueryParams } from "../api/client";
@@ -336,6 +337,19 @@ export async function fetchCatalogByIdsWithSales(ids: string[], opts: Opts): Pro
  */
 export async function fetchCatalogRowsByIdsWithSales(ids: string[], opts: Opts): Promise<CatalogItem[]> {
   return withRunningSales(await fetchCatalogRowsByIds(ids, opts), {}, opts, true);
+}
+
+/**
+ * The item an item urn names, as the catalogue lists it, with the sale its creator runs on its listing: the row of that
+ * urn's own network, contract and item ID (a contract address can name another item on another network), or null when the
+ * catalogue lists none.
+ */
+export async function fetchCatalogItemByUrn(urn: string, opts: Opts): Promise<CatalogItem | null> {
+  const id = itemIdFromUrn(urn);
+  if (id == null) return null;
+  const wanted = urn.toLowerCase();
+  const row = (await fetchCatalogRowsByIds([id], opts)).find((item) => itemUrn(item)?.toLowerCase() === wanted) ?? null;
+  return row == null ? null : ((await withRunningSales([row], {}, opts))[0] ?? row);
 }
 
 export type CatalogItemsFilters = {

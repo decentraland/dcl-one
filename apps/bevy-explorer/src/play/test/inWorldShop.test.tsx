@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import * as hudDesign from '@hud/design'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -1880,5 +1881,140 @@ describe('in-world shop', () => {
     const nav = screen.getAllByRole('navigation').find((n) => n.getAttribute('aria-label') !== 'Pages')!
     const labels = within(nav).getAllByRole('button').map((b) => b.textContent?.replace(/\s*\[.*\]$/, ''))
     expect(labels).toEqual(['Events', 'Places', 'Shop', 'Communities', 'Map', 'Backpack', 'Gallery', 'Settings'])
+  })
+})
+
+describe('in-world shop opened on an item', () => {
+  const MOONWALK_URN = `urn:decentraland:matic:collections-v2:${CONTRACT}:2`
+  const moonwalk = (): Record<string, unknown> => catalogueRow({ id: `${CONTRACT}-2`, itemId: '2', name: 'Moonwalk', category: 'emote', data: { emote: { category: 'dance' } } })
+  const asked = (urn: string) => ({ open: true, toggle: vi.fn(), item: { urn } })
+
+  it('opens on its home with the asked wearable’s panel beside it, tried on over the look', async () => {
+    serve({ byIds: [catalogueRow()], trending: [] })
+    const { props } = renderShop({ shop: asked(ARMOR_URN) })
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'All', selected: true })).toBeInTheDocument()
+    // the shirt it replaces comes off, the rest of the look stays
+    expect(props.preview).toHaveBeenLastCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
+  it('plays an asked emote on the avatar', async () => {
+    serve({ byIds: [moonwalk()], trending: [] })
+    const { props } = renderShop({ shop: asked(MOONWALK_URN) })
+    expect(await screen.findByRole('complementary', { name: 'Moonwalk' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(props.emote).toHaveBeenCalledWith(MOONWALK_URN)
+  })
+
+  it('waits for the look before it opens a wearable, so the try-on never dresses a bare avatar', async () => {
+    serve({ byIds: [catalogueRow()], trending: [] })
+    const shop = asked(ARMOR_URN)
+    const { props, rerender } = renderShop({ shop, equipped: [] })
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    rerender({ shop, equipped: LOOK as Wearable[] })
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(props.preview).toHaveBeenLastCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
+  it('drops an ask still waiting for the look when the Shop closes', async () => {
+    serve({ byIds: [catalogueRow()], trending: [] })
+    const shop = asked(ARMOR_URN)
+    const { props, rerender } = renderShop({ shop, equipped: [] })
+    await new Promise((r) => setTimeout(r, 100))
+    rerender({ shop: { open: false, toggle: vi.fn(), item: null }, equipped: LOOK as Wearable[] })
+    await new Promise((r) => setTimeout(r, 100))
+    // opened again from its own button: nothing asked, so nothing opens on its own
+    rerender({ shop: { open: true, toggle: vi.fn(), item: null }, equipped: LOOK as Wearable[] })
+    await new Promise((r) => setTimeout(r, 150))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
+  it("opens the asked urn's own network row when the contract names another item on Ethereum", async () => {
+    // the catalogue lists the Ethereum item at the same address and ID first
+    serve({ byIds: [catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 }), catalogueRow()], trending: [] })
+    renderShop({ shop: asked(ARMOR_URN) })
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Ethereum Armor' })).toBeNull()
+  })
+
+  it('stays on its home when the catalogue lists only the other network’s item', async () => {
+    serve({ byIds: [catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })], trending: [] })
+    const { props } = renderShop({ shop: asked(ARMOR_URN) })
+    await new Promise((r) => setTimeout(r, 150))
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(props.preview).not.toHaveBeenCalled()
+  })
+
+  it('gives up an ask still waiting for the look once the player goes elsewhere', async () => {
+    serve({ byIds: [catalogueRow()], trending: [], catalogue: [] })
+    const shop = asked(ARMOR_URN)
+    const { props, rerender } = renderShop({ shop, equipped: [] })
+    await new Promise((r) => setTimeout(r, 100))
+    await openTab('Emotes')
+    rerender({ shop, equipped: LOOK as Wearable[] })
+    await new Promise((r) => setTimeout(r, 150))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
+  it('gives up an ask still being read once the player tries something on from a card', async () => {
+    let release: () => void = () => {}
+    const f = serve({ byIds: [moonwalk()], trending: [listingRow()] })
+    const served = f.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+    f.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), location.href)
+      if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) await new Promise<void>((r) => (release = r))
+      return served(input, init)
+    })
+    const { props } = renderShop({ shop: asked(MOONWALK_URN) })
+    const card = await cardOf()
+    await userEvent.click(within(card).getByRole('button', { name: 'TRY ON' }))
+    expect(props.preview).toHaveBeenLastCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+    release()
+    await new Promise((r) => setTimeout(r, 150))
+    expect(props.emote).not.toHaveBeenCalledWith(MOONWALK_URN)
+    expect(screen.queryByRole('complementary', { name: 'Moonwalk' })).toBeNull()
+  })
+
+  it('gives up an ask still waiting for the look once the player types a search', async () => {
+    serve({ byIds: [catalogueRow()], trending: [], catalogue: [] })
+    const shop = asked(ARMOR_URN)
+    const { props, rerender } = renderShop({ shop, equipped: [] })
+    await new Promise((r) => setTimeout(r, 100))
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'boots' } })
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Wearables', selected: true })).toBeInTheDocument(), { timeout: 3000 })
+    rerender({ shop, equipped: LOOK as Wearable[] })
+    await new Promise((r) => setTimeout(r, 150))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
+  it('stays on its home for an item the catalogue does not list, and says so', async () => {
+    const notice = vi.spyOn(hudDesign, 'showToast')
+    serve({ byIds: [], trending: [] })
+    const { props } = renderShop({ shop: asked(ARMOR_URN) })
+    await waitFor(() => expect(notice).toHaveBeenCalledWith("This item couldn't be found in the Shop.", { tone: 'error' }))
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(props.preview).not.toHaveBeenCalled()
+  })
+
+  it('opens a wearable without the try-on when the look never comes', async () => {
+    serve({ byIds: [catalogueRow()], trending: [] })
+    const { props } = renderShop({ shop: asked(ARMOR_URN), equipped: [] })
+    await new Promise((r) => setTimeout(r, 1000))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(props.preview).not.toHaveBeenCalled()
+  })
+
+  it('takes the same item asked again after the Shop closed', async () => {
+    serve({ byIds: [catalogueRow()], trending: [] })
+    const { rerender } = renderShop({ shop: asked(ARMOR_URN) })
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
+    rerender({ shop: { open: false, toggle: vi.fn(), item: null } })
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    rerender({ shop: asked(ARMOR_URN) })
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
   })
 })

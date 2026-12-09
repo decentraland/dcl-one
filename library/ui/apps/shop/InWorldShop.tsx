@@ -46,18 +46,18 @@ import { useShopFlag } from './flagsQuery'
 import { homeQueries, useActiveCampaign, useCampaignRail, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
 import { campaignArt, campaignContracts, campaignText } from '@shop/model/campaign'
 import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
-import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
+import { DEFAULT_NAME_RESALE_FILTERS, NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale, type NameResaleFilters } from './namesQuery'
 import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
-import { LANDS_KEY, landPageCount, useLands, type ShopLand } from './landsQuery'
+import { DEFAULT_LANDS_FILTERS, LANDS_KEY, landPageCount, useLands, type LandsFilters, type ShopLand } from './landsQuery'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
 import { InWorldSearch } from './InWorldSearch'
 import { listingKey, sameListing } from './listingKey'
 import { suggestedItemWithSale } from './searchSuggestions'
 import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
 import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
-import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopConfirm, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopConfirmChoice, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
+import { CreditsPill, EmoteControls, LandFilterMenu, ManaPill, NameFilterMenu, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopConfirm, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopConfirmChoice, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import styles from './InWorldShop.module.css'
 import { inShell } from '@explorer-core/lib/shell'
 import { trackCreditsFallback, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
@@ -197,6 +197,9 @@ async function openWebShop(
   if (go && (!beforeLeaving || await beforeLeaving())) window.open(url, '_blank', 'noopener')
 }
 
+/** How long an item asked for waits for the look to try it on before its panel opens without the try-on. */
+const ASKED_LOOK_WAIT_MS = 3000
+
 export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false, jumpIn, forceRender = NO_FORCE_RENDER }: InWorldShopProps): React.JSX.Element | null {
   // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
@@ -207,6 +210,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const searchNow = useRef(filters.search)
   searchNow.current = filters.search
   const [draft, setDraft] = useState('')
+  // A search the player types: an item asked for and not opened yet is no longer wanted, so a late answer never opens
+  // it over the results. Only the field's own edits come here; the debounce below sets the draft itself.
+  const typeSearch = (text: string): void => {
+    setDraft(text)
+    setAskedUrn(null)
+  }
   const [page, setPage] = useState(0)
   // A scene's request (openExplorerUi) opens the Shop on its section: the Shop's home, or Names where a
   // NAME is claimed. Taken while rendering, so the first frame of the Shop it opens is that section: the
@@ -221,6 +230,21 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       setSection(requested.section === 'names' ? 'names' : 'all')
       setFilters((current) => ({ ...defaultFilters('wearable'), search: current.search }))
       setPage(0)
+    }
+  }
+  // An item another HUD surface asked for (the passport's SHOP) opens the Shop on its home, as a scene's request does,
+  // with the item's panel beside it once the item is read (below). Taken while rendering, as the request is.
+  const itemAsk = shop.item ?? null
+  const [itemTaken, setItemTaken] = useState<typeof itemAsk>(null)
+  // the urn of the item asked for, until its panel opens (or the catalogue turns out not to list it)
+  const [askedUrn, setAskedUrn] = useState<string | null>(null)
+  if (itemAsk !== itemTaken) {
+    setItemTaken(itemAsk)
+    if (itemAsk != null) {
+      setSection('all')
+      setFilters((current) => ({ ...defaultFilters('wearable'), search: current.search }))
+      setPage(0)
+      setAskedUrn(itemAsk.urn)
     }
   }
   // Read while the Shop is open, so the catalogue's campaign chip can name it too.
@@ -275,6 +299,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const favouritesScroller = useRef<HTMLDivElement>(null)
   // Lands: its page, and its scroller.
   const [landsPage, setLandsPage] = useState(0)
+  // What the Lands and RESALE NAME FILTERS popovers picked: the web Shop's LAND and NAME browse filters. A change shows
+  // the first page.
+  const [landFilters, setLandFilters] = useState<LandsFilters>(DEFAULT_LANDS_FILTERS)
+  const [nameFilters, setNameFilters] = useState<NameResaleFilters>(DEFAULT_NAME_RESALE_FILTERS)
+  // whether a popover narrowed its list: an empty one then says so, not that nothing is on sale
+  const landFiltered = JSON.stringify(landFilters) !== JSON.stringify(DEFAULT_LANDS_FILTERS)
+  const nameFiltered = JSON.stringify(nameFilters) !== JSON.stringify(DEFAULT_NAME_RESALE_FILTERS)
   const landsScroller = useRef<HTMLDivElement>(null)
 
   // Any change of what is listed starts again at its first page, at the top, in the catalogue: the only section that
@@ -351,6 +382,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const marketplaceFlag = hostOr('marketplaceFeatures', useShopFlag(REMOTE_FLAG.marketplaceFeatures) ?? null) === true && web3Player
   const flagsKnown = creatorSalesFlag !== undefined && accessKnown
   const creatorSales = creatorSalesFlag ?? false
+  const asked = useQuery({ ...homeQueries.askedItem(askedUrn ?? '', creatorSales), enabled: shop.open && askedUrn != null && flagsKnown })
   const grid = useShopCatalogue(filters, page, { creatorSales, marketplace: marketplaceFlag, enabled: shop.open && flagsKnown && isCatalogue(section) })
   // The buyer's saved ids are read where a heart or Favourites shows them; only Favourites' page of them is read whole.
   const favouriteIds = useFavoriteIds(loginAddress, shop.open && (section === 'favourites' || selected != null))
@@ -362,10 +394,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   useEffect(() => {
     if (favouritesScroller.current) favouritesScroller.current.scrollTop = 0
   }, [favouritesShown])
-  const lands = useLands(landsPage, shop.open && section === 'lands' && marketplaceFlag, filters.search)
+  const lands = useLands(landsPage, shop.open && section === 'lands' && marketplaceFlag, filters.search, landFilters)
   useEffect(() => {
     if (landsScroller.current) landsScroller.current.scrollTop = 0
-  }, [landsPage])
+  }, [landsPage, landFilters])
   // A page past the end (its LAND sold since the pager was drawn) goes back to the last one there is, once its own answer
   // says how many are left, before it paints; the other pages are read again, as RESALE NAME's are.
   const landsTotal = lands.isPlaceholderData ? undefined : lands.data?.total
@@ -373,10 +405,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (landsTotal == null) return
     const last = landPageCount(landsTotal) - 1
     if (landsPage <= last) return
-    queryClient.removeQueries({ queryKey: [...LANDS_KEY, filters.search, landsPage], exact: true })
+    queryClient.removeQueries({ queryKey: [...LANDS_KEY, filters.search, landFilters, landsPage], exact: true })
     void queryClient.invalidateQueries({ queryKey: LANDS_KEY, refetchType: 'none' })
     setLandsPage(last)
-  }, [landsTotal, landsPage, filters.search, queryClient])
+  }, [landsTotal, landsPage, filters.search, landFilters, queryClient])
   // Lands is left for the Shop home if the Marketplace goes away under it (another login, the rollout off).
   useEffect(() => {
     if (section === 'lands' && flagsKnown && !marketplaceFlag) setSection('all')
@@ -423,7 +455,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // RESALE NAME is the Marketplace's: without it the section stays on UNIQUE NAME and the resale feed is never read.
   const namesTab: ShopNamesTab = marketplaceFlag ? nameTab : 'unique'
   const nameCheck = useNameCheck(nameDraft, shop.open && section === 'names' && namesTab === 'unique')
-  const resales = useNameResales(resalePage, shop.open && section === 'names' && namesTab === 'resale', filters.search)
+  const resales = useNameResales(resalePage, shop.open && section === 'names' && namesTab === 'resale', filters.search, nameFilters)
   // The pick is its listing as the page on screen reads it now (a new asking price included), and holds only while the page
   // still lists it: one sold since (the page read again without it) is left behind, its nametag and panel with it. So is
   // one a sale on an earlier page moved onto another: rare, and the player picks it again where it now stands.
@@ -433,7 +465,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [resalePicked, resaleShown, resales.data, resales.isPlaceholderData])
   useEffect(() => {
     if (resaleScroller.current) resaleScroller.current.scrollTop = 0
-  }, [resalePage])
+  }, [resalePage, nameFilters])
   // Another page, tab or section of the Shop leaves the pick behind (and its nametag with it).
   useEffect(() => {
     setResalePicked(null)
@@ -449,10 +481,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (resaleTotal == null) return
     const last = resalePageCount(resaleTotal) - 1
     if (resalePage <= last) return
-    queryClient.removeQueries({ queryKey: [...NAME_RESALES_KEY, filters.search, resalePage], exact: true })
+    queryClient.removeQueries({ queryKey: [...NAME_RESALES_KEY, filters.search, nameFilters, resalePage], exact: true })
     void queryClient.invalidateQueries({ queryKey: NAME_RESALES_KEY, refetchType: 'none' })
     setResalePage(last)
-  }, [resaleTotal, resalePage, filters.search, queryClient, setResalePage])
+  }, [resaleTotal, resalePage, filters.search, nameFilters, queryClient, setResalePage])
   const onHome = shop.open && section === 'all'
   const outfits = useShopOutfits(onHome)
   // Each outfit's items, for its tile's price (wearing it reads the same query).
@@ -558,6 +590,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setTryingOn(null)
     setPricing(null)
     setConfirmed(null)
+    // an item asked for and not opened yet is not wanted by the next opening
+    setAskedUrn(null)
     setMenu(null)
     setCartOpen(false)
     setToast(0)
@@ -645,6 +679,34 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const selectedNow = useRef(selected)
   selectedNow.current = selected
 
+  // The item asked for opens its panel once read, tried on as a pick is: an emote at once, a wearable once the look it
+  // dresses is known. One the catalogue does not list, or a read that failed, leaves the Shop on its home. The pick
+  // (select, below) is the open Shop's own, so the effect reads the latest one through a ref.
+  const selectLatest = useRef<((item: CatalogItem) => void) | null>(null)
+  const askedItem = asked.data
+  const askedFailed = asked.isError
+  const askedLookKnown = equipped.length > 0
+  useEffect(() => {
+    if (askedUrn == null || !shop.open) return
+    if (askedFailed || askedItem === null) {
+      setAskedUrn(null)
+      // the button that asked for it was a link to its page before: say why nothing opened
+      showToast("This item couldn't be found in the Shop.", { tone: 'error' })
+      return
+    }
+    if (askedItem == null || selectLatest.current == null) return
+    if (askedItem.category !== 'emote' && !askedLookKnown) {
+      // The look may never come (a passport opened before the player is ready): past a wait, the panel opens without
+      // the try-on, as a pick does; a look that comes first cancels this and tries the item on.
+      const timer = setTimeout(() => {
+        setAskedUrn(null)
+        selectLatest.current?.(askedItem)
+      }, ASKED_LOOK_WAIT_MS)
+      return () => clearTimeout(timer)
+    }
+    setAskedUrn(null)
+    selectLatest.current(askedItem)
+  }, [askedUrn, askedItem, askedFailed, askedLookKnown, shop.open])
   if (!shop.open) return null
 
   // The look arrives from the engine once asked for; until then a try-on would dress a bare avatar.
@@ -685,6 +747,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // A card's TRY ON / STOP. Trying an item on picks it (its panel opens, any other card is left), so one card at a time
   // is selected; stopping leaves it picked.
   const toggleTryOn = (item: CatalogItem): void => {
+    // the player tries something on themselves: an item asked for and not opened yet is no longer wanted
+    setAskedUrn(null)
     if (item.category === 'emote' ? playing === listingKey(item) : tryingOn === listingKey(item)) {
       if (item.category === 'emote') stopEmote()
       else takeOff()
@@ -694,6 +758,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }
   // An outfit dresses the avatar in what of it fits the player's body shape, over nothing else.
   const wearOutfit = async (outfit: OutfitSummary): Promise<void> => {
+    setAskedUrn(null)
     if (!lookKnown) return
     const ticket = ++previewTicket.current
     let items: CatalogItem[]
@@ -797,12 +862,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     }
   }
   const select = (item: CatalogItem): void => {
-    // Whatever is picked now, an outfit still loading is no longer wanted.
+    // Whatever is picked now, an outfit still loading, or an item asked for and not opened yet, is no longer wanted.
     previewTicket.current++
+    setAskedUrn(null)
     setSelected(item)
     if (item.category === 'emote') playEmote(item)
     else wearOn(item)
   }
+  selectLatest.current = select
   const closePanel = (): void => {
     setSelected(null)
     takeOff()
@@ -828,6 +895,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     })
   }
   const enterSection = (next: Section): void => {
+    // the player chose where to go: an item asked for and not opened yet is no longer wanted
+    setAskedUrn(null)
     reportedFilters.current = null
     setSection(next)
     setSelected(null)
@@ -1013,7 +1082,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const openLand = (land: ShopLand): Promise<void> =>
     openWebShop(webTokenUrl(land.contract, land.tokenId), 'Shop', undefined, {
       title: 'You’ll Be Redirected to Your Browser',
-      body: 'LAND purchases require MANA and can only be completed in the web Shop.'
+      // LAND with no open sale order (listed For Rent, not for sale) is only viewed there
+      body: land.priceWei != null ? 'LAND purchases require MANA and can only be completed in the web Shop.' : 'This LAND opens on its page in the web Shop.'
     })
   // JUMP IN on a LAND card: the player goes to its parcel and the Shop closes behind them. Over the lobby the pick closes
   // every page itself ('lobby'), and a refused one leaves the Shop open (the lobby says why).
@@ -1069,7 +1139,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         network="ethereum"
         favourite={false}
         onClose={() => setResalePicked(null)}
-        onOpenOnWeb={() => openNameResale(resaleShown)}
+        // BUY RESALE only for a NAME with an open order (On Sale off lists the others too)
+        onOpenOnWeb={resaleShown.priceWei != null ? () => openNameResale(resaleShown) : undefined}
       />
     ) : null
   const shell = (body: React.ReactNode): React.JSX.Element =>
@@ -1123,12 +1194,44 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 </div>
             </>
             )}
+            {/* LAND and RESALE NAME filter by their own browse's filters (their FILTERS popovers). */}
+            {(section === 'lands' || (section === 'names' && namesTab === 'resale')) && (
+              <div className={styles.menuWrap}>
+                <Button appearance="hud" variant="light" className={styles.toolBtn} aria-expanded={menu === 'filters'} onClick={() => setMenu((m) => (m === 'filters' ? null : 'filters'))}>
+                  <MaskIcon src={filterIcon} size={24} />
+                  Filters
+                  <ChevronDown size={18} />
+                </Button>
+                {menu === 'filters' &&
+                  (section === 'lands' ? (
+                    <LandFilterMenu
+                      className={styles.menu}
+                      filters={landFilters}
+                      onChange={(change) => {
+                        setLandFilters((f) => ({ ...f, ...change }))
+                        setLandsPage(0)
+                      }}
+                      onClose={() => setMenu(null)}
+                    />
+                  ) : (
+                    <NameFilterMenu
+                      className={styles.menu}
+                      filters={nameFilters}
+                      onChange={(change) => {
+                        setNameFilters((f) => ({ ...f, ...change }))
+                        setResalePage(0)
+                      }}
+                      onClose={() => setMenu(null)}
+                    />
+                  ))}
+              </div>
+            )}
             {searchPlaceholder != null &&
               (isCatalogue(section) || section === 'all' ? (
                 <InWorldSearch
                   className={styles.searchWrap}
                   value={draft}
-                  onChange={setDraft}
+                  onChange={typeSearch}
                   placeholder={searchPlaceholder}
                   onPickItem={pickSuggestion}
                   // The grid's count once it answers this very text, in this section with its filters, as "Results for" says.
@@ -1136,7 +1239,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 />
               ) : (
                 <div className={styles.searchWrap}>
-                  <SearchField variant="light" value={draft} onChange={setDraft} placeholder={searchPlaceholder} />
+                  <SearchField variant="light" value={draft} onChange={typeSearch} placeholder={searchPlaceholder} />
                 </div>
               ))}
             {credits != null && <CreditsPill credits={credits} onBuy={buyCredits && ((e) => buyCredits(pressedWith(e)))} />}
@@ -1242,9 +1345,17 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       <LoadError title="Couldn't load the NAMEs on resale" onRetry={() => void resales.refetch()} />
                     ) : resales.data.total === 0 ? (
                       filters.search !== '' ? (
-                        <EmptyState variant="inline" title={`No NAMEs on resale match “${filters.search}”`} subtitle="Try another search." />
+                        <EmptyState
+                          variant="inline"
+                          title={nameFiltered ? `No NAMEs match “${filters.search}” with these filters` : `No NAMEs on resale match “${filters.search}”`}
+                          subtitle={nameFiltered ? 'Try another search or other filters.' : 'Try another search.'}
+                        />
                       ) : (
-                        <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
+                        nameFiltered ? (
+                          <EmptyState variant="inline" title="No NAMEs match these filters" subtitle="Try other filters." />
+                        ) : (
+                          <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
+                        )
                       )
                     ) : (
                       <>
@@ -1322,9 +1433,17 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   <LoadError title="Couldn't load the LAND on sale" onRetry={() => void lands.refetch()} />
                 ) : lands.data.total === 0 ? (
                   filters.search !== '' ? (
-                    <EmptyState variant="inline" title={`No LAND on sale matches “${filters.search}”`} subtitle="Try another search." />
+                    <EmptyState
+                      variant="inline"
+                      title={landFiltered ? `No LAND matches “${filters.search}” with these filters` : `No LAND on sale matches “${filters.search}”`}
+                      subtitle={landFiltered ? 'Try another search or other filters.' : 'Try another search.'}
+                    />
                   ) : (
-                    <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                    landFiltered ? (
+                      <EmptyState variant="inline" title="No LAND matches these filters" subtitle="Try other filters." />
+                    ) : (
+                      <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                    )
                   )
                 ) : (
                   <>

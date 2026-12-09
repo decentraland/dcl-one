@@ -177,3 +177,15 @@
   background: var(--brand);
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M9.72 3.13C9.88 3.28 9.88 3.53 9.73 3.68L4.56 9.2C4.41 9.36 4.14 9.36 3.99 9.2L1.77 6.93C1.62 6.78 1.62 6.53 1.77 6.37L2.11 6.03C2.27 5.87 2.52 5.87 2.68 6.03L4.26 7.65L8.81 2.8C8.96 2.64 9.22 2.63 9.38 2.79Z' stroke='currentColor' stroke-width='.5'/%3E%3C/svg%3E") center / 12px 12px no-repeat;
 }
+
+/* Near a plaza's slider title (the LAND popover): the options' own type, on its own line. */
+.distance {
+  color: var(--ink-on-light);
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+}
+
+/* The LAND and RESALE NAME popovers: the Figma lists' 270px (their sections, as the catalogue's, 20px in). */
+.listMenu {
+  width: 270px;
+}

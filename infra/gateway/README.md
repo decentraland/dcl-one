@@ -170,3 +170,9 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
   --tmpfs /tmp:rw,nosuid,size=256m -p 8081:8081 -e GATEWAY_MODE=scene-storage \
   quay.io/decentraland/dcl-one-gateway:main
 ```
+
+## Access log
+
+Both servers log each request to stdout in nginx's `combined` format followed by `$request_time` and
+`$upstream_response_time` (seconds; `-` when no upstream was asked, a comma-separated list after a retry).
+The scene storage server logs the connection's address and `-` for the referrer and the user agent.
