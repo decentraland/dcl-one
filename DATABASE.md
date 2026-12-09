@@ -11271,6 +11271,39 @@ Invariants:
 - A kick intent queued before the release names the entity id; the removal
   job reads its ban again on the scene's place (`legacy_ban_key`).
 
+## Scene screens
+
+`social.scene_screens` (`schemas/40_social.sql`) holds what each Admin Tools
+video screen of a scene shows, as an admin of the place last set it: one row
+for each `(place_id, entity)`, with the source, the playback state and the
+deployment (`scene_id`) whose entity numbers the row names. `place_id` is the
+place of the scene, the key of its admin grants ("Scene admin grants").
+
+Workload: one read of a place's rows by primary-key prefix (a few rows, 32 at
+most) for `GET /scene-screens`, once for each client that starts the scene.
+One upsert for `PUT /scene-screens`, when an admin changes a screen; the Admin
+Tools send one write for a change that has settled for half a second. The
+schema object pass installs the table; it needs no numbered migration.
+
+Invariants:
+
+- Only an owner or admin of the scene writes (`scene_manager_decision`, the
+  gate of the other Admin Tools writes). Any wallet that signs for the scene
+  reads.
+- A row is read only by requests of the deployment that wrote it. An entity
+  number of another deployment names another thing, so the first write of a
+  new deployment of the place deletes the rows of the old one in its
+  transaction, and a read before that write returns none.
+- A place keeps at most 32 rows. A write takes an advisory lock on the place,
+  so the count it checks is the count that commits; a write past the bound
+  changes nothing and answers 400.
+- A row stays until an admin changes the screen or another deployment writes.
+  The rows of a place that was removed, or that no deployment writes again,
+  are read by no request; nothing deletes them, and they are bounded by the
+  places that ever had an admin set a screen.
+- No foreign key: the place and the deployment are resolved for each request
+  from the active deployment, as for admin grants.
+
 ## Scene stream keys
 
 `social.scene_stream_access` (`schemas/40_social.sql`) holds at most one active

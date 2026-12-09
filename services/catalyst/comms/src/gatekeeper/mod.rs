@@ -43,6 +43,8 @@
 //! mints a place's RTMP ingress credential (`streaming`); the Cast 2.0
 //! routes (`/cast/*`, `streaming::cast`) hand out stream links and the
 //! streamer, watcher and presentation-bot tokens over the same credential.
+//! `/scene-screens` keeps what an admin put on each Admin Tools screen of a
+//! scene, for the clients that start it later (`moderation::screens`).
 //!
 //! The island feed (`admission::cluster`: Pulse's cluster changes turned
 //! into island credentials, the realm-lane fence of configured legacy owners) backs
@@ -1132,6 +1134,10 @@ pub fn router(state: SharedState) -> Router {
             get(moderation::handlers::list_bans)
                 .post(erase(moderation::handlers::ban_user))
                 .delete(erase(moderation::handlers::unban_user)),
+        )
+        .route(
+            moderation::screens::PATH,
+            get(moderation::screens::list).put(erase(moderation::screens::put)),
         )
         .route(
             "/scene-bans/addresses",
