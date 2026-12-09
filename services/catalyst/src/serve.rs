@@ -453,7 +453,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "PUBLIC_URL is unset: place report upload URLs and asset links use the bind address"
         );
     }
-    if let Some(warning) = catalyst_config::posture::unscored_votes(&config) {
+    // An `Err` is the mirror refusal `serve_preflight` already returned, as with `worlds_names_reader`.
+    if let Ok(Some(warning)) = catalyst_config::posture::unscored_votes(&config) {
+        tracing::warn!("{warning}");
+    }
+    if let Some(warning) = catalyst_config::posture::unmirrored_world_manifest(&config) {
         tracing::warn!("{warning}");
     }
     let explore_settings = explore::Settings {
@@ -1342,7 +1346,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         comms_stage.gatekeeper.clone(),
         eip1654,
         &explore,
-        explorer_api.onboarding.clone(),
         analytics,
         referral,
     )?;
