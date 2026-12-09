@@ -19,7 +19,14 @@ vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
 
 import { advance, anotherTabWrites, fakeTimers, nodeOrder, setVisibility, transakNode, widgetSays } from "../mana/buyManaTestkit";
-import { manaFollowerKey, pendingManaOrderKey, readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../mana/pendingManaOrder";
+import {
+  claimManaFollow,
+  manaFollowerKey,
+  pendingManaOrderKey,
+  readPendingManaOrder,
+  writePendingManaOrder,
+  type PendingManaOrder,
+} from "../mana/pendingManaOrder";
 import LandManaNotice from "./LandManaNotice";
 
 const ACCOUNT = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
@@ -490,6 +497,25 @@ describe("LandManaNotice", () => {
       expect(localStorage.getItem(manaFollowerKey(ACCOUNT))).not.toBeNull();
       setVisibility("hidden");
       await waitFor(() => expect(localStorage.getItem(manaFollowerKey(ACCOUNT))).toBeNull());
+    });
+
+    it("keeps View status's dialog's lease as the notice stops for it, and frees it when the dialog closes", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show();
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
+      const before = node.reads("o-1");
+      fireEvent.click(screen.getByRole("button", { name: "View status" }));
+      await screen.findByRole("heading", { name: "Your MANA is on its way!" });
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(before));
+      // Another window's notice may not read while this dialog follows.
+      expect(claimManaFollow(ACCOUNT, "o-1", "notice", 1_000, { tab: "another-window" })).toBe(false);
+      // Hidden, this tab's notice doesn't take over once the dialog closes: the lease is free.
+      setVisibility("hidden");
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(claimManaFollow(ACCOUNT, "o-1", "notice", 1_000, { tab: "another-window" })).toBe(true);
     });
 
     it("lets View status's dialog read while another window's notice holds the lease", async () => {

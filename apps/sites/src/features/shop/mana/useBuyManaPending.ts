@@ -125,7 +125,7 @@ export function useBuyManaPending(
     });
     return () => {
       stop();
-      releaseManaFollow(account, order.orderId);
+      releaseManaFollow(account, order.orderId, "notice");
     };
   }, [account, pending, dialogOpen, visible, pollMs, followMs, queryClient]);
 

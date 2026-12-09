@@ -331,7 +331,7 @@ export default function BuyManaModal({
     });
     return () => {
       stop();
-      releaseManaFollow(account, following);
+      releaseManaFollow(account, following, "dialog");
     };
   }, [following, account, network, queryClient, pollMs, followMs]);
 

@@ -123,16 +123,31 @@ describe("the pending MANA order record", () => {
       expect(claim("notice", "a", 20, "o-2")).toBe(true);
     });
 
-    it("is given up by its own tab only, and goes with the record", () => {
+    it("is given up only by the surface and tab that hold it, and goes with the record", () => {
       expect(claim("notice", "a", Date.now())).toBe(true);
-      releaseManaFollow(LOWER, "o-1", { tab: "b" });
+      releaseManaFollow(LOWER, "o-1", "notice", { tab: "b" });
       expect(claim("notice", "b", Date.now())).toBe(false);
-      releaseManaFollow(CHECKSUMMED, "o-1", { tab: "a" });
+      releaseManaFollow(CHECKSUMMED, "o-1", "notice", { tab: "a" });
+      expect(claim("notice", "b", Date.now())).toBe(true);
+      // A tab's dialog holds it: that tab's notice, stopping, leaves it; its notice yields to it too.
+      expect(claim("dialog", "c", Date.now())).toBe(true);
+      releaseManaFollow(LOWER, "o-1", "notice", { tab: "c" });
+      expect(claim("notice", "b", Date.now())).toBe(false);
+      expect(claim("notice", "c", Date.now())).toBe(false);
+      releaseManaFollow(LOWER, "o-1", "dialog", { tab: "c" });
       expect(claim("notice", "b", Date.now())).toBe(true);
       writePendingManaOrder(LOWER, record());
       clearPendingManaOrder(LOWER, "o-1");
       expect(localStorage.getItem(manaFollowerKey(LOWER))).toBeNull();
     });
+  });
+
+  it("treats a lease without a surface (an older page's) as another's: a notice yields to it, and none releases it", () => {
+    localStorage.setItem(manaFollowerKey(LOWER), JSON.stringify({ orderId: "o-1", tab: "a", until: Date.now() + 1_000 }));
+    expect(claimManaFollow(LOWER, "o-1", "notice", 1_000, { tab: "a" })).toBe(false);
+    releaseManaFollow(LOWER, "o-1", "notice", { tab: "a" });
+    releaseManaFollow(LOWER, "o-1", "dialog", { tab: "a" });
+    expect(localStorage.getItem(manaFollowerKey(LOWER))).not.toBeNull();
   });
 
   describe("as a hook", () => {

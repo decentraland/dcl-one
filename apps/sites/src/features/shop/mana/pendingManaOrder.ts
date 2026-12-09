@@ -137,8 +137,11 @@ export const MANA_FOLLOWER_PREFIX = "dcl-shop-buy-mana-follower:";
 /** One key per wallet, as the record's. */
 export const manaFollowerKey = (account: string) => MANA_FOLLOWER_PREFIX + account.toLowerCase();
 
-/** Which tab reads a wallet's order, until when (epoch ms). */
-type ManaFollower = { orderId: string; tab: string; until: number };
+/** Which surface of which tab reads a wallet's order, until when (epoch ms). `by` is null for a lease without one. */
+type ManaFollower = { orderId: string; tab: string; by: ManaFollowerKind | null; until: number };
+
+/** The surfaces that follow an order: the Buy MANA dialog, and the page's notice once the dialog closed. */
+export type ManaFollowerKind = "dialog" | "notice";
 
 /** This page, as the lease names it. */
 const THIS_TAB = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -146,8 +149,9 @@ const THIS_TAB = `${Date.now().toString(36)}-${Math.random().toString(36).slice(
 function parseFollower(raw: string | null): ManaFollower | null {
   if (!raw) return null;
   try {
-    const { orderId, tab, until } = JSON.parse(raw) as Record<string, unknown>;
-    return typeof orderId === "string" && typeof tab === "string" && typeof until === "number" ? { orderId, tab, until } : null;
+    const { orderId, tab, by, until } = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof orderId !== "string" || typeof tab !== "string" || typeof until !== "number") return null;
+    return { orderId, tab, by: by === "dialog" || by === "notice" ? by : null, until };
   } catch {
     return null;
   }
@@ -158,12 +162,13 @@ function parseFollower(raw: string | null): ManaFollower | null {
  * reading it (or renews its own) for `holdMs`. One surface reads an order per browser, so two windows never both see it
  * end and both open an end dialog. A dialog takes the lease from anyone, since the buyer is watching it. A notice yields
  * while another tab holds a live lease on the order, and takes it once that lease lapses (that tab closed, or stopped
- * following). A browser that refuses storage can't share a lease: there each follower reads.
+ * following). A lease is one surface's of one tab: a notice yields to any other, its own tab's dialog included. A
+ * browser that refuses storage can't share a lease: there each follower reads.
  */
 export function claimManaFollow(
   account: string,
   orderId: string,
-  by: "dialog" | "notice",
+  by: ManaFollowerKind,
   holdMs: number,
   { tab = THIS_TAB, now = Date.now() }: { tab?: string; now?: number } = {},
 ): boolean {
@@ -172,22 +177,27 @@ export function claimManaFollow(
   try {
     const key = manaFollowerKey(account);
     const held = parseFollower(store.getItem(key));
-    if (by === "notice" && held && held.orderId === orderId && held.tab !== tab && held.until > now) return false;
-    store.setItem(key, JSON.stringify({ orderId, tab, until: now + holdMs }));
+    const own = held !== null && held.tab === tab && held.by === by;
+    if (by === "notice" && held && held.orderId === orderId && !own && held.until > now) return false;
+    store.setItem(key, JSON.stringify({ orderId, tab, by, until: now + holdMs }));
   } catch {
     return true;
   }
   return true;
 }
 
-/** Gives up this tab's lease on `account`'s order `orderId`, if it holds it: another tab's notice may read at once. */
-export function releaseManaFollow(account: string, orderId: string, { tab = THIS_TAB }: { tab?: string } = {}): void {
+/**
+ * Gives up `by`'s lease on `account`'s order `orderId`, if this tab's `by` holds it: another tab's notice may read at
+ * once. Only the surface that holds a lease gives it up: a notice that stops as its tab's dialog opens leaves the
+ * dialog's fresh lease alone, so no other window reads while that dialog follows.
+ */
+export function releaseManaFollow(account: string, orderId: string, by: ManaFollowerKind, { tab = THIS_TAB }: { tab?: string } = {}): void {
   const store = storage();
   if (!store) return;
   try {
     const key = manaFollowerKey(account);
     const held = parseFollower(store.getItem(key));
-    if (held && held.orderId === orderId && held.tab === tab) store.removeItem(key);
+    if (held && held.orderId === orderId && held.tab === tab && held.by === by) store.removeItem(key);
   } catch {
     return;
   }
