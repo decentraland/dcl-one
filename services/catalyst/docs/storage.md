@@ -233,7 +233,9 @@ on that volume. The confinement limits writes only: a child may read anything
 its user can, and Landlock does not cover metadata changes (mode, timestamps,
 extended attributes) to files that user owns. A generator child gets only the
 environment its caller sets plus the search path, locale, display and GPU driver
-variables, CA bundle, proxies and Rust logging (`generator_work::inherited`),
+variables (the Vulkan loader's `XDG_DATA_DIRS` and `XDG_CONFIG_DIRS` included), CA
+bundle, proxies, Rust logging and the renderer's `BOIMP_*` tuning
+(`generator_work::inherited`),
 never the node's secrets; unconfined, it also keeps the node's `HOME`, `TMPDIR`,
 `XDG_RUNTIME_DIR`, `USER` and `LOGNAME`. Strict mode refuses a baker display wrapper. It
 refuses startup when the work mount shares its filesystem with the configured

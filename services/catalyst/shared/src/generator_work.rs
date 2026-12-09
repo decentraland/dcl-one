@@ -54,7 +54,11 @@ const INHERITED: &[&str] = &[
     "TZ",
     "DISPLAY",
     "WAYLAND_DISPLAY",
+    "WAYLAND_SOCKET",
     "XAUTHORITY",
+    // the Vulkan loader finds its drivers and layers through these
+    "XDG_DATA_DIRS",
+    "XDG_CONFIG_DIRS",
     "LD_LIBRARY_PATH",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
@@ -78,6 +82,7 @@ const INHERITED_PREFIXES: &[&str] = &[
     "MESA_",
     "LIBGL_",
     "__GLX_",
+    "__GL_",
     "__EGL_",
     "__NV_",
     "NVIDIA_",
@@ -85,6 +90,8 @@ const INHERITED_PREFIXES: &[&str] = &[
     "GBM_",
     "DRI_",
     "FONTCONFIG_",
+    // the imposter renderer's tuning
+    "BOIMP_",
 ];
 
 /// Whether a confined generator keeps the node's variable `name`.
@@ -1581,6 +1588,8 @@ mod env_tests {
             "PATH",
             "LC_ALL",
             "VK_ICD_FILENAMES",
+            "XDG_DATA_DIRS",
+            "BOIMP_V2_THRESHOLD",
             "SSL_CERT_FILE",
             "DISPLAY",
         ] {

@@ -63,7 +63,7 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     .await
     .context("connecting the profile-images worker to DATABASE_URL")?;
     db::bootstrap(&pool).await?;
-    let storage = open_store(&config, &pool).await?;
+    let storage = open_store(&config).await?;
     let cache = ImageCache::new(
         pool.clone(),
         storage.clone(),
@@ -105,11 +105,11 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The blob store `serve` opens, from the same storage settings and bound the same way, so the
-/// pictures land in the content tree `serve` reads and its collector keeps by their rows.
-async fn open_store(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<storage::Storage>> {
+/// The blob store from the storage settings `serve` opens it from, so the pictures land in the
+/// content tree `serve` reads and its collector keeps by their rows.
+async fn open_store(config: &Config) -> anyhow::Result<Arc<storage::Storage>> {
     Ok(Arc::new(
-        crate::settings::open_node_storage(&config.node.storage, pool).await?,
+        crate::settings::open_storage(&config.node.storage).await?,
     ))
 }
 
@@ -245,7 +245,7 @@ mod tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres:///catalyst")
             .unwrap();
-        let worker = super::open_store(&config, &pool).await.unwrap();
+        let worker = super::open_store(&config).await.unwrap();
         let serve = crate::settings::open_node_storage(&config.node.storage, &pool)
             .await
             .unwrap();
