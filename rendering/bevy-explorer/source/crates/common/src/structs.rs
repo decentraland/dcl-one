@@ -2798,6 +2798,11 @@ impl OutOfWorld {
             Landing::Stay(_) => None,
         }
     }
+
+    /// Whether the loading screen covers the wait: an arrival does, a hold in place does not.
+    pub fn shows_loading_screen(&self) -> bool {
+        !matches!(self.landing, Landing::Stay(_))
+    }
 }
 
 /// Where the player is placed once their scene can hold them.
