@@ -1804,6 +1804,7 @@ const MAIN_STEP_LOCKS: &str = r#"
 0130 shop.campaigns ACCESS EXCLUSIVE
 0130 -
 0131 explore_api.mirror_passes SHARE UPDATE EXCLUSIVE
+0132 land_authz.token_right ACCESS EXCLUSIVE
 0134 -
 0135 shop.land_data ACCESS EXCLUSIVE
 "#;
