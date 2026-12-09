@@ -43,6 +43,8 @@ struct Source {
     roster_reads: AtomicUsize,
     /// Listed rooms whose node died: a roster read never answers until `CreateRoom` names the room.
     orphans: Mutex<Vec<String>>,
+    /// Listed rooms that close while their roster is read: LiveKit answers that read with 503.
+    closing: Mutex<Vec<String>>,
     created: Mutex<Vec<String>>,
 }
 
@@ -68,6 +70,13 @@ async fn fixture() -> (Arc<CommsState>, Arc<Source>, tokio::task::JoinHandle<()>
                 && source.orphans.lock().iter().any(|orphan| Some(orphan.as_str()) == body["room"].as_str())
             {
                 tokio::time::sleep(Duration::from_secs(3600)).await;
+            }
+            if uri.path().ends_with("ListParticipants")
+                && let Some(room) = body["room"].as_str()
+                && source.closing.lock().iter().any(|closing| closing == room)
+            {
+                source.rooms.lock().retain(|(name, _, _)| name != room);
+                return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             if uri.path().ends_with("ListRooms") {
                 if source.fail_inventory_after_roster.load(Ordering::SeqCst)
@@ -1185,6 +1194,38 @@ async fn the_worker_rehomes_every_listed_room_no_node_answers_for() {
     let mut created = source.created.lock().clone();
     created.sort();
     assert_eq!(created, ["world-bar.dcl.eth", "world-foo.dcl.eth"]);
+    jobs.shutdown(Duration::from_secs(1)).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_worker_never_recreates_a_room_that_closed_after_it_was_listed() {
+    let (state, source, server) = fixture().await;
+    source
+        .rooms
+        .lock()
+        .push(("world-bar.dcl.eth".into(), "RM_2".into(), vec![]));
+    *source.closing.lock() = vec!["world-bar.dcl.eth".into()];
+    let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+    state.spawn_presence_recovery(&jobs);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !jobs
+        .report()
+        .iter()
+        .any(|r| r.name == "comms-occupancy-recovery" && r.passes >= 2)
+    {
+        assert!(std::time::Instant::now() < deadline, "no second pass");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        state
+            .presence
+            .admission_occupancy(&state, "foo.dcl.eth", false)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(source.created.lock().is_empty());
     jobs.shutdown(Duration::from_secs(1)).await;
     server.abort();
 }

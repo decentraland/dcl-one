@@ -29,6 +29,10 @@ again.
 `CreateRoom` with only a name does not change an existing room: it keeps its ID, metadata and
 timeouts. On a healthy room it does nothing.
 
+A room that closes normally between the list and the question also fails with 503. So just before
+repairing, the gatekeeper lists the rooms again and repairs only those still listed with the same
+ID. Otherwise it would bring back a room that LiveKit or one of our cleanups had just closed.
+
 The gatekeeper still refuses players while a room does not answer. It does not treat an unknown
 room as empty, because that could let a World go over its player limit.
 

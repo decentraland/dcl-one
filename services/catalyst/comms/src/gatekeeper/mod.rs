@@ -938,9 +938,25 @@ impl CommsState {
     /// before its rooms close leaves them in the shared store, and only a join or `CreateRoom`
     /// re-homes one; a join never comes while admission waits on the room's roster. A name-only
     /// `CreateRoom` keeps a live room's SID, metadata and timeouts.
-    pub(crate) async fn rehome_rooms(&self, rooms: Vec<String>) {
+    pub(crate) async fn rehome_rooms(&self, rooms: Vec<livekit::OccupancyRoom>) {
         use futures::StreamExt;
+        if rooms.is_empty() {
+            return;
+        }
         let service = self.room_service();
+        // A room that closed after it was listed answers the same 503; re-creating it would
+        // bring back a room LiveKit or a cleanup just ended.
+        let listed = match service.occupancy_rooms().await {
+            Ok(listed) => listed,
+            Err(error) => {
+                tracing::warn!(%error, "listing LiveKit rooms before re-homing them");
+                return;
+            }
+        };
+        let rooms = rooms
+            .into_iter()
+            .filter(|room| listed.contains(room))
+            .map(|room| room.name);
         futures::stream::iter(rooms)
             .for_each_concurrent(3, |room| {
                 let service = &service;

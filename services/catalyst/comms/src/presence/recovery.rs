@@ -292,7 +292,7 @@ impl Presence {
                                     RecoveryFailure::Source | RecoveryFailure::Deadline
                                 )
                             {
-                                self.note_unanswered(&room.source.name);
+                                self.note_unanswered(&room.source);
                             }
                         })?;
                     Ok::<_, RecoveryFailure>(RecoveredRoom {
@@ -671,10 +671,10 @@ impl Presence {
         Ok(roster)
     }
 
-    fn note_unanswered(&self, room: &str) {
+    fn note_unanswered(&self, room: &OccupancyRoom) {
         let mut rooms = self.unanswered.lock();
-        if rooms.len() < MAX_UNANSWERED && !rooms.iter().any(|known| known == room) {
-            rooms.push(room.to_owned());
+        if rooms.len() < MAX_UNANSWERED && !rooms.contains(room) {
+            rooms.push(room.clone());
         }
     }
 
