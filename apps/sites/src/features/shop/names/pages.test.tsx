@@ -846,6 +846,49 @@ describe("the NAME buy dialog", () => {
     expect(painted.filter((text) => text?.includes("1,000"))).toEqual([]);
   });
 
+  describe("when the server finds the Credits short (402): the balance shown was stale", () => {
+    const balance = (cents: number) => ({ body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: cents, credits: cents / 10 } } });
+    // The balance reads 1,000 Credits until the authorization answers 402; from then on it reads 0.
+    const stale = () => {
+      let spent = false;
+      const { extra } = creditRoute();
+      return {
+        ...extra,
+        "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": async () => balance(spent ? 0 : 10_000),
+        "POST /shop-api/v1/credit-authorizations": async () => {
+          spent = true;
+          return { status: 402, body: { error: "Insufficient credits" } };
+        },
+      } satisfies Record<string, Answer>;
+    };
+    const failOnce = async (dialog: HTMLElement) => {
+      reenter(dialog, "Nacho");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("Your Credits balance does not cover this NAME. Top up to continue.");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    };
+
+    it("TRY AGAIN offers MANA: the balance is read again and the Credits row turns short", async () => {
+      setup({ session: "web3", chainId: 137, extra: stale() });
+      const dialog = await open();
+      const [credits] = await rows(dialog);
+      await waitFor(() => expect(credits).toBeChecked());
+      await failOnce(dialog);
+      await waitFor(async () => expect((await rows(dialog))[0]).toBeDisabled());
+      const [creditsAfter, mana] = await rows(dialog);
+      expect(creditsAfter).not.toBeChecked();
+      expect(mana).toBeChecked();
+    });
+
+    it("TRY AGAIN offers BUY CREDITS when nothing else can pay", async () => {
+      setup({ session: "web2", relayed: true, extra: stale() });
+      const dialog = await open();
+      await failOnce(dialog);
+      expect(await within(dialog).findByRole("button", { name: "Buy Credits" })).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Buy" })).toBeNull();
+    });
+  });
+
   it("shows NAME credits being closed with the reason, and offers a web3 buyer MANA", async () => {
     setup({ session: "web3", chainId: 137, extra: { "GET /shop-api/v1/names/credit-route": { status: 404, body: { error: "Name registration is not enabled", code: "NAMES_DISABLED" } } } });
     const dialog = await open();

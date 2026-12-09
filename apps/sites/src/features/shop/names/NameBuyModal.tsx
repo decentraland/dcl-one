@@ -269,6 +269,13 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       } else {
         const closed = e instanceof NameCreditsClosedError;
         if (closed) setClosedCredits(true);
+        // The server found the Credits short: the balance shown was stale. It is read again, so TRY AGAIN offers what
+        // can pay (the other row, or Not enough funds and its BUY CREDITS) instead of the same BUY.
+        const creditsShort = isShopApiError(e) && e.status === 402;
+        if (creditsShort) {
+          setBalanceFresh(false);
+          credits.reload();
+        }
         const text =
           e instanceof NameRouteCostTooHighError
             ? "Registering a NAME with Credits is temporarily unavailable due to high network costs. Please try again later."
@@ -284,7 +291,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                       ? `Your wallet does not hold enough MANA on ${chainLabel(ethChain)} to register this NAME.`
                       : (e as { code?: number } | null)?.code === 4001
                         ? "You declined the request in your wallet. Nothing was charged."
-                        : isShopApiError(e) && e.status === 402
+                        : creditsShort
                           ? "Your Credits balance does not cover this NAME. Top up to continue."
                           : (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
         setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, creditsClosed: closed });
