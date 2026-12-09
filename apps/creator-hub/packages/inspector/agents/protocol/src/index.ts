@@ -443,7 +443,24 @@ export interface EditorMeshPatch {
   uvs?: Float32Array;
 }
 
-const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
+/** UTF-8 bytes of `text`, without `TextEncoder`: the scene runtime that also builds this file lacks it. */
+function utf8(text: string): Uint8Array {
+  const out: number[] = [];
+  for (const char of text) {
+    const c = char.codePointAt(0)!;
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    else
+      out.push(
+        0xf0 | (c >> 18),
+        0x80 | ((c >> 12) & 0x3f),
+        0x80 | ((c >> 6) & 0x3f),
+        0x80 | (c & 0x3f),
+      );
+  }
+  return Uint8Array.from(out);
+}
 const pad4 = (n: number) => (4 - (n % 4)) % 4;
 
 /** The `put` payload's bytes; throws when the mesh is over the engine's limits. */
@@ -553,10 +570,22 @@ export function encodeEditorMeshPatch(patch: EditorMeshPatch): Uint8Array {
 }
 
 /** Base64 of bytes, in pieces small enough for `String.fromCharCode`. */
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Standard padded base64, without `btoa`: the scene runtime that also builds this file lacks it. */
 export function editorMeshBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const out: string[] = [];
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const n = (a << 16) | (b << 8) | c;
+    out.push(
+      BASE64[(n >> 18) & 63] +
+        BASE64[(n >> 12) & 63] +
+        (i + 1 < bytes.length ? BASE64[(n >> 6) & 63] : '=') +
+        (i + 2 < bytes.length ? BASE64[n & 63] : '='),
+    );
   }
-  return btoa(binary);
+  return out.join('');
 }
