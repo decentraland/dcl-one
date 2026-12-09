@@ -644,12 +644,8 @@ describe('EventCard motion', () => {
   describe('when the cover goes first', () => {
     it('should mirror the row and move the live bar to the trailing edge', () => {
       expect(blockOf(css, '.small.coverStart')).toContain('flex-direction: row-reverse')
-      expect(blockOf(css, '.small.coverStart.isLive::before')).toContain('inset: 0 0 0 auto')
-    })
-
-    it('should keep the 18px text inset, now on the side of the cover', () => {
-      expect(css).not.toMatch(/\.coverStart[^{]*\.body[^{]*\{/)
-      expect(blockOf(css, '.small .body')).toMatch(/padding: [^;]* 18px;/)
+      // Logical, like the row direction, so the bar stays on the edge away from the cover.
+      expect(blockOf(css, '.small.coverStart.isLive::before')).toContain('inset-inline: auto 0')
     })
 
     it('should add no motion of its own, so reduced motion covers it unchanged', () => {

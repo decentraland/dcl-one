@@ -516,6 +516,7 @@ describe('when Events cards reveal their controls', () => {
             live: boolean
             coverFirst: boolean
             coverLast: boolean
+            gap: number
             bar: string | null
           }[]
         >(`[...document.querySelectorAll('article[class*="small"]')].map((card) => {
@@ -528,6 +529,8 @@ describe('when Events cards reveal their controls', () => {
             list: Boolean(card.closest('[data-calendar]')),
             live,
             coverFirst: cover.left === box.left && text.left >= cover.right,
+            // The design's 18px from the cover to the title, the small card's leading inset mirrored.
+            gap: Math.round(card.querySelector('h3').getBoundingClientRect().left - cover.right),
             coverLast: cover.right === box.right && text.right <= cover.left,
             bar: live ? (parseFloat(bar.left) === 0 ? 'start' : parseFloat(bar.left) === box.width - 5 ? 'end' : bar.left) : null
           }
@@ -537,7 +540,7 @@ describe('when Events cards reveal their controls', () => {
         expect(list.length).toBeGreaterThan(1)
         expect(others.length).toBeGreaterThan(1)
         for (const card of list) {
-          expect(card).toMatchObject({ coverFirst: true, coverLast: false })
+          expect(card).toMatchObject({ coverFirst: true, coverLast: false, gap: 18 })
           if (card.live) expect(card.bar).toBe('end')
         }
         for (const card of others) {

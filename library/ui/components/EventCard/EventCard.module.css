@@ -224,7 +224,7 @@
   }
 
   .small.coverStart.isLive::before {
-    inset: 0 0 0 auto;
+    inset-inline: auto 0;
   }
 
   /* A day column: a 16:9 cover above the text. A live event is marked on its leading edge. */

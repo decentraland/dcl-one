@@ -90,15 +90,19 @@ function SelectableWearableCards() {
 }
 
 type EventExampleProps = {
-  variant: 'day' | 'small'
   title: string
   image: string
   time: string
   live?: boolean
   initiallyReminded?: boolean
-  /** A small card's cover first, as in the phone's day list. */
-  coverStart?: boolean
-}
+} & (
+  | {
+      variant: 'small'
+      /** The cover first, as in the phone's day list. */
+      coverStart?: boolean
+    }
+  | { variant: 'day'; coverStart?: never }
+)
 
 function EventExample({
   variant,
