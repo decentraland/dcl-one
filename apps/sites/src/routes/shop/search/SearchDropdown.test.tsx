@@ -95,6 +95,16 @@ describe("the search box", () => {
     expect(options.filter((o) => o === "duck")).toHaveLength(1);
   });
 
+  it("says no results were found for the search when the suggest answers nothing", async () => {
+    const { input } = box("/shop/overview", "ok", {
+      "/v3/catalog/suggest": () => ({ items: { data: [], total: 0 }, collections: { data: [] }, creators: { data: [] } }),
+    });
+    fireEvent.change(input, { target: { value: "zzqx" } });
+    const panel = await screen.findByTestId("search-panel");
+    await waitFor(() => expect(within(panel).getByRole("status")).toHaveTextContent("No results found for “zzqx”"));
+    expect(within(panel).queryAllByRole("option")).toHaveLength(0);
+  });
+
   it("typing shows the facet, items, collections and creators, and See all", async () => {
     const { input, client } = box();
     fireEvent.change(input, { target: { value: "hat" } });
@@ -105,7 +115,7 @@ describe("the search box", () => {
     expect(texts.some((t) => t.includes("Nacho Hat"))).toBe(true);
     expect(texts.some((t) => t.includes("Nacho Collection"))).toBe(true);
     expect(texts.at(-1)).toBe("See all 1 results");
-    // One suggest request answers the three sections (the collection row's mosaic then reads its own items).
+    // One suggest request answers the three sections (the collection row then reads its first item).
     const suggests = client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname === "/shop-api/v3/catalog/suggest");
     expect(suggests).toHaveLength(1);
     expect(suggests[0]!.searchParams.get("search")).toBe("hat");
