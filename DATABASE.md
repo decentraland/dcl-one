@@ -7000,7 +7000,7 @@ catalog rows, and the bootstrap seed reaches only new databases.
    and either `criteria: {steps}` (a single badge) or `tiers: [{tierId,
    tierName, description, criteria: {steps}}]` in tier order (a tiered one,
    steps strictly increasing). `assets` (`{"2d": {...}, "3d": {...}}`, paths
-   relative to `BADGES_PUBLIC_ASSET_BASE_URL`) defaults to upstream's CDN
+   relative to the node's badge asset base, step 2) defaults to upstream's CDN
    layout: `<id>/{2d,3d}/...` for a single badge, `<id>/<slot>/{2d,3d}/...`
    for a tier whose id is `<id with _ as ->-<slot>`; any other tier id names
    its assets. Every problem is one 400. A new badge is created unpublished
@@ -7016,14 +7016,22 @@ catalog rows, and the bootstrap seed reaches only new databases.
    A badge takes at most 32 tiers, each `2d` or `3d` at most 8 files, and
    the badges routes refuse bodies over 1 MiB (413), the backfill's over
    64 MiB and an art upload's over 16 MiB.
-2. Make the art reachable: upload it to the CDN that
-   `BADGES_PUBLIC_ASSET_BASE_URL` names (upstream's by default), or, when the
-   base is `<node>/badges/assets`, put each file into `BADGES_ASSETS_DIR`
-   under the same relative path: mirror it there, or `PUT
+2. Make the art reachable at the node's badge asset base
+   (`Config::badges_asset_base_url`): `BADGES_PUBLIC_ASSET_BASE_URL` when
+   set; else `PUBLIC_URL/badges/assets` while `BADGES_ASSETS_DIR` is set;
+   else upstream's CDN. On a node with the directory, put each file into it
+   under the same relative path: mirror it there (`migrate.py blobs badges`
+   copies the art an imported catalog names), or `PUT
    /badges/assets/{path}` with the admin bearer and the PNG as the body (204;
    only a path the badge or one of its tiers names, else 404). The upload is
    written on the process that receives it, so every process serving the
-   badges routes must mount the same directory (a shared volume).
+   badges routes must mount the same directory (a shared volume) and set
+   `BADGES_ASSETS_DIR`, or the processes link different bases. `PUBLIC_URL`
+   must be the node's public address: unset, the links name the bind
+   address. An explicit base must serve the same paths, for example a CDN in
+   front of `/badges/assets`. A `badge_granted` notification keeps the image
+   URL it was written with, so changing the base leaves older notifications
+   on the previous one.
 3. `PATCH /badges/badges/{id}` `{"published": true}`. The badge is listed and
    awardable. An active badge with no evaluator, backfill import or presence
    configuration (`social.presence_badges`) is named in a warning at startup,

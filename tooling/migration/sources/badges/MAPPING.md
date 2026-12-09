@@ -47,13 +47,15 @@ tables, so every imported badge is served with no code change.
   single badge's at `<badge>/2d/normal.png` and
   `<badge>/3d/{normal,hrm,basecolor}.png`, each tier's at
   `<badge>/<tier slot>/...`. The node resolves them against its public asset
-  base (by default upstream's production `CDN_HOST`,
-  `https://assets-cdn.decentraland.org`, so the URLs are upstream's). A
-  tiered badge has no art of its own
+  base: `BADGES_PUBLIC_ASSET_BASE_URL` when set, else its own
+  `/badges/assets` while `BADGES_ASSETS_DIR` is set, else upstream's
+  production `CDN_HOST` (`https://assets-cdn.decentraland.org`, so the URLs
+  are upstream's). A tiered badge has no art of its own
   (upstream's bucket holds none): its `assets` is `{}`, and the art served
   for it is its current tier's, or its first tier's when none is earned.
-  `migrate.py blobs badges` mirrors every texture these URLs name into the
-  node's `BADGES_ASSETS_DIR`.
+  `migrate.py blobs badges` mirrors every texture these paths name into the
+  node's `BADGES_ASSETS_DIR`; run it before setting that directory on the
+  node, which then links the textures from there.
 - Upstream's content replaces the seed's for the same ids (`emotionista`,
   `open_for_business`), tiers included: the seed's other tiers of an imported
   badge are deleted, and so is a tier row whose position moved (it is
