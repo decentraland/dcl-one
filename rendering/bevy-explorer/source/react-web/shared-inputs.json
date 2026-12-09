@@ -16737,15 +16737,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
-      "sha256": "66f4136bc03b240a0f8f100a12593fa27f1599d4290ee58186643dd452adab15"
+      "sha256": "e6448d884e112df4c838c4d747a484dc7977d8736bd1b4b3df5258cb82a3b208"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
-      "sha256": "49e12eba3f8cf84e0796fa651ccd04320aff26995828a44a0ff89d3eebe483d4"
+      "sha256": "ee611e90fdc671e78ebb6f119656eca22ac8c08aa25e5afd07bdc4009c272a3d"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
-      "sha256": "b53ed2a399a48752f43a1d44030bc00cb6abfe7394a6c864b17209c1abdc4d3a"
+      "sha256": "888df9167b2729bd29270dde727ac4f9292042e4241239a8e46ccbf518cb4cbf"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/RightPanel.tsx",
@@ -17373,7 +17373,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "61f4e586548ae459536cf31bf6b02357f0e7af82aa9589ba09006692ce41e5cc"
+      "sha256": "80acb95a5ea4329486f10de3c0f60b0bff1fd5209bf1e1c3826de1e0e740b3ed"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -17861,7 +17861,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/map.page.test.tsx",
-      "sha256": "74f74b423d542dfca8126410a4315580c31ae80827e2f95535515e112413023e"
+      "sha256": "8c5a63f09f6dd94949bc367d3c950aa3e2bcd421a5c1813dd1c5ea300a9d304d"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/mapPanel.test.tsx",

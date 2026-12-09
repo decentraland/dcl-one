@@ -451,6 +451,7 @@
   --map-player-ring: rgba(255, 255, 255, 0.16);
   --map-live: #ff0000;
   --map-online: #28ac00;
+  --map-jump-press: #dd2749;
   --map-field-btn: rgba(0, 0, 0, 0.1); /* black 10% */
   --map-field-btn-hover: rgba(0, 0, 0, 0.15); /* black 15% */
   --map-field-btn-press: rgba(0, 0, 0, 0.21); /* black 21% */

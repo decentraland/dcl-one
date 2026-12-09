@@ -530,22 +530,42 @@
   right: 0;
   height: 46px;
 }
-/* Placement and size only: the shared Button (navigate, navigateExit) and JumpInCTA draw the looks. */
+/* Placement and size. The shared Button (navigate, navigateExit) draws the navigation looks; JUMP IN and
+   REMIND ME keep their own (unity's SemiBold 16px label, no hover on JUMP IN). */
 .primaryButton {
   position: absolute;
   top: 0;
   width: 210px;
   height: 46px;
   font-size: var(--type-16);
-  font-weight: var(--fw-semibold); /* unity's map panel: Inter SemiBold 16 */
 }
 .navigation {
   left: 0;
   font-weight: var(--fw-bold);
   text-transform: uppercase;
 }
+.jumpIn,
+.remindLarge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-md);
+  font-family: inherit;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color var(--dur-tap) linear;
+}
 .jumpIn {
   left: 220px;
+  background: var(--brand);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+.jumpIn:active {
+  background: var(--map-jump-press);
 }
 .actions {
   position: absolute;
@@ -927,17 +947,6 @@
   width: 353px;
 }
 .remindLarge {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 0;
-  border: none;
-  border-radius: var(--r-md);
-  font-family: inherit;
-  text-transform: uppercase;
-  cursor: pointer;
-  transition: background-color var(--dur-tap) linear;
   background: var(--white);
   color: var(--map-ink);
   font-weight: var(--fw-semibold);
@@ -981,7 +990,10 @@
   text-decoration: underline;
   text-transform: uppercase;
 }
+/* The map is a light surface: the shared navigation buttons' snow ring would not show on it. */
 .action:focus-visible,
+.navigation:focus-visible,
+.jumpIn:focus-visible,
 .remindLarge:focus-visible,
 .tab:focus-visible,
 .remind:focus-visible,
@@ -997,6 +1009,7 @@
 @media (prefers-reduced-motion: reduce) {
   .slide,
   .result,
+  .jumpIn,
   .remindLarge,
   .action,
   .eventRow {

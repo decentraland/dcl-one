@@ -9,7 +9,7 @@ import { PANEL_ART } from '../mapArt'
 import { ShareMenu, useShareMenu } from './ShareMenu'
 import { TextWithLinks } from './TextWithLinks'
 import styles from './MapPanel.module.css'
-import { CardActionButton, JumpInCTA, MaskIcon } from '@dcl/one-ui'
+import { CardActionButton, MaskIcon } from '@dcl/one-ui'
 
 export function EventInfo({
   view,
@@ -79,7 +79,10 @@ export function EventInfo({
         )}
         <div className={styles.eventActions}>
           {live ? (
-            <JumpInCTA appearance="hud" size="xl" label="JUMP IN" aria-label={`Jump in to ${event.name}`} className={`${styles.primaryButton} ${styles.eventMain}`} icon={<MaskIcon src={PANEL_ART.jumpIn} size={24} />} onClick={onJumpIn} />
+            <button type="button" className={`${styles.primaryButton} ${styles.jumpIn} ${styles.eventMain}`} onClick={onJumpIn}>
+              JUMP IN
+              <MaskIcon src={PANEL_ART.jumpIn} size={24} />
+            </button>
           ) : (
             <button type="button" className={`${styles.primaryButton} ${styles.remindLarge} ${styles.eventMain}`} aria-pressed={attending} onClick={remind}>
               <MaskIcon src={attending ? PANEL_ART.reminderOn : PANEL_ART.reminderOff} size={24} />

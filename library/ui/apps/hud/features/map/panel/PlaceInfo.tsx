@@ -28,7 +28,7 @@ import { CAT_ICONS, PANEL_ART } from '../mapArt'
 import { ShareMenu, useShareMenu } from './ShareMenu'
 import { TextWithLinks } from './TextWithLinks'
 import styles from './MapPanel.module.css'
-import { Button, CardActionButton, JumpInCTA, MaskIcon } from '@dcl/one-ui'
+import { Button, CardActionButton, MaskIcon } from '@dcl/one-ui'
 
 type Tab = 'overview' | 'photos' | 'events'
 
@@ -306,7 +306,10 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
                 start navigation
               </Button>
             ))}
-          <JumpInCTA appearance="hud" size="xl" label="JUMP IN" aria-label={`Jump in to ${place.title}`} className={`${styles.primaryButton} ${styles.jumpIn}`} icon={<MaskIcon src={PANEL_ART.jumpIn} size={24} />} onClick={onJumpIn} />
+          <button type="button" className={`${styles.primaryButton} ${styles.jumpIn}`} onClick={onJumpIn}>
+            JUMP IN
+            <MaskIcon src={PANEL_ART.jumpIn} size={24} />
+          </button>
         </div>
         <div className={styles.actions}>
           <ActionButton label="Like" on={place.user_like === true} icon={PANEL_ART.likeOutline} iconOn={PANEL_ART.likeSolid} size={30} onClick={() => vote(place.user_like === true ? null : true)} />
