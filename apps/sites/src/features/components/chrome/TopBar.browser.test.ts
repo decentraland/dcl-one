@@ -9,7 +9,8 @@ afterAll(page.close);
 const MENU = "header nav button[aria-haspopup=dialog]";
 const BALANCES = ["credits", "ethereum", "polygon"];
 
-type Box = { left: number; right: number; width: number; height: number } | null;
+type Box = { left: number; right: number; top: number; bottom: number } | null;
+const PANEL = "[data-testid=navbar-panel]";
 
 async function at(width: number) {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
@@ -22,8 +23,9 @@ async function at(width: number) {
 function boxes(selector: string) {
   return page.evaluate<Box[]>(`[...document.querySelectorAll(${JSON.stringify(selector)})].map((el) => {
     const r = el.getBoundingClientRect();
-    return el.getClientRects().length && r.width > 0 && r.height > 0 && getComputedStyle(el).visibility === "visible"
-      ? { left: r.left, right: r.right, width: r.width, height: r.height }
+    const style = getComputedStyle(el);
+    return el.getClientRects().length && r.width > 0 && r.height > 0 && style.visibility === "visible" && el.checkVisibility({ opacityProperty: true })
+      ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
       : null;
   })`);
 }
@@ -38,15 +40,17 @@ describe.each([320, 360, 390, 430])("the signed-in Sites top bar at %ipx", (widt
     expect(menu).not.toBeNull();
     expect(menu!.left).toBeGreaterThanOrEqual(0);
     expect(menu!.right).toBeLessThanOrEqual(width);
+    expect(menu!.top).toBeGreaterThanOrEqual(0);
+    expect(menu!.bottom).toBeLessThanOrEqual(844);
   }, 30_000);
 
   it("leaves the balances out of the bar and lists all three, inside the drawer, once the menu opens", async () => {
     await at(width);
     expect((await boxes("header nav [data-balance]")).every((box) => box === null)).toBe(true);
     await page.press(await page.center(MENU));
-    await page.until("document.querySelector('[role=dialog] [data-testid=balances]')");
+    await page.until(`document.querySelector("${PANEL} [data-testid=balances]")`);
     await page.evaluate("Promise.all(document.getAnimations().map((a) => a.finished))");
-    const shown = await Promise.all(BALANCES.map((balance) => boxes(`[role=dialog] [data-balance=${balance}]`)));
+    const shown = await Promise.all(BALANCES.map((balance) => boxes(`${PANEL} [data-balance=${balance}]`)));
     for (const [box] of shown) {
       expect(box).not.toBeNull();
       expect(box!.left).toBeGreaterThanOrEqual(0);
@@ -54,8 +58,7 @@ describe.each([320, 360, 390, 430])("the signed-in Sites top bar at %ipx", (widt
     }
     // The drawer scrolls on its own: an overflow inside it would not show in the document's width.
     const drawer = await page.evaluate<{ scrollWidth: number; clientWidth: number }>(`(() => {
-      let el = document.querySelector("[role=dialog] [data-testid=balances]");
-      while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
+      const el = document.querySelector("${PANEL}");
       return { scrollWidth: el.scrollWidth, clientWidth: el.clientWidth };
     })()`);
     expect(drawer.scrollWidth).toBe(drawer.clientWidth);
