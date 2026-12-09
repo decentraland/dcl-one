@@ -1,5 +1,5 @@
 //! Times `request_missing_profiles` over foreign players whose profile is held and does not
-//! change, and `drive_profile_fetches` over a cache with nothing to fetch. Run in release:
+//! change. Run in release:
 //! `cargo test --release -p comms --features livekit --lib -- --ignored --nocapture --test-threads=1 profile::bench::`
 
 use bevy::{asset::io::memory::MemoryAssetReader, platform::time::Instant};
@@ -14,12 +14,12 @@ use crate::{
     SceneRoomConnection, ServerSceneRooms,
 };
 
-fn address(index: usize) -> Address {
+pub(super) fn address(index: usize) -> Address {
     Address::left_padding_from(&(index as u32 + 1).to_be_bytes())
 }
 
 /// The profile the catalyst holds for `address`, at version 1.
-fn profile(address: Address) -> UserProfile {
+pub(super) fn profile(address: Address) -> UserProfile {
     UserProfile {
         version: 1,
         content: SerializedProfile {
@@ -34,7 +34,7 @@ fn profile(address: Address) -> UserProfile {
 
 /// An app with the profile cache, the resources its readers take, and `players` foreign players
 /// that a transport announced. It is updated once, to make the players.
-fn app(players: usize) -> App {
+pub(super) fn app(players: usize) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .insert_resource(NoRenderApp)
@@ -136,24 +136,4 @@ fn request_missing_profiles_frames() {
         1,
         2_000_000,
     );
-}
-
-#[test]
-#[ignore = "benchmark"]
-fn drive_profile_fetches_frames() {
-    let mut app = app(0);
-    let world = app.world_mut();
-    for cached in 0..1000 {
-        world
-            .resource_mut::<ProfileCache>()
-            .update(profile(address(cached)));
-    }
-    report(
-        "drive_profile_fetches, 1,000 cached profiles, nothing to fetch",
-        world,
-        drive_profile_fetches,
-        200_000,
-    );
-    assert_eq!(world.resource::<ProfileCache>().entries.len(), 1000);
-    assert!(world.resource::<ProfileCache>().batches.is_empty());
 }
