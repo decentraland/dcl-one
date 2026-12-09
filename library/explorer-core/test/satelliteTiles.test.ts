@@ -25,6 +25,61 @@ describe('SatelliteDetail', () => {
   })
   const settle = () => vi.advanceTimersByTimeAsync(0)
 
+  it('pauses polling while hidden and resumes only a mounted view', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
+    const { store, loadManifest } = setup()
+    try {
+      store.setView(centre)
+      await settle()
+      visibility.mockReturnValue('hidden')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(loadManifest).toHaveBeenCalledTimes(1)
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await settle()
+      expect(loadManifest).toHaveBeenCalledTimes(2)
+      store.setView(null)
+      await vi.advanceTimersByTimeAsync(60_000)
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(loadManifest).toHaveBeenCalledTimes(2)
+    } finally {
+      visibility.mockRestore()
+      store.setView(null)
+    }
+  })
+
+  it('retains the last good imagery across a temporary 404', async () => {
+    let available = true
+    const { store, requests } = setup({ loadManifest: async () => available ? full('v1') : null })
+    store.setView(centre)
+    await settle()
+    requests[0].resolve()
+    available = false
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(store.getSnapshot()[0]?.url).toBe(centreUrl('v1'))
+    store.setView(null)
+  })
+
+  it('shares manifest reads between maps on the same host', async () => {
+    const read = vi.fn(async () => Response.json({ sections: { '3,3': 'v1' } }))
+    vi.stubGlobal('fetch', read)
+    vi.stubGlobal('Image', class { async decode() {} })
+    window.history.replaceState(null, '', '/?gateway=https://dcl.dev')
+    vi.resetModules()
+    const { satelliteDetailForHost } = await import('../features/map/satelliteTiles')
+    const stores = [satelliteDetailForHost(), satelliteDetailForHost()]
+    window.history.replaceState(null, '', '/')
+    stores[0].setView(centre)
+    await vi.advanceTimersByTimeAsync(10_000)
+    stores[1].setView(centre)
+    await settle()
+    expect(read).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(read).toHaveBeenCalledTimes(2)
+    for (const store of stores) store.setView(null)
+  })
+
   it.each(['decentraland.org', 'decentraland.zone'])('loads classic %s tiles with the engine and releases their images', async (domain) => {
     window.history.replaceState(null, '', '/?baseDomain=' + domain)
     vi.resetModules()
@@ -50,6 +105,8 @@ describe('SatelliteDetail', () => {
       expect(reader).toHaveBeenCalledWith('sections/3%2C3/v2/3/3%2C3.ktx2')
       expect(store.getSnapshot().map((t) => t.url)).toEqual(['blob:classic-jpeg'])
       expect(decoded).toEqual(['blob:classic-jpeg'])
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(fetchManifest).toHaveBeenCalledTimes(1)
       store.setView(null)
       expect(release).toHaveBeenCalledWith('blob:classic-jpeg')
     } finally { window.history.replaceState(null, '', '/') }
@@ -111,7 +168,7 @@ describe('SatelliteDetail', () => {
     expect(store.getSnapshot()[0].url).toBe(centreUrl('v1'))
     await vi.advanceTimersByTimeAsync(60_000)
     expect(cancel).toHaveBeenCalledOnce()
-    if (status === 500) expect(store.getSnapshot()[0].url).toBe(centreUrl('v1'))
+    expect(store.getSnapshot()[0].url).toBe(centreUrl('v1'))
     store.setView(null)
   })
 

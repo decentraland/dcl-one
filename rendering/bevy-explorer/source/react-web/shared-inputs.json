@@ -13128,7 +13128,7 @@
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
-      "sha256": "24334c994c2471383b09ab7e5862d51423749632ef58c40725d7a4dd79d8832d"
+      "sha256": "253fa41a0694008adc5c7de94e145a5105861c045d77a54f0adf0246037bd5e2"
     },
     {
       "path": "library/explorer-core/features/map/shareLinks.ts",
@@ -13516,7 +13516,7 @@
     },
     {
       "path": "library/explorer-core/test/satelliteTiles.test.ts",
-      "sha256": "ae9a68a7cc296cdcd8ed259653edebecbd21e49e29d61d643cc0b1d3cd7d6f2e"
+      "sha256": "7f9f4f9af444063b3425fdb043976e3273e0eba4921a669065f9842c8a19b7f7"
     },
     {
       "path": "library/explorer-core/test/serverReadErrors.test.ts",

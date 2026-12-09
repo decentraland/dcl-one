@@ -64,6 +64,22 @@ async function loadManifest(url: string): Promise<SatelliteManifest | null> {
   return manifest
 }
 
+// The minimap and full map can open at different times on the same deployment.
+const manifestReads = new Map<string, { until: number; read: Promise<SatelliteManifest | null> }>()
+
+function sharedManifest(url: string): Promise<SatelliteManifest | null> {
+  const cached = manifestReads.get(url)
+  if (cached && Date.now() < cached.until) return cached.read
+  const read = loadManifest(url)
+  const entry = { until: Infinity, read }
+  manifestReads.set(url, entry)
+  void read.then((manifest) => {
+    if (manifest == null) manifestReads.delete(url)
+    else entry.until = Date.now() + MANIFEST_REFRESH_MS
+  }, () => manifestReads.delete(url))
+  return read
+}
+
 interface Loaded {
   tile: TileId
   url: string
@@ -73,8 +89,8 @@ interface Loaded {
 /** Choose once from the selected deployment. A missing JPEG never triggers a request to another tile service. */
 export function satelliteDetailForHost(reader?: ClassicTileReader): SatelliteDetail {
   return classicSatelliteMap
-    ? new SatelliteDetail({ base: `${serviceUrl('abgenCdn')}/SatelliteMaps`, classicReader: reader ?? null })
-    : new SatelliteDetail({ base: serviceUrl('satelliteMaps') })
+    ? new SatelliteDetail({ base: `${serviceUrl('abgenCdn')}/SatelliteMaps`, classicReader: reader ?? null, loadManifest: sharedManifest })
+    : new SatelliteDetail({ base: serviceUrl('satelliteMaps'), loadManifest: sharedManifest })
 }
 
 function jpegObjectUrl(base64: string): string {
@@ -119,9 +135,16 @@ export class SatelliteDetail {
 
   getSnapshot = (): readonly DetailTile[] => this.snapshot
 
+  private readonly visibilityChanged = () => this.refresh()
+
   /** A hidden or unmounted view stops manifest polling and tile retries. */
   setView(view: DetailView | null): void {
+    const active = this.wanted.length > 0
     this.wanted = view == null || this.classicReader === null ? [] : this.plan(view)
+    if (typeof document !== 'undefined' && active !== (this.wanted.length > 0)) {
+      if (active) document.removeEventListener('visibilitychange', this.visibilityChanged)
+      else document.addEventListener('visibilitychange', this.visibilityChanged)
+    }
     if (view == null) {
       for (const tile of this.cache.values()) this.release(tile.src)
       this.cache.clear()
@@ -149,6 +172,7 @@ export class SatelliteDetail {
   private refresh(): void {
     if (this.timer !== null) clearTimeout(this.timer)
     this.timer = null
+    if (this.wanted.length && typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     const now = Date.now()
     if (this.retries.size) {
       const wanted = new Set(this.wanted.map((tile) => this.url(tile)))
@@ -177,12 +201,14 @@ export class SatelliteDetail {
     this.manifestLoading = true
     let available = false
     try {
-      this.manifest = await this.readManifest(`${this.base}/manifest.json`)
-      available = this.manifest != null
+      const manifest = await this.readManifest(`${this.base}/manifest.json`)
+      available = manifest != null
+      if (manifest != null) this.manifest = manifest
     } catch {
       // Keep drawing the last known capture while a refresh is unavailable.
     } finally {
-      this.nextManifestAt = Date.now() + (available ? MANIFEST_REFRESH_MS : this.manifestRetryMs)
+      const refreshMs = this.classicReader ? Infinity : MANIFEST_REFRESH_MS
+      this.nextManifestAt = Date.now() + (available ? refreshMs : this.manifestRetryMs)
       this.manifestRetryMs = available ? RETRY_MS : Math.min(MAX_RETRY_MS, this.manifestRetryMs * 2)
       this.manifestLoading = false
       this.refresh()
