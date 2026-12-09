@@ -9,7 +9,7 @@ import { MaskIcon } from '../../../components/MaskIcon/MaskIcon'
 import type { ShopCardLinkProps } from '../../../components/ShopCard/ShopCard'
 import { Switch } from '../../../components/Switch/Switch'
 import { ShopFilterSection } from '../ShopCategoryFilter'
-import { PriceRange as SharedPriceRange } from '../../../components/PriceRange/PriceRange'
+import { PriceRange } from '../../../components/PriceRange/PriceRange'
 import chevronIcon from '../assets/names/web/filter-down-chevron.svg'
 import wearablesIcon from '../assets/names/web/filter-wearables.svg'
 import emotesIcon from '../assets/names/web/filter-emotes.svg'
@@ -107,11 +107,12 @@ export function ShopNamesFilters({
       <hr className={styles.divider} />
       <ShopFilterSection
         variant="filterSection"
+        flush
         title="Price"
         open={openPrice}
         onToggle={() => setOpenPrice((o) => !o)}
       >
-        <PriceRange
+        <NamesPriceRange
           minPrice={minPrice}
           maxPrice={maxPrice}
           onPrice={onPrice}
@@ -145,7 +146,7 @@ export function ShopNamesFilters({
  * it is applied as a whole when Enter is pressed, the focus leaves the range or a handle is let go. The form stays
  * mounted while the bounds change, so the box or handle in use keeps the focus.
  */
-function PriceRange({
+function NamesPriceRange({
   minPrice,
   maxPrice,
   onPrice,
@@ -200,7 +201,7 @@ function PriceRange({
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) apply()
       }}
     >
-      <SharedPriceRange
+      <PriceRange
         min={{
           label: 'Min',
           'aria-label': 'Minimum price in MANA',
