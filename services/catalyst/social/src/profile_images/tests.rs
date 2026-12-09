@@ -15,10 +15,14 @@ use axum::routing::get;
 use bytes::Bytes;
 use serde_json::json;
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use super::cache::{ImageCache, ImageKind, ImageSource, sweep_to_budget};
-use super::render::{RenderBackend, RenderSettings};
+use super::jobs;
+use super::render::{AvatarRenderer, RenderBackend, RenderSettings};
+use super::worker::tests::{self as drawing, Stub};
+use super::worker::{Worker, WorkerSettings};
 use super::{ProfileImagesState, RawSettings, Settings, SharedState, router};
 use crate::http::Outbound;
 use crate::storage::Storage;
@@ -482,7 +486,7 @@ async fn an_entity_not_held_is_filled_only_when_the_origin_has_no_image() {
 
 /// A row past the TTL is a miss; with no TTL it never ages.
 #[tokio::test]
-async fn a_stored_image_past_its_ttl_is_a_miss() {
+async fn a_copy_of_the_origins_picture_ages_out_and_a_drawn_one_does_not() {
     let scratch = Scratch::default();
     let Some(pool) = crate::db::scratch::pool(2).await else {
         return;
@@ -494,19 +498,34 @@ async fn a_stored_image_past_its_ttl_is_a_miss() {
     );
     let entity = fake_cid();
     let png = Bytes::from_static(PNG_BODY);
+    let drawn = fake_cid();
     aging
-        .put(&entity, ImageKind::Body, ImageSource::Render, &png)
+        .put(&entity, ImageKind::Body, ImageSource::Origin, &png)
+        .await
+        .unwrap();
+    aging
+        .put(&drawn, ImageKind::Body, ImageSource::Render, &png)
         .await
         .unwrap();
     assert_eq!(aging.get(&entity, ImageKind::Body).await, Some(png.clone()));
     assert_eq!(aging.get(&entity, ImageKind::Face).await, None);
-    sqlx::query("UPDATE social.profile_images SET stored_at = stored_at - interval '2 hours' WHERE entity_id = $1")
-        .bind(&entity)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE social.profile_images SET stored_at = stored_at - interval '2 hours' WHERE entity_id = ANY($1)",
+    )
+    .bind(vec![entity.clone(), drawn.clone()])
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The origin may have drawn its picture again since: the copy is a miss.
     assert_eq!(aging.get(&entity, ImageKind::Body).await, None);
-    assert_eq!(forever.get(&entity, ImageKind::Body).await, Some(png));
+    assert_eq!(
+        forever.get(&entity, ImageKind::Body).await,
+        Some(png.clone())
+    );
+    // A picture drawn here is the picture of an entity that never changes.
+    assert_eq!(aging.get(&drawn, ImageKind::Body).await, Some(png));
+    assert!(aging.holds(&drawn, ImageKind::Body).await);
+    assert!(!aging.holds(&entity, ImageKind::Body).await);
 }
 
 /// Over the budget, the sweep keeps the newest rows that fit 90% of it and
@@ -550,24 +569,28 @@ async fn the_sweep_keeps_the_newest_images_within_the_budget() {
 fn settings_default_to_the_content_path_alone() {
     let s = Settings::parse(RawSettings::default()).unwrap();
     assert_eq!(s.cache_dir, PathBuf::from(super::DEFAULT_CACHE_DIR));
-    assert!(s.render.is_none());
+    assert!(!s.render_enabled);
+    assert!(!s.derives_faces());
     assert!(s.origin_url.is_none());
     assert!(s.cache_max_bytes.is_none());
 }
 
 #[test]
 fn the_bevy_renderer_is_the_default_and_needs_its_binary() {
-    let err = Settings::parse(RawSettings {
+    // `serve` only needs to know a worker exists: it names no binary.
+    let s = Settings::parse(RawSettings {
         render_enabled: true,
         ..Default::default()
     })
-    .unwrap_err();
+    .unwrap();
+    assert!(s.render_enabled && s.derives_faces());
+    // The worker needs the binary, whatever that switch says.
+    let err = RenderSettings::parse(&RawSettings::default()).unwrap_err();
     assert!(
         err.to_string().contains("PROFILE_IMAGES_AVATAR_RENDER_BIN"),
         "{err}"
     );
-    let s = Settings::parse(RawSettings {
-        render_enabled: true,
+    let r = RenderSettings::parse(&RawSettings {
         avatar_render_bin: "/opt/batch-tools/bin/avatar_render".into(),
         // the godot-only switch has no bearing on the bevy renderer
         godot_headless: true,
@@ -575,14 +598,13 @@ fn the_bevy_renderer_is_the_default_and_needs_its_binary() {
         ..Default::default()
     })
     .unwrap();
-    let r: RenderSettings = s.render.unwrap();
     assert_eq!(r.backend, RenderBackend::Bevy);
     assert_eq!(r.bin, "/opt/batch-tools/bin/avatar_render");
     assert_eq!(r.work_root, None);
     assert_eq!(r.workdir_root, "/tmp/pi/.render-tmp");
-    let err = Settings::parse(RawSettings {
-        render_enabled: true,
-        renderer: "unity".into(),
+    assert_eq!(r.batch, 8);
+    let err = RenderSettings::parse(&RawSettings {
+        renderer: "unknown".into(),
         ..Default::default()
     })
     .unwrap_err();
@@ -591,8 +613,7 @@ fn the_bevy_renderer_is_the_default_and_needs_its_binary() {
 
 #[test]
 fn the_godot_renderer_needs_a_binary_and_refuses_headless() {
-    let err = Settings::parse(RawSettings {
-        render_enabled: true,
+    let err = RenderSettings::parse(&RawSettings {
         renderer: "godot".into(),
         ..Default::default()
     })
@@ -601,8 +622,7 @@ fn the_godot_renderer_needs_a_binary_and_refuses_headless() {
         err.to_string().contains("PROFILE_IMAGES_GODOT_BIN"),
         "{err}"
     );
-    let err = Settings::parse(RawSettings {
-        render_enabled: true,
+    let err = RenderSettings::parse(&RawSettings {
         renderer: "godot".into(),
         godot_bin: "/opt/godot/bin/decentraland.godot.client.x86_64".into(),
         godot_headless: true,
@@ -610,23 +630,23 @@ fn the_godot_renderer_needs_a_binary_and_refuses_headless() {
     })
     .unwrap_err();
     assert!(err.to_string().contains("--headless"), "{err}");
-    let s = Settings::parse(RawSettings {
-        render_enabled: true,
+    let raw = RawSettings {
         renderer: "godot".into(),
         godot_bin: "/opt/godot/bin/decentraland.godot.client.x86_64".into(),
         godot_extra_args: "--a  --b".into(),
         cache_dir: "/tmp/pi".into(),
+        render_batch: 3,
         content_public_url: "https://peer.example.org/content/".into(),
         ..Default::default()
-    })
-    .unwrap();
-    let r: RenderSettings = s.render.unwrap();
+    };
+    let r = RenderSettings::parse(&raw).unwrap();
     assert_eq!(r.backend, RenderBackend::Godot);
     assert_eq!(r.work_root.as_deref(), Some("/opt/godot"));
     assert_eq!(r.extra_args, vec!["--a", "--b"]);
     assert_eq!(r.workdir_root, "/tmp/pi/.render-tmp");
     assert_eq!(r.timeout_seconds, 120);
-    assert_eq!(r.max_concurrent, 1);
+    assert_eq!(r.batch, 3);
+    let s = Settings::parse(raw).unwrap();
     assert_eq!(s.content_public_url, "https://peer.example.org/content");
 }
 
@@ -656,7 +676,8 @@ fn the_origin_must_be_public() {
 /// `PROFILE_IMAGES_RENDERER=godot`, also a display). `PROFILE_IMAGES_LIVE_ENTITY` names a profile entity
 /// the node at `PROFILE_IMAGES_LIVE_CONTENT_URL` (default
 /// peer.decentraland.org/content) serves; its metadata is copied into the
-/// scratch database so the renderer's own resolve path runs.
+/// scratch database, where the deployment queues its job, a worker with the
+/// real renderer draws it and the route serves what the worker stored.
 ///
 /// ```sh
 /// CATALYST_PROFILE_IMAGES_RENDER_LIVE=1 PROFILE_IMAGES_AVATAR_RENDER_BIN=... \
@@ -679,6 +700,8 @@ async fn a_live_render_produces_both_images_and_caches_them() {
         return;
     };
     let entity = std::env::var("PROFILE_IMAGES_LIVE_ENTITY").expect("PROFILE_IMAGES_LIVE_ENTITY");
+    // A worker serves this database, so the deployment below queues its job.
+    jobs::worker_seen(&pool).await.unwrap();
     let content_url = std::env::var("PROFILE_IMAGES_LIVE_CONTENT_URL")
         .unwrap_or_else(|_| "https://peer.decentraland.org/content".to_string());
     let manifest: serde_json::Value = reqwest::get(format!("{content_url}/contents/{entity}"))
@@ -700,7 +723,7 @@ async fn a_live_render_produces_both_images_and_caches_them() {
     .unwrap();
 
     let cache_dir = scratch.temp("live-cache");
-    let settings = Settings::parse(RawSettings {
+    let raw = RawSettings {
         cache_dir: cache_dir.to_string_lossy().into_owned(),
         render_enabled: true,
         renderer: std::env::var("PROFILE_IMAGES_RENDERER").unwrap_or_default(),
@@ -711,9 +734,29 @@ async fn a_live_render_produces_both_images_and_caches_them() {
         dclenv: std::env::var("PROFILE_IMAGES_DCLENV").unwrap_or_default(),
         content_public_url: content_url,
         ..Default::default()
-    })
-    .unwrap();
-    let (app, state) = app_state(pool.clone(), scratch.storage("live").await, settings);
+    };
+    let render = RenderSettings::parse(&raw).unwrap();
+    let settings = Settings::parse(raw).unwrap();
+    let storage = scratch.storage("live").await;
+    let worker = Arc::new(Worker::new(
+        pool.clone(),
+        storage.clone(),
+        ImageCache::new(pool.clone(), storage.clone(), 0, None),
+        Arc::new(AvatarRenderer::new(
+            render.clone(),
+            settings.content_public_url.clone(),
+        )),
+        WorkerSettings {
+            batch: render.batch,
+            poll: WorkerSettings::POLL,
+            max_attempts: WorkerSettings::MAX_ATTEMPTS,
+            stop_grace: WorkerSettings::STOP_GRACE,
+            fault_pause: WorkerSettings::FAULT_PAUSE,
+        },
+    ));
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(worker.run(cancel.clone()));
+    let (app, state) = app_state(pool.clone(), storage, settings);
     let started = std::time::Instant::now();
     let (status, ct, _, face) = get_image(&app, &format!("/entities/{entity}/face.png")).await;
     eprintln!(
@@ -722,17 +765,22 @@ async fn a_live_render_produces_both_images_and_caches_them() {
         face.len()
     );
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(count(&state.producer.counters.render), 1);
+    assert_eq!(
+        count(&state.producer.counters.render) + count(&state.producer.counters.stored),
+        1,
+        "drawn for this reader, or for the deployment before it asked"
+    );
     assert!(face.starts_with(b"\x89PNG"));
     let (status, _, _, body) = get_image(&app, &format!("/entities/{entity}/body.png")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        count(&state.producer.counters.stored),
-        1,
+    assert!(
+        count(&state.producer.counters.stored) >= 1,
         "the body came out of the same render"
     );
     assert!(body.len() > face.len() / 4);
 
+    cancel.cancel();
+    running.await.unwrap();
     unseed(&pool, id).await;
 }
 
@@ -1068,222 +1116,230 @@ async fn a_warmed_face_is_stored_before_it_is_asked_for() {
     );
 }
 
-fn bevy_settings(bin: &str, workdir_root: &std::path::Path) -> RenderSettings {
-    RenderSettings {
-        backend: RenderBackend::Bevy,
-        bin: bin.to_string(),
-        work_root: None,
-        rendering_method: String::new(),
-        rendering_driver: String::new(),
-        dclenv: None,
-        display: None,
-        extra_args: Vec::new(),
-        timeout_seconds: 30,
-        max_concurrent: 1,
-        workdir_root: workdir_root.display().to_string(),
-        confined: None,
-    }
-}
-
-/// A stand-in for `avatar_render`: both pictures beside its payload, then a
-/// write to each `--escape=<path>` it is given, exiting 9 if one succeeds.
-#[cfg(unix)]
-fn fake_avatar_render(dir: &std::path::Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("avatar_render.sh");
-    std::fs::write(
-        &path,
-        r#"#!/bin/sh
-payload=""; entity=""; escapes=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --avatars) payload="$2"; shift ;;
-    --entity=*) entity="${1#--entity=}" ;;
-    --escape=*) escapes="$escapes ${1#--escape=}" ;;
-  esac
-  shift
-done
-out=$(dirname "$payload")
-head -c 4000 /dev/zero > "$out/$entity.png"
-head -c 4000 /dev/zero > "$out/${entity}_face.png"
-printf '%s|%s|%s' "$PWD" "$HOME" "$TMPDIR" > "$out/env"
-for f in $escapes; do echo x > "$f" && exit 9; done
-exit 0
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path.display().to_string()
-}
-
-/// `GENERATOR_CONFINEMENT=strict` refuses to start a renderer it cannot
-/// confine; unset, the renderer runs as before.
-#[test]
-fn strict_confinement_refuses_a_renderer_it_cannot_confine() {
-    let scratch = Scratch::default();
-    let work = scratch.temp("strict-work");
-    let uploads = scratch.temp("strict-uploads");
-    std::fs::create_dir_all(&work).unwrap();
-    std::fs::create_dir_all(&uploads).unwrap();
-    let strict = |workdir: &std::path::Path| RawSettings {
+/// `serve` on a database a worker serves: what it answers for a picture
+/// nobody stored, within `budget_secs`.
+fn worker_settings(scratch: &Scratch, budget_secs: u64) -> Settings {
+    Settings {
         render_enabled: true,
-        avatar_render_bin: "/opt/batch-tools/bin/avatar_render".into(),
-        render_workdir: workdir.display().to_string(),
-        confine: Some(vec![uploads.clone()]),
-        ..Default::default()
-    };
-    let refused = |raw: RawSettings, why: &str| {
-        let err = format!("{:#}", Settings::parse(raw).unwrap_err());
-        assert!(err.contains(why), "{err}");
-    };
-    // One filesystem with the uploads, or no block filesystem at all.
-    refused(strict(&work), "PROFILE_IMAGES_RENDER_WORKDIR");
-    refused(
-        strict(std::path::Path::new("relative")),
-        "PROFILE_IMAGES_RENDER_WORKDIR",
-    );
-    refused(
-        strict(&work.join("missing")),
-        "PROFILE_IMAGES_RENDER_WORKDIR",
-    );
-    refused(
-        RawSettings {
-            renderer: "godot".into(),
-            godot_bin: "/opt/godot/bin/decentraland.godot.client.x86_64".into(),
-            ..strict(&work)
-        },
-        "bevy",
-    );
-    assert!(std::fs::read_dir(&work).unwrap().next().is_none());
-
-    let unset = Settings::parse(RawSettings {
-        confine: None,
-        ..strict(&work)
-    })
-    .unwrap();
-    assert!(unset.render.unwrap().confined.is_none());
-}
-
-/// Renders with the stand-in, again while the just-written script is still
-/// open for writing in a sibling test's forked child (ETXTBSY).
-#[cfg(unix)]
-async fn render_retrying(
-    renderer: &super::render::AvatarRenderer,
-    entity: &str,
-    work: super::render::RenderWork<'_>,
-) -> Result<super::render::RenderOutputs, super::render::RenderError> {
-    for _ in 0..20 {
-        match renderer
-            .render(entity, &json!({}), "http://127.0.0.1:1/content", work)
-            .await
-        {
-            Err(e) if e.to_string().contains("Text file busy") => {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-            other => return other,
-        }
+        budget: std::time::Duration::from_secs(budget_secs),
+        ..Settings::for_tests(scratch.temp("with-worker"))
     }
-    renderer
-        .render(entity, &json!({}), "http://127.0.0.1:1/content", work)
+}
+
+async fn job_of(pool: &PgPool, entity: &str) -> Option<(String, i16)> {
+    sqlx::query_as("SELECT status, priority FROM social.profile_image_jobs WHERE entity_id = $1")
+        .bind(entity)
+        .fetch_optional(pool)
         .await
+        .unwrap()
 }
 
-/// The unconfined renderer still runs in the work directory it is given,
-/// with no limit on where it writes, as before.
-#[cfg(unix)]
 #[tokio::test]
-async fn an_unconfined_render_runs_in_its_work_directory() {
-    let scratch = Scratch::default();
-    let bin_dir = scratch.temp("bin");
-    std::fs::create_dir_all(&bin_dir).unwrap();
-    let root = scratch.temp("unconfined");
-    let workdir = root.join("render-1");
-    let beside = root.join("beside");
-    let entity = fake_cid();
-    let mut cfg = bevy_settings(&fake_avatar_render(&bin_dir), &root);
-    cfg.extra_args = vec![
-        format!("--entity={entity}"),
-        format!("--escape={}", beside.display()),
-    ];
-    let renderer = super::render::AvatarRenderer::new(cfg);
-    let err = render_retrying(
-        &renderer,
-        &entity,
-        super::render::RenderWork::Unconfined(&workdir),
-    )
-    .await
-    .err();
-    // The stand-in exits 9 once a write outside its directory succeeds,
-    // after writing both pictures, which are still served.
-    assert!(err.is_none(), "{err:?}");
-    assert!(
-        beside.exists(),
-        "an unconfined render writes where it likes"
-    );
-    assert!(workdir.join(format!("{entity}_face.png")).exists());
-    let env = std::fs::read_to_string(workdir.join("env")).unwrap();
-    assert!(env.starts_with(&format!("{}|", workdir.display())), "{env}");
-}
-
-/// A confined render runs in a fresh job on the verified work volume: its
-/// payload, pictures, working directory, HOME and TMPDIR are inside the job,
-/// and a write beside the job or into the upload directory is refused. Needs
-/// `GENERATOR_WORK_TEST_PROTECTED_DIR`, a directory on another block
-/// filesystem than the temp dir, as `generator_work`'s own tests.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-#[allow(clippy::print_stderr, reason = "records a skipped test")]
-async fn a_confined_render_writes_only_inside_its_job() {
-    use crate::shared::generator_work::{GpuAccess, open_confined};
-    let Some(protected) = std::env::var_os("GENERATOR_WORK_TEST_PROTECTED_DIR") else {
-        eprintln!(
-            "SKIPPED a_confined_render_writes_only_inside_its_job: \
-             GENERATOR_WORK_TEST_PROTECTED_DIR is unset"
-        );
+async fn a_reader_is_answered_with_the_picture_the_worker_draws_for_it() {
+    let Some(f) = drawing::fixture(Stub::default(), 8).await else {
         return;
     };
     let scratch = Scratch::default();
-    let bin_dir = scratch.temp("bin");
-    let work = scratch.temp("confined-work");
-    let uploads = scratch.temp("confined-uploads");
-    for dir in [&bin_dir, &work, &uploads] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
-    let volume = open_confined(&work, &[PathBuf::from(protected)], GpuAccess::CharDevices)
-        .expect("a work volume apart from GENERATOR_WORK_TEST_PROTECTED_DIR");
-    assert!(
-        std::fs::read_dir(&work).unwrap().next().is_none(),
-        "the probe job is gone"
+    let entity = drawing::entity("r");
+    drawing::deploy(&f.pool, &entity, Some(&drawing::avatar()), 1).await;
+    let (app, state) = app_state(
+        f.pool.clone(),
+        f.storage.clone(),
+        worker_settings(&scratch, 20),
     );
-    let entity = fake_cid();
-    let escapes = [
-        work.join("beside"),
-        uploads.join("escaped"),
-        bin_dir.join("escaped"),
-    ];
-    let mut cfg = bevy_settings(&fake_avatar_render(&bin_dir), &work);
-    cfg.extra_args = std::iter::once(format!("--entity={entity}"))
-        .chain(escapes.iter().map(|e| format!("--escape={}", e.display())))
-        .collect();
-    let renderer = super::render::AvatarRenderer::new(cfg);
-    let job = volume
-        .create_job("render-test", GpuAccess::CharDevices)
+
+    // The request arrives first and queues the reader's job; no renderer
+    // runs in this process, so it waits.
+    let path = format!("/entities/{entity}/face.png");
+    let cancel = CancellationToken::new();
+    let mut running = None;
+    let ((status, content_type, _, face), ()) = tokio::join!(get_image(&app, &path), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while job_of(&f.pool, &entity).await != Some(("queued".into(), jobs::PRIORITY_READER)) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the request queued a reader's job");
+        assert!(f.stub.runs.lock().is_empty());
+        running = Some(tokio::spawn(f.worker.clone().run(cancel.clone())));
+    });
+    let running = running.expect("the worker was started");
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_type.as_deref(), Some("image/png"));
+    assert!(face.starts_with(b"face "), "{face:?}");
+    assert_eq!(count(&state.producer.counters.render), 1);
+
+    // The body came out of the same run and is served from the store.
+    let (status, _, _, body) = get_image(&app, &format!("/entities/{entity}/body.png")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.starts_with(b"body "));
+    assert_eq!(count(&state.producer.counters.stored), 1);
+    assert_eq!(*f.stub.runs.lock(), vec![vec![entity.clone()]]);
+
+    cancel.cancel();
+    running.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_warm_up_queues_in_the_deployment_line_and_a_reader_who_waits_jumps_it() {
+    let Some(f) = drawing::fixture(Stub::default(), 8).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let entity = drawing::entity("w");
+    drawing::deploy(&f.pool, &entity, Some(&drawing::avatar()), 1).await;
+    // The deployment's own job, as the trigger queued it, is not this test's subject.
+    sqlx::query("DELETE FROM social.profile_image_jobs")
+        .execute(&f.pool)
+        .await
         .unwrap();
-    let out = render_retrying(
-        &renderer,
-        &entity,
-        super::render::RenderWork::Confined(&job),
-    )
-    .await
-    .unwrap();
-    assert!(out.body_path.starts_with(job.path()) && out.face_path.starts_with(job.path()));
-    assert!(job.path().join("avatars.json").exists());
-    for escape in &escapes {
-        assert!(!escape.exists(), "{} was written", escape.display());
-    }
-    let dir = job.path().display();
-    assert_eq!(
-        std::fs::read_to_string(job.path().join("env")).unwrap(),
-        format!("{dir}|{dir}/home|{dir}/tmp")
+    let (app, state) = app_state(
+        f.pool.clone(),
+        f.storage.clone(),
+        worker_settings(&scratch, 20),
     );
+
+    // The warm-up queues the job and is done long before the 20 s a reader may wait.
+    state.warm([entity.clone()]);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while count(&state.producer.counters.warmed) < 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the warm-up did not wait for the worker");
+    assert_eq!(
+        job_of(&f.pool, &entity).await,
+        Some(("queued".into(), jobs::PRIORITY_DEPLOYMENT))
+    );
+
+    // A reader who waits raises it, and is answered once a worker runs.
+    let path = format!("/entities/{entity}/face.png");
+    let cancel = CancellationToken::new();
+    let mut running = None;
+    let ((status, ..), ()) = tokio::join!(get_image(&app, &path), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while job_of(&f.pool, &entity).await != Some(("queued".into(), jobs::PRIORITY_READER)) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the reader raised the warm-up's job");
+        running = Some(tokio::spawn(f.worker.clone().run(cancel.clone())));
+    });
+    assert_eq!(status, StatusCode::OK);
+
+    cancel.cancel();
+    running.expect("the worker was started").await.unwrap();
+}
+
+#[tokio::test]
+async fn without_a_running_worker_a_reader_gets_a_503_and_the_job_waits() {
+    let Some(f) = drawing::fixture(Stub::default(), 8).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let entity = drawing::entity("r");
+    drawing::deploy(&f.pool, &entity, Some(&drawing::avatar()), 1).await;
+    let (app, state) = app_state(
+        f.pool.clone(),
+        f.storage.clone(),
+        worker_settings(&scratch, 1),
+    );
+
+    let path = format!("/entities/{entity}/face.png");
+    let (status, _, retry_after, _) = get_image(&app, &path).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(retry_after.as_deref(), Some("5"));
+    // Its reader was answered: the job waits in the deployment line until a
+    // reader asks again.
+    assert_eq!(
+        job_of(&f.pool, &entity).await,
+        Some(("queued".into(), jobs::PRIORITY_DEPLOYMENT))
+    );
+
+    // Once a worker runs, the waiting job is drawn and the retry is served
+    // from the store.
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(f.worker.clone().run(cancel.clone()));
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !f.cache.holds(&entity, ImageKind::Face).await {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the worker drew the waiting job");
+    let (status, _, _, face) = get_image(&app, &path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(face.starts_with(b"face "));
+    assert_eq!(count(&state.producer.counters.stored), 1);
+
+    cancel.cancel();
+    running.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_profile_with_nothing_to_draw_is_a_404_and_a_refused_avatar_a_503() {
+    let Some(f) = drawing::fixture(Stub::default(), 8).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let (bare, refused) = (drawing::entity("n"), drawing::entity("x"));
+    drawing::deploy(&f.pool, &bare, None, 1).await;
+    drawing::deploy(&f.pool, &refused, Some(&drawing::avatar()), 2).await;
+    f.stub.refused.lock().insert(refused.clone());
+    let (app, _) = app_state(
+        f.pool.clone(),
+        f.storage.clone(),
+        worker_settings(&scratch, 2),
+    );
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(f.worker.clone().run(cancel.clone()));
+
+    // No avatar in the metadata: the worker closes the job, there is no image.
+    let (status, ..) = get_image(&app, &format!("/entities/{bare}/face.png")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // An avatar the renderer refuses is retried later: not a 404.
+    let (status, _, retry_after, _) =
+        get_image(&app, &format!("/entities/{refused}/body.png")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(retry_after.as_deref(), Some("5"));
+
+    cancel.cancel();
+    running.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_replaced_profile_is_no_image_for_a_reader_and_queues_nothing() {
+    let Some(f) = drawing::fixture(Stub::default(), 8).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let (old, current) = (drawing::entity("o"), drawing::entity("c"));
+    let old_row = drawing::deploy(&f.pool, &old, Some(&drawing::avatar()), 1).await;
+    let current_row = drawing::deploy(&f.pool, &current, Some(&drawing::avatar()), 2).await;
+    sqlx::query("UPDATE content.deployments SET deleter_deployment = $2 WHERE id = $1")
+        .bind(old_row)
+        .bind(current_row)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (app, _) = app_state(
+        f.pool.clone(),
+        f.storage.clone(),
+        worker_settings(&scratch, 20),
+    );
+
+    // Anyone can name an old entity id: it costs no render and no wait.
+    let started = std::time::Instant::now();
+    let (status, ..) = get_image(&app, &format!("/entities/{old}/face.png")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(
+        job_of(&f.pool, &old).await,
+        Some(("queued".into(), jobs::PRIORITY_DEPLOYMENT)),
+        "its deployment's job is left as it was, not raised to a reader's"
+    );
+    assert!(f.stub.runs.lock().is_empty());
 }

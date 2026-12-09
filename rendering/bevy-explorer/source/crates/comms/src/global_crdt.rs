@@ -2615,6 +2615,78 @@ mod tests {
         assert_eq!(raised[0].reaction, reaction);
     }
 
+    /// A room member that sends no data stays present on the room it joined, and avatar state
+    /// that does arrive over a byte transport (an older client's copy to the server) is dropped:
+    /// it neither moves the player nor starts an emote.
+    #[test]
+    fn a_room_member_is_present_without_data_and_its_byte_avatar_state_is_dropped() {
+        let (mut app, context) = presence_app();
+        let peer = Address::repeat_byte(0xab);
+        let (sender, _receiver) = mpsc::channel(1);
+        let room = app
+            .world_mut()
+            .spawn(Transport {
+                transport_type: crate::TransportType::Livekit,
+                sender,
+                control: None,
+                context,
+            })
+            .id();
+        queue_joined(&mut app, context, room, peer);
+        app.update();
+        app.update();
+        assert_eq!(foreign_players(&mut app), vec![HashSet::from_iter([room])]);
+
+        let queue = |app: &mut App, message| {
+            app.world()
+                .get::<GlobalCrdtState>(context)
+                .unwrap()
+                .get_sender()
+                .try_send(
+                    PlayerUpdate {
+                        transport_id: room,
+                        message: PlayerMessage::PlayerData(message),
+                        address: peer,
+                    }
+                    .into(),
+                )
+                .unwrap();
+        };
+        queue(
+            &mut app,
+            Message::Movement(rfc4::Movement {
+                position_x: 20.0,
+                position_y: 5.0,
+                position_z: 20.0,
+                ..Default::default()
+            }),
+        );
+        queue(
+            &mut app,
+            Message::PlayerEmote(rfc4::PlayerEmote {
+                incremental_id: 1,
+                urn: "wave".to_owned(),
+                ..Default::default()
+            }),
+        );
+        app.update();
+
+        assert!(app
+            .world()
+            .resource::<Events<PlayerPositionEvent>>()
+            .is_empty());
+        assert!(app
+            .world()
+            .resource::<Events<EmoteLifecycleEvent>>()
+            .is_empty());
+        let mut players = app
+            .world_mut()
+            .query_filtered::<&Transform, With<ForeignPlayer>>();
+        let transform = players.single(app.world()).unwrap();
+        assert_eq!(transform.translation, Vec3::new(0.0, -10.0, 0.0));
+        assert_eq!(foreign_players(&mut app), vec![HashSet::from_iter([room])]);
+    }
+
     #[test]
     fn disconnected_socket_retires_presence_without_removing_other_room_memberships() {
         let (mut app, context) = presence_app();

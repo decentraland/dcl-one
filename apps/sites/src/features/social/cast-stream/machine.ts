@@ -91,6 +91,14 @@ type CastContext = {
   joinError?: string;
   /** The room went away while live (closed, removed, or reconnection gave up). */
   connectionLost: boolean;
+  /** The room ended the streamer on purpose: the Cast was closed or its link replaced. */
+  removed: boolean;
+  /** Joining again by itself after a lost room, until the cast is live again. */
+  rejoining: boolean;
+  /** A rejoin dropped the screen share: the browser needs a click to share again. */
+  shareDropped: boolean;
+  /** Automatic rejoins since the cast was last live for `STABLE_LIVE_MS`. */
+  rejoins: number;
   invalidReason?: string;
 };
 
@@ -103,7 +111,9 @@ type CastEvent =
   | { type: "BACK" }
   | { type: "TOGGLE_SCREENSHARE" }
   | { type: "SHARE_ENDED" }
-  | { type: "CONNECTION_LOST" }
+  | { type: "DISMISS_SHARE_DROPPED" }
+  /** `removed`: the room ended the streamer on purpose, so the page does not join again. */
+  | { type: "CONNECTION_LOST"; removed?: boolean }
   | { type: "LEAVE" }
   | { type: "RETRY" };
 
@@ -149,6 +159,11 @@ export const SLUG_TO_STATE: Record<CastStepSlug, CastStateId> = stepSlugs.slugTo
 export const stateToSlug: (value: string) => CastStepSlug = stepSlugs.toSlug;
 
 export const slugToState: (slug: string | null | undefined) => CastStateId = stepSlugs.toState;
+
+/** Lost rooms the page joins again by itself before it stops and offers the reload. */
+export const MAX_AUTO_REJOINS = 3;
+/** How long a cast is live before earlier automatic rejoins stop counting. */
+const STABLE_LIVE_MS = 60_000;
 
 export const DEFAULT_DEVICES: DeviceSelection = {
   mic: "Default - Microphone",
@@ -356,7 +371,21 @@ export const castMachine = setup({
       context.track(CAST_EVENTS.joinFailed, { reason: context.joinError }, context.trackCtx),
     stopShare: ({ context }) => context.stopShare(),
     clearJoinError: assign({ joinError: undefined }),
-    setConnectionLost: assign({ connectionLost: true, screenSharing: false }),
+    clearRejoining: assign({ rejoining: false }),
+    clearRejoins: assign({ rejoins: 0 }),
+    setRejoining: assign({
+      rejoining: true,
+      rejoins: ({ context }) => context.rejoins + 1,
+      shareDropped: ({ context }) => context.shareDropped || context.screenSharing,
+      screenSharing: false,
+      screenShareFailed: false,
+    }),
+    setConnectionLost: assign({
+      connectionLost: true,
+      screenSharing: false,
+      rejoining: false,
+      removed: ({ event }) => event.type === "CONNECTION_LOST" && event.removed === true,
+    }),
     trackConnectionLost: ({ context }) =>
       context.track(
         CAST_EVENTS.connectionLost,
@@ -366,10 +395,12 @@ export const castMachine = setup({
     trackWentLive: ({ context }) =>
       context.track(
         CAST_EVENTS.wentLive,
-        { room_id: context.credentials?.roomId, stub: isStub(context) },
+        // `rejoin`: the same cast live again after a lost room, not another go-live.
+        { room_id: context.credentials?.roomId, stub: isStub(context), rejoin: context.rejoining },
         context.trackCtx,
       ),
-    setSharing: assign({ screenSharing: true, screenShareFailed: false }),
+    clearShareDropped: assign({ shareDropped: false }),
+    setSharing: assign({ screenSharing: true, screenShareFailed: false, shareDropped: false }),
     clearSharing: assign({ screenSharing: false }),
     setShareFailed: assign({ screenSharing: false, screenShareFailed: true }),
     trackScreenshareStarted: ({ context }) =>
@@ -393,6 +424,10 @@ export const castMachine = setup({
     granted: ({ event }) =>
       "output" in event && (event.output as { granted: boolean }).granted === true,
     joinOnGrant: ({ context }) => context.joinOnGrant,
+    canRejoin: ({ context, event }) =>
+      event.type === "CONNECTION_LOST" &&
+      event.removed !== true &&
+      context.rejoins < MAX_AUTO_REJOINS,
     published: ({ event }) =>
       "output" in event && (event.output as { published: boolean }).published === true,
   },
@@ -415,6 +450,10 @@ export const castMachine = setup({
     screenSharing: false,
     screenShareFailed: false,
     connectionLost: false,
+    removed: false,
+    rejoining: false,
+    shareDropped: false,
+    rejoins: 0,
   }),
   initial: "tokenCheck",
   states: {
@@ -440,7 +479,7 @@ export const castMachine = setup({
     },
 
     deviceSelect: {
-      entry: "clearJoinError",
+      entry: ["clearJoinError", "clearRejoining"],
       on: {
         SELECT_DEVICES: {
           target: "permissions",
@@ -495,6 +534,10 @@ export const castMachine = setup({
     },
 
     joining: {
+      on: {
+        // A rejoin can take a while: the streamer may end the cast instead of waiting.
+        LEAVE: { target: "ending", actions: "trackEnding" },
+      },
       invoke: {
         id: "goLive",
         src: "goLive",
@@ -510,16 +553,29 @@ export const castMachine = setup({
     },
 
     live: {
-      entry: "trackWentLive",
+      // `rejoining` lasts until here so the event can tell a rejoin from a go-live.
+      entry: ["trackWentLive", "clearRejoining"],
       initial: "idle",
       on: {
         LEAVE: { target: "ending", actions: "trackEnding" },
-        CONNECTION_LOST: { target: "ended", actions: ["setConnectionLost", "trackConnectionLost"] },
+        CONNECTION_LOST: [
+          // A lost room is joined again as it was; a failed join lands on preview with its reason.
+          {
+            guard: "canRejoin",
+            target: "joining",
+            actions: ["trackConnectionLost", "setRejoining"],
+          },
+          { target: "ended", actions: ["setConnectionLost", "trackConnectionLost"] },
+        ],
+      },
+      after: {
+        [STABLE_LIVE_MS]: { actions: "clearRejoins" },
       },
       states: {
         idle: {
           on: {
-            TOGGLE_SCREENSHARE: { target: "publishingShare" },
+            TOGGLE_SCREENSHARE: { target: "publishingShare", actions: "clearShareDropped" },
+            DISMISS_SHARE_DROPPED: { actions: "clearShareDropped" },
           },
         },
         publishingShare: {
@@ -623,6 +679,10 @@ export function resolveCastSnapshot(args: {
     screenSharing: false,
     screenShareFailed: false,
     connectionLost: false,
+    removed: false,
+    rejoining: false,
+    shareDropped: false,
+    rejoins: 0,
     info: SIM_STREAM_INFO,
     credentials: {
       url: "wss://livekit.decentraland.org",
