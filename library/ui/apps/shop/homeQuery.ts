@@ -6,6 +6,8 @@ import { isShopApiError } from '@shop/api/client'
 import { fetchCatalogRowsByIds, fetchShopItems, fetchTrendingItems } from '@shop/discovery/api'
 import { outfitItemKey, outfitRefKey, parseOutfitItemRef, resolveOutfitItems, type OutfitItemRef } from '@shop/discovery/lib/outfitRef'
 import { listingTypeFor } from '@shop/market/access-rule'
+import { readActiveCampaign, readCampaignRail } from '@shop/discovery/campaign'
+import type { Campaign } from '@catalyst-api/market/Campaign'
 import { shopClient } from '@shop-host'
 import { shopReads } from '@shop-host'
 
@@ -87,6 +89,26 @@ export const homeQueries = {
       staleTime: 60_000
     })
 }
+
+/** The campaign running now (shop-api's `/v1/campaigns/active`), or null: the home shows nothing of one then. */
+export const campaignQuery = () =>
+  queryOptions({ queryKey: ['shop', 'campaign', 'active'] as const, queryFn: ({ signal }) => readActiveCampaign(shopReads(signal)), staleTime: 60_000 })
+
+/** The campaign's row: its single items, then its collections' newest primary sales, each once (readCampaignRail). */
+export const campaignRailQuery = (campaign: Pick<Campaign, 'id' | 'updatedAt' | 'items' | 'collections'>, creatorSales: boolean) =>
+  queryOptions({
+    // An edit to the campaign is a new row; the rollout is the one the rows' mapping reads.
+    queryKey: ['shop', 'campaign', 'rail', campaign.id, campaign.updatedAt, { creatorSales }] as const,
+    queryFn: ({ signal }) => readCampaignRail(campaign, shopReads(signal)),
+    staleTime: 60_000
+  })
+
+export const useActiveCampaign = (enabled: boolean) => useQuery({ ...campaignQuery(), enabled })
+export const useCampaignRail = (campaign: Campaign | null | undefined, creatorSales: boolean, enabled: boolean) =>
+  useQuery({
+    ...campaignRailQuery(campaign ?? { id: '', updatedAt: 0, items: [], collections: [] }, creatorSales),
+    enabled: enabled && campaign != null
+  })
 
 export type Rollouts = { creatorSales: boolean; marketplace: boolean }
 
