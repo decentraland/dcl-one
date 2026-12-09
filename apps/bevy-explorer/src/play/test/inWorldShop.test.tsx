@@ -72,6 +72,8 @@ interface Routes {
   total?: number
   /** The feature-flags service's dapps.json; without it the file is missing (every flag off). */
   flags?: Record<string, boolean>
+  /** shop-api's active campaign; none runs without it. */
+  campaign?: Record<string, unknown>
 }
 
 const answer = (queue: Feed[] | undefined, total?: number): Response => {
@@ -89,6 +91,7 @@ function serve(routes: Routes): ReturnType<typeof vi.fn> {
     if (path.endsWith('/v3/catalog/unified')) return answer(routes.listings, routes.total)
     if (path.endsWith('/v3/catalog/trending')) return routes.trending === 'down' ? new Response('', { status: 503 }) : Response.json({ data: routes.trending ?? [] })
     if (path.endsWith('/v1/outfits')) return Response.json({ outfits: routes.outfits ?? [] })
+    if (path.endsWith('/v1/campaigns/active')) return Response.json({ ok: true, data: routes.campaign ?? null })
     if (path.endsWith('/dapps.json') && routes.flags != null) return Response.json({ flags: routes.flags })
     if (path.endsWith('/content/entities/active') && init?.method === 'POST') {
       const e = routes.entity
@@ -98,6 +101,16 @@ function serve(routes: Routes): ReturnType<typeof vi.fn> {
   })
   vi.stubGlobal('fetch', f)
   return f
+}
+
+/** `serve`'s answers, with a 503 for every request `down` picks while `outage.on` holds. */
+function withOutage(f: ReturnType<typeof vi.fn>, down: (url: URL) => boolean): { on: boolean } {
+  const outage = { on: true }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+    return outage.on && down(url) ? new Response('', { status: 503 }) : (f as unknown as typeof fetch)(input, init)
+  }))
+  return outage
 }
 
 const calls = (f: ReturnType<typeof vi.fn>, suffix: string): URL[] =>
@@ -145,7 +158,7 @@ function renderShop(over: Partial<InWorldShopProps> = {}) {
         <PopupHost />
       </QueryClientProvider>
     )
-  return { props, rerender, unmount: view.unmount }
+  return { props, rerender, unmount: view.unmount, client }
 }
 
 async function openTab(name: 'Wearables' | 'Emotes' | 'All'): Promise<void> {
@@ -166,12 +179,261 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+const ART = 'a'.repeat(64)
+const CAMPAIGN = {
+  id: 'jollydays-2026',
+  name: 'JollyDays 2026',
+  label: { en: 'JollyDays', es: 'Fiestas' },
+  tabName: 'JollyDays',
+  theme: 'holidays',
+  mainTag: 'jollydays',
+  tags: ['jollydays'],
+  startsAt: null,
+  endsAt: null,
+  enabled: true,
+  active: true,
+  banner: {
+    images: { en: { desktop: ART } },
+    alt: { en: 'JollyDays: get your backpack ready' },
+    cta: { label: { en: 'Explore collection' }, target: 'event' },
+    ctaSide: 'right',
+    background: null
+  },
+  accent: null,
+  collections: [{ tag: 'jollydays', network: 'matic', contractAddress: CONTRACT }],
+  items: [{ network: 'matic', contractAddress: CONTRACT, itemId: '1' }],
+  updatedAt: 1
+}
+
+describe('in-world shop campaign', () => {
+  it('leads the home with the running campaign: its banner, then a row of its items', async () => {
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    renderShop()
+    await openTab('All')
+    const banner = await screen.findByRole('img', { name: 'JollyDays: get your backpack ready' }, { timeout: 5000 })
+    expect(banner.getAttribute('src')).toContain(`/campaign-images/${ART}`)
+    expect(screen.getByRole('button', { name: 'Explore collection' })).toBeInTheDocument()
+    const row = await screen.findByRole('region', { name: 'JollyDays' })
+    expect(await within(row).findByText('Golden Armor', {}, { timeout: 5000 })).toBeInTheDocument()
+  })
+
+  it('shows nothing of a campaign when none runs', async () => {
+    const f = serve({ listings: [[listingRow()]], trending: [] })
+    renderShop()
+    await openTab('All')
+    await waitFor(() => expect(calls(f, '/v1/campaigns/active').length).toBeGreaterThan(0))
+    await act(async () => {})
+    expect(screen.queryByRole('img', { name: /JollyDays/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Explore collection' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'JollyDays' })).toBeNull()
+  })
+
+  it('opens the catalogue scoped to the campaign, keeps the scope between Wearables and Emotes, and drops it on its chip', async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Explore collection' }, { timeout: 5000 }))
+    const chip = await screen.findByRole('button', { name: 'Show the whole Shop, not only JollyDays' })
+    expect(chip).toHaveTextContent('JollyDays')
+    expect(screen.getByRole('tab', { name: 'Wearables' })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(calls(f, '/v3/catalog/unified').at(-1)?.searchParams.get('contractAddress')).toBe(CONTRACT))
+
+    await openTab('Emotes')
+    expect(await screen.findByRole('button', { name: 'Show the whole Shop, not only JollyDays' })).toBeInTheDocument()
+    await waitFor(() => {
+      const last = calls(f, '/v3/catalog/unified').at(-1)!
+      expect([last.searchParams.get('category'), last.searchParams.get('contractAddress')]).toEqual(['emote', CONTRACT])
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Show the whole Shop, not only JollyDays' }))
+    expect(screen.queryByRole('button', { name: 'Show the whole Shop, not only JollyDays' })).toBeNull()
+    await waitFor(() => expect(calls(f, '/v3/catalog/unified').at(-1)?.searchParams.has('contractAddress')).toBe(false))
+  })
+
+  it('offers no call to action for a target that is not the campaign, nor a scope a campaign without collections lacks', async () => {
+    const external = { ...CAMPAIGN, banner: { ...CAMPAIGN.banner, cta: { label: { en: 'Read more' }, target: 'https://decentraland.org/blog' } } }
+    serve({ campaign: external, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    const first = renderShop()
+    await openTab('All')
+    await screen.findByRole('img', { name: 'JollyDays: get your backpack ready' }, { timeout: 5000 })
+    expect(screen.queryByRole('button', { name: 'Read more' })).toBeNull()
+    first.unmount()
+
+    serve({ campaign: { ...CAMPAIGN, collections: [] }, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    renderShop()
+    await openTab('All')
+    const row = await screen.findByRole('region', { name: 'JollyDays' }, { timeout: 5000 })
+    expect(await within(row).findByText('Golden Armor', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: 'View all' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Explore collection' })).toBeNull()
+  })
+
+  it('opens the scope with the search field cleared, so no search reads as narrowing it', async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    renderShop()
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    // A search reads every status, the catalogue's own feed.
+    await waitFor(() => expect(calls(f, '/v3/catalog/items').some((u) => u.searchParams.get('search') === 'armor')).toBe(true))
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Explore collection' }, { timeout: 5000 }))
+    expect(screen.getByPlaceholderText('Search')).toHaveValue('')
+    await waitFor(() => {
+      const last = calls(f, '/v3/catalog/unified').at(-1)!
+      expect([last.searchParams.get('contractAddress'), last.searchParams.get('search')]).toEqual([CONTRACT, null])
+    })
+  })
+
+  it('keeps the empty home when a running campaign draws nothing', async () => {
+    serve({ campaign: { ...CAMPAIGN, banner: null, items: [], collections: [] }, trending: [], listings: [[]], outfits: [] })
+    renderShop()
+    await openTab('All')
+    expect(await screen.findByText('Nothing on sale right now', {}, { timeout: 5000 })).toBeInTheDocument()
+  })
+
+  it("the row's View all opens the same scope, and leaving the catalogue leaves it", async () => {
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    renderShop()
+    await openTab('All')
+    const row = await screen.findByRole('region', { name: 'JollyDays' }, { timeout: 5000 })
+    await userEvent.click(within(row).getByRole('button', { name: 'View all' }))
+    expect(await screen.findByRole('button', { name: 'Show the whole Shop, not only JollyDays' })).toBeInTheDocument()
+    await openTab('All')
+    await openTab('Wearables')
+    expect(screen.queryByRole('button', { name: 'Show the whole Shop, not only JollyDays' })).toBeNull()
+  })
+
+  const SCOPE_CHIP = 'Show the whole Shop, not only JollyDays'
+  const openScope = async (): Promise<void> => {
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Explore collection' }, { timeout: 5000 }))
+    await screen.findByRole('button', { name: SCOPE_CHIP })
+  }
+  const lastListing = (f: ReturnType<typeof vi.fn>): URL => calls(f, '/v3/catalog/unified').at(-1)!
+
+  it('opens a campaign whose row is all emotes on Emotes', async () => {
+    const moonwalk = { category: 'emote', name: 'Moonwalk' }
+    const f = serve({
+      campaign: CAMPAIGN,
+      byIds: [catalogueRow({ ...moonwalk, data: { emote: { category: 'dance', loop: false } } })],
+      listings: [[listingRow({ ...moonwalk, wearableCategory: null })]],
+      trending: []
+    })
+    renderShop()
+    await openTab('All')
+    const row = await screen.findByRole('region', { name: 'JollyDays' }, { timeout: 5000 })
+    await within(row).findAllByText('Moonwalk', {}, { timeout: 5000 })
+    await userEvent.click(screen.getByRole('button', { name: 'Explore collection' }))
+    expect(await screen.findByRole('button', { name: SCOPE_CHIP })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Emotes' })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect([lastListing(f).searchParams.get('category'), lastListing(f).searchParams.get('contractAddress')]).toEqual(['emote', CONTRACT]))
+  })
+
+  it('searches inside the scope among what is on sale, with no status to pick', async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], catalogue: [[catalogueRow()]], trending: [] })
+    renderShop()
+    await openScope()
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await waitFor(() => expect([lastListing(f).searchParams.get('search'), lastListing(f).searchParams.get('contractAddress')]).toEqual(['armor', CONTRACT]))
+    // Outside a scope a search reads every status, the catalogue's own feed: inside, never.
+    expect(calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('search'))).toEqual([])
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument()
+    expect(screen.queryByRole('radiogroup', { name: 'Status' })).toBeNull()
+  })
+
+  it("keeps the scope's chip out of the categories", async () => {
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    renderShop()
+    await openScope()
+    const categories = screen.getByRole('group', { name: 'Categories' })
+    expect(within(categories).queryByRole('button', { name: SCOPE_CHIP })).toBeNull()
+    expect(within(categories).getByRole('button', { name: 'All' })).toBeInTheDocument()
+  })
+
+  it('leaves the scope when a scene opens the Shop', async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    const { props, rerender } = renderShop()
+    await openScope()
+    rerender({ shop: { ...props.shop, request: { kind: 'shopRequest', id: 1, section: 'overview' } } })
+    // A search typed on the All home leads into the catalogue with the filters it holds: none of the scope's.
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await waitFor(() => expect(calls(f, '/v3/catalog/items').some((u) => u.searchParams.get('search') === 'armor')).toBe(true))
+    expect(calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('contractAddress'))).toEqual([])
+    expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull()
+  })
+
+  it("leaves the scope on an empty scope's EXPLORE WEARABLES", async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    // Nothing of the campaign's collections is on sale: its row holds its single item, and the scope lists nothing.
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      return url.pathname.endsWith('/v3/catalog/unified') && url.searchParams.has('contractAddress') ? Response.json({ data: [], total: 0 }) : (f as unknown as typeof fetch)(input, init)
+    }))
+    renderShop()
+    await openScope()
+    await userEvent.click(await screen.findByRole('button', { name: 'EXPLORE WEARABLES' }, { timeout: 5000 }))
+    expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull()
+    expect(await findCard()).toBeInTheDocument()
+  })
+
+  it("offers Retry on the campaign's row when it fails, and reads it again", async () => {
+    const f = serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    // Both of the row's reads fail: its single items and its collections' sales.
+    const outage = withOutage(f, (u) => (u.pathname.endsWith('/v3/catalog/items') && u.searchParams.has('id')) || (u.pathname.endsWith('/v3/catalog/unified') && u.searchParams.has('contractAddress')))
+    renderShop()
+    await openTab('All')
+    const row = await screen.findByRole('region', { name: 'JollyDays' }, { timeout: 5000 })
+    expect(await within(row).findByRole('alert', {}, { timeout: 5000 })).toHaveTextContent('Couldn’t load these items.')
+    outage.on = false
+    await userEvent.click(within(row).getByRole('button', { name: 'Retry' }))
+    expect(await within(row).findByText('Golden Armor', {}, { timeout: 5000 })).toBeInTheDocument()
+  })
+
+  it('leaves a scope whose campaign has ended or changed its collections once the Shop reads it again', async () => {
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    const { client } = renderShop()
+    await openScope()
+    const other = '0x3333333333333333333333333333333333333333'
+    serve({ campaign: { ...CAMPAIGN, collections: [{ tag: 'jollydays', network: 'matic', contractAddress: other }], updatedAt: 2 }, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    await act(() => client.invalidateQueries({ queryKey: ['shop', 'campaign', 'active'] }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull())
+
+    await openScope()
+    serve({ byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    await act(() => client.invalidateQueries({ queryKey: ['shop', 'campaign', 'active'] }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: SCOPE_CHIP })).toBeNull())
+    expect(await findCard()).toBeInTheDocument()
+  })
+
+  it('reports the campaign with the filters and searches made inside its scope, and leaving it as a filter', async () => {
+    const track = vi.spyOn(commerce, 'trackShop')
+    serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
+    renderShop()
+    await openScope()
+    // Top-level on both events, as Shop Searched carries it.
+    const applied = (): Record<string, unknown>[] =>
+      track.mock.calls.filter(([name]) => name === 'Shop Applied Filter').map(([, props]) => props as Record<string, unknown>)
+    await waitFor(() => expect(applied().at(-1)).toEqual(expect.objectContaining({ campaign: 'jollydays-2026', filters: expect.objectContaining({ status: 'on_sale' }) })))
+    expect(applied().at(-1)?.filters).not.toHaveProperty('campaign')
+
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await waitFor(() => expect(track).toHaveBeenCalledWith('Shop Searched', expect.objectContaining({ campaign: 'jollydays-2026' })))
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: '' } })
+    await waitFor(() => expect(screen.queryByText(/Results for/)).toBeNull())
+
+    const before = applied().length
+    await userEvent.click(screen.getByRole('button', { name: SCOPE_CHIP }))
+    await waitFor(() => expect(applied().length).toBeGreaterThan(before))
+    expect(applied().at(-1)).not.toHaveProperty('campaign')
+  })
+})
+
 describe('in-world shop catalogue query', () => {
   const base = defaultFilters('wearable')
 
   it('keys every input that changes a page: the filters, the page and the creator-sales flag', () => {
     const key = (f: CatalogueFilters, page = 0, creatorSales = false): string => JSON.stringify(shopQueries.catalogue(f, page, { creatorSales }).queryKey)
-    const keys = [key(base), key({ ...base, category: 'Feet' }), key({ ...base, sort: 'cheapest' }), key({ ...base, search: 'armor' }), key({ ...base, rarities: ['epic'] }), key({ ...base, status: 'all' }), key(base, 1), key(base, 0, true)]
+    const keys = [key(base), key({ ...base, category: 'Feet' }), key({ ...base, sort: 'cheapest' }), key({ ...base, search: 'armor' }), key({ ...base, rarities: ['epic'] }), key({ ...base, status: 'all' }), key({ ...base, contracts: [CONTRACT] }), key(base, 1), key(base, 0, true)]
     expect(new Set(keys).size).toBe(keys.length)
   })
 
@@ -183,6 +445,13 @@ describe('in-world shop catalogue query', () => {
     // The default and the same status picked are one page.
     const key = (f: CatalogueFilters): string => JSON.stringify(shopQueries.catalogue(f, 0, { creatorSales: false }).queryKey)
     expect(key(base)).toBe(key({ ...base, status: 'on_sale' }))
+  })
+
+  it("reads what is on sale inside a campaign's scope, a search or a picked status included, as the web's event page", () => {
+    const scoped = { ...base, contracts: [CONTRACT] }
+    expect(statusOf({ ...scoped, search: 'armor' })).toBe('on_sale')
+    expect(statusOf({ ...scoped, status: 'not_for_sale' })).toBe('on_sale')
+    expect(readsListings({ ...scoped, search: 'armor' }, false)).toBe(true)
   })
 
   it('reads the listings feed for what is on sale (the default) and deals, the catalogue otherwise', () => {
@@ -256,31 +525,49 @@ describe('in-world shop', () => {
     expect(screen.getByRole('region', { name: 'New' })).toBeInTheDocument()
   })
 
-  it("sends New's VIEW ALL to the wearables on sale, newest first", async () => {
-    const f = serve({ trending: [listingRow()], listings: [[listingRow()]] })
+  /**
+   * The catalogue moved off its defaults (a category and a sort), then the All home's `row` VIEW ALL: the catalogue as it
+   * opens, newest first and on sale, read again. Its first page failed when the Shop opened, so no cached default page
+   * can stand in for the read the click makes.
+   */
+  async function viewAllFromOffDefaults(row: 'New' | 'Trending'): Promise<{ after: URL[] }> {
+    const f = serve({ trending: [listingRow()], listings: ['down', [listingRow()]] })
     renderShop()
+    await waitFor(() => expect(calls(f, '/v3/catalog/unified').length).toBeGreaterThan(0))
+    await userEvent.click(await screen.findByRole('button', { name: 'Upper body' }, { timeout: 5000 }))
+    await userEvent.click(screen.getByRole('button', { name: 'Sort by: Newest' }))
+    await userEvent.click(screen.getByText('Cheapest'))
+    await waitFor(() => {
+      const last = calls(f, '/v3/catalog/unified').at(-1)!
+      expect([last.searchParams.get('sortBy'), last.searchParams.get('wearableCategory')]).toEqual(['cheapest', 'upper_body'])
+    })
     await openTab('All')
-    await screen.findAllByText('Golden Armor', {}, { timeout: 5000 })
+    const region = await screen.findByRole('region', { name: row }, { timeout: 5000 })
+    await within(region).findAllByText('Golden Armor', {}, { timeout: 5000 })
     const before = calls(f, '/v3/catalog/unified').length
-    await userEvent.click(within(screen.getByRole('region', { name: 'New' })).getByRole('button', { name: /view all/i }))
+    await userEvent.click(within(region).getByRole('button', { name: /view all/i }))
     expect(screen.getByRole('tab', { name: 'Wearables' })).toHaveAttribute('aria-selected', 'true')
-    await waitFor(() => expect(calls(f, '/v3/catalog/unified').length).toBeGreaterThan(before))
-    expect(calls(f, '/v3/catalog/unified').at(-1)!.searchParams.get('category')).toBe('wearable')
-    expect(calls(f, '/v3/catalog/unified').at(-1)!.searchParams.get('sortBy')).toBe('newest')
+    expect(screen.queryByRole('region', { name: row })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Sort by: Newest' })).toBeInTheDocument()
+    const categories = screen.getByRole('group', { name: 'Categories' })
+    expect(within(categories).getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(categories).getByRole('button', { name: 'Upper body' })).toHaveAttribute('aria-pressed', 'false')
+    const opened = (u: URL): boolean => u.searchParams.get('category') === 'wearable' && u.searchParams.get('skip') === '0'
+    await waitFor(() => expect(calls(f, '/v3/catalog/unified').slice(before).some(opened)).toBe(true))
+    return { after: calls(f, '/v3/catalog/unified').slice(before).filter(opened) }
+  }
+
+  it("sends New's VIEW ALL to the wearables on sale, newest first", async () => {
+    const { after } = await viewAllFromOffDefaults('New')
+    const read = after.at(-1)!
+    expect([read.searchParams.get('sortBy'), read.searchParams.get('onSale'), read.searchParams.get('wearableCategory')]).toEqual(['newest', 'true', null])
   })
 
   it("sends Trending's VIEW ALL to the catalogue as it opens, as the web Shop does", async () => {
-    const f = serve({ trending: [listingRow()], listings: [[listingRow()]] })
-    renderShop()
-    await openTab('All')
-    await screen.findAllByText('Golden Armor', {}, { timeout: 5000 })
-    const before = calls(f, '/v3/catalog/unified').length
-    await userEvent.click(within(screen.getByRole('region', { name: 'Trending' })).getByRole('button', { name: /view all/i }))
-    expect(screen.getByRole('tab', { name: 'Wearables' })).toHaveAttribute('aria-selected', 'true')
     // The catalogue's default, what is on sale: there is no trending order to keep.
-    await waitFor(() => expect(calls(f, '/v3/catalog/unified').length).toBeGreaterThan(before))
-    expect(calls(f, '/v3/catalog/unified').at(-1)!.searchParams.get('category')).toBe('wearable')
-    expect(calls(f, '/v3/catalog/items')).toHaveLength(0)
+    const { after } = await viewAllFromOffDefaults('Trending')
+    const read = after.at(-1)!
+    expect([read.searchParams.get('sortBy'), read.searchParams.get('onSale'), read.searchParams.get('wearableCategory')]).toEqual(['newest', 'true', null])
   })
 
   it('shows what was searched for on the All home in the catalogue', async () => {
@@ -374,6 +661,24 @@ describe('in-world shop', () => {
   const boots = (over: Record<string, unknown> = {}): Record<string, unknown> => catalogueRow({ id: `${CONTRACT}-2`, itemId: '2', name: 'Silver Boots', priceCredits: 250, ...over })
   const outfitTile = async (): Promise<HTMLElement> => (await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 })).parentElement!
 
+  it('heads the outfits with Buy the Look, and keeps Filters and Sort to the catalogue and the search where it searches', async () => {
+    serve({ outfits: [TWO_PIECE], byIds: [catalogueRow(), boots()] })
+    renderShop()
+    await openTab('All')
+    expect(await screen.findByRole('heading', { name: 'Buy the Look' }, { timeout: 5000 })).toBeInTheDocument()
+    // the home searches the catalogue, but its filters and sort are the catalogue's own
+    expect(screen.getByPlaceholderText('Search')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Sort by/ })).toBeNull()
+    await openTab('Emotes')
+    expect(screen.getByRole('button', { name: 'Filters' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Sort by/ })).toBeInTheDocument()
+    // favourites have nothing to search
+    await userEvent.click(screen.getByRole('tab', { name: 'Favourites' }))
+    expect(screen.queryByPlaceholderText(/^Search/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull()
+  })
+
   it('counts an outfit’s items and prices them when every one sells in credits', async () => {
     serve({ outfits: [TWO_PIECE], byIds: [catalogueRow(), boots()] })
     renderShop()
@@ -417,17 +722,6 @@ describe('in-world shop', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(within(tile).getByText('2 Items')).toBeInTheDocument()
     expect(within(tile).queryByText('500')).toBeNull()
-  })
-
-  it('takes a sort picked on the All home into the wearables catalogue', async () => {
-    const f = serve({ trending: [listingRow()], listings: [[listingRow()]] })
-    renderShop()
-    await openTab('All')
-    await userEvent.click(screen.getByRole('button', { name: 'Sort by: Newest' }))
-    await userEvent.click(screen.getByText('Cheapest'))
-    expect(screen.getByRole('tab', { name: 'Wearables' })).toHaveAttribute('aria-selected', 'true')
-    await waitFor(() => expect(calls(f, '/v3/catalog/unified').at(-1)!.searchParams.get('sortBy')).toBe('cheapest'))
-    expect(calls(f, '/v3/catalog/unified').at(-1)!.searchParams.get('category')).toBe('wearable')
   })
 
   it('dresses the avatar in an outfit, keeping the body shape', async () => {

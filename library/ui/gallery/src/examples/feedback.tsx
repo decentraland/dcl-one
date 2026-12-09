@@ -1,11 +1,15 @@
-import { useContext, useRef, useState } from 'react'
+import { useContext, useRef, useState, type ComponentProps } from 'react'
 import {
   GeneralEthereum,
+  GeneralVerified,
+  Alert,
+  type AlertTone,
   Button,
   ConnectionStatus,
   CountBadge,
   EventEntry,
   eventEntryBadge,
+  FriendEntry,
   ItemLabel,
   Modal,
   ModalActions,
@@ -69,6 +73,7 @@ const tagVariants: TagVariant[] = [
   'restricted'
 ]
 const toastVariants: ToastVariant[] = ['text', 'confirmation', 'error']
+const alertTones: AlertTone[] = ['warning', 'error', 'info', 'success']
 
 type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions'> & {
   open?: boolean
@@ -196,7 +201,77 @@ function ToastDemo({ variant }: { variant: ToastVariant }) {
   )
 }
 
+// A Sites host passes its router's link; the gallery stays on the page.
+function ProfileLink({ to, ...link }: { to: string } & Omit<ComponentProps<'a'>, 'href'>) {
+  return <a href={to} {...link} />
+}
+
 export const feedbackEntries: GalleryEntry[] = [
+  {
+    name: 'FriendEntry',
+    group: 'Feedback',
+    components: ['FriendEntry'],
+    summary: 'A social list row for a friend in the Explorer HUD or a Sites profile.',
+    examples: [
+      {
+        id: 'hud',
+        title: 'Explorer HUD friend',
+        render: () => (
+          <FriendEntry
+            appearance="hud"
+            avatar={<ProfilePic name="PlayerName" size={40} />}
+            name="PlayerName"
+            onOpen={() => {}}
+            onAvatarMenu={() => {}}
+            actions={<button type="button">Chat</button>}
+          />
+        )
+      },
+      {
+        id: 'hud-request',
+        title: 'Explorer HUD request with a message and a date',
+        render: () => (
+          <div style={{ maxInlineSize: 382 }}>
+            <FriendEntry
+              appearance="hud"
+              avatar={<ProfilePic name="PlayerName" size={40} />}
+              name="PlayerName"
+              description="Hi! Do you want to explore?"
+              aside="JAN 12"
+              onOpen={() => {}}
+              onAvatarMenu={() => {}}
+              actions={
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <Button appearance="hud" variant="secondary" size="row">
+                    Delete
+                  </Button>
+                  <Button appearance="hud" variant="primary" size="row">
+                    Accept
+                  </Button>
+                </div>
+              }
+            />
+          </div>
+        )
+      },
+      {
+        id: 'web',
+        title: 'Sites profile friend',
+        render: () => (
+          <div style={{ maxInlineSize: 459 }}>
+            <FriendEntry
+              appearance="web"
+              href="#profile"
+              linkComponent={ProfileLink}
+              avatar={<ProfilePic name="PlayerName" size={40} />}
+              name="PlayerName"
+              description="0x0000000000000000000000000000000000000001"
+            />
+          </div>
+        )
+      }
+    ]
+  },
   {
     name: 'EventEntry',
     group: 'Feedback',
@@ -424,6 +499,41 @@ export const feedbackEntries: GalleryEntry[] = [
           >
             <p className={textClasses.bodyMd} style={{ margin: 0 }}>
               Please confirm your NAME.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'purchase',
+        title:
+          'Purchase layout: the shop purchase modal with its header (Figma shop-purchase-modal)',
+        render: () => (
+          <ModalDemo
+            trigger="Open purchase dialog"
+            layout="purchase"
+            title="Purchase complete!"
+            titleIcon={<GeneralVerified size={32} />}
+            subtitle="My Credits Balance: 3 Credits"
+            actions={['My items', 'Assign to avatar']}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              pepeargento.dcl.eth is yours.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'purchase-busy',
+        title: 'Purchase layout without actions: 32px under the content',
+        render: () => (
+          <ModalDemo
+            trigger="Open busy purchase dialog"
+            layout="purchase"
+            title="Buy NAME"
+            closeButton={false}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              Completing transaction...
             </p>
           </ModalDemo>
         )
@@ -1047,6 +1157,45 @@ export const feedbackEntries: GalleryEntry[] = [
             <ItemLabel variant="new" />
             <ItemLabel variant="smart" />
             <ItemLabel variant="amount">x2</ItemLabel>
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'Alert',
+    group: 'Feedback',
+    summary:
+      'An inline message inside content, in a tone; an error interrupts (role alert), the others wait (status).',
+    components: ['Alert'],
+    examples: [
+      {
+        id: 'tones',
+        title: 'Warning (drawn), error, info and success',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            {alertTones.map((tone) => (
+              <Alert key={tone} tone={tone}>
+                {tone === 'warning'
+                  ? 'Insufficient Funds. You will need to buy 95 Credits to purchase this NAME.'
+                  : `A ${tone} message.`}
+              </Alert>
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'title-action',
+        title: 'With a title and an action ending the message',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            <Alert
+              tone="warning"
+              title="Insufficient funds"
+              action={<a href="#credits">Learn more</a>}
+            >
+              You will need to buy 95 Credits to purchase this NAME.
+            </Alert>
           </div>
         )
       }

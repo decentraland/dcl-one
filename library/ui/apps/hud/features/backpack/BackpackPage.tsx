@@ -221,7 +221,7 @@ function EmptyResults({ search }: { search: boolean }): React.JSX.Element {
 function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Element {
   if (!item) {
     return (
-      <aside className={`${styles.detail} ${styles.detailEmpty}`} style={{ '--panel-art': `url(${rarityPanel(null)})` } as React.CSSProperties}>
+      <aside className={`${styles.detail} ${styles.detailEmpty}`} aria-label="Item details" style={{ '--panel-art': `url(${rarityPanel(null)})` } as React.CSSProperties}>
         <span className={styles.detailEmptyText}>No item selected</span>
       </aside>
     )
@@ -230,7 +230,7 @@ function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Ele
   const category = 'category' in item ? item.category : 'emote'
   const description = item.description?.trim() ?? ''
   return (
-    <aside className={styles.detail} style={{ '--panel-art': `url(${rarityPanel(rarity)})` } as React.CSSProperties}>
+    <aside className={styles.detail} aria-label="Item details" style={{ '--panel-art': `url(${rarityPanel(rarity)})` } as React.CSSProperties}>
       <div className={styles.detailImage}>
         <CatalystImg src={item.thumbnail} urn={item.urn} />
       </div>
