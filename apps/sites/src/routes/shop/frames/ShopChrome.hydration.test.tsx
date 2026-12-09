@@ -26,6 +26,7 @@ vi.mock("@/data/lib/auth/index", () => ({ useAuth: () => ({ identity: null, disc
 vi.mock("@/features/components/chrome/SitesTopBar", () => ({ default: () => null }));
 
 const TAB = '[data-accent="campaign"]';
+const LIGHTS = "[data-holiday-lights]";
 
 function Page() {
   return (
@@ -53,23 +54,49 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+/** Renders the document as the server does, then hydrates it as a browser that starts from an empty cache and its own copy of the loader's answer. */
+async function serverThenBrowser(data: ShopPageData, check: (server: HTMLElement, browser: HTMLElement) => void) {
+  const server = document.createElement("div");
+  server.innerHTML = renderToString(shopDocument(data));
+  const container = server.cloneNode(true) as HTMLDivElement;
+  resetShopQueries();
+  document.body.appendChild(container);
+  const errors: unknown[] = [];
+  const root = await act(async () => hydrateRoot(container, shopDocument(structuredClone(data)), { onRecoverableError: (error) => errors.push(error) }));
+  try {
+    expect(errors).toEqual([]);
+    check(server, container);
+  } finally {
+    await act(async () => root.unmount());
+  }
+}
+
+const withCampaign = (theme: string | null): ShopPageData => ({
+  page: "overview",
+  seo: defaultShopSeo("overview"),
+  queries: [[CAMPAIGN_KEYS.active, campaignFixture({ theme }), Date.now()]],
+});
+
 describe("when a Shop document with a campaign hydrates", () => {
   it("should keep the campaign tab the server drew, without a recoverable error", async () => {
-    const data: ShopPageData = { page: "overview", seo: defaultShopSeo("overview"), queries: [[CAMPAIGN_KEYS.active, campaignFixture(), Date.now()]] };
-    const container = document.createElement("div");
-    container.innerHTML = renderToString(shopDocument(data));
-    expect(container.querySelector(TAB)?.textContent).toContain("JollyDays");
+    await serverThenBrowser(withCampaign(null), (server, browser) => {
+      expect(server.querySelector(TAB)?.textContent).toContain("JollyDays");
+      expect(browser.querySelector(TAB)?.textContent).toContain("JollyDays");
+    });
+  });
 
-    // The browser starts from an empty cache and its own copy of the loader's answer.
-    resetShopQueries();
-    document.body.appendChild(container);
-    const errors: unknown[] = [];
-    const root = await act(async () => hydrateRoot(container, shopDocument(structuredClone(data)), { onRecoverableError: (error) => errors.push(error) }));
-    try {
-      expect(errors).toEqual([]);
-      expect(container.querySelector(TAB)?.textContent).toContain("JollyDays");
-    } finally {
-      await act(async () => root.unmount());
-    }
+  it("should keep the holiday lights the server hung for a holiday campaign", async () => {
+    await serverThenBrowser(withCampaign("holidays"), (server, browser) => {
+      expect(server.querySelector(LIGHTS)).not.toBeNull();
+      expect(browser.querySelector(LIGHTS)).not.toBeNull();
+    });
+  });
+
+  it("should hang no lights, on either side, for a campaign without the holiday theme", async () => {
+    await serverThenBrowser(withCampaign("halloween"), (server, browser) => {
+      expect(server.querySelector(TAB)).not.toBeNull();
+      expect(server.querySelector(LIGHTS)).toBeNull();
+      expect(browser.querySelector(LIGHTS)).toBeNull();
+    });
   });
 });
