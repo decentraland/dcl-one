@@ -369,9 +369,12 @@ a read. The `catalyst-jobs` crate is its only writer.
   stops the pass. A database error while storing a thumbnail leaves it for a
   later pass. A failed page checkpoint leaves the last committed cursor available
   for the next runner.
-- `explorer-map-grid` and `content-snapshots` write in transactions of the
-  pool that make the check, not on the lease session: the grid's stored
-  body and its `checked_at`, the snapshot request's acknowledgment
+- `explorer-map-grid`, `explorer-world-manifest` and `content-snapshots`
+  write in transactions of the pool that make the check, not on the lease
+  session: the grid's stored body and its `checked_at`, the computed world
+  manifest's row (its upsert and its removal; the pass marker and the
+  `checked_at` restamp make no check: the lease holder replaces a superseded
+  process's record within a minute), the snapshot request's acknowledgment
   (`content.snapshot_control.completed_generation`) and the prune of
   `content.snapshots`. The prune also deletes only rows whose window ends at
   or before the pass's own horizon, so a window a later pass wrote stays.
@@ -7443,7 +7446,9 @@ reuses its canonical checkpoint. Mainnet and Amoy trade histories keep
 their existing publication.
 
 `shop.land_data` stores the latest parcel Update and the latest valid estate
-document. A malformed parcel Update clears the fields at its log position.
+document, with its log's time and the block that time is for
+(`updated_time`, `updated_time_block`, which the explorer map's names read
+takes: "The names' time"). A malformed parcel Update clears the fields at its log position.
 The Ethereum NFT walk reads estate names at creation and on update. After
 an upgrade, a published cursor can already be past creations that the old
 walk skipped.
@@ -10825,8 +10830,11 @@ builds it from its own indexes.
 - **Shop reads** (`shop/src/market/land_map.rs`): whole, the Ethereum
   `shop.nft_order` rows of the LAND and Estate registries, whatever their
   status (primary-key range), and the `shop.land_data` rows of both
-  registries, with the `shop.nft_event` row their `(updated_block,
-  updated_log)` names, by primary key. Continued (`land_market_since`),
+  registries with their time. A row's time is the `updated_time` stored with
+  it while `updated_time_block` is its `updated_block` and the time is
+  positive; otherwise it is the `block_time` of the `shop.nft_event` row its
+  `(updated_block, updated_log)` names, read by primary key (below, "The
+  names' time"). Continued (`land_market_since`),
   while the nft cursor's counters are the held ones: the orders and names
   written past the held positions, one range per registry of
   `nft_order_position_idx` and `land_data_position_idx`, each the token's
@@ -10857,6 +10865,28 @@ builds it from its own indexes.
   depend on the set of rows, not on the order a read returns them. The open, unexpired
   `signatures.rentals` rows of both registries signed for the grid's chain
   and its Rentals contract, with their periods.
+- **The names' time:** step `0135_shop_land_data_time` adds `updated_time`
+  and `updated_time_block` to `shop.land_data`, nullable and without a
+  default, so no row is rewritten and the table's lock lasts only as long as
+  migrate does. The nft fold writes both with each name, from the log it
+  applies. The Ethereum nft index fills the rows whose pair is not their
+  position's (`nft_index::fill_land_data_times`) once per index: at each
+  lease acquisition, and after an attempt is cut short, after that index's
+  first Ethereum fold commits. It is one `UPDATE` joined to
+  `shop.nft_event` by primary key, for the rows whose `updated_time_block`
+  is not their `updated_block` and whose log has a positive time. It takes
+  row locks only, so the map's reads do not wait for it, and no cursor lock,
+  so the names authorization's publication hold does not wait either. With
+  rows to fill it reads each one's log by primary key; with none it is one
+  scan of the table (METRICS.md, "The names' time (step 0135)"). Each row it
+  writes runs `rank_land_name` and `order_long_names`, which return at once
+  for a row whose name and key are unchanged. A fold of another process
+  that moves or deletes a row while the fill runs makes the fill re-read
+  that row and skip it. A row whose pair is not its position's (not filled
+  yet, or folded by an older binary during a rollout) or whose stored time
+  is 0 reads its log's time, so the value read is the same either way; the
+  names read costs a probe per such row, and a scan of the table when none
+  is left (METRICS.md).
 - **Readiness:** the land-authz index published for the configured
   registries; the grid's chain being Ethereum mainnet, the chain this grid reader covers; the nft index published on Ethereum and bound to chain 1
   (`shop.chain_cursor`, `chain_walk::ready_sql`); and `shop.trades`
@@ -11026,6 +11056,123 @@ memory. None is stored, and a restart starts them empty.
   version other than the current ones. A tile painted without a region, or
   whose PNG encode failed, is never served for another grid content than
   the one it was painted from.
+
+## World manifest workload
+
+`explore.world_manifest` (`schemas/10_explore.sql`) is one row naming the
+document `GET /world-manifest.json` serves: Genesis City as three lists of
+`"x,y"` parcels (`roads`, `occupied`, `empty`), about 1.2 MB. Explorers read
+`occupied` as the whole city: it drives terrain and which parcels wait for a
+scene. The bytes are in the blob store (`blob_cid`, a collector root); the
+row carries their size, the three counts, the validators of a copied
+document and two stamps
+([decision](docs/adr/2026-12-04-world-manifest-computed-natively.md)).
+
+- **One writer per node**, chosen by `WORLD_MANIFEST_UPSTREAM_URL`
+  (`Settings::world_manifest_copied`), both leased:
+  - **Set** (the mirror posture): `explorer-world-manifest-mirror` copies the
+    upstream document once a day, with the explorer mirrors, and owns the
+    row. The computing job writes nothing there and only compares (below).
+  - **Unset**: `explorer-world-manifest`
+    (`explore/src/api/world_manifest/native.rs`, `watch`) computes the
+    document and owns the row, whatever `EXPLORER_MIRRORS_ENABLED` says.
+  - A node that changes side needs no step. The computing job replaces a
+    held copy as it would any other document. A computed row has no
+    validators, so a copy pass that takes it over fetches unconditionally.
+- **Inputs of the computed document**, read in one REPEATABLE READ, READ
+  ONLY snapshot with the held row and the clock:
+  - `content.active_pointers` rows with `entity_type = 'scene'` and a
+    pointer shaped `x,y`, through `active_pointers_entity_type_idx`, as the
+    active scenes list reads them. A full city is expected to be about
+    45,000 rows. On synthetic rows (45,000 scene pointers among 1,345,000,
+    the scene rows adjacent in the heap, a warm local PostgreSQL 18) the
+    read takes 15 ms and 421 buffers; a production table is not measured. A
+    world's scenes are `worlds.world_scenes` rows and never reach this
+    table.
+  - `explore.road_positions`, all 9,434 rows.
+  - No denylist: a denied scene's parcels stay occupied, as in the places
+    service's document.
+- **Derivation** (`Sets::compose`): `occupied` is every such pointer,
+  `roads` the road list, and `empty` the city's 92,598 parcels
+  (`world_manifest/universe.rs`, four rectangles pinned by a digest of the
+  places service's coordinate list) less both. A road scene's parcels are in
+  `roads` and `occupied`, and an occupied parcel outside the city is listed.
+  Each list is ascending by `x`, then `y`, so equal sets give equal bytes
+  and one blob id.
+- **Job:** a pass every 15 s. Nothing notifies it, so an unpublish or a
+  pointer repair is seen like a deployment. A failed pass doubles the wait
+  up to 5 minutes.
+  - Each pass first reads its input digest in the same snapshot: the count
+    and an md5 of the sorted scene pointers (the predicate above) and of the
+    road positions, computed in the database, with the row's `blob_cid` and
+    the blob id the process serves. After a pass that left nothing to do
+    (current, empty, or compared), a pass with the same digest repeats that
+    report without reading the lists or composing a document, until 5
+    minutes after the last computation (`RECOMPUTE_INTERVAL`). Any other
+    outcome, a waiting pass and a failure compute again on the next pass,
+    so the shrink guard below always counts computed passes. The digest
+    reads the same rows as the lists, so any writer of them (a deployment,
+    an unpublish, a repair) changes it. On the synthetic rows above the
+    digest query takes 21 ms and 1,912 buffers (warm), so a repeated pass
+    saves the process's work, not the database's: a whole pass took 50 ms
+    computed and 20 ms repeated (release build, median of 10).
+  - An unchanged document (the row's `blob_cid` is the computed one) writes
+    no blob and no manifest row. If the process holds no bytes for it, the
+    blob is stored again and reloaded.
+  - A changed document waits until the row is 1 minute old
+    (`MIN_PUBLISH_INTERVAL`), then is stored in the transaction that names
+    it (`storage::gc::store_for_row`), with an upsert guarded on the
+    `blob_cid` its snapshot saw, and commits only while the job's lease is
+    the latest claim. A pass another writer overtook is discarded. So at
+    most 60 blobs an hour are written; a replaced one has no reference left
+    and the blob collector reclaims it.
+  - The pass marker, `world-manifest-native` in `explore_api.mirror_passes`,
+    is upserted when the pass's report changes and at most once a minute
+    otherwise; `items` is the occupied count and `cursor` the report as
+    JSON. A current document is restamped (`checked_at`) with it.
+- **Invariants and guards:**
+  - `world_manifest_counts` keeps `occupied_count > 0`. A node with no
+    active Genesis scene holds no row and its route answers the unavailable
+    envelope.
+  - A node that syncs content (`SYNC_ENABLED`) computes nothing until its
+    sync reports scenes ready (`SyncStatus::is_type_ready("scene")`), so a
+    bootstrap never publishes the part it has fetched. A node with no sync
+    worker is not waited for: it publishes what it holds. The exception is
+    such a node with `READ_THROUGH_ENABLED`: it holds only the scenes that
+    were read, so it computes nothing and its route keeps answering the
+    envelope.
+  - A document with under half the row's `occupied_count` is not written
+    until it has been computed for 1 hour without a break (`SHRINK_HOLD`),
+    counted in the job's memory: a restart or a lease change starts the
+    hour again. So does a pass that waits for content (the bullet above)
+    and a pass that fails, the accepting write's failure included. The job
+    logs an error when the guard first holds and a warning when it accepts.
+  - A document with no occupied parcel is never written. A held row is
+    deleted after the same hold, guarded on its `blob_cid` and the lease.
+- **Comparison on a node that keeps the copy:** each pass parses the held
+  copy (once per blob id; entries are `"x,y"` or `[x, y]`) and counts, for
+  each list, the parcels only the computed document has and the parcels
+  only the copy has. The counts go to the marker and to the log when they
+  change. This is the evidence for retiring the copy: the two documents
+  agree when every count is 0.
+- **Readers:** every process reloads the row every 5 s ("Replica display
+  projections and blob authority") and reads the marker for `GET /mirrors`
+  (`worldManifestNative`). A copy is served `max-age=86400`; a computed
+  document `no-cache` with the blob id as its ETag, so a client asks before
+  each use and an unchanged document costs a 304. `If-None-Match` is
+  compared weakly (`W/"<blob id>"` matches, as does `*` or any entry of a
+  list), since a CDN that compresses on the fly weakens the tag.
+- **Deploy:** no schema step. `explorer-world-manifest` is a new lease
+  name; a process of an older binary never runs it and keeps following the
+  row. A node whose environment still names the upstream is unchanged but
+  for the marker and the log line.
+  - On a node with no upstream and more than one replica, roll every
+    replica promptly. A replica of an older binary reloads the computed row
+    within 5 s and serves it `max-age=86400`, with an `Expires` a day out,
+    as it serves a copy. A client that reaches one during the roll keeps
+    that document for up to a day and misses the changes in between. Once
+    every replica runs the new binary, each answer is `no-cache`; a client
+    that already cached the day-long answer keeps it until it expires.
 
 ## Place curation overlays
 
@@ -14135,8 +14282,10 @@ manifest is read before its bytes replace the held document atomically; a failed
 or cancelled replacement read clears the previous document. Metadata changes
 for the same CID reuse the held bytes. The follower retries missing bytes even
 when the SQL row is unchanged. An absent held document makes the mirror fetch
-unconditionally, allowing a lost blob to be restored. Replicas require access
-to the shared blob store for the referenced document.
+unconditionally, allowing a lost blob to be restored; on a node that computes
+its manifest, the computing job stores the bytes again when the row names its
+current document and the process holds none ("World manifest workload").
+Replicas require access to the shared blob store for the referenced document.
 
 The world index and anonymous Shop pick counts retain their bounded page memos.
 Each has a singleton owner revision: `worlds.index_revision` covers index fields
