@@ -109,9 +109,11 @@ describe("WalletsSettings buying MANA by card", () => {
       await waitFor(() => expect(notice()).toHaveTextContent("Your MANA is on its way. We'll notify you once it's available."));
       const viewStatus = screen.getByRole("button", { name: "View status" });
       await waitFor(() => expect(document.activeElement).toBe(viewStatus));
-      // Above the cards: right after the panel's (visually hidden) heading.
-      const [, first] = screen.getByRole("region", { name: "Wallets" }).children;
+      // Above the cards: right after the panel's visually hidden heading and live region, which says it too.
+      const [, live, first] = screen.getByRole("region", { name: "Wallets" }).children;
       expect(first).toBe(notice());
+      expect(live).toHaveAttribute("aria-live", "polite");
+      expect(live).toHaveTextContent("Your MANA is on its way. We'll notify you once it's available.");
       await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(2));
     });
   });
@@ -235,6 +237,48 @@ describe("WalletsSettings buying MANA by card", () => {
       expect(notice()).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Close" }));
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Buy Polygon MANA" }));
+    });
+  });
+
+  describe("the panel's live region", () => {
+    const ON_ITS_WAY = "Your MANA is on its way. We'll notify you once it's available.";
+    const live = () => screen.getByRole("region", { name: "Wallets" }).querySelector(':scope > p[aria-live="polite"]');
+
+    it("is on the panel, empty, while no order is on its way", async () => {
+      clients.signed = transakNode().client;
+      show();
+      await screen.findByRole("button", { name: "Buy Polygon MANA" });
+      expect(live()).toHaveTextContent(/^$/);
+    });
+
+    it("says an order found on load is on its way, and that it ended when another window ends it, as one element", async () => {
+      clients.signed = transakNode().client;
+      writePendingManaOrder(SIGNER, record());
+      show();
+      await waitFor(() => expect(live()).toHaveTextContent(ON_ITS_WAY));
+      const region = live();
+      clearPendingManaOrder(SIGNER, "o-1");
+      await waitFor(() => expect(notice()).toBeNull());
+      expect(live()).toHaveTextContent("Your MANA order is no longer pending.");
+      expect(live()).toBe(region);
+    });
+
+    it("says nothing of an end the notice's dialog opens on: the dialog says it", async () => {
+      clients.signed = transakNode((id) => nodeOrder({ id, status: "COMPLETED", cryptoAmount: 40, network: "polygon" })).client;
+      writePendingManaOrder(SIGNER, record());
+      show();
+      await screen.findByRole("heading", { name: "You're all set!" });
+      expect(live()).toHaveTextContent(/^$/);
+    });
+
+    it("starts over unannounced when another wallet signs in", async () => {
+      clients.signed = transakNode().client;
+      writePendingManaOrder(SIGNER, record());
+      const { switchTo } = show();
+      await waitFor(() => expect(live()).toHaveTextContent(ON_ITS_WAY));
+      switchTo("0x1111111111111111111111111111111111111111");
+      await waitFor(() => expect(notice()).toBeNull());
+      expect(live()).toHaveTextContent(/^$/);
     });
   });
 });
