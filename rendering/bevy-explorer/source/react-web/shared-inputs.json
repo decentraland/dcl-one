@@ -6885,6 +6885,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopManaNotice.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopManaNotice.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopManaNotice.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopMyItemsView.module.css",
           "kind": "regular"
         },
@@ -9725,6 +9737,10 @@
           "kind": "directory"
         },
         {
+          "name": "CreditsButton",
+          "kind": "directory"
+        },
+        {
           "name": "CreditsCard",
           "kind": "directory"
         },
@@ -9989,10 +10005,6 @@
           "kind": "directory"
         },
         {
-          "name": "ToggleIconTextButton",
-          "kind": "directory"
-        },
-        {
           "name": "Tooltip",
           "kind": "directory"
         },
@@ -10209,10 +10221,6 @@
         },
         {
           "name": "Button.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "buttonSize.module.css",
           "kind": "regular"
         }
       ]
@@ -10569,6 +10577,27 @@
         },
         {
           "name": "CountBadge.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/CreditsButton",
+      "entries": [
+        {
+          "name": "CreditsButton.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.tsx",
           "kind": "regular"
         }
       ]
@@ -12007,27 +12036,6 @@
         },
         {
           "name": "Toast.tsx",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/components/ToggleIconTextButton",
-      "entries": [
-        {
-          "name": "ToggleIconTextButton.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ToggleIconTextButton.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ToggleIconTextButton.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "ToggleIconTextButton.tsx",
           "kind": "regular"
         }
       ]
@@ -18485,6 +18493,14 @@
       "sha256": "b7f1268a938d48c50a01ed56439f9868a49e0f2a64fca988a7e4a1ce44db3ef9"
     },
     {
+      "path": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "sha256": "b63e4b7ecf1d2368dd9c5948cbeb3f7f66dc1597327b4a1245d05c8089c8911c"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "sha256": "39d9ffbb57eeb1346b10cda0867ab078a37917f1622a01f4366c912aedcdc8a8"
+    },
+    {
       "path": "library/ui/apps/shop/ShopMyItemsView.module.css",
       "sha256": "f1d2c45767192e7deaa5b10b4fbee4abacc11567795a1687aa04a35e45b8653c"
     },
@@ -18778,7 +18794,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "2a40ef92e856c7ef15f453a0dd3853988e1aef69977402e06b859a2bf2ac4aaa"
+      "sha256": "341cc39bd4a57d452bdf571b2033f49ae28e85c1c56a52de11e0f3307ceba7b3"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -20534,7 +20550,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "3545ab62caa4b307fe4fb1bb47b266b3afefe530f61fe2e0337dacd70b65d010"
+      "sha256": "e5fe325f8e36ffbebb572af6d22d0dfc91f0c2a67cc3bc10fa9c20271b0af9bc"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -20543,10 +20559,6 @@
     {
       "path": "library/ui/components/Button/Button.tsx",
       "sha256": "59dd5a3a5105e124a3a2331502592681163fb876d70837c5f5a46a6aa6bc5b1f"
-    },
-    {
-      "path": "library/ui/components/Button/buttonSize.module.css",
-      "sha256": "769e6e87f892e280c11035be16f63f03586f2a00840d7be93ff7a9b0a760b71f"
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
@@ -20699,6 +20711,14 @@
     {
       "path": "library/ui/components/CountBadge/CountBadge.tsx",
       "sha256": "e4d4e419272750efa3ccecbf741599a644772f1cefeca3dea8fc742bd3c0ba03"
+    },
+    {
+      "path": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "sha256": "c4f92ddeb7c79814ef209e60e18243732122f1c78c5d5cd0c4edb127539e2cd3"
+    },
+    {
+      "path": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "sha256": "40e1a4df07abceda47ab9c866b85f06bd69d668aa1f31a00a87d3118b6c07e0a"
     },
     {
       "path": "library/ui/components/CreditsCard/CreditsCard.module.css",
@@ -21281,14 +21301,6 @@
       "sha256": "2140100ff139026cd3473c84f74b897ec570db07c0ded700d66f491a3fcbfa3e"
     },
     {
-      "path": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "sha256": "18fbce28f36d2ebc5bc7365ee6e4ccbd57f2537c9c70549128f8da3a33d911e5"
-    },
-    {
-      "path": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "sha256": "52106a7de1d1c644e2fb086db03c44d3bb223105cdc405f27c09407a1c074352"
-    },
-    {
       "path": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "sha256": "ee49561d9fa6d892f4375e334e96b01cc9d15f6bcf4eae2dc7f4f3f7143c6a5a"
     },
@@ -21454,7 +21466,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "2e468628433cf905b83f4db411f8df70869c6fc4632aba065c9f004b9e550b05"
+      "sha256": "805c6a1881b0b6e2038e802aa0b922eeacaccbb9601170b9070306976189d489"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -64594,6 +64606,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopMyItemsView.tsx",
       "to": "library/ui/apps/shop/ShopMyItemsView.module.css",
       "kind": "native:runtime"
@@ -66076,6 +66133,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
       "kind": "test:runtime"
     },
     {
@@ -77149,21 +77221,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/Button/Button.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/components/Button/Button.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/components/Button/Button.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "test:composes"
-    },
-    {
       "from": "library/ui/components/Button/Button.tsx",
       "to": "library/ui/components/Button/Button.module.css",
       "kind": "native:runtime"
@@ -78046,6 +78103,96 @@
     {
       "from": "library/ui/components/CountBadge/CountBadge.tsx",
       "to": "library/ui/components/CountBadge/CountBadge.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
       "kind": "test:runtime"
     },
     {
@@ -80704,36 +80851,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "to": "library/ui/components/Button/buttonSize.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/Tooltip/Tooltip.tsx",
       "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "kind": "native:runtime"
@@ -81676,6 +81793,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/CountBadge/CountBadge.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
       "kind": "test:runtime"
     },
     {
@@ -82711,21 +82843,6 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Toast/Toast.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87530,6 +87647,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopMyItemsView.tsx",
       "kind": "type"
     },
@@ -88490,6 +88612,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "kind": "type"
     },
@@ -88871,11 +88998,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Toast/Toast.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
       "kind": "type"
     },
     {
