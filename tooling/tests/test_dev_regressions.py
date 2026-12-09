@@ -1007,7 +1007,14 @@ class InventoryTests(unittest.TestCase):
                     workflow.replace("  test:\n", "  renamed-test:\n"),
                     workflow.replace(command, ""), workflow + command,
                     workflow.replace(command, "        if: false\n" + command),
-                    workflow.replace(command, "          echo disabled\n")]:
+                    workflow.replace(command, "          echo disabled\n"),
+                    workflow.replace("runtime_features=()", "runtime_features=(--lib)"),
+                    workflow.replace("DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '1'",
+                                     "DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '0'"),
+                    workflow.replace("runtime_features=(--features", "runtime_features=(--exclude dcl_wasmtime --features"),
+                    workflow.replace("dcl_deno_ipc/embed-scene-runtime", "dcl_deno_ipc/v8"),
+                    workflow.replace(command, "          runtime_features=(--lib)\n" + command),
+                    workflow.replace('if ! cargo test --all "${runtime_features[@]}"', "if ! cargo test --all")]:
             with self.subTest(bad=bad[-100:]), self.assertRaises(ValueError):
                 guard.validate_bevy_workflow(bad)
 
