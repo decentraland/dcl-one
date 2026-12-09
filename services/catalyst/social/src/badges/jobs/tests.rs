@@ -1737,7 +1737,7 @@ fn tx(c: char) -> String {
 /// the token to in the purchase's transaction, and for nobody when it keeps
 /// it. A relay that is the bidder of an accepted bid credits nobody:
 /// ERC721BidV2 hands it the token inside the seller's transaction, so its
-/// forward comes in a transaction of its own. A relay purchase holds the
+/// forward comes in a transaction of its own. A relayed mint holds the
 /// cursor until the nft index has published its block over a contract it
 /// walks; a purchase by a wallet is credited without waiting for that index.
 #[tokio::test]
@@ -1831,6 +1831,46 @@ async fn relayed_mints_and_bids_credit_the_forwarded_to_wallet() {
     assert_eq!(progress(&pool, relay, "emotionista").await, None);
 }
 
+/// A relayed accepted bid credits nobody, even with a forward in its own
+/// transaction, and never waits for the nft index: it passes while that
+/// index has neither published its block nor walks its contract.
+#[tokio::test]
+async fn a_relayed_bid_credits_nobody_and_does_not_wait_for_the_nft_index() {
+    let Some(pool) = private_pool("badges_sales_relayed_bid").await else {
+        return;
+    };
+    let p = pass(&pool);
+    chain_ready(&pool, "sales", 100).await;
+    chain_ready(&pool, "nft", 100).await;
+    sales::batch(&p, Log::Sale).await.unwrap();
+    let c = contract();
+    item(&pool, &c, 1, "emote_v1", fresh_address().as_str()).await;
+    let relay = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
+    let (bid_for, wallet) = (fresh_address(), fresh_address());
+    priced_sale(&pool, 101, "bid_accepted", &c, relay, Some(10), '1').await;
+    forward_issue(
+        &pool,
+        (101, 1, Some('1')),
+        &c,
+        1,
+        1,
+        relay,
+        bid_for.as_str(),
+    )
+    .await;
+    priced_sale(&pool, 102, "mint", &c, wallet.as_str(), Some(10), '2').await;
+    chain_ready(&pool, "sales", 102).await;
+    assert_eq!(
+        sales::batch(&p, Log::Sale).await.unwrap(),
+        (2, false),
+        "the relayed bid does not hold the cursor"
+    );
+    assert_eq!(cursor(&pool, Log::Sale.source()).await, Some((102, 0)));
+    assert_eq!(progress(&pool, bid_for.as_str(), "emotionista").await, None);
+    assert_eq!(progress(&pool, relay, "emotionista").await, None);
+    assert_eq!(emote_purchases(&pool, wallet.as_str()).await, [tx('2')]);
+}
+
 /// A relay purchase whose forward the nft index has not published holds the
 /// cursor; once it grows older than `max_event_age` it is passed without a
 /// badge (and counted as expired), even though a forward exists.
@@ -1917,7 +1957,7 @@ async fn without_an_nft_index_relay_purchases_credit_nobody() {
 
 /// A relay that buys a trade's good, as its beneficiary or as the caller of a
 /// listing, counts for the wallet it forwards the token to in the trade's
-/// block (a collection item good: any token of the item), and for nobody
+/// block and transaction (a collection item good: any token of the item), and for nobody
 /// when it keeps it.
 #[tokio::test]
 async fn relayed_trades_credit_the_forwarded_to_wallet() {
