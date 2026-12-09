@@ -784,12 +784,22 @@ describe('the purchase dialog over the app', () => {
     fireEvent.pointerDown(screen.getByRole('dialog'))
     fireEvent.click(screen.getByRole('dialog'))
     expect(onClose).not.toHaveBeenCalled()
-    const stage = screen.getByRole('dialog').parentElement as HTMLElement
-    // A drag begun in the dialog (selecting its text) and released on the stage clicks the stage, but isn't outside
-    fireEvent.pointerDown(screen.getByRole('dialog'))
+    const dialog = screen.getByRole('dialog')
+    const stage = dialog.parentElement as HTMLElement
+    // A drag between the dialog and the page, either way, clicks their common parent (the stage), but isn't outside
+    fireEvent.pointerDown(dialog)
+    fireEvent.pointerUp(stage)
+    fireEvent.click(stage)
+    fireEvent.pointerDown(stage)
+    fireEvent.pointerUp(dialog)
+    fireEvent.click(stage)
+    // A press the browser cancelled, neither
+    fireEvent.pointerDown(stage)
+    fireEvent.pointerCancel(stage)
     fireEvent.click(stage)
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.pointerDown(stage)
+    fireEvent.pointerUp(stage)
     fireEvent.click(stage)
     expect(onClose).toHaveBeenCalledOnce()
   })
@@ -799,6 +809,7 @@ describe('the purchase dialog over the app', () => {
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'processing', balance: 20 }, { onClose }))
     fireEvent.pointerDown(screen.getByRole('dialog').parentElement as HTMLElement)
+    fireEvent.pointerUp(screen.getByRole('dialog').parentElement as HTMLElement)
     fireEvent.click(screen.getByRole('dialog').parentElement as HTMLElement)
     expect(onClose).not.toHaveBeenCalled()
   })
@@ -810,6 +821,7 @@ describe('the purchase dialog over the app', () => {
     const overlay = document.querySelector<HTMLElement>('[tabindex="-1"]')!
     for (const layer of overlay.children) {
       fireEvent.pointerDown(layer)
+      fireEvent.pointerUp(layer)
       fireEvent.click(layer)
     }
     expect(onClose).not.toHaveBeenCalled()

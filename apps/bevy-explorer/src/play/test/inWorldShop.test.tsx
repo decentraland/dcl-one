@@ -1057,13 +1057,29 @@ describe('in-world shop', () => {
     expect(field).toHaveAttribute('aria-activedescendant', armory.id)
     await userEvent.keyboard('{ArrowUp}{ArrowUp}')
     expect(field).not.toHaveAttribute('aria-activedescendant')
-    // The session's Cancel (a key or a gamepad) closes the open panel first, as its own cancel layer
+    // The cancel key in the field closes the open panel and stops there: the field keeps its focus, and the session's
+    // window handler (which blurs a field on that key, and then the engine's Cancel closes the Shop) never sees it
+    const sessionKeys = vi.fn()
+    window.addEventListener('keydown', sessionKeys)
+    try {
+      await userEvent.keyboard('{Escape}')
+      expect(screen.queryByRole('listbox', { name: 'Search suggestions' })).toBeNull()
+      expect(field).toHaveAttribute('aria-expanded', 'false')
+      expect(field).toHaveFocus()
+      expect(sessionKeys).not.toHaveBeenCalled()
+      // With the panel closed, the next press is the session's, as for any field
+      await userEvent.keyboard('{Escape}')
+      expect(sessionKeys).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('keydown', sessionKeys)
+    }
+    // A Cancel reaching the session with the panel open closes it first, as its own cancel layer
+    await userEvent.type(field, 'o')
+    await screen.findByRole('listbox', { name: 'Search suggestions' })
     act(() => void expect(dispatchCancelLayer()).toBe(true))
     expect(screen.queryByRole('listbox', { name: 'Search suggestions' })).toBeNull()
-    expect(field).toHaveAttribute('aria-expanded', 'false')
-    expect(field).toHaveFocus()
     // Typing opens them again; Enter on the active collection searches by its name
-    await userEvent.type(field, 'o')
+    await userEvent.type(field, 'r')
     const again = await within(await screen.findByRole('listbox', { name: 'Search suggestions' })).findByRole('option', { name: /Armory Set/ })
     await waitFor(() => expect(again).not.toHaveAttribute('aria-disabled', 'true'))
     await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}')
@@ -1090,6 +1106,38 @@ describe('in-world shop', () => {
     await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
     await userEvent.click(option)
     expect(await screen.findByRole('complementary', { name: 'Golden Armor' })).toBeInTheDocument()
+  })
+
+  it('confirms a suggestion that names no network under the read row’s own network, over the grid’s older copy', async () => {
+    let release: (() => void) | null = null
+    const { network: _n, chainId: _c, ...bare } = catalogueRow() as Record<string, unknown>
+    const base = serve({ listings: [[listingRow()]], suggest: { items: { data: [bare], total: 1 }, collections: { data: [] } } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) {
+          await new Promise<void>((done) => (release = done))
+          return Response.json({ data: [{ ...catalogueRow(), priceCredits: 250 }] })
+        }
+        if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [{ ...catalogueRow(), priceCredits: 500 }], total: 1 })
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(option)
+    await waitFor(() => expect(release).not.toBeNull())
+    await act(async () => release!())
+    const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
+    await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(panel()).getByText('250')).toBeInTheDocument()
+    expect(within(panel()).queryByText('500')).toBeNull()
   })
 
   it('lists both network twins of one id as two suggestions, each opening its own item', async () => {

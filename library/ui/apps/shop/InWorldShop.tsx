@@ -924,7 +924,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       setPricing(null)
       if (selectedNow.current == null || !sameListing(selectedNow.current, item)) return
       if (read != null) {
-        setConfirmed({ key, item: read.item, at: read.at })
+        // Kept under the read row's own key: a suggestion that named no network is the read's network row from here on.
+        setConfirmed({ key: listingKey(read.item), item: read.item, at: read.at })
         setSelected((now) => (now != null && sameListing(now, item) ? read.item : now))
       } else {
         closePanel()

@@ -4,13 +4,17 @@
 // collection searches by its name, and See all or Enter close them over the results the grid already shows.
 //
 // An ARIA combobox: the focus stays in the field, whose own keydown moves the active option with the arrows and picks
-// it with Enter (a focused text field may take its keys; the engine leaves them to it). Closing is the HUD's: the open
-// panel is a cancel layer (as the Shop's filters and cart are), so the session's Cancel, from a key or a gamepad, closes
-// it before anything under it. Typing opens it again.
+// it with Enter (a focused text field may take its keys; the engine resolves no actions while one holds focus). The
+// cancel key, matched as the HUD binds it (isCancelKey), closes the open panel and stops there: the field keeps its focus
+// and the session's own handler, which would blur the field, never sees that press. With the panel closed, the next
+// press is the session's as for any field. While the field holds focus every session action is inert, a gamepad Cancel
+// included (useEngineSession), so nothing under the panel closes behind it either. The panel is also a cancel layer, as
+// the Shop's filters and cart are, for any Cancel that reaches the session with it open. Typing opens it again.
 
 import { useEffect, useId, useState } from 'react'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { SearchField } from '@hud/design'
+import { isCancelKey } from '@hud/lib/bindingLabels'
 import { shortAddr } from '@explorer-core/lib/identity'
 import { highlightMatches } from '@shop/discovery/lib/highlight'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
@@ -102,6 +106,12 @@ export function InWorldSearch({
   // Enter picks it, or with none active closes the panel over the grid's results.
   const onKeyDownCapture = (e: React.KeyboardEvent): void => {
     if (!(e.target instanceof HTMLInputElement) || !shown || e.nativeEvent.isComposing) return
+    if (isCancelKey(e.nativeEvent)) {
+      e.preventDefault()
+      e.stopPropagation()
+      setOpen(false)
+      return
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       if (stale || options.length === 0) return
