@@ -230,6 +230,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // the first page.
   const [landFilters, setLandFilters] = useState<LandsFilters>(DEFAULT_LANDS_FILTERS)
   const [nameFilters, setNameFilters] = useState<NameResaleFilters>(DEFAULT_NAME_RESALE_FILTERS)
+  // whether a popover narrowed its list: an empty one then says so, not that nothing is on sale
+  const landFiltered = JSON.stringify(landFilters) !== JSON.stringify(DEFAULT_LANDS_FILTERS)
+  const nameFiltered = JSON.stringify(nameFilters) !== JSON.stringify(DEFAULT_NAME_RESALE_FILTERS)
   const landsScroller = useRef<HTMLDivElement>(null)
 
   // Any change of what is listed starts again at its first page, at the top, in the catalogue: the only section that
@@ -973,7 +976,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         network="ethereum"
         favourite={false}
         onClose={() => setResalePicked(null)}
-        onOpenOnWeb={() => openNameResale(resaleShown)}
+        // BUY RESALE only for a NAME with an open order (On Sale off lists the others too)
+        onOpenOnWeb={resaleShown.priceWei != null ? () => openNameResale(resaleShown) : undefined}
       />
     ) : null
   const shell = (body: React.ReactNode): React.JSX.Element =>
@@ -1169,7 +1173,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       filters.search !== '' ? (
                         <EmptyState variant="inline" title={`No NAMEs on resale match “${filters.search}”`} subtitle="Try another search." />
                       ) : (
-                        <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
+                        nameFiltered ? (
+                          <EmptyState variant="inline" title="No NAMEs match these filters" subtitle="Try other filters." />
+                        ) : (
+                          <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
+                        )
                       )
                     ) : (
                       <>
@@ -1249,7 +1257,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   filters.search !== '' ? (
                     <EmptyState variant="inline" title={`No LAND on sale matches “${filters.search}”`} subtitle="Try another search." />
                   ) : (
-                    <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                    landFiltered ? (
+                      <EmptyState variant="inline" title="No LAND matches these filters" subtitle="Try other filters." />
+                    ) : (
+                      <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                    )
                   )
                 ) : (
                   <>

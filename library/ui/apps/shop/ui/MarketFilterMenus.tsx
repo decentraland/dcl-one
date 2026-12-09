@@ -56,19 +56,44 @@ const amountOf = (text: string): number | null => {
   return text.trim() !== '' && /^(\d+(\.\d*)?|\.\d+)$/.test(text.trim()) && Number.isFinite(n) && n >= 0 ? n : null
 }
 
+/**
+ * A typed amount as the filters keep it ("12", "0.5"; ".5" is "0.5" and "5." is "5"), "" for none, or null when it is
+ * no amount the query takes: malformed, or past `decimals` places (MANA's 18).
+ */
+function normalized(text: string, decimals: number): string | null {
+  const t = text.trim()
+  if (t === '') return ''
+  const m = /^(\d*)(?:\.(\d*))?$/.exec(t)
+  if (m == null || (m[1] === '' && (m[2] ?? '') === '')) return null
+  const whole = (m[1] ?? '').replace(/^0+(?=\d)/, '') || '0'
+  const frac = (m[2] ?? '').replace(/0+$/, '')
+  if (frac.length > decimals) return null
+  return frac === '' ? whole : `${whole}.${frac}`
+}
+
+/** A normalized amount at 10^-18 precision, so two bounds compare as the query reads them. */
+const scaled = (amount: string): bigint => {
+  const [whole, frac = ''] = amount.split('.')
+  return BigInt(whole || '0') * 10n ** 18n + BigInt((frac + '0'.repeat(18)).slice(0, 18))
+}
+
 /** The popover's frame: closes on a press outside it (or outside its toggle, its parent's other child). */
 function Menu({ label, className, onClose, children }: { label: string; className?: string; onClose: () => void; children: ReactNode }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const onDown = (e: MouseEvent): void => {
       const t = e.target as Node
-      if (ref.current != null && !ref.current.contains(t) && !(ref.current.parentElement?.contains(t) ?? false)) onClose()
+      if (ref.current == null || ref.current.contains(t) || (ref.current.parentElement?.contains(t) ?? false)) return
+      // a bound still being typed applies on blur: blur it before the popover goes, so the press does not lose it
+      const active = document.activeElement
+      if (active instanceof HTMLElement && ref.current.contains(active)) active.blur()
+      onClose()
     }
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
   }, [onClose])
   return (
-    <div ref={ref} className={`${styles.menu} ${className ?? ''}`.trim()} role="dialog" aria-label={label}>
+    <div ref={ref} className={`${styles.menu} ${styles.listMenu} ${className ?? ''}`.trim()} role="dialog" aria-label={label}>
       {children}
     </div>
   )
@@ -114,9 +139,11 @@ export function LandFilterMenu({
           </button>
         ))}
       </section>
-      {filters.status !== 'unlisted' && (
+      {/* A sale price range: none for LAND not for sale, and none for rentals, whose daily rates the LAND index does
+          not filter by (its price bounds read the sale order). */}
+      {filters.status !== 'unlisted' && filters.status !== 'rent' && (
         <section className={styles.section}>
-          <span className={styles.label}>{filters.status === 'rent' ? 'Price per day' : 'Price'}</span>
+          <span className={styles.label}>Price</span>
           <ManaRange min={filters.minPrice} max={filters.maxPrice} onChange={(minPrice, maxPrice) => onChange({ minPrice, maxPrice })} />
         </section>
       )}
@@ -215,12 +242,15 @@ function RangeField({
   useEffect(() => setLo(min), [min])
   useEffect(() => setHi(max), [max])
   const clean = (text: string): string => (decimal ? text.replace(/[^\d.]/g, '') : text.replace(/[^\d]/g, ''))
+  const places = decimal ? 18 : 0
   const commit = (nextLo = lo, nextHi = hi): void => {
-    let a = amountOf(nextLo) == null || amountOf(nextLo) === 0 ? '' : nextLo.trim()
-    let b = amountOf(nextHi) == null ? '' : nextHi.trim()
-    // the bound typed last wins: one past the other clears it
-    if (a !== '' && b !== '' && Number(a) > Number(b)) {
-      if (nextLo !== min) b = ''
+    // an amount the query would not take falls back to the bound kept before it; a zero minimum is no minimum
+    let a = normalized(nextLo, places) ?? min
+    let b = normalized(nextHi, places) ?? max
+    if (a !== '' && scaled(a) === 0n) a = ''
+    // the bound typed last wins: one past the other clears it (compared as the query reads them)
+    if (a !== '' && b !== '' && scaled(a) > scaled(b)) {
+      if (a !== min) b = ''
       else a = ''
     }
     setLo(a)
@@ -247,7 +277,8 @@ function RangeField({
           aria-label={`${label} minimum slider`}
           onChange={(e) => {
             const pos = Math.min(Number(e.target.value), hiPos)
-            setLo(pos === 0 ? '' : String(toAmount(pos)))
+            // meeting the maximum takes its exact amount: its step would round a typed 2,400.5 onto 2,500
+            setLo(pos === 0 ? '' : pos >= hiPos && hi !== '' ? hi : String(toAmount(pos)))
           }}
           onPointerUp={() => commit()}
           onKeyUp={() => commit()}
@@ -261,7 +292,8 @@ function RangeField({
           aria-label={`${label} maximum slider`}
           onChange={(e) => {
             const pos = Math.max(Number(e.target.value), loPos)
-            setHi(pos >= steps || toAmount(pos) >= top ? '' : String(toAmount(pos)))
+            // meeting the minimum takes its exact amount, as above
+            setHi(pos >= steps || toAmount(pos) >= top ? '' : pos <= loPos && lo !== '' ? lo : String(toAmount(pos)))
           }}
           onPointerUp={() => commit()}
           onKeyUp={() => commit()}

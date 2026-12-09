@@ -53,8 +53,10 @@ const landQueries = {
     queryOptions({
       queryKey: [...LANDS_KEY, search, filters, page] as const,
       queryFn: async ({ signal }): Promise<{ lands: ShopLand[]; total: number }> => {
+        // No price bound for rentals: the index's bounds read the sale order, not the daily rate (the popover offers none).
+        const priced = filters.status === 'rent' ? { ...filters, minPrice: '', maxPrice: '' } : filters
         const { results, total } = await fetchLandNfts(
-          { ...DEFAULT_LAND_FILTERS, ...filters, search, page: page + 1 },
+          { ...DEFAULT_LAND_FILTERS, ...priced, search, page: page + 1 },
           { client: shopClient(), signal }
         )
         const lands = results.flatMap((r): ShopLand[] => {

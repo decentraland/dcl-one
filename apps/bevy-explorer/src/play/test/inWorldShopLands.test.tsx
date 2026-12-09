@@ -198,10 +198,12 @@ describe('in-world shop lands', () => {
     await userEvent.type(min, '1500{Enter}')
     await waitFor(() => expect(lastAsk().get('minPrice')).not.toBeNull())
 
-    // For Rent prices per day; Not for Sale has no price at all, and asks for LAND with no open order
+    // For Rent has no price (the index's bounds read the sale order, not the daily rate): the typed minimum is not sent
     await userEvent.click(within(menu).getByRole('radio', { name: 'For Rent' }))
-    expect(within(menu).getByText('Price per day')).toBeInTheDocument()
+    expect(within(menu).queryByRole('textbox', { name: 'Minimum price' })).toBeNull()
     await waitFor(() => expect(lastAsk().get('isOnRent')).toBe('true'))
+    expect(lastAsk().get('minPrice')).toBeNull()
+    // Not for Sale has no price at all either, and asks for LAND with no open order
     await userEvent.click(within(menu).getByRole('radio', { name: 'Not for Sale' }))
     expect(within(menu).queryByRole('textbox', { name: 'Minimum price' })).toBeNull()
     await waitFor(() => expect(lastAsk().get('isOnSale')).toBe('false'))
@@ -231,6 +233,31 @@ describe('in-world shop lands', () => {
     await waitFor(() => expect(lastAsk().get('minEstateSize')).toBe('9'))
     expect(lastAsk().get('maxEstateSize')).toBeNull()
     expect(within(menu).getByRole('textbox', { name: 'Maximum estate size' })).toHaveValue('')
+  })
+
+  it('applies a bound still being typed when a press outside closes the popover', async () => {
+    const f = serve({ flags: MARKETPLACE_ON })
+    renderShop()
+    await openLands()
+    await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    await userEvent.type(within(screen.getByRole('dialog', { name: 'Filters' })).getByRole('textbox', { name: 'Maximum price' }), '314')
+    await userEvent.click(screen.getByPlaceholderText('Search LAND'))
+    expect(screen.queryByRole('dialog', { name: 'Filters' })).toBeNull()
+    await waitFor(() => {
+      const asks = f.mock.calls.map(([input]) => new URL(String(input instanceof Request ? input.url : input), location.href)).filter((u) => u.pathname.endsWith('/v1/nfts'))
+      expect(asks.at(-1)!.searchParams.get('maxPrice')).not.toBeNull()
+    })
+  })
+
+  it('says the filters, not the market, left the list empty', async () => {
+    serve({ flags: MARKETPLACE_ON, pages: () => ({ data: [], total: 0 }) })
+    renderShop()
+    await openLands()
+    expect(await screen.findByText('No LAND on sale right now', {}, { timeout: 5000 })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Filters' })).getByRole('radio', { name: 'For Rent' }))
+    expect(await screen.findByText('No LAND matches these filters')).toBeInTheDocument()
   })
 
   it('keeps a section the player picks while a search typed in Lands is still on its way', async () => {

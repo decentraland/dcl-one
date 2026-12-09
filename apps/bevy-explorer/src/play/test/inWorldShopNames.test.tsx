@@ -459,6 +459,84 @@ describe('the in-world Shop’s Names', () => {
     expect(last().get('minPrice')).toBeNull()
   })
 
+  it('takes MANA bounds as the query reads them: ".5" is 0.5, and a minimum a wei past the maximum clears it', async () => {
+    const f = serveTwoResalePages()
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    const last = (): URLSearchParams => resaleReads(f).at(-1)!.searchParams
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const menu = screen.getByRole('dialog', { name: 'Filters' })
+    const max = within(menu).getByRole('textbox', { name: 'Maximum price' })
+    await userEvent.type(max, '.5{Enter}')
+    await waitFor(() => expect(last().get('maxPrice')).toBe('0.5'))
+    expect(max).toHaveValue('0.5')
+    await userEvent.clear(max)
+    await userEvent.type(max, '1000{Enter}')
+    await waitFor(() => expect(last().get('maxPrice')).toBe('1000'))
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Minimum price' }), '1000.000000000000000001{Enter}')
+    await waitFor(() => expect(last().get('minPrice')).toBe('1000.000000000000000001'))
+    expect(last().get('maxPrice')).toBeNull()
+    // past MANA's 18 decimals is no amount: the field takes the bound kept before it back
+    await userEvent.clear(max)
+    await userEvent.type(max, '1.0000000000000000001{Enter}')
+    expect(max).toHaveValue('')
+  })
+
+  it('keeps a typed bound exact when the other handle is dragged onto it, either way', async () => {
+    const f = serveTwoResalePages()
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    const last = (): URLSearchParams => resaleReads(f).at(-1)!.searchParams
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const menu = screen.getByRole('dialog', { name: 'Filters' })
+    // a typed maximum between two of the slider's steps, then the minimum dragged all the way onto it
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Maximum price' }), '2400.5{Enter}')
+    await waitFor(() => expect(last().get('maxPrice')).toBe('2400.5'))
+    const minSlider = within(menu).getByRole('slider', { name: 'Price minimum slider' })
+    fireEvent.change(minSlider, { target: { value: minSlider.getAttribute('max') } })
+    fireEvent.pointerUp(minSlider)
+    await waitFor(() => expect(last().get('minPrice')).toBe('2400.5'))
+    expect(last().get('maxPrice')).toBe('2400.5')
+    // and the other way: a typed minimum, the maximum dragged down onto it
+    await userEvent.clear(within(menu).getByRole('textbox', { name: 'Maximum price' }))
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Maximum price' }), '{Enter}')
+    await userEvent.clear(within(menu).getByRole('textbox', { name: 'Minimum price' }))
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Minimum price' }), '1300.25{Enter}')
+    await waitFor(() => expect(last().get('minPrice')).toBe('1300.25'))
+    const maxSlider = within(menu).getByRole('slider', { name: 'Price maximum slider' })
+    fireEvent.change(maxSlider, { target: { value: '0' } })
+    fireEvent.pointerUp(maxSlider)
+    await waitFor(() => expect(last().get('maxPrice')).toBe('1300.25'))
+    expect(last().get('minPrice')).toBe('1300.25')
+  })
+
+  it('offers no BUY RESALE for a NAME with no open order', async () => {
+    const f = serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'Mojito', priceWei: '500000000000000000000' }] } })
+    const served = f.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+    // the feed answers the NAME with no order once On Sale is off
+    f.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href)
+      if (url.pathname.endsWith('/shop-api/v1/nfts') && !url.searchParams.has('isOnSale')) {
+        const row = resaleRow('Unlisted', '0', '9')
+        return Response.json({ data: [{ ...row, order: null }], total: 1 })
+      }
+      return served(input, init)
+    })
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'Mojito.dcl.eth' })
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Filters' })).getByRole('checkbox', { name: 'On Sale' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Unlisted.dcl.eth' }))
+    const panel = await screen.findByRole('complementary', { name: 'Unlisted' })
+    expect(within(panel).queryByRole('button', { name: /buy resale/i })).toBeNull()
+  })
+
   it('keeps UNIQUE NAME when the player picks it while a search typed in RESALE NAME is still on its way', async () => {
     serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'Mojito', priceWei: '500000000000000000000' }] } })
     renderShop()
