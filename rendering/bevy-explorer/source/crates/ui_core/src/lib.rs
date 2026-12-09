@@ -88,8 +88,75 @@ pub fn user_font(name: FontName, weight: WeightName) -> Handle<Font> {
     FONTS.get().unwrap().get(&(name, weight)).unwrap().clone()
 }
 
+const TEXT_FACES: [((FontName, WeightName), &[u8]); 10] = {
+    use FontName::*;
+    use WeightName::*;
+    [
+        (
+            (Mono, Regular),
+            include_bytes!("fonts/NotoSansMono-Regular.ttf"),
+        ),
+        ((Mono, Bold), include_bytes!("fonts/NotoSansMono-Bold.ttf")),
+        (
+            (Sans, Regular),
+            include_bytes!("fonts/NotoSans-Regular.ttf"),
+        ),
+        ((Sans, Bold), include_bytes!("fonts/NotoSans-Bold.ttf")),
+        ((Sans, Italic), include_bytes!("fonts/NotoSans-Italic.ttf")),
+        (
+            (Sans, BoldItalic),
+            include_bytes!("fonts/NotoSans-BoldItalic.ttf"),
+        ),
+        (
+            (Serif, Regular),
+            include_bytes!("fonts/NotoSerif-Regular.ttf"),
+        ),
+        ((Serif, Bold), include_bytes!("fonts/NotoSerif-Bold.ttf")),
+        (
+            (Serif, Italic),
+            include_bytes!("fonts/NotoSerif-Italic.ttf"),
+        ),
+        (
+            (Serif, BoldItalic),
+            include_bytes!("fonts/NotoSerif-BoldItalic.ttf"),
+        ),
+    ]
+};
+
+type FaceData = Arc<Vec<u8>>;
+
+/// Registers the built-in faces and returns the bytes of those that are `Font` assets: the
+/// colour emoji font and each text face.
+///
+/// Load order is fallback priority: for a character the text's own face lacks, cosmic-text
+/// ends by trying the faces of the text's style, nearest weight first and then in face id
+/// order, which is load order. So the emoji font keeps what it shares with a text face (☑),
+/// a text face falls back to another text face (→ in Noto Sans comes from Noto Sans Mono), and
+/// Noto Sans Symbols 2 draws only what none of them has (☐). On Linux cosmic-text's own list
+/// comes first: Noto Sans, Noto Sans Mono, then Noto Color Emoji.
+///
+/// The Symbols 2 file is a subset: `pyftsubset --layout-features='*'
+/// --unicodes=U+2190-21FF,U+2300-23FF,U+25A0-27BF,U+2B00-2BFF`.
+fn register_faces(db: &mut Database) -> (FaceData, Vec<((FontName, WeightName), FaceData)>) {
+    let mut load = |bytes: &[u8]| {
+        let data = Arc::new(bytes.to_vec());
+        db.load_font_source(Source::Binary(data.clone()));
+        data
+    };
+    let emoji = load(include_bytes!("NotoColorEmoji.ttf"));
+    let text = TEXT_FACES
+        .iter()
+        .map(|(key, bytes)| (*key, load(bytes)))
+        .collect();
+    db.load_font_source(Source::Binary(Arc::new(include_bytes!(
+        "fonts/NotoSansSymbols2-Regular.ttf"
+    ))));
+    (emoji, text)
+}
+
 /// Create the SDK font assets from the embedded font files and register them with the
 /// cosmic font system, synchronously, so they exist for any text from the first frame.
+/// Returns the colour emoji font.
 ///
 /// Fonts otherwise enter the font db only when a span first uses them, and cosmic-text
 /// caches a text's glyph fallback until the text changes, so text shaped before its
@@ -97,72 +164,19 @@ pub fn user_font(name: FontName, weight: WeightName) -> Handle<Font> {
 /// Registering every built-in first also gives them the lowest face ids, which cosmic-text
 /// prefers among equal fallback matches, ahead of any scene font. (bevy registers the asset
 /// again when text first uses it, sharing the same bytes; the copy registered here wins.)
-pub fn init_fonts(fonts: &mut Assets<Font>, font_system: &mut CosmicFontSystem) {
+pub fn init_fonts(fonts: &mut Assets<Font>, font_system: &mut CosmicFontSystem) -> Handle<Font> {
     use FontName::*;
     use WeightName::*;
-    let mut load = |bytes: &[u8]| {
-        let data = Arc::new(bytes.to_vec());
-        font_system
-            .db_mut()
-            .load_font_source(Source::Binary(data.clone()));
-        fonts.add(Font { data })
-    };
-    let mono_regular = load(include_bytes!("fonts/NotoSansMono-Regular.ttf"));
-    let mono_bold = load(include_bytes!("fonts/NotoSansMono-Bold.ttf"));
-    let _ = FONTS.set(HashMap::from_iter([
-        ((Mono, Regular), mono_regular.clone()),
-        ((Mono, Bold), mono_bold.clone()),
-        ((Mono, Italic), mono_regular),
-        ((Mono, BoldItalic), mono_bold),
-        (
-            (Sans, Regular),
-            load(include_bytes!("fonts/NotoSans-Regular.ttf")),
-        ),
-        (
-            (Sans, Bold),
-            load(include_bytes!("fonts/NotoSans-Bold.ttf")),
-        ),
-        (
-            (Sans, Italic),
-            load(include_bytes!("fonts/NotoSans-Italic.ttf")),
-        ),
-        (
-            (Sans, BoldItalic),
-            load(include_bytes!("fonts/NotoSans-BoldItalic.ttf")),
-        ),
-        (
-            (Serif, Regular),
-            load(include_bytes!("fonts/NotoSerif-Regular.ttf")),
-        ),
-        (
-            (Serif, Bold),
-            load(include_bytes!("fonts/NotoSerif-Bold.ttf")),
-        ),
-        (
-            (Serif, Italic),
-            load(include_bytes!("fonts/NotoSerif-Italic.ttf")),
-        ),
-        (
-            (Serif, BoldItalic),
-            load(include_bytes!("fonts/NotoSerif-BoldItalic.ttf")),
-        ),
-    ]));
-}
-
-/// Registers the faces text falls back to and returns the colour emoji font's bytes.
-///
-/// Load order is priority: cosmic-text tries fallback faces in face id order. The emoji font is
-/// first so that a character it shares with the text faces (☑, 👍) is a colour emoji.
-fn load_fallback_faces(db: &mut Database) -> Arc<Vec<u8>> {
-    let emoji = Arc::new(include_bytes!("NotoColorEmoji.ttf").to_vec());
-    db.load_font_source(Source::Binary(emoji.clone()));
-    db.load_font_source(Source::Binary(Arc::new(
-        include_bytes!("fonts/NotoSansSymbols2-Regular.ttf").to_vec(),
-    )));
-    db.load_font_source(Source::Binary(Arc::new(
-        include_bytes!("fonts/NotoSansSC-Regular.otf").to_vec(),
-    )));
-    emoji
+    let (emoji, text) = register_faces(font_system.db_mut());
+    let mut handles: HashMap<_, _> = text
+        .into_iter()
+        .map(|(key, data)| (key, fonts.add(Font { data })))
+        .collect();
+    // Noto Sans Mono has no italic faces
+    handles.insert((Mono, Italic), handles[&(Mono, Regular)].clone());
+    handles.insert((Mono, BoldItalic), handles[&(Mono, Bold)].clone());
+    let _ = FONTS.set(handles);
+    fonts.add(Font { data: emoji })
 }
 
 pub struct UiCorePlugin;
@@ -203,8 +217,7 @@ fn setup(
     mut font_system: ResMut<CosmicFontSystem>,
     mut fonts: ResMut<Assets<Font>>,
 ) {
-    let emoji = load_fallback_faces(font_system.db_mut());
-    commands.insert_resource(EmojiFont(fonts.add(Font { data: emoji })));
+    commands.insert_resource(EmojiFont(init_fonts(&mut fonts, &mut font_system)));
 
     // tracker.load_asset(asset_server.load_folder("ui"));
     tracker.load_asset(asset_server.load::<DuiNodeList>("embedded://ui/avatar.dui"));
@@ -228,8 +241,6 @@ fn setup(
     dui.register_template("button", DuiButtonTemplate);
     dui.register_template("button-set", DuiButtonSetTemplate);
     dui.register_template("tab-group", DuiTabGroupTemplate);
-
-    init_fonts(&mut fonts, &mut font_system);
 
     TITLE_TEXT_STYLE
         .set((
@@ -337,13 +348,11 @@ mod tests {
         fontdb::Database, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight,
     };
 
-    use super::load_fallback_faces;
+    use super::register_faces;
 
     fn faces_of(text: &str, attrs: Attrs) -> Vec<(char, String)> {
         let mut db = Database::new();
-        db.load_font_data(include_bytes!("fonts/NotoSans-Regular.ttf").to_vec());
-        db.load_font_data(include_bytes!("fonts/NotoSans-Bold.ttf").to_vec());
-        load_fallback_faces(&mut db);
+        register_faces(&mut db);
         let mut font_system = FontSystem::new_with_locale_and_db("en-US".into(), db);
         let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
         buffer.set_text(
@@ -367,32 +376,34 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn the_emoji_font_keeps_what_it_shares_with_the_text_fallbacks() {
+    fn assert_faces(text: &str, expected: &[(&str, &str)]) {
         for attrs in [Attrs::new(), Attrs::new().weight(Weight::BOLD)] {
-            let faces = faces_of("☐ ☑ ✔ 😀 👍 ⭐ ❤\u{fe0f} 🆗", attrs);
-            let face = |c: char| faces.iter().find(|(f, _)| *f == c).map(|(_, n)| n.as_str());
-            assert_eq!(face('☐'), Some("Noto Sans Symbols 2"), "{faces:?}");
-            for emoji in ['☑', '✔', '😀', '👍', '⭐', '❤', '🆗'] {
-                assert_eq!(face(emoji), Some("Noto Color Emoji"), "{emoji}: {faces:?}");
+            let faces = faces_of(text, attrs);
+            for (chars, family) in expected {
+                for c in chars.chars() {
+                    let face = faces.iter().find(|(f, _)| *f == c).map(|(_, n)| n.as_str());
+                    assert_eq!(face, Some(*family), "{c} in {:?}: {faces:?}", attrs.weight);
+                }
             }
         }
     }
 
     #[test]
-    fn chinese_and_japanese_come_from_noto_sans_sc() {
-        for attrs in [Attrs::new(), Attrs::new().weight(Weight::BOLD)] {
-            let faces = faces_of("中文 日本語 ひカ", attrs);
-            assert_eq!(
-                faces.iter().filter(|(c, _)| *c != ' ').count(),
-                7,
-                "{faces:?}"
-            );
-            for (c, family) in &faces {
-                if *c != ' ' {
-                    assert_eq!(family, "Noto Sans SC", "{c}: {faces:?}");
-                }
-            }
-        }
+    fn the_emoji_font_keeps_what_it_shares_with_the_symbol_font() {
+        assert_faces(
+            "☐ ☑ ✔ 😀 👍 ⭐ ❤\u{fe0f} 🆗",
+            &[
+                ("☐", "Noto Sans Symbols 2"),
+                ("☑✔😀👍⭐❤🆗", "Noto Color Emoji"),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_text_faces_keep_what_they_share_with_the_symbol_font() {
+        assert_faces(
+            "a → ≥ ─ ■ ▲ ◆",
+            &[("a", "Noto Sans"), ("→≥─■▲◆", "Noto Sans Mono")],
+        );
     }
 }
