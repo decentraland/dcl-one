@@ -1602,12 +1602,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   draws them over every visible avatar from each avatar's animation events. The scene cannot see
   when other players jump or land. The comparison is against unity-explorer at
   [`646bc7d2ab`](https://github.com/decentraland/unity-explorer/tree/646bc7d2ab05028136dc762bee0a22120c8093a2)
-  (`dev`). Other differences:
+  (`dev`). The dust mesh `movement-scene/tools/dust-lump.fbx` is unity-explorer's
+  `Explorer/Assets/DCL/AvatarRendering/AvatarShape/Assets/Particles/ParicleDust.fbx` at that
+  commit, unchanged, under unity-explorer's Apache License 2.0. Other differences:
   - A particle system has one lifetime, where unity-explorer gives each particle its own.
   - The dust and the ring are camera-facing particles, not lit dust meshes: each plays a sprite
     sheet that the scene bakes (`movement-scene/tools/textures.ts`) from unity-explorer's own dust
-    mesh (`ParicleDust.fbx`, kept as `movement-scene/tools/dust-lump.fbx`), lit as its Lit mesh
-    output takes it: white, fully smooth, not metallic, under a sun, a sky and a ground. The light
+    mesh, lit as its Lit mesh output takes it: white, fully smooth, not metallic, under a sun, a
+    sky and a ground. The light
     is fitted to unity-explorer's captured lumps, not taken from its scene. The sheet grows the
     lump, holds it and melts it away, which the SDK's linear colour and size over a particle's life
     cannot do; its frames follow the captured lumps, whole from the first frame, where
