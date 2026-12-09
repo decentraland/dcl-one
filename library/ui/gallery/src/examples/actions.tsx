@@ -45,7 +45,7 @@ const favoriteSizes = ['xl', 'lg', 'md', 'sm'] as const
 function FavoriteCounterToggle({ theme, size }: { theme: 'light' | 'dark'; size: 'md' | 'sm' }) {
   const [selected, setSelected] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [count, setCount] = useState(1199)
+  const [count, setCount] = useState(999)
   return (
     <MarkAsFavorite
       count={count}
@@ -894,7 +894,7 @@ export const actionEntries: GalleryEntry[] = [
       {
         id: 'counter-interactive',
         title:
-          'Counter, interactive: click to toggle; busy for 800ms, then the count rises or drops (1,199 to 1.2K)',
+          'Counter, interactive: click to toggle; busy for 800ms, then the count rises or drops (999 to 1K and back)',
         render: () => (
           <div className={layout.row}>
             <FavoriteCounterToggle theme="light" size="sm" />
