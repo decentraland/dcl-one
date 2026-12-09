@@ -24,7 +24,7 @@ use crate::{
     sky_envmap::{SkyAmbient, SkyEnvmapSettings},
     terrain::Ground,
     upscale::{Compositor, SceneTarget},
-    CloudCover, FogDensity, ShadowBiasOverride, SUN_SHADOW_BIAS,
+    CloudCover, FogDensity, LightDirectionHold, ShadowBiasOverride, SUN_SHADOW_BIAS,
 };
 
 /// The Lighting section's action that puts the fog density back to the sky preset's.
@@ -212,6 +212,30 @@ impl Plugin for VisualsDebugPanelPlugin {
                     0.0,
                     10.0,
                     0.05,
+                ),
+            ],
+        })
+        .add_preview_debug_inputs(DebugSection {
+            title: "Sun direction hold",
+            query: "/sun_shadows",
+            fields: &[],
+            actions: &[("Restore default direction hold", "/shadow_hold --reset")],
+            inputs: &[
+                slider(
+                    "Direction hold angle (degrees, 0 = off)",
+                    "holdAngle",
+                    "/shadow_hold --angle {value}",
+                    0.0,
+                    1.0,
+                    0.01,
+                ),
+                slider(
+                    "Direction hold time (s, 0 = off)",
+                    "holdSecs",
+                    "/shadow_hold --secs {value}",
+                    0.0,
+                    10.0,
+                    0.1,
                 ),
             ],
         })
@@ -529,7 +553,7 @@ fn lighting_state(
     );
 }
 
-/// Read the sun's effective shadow quality, cascades and biases.
+/// Read the sun's effective shadow quality, cascades, biases and direction hold.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/sun_shadows")]
 struct SunShadows;
@@ -538,6 +562,7 @@ fn sun_shadows(
     mut cmd: ConsoleCommand<SunShadows>,
     config: Res<AppConfig>,
     bias: Res<ShadowBiasOverride>,
+    hold: Res<LightDirectionHold>,
     map: Res<DirectionalLightShadowMap>,
     sun: Query<(&DirectionalLight, &CascadeShadowConfig), Without<StageLight>>,
 ) {
@@ -553,7 +578,8 @@ fn sun_shadows(
             json!({"quality":format!("{:?}", config.graphics.shadow_settings),
             "distance":config.graphics.shadow_distance, "mapSize":map.size.to_string(),
             "cascades":cascades, "overridden":bias.0.is_some(), "presetBias":[preset.0, preset.1],
-            "depthBias":depth, "normalBias":normal})
+            "depthBias":depth, "normalBias":normal, "holdAngle":hold.angle,
+            "holdSecs":hold.secs})
             .to_string(),
         );
     }
