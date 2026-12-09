@@ -561,6 +561,7 @@ describe('when Events cards reveal their controls', () => {
           count: number
           inside: boolean
           clear: boolean
+          truncated: boolean
         }>(`(() => {
           const card = document.querySelector(${JSON.stringify(selector)})
           const box = card.getBoundingClientRect()
@@ -571,6 +572,7 @@ describe('when Events cards reveal their controls', () => {
             card: Math.round(box.height),
             rows: [...new Set(actions.map((action) => Math.round(action.top)))],
             count: actions.length,
+            truncated: (() => { const title = card.querySelector('h3'); return title.scrollWidth > title.clientWidth })(),
             inside: actions.every((action) => action.left >= box.left && action.right <= box.right + 0.5),
             // Every action on the text's side of the cover.
             clear: actions.every((action) => cover.left > box.left + 1 ? action.right <= cover.left + 0.5 : action.left >= cover.right - 0.5)
@@ -592,6 +594,8 @@ describe('when Events cards reveal their controls', () => {
       }
       const expectFits = (layout: Awaited<ReturnType<typeof smallLayout>>, actions: number) => {
         expect(layout.cover.width).toBeGreaterThanOrEqual(layout.cover.height)
+        // A square: wider than tall only by subpixel rounding.
+        expect(layout.cover.width - layout.cover.height).toBeLessThanOrEqual(0.5)
         expect(layout.cover.height).toBeGreaterThanOrEqual(40)
         expect(layout.cover.width).toBeLessThanOrEqual(135)
         expect(layout.cover.height).toBeLessThanOrEqual(layout.card)
@@ -612,7 +616,9 @@ describe('when Events cards reveal their controls', () => {
             host.style.width = '${width}px'
             host.querySelector('h3 a').textContent = ${JSON.stringify(LONG)}
           })()`)
-          expectFits(await smallLayout('[data-live-small] article'), 2)
+          const layout = await smallLayout('[data-live-small] article')
+          expectFits(layout, 2)
+          expect(layout.truncated).toBe(true)
         }
       )
 
@@ -628,7 +634,9 @@ describe('when Events cards reveal their controls', () => {
             card.parentElement.style.flex = 'none'
             card.querySelector('h3 a').textContent = ${JSON.stringify(LONG)}
           })()`)
-          expectFits(await smallLayout(UPCOMING), 3)
+          const layout = await smallLayout(UPCOMING)
+          expectFits(layout, 3)
+          expect(layout.truncated).toBe(true)
         }
       )
 
