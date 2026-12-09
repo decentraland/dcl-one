@@ -292,6 +292,22 @@ async fn snapshots_are_served_from_the_profile_entity_content_files() {
         (StatusCode::NOT_FOUND, Some("no-store"))
     );
 
+    // A withheld entity answers as one with no image, and no cache keeps that
+    // either: releasing it takes effect at once.
+    store.denylist().add(&entity);
+    let (status, cc) = cache_control(&app, &format!("/entities/{entity}/face.png")).await;
+    assert_eq!(
+        (status, cc.as_deref()),
+        (StatusCode::NOT_FOUND, Some("no-store"))
+    );
+    let (_, _, _, withheld) = get_image(&app, &format!("/entities/{entity}/body.png")).await;
+    let (_, _, _, missing) = get_image(&app, &format!("/entities/{bare}/body.png")).await;
+    assert_eq!(
+        withheld, missing,
+        "a withheld entity reads as one without an image"
+    );
+    store.denylist().remove(&entity);
+
     for id in [id, bare_id, missing_id, scene_id] {
         unseed(&pool, id).await;
     }

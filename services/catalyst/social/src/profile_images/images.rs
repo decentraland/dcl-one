@@ -41,32 +41,26 @@ async fn serve(state: &SharedState, entity: &str, kind: ImageKind) -> Response {
         .await
     {
         Ok(true) => return not_found(),
-        Err(_) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                [
-                    (header::CACHE_CONTROL, "no-store"),
-                    (header::RETRY_AFTER, "5"),
-                ],
-                "profile image temporarily unavailable",
-            )
-                .into_response();
-        }
+        Err(_) => return unavailable(),
         Ok(false) => {}
     }
     match state.image(entity, kind).await {
         Answer::Image(bytes) => png_response(bytes),
         Answer::NotFound => not_found(),
-        Answer::Unavailable => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [
-                (header::RETRY_AFTER, HeaderValue::from_static("5")),
-                (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
-            ],
-            "profile image temporarily unavailable",
-        )
-            .into_response(),
+        Answer::Unavailable => unavailable(),
     }
+}
+
+fn unavailable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (header::RETRY_AFTER, HeaderValue::from_static("5")),
+        ],
+        "profile image temporarily unavailable",
+    )
+        .into_response()
 }
 
 fn not_found() -> Response {
