@@ -101,8 +101,9 @@ pub fn handle_world_access(
     }
 
     while let Ok(prompt) = prompts.incoming.try_recv() {
-        if prompts.streams.is_empty() {
-            // nothing to show it: the world can't be entered rather than hang
+        // nothing to show it: the world can't be entered rather than hang. A link's prompt waits
+        // for the HUD instead, which subscribes after the sign-in it was asked for.
+        if prompts.streams.is_empty() && !prompt.link {
             let _ = prompt.answer.send(None);
             continue;
         }
@@ -167,6 +168,42 @@ mod tests {
         }
         app.update();
         assert!(received.try_recv().is_err(), "reported once");
+    }
+
+    #[test]
+    fn a_links_prompt_waits_for_the_hud_and_any_other_is_refused_without_one() {
+        let mut app = App::new();
+        app.add_event::<SystemApi>()
+            .add_systems(Update, handle_world_access);
+        install_prompter(&mut app);
+        let prompter = app.world().resource::<WorldPasswordPrompter>().clone();
+        let ask = |link: bool| {
+            let (answer, answered) = tokio::sync::oneshot::channel();
+            let _ = prompter.0.send(WorldPasswordPrompt {
+                world: "club.dcl.eth".to_owned(),
+                error: None,
+                link,
+                answer,
+            });
+            answered
+        };
+        let mut other = ask(false);
+        app.update();
+        assert_eq!(other.try_recv(), Ok(None), "no HUD: refused");
+        let mut link = ask(true);
+        app.update();
+        assert!(link.try_recv().is_err(), "a link's prompt waits");
+        let (stream, mut received) = RpcStreamSender::channel();
+        app.world_mut()
+            .send_event(SystemApi::GetWorldAccessStream(stream));
+        app.update();
+        assert!(matches!(
+            received.try_recv(),
+            Ok(WorldAccessEvent::PasswordRequest(WorldPasswordRequest {
+                link: true,
+                ..
+            }))
+        ));
     }
 
     #[test]
