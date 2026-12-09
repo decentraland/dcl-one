@@ -490,5 +490,5 @@ fn wrap_180_deg(deg: f32) -> f32 {
     d
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "explorer"))]
 mod bench;
