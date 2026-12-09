@@ -241,7 +241,7 @@ export function createRendererConformanceSuite(options: RendererConformanceOptio
       it('names a preview kind, and accepts a textured, multi-part live mesh', () => {
         const tools = renderer.tools;
         if (!tools) return;
-        expect(['mesh', 'model']).toContain(tools.preview ?? 'mesh');
+        expect(['mesh', 'model'].includes(tools.preview ?? 'mesh')).toBe(true);
         tools.setPreviewMesh('conformance-parts', {
           positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1]),
           normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),

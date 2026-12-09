@@ -162,8 +162,10 @@ impl<'a> Reader<'a> {
     fn f32s(&mut self, n: usize) -> Result<Vec<f32>, String> {
         let bytes = self.take(n.checked_mul(4).ok_or("payload too long")?)?;
         let values: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
             .collect();
         if values.iter().any(|v| !v.is_finite()) {
             return Err("a value is not a finite number".into());
@@ -173,8 +175,10 @@ impl<'a> Reader<'a> {
     fn u32s(&mut self, n: usize) -> Result<Vec<u32>, String> {
         let bytes = self.take(n.checked_mul(4).ok_or("payload too long")?)?;
         Ok(bytes
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b))
             .collect())
     }
     fn header(&mut self, op: u8) -> Result<(), String> {
@@ -301,7 +305,9 @@ pub fn decode_patch(bytes: &[u8]) -> Result<MeshPatch, String> {
 /// Scene space is left-handed (+z north); Bevy's is right-handed (+z south).
 fn to_bevy_vec3s(values: &[f32]) -> Vec<[f32; 3]> {
     values
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|v| {
             DclTranslation([v[0], v[1], v[2]])
                 .to_bevy_translation()
@@ -311,14 +317,11 @@ fn to_bevy_vec3s(values: &[f32]) -> Vec<[f32; 3]> {
 }
 
 fn vec4s(values: &[f32]) -> Vec<[f32; 4]> {
-    values
-        .chunks_exact(4)
-        .map(|v| [v[0], v[1], v[2], v[3]])
-        .collect()
+    values.as_chunks::<4>().0.to_vec()
 }
 
 fn vec2s(values: &[f32]) -> Vec<[f32; 2]> {
-    values.chunks_exact(2).map(|v| [v[0], v[1]]).collect()
+    values.as_chunks::<2>().0.to_vec()
 }
 
 /// A part's mesh: every vertex, the part's triangles turned to face the same way after the
@@ -342,7 +345,7 @@ pub fn part_mesh(put: &MeshPut, part: &MeshPart) -> Mesh {
         None => mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; n]),
     }
     let mut indices = part.indices.clone();
-    for triangle in indices.chunks_exact_mut(3) {
+    for triangle in indices.as_chunks_mut::<3>().0 {
         triangle.swap(1, 2);
     }
     mesh.insert_indices(Indices::U32(indices));
