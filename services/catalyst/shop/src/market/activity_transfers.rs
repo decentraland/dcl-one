@@ -218,7 +218,7 @@ fn land_rows_sql() -> String {
 /// at its first entry: once the repair is done, that is an empty index. The
 /// planner cannot tell how few rows match. Every other kind leaves the
 /// sender and hash NULL, and it takes those NULLs as independent of the kind,
-/// so it expects about a fifth of the log to match. An `EXISTS` is planned
+/// so it expects about two fifths of the log to match. An `EXISTS` is planned
 /// for its first match and would scan the table expecting an early hit;
 /// Postgres drops an `ORDER BY` and `LIMIT` inside an `EXISTS`, so the
 /// ordered read has to stand on its own.
@@ -1078,9 +1078,9 @@ mod tests {
 
     /// The readiness probe reads the unrepaired transfers' index, not the
     /// log. On the log's real mix (other kinds with no sender or hash, every
-    /// transfer repaired), the planner expects about a fifth of the rows to
-    /// match, and the probe still reads a few buffers. Once a transfer lacks
-    /// its sender or hash, the probe answers the oldest such transfer.
+    /// transfer repaired), the planner expects about two fifths of the rows
+    /// to match, and the probe still reads a few buffers. Once a transfer
+    /// lacks its sender or hash, the probe answers the oldest such transfer.
     #[tokio::test]
     async fn the_readiness_probe_reads_the_unrepaired_index_not_the_log() {
         let Some(db) = OwnDb::create("activity_land_probe").await else {
