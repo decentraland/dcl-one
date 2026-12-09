@@ -890,6 +890,7 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0127_credits_card_evidence",
             "0128_shop_account_listing_legacy_price",
             "0129_content_deleter_queue_any_status",
+            "0130_shop_campaign_content",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

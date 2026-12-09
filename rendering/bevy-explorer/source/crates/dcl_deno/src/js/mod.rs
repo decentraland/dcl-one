@@ -1014,10 +1014,13 @@ mod tests {
                 Some(hash) => serde_json::json!({ "hashPayload": hash }),
                 None => serde_json::json!({}),
             };
-            request.response.send(Ok(vec![(
-                "x-identity-metadata".into(),
-                metadata.to_string(),
-            )]));
+            assert!(!request.takes_performed);
+            request
+                .response
+                .send(Ok(common::rpc::SignReply::Headers(vec![(
+                    "x-identity-metadata".into(),
+                    metadata.to_string(),
+                )])));
         }
         rt.block_on(runtime.run_event_loop(Default::default()))
             .unwrap();
