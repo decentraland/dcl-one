@@ -254,23 +254,27 @@ export const feedbackEntries: GalleryEntry[] = [
               ]}
               creator="By Rizk"
               image={covers.wearable}
-              rarity="base"
+              rarity="rare"
             />
           </div>
         )
       },
       {
         id: 'semi-transparent',
-        title: 'Semi-transparent, over the scene',
+        title: 'Semi-transparent, in the search results container',
         render: () => (
+          // Figma's results-shop list (Search Bar page): bg/surface-overlay, a 25px background blur, 12px corners.
           <div
             style={{
               display: 'grid',
               inlineSize: '100%',
-              maxInlineSize: 348,
+              maxInlineSize: 364,
               boxSizing: 'border-box',
-              padding: 8,
-              background: 'rgb(0 0 0 / 40%)'
+              padding: 'var(--dcl-space-8)',
+              borderRadius: 'var(--dcl-radius-md)',
+              background: 'var(--dcl-bg-surface-overlay)',
+              backdropFilter: 'blur(25px)',
+              boxShadow: '0 0 8px rgb(0 0 0 / 25%)'
             }}
           >
             <ResultsAssetEntry
@@ -289,7 +293,7 @@ export const feedbackEntries: GalleryEntry[] = [
       },
       {
         id: 'edge',
-        title: 'No image, no rarity, no creator and a long name',
+        title: 'Missing image, no creator and a long name',
         render: () => (
           <div
             style={{
@@ -309,6 +313,7 @@ export const feedbackEntries: GalleryEntry[] = [
                 { text: ' Head with a name long enough to be cut', match: false }
               ]}
               image={null}
+              rarity="uncommon"
             />
           </div>
         )

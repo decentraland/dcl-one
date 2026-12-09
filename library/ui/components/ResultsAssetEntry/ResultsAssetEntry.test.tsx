@@ -91,11 +91,9 @@ describe('ResultsAssetEntry', () => {
       })
     })
 
-    it('should use Pearl for base', () => {
+    it('should set no background colour for base, which the Shop never sells', () => {
       const { container } = render(<ResultsAssetEntry name="Shark" rarity="base" />)
-      expect(container.querySelector('[data-rarity="base"]')).toHaveStyle({
-        '--results-asset-light': 'var(--dcl-neutrals-pearl)'
-      })
+      expect(container.querySelector('[style*="--results-asset-light"]')).toBeNull()
     })
   })
 

@@ -5,7 +5,7 @@ import { CardImage } from '../CardImage/CardImage'
 import type { RarityTagRarity } from '../RarityTag/RarityTag'
 import styles from './ResultsAssetEntry.module.css'
 
-const { neutrals, rarities } = theme.palette
+const { rarities } = theme.palette
 
 export type ResultsAssetEntryProps = {
   /** The item or collection name, its accessible text and tooltip. */
@@ -40,7 +40,8 @@ export function ResultsAssetEntry({
   product = 'white',
   className
 }: ResultsAssetEntryProps) {
-  const light = !rarity ? undefined : rarity === 'base' ? neutrals.pearl : rarities[`${rarity}Light`]
+  // Base items are never sold, so the Shop shows none and the base rarity has no Light colour to draw.
+  const light = !rarity || rarity === 'base' ? undefined : rarities[`${rarity}Light`]
   const creatorLine = creator?.trim()
   // Compared composed: a matcher such as the Shop's `highlightMatches` returns NFC runs for a name that may arrive decomposed.
   const spellsName = match && match.map((run) => run.text).join('').normalize('NFC') === name.normalize('NFC')
