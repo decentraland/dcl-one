@@ -553,6 +553,10 @@
           "kind": "regular"
         },
         {
+          "name": "satellitePyramid.ts",
+          "kind": "regular"
+        },
+        {
           "name": "satelliteTiles.ts",
           "kind": "regular"
         },
@@ -6821,6 +6825,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopLandAerial.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopLandAerial.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopLandAerial.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopLandFilters.module.css",
           "kind": "regular"
         },
@@ -11357,6 +11373,18 @@
           "kind": "regular"
         },
         {
+          "name": "MapImagery.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "MapImagery.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "MapImagery.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ParcelAtlas.module.css",
           "kind": "regular"
         },
@@ -13077,7 +13105,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
-      "sha256": "60a08e159e35d58ebc1db87a165006b54845c66cda0cb85667c9bf8dfcec8561"
+      "sha256": "8d660724263a3525a1a9fdaae797e4cfaaae5ac38dac811beeccf9dc979569a6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
@@ -13625,7 +13653,7 @@
     },
     {
       "path": "library/explorer-core/features/map/atlas.ts",
-      "sha256": "fa439f1c10238724689b94c54ceb484b5845e73c3e7d40af260bfc5ad23cb7ee"
+      "sha256": "dd63664bd172ae1df7a6a5bd69e80785612aff6466e7ed7f9af7872b02d3953c"
     },
     {
       "path": "library/explorer-core/features/map/cityParcels.ts",
@@ -13686,6 +13714,10 @@
     {
       "path": "library/explorer-core/features/map/parcelsCenter.ts",
       "sha256": "63a071cf77f4f124c423c12d31a4dce4580c7bb09a44822c0ed467a6e880850f"
+    },
+    {
+      "path": "library/explorer-core/features/map/satellitePyramid.ts",
+      "sha256": "6366be587809aed96442070de2f2e729c52a9b72b210c31ad63b9c6aa7c2ea69"
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
@@ -13937,7 +13969,7 @@
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",
-      "sha256": "29d7ec2be2ffce38cd9cb47c2d39625f24fdbd534cea0f90c66ac53fd90cddfa"
+      "sha256": "541ef257032b67271b854828675506116141086f96a89d4dd1cf99d2d20b6dfe"
     },
     {
       "path": "library/explorer-core/test/avatarEquip.test.ts",
@@ -16129,11 +16161,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.module.css",
-      "sha256": "24876caaeb94be0cc95036b64db5f47a1dfb3ec51d4f189e6bca6dd01a7ea0c9"
+      "sha256": "31764072de8b562eeef8a9ab6a24bdaa7c90e8d7545423566e0c90ec9be51320"
     },
     {
       "path": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "sha256": "7694121e519089b54b3d4a4e07e440171c43d655800e3ac484d65b4468a793cf"
+      "sha256": "190f022c59217c1eebb65f4e25afabdc1a832f7be07df0b938f4e9c9057abc8b"
     },
     {
       "path": "library/ui/apps/hud/features/credits/topUpTypes.ts",
@@ -17101,7 +17133,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "5e1214df0d428cbb61a41e5070174785fbb7ca979a3a2d5aa8af4a3f09247593"
+      "sha256": "689b65563b37366a9279c9a4ce76995ec9a07cb2d6fa0cc79f2ab4f66410e057"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -17137,11 +17169,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "sha256": "8ab4bd5761cdd34e033d69fa5f6fa58a6b12568d5bbea128a45f16a4b32114cc"
+      "sha256": "774a586d6dc677da4e55651799b5338dbc60fd0c32a1093250f190f233f9727e"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/railIcons.ts",
-      "sha256": "14b6c93ec187476d7392570b9d92d654261c55c0275eed254e5a8918616ac4e8"
+      "sha256": "59c31c62666c3c0833c398a395e3c1e39df1328c8aa81984ae38f40497c22db7"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/useAutoHide.ts",
@@ -17445,7 +17477,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/creditsTopUpPanel.test.tsx",
-      "sha256": "d20bb31780f2715ea60234a0c4f79a467527673fd775614d2b4623b305e8c18c"
+      "sha256": "fbfa1ecc6ce31801215527656bf6d435f3e745c58a60de72a4fa2872cef0576e"
     },
     {
       "path": "library/ui/apps/hud/test/design.ported.test.tsx",
@@ -18013,7 +18045,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/systemPanel.test.tsx",
-      "sha256": "0eb88901c247cabc269f8c1f3dfaafd9f335578d74db0c29a3ff8a1519de1243"
+      "sha256": "23a7ddd4ba64d7e6a3af8f52340d36adab34388af72d3b8e32191471dc1e249b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
@@ -18392,6 +18424,14 @@
       "sha256": "bd369dcd3deb9ebbd259d7280c7c85554319882826ab4469c6f11b2461dee308"
     },
     {
+      "path": "library/ui/apps/shop/ShopLandAerial.module.css",
+      "sha256": "93fa674004dcdd74fa684ebf1597f2181e0491d0f625ef9ffc5daa6b407ce2e3"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "sha256": "324f5ffddd38ace5c78d0d60e4004b837f1f77dab118d70926fd3d46af66f977"
+    },
+    {
       "path": "library/ui/apps/shop/ShopLandFilters.module.css",
       "sha256": "1d91266a788464730041c45fe8513cef23ed06de91fef1d93d00b713ce1f146a"
     },
@@ -18509,11 +18549,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
-      "sha256": "de5b373b7d04c2528937f05c22f2945ad5719040c570ea51360bc341e2b02913"
+      "sha256": "87f78b62debf778e413b25ab408c8c22776c817a7e36a1b0ef2fca8b154449dc"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.tsx",
-      "sha256": "96a46bf1e2912cf25561673ed58c5ba9e2311831b53b6f6529b49ebe99e56365"
+      "sha256": "081adf24cb1609244d4b952fad027352b69bbda1da27f6bb0b7da610ec4a6106"
     },
     {
       "path": "library/ui/apps/shop/ShopPurchaseReceipt.module.css",
@@ -18721,7 +18761,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "464215268733e2765eba8e33310a8fda0a13ae76303711550b752ef5829dcd30"
+      "sha256": "2a40ef92e856c7ef15f453a0dd3853988e1aef69977402e06b859a2bf2ac4aaa"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -18773,7 +18813,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.tsx",
-      "sha256": "71731b5d720d29e983458bb211c1c04bb17397fe0f95979b0969394c0de710af"
+      "sha256": "f4bb05f9e3ef100c9f645d41ca6fb00e71219834941a8545475b7b4768edd884"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameArt.module.css",
@@ -20957,7 +20997,15 @@
     },
     {
       "path": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
-      "sha256": "ed7a2e1a90525faeaf37747350786416c10a15b645564aa47cc72c208f176c40"
+      "sha256": "1de9f38e670002d863a5ba9548336a1902c81c8c10cf2bafb667899304274e1c"
+    },
+    {
+      "path": "library/ui/components/ParcelAtlas/MapImagery.module.css",
+      "sha256": "63f4424af5c3b8098390415d20f9bde9b1047fc329e9ed516559feb8c237795e"
+    },
+    {
+      "path": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "sha256": "2a51e82d1e00813bc24e30c79f2c4715e79f0b54b5f9c23d5b9da680b3f79850"
     },
     {
       "path": "library/ui/components/ParcelAtlas/ParcelAtlas.module.css",
@@ -21389,7 +21437,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "028745475af27e334ed7a24ad74cb51e9ecb051866dedddf2e49ca55e7884d5f"
+      "sha256": "941677ff6f3a89074ce27daf58c5bb49c303d0e96f2e0b995dbb4ef1333f632b"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -22439,6 +22487,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/features/map/clusters.ts",
       "to": "library/explorer-core/features/map/mapCoords.ts",
       "kind": "native:runtime"
@@ -49050,21 +49113,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -64154,6 +64202,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopLandFilters.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -65231,6 +65294,36 @@
     {
       "from": "library/ui/apps/shop/ShopPriceRange.tsx",
       "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.tsx",
       "kind": "test:runtime"
     },
     {
@@ -79470,6 +79563,21 @@
     },
     {
       "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
       "to": "library/ui/components/ParcelAtlas/ParcelAtlas.tsx",
       "kind": "native:runtime"
     },
@@ -79496,6 +79604,36 @@
     {
       "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
       "to": "library/ui/components/ParcelAtlas/mapView.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/shop/land/atlas.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/shop/land/atlas.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/shop/land/atlas.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.module.css",
       "kind": "test:runtime"
     },
     {
@@ -84080,6 +84218,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/features/map/satelliteTiles.ts",
       "kind": "type"
     },
@@ -87325,6 +87468,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopLandFilters.tsx",
       "kind": "type"
     },
@@ -88511,6 +88659,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
       "kind": "type"
     },
     {
