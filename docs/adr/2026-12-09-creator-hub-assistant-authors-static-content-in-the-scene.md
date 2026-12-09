@@ -41,7 +41,9 @@ assistant's domain, did not steer them back.
 - An assistant places a level in one call, and the creator undoes it in one step.
 - The batch's all-or-nothing promise rests on the inspector's checks matching what applying an
   entry needs. Should an entry still fail while the batch is applied, the inspector removes the
-  entities it already added before it reports the error.
+  entities it already added and restores the root `Counter` the batch drew ids from, then reports
+  the error naming that entry. The data layer adds no undo step for a transaction that leaves
+  every value it touched as it found it, so the rolled-back batch leaves the undo stack as it was.
 - The 200-entry cap bounds one call well inside the renderer's 5 s scene RPC timeout and
   main's 15 s scene op timeout; larger levels take several calls, each its own undo step.
 - A component value that the schema serialises without error but the creator did not mean (a

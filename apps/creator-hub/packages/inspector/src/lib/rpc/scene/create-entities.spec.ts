@@ -3,10 +3,12 @@ import { EntityState } from '@dcl/ecs';
 import * as components from '@dcl/ecs/dist/components';
 import { InMemoryTransport, RPC } from '@dcl/mini-rpc';
 import { EntityType } from '@dcl/schemas';
+import { getCounterComponent } from '@dcl/asset-packs';
 
 import { initTestEngine } from '../../../../test/data-layer/utils';
 import type { Store } from '../../../redux/store';
 import { getStorage } from '../../data-layer/client/storage';
+import type { Operations } from '../../sdk/operations';
 import { MAX_CREATE_ENTITIES } from './create-entities';
 import { SceneServer } from './server';
 
@@ -26,6 +28,7 @@ describe('create_entities', () => {
     id: '123',
   });
   let host: RPC<string, any, any>;
+  let operations: Operations;
   let compositeWrites: () => number;
 
   // The composite provider skips saves closer than 100 ms apart, so each case starts after
@@ -44,14 +47,8 @@ describe('create_entities', () => {
     parent.connect(iframe);
     iframe.connect(parent);
     const store = { dispatch: vi.fn(), getState: vi.fn() } as unknown as Store;
-    new SceneServer(
-      iframe,
-      store,
-      undefined,
-      undefined,
-      context.inspectorOperations,
-      context.inspectorEngine,
-    );
+    operations = context.inspectorOperations;
+    new SceneServer(iframe, store, undefined, undefined, operations, context.inspectorEngine);
     host = new RPC('SceneRpcInbound', parent);
   });
 
@@ -136,6 +133,22 @@ describe('create_entities', () => {
     });
   });
 
+  describe('when names hold characters a regular expression treats as syntax', () => {
+    let result: Created;
+
+    beforeEach(async () => {
+      result = await host.request('create_entities', {
+        entities: [{ name: 'C++' }, { name: 'C++' }, { name: 'Lamp (' }, { name: '*Star' }],
+      });
+      await context.tick();
+      await settleAutosave();
+    });
+
+    it('should create every entry, numbering the repeated name', () => {
+      expect(result.entities.map(e => e.name)).toEqual(['C++', 'C++_2', 'Lamp (', '*Star']);
+    });
+  });
+
   describe('when an entry is invalid', () => {
     let entitiesBefore: number;
 
@@ -187,6 +200,73 @@ describe('create_entities', () => {
         `at most ${MAX_CREATE_ENTITIES} entities`,
       );
       expect(countEntities()).toBe(entitiesBefore);
+    });
+  });
+
+  describe('when an entry fails while the batch is being applied', () => {
+    let marker: number;
+    let entitiesBefore: number;
+    let counterBefore: number | undefined;
+    let canUndoBefore: boolean;
+    let failure: unknown;
+
+    const countEntities = () =>
+      [...context.inspectorEngine.getEntitiesWith(components.Name(context.inspectorEngine))].length;
+    const rootCounter = () =>
+      getCounterComponent(context.inspectorEngine).getOrNull(context.inspectorEngine.RootEntity)
+        ?.value;
+
+    beforeEach(async () => {
+      // A step of its own, so the test can tell whether the failed batch added another on top.
+      marker = (await host.request('create_entity', { name: 'Marker' })).entity;
+      await context.tick();
+      await settleAutosave();
+      entitiesBefore = countEntities();
+      counterBefore = rootCounter();
+      canUndoBefore = (await context.dataLayer.getUndoRedoState({})).canUndo;
+
+      const addChild = operations.addChild;
+      let calls = 0;
+      vi.spyOn(operations, 'addChild').mockImplementation((parent, name) => {
+        calls += 1;
+        if (calls === 3) throw new Error('the engine refused it.');
+        return addChild(parent, name);
+      });
+
+      try {
+        await host.request('create_entities', {
+          entities: [
+            // Actions takes its id from the root Counter, so the batch bumps it before failing.
+            { name: 'Switch', components: { Actions: { value: [] } } },
+            { name: 'Door', parent: { entry: 0 } },
+            { name: 'Lamp' },
+          ],
+        });
+      } catch (e) {
+        failure = e;
+      }
+      await context.tick();
+      await settleAutosave();
+    });
+
+    it('should name the entry that failed and say nothing was created', () => {
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toContain(
+        'Entry 2 ("Lamp"): the engine refused it. Nothing was created.',
+      );
+    });
+
+    it('should leave no entity of the batch behind', () => {
+      expect(countEntities()).toBe(entitiesBefore);
+      expect(rootCounter()).toBe(counterBefore);
+    });
+
+    it('should add no step to the undo stack', async () => {
+      expect((await context.dataLayer.getUndoRedoState({})).canUndo).toBe(canUndoBefore);
+      // The next undo takes back the step before the batch: the marker entity.
+      await context.dataLayer.undo({});
+      await context.tick();
+      expect(nameOf(marker)).toBeUndefined();
     });
   });
 

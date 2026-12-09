@@ -1,6 +1,7 @@
 import type { Entity, IEngine, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs';
 import { ComponentType, Name as NameEngine, Transform as TransformEngine } from '@dcl/ecs';
 import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
+import { getCounterComponent } from '@dcl/asset-packs';
 
 import type { Operations } from '../../sdk/operations';
 import { requireEntity, resolveComponent } from './entity-args';
@@ -48,12 +49,15 @@ export function planCreateEntities(engine: IEngine, entries: unknown): PlannedEn
     try {
       return planEntry(engine, entry, index);
     } catch (e) {
-      const name =
-        isPlainObject(entry) && typeof entry.name === 'string' ? ` ("${entry.name}")` : '';
-      const reason = e instanceof Error ? e.message : String(e);
-      throw new Error(`Entry ${index}${name}: ${reason} Nothing was created.`);
+      throw entryError(index, isPlainObject(entry) ? entry.name : undefined, e);
     }
   });
+}
+
+function entryError(index: number, name: unknown, cause: unknown): Error {
+  const label = typeof name === 'string' ? ` (${JSON.stringify(name)})` : '';
+  const reason = cause instanceof Error ? cause.message : String(cause);
+  return new Error(`Entry ${index}${label}: ${reason} Nothing was created.`);
 }
 
 function planEntry(engine: IEngine, entry: unknown, index: number): PlannedEntry {
@@ -133,6 +137,10 @@ function assertSerializable(component: LwwComponent, key: string, value: Record<
  * Adds a validated batch to the engine without ticking it, so the caller's one dispatch
  * turns the whole batch into one engine update: one undo step and one save. Names are made
  * unique the way `create_entity` does it, each entry seeing the ones added before it.
+ *
+ * An entry that still fails here takes the batch back before the caller's dispatch: the
+ * added entities, children first, and the root Counter that ids are drawn from, so the
+ * engine ends the tick as it began it and the error names the entry, as a planning error does.
  */
 export function applyCreateEntities(
   engine: IEngine,
@@ -140,9 +148,14 @@ export function applyCreateEntities(
   plan: PlannedEntry[],
 ): CreatedEntity[] {
   const Name = engine.getComponent(NameEngine.componentName) as typeof NameEngine;
+  const Counter = getCounterComponent(engine);
+  const counterBefore = Counter.getOrNull(engine.RootEntity);
+  const counterValue = counterBefore && { ...counterBefore };
   const created: Entity[] = [];
+  let index = 0;
   try {
-    for (const entry of plan) {
+    for (; index < plan.length; index++) {
+      const entry = plan[index];
       const parent =
         'existing' in entry.parent ? entry.parent.existing : created[entry.parent.entry];
       const entity = operations.addChild(parent, entry.name);
@@ -153,10 +166,10 @@ export function applyCreateEntities(
       }
     }
   } catch (e) {
-    // planCreateEntities makes every check this loop relies on, so this only guards against
-    // a bug: take back what was added, children first, so a failed batch leaves nothing.
     for (const entity of [...created].reverse()) operations.removeEntity(entity);
-    throw e;
+    if (counterValue) Counter.createOrReplace(engine.RootEntity, counterValue);
+    else if (Counter.has(engine.RootEntity)) Counter.deleteFrom(engine.RootEntity);
+    throw entryError(index, plan[index].name, e);
   }
   return created.map(entity => ({ entity: entity as number, name: Name.get(entity).value }));
 }
