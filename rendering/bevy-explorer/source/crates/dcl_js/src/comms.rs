@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use dcl_types::{
     interface::crdt_context::CrdtContext, CommsMessageType, RpcCalls, SceneElapsedTime,
-    SceneLogLevel, SceneLogMessage, SceneResourceCounters,
+    SceneLogLevel, SceneResourceCounters,
 };
 
 use super::State;
@@ -59,9 +59,20 @@ fn drop_binary<Warned: 'static>(state: &mut impl State, warned: Warned, reason: 
         .unwrap_or_default();
     let message = format!("binary message not sent: {reason} (warned once per scene)");
     warn!("scene {scene}: {message}");
-    let time = state.try_borrow::<SceneElapsedTime>().map(|time| time.0);
-    if let Some(time) = time.filter(|_| state.has::<Vec<SceneLogMessage>>()) {
-        super::push_scene_log(state, SceneLogLevel::SceneError, message, time);
+    let time = state.borrow::<SceneElapsedTime>().0;
+    super::push_scene_log(state, SceneLogLevel::SceneError, message, time);
+}
+
+/// Counts the rest of a batch as dropped once the tick's send budget is used up, so the caller
+/// need not send each one. A no-op while budget remains.
+pub fn op_comms_drop_binary(state: Rc<RefCell<impl State>>, count: u64) {
+    let mut state = state.borrow_mut();
+    let exhausted = state
+        .try_borrow::<CommsSendBudget>()
+        .is_some_and(|budget| budget.sent >= MAX_SEND_MESSAGES_PER_TICK);
+    if exhausted {
+        let counters = state.borrow_mut::<SceneResourceCounters>();
+        counters.comms_msgs_dropped = counters.comms_msgs_dropped.saturating_add(count);
     }
 }
 
@@ -101,23 +112,25 @@ pub async fn op_comms_send_string(
         })
 }
 
+/// `Ok(false)` once the tick's send budget is used up: this message and the rest of the batch
+/// are dropped, and the caller hands the rest to `op_comms_drop_binary`.
 pub async fn op_comms_send_binary_single(
     state: Rc<RefCell<impl State>>,
     message: impl AsRef<[u8]>,
     recipient: Option<String>,
-) -> Result<(), anyhow::Error> {
+) -> Result<bool, anyhow::Error> {
     debug!("op_comms_send_binary_single");
     let mut state = state.borrow_mut();
     if message.as_ref().len() > MAX_BINARY_MESSAGE_BYTES {
         let len = message.as_ref().len();
         let reason = format!("{len} bytes, the limit is {MAX_BINARY_MESSAGE_BYTES} bytes");
         drop_binary(&mut *state, OversizedBinaryWarned, reason);
-        return Ok(());
+        return Ok(true);
     }
     if !try_spend_budget(&mut *state) {
         let reason = format!("the scene sent {MAX_SEND_MESSAGES_PER_TICK} messages this tick");
         drop_binary(&mut *state, OverBudgetBinaryWarned, reason);
-        return Ok(());
+        return Ok(false);
     }
 
     let mut data = vec![CommsMessageType::Binary as u8];
@@ -131,7 +144,8 @@ pub async fn op_comms_send_binary_single(
 
     state
         .borrow_mut::<RpcCalls>()
-        .push(RpcCall::SendMessageBus { data, recipient })
+        .push(RpcCall::SendMessageBus { data, recipient })?;
+    Ok(true)
 }
 
 pub async fn op_comms_recv_binary(
@@ -172,12 +186,15 @@ pub async fn op_comms_recv_binary(
 mod tests {
     use super::*;
     use crate::test_state::TestState;
+    use dcl_types::SceneLogMessage;
 
     #[test]
     fn scene_binary_op_checks_the_receiver_limit_before_spending_budget() {
         let mut state = TestState::default();
         state.put(RpcCalls::default());
         state.put(SceneResourceCounters::default());
+        state.put(SceneElapsedTime(0.0));
+        state.put(Vec::<SceneLogMessage>::default());
         let state = Rc::new(RefCell::new(state));
         let send = |size| {
             futures_lite::future::block_on(op_comms_send_binary_single(
@@ -186,10 +203,10 @@ mod tests {
                 None,
             ))
         };
-        assert!(send(MAX_BINARY_MESSAGE_BYTES + 1).is_ok());
+        assert!(send(MAX_BINARY_MESSAGE_BYTES + 1).unwrap());
         assert!(!state.borrow().has::<CommsSendBudget>());
         assert!(state.borrow().borrow::<RpcCalls>().is_empty());
-        assert!(send(MAX_BINARY_MESSAGE_BYTES).is_ok());
+        assert!(send(MAX_BINARY_MESSAGE_BYTES).unwrap());
         assert_eq!(state.borrow().borrow::<CommsSendBudget>().sent, 1);
         assert_eq!(
             state
@@ -244,12 +261,13 @@ mod tests {
         });
         let state = Rc::new(RefCell::new(state));
         for _ in 0..3 {
-            futures_lite::future::block_on(op_comms_send_binary_single(
+            let sent = futures_lite::future::block_on(op_comms_send_binary_single(
                 state.clone(),
                 vec![1],
                 None,
             ))
             .unwrap();
+            assert!(!sent);
         }
         let state = state.borrow();
         assert!(state.borrow::<RpcCalls>().is_empty());
@@ -261,5 +279,33 @@ mod tests {
         assert!(logs[0]
             .message
             .contains(&format!("{MAX_SEND_MESSAGES_PER_TICK} messages this tick")));
+    }
+
+    #[test]
+    fn the_rest_of_a_batch_is_counted_only_once_the_budget_is_used_up() {
+        let mut state = TestState::default();
+        state.put(SceneResourceCounters::default());
+        let state = Rc::new(RefCell::new(state));
+        op_comms_drop_binary(state.clone(), 5);
+        state.borrow_mut().put(CommsSendBudget { sent: 1 });
+        op_comms_drop_binary(state.clone(), 5);
+        assert_eq!(
+            state
+                .borrow()
+                .borrow::<SceneResourceCounters>()
+                .comms_msgs_dropped,
+            0
+        );
+        state.borrow_mut().put(CommsSendBudget {
+            sent: MAX_SEND_MESSAGES_PER_TICK,
+        });
+        op_comms_drop_binary(state.clone(), 5);
+        assert_eq!(
+            state
+                .borrow()
+                .borrow::<SceneResourceCounters>()
+                .comms_msgs_dropped,
+            5
+        );
     }
 }
