@@ -76,10 +76,12 @@
     transition: text-decoration-color 100ms ease-out;
   }
 
+  /* Figma text-arrow: the arrow is Primary in every variant, the label stays Snow. */
   .chevron {
     flex-shrink: 0;
     width: var(--text-arrow-chevron);
     height: var(--text-arrow-chevron);
+    color: var(--dcl-action-primary);
   }
 
   @media (forced-colors: active) {

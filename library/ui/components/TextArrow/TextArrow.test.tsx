@@ -90,6 +90,11 @@ describe('TextArrow', () => {
     const css = readFileSync(join(process.cwd(), 'components/TextArrow/TextArrow.module.css'), 'utf8')
     const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
 
+    it('should draw the arrow in the primary action colour and the label in Snow', () => {
+      expect(css).toMatch(/\.chevron \{[^}]*color: var\(--dcl-action-primary\);/)
+      expect(css).toMatch(/\.root \{[^}]*color: var\(--dcl-neutrals-snow\);/)
+    })
+
     it('should draw the underline transparent at rest and fade it in', () => {
       expect(css).toMatch(
         /\.label \{\s*text-decoration: underline;\s*text-decoration-color: transparent;\s*transition: text-decoration-color 100ms ease-out;/
