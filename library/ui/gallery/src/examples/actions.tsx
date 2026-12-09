@@ -1,15 +1,20 @@
+import { useState } from 'react'
 import {
   Button,
+  ButtonSplit,
   BarButton,
   CardActionButton,
+  CardActionLink,
   Chip,
   CloseButton,
   CopyFeedback,
   FriendCTA,
   GeneralAdd,
+  GeneralAddToCalendar,
   GeneralBell,
   GeneralCopy,
   GeneralEdit,
+  GeneralZoomIn,
   GeneralRightArrow,
   HintsButton,
   KeyCap,
@@ -18,16 +23,63 @@ import {
   MenusSettings,
   MenusShare,
   GeneralStar,
+  ButtonDownload,
+  CreditsButton,
   JumpInCTA,
   JumpInIcon,
   ProfilePic,
   RailButton,
   SocialLink,
+  ToggleIconTextButton,
   type FriendCTAStatus
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
 import { people } from './data'
 import layout from './layout.module.css'
+
+function ToggleIconTextButtonExample({
+  product,
+  viewport
+}: {
+  product: 'web' | 'explorer'
+  viewport: 'desktop' | 'mobile'
+}) {
+  const [selected, setSelected] = useState('xl')
+  return (
+    <div className={layout.stack}>
+      {(['xl', 'lg', 'md', 'sm'] as const).map((size) => (
+        <div key={size} className={layout.row}>
+          <ToggleIconTextButton
+            label={`Selected ${size}`}
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={selected === size}
+            onClick={() => setSelected(size)}
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+          <ToggleIconTextButton
+            label="Default"
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={false}
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+          <ToggleIconTextButton
+            label="Disabled"
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={false}
+            disabled
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
 
 const variants = [
   'primary',
@@ -40,6 +92,12 @@ const variants = [
   'quaternary'
 ] as const
 const sizes = ['xl', 'lg', 'md', 'sm'] as const
+const splitItems = [
+  { label: 'Save as draft' },
+  { label: 'Schedule' },
+  { kind: 'separator' as const },
+  { label: 'Discard', danger: true }
+]
 const friendStatuses: FriendCTAStatus[] = ['add', 'sent', 'friend', 'reject', 'blocked']
 
 export const actionEntries: GalleryEntry[] = [
@@ -134,7 +192,7 @@ export const actionEntries: GalleryEntry[] = [
       {
         id: 'round',
         title: 'Round icon-only and icon size',
-        note: 'round is 24, 28 or 34px across, in the text, outline or dark look; iconSize forces the icon of an icon-only Button to 14, 16, 20 or 24px.',
+        note: 'round is 24, 28, 32 or 34px across, in the text, outline, dark or translucent look; iconSize forces the icon of an icon-only Button to 14, 16, 20 or 24px.',
         render: () => (
           <div className={layout.row}>
             <Button variant="text" iconOnly round={24} iconSize={16} aria-label="Copy address">
@@ -145,6 +203,9 @@ export const actionEntries: GalleryEntry[] = [
             </Button>
             <Button variant="outline" iconOnly round={34} iconSize={16} aria-label="Copy link">
               <SocialLink />
+            </Button>
+            <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Zoom in">
+              <GeneralZoomIn />
             </Button>
             <Button variant="text" size="sm" iconOnly iconSize={20} aria-label="Copy">
               <GeneralCopy />
@@ -336,6 +397,104 @@ export const actionEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'ButtonSplit',
+    group: 'Actions',
+    summary: 'A main action and a chevron that opens a menu of related actions.',
+    components: ['ButtonSplit'],
+    examples: [
+      ...(['primary', 'secondary'] as const).map((variant) => ({
+        id: `${variant}-sizes`,
+        title: `${variant === 'primary' ? 'Primary' : 'Secondary'} · sizes, desktop and mobile`,
+        render: () => (
+          <div className={layout.stack}>
+            {(['desktop', 'mobile'] as const).map((viewport) => (
+              <div key={viewport} className={layout.row}>
+                {sizes.map((size) => (
+                  <ButtonSplit
+                    key={size}
+                    variant={variant}
+                    size={size}
+                    viewport={viewport}
+                    label={`${size} ${viewport}`}
+                    menuLabel={`More ${size} ${viewport} actions`}
+                    items={splitItems}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      })),
+      {
+        id: 'icon',
+        title: 'With an icon · sizes',
+        render: () => (
+          <div className={layout.stack}>
+            {(['primary', 'secondary'] as const).map((variant) => (
+              <div key={variant} className={layout.row}>
+                {sizes.map((size) => (
+                  <ButtonSplit
+                    key={size}
+                    variant={variant}
+                    size={size}
+                    icon={<JumpInIcon />}
+                    label={`Jump in ${size}`}
+                    menuLabel={`More ${variant} ${size} jump options`}
+                    items={splitItems}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      },
+      ...(['primary', 'secondary'] as const).map((variant) => ({
+        id: `${variant}-states`,
+        title: `${variant === 'primary' ? 'Primary' : 'Secondary'} · states`,
+        note: 'Hover and pressed are forced on one part. Press the chevron of the last one to see the open state.',
+        render: () => (
+          <div className={layout.row}>
+            {(['main', 'menu'] as const).flatMap((part) =>
+              (['hover', 'pressed'] as const).map((state) => (
+                <ButtonSplit
+                  key={`${part}-${state}`}
+                  variant={variant}
+                  size="md"
+                  label={`${part} ${state}`}
+                  menuLabel={`More actions (${part} ${state})`}
+                  items={splitItems}
+                  forceState={{ part, state }}
+                />
+              ))
+            )}
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="Disabled"
+              menuLabel="More actions (disabled)"
+              items={splitItems}
+              disabled
+            />
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="No entries"
+              menuLabel="More actions (none)"
+              items={[]}
+            />
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="Default"
+              menuLabel="More actions"
+              items={splitItems}
+            />
+          </div>
+        )
+      }))
+    ]
+  },
+  {
     name: 'Chip',
     group: 'Actions',
     summary: 'A filter chip: a toggle with an optional icon and an optional clear button.',
@@ -503,8 +662,8 @@ export const actionEntries: GalleryEntry[] = [
   {
     name: 'CardActionButton',
     group: 'Actions',
-    summary: 'The round icon action on a card.',
-    components: ['CardActionButton'],
+    summary: 'The icon action on a card, as a button or a link, with the toggle appearance.',
+    components: ['CardActionButton', 'CardActionLink'],
     examples: [
       {
         id: 'states',
@@ -515,6 +674,80 @@ export const actionEntries: GalleryEntry[] = [
             <CardActionButton aria-label="Share" icon={<MenusShare size={24} />} />
             <CardActionButton aria-label="Like" disabled />
             <CardActionButton aria-label="Share" size="sm" icon={<MenusShare size={24} />} />
+          </div>
+        )
+      },
+      {
+        id: 'toggle-sizes',
+        title: 'Toggle appearance: xl, lg, md and sm',
+        render: () => (
+          <div className={layout.row}>
+            {(['xl', 'lg', 'md', 'sm'] as const).map((size) => (
+              <CardActionButton
+                key={size}
+                appearance="toggle"
+                size={size}
+                aria-label={`Like ${size}`}
+              />
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'toggle-states',
+        title:
+          'Toggle appearance: off, on, disabled, without container, mobile and a calendar link',
+        render: () => (
+          <div className={layout.row}>
+            <CardActionButton appearance="toggle" aria-label="Like" aria-pressed={false} />
+            <CardActionButton appearance="toggle" aria-label="Like" aria-pressed />
+            <CardActionButton appearance="toggle" aria-label="Like" disabled />
+            <CardActionButton
+              appearance="toggle"
+              container={false}
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionButton
+              appearance="toggle"
+              viewport="mobile"
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionLink
+              appearance="toggle"
+              href="https://calendar.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Add to calendar"
+              icon={<GeneralAddToCalendar size={24} aria-hidden="true" />}
+            />
+          </div>
+        )
+      },
+      {
+        id: 'toggle-event-card',
+        title: "Toggle appearance: the event card's sm actions with a 24px glyph (iconSize)",
+        render: () => (
+          <div className={layout.row}>
+            <CardActionButton appearance="toggle" size="sm" iconSize={24} aria-label="Like" />
+            <CardActionButton
+              appearance="toggle"
+              size="sm"
+              iconSize={24}
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionLink
+              appearance="toggle"
+              size="sm"
+              iconSize={24}
+              href="https://calendar.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Add to calendar"
+              icon={<GeneralAddToCalendar size={24} aria-hidden="true" />}
+            />
           </div>
         )
       }
@@ -534,6 +767,7 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="solid" />
             <CloseButton variant="filled" />
             <CloseButton variant="plain" aria-label="Dismiss" />
+            <CloseButton variant="thick" />
           </div>
         )
       },
@@ -546,6 +780,91 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="solid" />
             <CloseButton variant="filled" />
             <CloseButton variant="plain" />
+            <CloseButton variant="thick" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'ButtonDownload',
+    group: 'Actions',
+    summary: 'The download call to action: an installer per platform, or the Epic Games store.',
+    components: ['ButtonDownload'],
+    examples: [
+      {
+        id: 'primary',
+        title: 'Primary, one per platform',
+        render: () => (
+          <div className={layout.row}>
+            <ButtonDownload platform="apple" />
+            <ButtonDownload platform="windows" />
+            <ButtonDownload platform="google-play" />
+          </div>
+        )
+      },
+      {
+        id: 'secondary',
+        title: 'Secondary (Epic Games)',
+        render: () => (
+          <div className={layout.row}>
+            <ButtonDownload variant="secondary" />
+          </div>
+        )
+      },
+      {
+        id: 'sizes',
+        title: 'Sizes (taller below 768px)',
+        render: () => (
+          <div className={layout.row}>
+            {sizes.map((size) => (
+              <ButtonDownload key={size} size={size} platform="apple" />
+            ))}
+            {sizes.map((size) => (
+              <ButtonDownload key={`s-${size}`} size={size} variant="secondary" />
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'states',
+        title: 'Link, disabled and loading',
+        render: () => (
+          <div className={layout.row}>
+            <ButtonDownload href="#download" platform="windows" />
+            <ButtonDownload disabled platform="windows" />
+            <ButtonDownload loading platform="windows" />
+            <ButtonDownload disabled variant="secondary" />
+            <ButtonDownload loading variant="secondary" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'CreditsButton',
+    group: 'Actions',
+    summary:
+      'The call to buy Shop credits: a gradient face in a 4px frame, ringed on hover and press.',
+    components: ['CreditsButton'],
+    examples: [
+      {
+        id: 'default',
+        title: 'Default (hover or press it for the ring; 48px tall below 768px)',
+        render: () => (
+          <div className={layout.row}>
+            <CreditsButton />
+            <CreditsButton href="#credits" />
+          </div>
+        )
+      },
+      {
+        id: 'states',
+        title: 'Disabled and loading',
+        render: () => (
+          <div className={layout.row}>
+            <CreditsButton disabled />
+            <CreditsButton loading />
           </div>
         )
       }
@@ -681,5 +1000,22 @@ export const actionEntries: GalleryEntry[] = [
         )
       }
     ]
+  },
+  {
+    name: 'ToggleIconTextButton',
+    group: 'Actions',
+    summary: 'A selectable rectangular button with an icon, for tabs, filters and title bars.',
+    components: ['ToggleIconTextButton'],
+    examples: (['web', 'explorer'] as const).flatMap((product) =>
+      (['desktop', 'mobile'] as const).map((viewport) => ({
+        id: `${product}-${viewport}`,
+        title: `${product === 'web' ? 'Web' : 'Explorer'} · ${viewport}`,
+        note:
+          viewport === 'desktop'
+            ? 'Click a button in the first column to select its size; hover the others.'
+            : 'The mobile button is taller and has no hover state.',
+        render: () => <ToggleIconTextButtonExample product={product} viewport={viewport} />
+      }))
+    )
   }
 ]

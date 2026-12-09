@@ -80,12 +80,15 @@ class UiStandardsTest(unittest.TestCase):
 
     def test_only_shop_preview_adapters_import_its_public_entry(self):
         web = 'apps/sites/src/features/shop/detail/components/AvatarStage.tsx'
+        names = 'apps/sites/src/features/shop/names/NamesLiveAvatar.tsx'
         hud = 'apps/bevy-explorer/src/play/host.ts'
         entry = 'import { AvatarStage } from "@dcl/one-ui/apps/shop/preview"'
         private = 'import { AvatarStage } from "@dcl/one-ui/apps/shop/preview/AvatarStage"'
-        self.assertEqual(ui_standards.shared_import_issues([web], {web: entry}.__getitem__), [])
+        for adapter in (web, names):
+            with self.subTest(adapter=adapter):
+                self.assertEqual(ui_standards.shared_import_issues([adapter], {adapter: entry}.__getitem__), [])
         stylesheet = 'import "@dcl/one-ui/apps/shop/preview/PreviewFrame.module.css"'
-        for path, text in ((web, private), (hud, private), (web, stylesheet), (hud, stylesheet)):
+        for path, text in ((web, private), (names, private), (hud, private), (web, stylesheet), (hud, stylesheet)):
             with self.subTest(path=path, text=text):
                 issues = ui_standards.shared_import_issues([path], {path: text}.__getitem__)
                 self.assertEqual(len(issues), 1)
@@ -139,6 +142,14 @@ class UiStandardsTest(unittest.TestCase):
             'import { ui } from "../../../../../library/uikit/index"\n'
             'import { Page } from "./Page"\n'
             'import { NavBar } from "@dcl/one-ui"\n')), [])
+
+    def test_relative_shared_imports_allow_only_the_listed_build_helper(self):
+        config = 'apps/creator-hub/packages/creator-hub/renderer/vite.config.js'
+        self.assertEqual(ui_standards.relative_shared_imports(config, (
+            "import { dropUnusedSharedAssets } from '../../../../../library/ui/vite-assets.ts'\n")), [])
+        self.assertEqual(ui_standards.relative_shared_imports(config, (
+            "import { helper } from '../../../../../library/ui/vite-helpers.ts'\n")),
+            ['../../../../../library/ui/vite-helpers.ts'])
 
     def test_relative_shared_imports_resolve_against_the_file(self):
         specifier = 'import { x } from "../../library/ui/index.ts"\n'

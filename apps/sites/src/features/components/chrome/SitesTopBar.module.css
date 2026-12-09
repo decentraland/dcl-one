@@ -91,3 +91,16 @@
     backdrop-filter: none;
   }
 }
+
+/* The header balances: Credits | Ethereum MANA, Polygon MANA. The NavBar's balance rule splits the Credits from
+   the two MANA balances, which sit together. */
+.balances,
+.mana {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-16);
+}
+.balances > * + * {
+  padding-left: var(--dcl-space-16);
+  border-left: 1px solid var(--dcl-border-strong);
+}

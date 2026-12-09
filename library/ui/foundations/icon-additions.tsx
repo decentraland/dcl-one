@@ -26,3 +26,40 @@ export const GeneralPaste = ({ size, ...props }: IconProps) => (
     />
   </svg>
 )
+
+// The general/clock glyph (design system node 3846:32331), a filled dial whose hands are cut out of it. The pinned
+// capture predates it, so there is no generated icon of this name: index.ts exports this one. It draws in currentColor
+// like the other monochrome icons. GeneralTime is a different glyph (an outlined dial).
+export const GeneralClock = ({ size, ...props }: IconProps) => (
+  <svg
+    width={size ?? 24}
+    height={size ?? 24}
+    viewBox="0 0 20 20"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    {...props}
+  >
+    <path
+      fill="currentColor"
+      d="M10 1.66667C5.39778 1.66667 1.66667 5.39778 1.66667 10C1.66667 14.6022 5.39778 18.3333 10 18.3333C14.6022 18.3333 18.3333 14.6022 18.3333 10C18.3333 5.39778 14.6022 1.66667 10 1.66667ZM13.8467 11.2822H10C9.83 11.2822 9.66667 11.2144 9.54667 11.0944C9.42667 10.9744 9.35889 10.8111 9.35889 10.6411V4.87222C9.35889 4.70222 9.42667 4.53889 9.54667 4.41889C9.66667 4.29889 9.83 4.23111 10 4.23111C10.17 4.23111 10.3333 4.29889 10.4533 4.41889C10.5733 4.53889 10.6411 4.70222 10.6411 4.87222V10H13.8467C14.0167 10 14.1789 10.0678 14.3 10.1878C14.42 10.3078 14.4867 10.4711 14.4867 10.6411C14.4867 10.8111 14.42 10.9744 14.3 11.0944C14.1789 11.2144 14.0167 11.2822 13.8467 11.2822Z"
+    />
+  </svg>
+)
+
+// The general/close-thick glyph (design system node 3770:60735), the web modal's close: a thick cross with rounded
+// ends, half its box wide. The pinned capture predates it, so index.ts exports this one. Not menus/x, the X logo.
+export const GeneralCloseThick = ({ size, ...props }: IconProps) => (
+  <svg
+    width={size ?? 24}
+    height={size ?? 24}
+    viewBox="0 0 20 20"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    {...props}
+  >
+    <path
+      fill="currentColor"
+      d="M13.2829 4.94955C13.771 4.46139 14.5623 4.46139 15.0504 4.94955C15.5386 5.4377 15.5386 6.22897 15.0504 6.71712L11.7676 10L15.0504 13.2829C15.5386 13.771 15.5386 14.5623 15.0504 15.0505C14.5623 15.5386 13.771 15.5386 13.2829 15.0505L9.99999 11.7676L6.71711 15.0505C6.22896 15.5386 5.43769 15.5386 4.94954 15.0505C4.46138 14.5623 4.46138 13.771 4.94954 13.2829L8.23241 10L4.94954 6.71712C4.46138 6.22897 4.46138 5.4377 4.94954 4.94955C5.43769 4.46139 6.22896 4.46139 6.71711 4.94955L9.99999 8.23242L13.2829 4.94955Z"
+    />
+  </svg>
+)

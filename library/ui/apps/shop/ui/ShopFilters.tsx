@@ -35,6 +35,7 @@ export function ShopFilters({
   onClose,
   showDeals,
   showSmart,
+  showStatus = true,
   className
 }: {
   filters: ShopFilterValues
@@ -44,6 +45,8 @@ export function ShopFilters({
   showDeals: boolean
   /** Smart wearables only: emotes have none. */
   showSmart: boolean
+  /** Off where the status is fixed: a campaign's scope lists what is on sale. */
+  showStatus?: boolean
   className?: string
 }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
@@ -79,15 +82,17 @@ export function ShopFilters({
           ))}
         </div>
       </section>
-      <section className={styles.section} role="radiogroup" aria-label="Status">
-        <span className={styles.label}>Status</span>
-        {STATUSES.map((s) => (
-          <button key={s.id} type="button" role="radio" aria-checked={filters.status === s.id} className={styles.choice} onClick={() => onChange({ status: s.id })}>
-            <span className={styles.radio} aria-hidden="true" />
-            {s.label}
-          </button>
-        ))}
-      </section>
+      {showStatus && (
+        <section className={styles.section} role="radiogroup" aria-label="Status">
+          <span className={styles.label}>Status</span>
+          {STATUSES.map((s) => (
+            <button key={s.id} type="button" role="radio" aria-checked={filters.status === s.id} className={styles.choice} onClick={() => onChange({ status: s.id })}>
+              <span className={styles.radio} aria-hidden="true" />
+              {s.label}
+            </button>
+          ))}
+        </section>
+      )}
       {(showDeals || showSmart) && (
         <section className={styles.section}>
           <span className={styles.label}>Show only</span>

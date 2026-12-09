@@ -194,3 +194,18 @@ describe('creditsCanPayPublication', () => {
     }
   )
 })
+
+it('retains and explains the new-account card limits', async () => {
+  const limits = {
+    code: 'NEW_ACCOUNT_CARD_LIMIT',
+    dailyLimitUsdCents: 3000,
+    weeklyLimitUsdCents: 10000,
+    remainingUsdCents: 549
+  }
+  mockedFetch.mockResolvedValue(jsonResponse({ ...limits, error: 'limit reached' }, 403))
+  await expect(createCreditsCheckout(ADDRESS, { packId: 'pack_50', quantity: 1 })).rejects.toMatchObject({
+    code: 'NEW_ACCOUNT_CARD_LIMIT',
+    limits,
+    message: 'New accounts can pay up to $30.00 per 24 hours and $100.00 per 7 days by card. You can spend $5.49 more within these limits.'
+  })
+})

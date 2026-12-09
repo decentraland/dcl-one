@@ -322,6 +322,7 @@ fn ok_json(signature_hash: String) -> Response {
 }
 
 fn db_err(e: sqlx::Error) -> Response {
+    crate::db::read_scope::observe(&e);
     tracing::error!(error = %e, "federation apply database error");
     err_json(StatusCode::INTERNAL_SERVER_ERROR, "database error")
 }
