@@ -77,6 +77,12 @@ describe("the Shop frame", () => {
     expect(shopTabs({ iap: true, eventLabel: "Halloween" }).map((t) => t.id)).toEqual(["overview", "event", "collectibles"]);
   });
 
+  it("names the campaign's tab as given, in its own colours when it has them", () => {
+    const tab = shopTabs({ iap: false, eventLabel: "JollyDays", eventAccent: ["#ff3355", "#33ff99"] }).find((t) => t.id === "event");
+    expect(tab).toMatchObject({ label: "JollyDays", accent: "campaign", accentColors: ["#ff3355", "#33ff99"], href: "/shop/event" });
+    expect(shopTabs({ iap: false, eventLabel: "JollyDays" }).find((t) => t.id === "event")).not.toHaveProperty("accentColors");
+  });
+
   it("adds LAND between Collectibles and My Items for a visitor with the Marketplace, as the design's tabs bar, never in the iOS web view", () => {
     expect(shopTabs({ iap: false, eventLabel: null, marketplace: true }).map((t) => t.id)).toEqual(["overview", "collectibles", "lands", "my-items"]);
     expect(shopTabs({ iap: false, eventLabel: null, marketplace: true }).find((t) => t.id === "lands")?.href).toBe("/shop/lands");
