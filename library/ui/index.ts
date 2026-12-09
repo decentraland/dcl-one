@@ -47,8 +47,10 @@ export * from './components/CardActionButton/CardActionButton'
 export { CreditsCard } from './components/CreditsCard/CreditsCard'
 export type { CreditsCardProps } from './components/CreditsCard/CreditsCard'
 export * from './components/CommunityCard/CommunityCard'
+export * from './components/CreditsButton/CreditsButton'
 export * from './components/CopyFeedback/CopyFeedback'
 export * from './components/EventCard/EventCard'
+export * from './components/ButtonDownload/ButtonDownload'
 export * from './components/JumpInCTA/JumpInCTA'
 export * from './components/NavCreditsBalance/NavCreditsBalance'
 export * from './components/NavMenuItem/NavMenuItem'
@@ -273,6 +275,7 @@ export {
   type InteractiveParcelMapProps
 } from './components/ParcelAtlas/InteractiveParcelMap'
 export type { MapLayer, MapViewport } from './components/ParcelAtlas/mapView'
+export type { MapImage } from './components/ParcelAtlas/MapImagery'
 export { useMediaQuery } from './hooks/useMediaQuery'
 
 export { NotificationsPanel } from './components/NotificationsPanel/NotificationsPanel'

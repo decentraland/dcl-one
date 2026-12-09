@@ -1048,6 +1048,31 @@ CREATE TABLE social.scene_bans (
 -- The bans listing (ORDER BY banned_at DESC) with its count(*) OVER ().
 CREATE INDEX scene_bans_place_time_idx ON social.scene_bans (place_id, banned_at DESC);
 
+-- What each Admin Tools video screen of a scene shows, as an admin of the
+-- place last set it (/scene-screens). One row per screen: `entity` is the
+-- screen's entity number in the deployment `scene_id`, so only requests of
+-- that deployment read the row, and the first write of another deployment
+-- of the place deletes it. Read once by `place_id` when a client starts the
+-- scene; written when an admin changes a screen (DATABASE.md "Scene
+-- screens").
+CREATE TABLE social.scene_screens (
+    place_id text NOT NULL,
+    entity bigint NOT NULL,
+    scene_id text NOT NULL,
+    src text NOT NULL,
+    playing boolean,
+    volume real,
+    looping boolean,
+    source text,
+    updated_by text NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    CONSTRAINT scene_screens_pkey PRIMARY KEY (place_id, entity),
+    CONSTRAINT scene_screens_entity_check CHECK (entity BETWEEN 0 AND 4294967295),
+    CONSTRAINT scene_screens_src_check CHECK (length(src) <= 2048),
+    CONSTRAINT scene_screens_volume_check CHECK (volume IS NULL OR volume BETWEEN 0 AND 1),
+    CONSTRAINT scene_screens_source_check CHECK (source IS NULL OR source IN ('live', 'dcl-cast'))
+);
+
 -- The RTMP ingress credential of a place's stream (/scene-stream-access).
 -- One active row per place; a reset or a removal deactivates the row and
 -- keeps it. `streaming`/`streaming_start_time` follow the LiveKit ingress
