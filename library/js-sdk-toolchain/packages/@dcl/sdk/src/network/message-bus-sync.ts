@@ -77,7 +77,7 @@ export function addSyncTransport(
 
   // Both sends of a tick share the engine's budget; what doesn't fit waits for the next tick.
   let budgetLeft = 0
-  // Consecutive ticks that ended with sends still queued; warned once per backlog.
+  // Consecutive ticks that spent the budget and left sends queued; logged once per backlog.
   let backlogTicks = 0
   function getMessagesToSend(): PeerMessages[] {
     const batch = takeSendBatch(pendingMessageBusMessagesToSend, budgetLeft)
@@ -122,7 +122,7 @@ export function addSyncTransport(
         const next = await sendBinary({ data: [], peerData: replies })
         binaryMessageBus.__processMessages(next.data)
       }
-      backlogTicks = pendingMessageBusMessagesToSend.length ? backlogTicks + 1 : 0
+      backlogTicks = budgetLeft === 0 && pendingMessageBusMessagesToSend.length ? backlogTicks + 1 : 0
       if (backlogTicks === BACKLOG_WARNING_TICKS) {
         console.error(
           `[MessageBus] ${sendCost(pendingMessageBusMessagesToSend)} sends have been waiting for ${BACKLOG_WARNING_TICKS} ticks; the scene sends more than ${MAX_BINARY_SENDS_PER_TICK} per tick`

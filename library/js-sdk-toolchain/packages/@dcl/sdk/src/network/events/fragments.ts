@@ -86,8 +86,9 @@ export type EventReassemblerOptions = {
 /**
  * Rebuilds events from CUSTOM_EVENT_FRAGMENT payloads. Fragments can be lost or reordered, so
  * partial events are bounded by bytes per sender and overall, and expire. A partial event is
- * charged its declared size when its first fragment arrives. A new event is never refused: room
- * is made by dropping older partial events of its own sender, then of whoever holds the most.
+ * charged its declared size when its first fragment arrives. Room for a new event is made by
+ * dropping older partial events of its own sender, then of whoever holds the most; only an event
+ * larger than a cap is refused.
  */
 export function createEventReassembler(options: EventReassemblerOptions = {}) {
   // Eight of the largest events per sender; about 63 of them overall.

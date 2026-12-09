@@ -290,13 +290,15 @@ describe('when a custom event is sent', () => {
   })
 })
 
-describe('when fragments arrive before the room knows whether it is the server', () => {
+describe('when fragments arrive at a room that is not known to be the server', () => {
   let room: Room<typeof Messages>
   let bus: ReturnType<typeof BinaryMessageBus<CommsMessage>>
+  let isServer: Atom<boolean>
 
   beforeEach(() => {
     bus = BinaryMessageBus<CommsMessage>(() => undefined)
-    room = new Room<typeof Messages>(Engine(), bus, Atom<boolean>(), Atom<boolean>(true))
+    isServer = Atom<boolean>()
+    room = new Room<typeof Messages>(Engine(), bus, isServer, Atom<boolean>(true))
   })
 
   afterEach(() => {
@@ -319,6 +321,22 @@ describe('when fragments arrive before the room knows whether it is the server',
 
     it('should not hold them', () => {
       expect(pendingCount()).toBe(0)
+    })
+  })
+
+  describe('and the room is a client', () => {
+    beforeEach(() => {
+      isServer.swap(false)
+    })
+
+    describe('and they come from a sender that is not the server', () => {
+      beforeEach(() => {
+        deliverFirstFragment(CLIENT)
+      })
+
+      it('should not hold them', () => {
+        expect(pendingCount()).toBe(0)
+      })
     })
   })
 
@@ -474,6 +492,17 @@ describe('when fragments are reassembled', () => {
 
     it('should hold no more than the overall bytes', () => {
       expect(reassembler.pendingBytes()).toBeLessThanOrEqual(8 * 1024 * 1024)
+    })
+  })
+
+  describe('and an event is larger than what a sender may hold', () => {
+    beforeEach(() => {
+      reassembler = createEventReassembler({ maxPendingBytesPerSender: 2 * FRAGMENT_DATA_BYTES, now: () => now })
+      reassembler.add('peer', splitEvent(event, 1)[0])
+    })
+
+    it('should not hold it', () => {
+      expect(reassembler.pendingCount()).toBe(0)
     })
   })
 
