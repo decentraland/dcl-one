@@ -22,6 +22,7 @@ import {
   MenusSettings,
   MenusShare,
   GeneralStar,
+  ButtonDownload,
   JumpInCTA,
   JumpInIcon,
   ProfilePic,
@@ -733,6 +734,61 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="filled" />
             <CloseButton variant="plain" />
             <CloseButton variant="thick" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'ButtonDownload',
+    group: 'Actions',
+    summary: 'The download call to action: an installer per platform, or the Epic Games store.',
+    components: ['ButtonDownload'],
+    examples: [
+      {
+        id: 'primary',
+        title: 'Primary, one per platform',
+        render: () => (
+          <div className={layout.row}>
+            <ButtonDownload platform="apple" />
+            <ButtonDownload platform="windows" />
+            <ButtonDownload platform="google-play" />
+          </div>
+        )
+      },
+      {
+        id: 'secondary',
+        title: 'Secondary (Epic Games)',
+        render: () => (
+          <div className={layout.row}>
+            <ButtonDownload variant="secondary" />
+          </div>
+        )
+      },
+      {
+        id: 'sizes',
+        title: 'Sizes (taller below 768px)',
+        render: () => (
+          <div className={layout.row}>
+            {sizes.map((size) => (
+              <ButtonDownload key={size} size={size} platform="apple" />
+            ))}
+            {sizes.map((size) => (
+              <ButtonDownload key={`s-${size}`} size={size} variant="secondary" />
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'states',
+        title: 'Link, disabled and loading',
+        render: () => (
+          <div className={layout.row}>
+            <ButtonDownload href="#download" platform="windows" />
+            <ButtonDownload disabled platform="windows" />
+            <ButtonDownload loading platform="windows" />
+            <ButtonDownload disabled variant="secondary" />
+            <ButtonDownload loading variant="secondary" />
           </div>
         )
       }

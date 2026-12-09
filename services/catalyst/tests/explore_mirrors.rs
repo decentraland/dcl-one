@@ -3207,9 +3207,10 @@ async fn mirror_rows(pool: &PgPool) -> String {
     .unwrap()
 }
 
-/// The report of the job `name` once it finished `passes` passes.
+/// The report of the job `name` once it finished `passes` passes, polled
+/// every 10 ms for at least 30 s.
 async fn after_passes(jobs: &Jobs, name: &str, passes: u64) -> catalyst::jobs::JobReport {
-    for _ in 0..1500 {
+    for _ in 0..3000 {
         if let Some(job) = jobs.report().into_iter().find(|j| j.name == name)
             && job.passes >= passes
         {
@@ -3352,7 +3353,8 @@ async fn a_start_within_the_interval_of_a_complete_pass_reads_and_writes_nothing
 
 /// The deferred job passes once the rest of its interval ran out, not a
 /// whole interval later: the wait it answered is the delay before its next
-/// run.
+/// run. The pass is 50 s into its 60 s interval, so the first report stays
+/// the deferral for about 10 s: a poll stalled for less than that reads it.
 #[tokio::test]
 async fn a_deferred_mirror_passes_once_the_rest_of_its_interval_ran_out() {
     let Some(db) = db::scratch_database().await else {
@@ -3363,7 +3365,7 @@ async fn a_deferred_mirror_passes_once_the_rest_of_its_interval_ran_out() {
     let asked = up.offsets().len();
     let interval = Duration::from_secs(60);
     sqlx::query(
-        "UPDATE explore.mirror_state SET last_pass_at = last_pass_at - interval '57 seconds' \
+        "UPDATE explore.mirror_state SET last_pass_at = last_pass_at - interval '50 seconds' \
          WHERE mirror = $1",
     )
     .bind(places_mirror::WORLDS_MIRROR)
@@ -3378,8 +3380,13 @@ async fn a_deferred_mirror_passes_once_the_rest_of_its_interval_ran_out() {
     let jobs = Jobs::new().with_first_pass_now(true);
     state.spawn_jobs(&jobs, client());
     let first = after_passes(&jobs, "worlds-mirror", 1).await;
+    assert_eq!(
+        first.passes, 1,
+        "the deferral's report: {:?}",
+        first.progress
+    );
     assert!(
-        deferred_wait_s(first.progress) < 3,
+        deferred_wait_s(first.progress) <= 10,
         "the rest of the interval"
     );
 
