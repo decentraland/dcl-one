@@ -46,6 +46,10 @@ use wallet::{
     sign_request, Wallet,
 };
 
+// A linux-gnu build runs on glibc's malloc, which held less freed memory than mimalloc. A server
+// limits its arenas (`tune_for_server`) and trims them (`trim_freed_memory`); the choice is per
+// build, so every run of that build has it.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
@@ -376,7 +380,49 @@ fn spawn_stdin_reader() -> std::sync::mpsc::Receiver<ControlCommand> {
     rx
 }
 
+/// Transparent huge pages back the allocator's sparse arenas with 2 MiB pages, so on a node with
+/// THP set to `always` an idle engine commits several times the memory it uses. Turned off for
+/// this process before anything large is allocated; the scene sidecar inherits the setting.
+/// mimalloc means to do this itself (`allow_large_os_pages` off) but only acts when THP is
+/// already disabled.
+#[cfg(target_os = "linux")]
+fn disable_transparent_huge_pages() {
+    // SAFETY: PR_SET_THP_DISABLE takes integer arguments and changes no memory we hold
+    if unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) } != 0 {
+        eprintln!(
+            "[headless] could not disable transparent huge pages: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+/// The allocator settings of a production server, which is always orchestrated: they spend CPU
+/// to hold less memory, which pays on a packed node and not in a local run. Called before any
+/// thread starts, so no malloc arena but the first exists yet.
+fn tune_for_server() {
+    // two malloc arenas instead of up to eight per core: the engine's threads mostly wait, and
+    // every extra arena keeps its own free memory
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: mallopt takes integers and changes no memory we hold
+        if unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) } != 1 {
+            eprintln!("[headless] could not limit malloc arenas");
+        }
+    }
+}
+
+/// glibc keeps freed memory inside its arenas; a scene that finished loading or was removed
+/// leaves its peak behind until it is trimmed back to the OS.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_freed_memory() {
+    // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
+    unsafe { libc::malloc_trim(0) };
+}
+
 fn main() -> AppExit {
+    #[cfg(target_os = "linux")]
+    disable_transparent_huge_pages();
+
     let session_time: chrono::DateTime<chrono::Utc> = chrono::DateTime::from_timestamp_millis(
         web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
@@ -398,6 +444,9 @@ fn main() -> AppExit {
     // args first, so --help and a bad flag answer without spawning the scene runtime
     let args = parse_args();
     TIMEOUT.set(args.timeout).ok();
+    if args.orchestrated {
+        tune_for_server();
+    }
 
     // v8 runtime must init on the main thread before the App is built (matches the tests).
     // Headless is always a server: a lost JS sidecar must restart the whole engine (the
@@ -527,6 +576,17 @@ fn main() -> AppExit {
     }
 
     app.add_systems(PreUpdate, supervisor);
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        if args.orchestrated {
+            app.add_systems(
+                Last,
+                trim_freed_memory.run_if(bevy::time::common_conditions::on_real_timer(
+                    Duration::from_secs(10),
+                )),
+            );
+        }
+    }
     #[cfg(unix)]
     {
         shutdown_signal::install();
