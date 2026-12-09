@@ -1,12 +1,13 @@
-// The design system's price-range (product=web), shared by the Shop's filters: Min and Max (input-semi-transparent)
-// either side of "to", over the range slider and the range's two ends. The caller owns the values, the slider's
-// scale and when they apply. Without fields it is the slider and its ends alone (LAND's distance from a plaza).
+// Figma's price-range (product=web): Min and Max (input-semi-transparent) either side of "to", over the range slider
+// and the range's two ends. The caller owns the values, the slider's scale and when they apply. Without fields it is
+// the slider and its ends alone (LAND's distance from a plaza). product=explorer is not built yet.
 
-import type { InputHTMLAttributes, KeyboardEvent, ReactNode } from 'react'
+import { useId, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
 
-import { InputWebCreatorTools } from '../../components/InputWebCreatorTools/InputWebCreatorTools'
-import { RangeSlider, type RangeSliderProps } from '../../components/RangeSlider/RangeSlider'
-import styles from './ShopPriceRange.module.css'
+import { FieldError } from '../InputField/InputField'
+import { InputWebCreatorTools } from '../InputWebCreatorTools/InputWebCreatorTools'
+import { RangeSlider, type RangeSliderProps } from '../RangeSlider/RangeSlider'
+import styles from './PriceRange.module.css'
 
 type FieldProps = {
   /** The visible label over the field ("Min", "Max"). */
@@ -20,7 +21,7 @@ type FieldProps = {
   onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
 }
 
-export type ShopPriceRangeProps = {
+export type PriceRangeProps = {
   /** The typed bounds over the slider. Without both, the slider stands alone, with no space over it. */
   min?: FieldProps
   max?: FieldProps
@@ -31,21 +32,31 @@ export type ShopPriceRangeProps = {
   inputMode?: InputHTMLAttributes<HTMLInputElement>['inputMode']
   /** Marks both fields invalid, for bounds the caller refuses. */
   invalid?: boolean
+  /**
+   * Why the caller refuses the bounds, such as a maximum under the minimum: Figma's input error (the warning icon
+   * and the message, no counter) under both fields, which it marks invalid and names as their description. A blank
+   * message draws nothing.
+   */
+  error?: string
   slider: RangeSliderProps
   /** The range's two ends under the slider, each a currency mark and an amount. */
   ends: readonly [ReactNode, ReactNode]
 }
 
-export function ShopPriceRange({ min, max, to, inputType = 'number', inputMode = 'numeric', invalid, slider, ends }: ShopPriceRangeProps) {
+export function PriceRange({ min, max, to, inputType = 'number', inputMode = 'numeric', invalid, error, slider, ends }: PriceRangeProps) {
+  const errorId = `${useId()}-error`
+  const refused = error?.trim() ? error : undefined
   const field = (f: FieldProps) => (
     <InputWebCreatorTools
       className={styles.field}
       label={f.label}
       type={inputType}
+      steppers={false}
       min={inputType === 'number' ? '0' : undefined}
       inputMode={inputMode}
       aria-label={f['aria-label']}
-      aria-invalid={invalid || undefined}
+      aria-invalid={invalid || !!refused || undefined}
+      aria-describedby={refused ? errorId : undefined}
       placeholder={f.placeholder ?? '0'}
       value={f.value}
       onChange={(e) => f.onChange(e.target.value)}
@@ -60,6 +71,11 @@ export function ShopPriceRange({ min, max, to, inputType = 'number', inputMode =
           {field(min)}
           <span className={styles.to}>{to}</span>
           {field(max)}
+        </div>
+      ) : null}
+      {min && max && refused ? (
+        <div className={styles.error} role="alert">
+          <FieldError id={errorId}>{refused}</FieldError>
         </div>
       ) : null}
       <div className={styles.slider} data-alone={!(min && max) || undefined}>

@@ -35,6 +35,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "assets.min": "Min",
   "assets.max": "Max",
   "assets.priceTo": "to",
+  "assets.priceInverted": "The minimum is above the maximum.",
   "assets.minPriceAria": "Minimum price in Credits",
   "assets.maxPriceAria": "Maximum price in Credits",
   "assets.minPriceSliderAria": "Minimum price slider",
