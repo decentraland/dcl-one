@@ -260,7 +260,7 @@ class NativeCapture:
                                   start_new_session=os.name == "posix") as process:
                 try:
                     status = process.wait(timeout=self.timeout)
-                except subprocess.TimeoutExpired:
+                except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
                     # The Linux launcher and renderer share the new process group.
                     if os.name == "posix":
                         with contextlib.suppress(ProcessLookupError):
@@ -314,9 +314,10 @@ class ContainerCapture:
                             "satellite_capture", "--job", "/job.json", "--output", "/output"])
             try:
                 subprocess.run(command, timeout=self.timeout + 30, check=True, stdin=subprocess.DEVNULL)
-            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
                 # The timeout inside the container also works if the publisher process dies.
-                subprocess.run(["docker", "rm", "--force", name], timeout=30, check=False)
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    subprocess.run(["docker", "rm", "--force", name], timeout=30, check=False)
                 raise
 
 
@@ -353,6 +354,23 @@ def reuse_batch(previous, leaves, tiles):
         return False
 
 
+def record_retry(path, digest, previous, *, failed):
+    delay = min(MAX_RETRY_SECONDS, 2 * previous.get("delay", 150))
+    retry = {"digest": digest, "delay": delay, "after": time.time() + delay, "failed": failed}
+    atomic_json(path, retry)
+    LOG.warning("%s %s, retry in %ds", path.parent.name, path.name, delay)
+    return retry
+
+
+def retry_pending(path, retry):
+    now = time.time()
+    if retry["after"] > now + retry["delay"]:
+        # A backwards wall clock step must not postpone recovery indefinitely.
+        retry["after"] = now + retry["delay"]
+        atomic_json(path, retry)
+    return retry["after"] > now
+
+
 def build_leaves(work, snapshot, realm, content, section, capture, digests, previous, prior_digests):
     leaves = work / "tiles" / "8"
     leaves.mkdir(parents=True, exist_ok=True)
@@ -362,24 +380,34 @@ def build_leaves(work, snapshot, realm, content, section, capture, digests, prev
         tiles = [{"level": 8, "x": x, "y": y} for y in range(by, by + 4)
                  for x in range(bx, bx + 4)]
         batch = key((bx, by))
-        if read_json(marker, None) == digests[batch]:
+        retry_path = work / f"retry-{batch}"
+        staged = read_json(retry_path, {})
+        retry = staged if staged.get("digest") == digests[batch] else {}
+        pending = retry and retry_pending(retry_path, retry)
+        if pending and retry.get("failed"):
+            raise ValueError(f"batch {batch} waiting to retry a failed capture")
+        complete = read_json(marker, None) == digests[batch]
+        if complete or pending:
             try:
                 for tile in tiles:
                     checked_jpeg(tile_path(work / "tiles", 8, tile["x"], tile["y"]), 8)
+                if not complete:
+                    degraded[batch] = retry
                 continue
             except (OSError, ValueError, Image.DecompressionBombError):
                 LOG.warning("recapturing damaged checkpoint %s", batch)
         # A partial rewrite must never become reusable if the authority later reverts.
         marker.unlink(missing_ok=True)
+        retry_path.unlink(missing_ok=True)
         sync_directory(work)
         if prior_digests.get(batch) == digests[batch] and reuse_batch(previous, leaves, tiles):
             sync_directory(leaves)
             atomic_json(marker, digests[batch])
             continue
-        retry = prior_digests.get("_retries", {}).get(batch, {})
+        retry = retry or prior_digests.get("_retries", {}).get(batch, {})
         if retry.get("digest") != digests[batch]:
             retry = {}
-        if retry.get("after", 0) > time.time() and reuse_batch(previous, leaves, tiles):
+        if retry and retry_pending(retry_path, retry) and previous and reuse_batch(previous, leaves, tiles):
             degraded[batch] = retry
             continue
         job = {"realm": realm, "contentServer": content, "tiles": tiles,
@@ -388,19 +416,21 @@ def build_leaves(work, snapshot, realm, content, section, capture, digests, prev
         with tempfile.TemporaryDirectory(dir=work) as temp:
             output = Path(temp) / "output"
             output.mkdir()
-            capture(job, output)
-            if output.is_symlink() or output.resolve().parent != Path(temp).resolve():
-                raise ValueError("renderer replaced its output directory")
-            partial = (output / "8/.degraded").exists()
-            for tile in tiles:
-                leaf = tile_path(output, 8, tile["x"], tile["y"])
-                data = checked_jpeg(leaf, 8)
-                write_jpeg_bytes(leaves / leaf.name, data)
+            try:
+                capture(job, output)
+                if output.is_symlink() or output.resolve().parent != Path(temp).resolve():
+                    raise ValueError("renderer replaced its output directory")
+                partial = (output / "8/.degraded").exists()
+                for tile in tiles:
+                    leaf = tile_path(output, 8, tile["x"], tile["y"])
+                    data = checked_jpeg(leaf, 8)
+                    write_jpeg_bytes(leaves / leaf.name, data)
+            except FAILURES:
+                record_retry(retry_path, digests[batch], retry, failed=True)
+                raise
         sync_directory(leaves)
         if partial:
-            delay = min(MAX_RETRY_SECONDS, 2 * retry.get("delay", 150))
-            degraded[batch] = {"digest": digests[batch], "delay": delay, "after": time.time() + delay}
-            LOG.warning("section %s batch %s has missing geometry, retry in %ds", key(section), batch, delay)
+            degraded[batch] = record_retry(retry_path, digests[batch], retry, failed=False)
         else:
             atomic_json(marker, digests[batch])
     return degraded
@@ -546,9 +576,15 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
                 previous = stored_version(root, section, current)
                 prior_digests = read_json(receipts / (current + ".json"), {})
                 retries = prior_digests.get("_retries")
-                if (prior_digests.get("_desired") == desired and previous.is_dir() and retries
-                        and all(r["after"] > time.time() for r in retries.values())):
-                    return True
+                if prior_digests.get("_desired") == desired and previous.is_dir() and retries:
+                    receipt = receipts / (current + ".json")
+                    now = time.time()
+                    if any(r["after"] > now + r["delay"] for r in retries.values()):
+                        for retry in retries.values():
+                            retry["after"] = min(retry["after"], now + retry["delay"])
+                        atomic_json(receipt, prior_digests)
+                    if all(r["after"] > now for r in retries.values()):
+                        return True
             degraded = build_leaves(work, snapshot, realm, source.content, section, capture,
                                     digests, previous, prior_digests)
             if degraded:
@@ -669,5 +705,10 @@ def main():
         time.sleep(args.interval)
 
 
+def terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
     raise SystemExit(main())

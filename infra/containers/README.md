@@ -779,6 +779,8 @@ Deploy a visible change in section (3,3) and verify that its new version reaches
 
 The worker reuses completed batches whose scene and terrain inputs still match after an interruption or a superseding deployment. A host JPEG encoder upgrade rebuilds only the coarser levels. Landscape, pipeline and readback failures stop publication.
 
+An outright capture failure leaves the current section in place. Check the worker logs and the affected section's `.publisher/staging/<section>/retry-<batch>` file for the next attempt. This retry schedule survives an interrupted pass. A scene model or NPC still pending after 120 seconds without tile progress can be omitted from a degraded batch. The 240-second watchdog still applies to stalled tile production.
+
 An individual scene or asset failure is logged and the worker renders the geometry that loaded. The renderer signals missing geometry with `8/.degraded` in its output directory. The publisher serves a distinct version and retries each affected batch after five minutes, doubling the delay up to six hours. Restarting preserves the delay. Changed batch inputs trigger immediate capture. Restore access to the missing content and check that the next successful retry publishes the complete section without a new deployment.
 
 Each retired version remains available for at least 24 hours after the section switches, including a rollback. The publisher removes expired versions and their receipts on later passes. The current version and any held rollback stay available. Size the volume for a day of changes alongside the active map and staging space.

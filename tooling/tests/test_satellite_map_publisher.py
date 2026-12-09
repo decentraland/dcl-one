@@ -142,6 +142,48 @@ class MapPublisherTests(unittest.TestCase):
         self.assertEqual(old_changed, (first / "8/0,0.jpg").read_bytes())
         self.assertEqual(old_reused, (first / "8/4,0.jpg").read_bytes())
 
+    def test_hard_failures_back_off_across_restarts_until_inputs_change(self):
+        self.state["rows"] = [scene(A, "-149,150")]
+        clock = self.enterContext(patch.object(self.pub.time, "time", return_value=self.pub.time.time()))
+        failures = []
+
+        def fail(job, output):
+            failures.append(job["scenes"][0]["entityId"])
+            raise subprocess.CalledProcessError(1, "renderer")
+
+        self.assertFalse(self.publish(capture=fail))
+        self.source = self.pub.ActiveScenes(self.origin)
+        clock.return_value += 299
+        self.assertFalse(self.publish(capture=fail))
+        self.assertEqual(failures, [A])
+        clock.return_value += 1
+        self.assertFalse(self.publish(capture=fail))
+        clock.return_value += 599
+        self.assertFalse(self.publish(capture=fail))
+        self.assertEqual(failures, [A, A])
+        self.state["rows"] = [scene(B, "-149,150")]
+        self.assertFalse(self.publish(capture=fail))
+        self.assertEqual(failures, [A, A, B])
+        self.assertFalse((self.root / "manifest.json").exists())
+
+    def test_incomplete_run_remembers_degraded_and_timed_out_batches(self):
+        clock = self.enterContext(patch.object(self.pub.time, "time", return_value=self.pub.time.time()))
+        self.state["rows"] = [scene(A, "-149,150")]
+
+        def interrupted(job, output):
+            if not job["scenes"]:
+                raise subprocess.TimeoutExpired("renderer", 1)
+            self.fixture_capture(job, output)
+            (output / "8/.degraded").touch()
+
+        self.assertFalse(self.publish(capture=interrupted))
+        self.assertFalse(self.publish(capture=lambda *_: self.fail("early retry")))
+        self.assertFalse((self.root / "manifest.json").exists())
+        self.jobs.clear()
+        clock.return_value += 301
+        self.assertTrue(self.publish())
+        self.assertEqual(len(self.jobs), 64)
+
     def test_degraded_capture_retries_only_the_failed_batch_without_a_deployment(self):
         self.state["rows"] = [scene(A, "-149,150")]
         clock = self.enterContext(patch.object(self.pub.time, "time", return_value=self.pub.time.time()))
@@ -255,7 +297,8 @@ class MapPublisherTests(unittest.TestCase):
         self.assertFalse(self.publish())
         self.assertEqual(self.manifest(), original)
         self.state["status"] = 200
-        self.assertTrue(self.publish())
+        with patch.object(self.pub.time, "time", return_value=self.pub.time.time() + 301):
+            self.assertTrue(self.publish())
         self.assertNotEqual(self.manifest(), original)
 
     def test_failed_authority_reread_resumes_without_recapture(self):
@@ -451,6 +494,16 @@ class MapPublisherTests(unittest.TestCase):
         self.assertTrue(any("dst=/job.json,readonly" in mount for mount in mounts))
         self.assertTrue(any(f"src={output},dst=/output" in mount for mount in mounts))
         self.assertFalse(any("manifest" in mount or "docker.sock" in mount for mount in mounts))
+
+    def test_container_is_removed_on_publisher_shutdown(self):
+        capture = self.pub.ContainerCapture("sha256:" + "a" * 64, 15, None)
+        output = Path(self.temp) / "output"
+        output.mkdir()
+        with patch.object(self.pub.subprocess, "run", side_effect=[SystemExit(143), None]) as run:
+            with self.assertRaises(SystemExit):
+                capture({"tiles": []}, output)
+        command = run.call_args_list[0].args[0]
+        self.assertEqual(run.call_args.args[0], ["docker", "rm", "--force", command[command.index("--name") + 1]])
 
     def test_once_cli_publishes_all_production_size_tiles_from_a_subprocess(self):
         # A deterministic stand-in for the external Bevy capture binary.
