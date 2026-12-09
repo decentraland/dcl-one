@@ -56,6 +56,7 @@ export * from './components/NavMenuTab/NavMenuTab'
 export * from './components/NavNotificationsButton/NavNotificationsButton'
 export * from './components/NavProfileButton/NavProfileButton'
 export * from './components/BlogBanner/BlogBanner'
+export * from './components/CampaignBanner/CampaignBanner'
 export * from './components/BlogCard/BlogCard'
 export * from './components/PlaceCard/PlaceCard'
 export { Photo, type PhotoProps } from './components/Photo/Photo'
@@ -101,6 +102,17 @@ export type {
 
 export { Step, StepConnector, StepIndicator, Stepper } from './components/Stepper/Stepper'
 export type { StepProps, StepState, StepperProps } from './components/Stepper/Stepper'
+export {
+  SegmentedSwitchIcon,
+  SegmentedSwitchText
+} from './components/SegmentedSwitch/SegmentedSwitch'
+export type {
+  SegmentedSwitchIconOption,
+  SegmentedSwitchIconProps,
+  SegmentedSwitchSize,
+  SegmentedSwitchTextOption,
+  SegmentedSwitchTextProps
+} from './components/SegmentedSwitch/SegmentedSwitch'
 export { Switch } from './components/Switch/Switch'
 export type { SwitchProps } from './components/Switch/Switch'
 
