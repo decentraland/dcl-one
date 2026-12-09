@@ -7,6 +7,7 @@ import type { AuthIdentity } from "@/data/lib/auth/types";
 import { formatManaAmount, type WalletNetwork } from "@/data/lib/account/wallet";
 
 import BuyManaModal from "../shop/mana/BuyManaModal";
+import { manaLandedOn } from "../shop/mana/followTransakOrder";
 import { readPendingManaOrder, usePendingManaOrder, type PendingManaOrder } from "../shop/mana/pendingManaOrder";
 import { useBuyManaByCard } from "../shop/mana/useBuyManaByCard";
 import { useBuyManaPending, type BuyManaPace } from "../shop/mana/useBuyManaPending";
@@ -102,13 +103,30 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `buyRefs` holds refs
   }, [pending]);
 
+  // What the panel's live region says. The notice comes and goes with the order, so its own words can't announce
+  // either change: an order that shows up from a reload or another window, or one that ends with no dialog here.
+  // Its words when an order shows; that it ended when the notice leaves with no dialog on that end, whether another
+  // window ended it or this page's notice dropped an order that was never paid. A dialog on the end speaks for itself,
+  // and another wallet starts over unannounced.
+  const [announcement, setAnnouncement] = useState("");
+  const announced = useRef<{ account: string; orderId: string | null }>({ account, orderId: null });
+  useEffect(() => {
+    const before = announced.current;
+    announced.current = { account, orderId: pending?.orderId ?? null };
+    if (pending && (before.account !== account || before.orderId !== pending.orderId)) {
+      setAnnouncement(`${SHOP_MANA_ON_ITS_WAY.lead} ${SHOP_MANA_ON_ITS_WAY.rest}`);
+    } else if (!pending && (before.account !== account || before.orderId !== null)) {
+      setAnnouncement(before.account === account && !dialog ? ACCOUNT_COPY.manaOrderEnded : "");
+    }
+  }, [account, pending, dialog]);
+
   let modal = null;
   if (dialog) {
     // After an end the notice is gone and the cards offer Buy MANA again: focus goes to the one for where the MANA went.
-    const landed = dialog.end?.read.network ?? dialog.network;
+    const landed = manaLandedOn(dialog.end?.read ?? {}, dialog.network);
     modal = (
       <BuyManaModal
-        key={`${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
+        key={`${account}:${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
         account={account}
         network={dialog.network}
         resume={dialog}
@@ -145,7 +163,7 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
   }
 
   return (
-    <WalletsPanel label={ACCOUNT_COPY.sections.wallets}>
+    <WalletsPanel label={ACCOUNT_COPY.sections.wallets} announcement={announcement}>
       {pending ? <OnItsWayNotice viewStatusRef={viewStatusRef} onViewStatus={viewStatus} leftWithFocus={leftWithFocus} /> : null}
       {NETWORKS.map((network) => (
         <WalletBalanceCard
