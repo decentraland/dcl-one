@@ -77,7 +77,7 @@
     display: -webkit-box;
     overflow: hidden;
     color: var(--results-blog-entry-summary);
-    min-height: 42px;
+    min-height: calc(2 * 1.5 * var(--dcl-font-size-body-sm));
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     line-clamp: 2;
