@@ -254,7 +254,8 @@ struct LegPlan {
 #[derive(Default, Clone, Copy)]
 struct LegEngState {
     /// Per-leg engagement, ramped over `engage_transition_seconds` toward
-    /// 1.0 while `reach_ok` and 0.0 otherwise.
+    /// 1.0 while `reach_ok` and 0.0 otherwise; set straight from the ground on
+    /// the first solved frame after a zero-weight skip.
     engaged: f32,
     /// Last frame's final foot Y *relative to the avatar root* after the
     /// velocity limit. Tracking the avatar-relative offset means continuous
@@ -935,7 +936,7 @@ mod tests {
         app.world_mut().entity_mut(avatar).insert(idle_emote());
         step(&mut app, 0.1);
         assert!(
-            knee_bend(&app, left_knee) > spawn_bend,
+            knee_bend(&app, left_knee) > 2.0 * spawn_bend,
             "resuming idle after walking must not ramp engagement in again"
         );
     }
