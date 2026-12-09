@@ -299,7 +299,8 @@ export {
   DateRangeDropdown,
   DateRangePicker,
   DateRangePickerMobile,
-  DateRangeTrigger
+  DateRangeTrigger,
+  formatDateRange
 } from './components/DateRangePicker/DateRangePicker'
 export type {
   DateRange,

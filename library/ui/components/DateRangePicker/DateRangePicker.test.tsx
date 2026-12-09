@@ -1,7 +1,7 @@
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DateRangeDropdown, DateRangePicker, DateRangePickerMobile } from './DateRangePicker'
+import { DateRangeDropdown, DateRangePicker, DateRangePickerMobile, formatDateRange } from './DateRangePicker'
 
 describe('DateRangePickerMobile', () => {
   const apply = vi.fn()
@@ -346,5 +346,36 @@ describe('DateRangeDropdown', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Last 7 days' })).toHaveFocus()
     expect(cancel).toHaveBeenCalledOnce()
+  })
+})
+
+describe('formatDateRange', () => {
+  const range = (start: string, end: string) => formatDateRange({ start, end }, 'es')
+
+  describe.each([
+    ['Node', '11\u2009–\u200913 dic 2026'],
+    ['Chrome', '11–13 dic 2026'],
+    ['Safari', '11 – 13 dic 2026']
+  ])('when the engine is %s', (_engine, written) => {
+    it('should write one plain space on each side of the separator', () => {
+      const spy = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatRange').mockReturnValue(written)
+      try {
+        expect(range('2026-12-11', '2026-12-13')).toBe('11 – 13 dic 2026')
+      } finally {
+        spy.mockRestore()
+      }
+    })
+  })
+
+  describe('when the range is one day', () => {
+    it('should name the day once, in UTC whatever the local zone', () => {
+      expect(formatDateRange({ start: '2026-12-11', end: '2026-12-11' }, 'en')).toBe('Dec 11, 2026')
+    })
+  })
+
+  describe('when the range spans years', () => {
+    it('should keep only plain spaces', () => {
+      expect(formatDateRange({ start: '2026-12-30', end: '2027-01-02' }, 'en')).toBe('Dec 30, 2026 – Jan 2, 2027')
+    })
   })
 })
