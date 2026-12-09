@@ -124,15 +124,9 @@ puff sees the mesh's other sides; a camera-facing particle shows one picture fro
 there are four sheets, `assets/textures/dust-0.png` to `dust-3.png`, the mesh from four sides a
 quarter turn apart. A sheet's frame follows a particle's age alone, so every lump of a burst shows
 one side; each emitter of a pool plays its own sheet, and the emitters take turns, so one puff
-after another, the two feet, and a step's walk, jog and run puffs show different sides. Each
-emitter also rolls its lumps in the screen plane by a start angle of its own (`initialRotation`):
-the emitters that take turns, a pool's or a gait's on both feet, spread their angles evenly across
-`ROLL_ARC` (60°) about upright, each at least a third of that from the one before and after it
-(`emitterRoll`), so one puff after another is also turned another way. Each roll lies across
-upright from the one two turns on, so each foot, and each sheet two emitters of a pool share,
-rolls both ways. The sheets are lit from above, and a roll turns the light with the lump, so the
-arc keeps the light coming from above. No lump spins (no `rotationOverTime`). The particles'
-colour multiplies the sheet. They stay where they were thrown (world space).
+after another, the two feet, and a step's walk, jog and run puffs show different sides. No lump
+rolls or spins. The particles' colour multiplies the sheet. They stay where they were thrown (world
+space).
 
 Each burst effect has a fixed pool of emitters, sized so that no event is dropped on ticks up to
 the longest each allows (`slotsFor`). The ring and its sound play on the press of an air jump, also

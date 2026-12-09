@@ -94,36 +94,6 @@ type FeetEmitter = {
 // An emitter's position and rotation from its parent.
 type Place = { position: Vector3.ReadonlyVector3; rotation: Quaternion.ReadonlyQuaternion };
 
-// degrees: the arc about upright across which the emitters roll their lumps. A particle system has one start rotation
-// for all its particles, so each emitter rolls the lumps it throws in the screen plane by an angle of its own
-// (`initialRotation`), and one puff after another is turned another way as well as shown from another side. A lump's
-// sheet is the lump lit from above, and a roll turns its light with it: within this arc the light still comes from
-// above. No lump spins (no `rotationOverTime`).
-export const ROLL_ARC = 60;
-
-// Where an emitter's roll comes in a set of `of` emitters that take turns: the first of the pool's emitters takes the
-// set's `first`th place, and each next one `step` places on. A pool's own emitters take turns among themselves; the
-// footstep dust's two feet take turns, so a gait's emitters on both feet are one set.
-type Turn = { first: number; step: number; of: number };
-
-// degrees clockwise on screen: the start roll of the emitter in place `k` of an even number `n` that take turns, the
-// last one's turn followed by the first's. The n rolls lie evenly across ROLL_ARC, the lower half one side of upright
-// and the upper half the other. The places take the halves two at a time (lower, upper, upper, lower, and so on), each
-// half in its order. When n is a multiple of four, each place then rolls the other way from the place two after it: a
-// foot's emitters, which take every other turn, and a pool's emitters that share a sheet, every other one, roll both
-// ways. In a set of four, as every pool's and every gait's is, the rolls in turn are -30, +10, +30 and -10 degrees:
-// each at least a third of the arc from the one before it, and of two turns in a row one is twice that, so the rolls
-// never creep one way. A larger set keeps no such gap: in a set of eight, the second and third rolls are 8.6 degrees
-// apart.
-export function emitterRoll(k: number, n: number): number {
-  if (n < 2) return 0;
-  const place = k % n;
-  const quarter = place % 4;
-  const upper = quarter === 1 || quarter === 2;
-  const spread = (upper ? n / 2 : 0) + 2 * Math.floor(place / 4) + (quarter < 2 ? 0 : 1);
-  return ROLL_ARC * (spread / (n - 1) - 0.5);
-}
-
 type BurstEffect = {
   particles: PBParticleSystem; // a one-shot burst, simulated in world space
   rotation: Quaternion.ReadonlyQuaternion; // of the emitter
@@ -135,8 +105,7 @@ type BurstEffect = {
 // follow, at its origin, so the engine places each burst where that entity is on the frame it plays: a position the
 // scene wrote would be the player's position from its last report, a frame or more behind a moving avatar. The
 // particles stay where they were thrown (world space). Each emitter shows the lump from its own side (its effect's
-// sheet) and rolls it its own way (emitterRoll), and the emitters take turns, so one puff after another shows the lump
-// from another side, turned another way.
+// sheet), and the emitters take turns, so one puff after another shows the lump from another side.
 export class BurstEmitters implements Emitter {
   private readonly pool: BurstPool;
   private readonly entities: Entity[] = [];
@@ -147,15 +116,13 @@ export class BurstEmitters implements Emitter {
 
   // `parent`: the entity the emitters follow; the player's entity has its origin at the feet, under the centre.
   // `side`: the first emitter's side of the lump, the next one's the side after it.
-  // `turn`: the emitters' places in the set that takes turns, for their rolls; by default the pool's own.
-  init(parent: Entity, side = 0, turn: Turn = { first: 0, step: 1, of: this.effect.poolSize }) {
+  init(parent: Entity, side = 0) {
     for (let i = 0; i < this.effect.poolSize; i++) {
       const entity = engine.addEntity();
       Transform.create(entity, { parent, rotation: this.effect.rotation });
       ParticleSystem.create(entity, {
         ...this.effect.particles,
         texture: { src: this.effect.sheet(side + i) },
-        initialRotation: Quaternion.fromEulerDegrees(0, 0, emitterRoll(turn.first + turn.step * i, turn.of)),
         playbackState: PBParticleSystem_PlaybackState.PS_STOPPED,
       });
       this.entities.push(entity);
@@ -201,8 +168,8 @@ const RING_LUMP_LIFE = 0.24;
 // tools/textures.ts bakes from its mesh, one sheet for each of DUST_SIDES sides of the lump. It grows, holds, shrinks
 // and melts away within its square, so a lump keeps its shape to its end, which the SDK's linear colour and size over a
 // particle's life cannot give it. A sheet's frame follows a particle's age alone, so every lump of a burst shows the
-// same side, as lumps all turned the same way do; each emitter of a pool shows its own side and rolls its lumps its own
-// way (BurstEmitters, ROLL_ARC).
+// same side, as lumps all turned the same way do; each emitter of a pool shows its own side (BurstEmitters). The engine
+// turns a camera-facing particle to the camera alone, so the lumps take no rotation.
 export const DUST_SHEET = { tilesX: 4, tilesY: 2 } as const;
 export const DUST_FRAMES = DUST_SHEET.tilesX * DUST_SHEET.tilesY;
 export const DUST_SIDES = 4;
@@ -353,10 +320,8 @@ export class FootDust implements FeetEmitter {
       const foot = engine.addEntity();
       AvatarAttach.create(foot, { anchorPointId });
       this.feet.push(foot);
-      // the two feet show the lump from opposite sides, and each gait from a side the one before it does not; the feet
-      // take turns, so a gait's emitters on both feet take the rolls of one set, the left foot's first
-      Object.values(this.gaits).forEach(({ effect, emitters }, g) =>
-        emitters[i].init(foot, 2 * i + g, { first: i, step: 2, of: 2 * effect.poolSize }));
+      // the two feet show the lump from opposite sides, and each gait from a side the one before it does not
+      Object.values(this.gaits).forEach(({ emitters }, g) => emitters[i].init(foot, 2 * i + g));
     });
   }
 
