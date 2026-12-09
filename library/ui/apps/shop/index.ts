@@ -15,7 +15,6 @@ export { ShopLoadMore } from './ShopLoadMore'
 export { ShopIndexNotice } from './ShopIndexNotice'
 export {
   ShopBuyManaDialog,
-  buyManaAmount,
   type ShopBuyManaDialogProps,
   type ShopBuyManaNetwork,
   type ShopBuyManaOutcome,
@@ -115,3 +114,5 @@ export {
 } from './ShopPaymentMethodStep'
 // The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
 export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
+export { HolidayLights } from './holiday/HolidayLights'
+export { Snowfall, type SnowDepth } from './holiday/Snowfall'

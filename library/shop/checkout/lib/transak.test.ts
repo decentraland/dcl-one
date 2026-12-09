@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isTransakAwaitingPayment, isTransakOrderId, readTransakMessage, transakOrderReadRetry, transakOutcome } from "./transak";
+import { isTransakAwaitingPayment, isTransakOrderId, readTransakMessage, transakManaFigure, transakOrderReadRetry, transakOutcome } from "./transak";
 
 describe("transakOutcome", () => {
   it("reads every status still in flight as pending, an unknown one included", () => {
@@ -69,5 +69,33 @@ describe("isTransakAwaitingPayment", () => {
     expect(isTransakAwaitingPayment("AWAITING_PAYMENT_FROM_USER")).toBe(true);
     expect(isTransakAwaitingPayment(undefined)).toBe(true);
     for (const status of ["PAYMENT_DONE_MARKED_BY_USER", "PROCESSING", "PENDING_DELIVERY_FROM_TRANSAK", "COMPLETED"]) expect(isTransakAwaitingPayment(status)).toBe(false);
+  });
+});
+
+describe("transakManaFigure", () => {
+  it("floors the MANA received to the cent, groups it, and never rounds it up", () => {
+    expect(transakManaFigure(12.35)).toBe("12.35");
+    expect(transakManaFigure(12.341)).toBe("12.34");
+    expect(transakManaFigure(12.349999)).toBe("12.34");
+    expect(transakManaFigure(8000)).toBe("8,000");
+    expect(transakManaFigure(512.5)).toBe("512.5");
+    expect(transakManaFigure(0.004)).toBe("0");
+  });
+
+  it("cuts the decimal text, never rounding it up to the next cent", () => {
+    expect(transakManaFigure(29.9999997)).toBe("29.99");
+    expect(transakManaFigure(12.3499996)).toBe("12.34");
+    expect(transakManaFigure(0.30000000000000004)).toBe("0.3");
+  });
+
+  it("expands an exponent from its digits: a sub-cent amount reads 0, a huge one is grouped in full", () => {
+    expect(transakManaFigure(1e-7)).toBe("0");
+    expect(transakManaFigure(1e21)).toBe("1,000,000,000,000,000,000,000");
+    expect(transakManaFigure(1.5e-7)).toBe("0");
+    expect(transakManaFigure(2.5e21)).toBe("2,500,000,000,000,000,000,000");
+  });
+
+  it("is null for anything but a positive finite amount", () => {
+    for (const amount of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) expect(transakManaFigure(amount)).toBeNull();
   });
 });

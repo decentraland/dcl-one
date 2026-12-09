@@ -65,11 +65,95 @@ the data and its operations.
    parameters, the upgrade test does.
    A step that only adds columns (`ALTER TABLE [IF EXISTS] t ADD COLUMN IF
    NOT EXISTS …`, one action or several) takes no lock when every column is
-   already there, or when its table is absent under `IF EXISTS`. Otherwise
-   it waits at most 5 s for its table's lock, as a `SET UNLOGGED` step does,
-   and then puts back the session's own `lock_timeout`. Past that wait
-   `migrate` fails with lock_not_available (55P03) and records nothing, so
-   running it again applies the step.
+   already there, or when its table is absent under `IF EXISTS`. A step
+   statement with nothing to do is skipped and locks nothing: that includes
+   `ADD CONSTRAINT` of a constraint already there, `SET UNLOGGED` of an
+   unlogged table, and `DROP CONSTRAINT IF EXISTS` of a constraint absent from
+   a table that is there, for which PostgreSQL would lock the table anyway. An
+   absent table is not skipped: the statement fails as PostgreSQL fails it,
+   or does nothing under `ALTER TABLE IF EXISTS`.
+   The table locks of the pending steps are taken up front. After the ledger
+   is read and before the first pending step, `migrate` locks every table
+   that exists and that a pending statement will lock, once, in the
+   strongest mode its statements need, in order of first appearance:
+   - ACCESS EXCLUSIVE: a column to add (and SHARE ROW EXCLUSIVE on a table an
+     inline `REFERENCES` names), `SET UNLOGGED`, `ADD CONSTRAINT` other
+     than a foreign key, `DROP CONSTRAINT IF EXISTS` (and, for a foreign key,
+     the table it references), `ALTER COLUMN`'s defaults and `DROP NOT NULL`,
+     and the table of an index `DROP INDEX IF EXISTS` drops;
+   - SHARE ROW EXCLUSIVE: `CREATE OR REPLACE TRIGGER`'s table, and both tables
+     of a foreign key the step adds;
+   - SHARE UPDATE EXCLUSIVE: the autovacuum parameters and `COMMENT ON TABLE`
+     or `COLUMN` (a comment on a table's constraint, trigger, policy or rule
+     locks that object, and the table only in ACCESS SHARE).
+   A backfill `UPDATE` keeps its own waits, which are on rows, and a view
+   stays out (locking one locks its base tables too).
+   The locks are taken in attempts, each in a savepoint:
+   - an attempt waits at most min(n × 400 ms, 0.8 × `deadlock_timeout`) in
+     all for its n tables, each `LOCK` waiting for what is left of that. A
+     session that starts waiting on one of the tables during an attempt never
+     reaches its deadlock check before the attempt ends. That holds for
+     every role whose `deadlock_timeout` is at least the server's; no role
+     sets a lower one;
+   - a failed attempt (a lock timeout, or a deadlock the run's own check
+     found, which only a probe waits long enough for) is
+     rolled back, which lets go of every table; any other error, a cancel or
+     a lost connection included, fails the run at once. The log names the sessions
+     holding each table (pid, application, mode, age, kind), and the writers
+     go on for 1 s before the next attempt;
+   - after 10 attempts, probes included, `migrate` fails with every table
+     named, applies and records nothing, and the next run tries again: about
+     17 s for two tables at the server's 1 s `deadlock_timeout` with no probe,
+     where a reader is held at most 0.8 s at a time.
+   Once taken, the locks are held until the run commits, which logs
+   `schema migrate: committed N steps; <tables> were locked up front for M
+   ms (attempts A)`.
+   An ordinary autovacuum holding one of the tables is cancelled only by a
+   waiter's own deadlock check, `deadlock_timeout` into its wait, and an
+   attempt never waits that long. So when an attempt fails on a table whose
+   holders in a mode that conflicts with SHARE UPDATE EXCLUSIVE are all
+   autovacuum workers, the next attempt is a probe: that table alone, in
+   SHARE UPDATE EXCLUSIVE, for `deadlock_timeout` + 200 ms, rolled back
+   whatever the outcome, then the normal attempt at once. Readers and
+   writers neither conflict with the probe nor rule it out, so it costs about
+   1.2 s of run time and stalls no reader or writer; the log names the
+   workers' pids and whether one was cancelled. Without `pg_read_all_stats`
+   the run can't read a worker's query, so a hidden server process, almost
+   always an autovacuum worker, is probed too. An anti-wraparound vacuum is
+   never cancelled: on a table of the set it fails the run after the
+   attempts. That is an accepted limit.
+   Everything the run does after the up-front lock runs under it, so:
+   - an earlier step's backfill or rewrite holds every table of the set for
+     its whole length. Ship a step that backfills or rewrites a table in a
+     deploy of its own, apart from column, constraint or trigger changes on
+     busy tables. The commit line's step count and hold time show a run that
+     didn't;
+   - a writer that holds a row an earlier step backfills and then needs a
+     table of the set waits on the run while the run waits on its row. The
+     first deadlock check aborts one side: the run, which the next activation
+     retries, or the write, with 40P01, which an indexer retries as any failed
+     transaction. The rule above avoids it;
+   - the object pass comes after the steps, so a trigger it creates on a busy
+     table that was there before the run (below) waits through its attempts
+     with the step tables held. Ship columns and a trigger on a busy table in
+     separate deploys.
+   Every step statement but a backfill `UPDATE` runs with a 5 s
+   `lock_timeout`, then puts back the session's own. A lock the set holds is
+   granted at once, so the bound only fires on one the set missed: a view's,
+   a table's whose state changed after the run's start (logged), or one a
+   statement takes that its targets don't name. Past that wait `migrate`
+   fails with lock_not_available (55P03) and records nothing, never waiting
+   without a bound. The tests check the targets against the server: in them
+   a predicted miss fails the run, and after each statement every lock above
+   ROW EXCLUSIVE it took on a table that was there before the run must be
+   one the set covers; a lock the run held before the statement (a schema
+   release, the ledger's creation) isn't the statement's. The upgrade tests
+   apply every step on main that way.
+   The set is taken before the first step because a statement that locked
+   its table only when the run reached it would hold every table the earlier
+   statements locked while it waited: a step that adds columns to two busy
+   tables would hold the first, and every reader of it, while it waits for
+   the second.
    A changed body of a hash-named function (`content.deploy_entity_<hash>`,
    `content.unpublish_scene_<hash>`, `social.world_authorization_started_<hash>`,
    `social.world_secret_refund_<hash>`, the `explore.*_<hash>` functions the
@@ -1718,14 +1802,16 @@ it is closed and replaced, as one that failed the ping was.
   running the read again in turn, which under a stalled table answered
   request k after about k bounds. A request that arrives after the read
   ended runs it anew: no failure is kept. If the read met a cut, even one
-  it absorbed before failing for another reason, each waiter is cut too: it
-  answers the bound's 503, as the leader does, and counts once, under that
-  cut's statement with `reason="shared"`. A cut the leading request met
-  before or beside the read (`read_scope::cut_during`) is not the read's:
-  its waiters answer the failure as it is. A read led outside a read scope
-  carries no cut. A `Response` failure reaches the waiters as a copy of the
-  leader's (`readers::SharedResponse`), up to 64 KiB of body; a larger one
-  is answered as the plain 500.
+  it absorbed before failing for another reason, each waiter is cut too: a
+  500 or 502 it answers becomes the bound's 503, as the leader's does
+  (another status, a 400 or 404 envelope, stays as it is), and it counts
+  once, under that cut's statement with `reason="shared"`. A cut the
+  leading request met before or beside the read (`read_scope::cut_during`)
+  is not the read's: its waiters answer the failure as it is. A read led
+  outside a read scope carries no cut. A `Response` failure reaches the
+  waiters as a copy of the leader's (`readers::SharedResponse`), up to
+  64 KiB of body; a larger one, or one whose body cannot be read, is
+  answered as the plain 500.
 - **Trade-off: a read runs under its leader's time.** A leader near its
   deadline reads under a short bound, down to the 100 ms floor, and the
   waiters that arrived with more time left take its cut early. Running the
@@ -5319,6 +5405,54 @@ The bootstrap creates the snapshot and win tables; step
 `0120_stripe_dispute_identity` adds nullable identity to existing pending
 reversals without changing their refund amounts or dispute state.
 
+## Shop campaigns
+
+A campaign is the seasonal storefront both Shop clients show: the web Shop's
+hero, rail, tab and campaign page, and the in-world Shop's banner and row.
+The clients read `GET /shop-api/v1/campaigns/active` on each Shop home and
+campaign page load, behind its `Cache-Control: public, max-age=60`, so a
+node answers it about once a minute per cache plus the clients that bypass
+one. The operator writes through `/shop-api/admin` (the market's admin
+bearer, `DATA_WRITES_ENABLED`) a few times a season. Expected scale: a
+handful of campaigns a year, one active at a time.
+
+- `shop.campaigns`: one row per campaign (a few dozen over the node's life).
+  The active read filters on `enabled` and the window and orders by
+  `updated_at`; it scans the table, which stays that small, so it has no
+  index beyond its primary key. The content is three documents the clients
+  read as a unit and the write validates whole (`campaigns/content.rs`):
+  `label` (the tab, rail and page title per locale; at most 40 characters
+  each), `banner` (art per locale, its accessible name of at most 200
+  characters, the call to action with a label of at most 40 characters and
+  `event` or an `https:` URL of at most 2,048, the side it sits on, a
+  `#rrggbb` fill; at most 32 KiB serialized) and `accent` (two `#rrggbb`).
+  The locales are the web's language list, `en` required. `theme` names
+  the bundled decorations the clients draw (`holidays`, `halloween`).
+  `tab_name` holds `label.en` for the binaries that read it; step
+  `0130_shop_campaign_content` adds the content columns and makes the
+  label of a row written before them from its tab name or its name. A
+  stored banner that does not read as the typed shape reads as none.
+- `shop.campaign_collections`: the approved collections a tag selects (up to
+  16 tags a campaign, 120 collections a tag), read by `tag = ANY` on the
+  primary key's leading column.
+- `shop.campaign_items`: a campaign's single items, at most 120, read by
+  `campaign_id` on the primary key's leading column. A replacement locks the
+  campaign row (`FOR UPDATE`), checks every item against `shop.items` and
+  an approved `shop.collections` row in the catalogue read's `SERIALIZABLE`
+  transaction, and replaces the set whole, so two replacements of one
+  campaign never leave their union. An item's network is the one the mirror
+  holds it on. The rows go with their campaign (`ON DELETE CASCADE`); no
+  foreign key reaches the mirror, whose rows a pass may re-walk.
+- `shop.campaign_images`: the banners' images, keyed by the sha256 of the
+  bytes, at most 1 MiB each and png, jpeg or webp by their magic bytes. The
+  bytes live in the blob store under `blob_cid`, a reference source of the
+  blob collector, written with the row under the store lock's shared side.
+  A campaign write checks every image its banner names by primary key in
+  its transaction; no route deletes an image, so a stored banner keeps
+  naming bytes. `GET /shop-api/v1/campaign-images/{hash}` reads the row by
+  primary key and serves the bytes immutable. Rows grow by the operator's
+  uploads only (tens a season).
+
 ## Shop broadcast control and pack admission
 
 The operator's broadcast admission control is one `shop.relayer_control` row,
@@ -6679,7 +6813,15 @@ default, and social writes are), each a reader of tables other areas own, with o
   quarantine; a pass walking past it does not withdraw it), read in the
   snapshot that reads the page (emotionista, fashionista; one step per transaction hash, a legacy order
   indexed before `nft_event.tx_hash` was recorded counted by its chain
-  position until a re-index fills the hash). An off-chain good counts for
+  position until a re-index fills the hash). Only paid purchases count: a
+  mint or an accepted bid whose `sale_event.price` is above zero (a mint
+  without a price, which the index could not pair with the store's
+  `Bought`, does not count), an order whose `nft_event.amount` is above
+  zero, and a trade with at least one ERC20 or USD-pegged MANA leg of
+  non-zero `value` on the side of `trade_event.assets` opposite its goods
+  (one payment makes every good of the trade count). A free sale credits
+  nobody and never waits for its item: it is passed at once, like a sale
+  too old for a badge; progress already earned is kept. An off-chain good counts for
   its `beneficiary` in `trade_event.assets`; a legacy order bought by a fiat
   or cross-chain relay, a fee-taking order router or a CreditsManager counts
   for the recipient of the relay's own first `transfer` of the token after
@@ -6733,7 +6875,14 @@ the cursor row `FOR UPDATE`, the batch's progress writes through
 back and the next tick reads the same rows; a row an evaluator cannot read is
 logged and passed. Invariants: a cursor never moves past a row it did not
 pass; its first pass records the source's head and replays no history; a
-recount's first pass writes no notification.
+recount's first pass writes no notification. At the cutover from the upstream
+processor, `tooling/migration/sources/badges/cutover.sql` creates the
+`deployments`, `client_events` and three sales cursors at the import boundary
+before the processor first runs, only ever moving an existing one forward
+(and dropping the gaps below it); it refuses while the sales inputs fail the
+readiness the sales job reads, and while a cursor is already strictly ahead
+of its seed unless the operator passes `allow_ahead` (`tooling/migration/sources/badges/MAPPING.md`,
+"Processor cutover").
 
 The id cursors (`client_events` by `seq`, `deployments` by `id`) never skip a
 committed row. A sequence value is drawn before its transaction commits, so
@@ -6950,7 +7099,7 @@ catalog rows, and the bootstrap seed reaches only new databases.
    and either `criteria: {steps}` (a single badge) or `tiers: [{tierId,
    tierName, description, criteria: {steps}}]` in tier order (a tiered one,
    steps strictly increasing). `assets` (`{"2d": {...}, "3d": {...}}`, paths
-   relative to `BADGES_PUBLIC_ASSET_BASE_URL`) defaults to upstream's CDN
+   relative to the node's badge asset base, step 2) defaults to upstream's CDN
    layout: `<id>/{2d,3d}/...` for a single badge, `<id>/<slot>/{2d,3d}/...`
    for a tier whose id is `<id with _ as ->-<slot>`; any other tier id names
    its assets. Every problem is one 400. A new badge is created unpublished
@@ -6966,14 +7115,22 @@ catalog rows, and the bootstrap seed reaches only new databases.
    A badge takes at most 32 tiers, each `2d` or `3d` at most 8 files, and
    the badges routes refuse bodies over 1 MiB (413), the backfill's over
    64 MiB and an art upload's over 16 MiB.
-2. Make the art reachable: upload it to the CDN that
-   `BADGES_PUBLIC_ASSET_BASE_URL` names (upstream's by default), or, when the
-   base is `<node>/badges/assets`, put each file into `BADGES_ASSETS_DIR`
-   under the same relative path: mirror it there, or `PUT
+2. Make the art reachable at the node's badge asset base
+   (`Config::badges_asset_base_url`): `BADGES_PUBLIC_ASSET_BASE_URL` when
+   set; else `PUBLIC_URL/badges/assets` while `BADGES_ASSETS_DIR` is set;
+   else upstream's CDN. On a node with the directory, put each file into it
+   under the same relative path: mirror it there (`migrate.py blobs badges`
+   copies the art an imported catalog names), or `PUT
    /badges/assets/{path}` with the admin bearer and the PNG as the body (204;
    only a path the badge or one of its tiers names, else 404). The upload is
    written on the process that receives it, so every process serving the
-   badges routes must mount the same directory (a shared volume).
+   badges routes must mount the same directory (a shared volume) and set
+   `BADGES_ASSETS_DIR`, or the processes link different bases. `PUBLIC_URL`
+   must be the node's public address: unset, the links name the bind
+   address. An explicit base must serve the same paths, for example a CDN in
+   front of `/badges/assets`. A `badge_granted` notification keeps the image
+   URL it was written with, so changing the base leaves older notifications
+   on the previous one.
 3. `PATCH /badges/badges/{id}` `{"published": true}`. The badge is listed and
    awardable. An active badge with no evaluator, backfill import or presence
    configuration (`social.presence_badges`) is named in a warning at startup,
@@ -8991,7 +9148,7 @@ mirror copies it from the subgraph for a network the fold doesn't own.
 (`market::catalogue::begin`):
 - descriptive: `/v1/collections`, the `/v1/contracts` collection list,
   `/lambdas/collections`, the lambdas wearables and emotes catalogue, the
-  creator search, and the campaign collection tags;
+  creator search, the campaign collection tags and the campaign items;
 - priced: `/v1/catalog` (v1 and v2), `/v1/items`, `/v3/catalog/items`,
   `/v1/trendings`, the item leg of `/v1/prices`, every `/v3/catalog` shop feed,
   the search suggest, credits pricing, and the coupon favourites job;
@@ -9103,8 +9260,10 @@ builder (`market::items::build_items_query`).
     live winners. Those filters keep an item by its open order whatever its
     supply.
   - **Metrics:** `catalyst_shop_item_winners_reads_total{path}` counts each
-    winners' read: `offers`, the gate's clause that sent it live (or
-    `gate_error`, a failed gate), `off`, or `mana_price`. Its denominator is the requests that read winners.
+    winners' read that answered: `offers`, the gate's clause that sent it
+    live (or `gate_error`, a failed gate), `off`, or `mana_price`. A read
+    that fails or is cancelled is not counted, as for the grouped reads. Its
+    denominator is the requests whose winners' read answered.
   - **Known limit:** W′ reads `shop.item_offer` whole, since no index leads
     with its type. One key probe per stored item order goes to
     `shop.trade_assets`.
@@ -9249,7 +9408,7 @@ full book do not run then.
   Ethereum's by contract through `account_listing_token_key`.
 - **Otherwise** the read takes the book, and each page fetch counts
   `catalyst_account_listing_exact_reads_total{page="catalog"}` with the
-  reason. A page the cache answers reads nothing and counts nothing.
+  reason. A page the cache answers runs no page statement and counts nothing.
 
 V2 combines the legacy counts and prices with backed v3 resales. A v3
 resale needs published NFT ownership even when the legacy book is withheld.
@@ -9286,9 +9445,10 @@ anything else while it holds it:
 - a request never waits on another's memo fetch while it holds the
   connection.
 
-A read that writes (the campaign tags) runs `SERIALIZABLE`: two replacements
-of one tag's set cannot both commit, even when the tag was empty, and the one
-that fails starts again on a new snapshot.
+A read that writes (the campaign tags and items) runs `SERIALIZABLE`: two
+replacements of one tag's set, or of one campaign's items, cannot both
+commit, even when the set was empty, and the one that fails starts again on
+a new snapshot.
 
 These readers decide a permission, a price or a wait from the catalogue
 without the gate's transaction. On a network the index owns, each reads the
@@ -12119,22 +12279,32 @@ built epoch's token rows. `ROWS_VERSION` is the shape this binary reads.
 
 **The page of every seller** is the reader above without the seller, on the
 request snapshot:
-1. The first statement reads the contracts' index bumps, with no signer. For each network it also reads the signers whose index rose past the trade cursor, with the venue bits of each: one grouped read per network gives two arrays in caller order. Past 16 signers on either network (`LISTED_SIGNER_CAP`) there is no page statement, and the request reads the exact page (fallback reason `signers`).
-2. The page statement reads the table once and decides each owned row as the Account page does. A row's bumps are its contract's together with its own seller's, which it finds at its seller's position in the arrays: an array lookup, not a subquery per row. The lookup walks the array, so it costs rows times signers: about 2.7 ms a signer at today's size, 405 ms in all with 100 signers. The dev database's trade history holds no signer bump on either network, so in practice the arrays are empty.
+1. The first statement reads the contracts' index bumps, with no signer. For each network it also reads the signers whose index rose past the trade cursor, with the venue bits of each: one grouped read per network gives two arrays in caller order, one element per caller. The larger network's count picks the page statement:
+   - up to 16 signers (`LISTED_SIGNER_LOOKUP`), the lookup;
+   - up to 10,000 (`LISTED_SIGNER_CAP`, the largest measured), the joined shape, for both networks;
+   - past that, no page statement: the request reads the exact page (fallback reason `signers`).
+
+   The joined shape also needs each network's callers strictly increasing, as the grouped read gives them. A list that isn't sends the page to the exact reader with the same reason, counted on every request, and logs a warning once per process.
+2. The page statement reads the table once and decides each owned row as the Account page does. A row's bumps are its contract's together with its own seller's:
+   - **The lookup** finds them at its seller's position in the arrays: an array lookup, not a subquery per row. It walks the array, so it costs rows times signers: about 2.7 ms a signer at today's size, 405 ms in all with 100 signers.
+   - **The joined shape** left-joins the rows that pass the fence (below) to each network's `unnest(callers, bits)`, above the fence, and decides the witness and the probe there. Each list is read once, by a hash join or, in a custom plan at 10,000 signers, a merge join: never a nested loop, which a test pins under both plan cache modes. A row joins at most one element of each list, since its callers are unique, and its network picks which list's bits it reads, as with the lookup. On the dev database it took 155–296 ms from 17 to 10,000 signers per network.
+
+   The dev database's trade history holds no signer bump on either network, so in practice the arrays are empty and the lookup reads them.
 3. It keeps the rows on sale in a materialized CTE. The page is a top-N sort of them in page order, cut to the `first`/`skip` window. The total counts them up to 100,001 and is capped at 100,000, as the live reader's is.
 4. There is no custody merge: LAND that the rentals venue holds is not attributed to its lessor here, as with the live reader without an owner.
 5. The keys hydrate as on the Account page. Rows tied on mint time, contract and token keep the chain and kind order. The live reader orders every page of these filters the same way, past the window too, so a client paging across 1,000 (or an owner's across 24) neither repeats nor skips a tied row.
 
 No index orders every seller's rows, so the page sorts every row on sale.
 The statement keeps to the table's sequential scan, which reads ahead:
-- It selects `kind`, which no covering index holds. A test asserts the plan, on rows decided by a legacy order and rows only the offer probe decides; it fails with a covering index or `kind_code` in `kind`'s place.
-- The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it. With the probe costed inside the scan, the planner chose a scan of the whole page index instead, on the dev database's rows and statistics. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s. The test's rows don't reproduce that choice, so no test guards the fence: it rests on that measurement.
+- It selects `kind`, which no covering index holds. A test asserts the plan, and runs it once for its total, on rows decided by a legacy order and rows only the offer probe decides; it fails with a covering index or `kind_code` in `kind`'s place.
+- The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it, and so do the joined shape's signer joins: joined below it, on the plan test's rows, a custom plan at 10,000 signers merged on the seller and, at `random_page_cost` 1.1, read the table by its seller index. With the probe costed inside the scan, the planner chose a scan of the whole page index instead, on the dev database's rows and statistics. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s. The test's rows don't reproduce that choice, so no test guards the fence: it rests on that measurement.
 
 On the dev database (2026-12-08) the table has 3,585 pages and 73,672 rows on
 sale. Warm, the route's page statement takes 92–95 ms and reads each table
-page once from shared buffers (`pg_stat_statements`). The window doesn't
-change that up to 1,000: the scan and the sort take every row on sale either
-way. Those rows (6.4 MB) pass `work_mem` (4 MB) and go to a temporary file.
+page once from shared buffers (`pg_stat_statements`). Only `first=24` was
+measured that day. The window should not change it up to 1,000, since the
+scan and the sort take every row on sale either way: on 2026-12-07, `skip`
+0, 900 and 976 took the same 124–134 ms. Those rows (6.4 MB) pass `work_mem` (4 MB) and go to a temporary file.
 See
 [After the reshape](METRICS.md#after-the-reshape-2026-12-08) and
 [On-sale page of every seller](METRICS.md#on-sale-page-of-every-seller-2026-12-07).
@@ -12242,7 +12412,7 @@ measured window, its parts and the exact reader's latency during it are in
 - A replica that loses the lease keeps its last values until it restarts, so alert on `max by (network)`, or together with `dcl_job_last_success_timestamp_seconds{worker="account-listings-recompute"}`.
 - `catalyst_account_listing_exact_reads_total{reason,page}` counts the reads that the exact reader answered, by reason:
   - `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`, on every page;
-  - `signers`, on every seller's page only: more signers with an index bump than `LISTED_SIGNER_CAP`;
+  - `signers`, on every seller's page only: more signers with an index bump than `LISTED_SIGNER_CAP` (10,000) on either network, or, past `LISTED_SIGNER_LOOKUP` (16), a network's list of them not strictly increasing;
   - `rows_version`, on the catalogue only: the built rows are of an older shape.
 
   The `page` label is `account` (an owner's), `listed` (every seller's) or `catalog` (a v1 catalogue page fetch that read the legacy book; a cached page counts nothing). Each is also logged at debug level, with its latency.
@@ -13173,7 +13343,7 @@ A full build is the decision over every key: on dcl.dev the comparable live grou
 
 A read with `includeLegacySecondary=true` reads MANA resales, which the offers don't store; it reads live without a gate (`legacy_secondary`), as every read does while the switch is off (`off`).
 
-**A gate that fails** sends the read live too (`gate_error`), on the same snapshot: the gate runs under a savepoint, and the read rolls back to it. A failure is an SQL error, an unknown clause, or a live key whose item ID isn't canonical: the reader's binding would drop that key and serve its stored offers. A cancel is not a failure: the request's statement bound ran out (SQLSTATE 57014), so the read answers the bound's 503, as any read statement does, rather than run today's statement past the bound. The items grid's winners read through the same gate (below), so a failed gate reads their live winners.
+**A gate that fails** sends the read live too (`gate_error`), on the same snapshot: the gate runs under a savepoint, and the read rolls back to it. A failure is an SQL error, an unknown clause, or a live key whose item ID isn't canonical: the reader's binding would drop that key and serve its stored offers. A cancel is not a failure: the request's statement bound ran out (SQLSTATE 57014), so the read answers the bound's 503, as any read statement does, rather than run today's statement past the bound. A rollback to the savepoint that fails leaves no snapshot to read on, so the read answers its error: the bound's 503 when the bound cut the rollback, else the gate's own error. The items grid's winners read through the same gate (below), so a failed gate reads their live winners.
 
 The gate maps the entries as the refresh does (above), at the state's `cutoff`, with two differences. It maps no `collection` entry: one owes the read instead. And each read of an `nft` entry takes at most 9 rows: the token's stored NFT offers, and its item's open accepted legs on `trade_listing_legs_offer_item`. If either read reaches 9 rows, the token's item is mapped whether or not one of them sells it.
 
@@ -13269,6 +13439,133 @@ ID sorts in either direction, with an incremental sort for order ID ties.
 `legacy_order_price_idx` sorts unscoped orders by price and order ID
 when the caller asks for every status. See the
 [order-book read measurements](METRICS.md#marketplace-order-book-reads).
+
+An item filter (`/v1/orders?itemId=`) also reads `legacy_order_token_idx`. A
+Polygon token ID is the item ID times 2^216 plus the issued ID, so an item's
+orders are one `token_id` range of its contract. An Ethereum order has no such
+range: its item is the wearable of its `shop.nft` row, so that arm reads the
+contract's orders, and only when the contract is an Ethereum collection.
+
+The route takes the network from the request. Without one it takes the
+networks of `contractAddress`: a collection of the served catalogue is on its
+network, the LAND, Estate and names registries are on Ethereum, and on the
+mainnet chains a contract is also on the network of its live v3 listings. A
+composite `itemId` (`<contract>-<item id>`) with no network names its own
+contract. The legacy leg then reads that contract's networks with the same
+statement, on the read's snapshot, and takes them for itself only
+(`legacy_scope`): the v3 leg matches an item ID on every contract, so the
+read's networks and its readiness checks do not change. A read on one network
+is one arm: the Polygon range, or the Ethereum check. A contract with no
+network proven (no catalogue row) or on both networks reads each network as
+its own `UNION ALL` leg, because one `OR` over both networks filters every
+order of the contract. A leg runs only when the contract is a collection of
+its network: the token IDs of an Ethereum collection are below 2^216, so
+without that check the Polygon leg of item 0 reads them. The count of each
+network (`book_total`) adds `o.network`, which removes the other leg. The legs
+give no order, so there a token ID sort reads the item's range at any page
+size.
+
+An item read sorts a time or a price on `<column> + 0`, the same order on a
+key no index holds. Each of these sorts has an index over the whole book
+(`legacy_order_created_idx`, `legacy_order_updated_idx`,
+`legacy_order_price_idx`), and for a small page the planner walks it until
+enough orders of the item pass, in place of the item's range. In the book
+measured below, the oldest order of a populous item then reads 26 times more
+buffers. The token ID order keeps its column, because the item's range holds
+it: on one network a page of 1 walks the range in that order and stops. An
+Ethereum item read compares the network as `o.network COLLATE "C"`, the same
+comparison on a key no index holds. With the plain column a custom plan also
+reads every Ethereum order from the primary key and ANDs the two bitmaps, 1.3
+times more buffers in that book. A read of open or transferred orders keeps
+the plain column, because `legacy_order_open_expiry_idx` holds the network.
+The count of an item read on one network does not repeat the network as a
+constant, which brings that bitmap back. An item read joins no land rights: a
+LAND or Estate token has no `shop.nft` row, and the Ethereum item check reads
+the wearable of that row.
+
+Workload: the web Shop reads the open orders of one item of a contract,
+cheapest first (`contractAddress`, a plain `itemId`, `status=open`, a page of
+100). The Marketplace web client reads the same with a page of 1, and a page
+of 5 in the order that the user selects (the token ID order is one), with a
+plain `itemId` on Polygon and a composite `itemId` on Ethereum. Each of these
+requests names `contractAddress`, so each is one arm with `status=open`. The
+other shapes (no status, `sold`, `transferred`, a composite `itemId` with no
+`contractAddress`) are valid requests that none of these callers sends.
+Invariants: the rows and their order are those of one predicate over both
+networks that computes `div(token_id, 2^216)` for a Polygon order. An order is
+on the network of its collection, so the two arms are the two arms of that
+predicate's `OR`. A token ID is not negative: the index writes it from a
+`uint256` log field, and for a negative one `div()`, which truncates toward
+zero, and the range give different items.
+
+Shared buffers of the `/v1/orders` rows statement on PostgreSQL 18, for a
+Polygon contract with 20,887 of 1.2 million orders, as ratios against a
+statement with that `div()` predicate, with no `status` and the default page
+of 1,000. The server prepares a statement one time on each connection, so each
+figure has two plan states (`plan_cache_mode = auto`): the first five
+executions of a statement text on a connection, each with a custom plan for
+its values, and a repeated statement, which from the sixth execution of the
+same text on one connection can use the generic plan. Each of the 17
+statements that the measurement ran eight times on one connection did. The
+first figure is that of the first executions, the second that of a repeated
+statement. With `network=MATIC`: an item with no order 4,177 times fewer in
+both states, the contract's smallest item (870 orders) 9.4 and 6.9 times
+fewer, and a populous item (4,197 orders) 1.5 and 1.2 times fewer, at a page
+of 1 in either time order too. A composite `itemId` with no network, with its
+networks statement (5 buffers): 1,856 times fewer in both states, 9.4 and 7.1
+times fewer, and 1.5 and 1.4 times fewer. In token ID order a page of 1 of the
+contract's first item reads the same in both states (799 buffers against 798,
+and 52 against 55), and of a later populous item 16.5 and 263 times fewer. An
+Ethereum collection of 8,635 orders, an item with no order: with
+`network=ETHEREUM` 1.3 times fewer and then the same (8,315 buffers against
+8,312, because the generic plan of the older statement does not AND the
+primary key), with a composite `itemId` the same in both states (8,339 against
+8,328, and 8,320 against 8,312, with the networks statement), and that request
+with its counts 1.4 and 1.3 times fewer.
+
+These shapes read more than that older statement. The measurement has 1,888
+cases in each plan state (items with no order, with few and with many orders;
+no status, `open`, `sold` and `transferred`; six sorts; pages of 1, 5, 24 and
+1,000; the counts), and this list holds each case that reads more than 11
+buffers above the older statement in one of the two states. The older plan
+walked an index in the order of the sort and stopped at the page, or sorted
+before its joins. None of these shapes is in the workload above. On the
+Polygon contract: a composite `itemId` of a populous item with `status=open`
+in token ID order at a page of 1 reads 1.7 to 2.0 times more in the first
+executions and 94 to 121 times fewer as a repeated statement (the same read
+with `network=MATIC` reads fewer in both states). `status=transferred`,
+cheapest first, reads 1.4 times more for the smallest item and 10 to 26 times
+more for a populous item at a page of 1 in the first executions; as a repeated
+statement it reads up to 295 times more with `network=MATIC` at a page of 1
+and 5, and up to 257 times more with a composite `itemId` at each page size.
+There the older plan walked the contract's open orders by price to the first
+transferred one. A composite `itemId` of a populous item with
+`status=transferred` in token ID order reads 1.4 to 2.6 times more at a page
+of 1 in the first executions, and 1.03 to 1.04 times more at a page of 24 and
+1,000 as a repeated statement. A composite `itemId` of a populous item with
+`status=open` or `status=transferred` in a time or price order reads fewer in
+the first executions and 1.02 to 1.04 times more at each page size as a
+repeated statement. On the Ethereum collection: in token ID order with no
+status the planner walks the contract's tokens, and the read is 1.04 to 1.12
+times more with `network=ETHEREUM` at a page of 1 to 24 and 1.4 to 1.5 times
+more with a composite `itemId` at a page of 24 in the first executions, and
+1.2 to 1.5 times more at a page of 5 as a repeated statement. In token ID
+order with `status=sold`, an item with no order reads 1.02 to 1.05 times more
+at a page up to 24 in the first executions, and 1.05 times more at a page of 5
+as a repeated statement. `status=transferred`, cheapest first, an item with
+orders: 2.1 to 11 times more with a composite `itemId` at a page of 1 in the
+first executions, and 1.2 to 50 times more at a page of 1 to 24 as a repeated
+statement. `status=transferred` in token ID order at a page of 1, an item with
+orders: 1.9 to 6.2 times more in the first executions, fewer as a repeated
+statement. A composite `itemId` of an item with orders reads 1.01 times more
+with no status, and 1.03 times more (545 buffers against 530) with
+`status=open` in token ID order at a page of 1, in the first executions only.
+Each other case reads fewer buffers, the same, or at most 11 more: the
+networks statement of a composite `itemId` (5 buffers) and the collection
+check of the Ethereum arm (3 buffers). `item_filter_plans_benchmark` in
+`market/orders.rs` prints the buffers and the indexes of both statements over
+a seeded book, and compares their rows in their order. Its figures are those
+of the seeded book in the first plan state, not the ratios above.
 
 The object pass builds missing indexes in its migration transaction and
 blocks writes to the book until that transaction commits. On a large live

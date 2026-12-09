@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { hydrateRoot } from 'react-dom/client'
@@ -387,6 +387,93 @@ describe('when a caller handles keys', () => {
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
 
     expect(onDismiss).not.toHaveBeenCalled()
+  })
+})
+
+describe('when the layout is titled (the web modal with its title bar)', () => {
+  it('puts the title and the close button in one bar, the description and children below it', async () => {
+    const onClose = vi.fn()
+    render(
+      <Modal layout="titled" title="Buy MANA" description="Pay by card." onClose={onClose}>
+        <p>Body</p>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Buy MANA' })
+    expect(dialog).toHaveAttribute('data-layout', 'titled')
+    const heading = screen.getByRole('heading', { name: 'Buy MANA' })
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(heading.parentElement).toBe(close.parentElement)
+    expect(close).toHaveAttribute('data-variant', 'thick')
+    expect(heading).not.toHaveAttribute('data-hidden')
+    expect(screen.getByText('Pay by card.').closest('[id]')).toBe(
+      document.getElementById(dialog.getAttribute('aria-describedby') ?? '')
+    )
+    expect(screen.getByText('Body')).toBeInTheDocument()
+    await userEvent.click(close)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts a subtitle under the title, inside the bar, and ignores it in the other layouts', () => {
+    const view = render(
+      <Modal
+        layout="titled"
+        title="Buy NAME"
+        subtitle={<span>My Credits Balance: 9</span>}
+        onClose={() => undefined}
+      />
+    )
+    const heading = screen.getByRole('heading', { name: 'Buy NAME' })
+    const line = screen.getByText('My Credits Balance: 9')
+    expect(heading.parentElement).toBe(line.parentElement?.parentElement)
+    expect(heading.parentElement?.parentElement).toBe(
+      screen.getByRole('button', { name: 'Close' }).parentElement
+    )
+    view.rerender(
+      <Modal title="Leave?" subtitle={<span>Not here</span>} onClose={() => undefined} />
+    )
+    expect(screen.queryByText('Not here')).toBeNull()
+  })
+
+  it('draws no subtitle line for a subtitle React renders as nothing, and keeps 0', () => {
+    const titled = (subtitle: ReactNode) => (
+      <Modal layout="titled" title="Buy NAME" subtitle={subtitle} onClose={() => undefined} />
+    )
+    const view = render(titled(false))
+    const heading = screen.getByRole('heading', { name: 'Buy NAME' })
+    const bar = screen.getByRole('button', { name: 'Close' }).parentElement
+    // With nothing to show, the heading sits in the bar itself, as without the prop.
+    expect(heading.parentElement).toBe(bar)
+    for (const nothing of [true, '']) {
+      view.rerender(titled(nothing))
+      expect(screen.getByRole('heading', { name: 'Buy NAME' }).parentElement).toBe(
+        screen.getByRole('button', { name: 'Close' }).parentElement
+      )
+    }
+    view.rerender(titled(0))
+    expect(screen.getByText('0')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Buy NAME' }).parentElement).not.toBe(
+      screen.getByRole('button', { name: 'Close' }).parentElement
+    )
+  })
+
+  it('keeps the bar without a close button when the caller hides it', () => {
+    render(
+      <Modal layout="titled" title="Processing" closeButton={false} onClose={() => undefined} />
+    )
+    expect(screen.getByRole('heading', { name: 'Processing' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+  })
+
+  it('closes on a press on the backdrop unless the caller keeps it open', () => {
+    const onClose = vi.fn()
+    const view = render(<Modal layout="titled" title="Buy MANA" onClose={onClose} />)
+    pressBackdrop(screen.getByRole('dialog'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    view.rerender(
+      <Modal layout="titled" title="Buy MANA" closeOnBackdrop={false} onClose={onClose} />
+    )
+    pressBackdrop(screen.getByRole('dialog'))
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
 

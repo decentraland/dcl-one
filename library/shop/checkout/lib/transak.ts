@@ -4,6 +4,8 @@
 // events); @transak/transak-sdk@4.0.0 (the iframe's `{ event_id, data }` messages). decentraland-dapps: Apache-2.0,
 // Copyright Decentraland Foundation.
 
+import { formatMana, parseManaInput } from "../../model/money";
+
 /** Where the bought MANA lands: Transak's network names, which are also the wallet's. */
 export type TransakNetwork = "ethereum" | "polygon";
 
@@ -108,4 +110,47 @@ export function transakOrderReadRetry(status: number | null, failures: number, p
   if (status !== null && FINAL_READ_STATUSES.has(status)) return { kind: "stop" };
   const polls = Math.min(2 ** Math.max(1, failures), MAX_BACKOFF_POLLS);
   return { kind: "retry", delayMs: pollMs * polls };
+}
+
+/**
+ * A positive finite number's shortest decimal text (what `String` prints), with any exponent expanded from its digits
+ * ("1e-7" is "0.0000001", "1e21" is "1" and 21 zeros) and the fraction cut to MANA's 18 digits. Nothing is rounded.
+ */
+function plainDecimal(amount: number): string {
+  const text = String(amount);
+  const exponent = /^(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
+  let whole: string;
+  let fraction: string;
+  if (exponent) {
+    const digits = exponent[1]! + (exponent[2] ?? "");
+    const point = exponent[1]!.length + Number(exponent[3]);
+    if (point <= 0) {
+      whole = "0";
+      fraction = "0".repeat(-point) + digits;
+    } else if (point >= digits.length) {
+      whole = digits + "0".repeat(point - digits.length);
+      fraction = "";
+    } else {
+      whole = digits.slice(0, point);
+      fraction = digits.slice(point);
+    }
+  } else {
+    const dot = text.indexOf(".");
+    whole = dot < 0 ? text : text.slice(0, dot);
+    fraction = dot < 0 ? "" : text.slice(dot + 1);
+  }
+  fraction = fraction.slice(0, 18);
+  return fraction ? `${whole}.${fraction}` : whole;
+}
+
+/**
+ * The MANA an order bought, as the buyer receives it: grouped and floored to the cent, never rounded up ("12.341" reads
+ * "12.34", "29.9999997" reads "29.99", and "12.35" stays "12.35"). The amount goes through its shortest decimal text,
+ * cut and never rounded, so neither a binary float nor a rounding step can add or drop a cent. Null for anything that
+ * isn't a positive finite amount.
+ */
+export function transakManaFigure(amount: number): string | null {
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const wei = parseManaInput(plainDecimal(amount));
+  return wei === null ? null : formatMana(wei, { group: true, decimals: 2 });
 }

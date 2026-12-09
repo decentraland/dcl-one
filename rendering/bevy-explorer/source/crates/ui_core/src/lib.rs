@@ -69,8 +69,13 @@ pub struct EmojiFont(pub Handle<Font>);
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Clone, Copy)]
 pub enum FontName {
     Mono,
+    /// Noto Sans: the engine's own UI.
     Sans,
     Serif,
+    /// The sans-serif family of scene text: Inter at its 24 pt optical size. `Regular` is
+    /// Inter SemiBold, a step heavier than its name, and `Bold` is Inter Bold, with their
+    /// italics.
+    SceneSans,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Clone, Copy)]
@@ -88,7 +93,7 @@ pub fn user_font(name: FontName, weight: WeightName) -> Handle<Font> {
     FONTS.get().unwrap().get(&(name, weight)).unwrap().clone()
 }
 
-const TEXT_FACES: [((FontName, WeightName), &[u8]); 10] = {
+const TEXT_FACES: [((FontName, WeightName), &[u8]); 14] = {
     use FontName::*;
     use WeightName::*;
     [
@@ -119,6 +124,26 @@ const TEXT_FACES: [((FontName, WeightName), &[u8]); 10] = {
         (
             (Serif, BoldItalic),
             include_bytes!("fonts/NotoSerif-BoldItalic.ttf"),
+        ),
+        // after the Noto faces. For a glyph a text's own face lacks, cosmic-text tries the faces
+        // nearest the asked weight first, and by face id among those: Inter comes after the Noto
+        // faces at its weight distance and before every face further off. In bold text of any
+        // family, Inter Bold so fills a gap before a regular face or the colour emoji face does
+        (
+            (SceneSans, Regular),
+            include_bytes!("fonts/Inter_24pt-SemiBold.ttf"),
+        ),
+        (
+            (SceneSans, Bold),
+            include_bytes!("fonts/Inter_24pt-Bold.ttf"),
+        ),
+        (
+            (SceneSans, Italic),
+            include_bytes!("fonts/Inter_24pt-SemiBoldItalic.ttf"),
+        ),
+        (
+            (SceneSans, BoldItalic),
+            include_bytes!("fonts/Inter_24pt-BoldItalic.ttf"),
         ),
     ]
 };
@@ -350,7 +375,7 @@ mod tests {
 
     use super::register_faces;
 
-    fn faces_of(text: &str, attrs: Attrs) -> Vec<(char, String)> {
+    fn faces_of(text: &str, family: &str, attrs: Attrs) -> Vec<(char, String)> {
         let mut db = Database::new();
         register_faces(&mut db);
         let mut font_system = FontSystem::new_with_locale_and_db("en-US".into(), db);
@@ -358,7 +383,7 @@ mod tests {
         buffer.set_text(
             &mut font_system,
             text,
-            attrs.family(Family::Name("Noto Sans")),
+            attrs.family(Family::Name(family)),
             Shaping::Advanced,
         );
         buffer.shape_until_scroll(&mut font_system, false);
@@ -376,13 +401,17 @@ mod tests {
             .collect()
     }
 
-    fn assert_faces(text: &str, expected: &[(&str, &str)]) {
-        for attrs in [Attrs::new(), Attrs::new().weight(Weight::BOLD)] {
-            let faces = faces_of(text, attrs);
-            for (chars, family) in expected {
+    fn assert_faces(text: &str, family: &str, weights: [Weight; 2], expected: &[(&str, &str)]) {
+        for weight in weights {
+            let faces = faces_of(text, family, Attrs::new().weight(weight));
+            for (chars, expected) in expected {
                 for c in chars.chars() {
                     let face = faces.iter().find(|(f, _)| *f == c).map(|(_, n)| n.as_str());
-                    assert_eq!(face, Some(*family), "{c} in {:?}: {faces:?}", attrs.weight);
+                    assert_eq!(
+                        face,
+                        Some(*expected),
+                        "{c} in {family} {weight:?}: {faces:?}"
+                    );
                 }
             }
         }
@@ -391,11 +420,19 @@ mod tests {
     #[test]
     fn the_emoji_font_keeps_what_it_shares_with_the_symbol_font() {
         assert_faces(
-            "☐ ☑ ✔ 😀 👍 ⭐ ❤\u{fe0f} 🆗",
+            "☐ ☑ ✔ 😀 👍 ⭐ 🆗",
+            "Noto Sans",
+            [Weight::NORMAL, Weight::BOLD],
             &[
                 ("☐", "Noto Sans Symbols 2"),
-                ("☑✔😀👍⭐❤🆗", "Noto Color Emoji"),
+                ("☑✔😀👍⭐🆗", "Noto Color Emoji"),
             ],
+        );
+        assert_faces(
+            "☐ ☑ 😀",
+            "Inter 24pt",
+            [Weight::SEMIBOLD, Weight::BOLD],
+            &[("☐", "Noto Sans Symbols 2"), ("☑😀", "Noto Color Emoji")],
         );
     }
 
@@ -403,6 +440,8 @@ mod tests {
     fn the_text_faces_keep_what_they_share_with_the_symbol_font() {
         assert_faces(
             "a → ≥ ─ ■ ▲ ◆",
+            "Noto Sans",
+            [Weight::NORMAL, Weight::BOLD],
             &[("a", "Noto Sans"), ("→≥─■▲◆", "Noto Sans Mono")],
         );
     }

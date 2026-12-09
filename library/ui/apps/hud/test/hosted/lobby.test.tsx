@@ -23,11 +23,17 @@ import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { openCommunityModal } from '../../features/communities/CommunityModal'
 import { ConnectedFriends, FriendCard } from '../../features/lobby/LobbyCards'
 import cardStyles from '../../features/lobby/LobbyCards.module.css'
-import menuStyles from '../../features/lobby/LobbyProfileMenu.module.css'
+import { openPassport } from '../../features/profile/Passport'
 import { openWebShop, shopInWorld } from '../../features/shop/whereShopOpens'
 
 // Where the Shop pill goes is whereShopOpens' to decide (its own test covers the host and `?mock=1`): here it answers as told.
 vi.mock('../../features/shop/whereShopOpens', () => ({ shopInWorld: vi.fn(() => false), openWebShop: vi.fn() }))
+
+// The passport is its own page: here only where the profile menu opens it is looked at.
+vi.mock('../../features/profile/Passport', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../features/profile/Passport')>()
+  return { ...actual, openPassport: vi.fn(actual.openPassport) }
+})
 
 vi.mock('../../features/communities/CommunityModal', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../features/communities/CommunityModal')>()),
@@ -978,6 +984,44 @@ describe('lobby profile menu and visit', () => {
     expect(session.logout).not.toHaveBeenCalled()
   })
 
+  it('focuses Profile as it opens, and opens your own passport on its badges from Badges', () => {
+    const session = fakeSession()
+    session.profile.data = { address: '0xme', name: 'Tester', hasClaimedName: true, isGuest: false }
+    render(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Tester', expanded: false }))
+    const menu = screen.getByRole('menu', { name: 'Profile menu' })
+    expect(within(menu).getByRole('menuitem', { name: 'Profile' })).toHaveFocus()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Badges' }))
+    expect(vi.mocked(openPassport)).toHaveBeenCalledWith('0xme', 'badges')
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('leaves Badges out until the profile has loaded', () => {
+    const session = fakeSession()
+    session.profile.data = null
+    render(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: /guest/i, expanded: false }))
+    const menu = screen.getByRole('menu', { name: 'Profile menu' })
+    expect(within(menu).getByRole('menuitem', { name: 'Profile' })).toBeInTheDocument()
+    expect(within(menu).queryByRole('menuitem', { name: 'Badges' })).toBeNull()
+  })
+
+  it('offers INVITE FRIENDS to a signed-in wallet and not to a guest', () => {
+    const wallet = '0x10e7f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6ca7a92'
+    const session = fakeSession()
+    session.profile.data = { address: wallet, name: 'Tester', hasClaimedName: false, isGuest: false }
+    const { unmount } = render(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Tester', expanded: false }))
+    const menu = screen.getByRole('menu', { name: 'Profile menu' })
+    expect(within(menu).getByRole('menuitem', { name: 'Invite Friends' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Copy wallet address' })).toHaveTextContent('0x10e...a7a92')
+    unmount()
+    session.profile.data = { address: wallet, name: 'Tester', hasClaimedName: false, isGuest: true }
+    render(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Tester', expanded: false }))
+    expect(within(screen.getByRole('menu', { name: 'Profile menu' })).queryByRole('menuitem', { name: 'Invite Friends' })).toBeNull()
+  })
+
   it('closes the menu on Cancel (the key or a gamepad button) and leaves the lobby up', () => {
     render(lobby(fakeSession()))
     fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
@@ -1081,7 +1125,7 @@ describe('lobby profile pictures', () => {
     expect(picture).toHaveTextContent('?')
   })
 
-  it("shows the player's initial in the top bar and the profile menu, and keeps the button's name", () => {
+  it("shows the player's initial in the top bar and keeps the button's name", () => {
     const session = fakeSession()
     session.profile.data = { address: '0xme', name: 'Tester', picture: 'https://faces/lobby-me.png', hasClaimedName: true, nameColor: { r: 0, g: 1, b: 0 }, isGuest: false }
     render(lobby(session))
@@ -1090,12 +1134,6 @@ describe('lobby profile pictures', () => {
     fireEvent.error(pictureOf(bar)!)
     expect(bar).toHaveTextContent('T')
     expect(screen.getByRole('button', { name: 'Tester', expanded: false })).toBe(button)
-    fireEvent.click(button)
-    const menu = screen.getByRole('menu', { name: 'Profile menu' })
-    const inMenu = menu.querySelector(`.${menuStyles.picture}`) as HTMLElement
-    expect(pictureOf(inMenu)).toBeNull()
-    expect(inMenu).toHaveTextContent('T')
-    expect(inMenu.style.background).toBe('rgb(0, 255, 0)')
   })
 
   it('puts the picture back once a retry loads it', () => {
