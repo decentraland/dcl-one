@@ -6945,14 +6945,6 @@
           "kind": "regular"
         },
         {
-          "name": "ShopPriceRange.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ShopPriceRange.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "ShopPropertyCards.module.css",
           "kind": "regular"
         },
@@ -9804,6 +9796,10 @@
           "kind": "directory"
         },
         {
+          "name": "PriceRange",
+          "kind": "directory"
+        },
+        {
           "name": "ProfilePic",
           "kind": "directory"
         },
@@ -10739,6 +10735,10 @@
           "kind": "regular"
         },
         {
+          "name": "InputField.steppers.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "InputField.test.tsx",
           "kind": "regular"
         },
@@ -11275,6 +11275,27 @@
         },
         {
           "name": "PlaceCard.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/PriceRange",
+      "entries": [
+        {
+          "name": "PriceRange.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "PriceRange.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "PriceRange.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "PriceRange.tsx",
           "kind": "regular"
         }
       ]
@@ -18119,7 +18140,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "9262771f38b55ae6c36b1375f2b83c004b73790b9eb8aa454d8e353396af9c3f"
+      "sha256": "21d0f2679881409efe4a82989bfba55dc3cb6644d3994149952c1b54efe7199d"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
@@ -18243,7 +18264,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "sha256": "5e0619e82903db2403b090d91861b87d0503d52b2dbb5959c05ecf0e6ec92ede"
+      "sha256": "9dec141298761b3b7581f21556824b2119b3dd35414e348a46bc84bc06a3a942"
     },
     {
       "path": "library/ui/apps/shop/ShopLoadMore.module.css",
@@ -18344,14 +18365,6 @@
     {
       "path": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "sha256": "838a32139874564dad5e81bf6133aefb111a3d57ff820bd0ea0e007ba009646c"
-    },
-    {
-      "path": "library/ui/apps/shop/ShopPriceRange.module.css",
-      "sha256": "2cc97c882c755e5cef0c8b55aeea67e6ecdef214e16595b8c0a7d91ef60ac92e"
-    },
-    {
-      "path": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "sha256": "3b259c40b9c912bcaec3ce4bd0e9e098604c8ebe08c6de3d72cbb44b2a255225"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
@@ -18567,7 +18580,7 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "sha256": "2dd7c0af591a4d59b5aa24b0e80c860a802052a8d0d8bfd0bfd015e6d71ef8fb"
+      "sha256": "ad2bcd9977424cd604f3b4d5492d36d957012b2d410d37217688acabaa6f5602"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.module.css",
@@ -20587,7 +20600,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css",
-      "sha256": "97ec599068c542ef6832154808ba27bfb2333c4d74d0e10339dca652b9dbf895"
+      "sha256": "4a297ccf071491c73272fcce4ad87842dd16a5f0a6c463695791a43bb2d6b04f"
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css.d.ts",
@@ -20595,7 +20608,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.tsx",
-      "sha256": "61e533df312571c11bb7d88b07dbfd1b32aa8e19e35468800b02eab1737f529b"
+      "sha256": "172db8d31a36bb46fe21be4446f24b4fcd9176fae0d683e8386d2ccf5b5af0d3"
     },
     {
       "path": "library/ui/components/InputField/InputFieldWebControls.tsx",
@@ -20800,6 +20813,14 @@
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
       "sha256": "9fef7c5119b466c4c4ad8c6ee04cd533a841647b8214d8412451188ce7b09473"
+    },
+    {
+      "path": "library/ui/components/PriceRange/PriceRange.module.css",
+      "sha256": "a51f4bf6a12b2b4d00c5870c5904f90fcdaaa535b2dd5569d569ea1ed9b06f63"
+    },
+    {
+      "path": "library/ui/components/PriceRange/PriceRange.tsx",
+      "sha256": "999ff14830a874fc3931a47f3f87787f5e798bf70be6c3f8febcfd7cfd0ee414"
     },
     {
       "path": "library/ui/components/ProfilePic/ConnectionStatus.module.css",
@@ -21195,7 +21216,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "3b6a63ab766d679daae7ef94af7320c5ca11c209b77af6501db2c301eebee5f3"
+      "sha256": "7ed574c3f834bdadbf1f72e0c9e2036caa4464e02ffa1f4830675733d63d826f"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -62521,17 +62542,17 @@
     },
     {
       "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
       "kind": "test:runtime"
     },
     {
@@ -64006,21 +64027,6 @@
     },
     {
       "from": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
       "to": "library/ui/components/CheckboxLabel/CheckboxLabel.tsx",
       "kind": "native:runtime"
     },
@@ -64047,6 +64053,21 @@
     {
       "from": "library/ui/apps/shop/ShopLandFilters.tsx",
       "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
       "kind": "test:runtime"
     },
     {
@@ -64947,66 +64968,6 @@
     {
       "from": "library/ui/apps/shop/ShopPaymentMethodStep.tsx",
       "to": "library/ui/foundations/icons/shop.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
       "kind": "test:runtime"
     },
     {
@@ -66151,21 +66112,6 @@
     },
     {
       "from": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
       "to": "library/ui/apps/shop/assets/names/web/filter-down-chevron.svg",
       "kind": "native:runtime"
     },
@@ -66282,6 +66228,21 @@
     {
       "from": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
       "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
       "kind": "test:runtime"
     },
     {
@@ -79290,6 +79251,66 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/PriceRange/PriceRange.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/PriceRange/PriceRange.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/ProfilePic/ConnectionStatus.tsx",
       "to": "library/ui/components/ProfilePic/ConnectionStatus.module.css",
       "kind": "native:runtime"
@@ -81732,6 +81753,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
       "kind": "test:runtime"
     },
     {
@@ -86971,11 +87007,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopPropertyCards.tsx",
       "kind": "type"
     },
@@ -88092,6 +88123,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/PriceRange/PriceRange.tsx",
       "kind": "type"
     },
     {
