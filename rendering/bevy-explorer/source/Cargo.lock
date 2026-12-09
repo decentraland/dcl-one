@@ -4659,10 +4659,12 @@ dependencies = [
  "platform",
  "reqwest",
  "rmp-serde",
+ "scene_host_sandbox",
  "serde",
  "serde_json",
  "system_bridge",
  "tokio",
+ "tungstenite 0.21.0",
 ]
 
 [[package]]
@@ -12218,6 +12220,7 @@ dependencies = [
  "bevy",
  "boimp",
  "common",
+ "half",
  "naga_oil",
  "nonmax",
  "pipeline_test",

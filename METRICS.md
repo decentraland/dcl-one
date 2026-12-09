@@ -557,6 +557,19 @@ The owner is the seller with the most open legacy orders (1,409).
 
 Without triggers, the same writers commit in under 1 ms, and the concurrent inserts take 11–13 ms at the median.
 
+**Same-value LAND rights updates (2026-12-08).** An update of `land_authz.token_right` that leaves `token_address`, `token_id`, `owner` and `updated_block` as they were now captures nothing. Before, it captured every row it touched, so a backfill of another column overflowed past 4,096 rows. The method:
+- One transaction ran `UPDATE land_authz.token_right SET estate_size = estate_size` over 99,000 rights, every tenth unowned, with capture on.
+- It ran on a local PostgreSQL 17.6 with 128 MB shared buffers. The table was vacuumed before each run, and each transaction was rolled back.
+- Each body ran seven times, interleaved, after a warm-up round.
+
+| Capture function | Its trigger time, median (min–max) | Per row | Captures |
+| --- | ---: | ---: | ---: |
+| before | 160 ms (111–187) | 1.6 µs | 4,096, then an overflow that turns Ethereum dirty at commit |
+| with the guard | 93 ms (82–111) | 0.9 µs | none |
+
+- Before, the function wrote one capture per row up to the bound. Past it, each row returned at the overflow check.
+- The statement times overlap and do not separate the two: 1.0–1.9 s with no listing trigger, 1.2–2.0 s with the guard and 1.0–2.1 s before. The table's other triggers fire in all three, and other test runs shared the database.
+
 **The pass after each write.** On Polygon, the pass walks 70,000 keys in 71 pages of at most 1,024 keys and 256 collections each.
 
 | Pass after | Pass | Page statement p50 / p95 / max | Page commit p50 / p95 / max | Trade insert p50 / p95 / max | Exact reader p95 (1,409 / 1,100 orders) |
