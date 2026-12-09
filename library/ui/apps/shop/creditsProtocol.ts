@@ -23,7 +23,8 @@ export const CREDITS_UNAVAILABLE = 'credits.unavailable'
 export interface CreditsCapabilities {
   v: typeof CREDITS_PROTOCOL
   available: boolean
-  reason?: 'signedOut' | 'guest'
+  /** `paused` and `notAllowed`: the node's card switch (`dapps-shop-credits-card`) is off, or on for other wallets. */
+  reason?: 'signedOut' | 'guest' | 'paused' | 'notAllowed'
 }
 
 export interface CreditsOpenRequest {

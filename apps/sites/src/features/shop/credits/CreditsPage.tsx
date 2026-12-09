@@ -12,8 +12,17 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { CURRENCY, formatAmount } from "@shop/checkout/lib/currency";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
-import { cancelCreditOrder, creditOrderPill, fetchUserCreditOrders, resumeCreditOrder, type CreditOrder } from "@shop/credits/credits";
-import { useCreditPacks } from "./hooks";
+import {
+  CARD_CLOSED,
+  cancelCreditOrder,
+  cardPurchasesOf,
+  cardRefusal,
+  creditOrderPill,
+  fetchUserCreditOrders,
+  resumeCreditOrder,
+  type CreditOrder,
+} from "@shop/credits/credits";
+import { useBalance, useCreditPacks } from "./hooks";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { packBonus, recommendedPackId, type CreditPack } from "@shop/credits/packs";
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
@@ -63,6 +72,8 @@ const FAQ: { q: string; a: string }[] = [
 function friendly(e: unknown): string {
   const err = e as { name?: string; message?: string; status?: number } | null;
   if (err?.name === "AbortError") return "You cancelled the request.";
+  const refused = cardRefusal(e);
+  if (refused) return CARD_CLOSED[refused];
   if (err?.status === 401 || /sign in/i.test(err?.message ?? "")) return "Sign in again to get Credits.";
   return "Something went wrong. You were not charged unless you finished paying; if you did, your Credits arrive on their own.";
 }
@@ -278,6 +289,10 @@ function CreditsScreen() {
   const account = wallet.account;
   const qc = useQueryClient();
   const { packs, isLoading } = useCreditPacks();
+  // The node's card switch for this wallet (`cardPurchases` on its balance read). Signed out, the packs show and a pick
+  // asks for sign-in; a balance that can't be read leaves the node's own refusal to say so.
+  const balance = useBalance(account);
+  const card = !account || balance.isError ? "open" : cardPurchasesOf(balance.data);
   const [phase, setPhase] = useState<Phase>("select");
   const [granted, setGranted] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -455,7 +470,13 @@ function CreditsScreen() {
                   </p>
                 ) : null}
 
-                <PackGrid packs={packs} loading={isLoading} onSelect={(p) => void startCheckout(p)} />
+                {card === undefined || card === "open" ? (
+                  <PackGrid packs={packs} loading={isLoading || card === undefined} onSelect={(p) => void startCheckout(p)} />
+                ) : (
+                  <p className="shop-credits__note" role="status" data-testid="credits-card-closed" data-card={card}>
+                    {CARD_CLOSED[card]}
+                  </p>
+                )}
               </div>
 
               {phase === "redirecting" ? (

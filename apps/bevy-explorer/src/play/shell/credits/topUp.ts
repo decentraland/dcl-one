@@ -7,12 +7,16 @@
 // The payment happens in the other tab, so the watch is what tells this page how it went: every 1.5 s for a
 // minute, then every 10 s for ten more. Closing the dialog stops nothing: an order paid after it was closed is
 // still granted by the node, and the app is still told, so its balance is read again.
+//
+// The node's card switch (`dapps-shop-credits-card`, its credits read's `cardPurchases`) decides who may buy: closed to
+// the login, the app is told Buy Credits is unavailable, and a dialog opened from this page says why instead of listing
+// packs. A read that fails leaves it to the node, which refuses the order itself.
 
 import type { ReviewToken } from '@shop/model/review'
 import { isShopApiError } from '@shop/api/client'
 import { createShopClient, type ShopClient } from '@shop/api/shop'
 import type { ShopSigner } from '@shop/api/signer'
-import { getUsdBalance } from '@shop/credits/credits'
+import { CARD_CLOSED, cardRefusal, getUsdBalance, type CardPurchases } from '@shop/credits/credits'
 import { loginExpired, rootAddress, type StoredLogin } from '@explorer-core/features/auth/sso'
 import { ShellError } from '@explorer-core/lib/shellReply'
 import {
@@ -61,6 +65,8 @@ export interface ShellTopUpServices {
   packs(client: ShopClient): Promise<CreditPack[]>
   /** The account's whole Credits. */
   balance(account: string, client: ShopClient): Promise<number>
+  /** The node's card switch for the account. */
+  cardPurchases(account: string, client: ShopClient): Promise<CardPurchases>
   /** `review`: the top-up still open (`@shop/model/review`), read before the order is created and once it is. */
   checkout(packId: string, client: ShopClient, review: ReviewToken): Promise<CheckoutSession>
   poll(orderId: string, opts: { intervalMs: number; timeoutMs: number; onPaymentConfirmed: () => void }, client: ShopClient): Promise<OrderStatus>
@@ -95,6 +101,7 @@ const LIVE: ShellTopUpServices = {
   client: (signer) => createShopClient(hostApiOptions({ signer })),
   packs: (client) => fetchCreditPacks(client),
   balance: async (account, client) => (await getUsdBalance(account, client)).credits,
+  cardPurchases: async (account, client) => (await getUsdBalance(account, client)).cardPurchases ?? 'open',
   checkout: (packId, client, review) => createPackCheckout(packId, review, client, 'client'),
   poll: (orderId, opts, client) => pollCreditGrant(orderId, opts, client),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -122,6 +129,8 @@ function shownPack(pack: CreditPack, recommended: string | null): TopUpPack {
 
 /** What to say when the node would not start the payment, and whether trying again can help. */
 function checkoutFailure(e: unknown): { message: string; retry: boolean } {
+  const refused = cardRefusal(e)
+  if (refused) return { message: CARD_CLOSED[refused], retry: false }
   const status = isShopApiError(e) ? e.status : null
   if (status === 404) return { message: NOT_AVAILABLE, retry: false }
   if (status === 503) return { message: UNAVAILABLE_NOW, retry: true }
@@ -154,12 +163,25 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
       return login && rootAddress(login.identity).toLowerCase() === buyer ? loginSigner(login) : null
     })
 
-  function capabilities(): CreditsCapabilities {
+  /** Whether this login can buy at all, before the node is asked. */
+  function loginCapabilities(): CreditsCapabilities {
     const login = deps.login()
     if (!login || loginExpired(login)) return { v: CREDITS_PROTOCOL, available: false, reason: 'signedOut' }
     if (login.guest || buyerNow() == null) return { v: CREDITS_PROTOCOL, available: false, reason: 'guest' }
     return { v: CREDITS_PROTOCOL, available: true }
   }
+
+  /** The app's question: the login's own answer, then the node's card switch for it. */
+  async function capabilities(): Promise<CreditsCapabilities> {
+    const caps = loginCapabilities()
+    const buyer = buyerNow()
+    if (!caps.available || buyer == null) return caps
+    const card = await cardFor(buyer)
+    if (card === 'open') return caps
+    return { v: CREDITS_PROTOCOL, available: false, reason: card === 'paused' ? 'paused' : 'notAllowed' }
+  }
+
+  const cardFor = (buyer: string): Promise<CardPurchases> => svc.cardPurchases(buyer, client(buyer)).catch(() => 'open' as const)
 
   const live = (s: Session): boolean => session === s
   const report = bestEffortCommerceAnalytics((buyer, event, properties) => {
@@ -179,8 +201,12 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
     const closing: CreditsTopUpHandlers = { onClose: () => close(s) }
     show(s, { step: 'loading' }, closing)
     const c = client(s.buyer)
-    const [packs, balance] = await Promise.all([svc.packs(c).catch(() => null), svc.balance(s.buyer, c).catch(() => null)])
+    const [packs, balance, card] = await Promise.all([svc.packs(c).catch(() => null), svc.balance(s.buyer, c).catch(() => null), cardFor(s.buyer)])
     if (!live(s)) return
+    if (card !== 'open') {
+      show(s, { step: 'failed', message: CARD_CLOSED[card], retry: false }, closing)
+      return
+    }
     if (!packs || packs.length === 0) {
       report(s.buyer, 'credits_topup_packs_load_failed', { reason: packs ? 'empty_response' : 'request_failed' })
       show(s, { step: 'packsFailed' }, { ...closing, onRetry: retryOnce(s) })
@@ -340,10 +366,11 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
     async request(method, params) {
       switch (method) {
         case CREDITS_METHODS.capabilities:
-          return capabilities()
+          return await capabilities()
         case CREDITS_METHODS.open: {
           const req = parseCreditsOpen(params)
-          const caps = capabilities()
+          // The login alone: a dialog opened for a login the switch is closed to says why itself.
+          const caps = loginCapabilities()
           if (!caps.available) throw new ShellError(CREDITS_UNAVAILABLE, `Buy Credits is unavailable (${caps.reason ?? 'unknown'})`)
           if (!begin(req.input)) throw new ShellError(CREDITS_BUSY, 'a dialog is already open')
           return { v: CREDITS_PROTOCOL }

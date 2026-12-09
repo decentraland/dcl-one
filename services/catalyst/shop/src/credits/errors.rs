@@ -40,6 +40,10 @@ pub enum ApiError {
         weekly: i64,
         remaining: i64,
     },
+    /// `dapps-shop-credits-card` refuses this wallet a card purchase: off (`not_allowed` false), or on for other
+    /// wallets (`market::features::CREDITS_CARD`).
+    #[error("{}", if *not_allowed { "card purchases are not open to this wallet" } else { "card purchases are paused" })]
+    CardPurchasesClosed { not_allowed: bool },
     #[error("Claim would exceed a mana cap (weekly: {weekly})")]
     ClaimCap { weekly: bool },
     #[error("{message}")]
@@ -147,7 +151,9 @@ impl ApiError {
             }
             Self::Unauthorized(_) | Self::ClaimBlocked { .. } => StatusCode::UNAUTHORIZED,
             Self::PaymentRequired(_) => StatusCode::PAYMENT_REQUIRED,
-            Self::Forbidden(_) | Self::NewAccountCardLimit { .. } => StatusCode::FORBIDDEN,
+            Self::Forbidden(_)
+            | Self::NewAccountCardLimit { .. }
+            | Self::CardPurchasesClosed { .. } => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Locked(_) => StatusCode::LOCKED,
@@ -207,6 +213,19 @@ impl IntoResponse for ApiError {
                     "code": "NEW_ACCOUNT_CARD_LIMIT", "dailyLimitUsdCents": daily,
                     "weeklyLimitUsdCents": weekly, "remainingUsdCents": remaining
                 })),
+            )
+                .into_response();
+        }
+        if let Self::CardPurchasesClosed { not_allowed } = &self {
+            let message = self.to_string();
+            let code = if *not_allowed {
+                "CARD_PURCHASES_NOT_ALLOWED"
+            } else {
+                "CARD_PURCHASES_PAUSED"
+            };
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": message, "message": message, "code": code })),
             )
                 .into_response();
         }

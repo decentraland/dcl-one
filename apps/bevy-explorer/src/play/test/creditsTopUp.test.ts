@@ -9,6 +9,7 @@ import { CREDITS_BUSY, CREDITS_EVENT, CREDITS_UNAVAILABLE } from '@dcl/one-ui/ap
 import type { CreditsTopUpHandlers, CreditsTopUpView } from '@hud/features/credits/topUpTypes'
 import type { OrderStatus } from '@dcl/one-ui/apps/shop/credits/payments'
 import { createShellTopUp, payable, type ShellTopUpServices } from '../shell/credits/topUp'
+import { CARD_CLOSED } from '@shop/credits/credits'
 
 const BUYER = '0x' + 'aa'.repeat(20)
 const EXPIRES = new Date(Date.now() + 3_600_000).toISOString()
@@ -43,6 +44,7 @@ function setup(over: Partial<ShellTopUpServices> = {}, opts: { login?: StoredLog
     client: () => CLIENT,
     packs: async () => PACKS,
     balance: async () => 12,
+    cardPurchases: async () => 'open',
     checkout: vi.fn(async () => ({ orderId: 'ord_1', url: PAY, mock: false })),
     // Each watch takes the whole of its time, then answers with the next status given (the last one, once they run out).
     poll: async (_order, phase) => {
@@ -91,6 +93,32 @@ describe('who may buy Credits here', () => {
     expect(await setup().topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: true })
     expect(await setup({}, { login: { ...LOGIN, guest: true } as StoredLogin }).topUp.request('credits.capabilities', undefined)).toMatchObject({ available: false, reason: 'guest' })
     expect(await setup({}, { login: null }).topUp.request('credits.capabilities', undefined)).toMatchObject({ available: false, reason: 'signedOut' })
+  })
+
+  it("the node's card switch closed to the login: Buy Credits is unavailable, saying which; a read that fails leaves it to the node", async () => {
+    const asked = vi.fn(async () => 'paused' as const)
+    expect(await setup({ cardPurchases: asked }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: false, reason: 'paused' })
+    expect(asked).toHaveBeenCalledWith(BUYER, CLIENT)
+    expect(await setup({ cardPurchases: async () => 'not-allowed' }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: false, reason: 'notAllowed' })
+    expect(await setup({ cardPurchases: async () => Promise.reject(new Error('down')) }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: true })
+    // Signed out or a guest, the node is not asked.
+    const unasked = vi.fn(async () => 'open' as const)
+    await setup({ cardPurchases: unasked }, { login: null }).topUp.request('credits.capabilities', undefined)
+    await setup({ cardPurchases: unasked }, { login: { ...LOGIN, guest: true } as StoredLogin }).topUp.request('credits.capabilities', undefined)
+    expect(unasked).not.toHaveBeenCalled()
+  })
+
+  it('a dialog opened while the switch is closed to the login says why, with no packs, no retry and no payment tab', async () => {
+    for (const card of ['paused', 'not-allowed'] as const) {
+      const t = setup({ cardPurchases: async () => card })
+      await t.open()
+      expect(t.steps()).toEqual(['loading', 'failed'])
+      expect(t.views.at(-1)).toEqual({ step: 'failed', message: CARD_CLOSED[card], retry: false })
+      expect(t.handlers().onBuy).toBeUndefined()
+      expect(t.handlers().onRetry).toBeUndefined()
+      expect(t.tabs).toHaveLength(0)
+      expect(t.services.checkout).not.toHaveBeenCalled()
+    }
   })
 
   it('refuses to open for a guest, while another dialog is up, and while its own is', async () => {
@@ -261,6 +289,19 @@ describe('a payment that does not start', () => {
     expect(t.tabs).toEqual([{ went: [], closed: true }])
     expect(t.handlers().onRetry == null).toBe(!retry)
     expect(t.posts).toEqual([])
+  })
+
+  it.each([
+    ['CARD_PURCHASES_PAUSED', 'paused'],
+    ['CARD_PURCHASES_NOT_ALLOWED', 'not-allowed']
+  ] as const)("a 403 %s (the switch closed since the packs were shown) names the switch, with no RETRY", async (code, card) => {
+    const refused = new ShopApiError('refused', 403, 'https://node.test/shop-api/v1/pack-orders', { code }, code)
+    const t = setup({ checkout: async () => Promise.reject(refused) })
+    await t.open()
+    t.handlers().onBuy!('pack_5')
+    await t.settled()
+    expect(t.views.at(-1)).toEqual({ step: 'failed', message: CARD_CLOSED[card], retry: false })
+    expect(t.tabs).toEqual([{ went: [], closed: true }])
   })
 
   it('RETRY goes back to the packs, where another can be bought', async () => {

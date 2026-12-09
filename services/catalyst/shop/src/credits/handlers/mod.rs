@@ -53,6 +53,18 @@ pub async fn signer_from(
     .map_err(Into::into)
 }
 
+/// Refuses a route that starts or reopens a card payment while `dapps-shop-credits-card` does not admit `signer`
+/// (`market::features::CREDITS_CARD`). It runs right after the signature, before the provider, the pack or the order
+/// is read, so a paused node answers the same 403 whatever else it lacks.
+pub(crate) fn require_card(state: &SharedState, signer: &Signer) -> Result<(), ApiError> {
+    use crate::market::features::CardAccess;
+    match state.card_purchases().admits(signer.as_str()) {
+        CardAccess::Open => Ok(()),
+        CardAccess::Paused => Err(ApiError::CardPurchasesClosed { not_allowed: false }),
+        CardAccess::NotAllowed => Err(ApiError::CardPurchasesClosed { not_allowed: true }),
+    }
+}
+
 static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn random_32_hex() -> String {

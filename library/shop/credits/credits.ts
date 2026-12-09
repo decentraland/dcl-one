@@ -39,14 +39,50 @@ export type HeldCredits = {
   purchases: { credits: number; releasesAtSeconds: number | null; contractAddress: string | null; itemId: string | null }[];
 };
 
-export type UsdBalance = { balanceCents: UsdCents; credits: number; held?: HeldCredits };
+/**
+ * Whether the signer may buy Credits by card now, as the node answers it (`dapps-shop-credits-card`, read by the node,
+ * never from the flags file here): only `open` offers a pack purchase. `paused` is the switch off; `not-allowed` is on for
+ * other wallets.
+ */
+export type CardPurchases = "open" | "paused" | "not-allowed";
+
+/**
+ * `balanceCents`, `credits` and `held` are the `usd` block; `cardPurchases` is the read's own field, absent from a node
+ * that has no card switch, where card purchases stay as they were (open).
+ */
+export type UsdBalance = { balanceCents: UsdCents; credits: number; held?: HeldCredits; cardPurchases?: CardPurchases };
 
 export type UserCreditsResponse = {
   credits: ServerCredit[];
   totalCredits: number;
   totals: { expiring: number; nonExpiring: number };
   usd?: UsdBalance;
+  cardPurchases: CardPurchases;
 };
+
+/** The node's `cardPurchases`: absent is a node without the switch (open); a value this page does not know closes it. */
+export function decodeCardPurchases(v: unknown): CardPurchases {
+  if (v === undefined || v === "open") return "open";
+  return v === "not-allowed" ? "not-allowed" : "paused";
+}
+
+/** What a page says where it would offer a pack while the card is closed to the wallet. */
+export const CARD_CLOSED: Record<Exclude<CardPurchases, "open">, string> = {
+  paused: "Buying Credits by card is paused for now. The Credits you have still work everywhere in the Shop.",
+  "not-allowed": "Buying Credits by card isn't open to this account yet. The Credits you have still work everywhere in the Shop.",
+};
+
+/** A pack order the node refused by its card switch (403 `CARD_PURCHASES_*`), as the state it stands for; else null. */
+export function cardRefusal(e: unknown): Exclude<CardPurchases, "open"> | null {
+  const code = (e as { code?: unknown } | null)?.code;
+  if (code === "CARD_PURCHASES_PAUSED") return "paused";
+  return code === "CARD_PURCHASES_NOT_ALLOWED" ? "not-allowed" : null;
+}
+
+/** Whether a pack may be offered for this balance's wallet: unknown until its read lands, then `open` only. */
+export function cardPurchasesOf(balance: UsdBalance | undefined): CardPurchases | undefined {
+  return balance ? (balance.cardPurchases ?? "open") : undefined;
+}
 
 type Json = Record<string, unknown>;
 
@@ -104,6 +140,7 @@ export function decodeUserCredits(v: unknown): UserCreditsResponse {
     totalCredits: num(r.totalCredits),
     totals: { expiring: num(totals.expiring), nonExpiring: num(totals.nonExpiring) },
     ...(r.usd !== undefined ? { usd: decodeUsdBalance(r.usd) } : {}),
+    cardPurchases: decodeCardPurchases(r.cardPurchases),
   };
 }
 
@@ -112,10 +149,10 @@ export async function getUserCredits(address: string, client: ShopClient, signal
   return decodeUserCredits(await client.credits.balance<unknown>(address, { signal }));
 }
 
-/** The spendable USD balance; zero when the feature is off or nothing was bought yet. */
+/** The spendable USD balance (zero when the feature is off or nothing was bought yet), with the wallet's `cardPurchases`. */
 export async function getUsdBalance(address: string, client: ShopClient, signal?: AbortSignal): Promise<UsdBalance> {
-  const { usd } = await getUserCredits(address, client, signal);
-  return usd ?? { balanceCents: ZERO_CENTS, credits: 0 };
+  const { usd, cardPurchases } = await getUserCredits(address, client, signal);
+  return { ...(usd ?? { balanceCents: ZERO_CENTS, credits: 0 }), cardPurchases };
 }
 
 /** One checkout line: what is bought and what it is quoted at. The credit that pays for it is shared. */

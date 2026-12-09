@@ -95,6 +95,38 @@ describe("the credits page", () => {
     expect(onSignIn).toHaveBeenCalled();
   });
 
+  it("the node's card switch closed to the buyer: a note says so in place of the packs, and nothing is ordered", async () => {
+    for (const [card, wording] of [
+      ["paused", /paused for now/],
+      ["not-allowed", /isn't open to this account yet/],
+    ] as const) {
+      const { demo, unmount } = renderCredits({ cardPurchases: card });
+      const note = await screen.findByTestId("credits-card-closed");
+      expect(note).toHaveAttribute("data-card", card);
+      expect(note).toHaveTextContent(wording);
+      expect(screen.queryAllByTestId("pack")).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
+      unmount();
+    }
+  });
+
+  it("the switch open to the buyer, or a node without one: the packs, held as skeletons until the read lands", async () => {
+    for (const card of ["open", undefined] as const) {
+      const { unmount } = renderCredits(card ? { cardPurchases: card } : {});
+      expect(screen.queryAllByTestId("pack")).toHaveLength(0);
+      expect((await screen.findAllByTestId("pack")).length).toBeGreaterThan(0);
+      expect(screen.queryByTestId("credits-card-closed")).toBeNull();
+      unmount();
+    }
+  });
+
+  it("a pack order the switch refuses (closed since the page read it) names the switch, not a failure", async () => {
+    const refused = { status: 403, body: { ok: false, message: "card purchases are paused", code: "CARD_PURCHASES_PAUSED" } };
+    renderCredits({ handlers: { createPackOrder: () => refused } });
+    await act(async () => fireEvent.click((await screen.findAllByTestId("pack"))[1]!));
+    expect(await screen.findByText(/paused for now/)).toBeInTheDocument();
+  });
+
   it("choosing a pack sends the buyer to the hosted checkout", async () => {
     const { openExternal, demo } = renderCredits();
     const pack = (await screen.findAllByTestId("pack"))[1]!;

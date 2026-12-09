@@ -22,7 +22,9 @@ import {
 } from "react";
 
 import loaderLogo from "../../credits/assets/loader-logo.svg?url";
-import { useCreditPacks } from "../../credits/hooks";
+import { useBalance, useCreditPacks } from "../../credits/hooks";
+import { CARD_CLOSED, cardPurchasesOf, cardRefusal } from "@shop/credits/credits";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
 import { createPackCheckout } from "@dcl/one-ui/apps/shop/credits/payments";
@@ -297,6 +299,13 @@ export function NoFundsBody(props: {
     };
   }, []);
   const iap = isIapMode();
+  // The node's card switch for the buyer (`cardPurchases` on its balance read): closed, the packs and Buy give way to a
+  // line saying so, as in the app. A balance that can't be read leaves the node's own refusal to say so.
+  const { account } = useShopWallet();
+  const balance = useBalance(account);
+  const card = !account || balance.isError ? "open" : cardPurchasesOf(balance.data);
+  const closed = card === "paused" || card === "not-allowed" ? card : null;
+  const noPacks = iap || closed != null;
 
   async function buy() {
     if (!selected || props.checking) return;
@@ -321,7 +330,8 @@ export function NoFundsBody(props: {
         setBusy(false);
         return;
       }
-      setError(friendlyError(e, TEXT.packsFailed));
+      const refused = cardRefusal(e);
+      setError(refused ? CARD_CLOSED[refused] : friendlyError(e, TEXT.packsFailed));
       setBusy(false);
     }
   }
@@ -338,6 +348,13 @@ export function NoFundsBody(props: {
               {props.learnMoreBelow ? <br /> : " "}
               {TEXT.inApp}
             </>
+          ) : closed ? (
+            <>
+              {props.learnMoreBelow ? <br /> : " "}
+              <span data-testid={`${props.testId}-card-closed`} data-card={closed}>
+                {CARD_CLOSED[closed]}
+              </span>
+            </>
           ) : (
             <>
               {props.learnMoreBelow ? <br /> : " "}
@@ -349,7 +366,7 @@ export function NoFundsBody(props: {
         </p>
       </div>
       {props.items}
-      {iap ? null : (
+      {noPacks ? null : (
         <>
           <div className={styles.packs} data-testid="credit-packs">
             {offer.packs.map((p) => (
@@ -388,7 +405,7 @@ export function NoFundsBody(props: {
         <DialogButton variant="outline" onClick={props.onCancel}>
           {TEXT.cancel}
         </DialogButton>
-        {iap ? null : (
+        {noPacks ? null : (
           <DialogButton variant="gradient" onClick={() => void buy()} disabled={busy || !selected || !!props.checking} data-testid={`${props.testId}-topup`}>
             {TEXT.buy}
           </DialogButton>

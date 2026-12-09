@@ -505,6 +505,34 @@ describe("the NAME buy dialog", () => {
     expect(within(dialog).getByText("Nacho.dcl.eth")).toBeInTheDocument();
   });
 
+  it("no rail can pay and the node's card switch is closed to the buyer: the shortfall and why, and no BUY CREDITS", async () => {
+    for (const [card, wording] of [
+      ["paused", "Buying Credits by card is paused for now."],
+      ["not-allowed", "Buying Credits by card isn't open to this account yet."],
+    ] as const) {
+      const read = { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: 1_000, credits: 100 }, cardPurchases: card };
+      const { view } = setup({ session: "web3", balanceCents: 1_000, ethMana: 0n, extra: { "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": { body: read } } });
+      const dialog = await open();
+      expect(await within(dialog).findByText(/Insufficient Funds/)).toHaveTextContent("Insufficient Funds. You will need to buy 400 Credits to purchase this NAME.");
+      expect(await within(dialog).findByTestId("namebuy-card-closed")).toHaveTextContent(wording);
+      expect(within(dialog).queryByRole("button", { name: "Buy Credits" })).toBeNull();
+      expect(within(dialog).getByRole("button", { name: "Buy" })).toBeDisabled();
+      view.unmount();
+    }
+  });
+
+  it("a pack order the switch refuses (closed since the dialog read it) names the switch", async () => {
+    setup({
+      session: "web2",
+      balanceCents: 1_000,
+      extra: { "POST /shop-api/v1/pack-orders": { status: 403, body: { ok: false, message: "card purchases are not open to this wallet", code: "CARD_PURCHASES_NOT_ALLOWED" } } },
+    });
+    const dialog = await open();
+    await toPacks(dialog);
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Buy Credits" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Buying Credits by card isn't open to this account yet.");
+  });
+
   it("places the shortfall message, pack grid and checkout button in the same panel", async () => {
     setup({ session: "web3", balanceCents: 0, ethMana: 0n });
     const dialog = await open();
