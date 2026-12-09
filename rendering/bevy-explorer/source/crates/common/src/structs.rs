@@ -2820,9 +2820,14 @@ pub struct WorldHold;
 /// edges of the set (visuals::bounds), a landing keeps clear of them, a landing outside the set
 /// moves to its first parcel, and a teleport to another parcel, a scene's realm change and a
 /// scene's move or walk that would leave the set are refused (restricted_actions). Absent = no
-/// walls.
+/// walls. The set and its walls are worked out once, when it is made: a moving platform asks
+/// every frame whether it may carry the player.
 #[derive(Resource, Debug, Clone, PartialEq)]
-pub struct PlayerBounds(pub Vec<IVec2>);
+pub struct PlayerBounds {
+    parcels: Vec<IVec2>,
+    set: HashSet<IVec2>,
+    walls: Vec<(Vec3, Vec3)>,
+}
 
 impl PlayerBounds {
     /// From under the ground, so no slope runs beneath a wall, to far above anything a scene can
@@ -2835,9 +2840,24 @@ impl PlayerBounds {
     /// The answer to a request that would take the player off the set.
     pub const HELD: &'static str = "the player is held to its parcels";
 
+    pub fn new(parcels: Vec<IVec2>) -> Self {
+        let set: HashSet<IVec2> = parcels.iter().copied().collect();
+        let walls = Self::walls_of(&parcels, &set);
+        Self {
+            parcels,
+            set,
+            walls,
+        }
+    }
+
+    /// The parcels, in the order given.
+    pub fn parcels(&self) -> &[IVec2] {
+        &self.parcels
+    }
+
     /// Whether the parcel is one of the set.
     pub fn holds(&self, parcel: IVec2) -> bool {
-        self.0.contains(&parcel)
+        self.set.contains(&parcel)
     }
 
     /// Whether a body `radius` wide moving straight from `from` to `to`, on the ground plane, starts
@@ -2857,8 +2877,11 @@ impl PlayerBounds {
     /// The centre and half extents (bevy: x east, y up, z south) of one wall per parcel edge that
     /// no other parcel of the set shares. Parcel (x, y) spans x from 16x to 16(x + 1) and z from
     /// -16(y + 1) to -16y.
-    pub fn walls(&self) -> Vec<(Vec3, Vec3)> {
-        let set: HashSet<IVec2> = self.0.iter().copied().collect();
+    pub fn walls(&self) -> &[(Vec3, Vec3)] {
+        &self.walls
+    }
+
+    fn walls_of(parcels: &[IVec2], set: &HashSet<IVec2>) -> Vec<(Vec3, Vec3)> {
         let has = |p: IVec2| set.contains(&p);
         let mid_y = (Self::WALL_BOTTOM + Self::WALL_TOP) / 2.0;
         let half_y = (Self::WALL_TOP - Self::WALL_BOTTOM) / 2.0;
@@ -2866,7 +2889,7 @@ impl PlayerBounds {
         let half = size / 2.0;
         let thick = Self::WALL_HALF_THICKNESS;
         let mut out = Vec::new();
-        for &p in &self.0 {
+        for &p in parcels {
             let (west, east) = (p.x as f32 * size, (p.x + 1) as f32 * size);
             let (north, south) = (-(p.y + 1) as f32 * size, -p.y as f32 * size);
             if !has(p + IVec2::Y) {

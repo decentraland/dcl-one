@@ -920,6 +920,10 @@
           "kind": "regular"
         },
         {
+          "name": "googleTagEmbed.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "googleTagSignInReturn.test.ts",
           "kind": "regular"
         },
@@ -13862,7 +13866,7 @@
     },
     {
       "path": "library/explorer-core/shell/googleTag.ts",
-      "sha256": "4140451e05e4bd199030898f4f790ef0d82511a205d747906672ecbc88bf4db0"
+      "sha256": "4412f3121ee53f60aef6ccb7eb008dd26e7341fa39d91c22e0e8f1572109bfe2"
     },
     {
       "path": "library/explorer-core/shell/guestLogin.ts",
@@ -13951,6 +13955,10 @@
     {
       "path": "library/explorer-core/test/googleTag.test.ts",
       "sha256": "ce251bd79c22cf7ea9344030678460e6c86b61c3c03b81acd5122208dce38bde"
+    },
+    {
+      "path": "library/explorer-core/test/googleTagEmbed.test.ts",
+      "sha256": "e35cfaaa89746ab4cbec414877a70ccc69cb2390a3c9ca60de769b339f39d7bf"
     },
     {
       "path": "library/explorer-core/test/googleTagSignInReturn.test.ts",
@@ -23718,6 +23726,21 @@
     },
     {
       "from": "library/explorer-core/test/googleTag.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagEmbed.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagEmbed.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagEmbed.test.ts",
       "to": "library/explorer-core/shell/googleTag.ts",
       "kind": "test:runtime"
     },
@@ -84269,6 +84292,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/googleTag.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/googleTagEmbed.test.ts",
       "kind": "type"
     },
     {

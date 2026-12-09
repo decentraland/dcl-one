@@ -20,7 +20,7 @@ struct BoundWalls;
 
 fn spawn_walls(mut commands: Commands, bounds: Res<PlayerBounds>) {
     let mut colliders = SceneColliderData::default();
-    for (index, (centre, half_extents)) in bounds.walls().into_iter().enumerate() {
+    for (index, (centre, half_extents)) in bounds.walls().iter().copied().enumerate() {
         let id = ColliderId::new(
             SceneEntityId::ROOT,
             Some("bounds wall".to_owned()),
@@ -46,7 +46,7 @@ mod tests {
 
     #[test]
     fn one_parcel_is_closed_by_four_walls_on_its_edges() {
-        let walls = PlayerBounds(vec![IVec2::new(2, 3)]).walls();
+        let walls = PlayerBounds::new(vec![IVec2::new(2, 3)]).walls().to_vec();
         assert_eq!(walls.len(), 4);
         // parcel (2, 3): x from 32 to 48, z from -64 to -48
         let centres: Vec<(f32, f32)> = walls.iter().map(|(c, _)| (c.x, c.z)).collect();
@@ -65,7 +65,7 @@ mod tests {
     fn an_estate_is_walled_along_its_outline_and_open_inside() {
         // an L of three parcels: a perimeter of eight parcel edges
         let ell = [IVec2::new(0, 0), IVec2::new(0, 1), IVec2::new(1, 0)];
-        let walls = PlayerBounds(ell.to_vec()).walls();
+        let walls = PlayerBounds::new(ell.to_vec()).walls().to_vec();
         assert_eq!(walls.len(), 8);
         // no wall between (0, 0) and its neighbours in the set
         assert!(!walls.iter().any(|(c, _)| (c.x, c.z) == (8.0, -16.0)));
@@ -75,9 +75,10 @@ mod tests {
     #[test]
     fn the_walls_hold_the_avatar_at_any_height_a_scene_reaches() {
         let mut colliders = SceneColliderData::default();
-        for (index, (centre, half_extents)) in PlayerBounds(vec![IVec2::ZERO])
+        for (index, (centre, half_extents)) in PlayerBounds::new(vec![IVec2::ZERO])
             .walls()
-            .into_iter()
+            .iter()
+            .copied()
             .enumerate()
         {
             let id = ColliderId::new(SceneEntityId::ROOT, None, index as u32);
@@ -111,7 +112,7 @@ mod tests {
     #[test]
     fn a_move_across_an_estates_inner_corner_is_refused_both_ways() {
         // an L of (0,0), (1,0), (1,1) round the corner at x 16, z -16, with (0,1) left out
-        let ell = PlayerBounds(vec![IVec2::ZERO, IVec2::X, IVec2::ONE]);
+        let ell = PlayerBounds::new(vec![IVec2::ZERO, IVec2::X, IVec2::ONE]);
         // from (0,0)'s middle to just past (1,1)'s: the line crosses (0,1) for a moment, between
         // any two points 0.1 m apart
         assert!(!ell.holds_path(at(8.0, -8.0), at(24.0, -24.02), RADIUS));
@@ -120,7 +121,7 @@ mod tests {
         // and back
         assert!(!ell.holds_path(at(24.0, -23.9), at(8.0, -8.0), RADIUS));
         // the other diagonal: an L of (1,0), (0,0), (0,1), with (1,1) left out
-        let mirrored = PlayerBounds(vec![IVec2::X, IVec2::ZERO, IVec2::Y]);
+        let mirrored = PlayerBounds::new(vec![IVec2::X, IVec2::ZERO, IVec2::Y]);
         assert!(!mirrored.holds_path(at(24.0, -8.0), at(8.0, -24.0), RADIUS));
         assert!(!mirrored.holds_path(at(8.0, -24.0), at(24.0, -8.0), RADIUS));
         // round the corner, leg by leg, over the edges the parcels share, which have no wall
@@ -134,7 +135,7 @@ mod tests {
     fn a_move_is_judged_the_same_far_from_the_origin() {
         // the L again, and the same L at parcel 30000,30000, where a world position rounds to 1/32 m
         for offset in [IVec2::ZERO, IVec2::splat(30_000)] {
-            let ell = PlayerBounds(
+            let ell = PlayerBounds::new(
                 [IVec2::ZERO, IVec2::X, IVec2::ONE]
                     .into_iter()
                     .map(|parcel| parcel + offset)
@@ -155,13 +156,13 @@ mod tests {
 
     #[test]
     fn a_move_keeps_the_body_clear_of_every_wall_on_the_way() {
-        let one = PlayerBounds(vec![IVec2::ZERO]);
+        let one = PlayerBounds::new(vec![IVec2::ZERO]);
         // along the south wall, close enough for the body to touch it, though both ends are clear
         assert!(one.holds_path(at(4.0, -8.0), at(12.0, -8.0), RADIUS));
         assert!(!one.holds_path(at(4.0, -0.5), at(12.0, -0.5), RADIUS));
         assert!(one.holds_path(at(4.0, -0.7), at(12.0, -0.7), RADIUS));
         // out through a wall and back onto the set
-        let apart = PlayerBounds(vec![IVec2::ZERO, IVec2::new(2, 0)]);
+        let apart = PlayerBounds::new(vec![IVec2::ZERO, IVec2::new(2, 0)]);
         assert!(!apart.holds_path(at(8.0, -8.0), at(40.0, -8.0), RADIUS));
         // standing still: whether the body fits there
         assert!(one.holds_path(at(8.0, -8.0), at(8.0, -8.0), RADIUS));
@@ -178,7 +179,9 @@ mod tests {
     fn the_outermost_parcels_get_their_walls() {
         // the furthest coordinate `--bounds` takes (system_api_types' BOUNDS_MAX_COORD)
         let max = i16::MAX as i32 - 1;
-        let corner = PlayerBounds(vec![IVec2::new(max, -max)]).walls();
+        let corner = PlayerBounds::new(vec![IVec2::new(max, -max)])
+            .walls()
+            .to_vec();
         assert_eq!(corner.len(), 4);
         let east = (max + 1) as f32 * PARCEL_SIZE;
         assert!(corner.iter().any(|(c, _)| c.x == east), "{corner:?}");
@@ -188,7 +191,7 @@ mod tests {
     #[test]
     fn walls_rise_from_the_options_parcels() {
         let mut app = App::new();
-        app.insert_resource(PlayerBounds(vec![
+        app.insert_resource(PlayerBounds::new(vec![
             IVec2::new(-37, -108),
             IVec2::new(-36, -108),
         ]))

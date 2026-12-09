@@ -1333,7 +1333,7 @@ mod tests {
 
     #[test]
     fn a_platform_does_not_carry_the_player_through_the_walls_of_a_bounded_run() {
-        let one = || Some(PlayerBounds(vec![IVec2::ZERO]));
+        let one = || Some(PlayerBounds::new(vec![IVec2::ZERO]));
         // 1 m inside parcel 0,0's south edge (z 0), carried 2 m south: through the wall, so not at all
         let start = Vec3::new(8.0, 0.0, -1.0);
         assert_eq!(carried(start, Vec3::Z * 2.0, one()), start);

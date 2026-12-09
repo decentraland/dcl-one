@@ -286,7 +286,7 @@ pub(crate) fn handle_out_of_world(
     // a run held to its parcels (`--bounds`) lands on them: a landing anywhere else (a `position`
     // outside them, a realm's spawn, a console teleport with a realm) moves to their first parcel
     if let Some(bounds) = bounds.as_deref() {
-        if let (false, Some(&first)) = (bounds.holds(parcel), bounds.0.first()) {
+        if let (false, Some(&first)) = (bounds.holds(parcel), bounds.parcels().first()) {
             debug!("{parcel} is outside the bounds, landing on {first}");
             t.translation = parcel_to_vec3(first).with_y(t.translation.y);
             parcel = first;
@@ -433,7 +433,9 @@ pub(crate) fn handle_out_of_world(
             // a run held to its parcels (`--bounds`) lands inside them, clear of their walls: a spawn
             // point outside them (a scene larger than the bounded LAND), or so near an edge that the
             // avatar would stand in a wall (and, inside it, walk out through it), gives way to the
-            // middle of the parcel landed on, which is one of them (above)
+            // middle of the parcel landed on, which is one of them (above); a named spawn point given
+            // way is not reported as used
+            let mut named_used = named.is_some();
             if let Some(bounds) = bounds.as_deref() {
                 let fits = bounds.holds_path(
                     best_position,
@@ -445,12 +447,13 @@ pub(crate) fn handle_out_of_world(
                     inside.y = ground_height(maybe_collider_data.as_deref_mut(), inside);
                     debug!("{best_position} is outside the bounds, landing at {inside}");
                     best_position = inside;
+                    named_used = false;
                 }
             }
 
             debug!("chose {best_position}");
             t.translation = best_position;
-            end_landing(&mut commands, player, out_of_world, named.is_some());
+            end_landing(&mut commands, player, out_of_world, named_used);
             let outcome = if context.broken() {
                 ReturnedToWorld::SceneBroken
             } else {
@@ -743,7 +746,7 @@ mod tests {
         let a_and_b = [IVec2::ZERO, IVec2::X];
         let (mut world, player) =
             landing_on(IVec2::X, &a_and_b, None, Some((None, two_spawn_points())));
-        world.insert_resource(PlayerBounds(vec![IVec2::X]));
+        world.insert_resource(PlayerBounds::new(vec![IVec2::X]));
 
         world.run_system_once(handle_out_of_world).unwrap();
 
@@ -767,7 +770,7 @@ mod tests {
             None,
             Some((None, two_spawn_points())),
         );
-        world.insert_resource(PlayerBounds(vec![IVec2::X]));
+        world.insert_resource(PlayerBounds::new(vec![IVec2::X]));
 
         world.run_system_once(handle_out_of_world).unwrap();
 
@@ -789,7 +792,7 @@ mod tests {
                 None,
                 Some((None, two_spawn_points())),
             );
-            world.insert_resource(PlayerBounds(bounds.clone()));
+            world.insert_resource(PlayerBounds::new(bounds.clone()));
 
             world.run_system_once(handle_out_of_world).unwrap();
 
@@ -802,7 +805,7 @@ mod tests {
         // and a run asked for B whose spawn point is in A keeps it when A is in the bounds too
         let (mut world, player) =
             landing_on(IVec2::X, &a_and_b, None, Some((None, two_spawn_points())));
-        world.insert_resource(PlayerBounds(a_and_b.to_vec()));
+        world.insert_resource(PlayerBounds::new(a_and_b.to_vec()));
         world.run_system_once(handle_out_of_world).unwrap();
         assert_eq!(
             world.entity(player).get::<Transform>().unwrap().translation,
@@ -817,23 +820,56 @@ mod tests {
             { "name": "Spot", "default": true, "position": { "x": x, "y": 0, "z": z } },
         ]));
         let (mut world, player) = landing_on(parcel, bounds, None, Some((None, spawn)));
-        world.insert_resource(PlayerBounds(bounds.to_vec()));
+        world.insert_resource(PlayerBounds::new(bounds.to_vec()));
         world.run_system_once(handle_out_of_world).unwrap();
         world.entity(player).get::<Transform>().unwrap().translation
+    }
+
+    #[test]
+    fn a_named_spawn_point_the_bounds_give_way_is_not_reported_as_used() {
+        // "Edge" stands 0.125 m in from parcel 0,0's west edge, in the west wall
+        let spawn = spawn_points(serde_json::json!([
+            { "name": "Lobby", "default": true, "position": { "x": 8, "y": 0, "z": 8 } },
+            { "name": "Edge", "position": { "x": 0.125, "y": 0, "z": 8 } },
+        ]));
+        let (mut world, player) = landing_on(
+            IVec2::ZERO,
+            &[IVec2::ZERO],
+            Some("Edge"),
+            Some((None, spawn.clone())),
+        );
+        world.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
+        world.run_system_once(handle_out_of_world).unwrap();
+        assert_eq!(
+            world.entity(player).get::<Transform>().unwrap().translation,
+            Vec3::new(8.0, 0.0, -8.0)
+        );
+        assert_eq!(last_named(&world, player), Some(("Edge", false)));
+
+        // one clear of the walls is used, and reported so
+        let (mut world, player) = landing_on(
+            IVec2::ZERO,
+            &[IVec2::ZERO],
+            Some("Lobby"),
+            Some((None, spawn)),
+        );
+        world.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
+        world.run_system_once(handle_out_of_world).unwrap();
+        assert_eq!(last_named(&world, player), Some(("Lobby", true)));
     }
 
     #[test]
     fn a_bounded_run_does_not_land_the_avatar_in_a_wall() {
         // a spawn point 0.125 m in from parcel 0,0's west edge: the avatar would stand in the
         // west wall, which reaches x = 0.25, and walk out through it
-        let bounds = PlayerBounds(vec![IVec2::ZERO]);
+        let bounds = PlayerBounds::new(vec![IVec2::ZERO]);
         let spot = Vec3::new(0.125, 0.0, -8.0);
         assert!(!bounds.holds_path(spot, spot, PLAYER_COLLIDER_RADIUS));
-        let landed = bounded_landing(IVec2::ZERO, &bounds.0, 0.125, 8.0);
+        let landed = bounded_landing(IVec2::ZERO, bounds.parcels(), 0.125, 8.0);
         assert_eq!(landed, Vec3::new(8.0, 0.0, -8.0));
         // and its first step out, west, meets the wall before the edge
         let mut walls = SceneColliderData::default();
-        for (index, (centre, half_extents)) in bounds.walls().into_iter().enumerate() {
+        for (index, (centre, half_extents)) in bounds.walls().iter().copied().enumerate() {
             let id = ColliderId::new(SceneEntityId::ROOT, None, index as u32);
             walls.set_wall(&id, centre, half_extents, Quat::IDENTITY);
         }
@@ -1270,7 +1306,7 @@ mod tests {
     #[test]
     fn a_bounded_run_refuses_a_teleport_off_its_parcels() {
         let (mut app, player) = teleports();
-        app.insert_resource(PlayerBounds(vec![IVec2::ZERO, IVec2::X]));
+        app.insert_resource(PlayerBounds::new(vec![IVec2::ZERO, IVec2::X]));
 
         // the console's, the map's or a deep link's, and a scene's, the HUD's included
         let mut answers = vec![engine_teleport(&mut app, IVec2::new(5, 5), None)];
@@ -1304,7 +1340,7 @@ mod tests {
     #[test]
     fn a_bounded_run_refuses_a_scenes_realm_change_but_not_the_huds_or_the_engines() {
         let (mut app, _) = teleports();
-        app.insert_resource(PlayerBounds(vec![IVec2::ZERO]));
+        app.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
 
         let mut answer =
             scene_teleport_to(&mut app, false, IVec2::ZERO, Some("mana.dcl.eth"), None);
@@ -1328,7 +1364,7 @@ mod tests {
     fn a_bounded_run_refuses_a_scenes_change_realm_but_not_the_huds() {
         let (mut app, _) = teleports();
         app.add_systems(Update, crate::change_realm);
-        app.insert_resource(PlayerBounds(vec![IVec2::ZERO]));
+        app.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
         let change_realm = |app: &mut App, super_user| {
             let scene = running_scene(app, super_user);
             let (response, answer) = RpcResultSender::channel();

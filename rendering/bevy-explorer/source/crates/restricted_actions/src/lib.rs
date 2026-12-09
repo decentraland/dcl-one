@@ -258,6 +258,37 @@ fn cancel_active_move(
     commands.entity(entity).remove::<ActivePlayerMove>();
 }
 
+/// The world point a scene's move or walk asks for: its target, in the scene's own coordinates,
+/// over the scene's base parcel, and never under the ground.
+fn scene_move_target(pending: &PendingPlayerMove, base: IVec2) -> Vec3 {
+    let base_offset = (base * IVec2::new(1, -1)).as_vec2().extend(0.0).xzy() * PARCEL_SIZE;
+    let raw_target = match pending {
+        PendingPlayerMove::Move { target, .. } | PendingPlayerMove::Walk { target, .. } => *target,
+    };
+    let target = raw_target + base_offset;
+    target.with_y(target.y.max(0.0))
+}
+
+/// Whether a run held to its parcels (`--bounds`) lets a scene's move or walk from `from` to
+/// `target`, so a scene larger than them cannot move the player off them: a move lands clear of
+/// the walls, a timed one (avatar physics off) stays clear of them all the way, and a walk heads
+/// for a point clear of them.
+fn bounds_allow(
+    bounds: &PlayerBounds,
+    pending: &PendingPlayerMove,
+    from: Vec3,
+    target: Vec3,
+) -> bool {
+    match pending {
+        PendingPlayerMove::Move { duration: None, .. } => {
+            bounds.holds_path(target, target, PLAYER_COLLIDER_RADIUS)
+        }
+        PendingPlayerMove::Move { .. } => bounds.holds_path(from, target, PLAYER_COLLIDER_RADIUS),
+        // a target the body cannot stand at (in the wall band) would never be reached
+        PendingPlayerMove::Walk { .. } => bounds.holds_path(target, target, PLAYER_COLLIDER_RADIUS),
+    }
+}
+
 pub fn handle_player_move_requests(
     mut commands: Commands,
     mut events: EventReader<RpcCallEvent>,
@@ -347,6 +378,24 @@ pub fn handle_player_move_requests(
                     pending.send_fail();
                     continue;
                 }
+                // a move off the bounds is refused before the player is asked to allow it, as a
+                // teleport or a realm change is; the check runs again once allowed (below), since
+                // the player may have moved while the question was open
+                if let (Some(bounds), Ok(scene)) = (bounds.as_deref(), scenes.get(scene_ent)) {
+                    let target = scene_move_target(&pending, scene.base);
+                    let from = player
+                        .get(player_entity)
+                        .map(|(_, transform, _, _)| transform.translation)
+                        .unwrap_or(target);
+                    if !bounds_allow(bounds, &pending, from, target) {
+                        warn!(
+                            "player move request from {scene_ent:?}: {}",
+                            PlayerBounds::HELD
+                        );
+                        pending.send_fail();
+                        continue;
+                    }
+                }
                 perms.check(PermissionType::MovePlayer, scene_ent, pending, None, false);
             }
         }
@@ -361,17 +410,9 @@ pub fn handle_player_move_requests(
             continue;
         };
 
-        let base_offset =
-            (scene.base * IVec2::new(1, -1)).as_vec2().extend(0.0).xzy() * PARCEL_SIZE;
-
         // Compute world-space target and validate bounds before doing anything else.
         // An invalid request must not cancel the currently active move.
-        let raw_target = match &pending {
-            PendingPlayerMove::Move { target, .. } | PendingPlayerMove::Walk { target, .. } => {
-                *target
-            }
-        };
-        let world_target = (raw_target + base_offset).with_y((raw_target + base_offset).y.max(0.0));
+        let world_target = scene_move_target(&pending, scene.base);
 
         if !containing_scene
             .get_position(world_target)
@@ -382,27 +423,12 @@ pub fn handle_player_move_requests(
             continue;
         }
 
-        // a run held to its parcels (`--bounds`) keeps a scene larger than them from moving the
-        // player off them: a move lands clear of the walls, a timed one (avatar physics off)
-        // stays clear of them all the way, and a walk heads for a point clear of them
         if let Some(bounds) = bounds.as_deref() {
             let from = player
                 .get(player_entity)
                 .map(|(_, transform, _, _)| transform.translation)
                 .unwrap_or(world_target);
-            let held = match &pending {
-                PendingPlayerMove::Move { duration: None, .. } => {
-                    bounds.holds_path(world_target, world_target, PLAYER_COLLIDER_RADIUS)
-                }
-                PendingPlayerMove::Move { .. } => {
-                    bounds.holds_path(from, world_target, PLAYER_COLLIDER_RADIUS)
-                }
-                // a target the body cannot stand at (in the wall band) would never be reached
-                PendingPlayerMove::Walk { .. } => {
-                    bounds.holds_path(world_target, world_target, PLAYER_COLLIDER_RADIUS)
-                }
-            };
-            if !held {
+            if !bounds_allow(bounds, &pending, from, world_target) {
                 warn!(
                     "player move request from {scene_entity:?}: {}",
                     PlayerBounds::HELD
@@ -3768,7 +3794,7 @@ mod player_move_tests {
 
     use bevy::platform::collections::HashSet;
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
-    use common::structs::{AppConfig, PermissionUsed, PrimaryPlayerRes};
+    use common::structs::{AppConfig, PermissionUsed, PermissionValue, PrimaryPlayerRes};
     use common::structs::{StartupScene, StartupScenes};
     use dcl_component::transform_and_parent::DclTranslation;
     use dcl_types::SceneId;
@@ -3929,7 +3955,7 @@ mod player_move_tests {
                 flagged: false,
             }],
         });
-        app.insert_resource(PlayerBounds(bounds.to_vec()));
+        app.insert_resource(PlayerBounds::new(bounds.to_vec()));
         let middle = Vec3::new(8.0, 0.0, -8.0);
         *app.world_mut().get_mut::<Transform>(player).unwrap() =
             Transform::from_translation(middle);
@@ -4024,6 +4050,30 @@ mod player_move_tests {
             Some(true)
         );
         assert_eq!(position(&app), Vec3::new(40.0, 0.0, -8.0));
+    }
+
+    #[test]
+    fn a_move_off_the_bounds_is_refused_before_the_player_is_asked_to_allow_it() {
+        let (mut app, _player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
+        // a scene, not a system one, whose moves the player is asked about
+        app.insert_resource(StartupScenes { scenes: vec![] });
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .default_permissions
+            .insert(PermissionType::MovePlayer, PermissionValue::Ask);
+        let asked = |app: &App| app.world().resource::<PermissionManager>().pending.len();
+
+        // onto 1,0: refused at once, and nothing is asked
+        assert_eq!(
+            scene_move(&mut app, scene, [24.0, 0.0, 8.0], None),
+            Some(false)
+        );
+        assert_eq!(scene_walk(&mut app, scene, [24.0, 0.0, 8.0]), Some(false));
+        assert_eq!(asked(&app), 0);
+
+        // within 0,0: the player is asked
+        assert_eq!(scene_move(&mut app, scene, [4.0, 0.0, 4.0], None), None);
+        assert_eq!(asked(&app), 1);
     }
 }
 

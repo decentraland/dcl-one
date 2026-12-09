@@ -149,7 +149,7 @@ pub fn apply_client(
     if let Some(value) = bounds {
         match system_api_types::launch_options::parse_bounds(value) {
             Ok(parcels) => {
-                app.insert_resource(PlayerBounds(
+                app.insert_resource(PlayerBounds::new(
                     parcels.into_iter().map(|[x, y]| IVec2::new(x, y)).collect(),
                 ));
             }

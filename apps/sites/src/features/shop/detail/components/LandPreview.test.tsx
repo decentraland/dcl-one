@@ -230,4 +230,53 @@ describe("Scene View", () => {
     await renderWith(SCENE);
     expect(await screen.findByRole("radiogroup", { name: "View" })).toBeInTheDocument();
   });
+
+  it("offers Scene View without a usable GPU where /play's bypass cookie lets it boot anyway", async () => {
+    screenIs(false);
+    const requestAdapter = gpuIs("no adapter");
+    document.cookie = "bypass_browser_check=1; path=/";
+    restore.push(() => (document.cookie = "bypass_browser_check=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT"));
+    await renderWith(SCENE);
+    expect(await screen.findByRole("radiogroup", { name: "View" })).toBeInTheDocument();
+    // as /play does, the cookie skips the GPU probe
+    expect(requestAdapter).not.toHaveBeenCalled();
+  });
+
+  it("goes back to the map when the window narrows to a phone's while the Explorer is shown", async () => {
+    browserIs(CHROME);
+    let narrow = false;
+    let changed: (() => void) | undefined;
+    stub(window, "matchMedia", (query: string) => ({
+      get matches() {
+        return narrow && query.includes("max-width: 600px");
+      },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => (changed = listener),
+      removeEventListener: vi.fn(),
+    }));
+    await renderWith(SCENE);
+    fireEvent.click(await screen.findByRole("radio", { name: "Scene View" }));
+    expect(screen.getByTestId("land-scene")).toBeInTheDocument();
+
+    narrow = true;
+    act(() => changed?.());
+    expect(screen.queryByTestId("land-scene")).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "View" })).toBeNull();
+    expect(screen.getByTestId("land-atlas")).toBeInTheDocument();
+  });
+
+  it("opens the map again when the link changes as the account loads, as for another LAND, since the frame would reload anyway", async () => {
+    screenIs(false);
+    const { rerender } = await renderWith(SCENE);
+    fireEvent.click(await screen.findByRole("radio", { name: "Scene View" }));
+    expect(screen.getByTestId("land-scene")).toHaveAttribute("src", SCENE);
+
+    // the visitor turns out to be signed in: the link drops guest=1
+    const signedIn = "/play/?hud=0&position=12,-4&bounds=12,-4";
+    await act(async () => rerender(preview(signedIn)));
+    expect(screen.queryByTestId("land-scene")).toBeNull();
+    expect(screen.getByRole("radio", { name: "Map View" })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByRole("radio", { name: "Scene View" }));
+    expect(screen.getByTestId("land-scene")).toHaveAttribute("src", signedIn);
+  });
 });
