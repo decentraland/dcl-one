@@ -333,9 +333,12 @@ across workers:
   (upstream #21837). `Mesh::generate_skinned_mesh_bounds` stores one box per joint, and
   `update_skinned_mesh_bounds` (`bevy_render::view::visibility`, after `calculate_bounds`)
   rebuilds the entity's `Aabb` from the joints' transforms each frame. The glTF loader adds
-  neither: the explorer marks the meshes it wants (an emote's prop). Morph targets are not
-  covered. Generate the boxes while the mesh still has its vertices: `Mesh::attribute` panics
-  on a mesh kept for the render world alone.
+  neither: the explorer marks the meshes it wants (an avatar's body, wearables and ghost, an
+  emote's prop). Morph targets are not covered, and a mesh with a joint that no longer exists
+  keeps the box it had. A marked mesh's `Aabb` changes every frame, so a system that reacts
+  to `Changed<Aabb>` runs for it every frame: leave marked meshes out of one that does work
+  (`update_bias` in `scene_runner` does). Generate the boxes while the mesh still has its
+  vertices: `Mesh::attribute` panics on a mesh kept for the render world alone.
 - A web window with `fit_canvas_to_parent` takes its canvas's size when it is created
   (`bevy_winit` `create_windows`): winit's first resize arrives before the window is registered
   and is dropped, and an app-side resize would be written back as a fixed CSS size, so the canvas

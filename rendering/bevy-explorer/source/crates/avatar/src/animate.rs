@@ -3516,10 +3516,9 @@ mod prop_tests {
     fn a_skinned_prop_mesh_is_culled_by_its_joints() {
         use bevy::{
             ecs::system::RunSystemOnce,
-            render::{
-                mesh::{skinning::SkinnedMeshInverseBindposes, VertexAttributeValues},
-                primitives::Aabb,
-                view::visibility::update_skinned_mesh_bounds,
+            render::mesh::{
+                skinning::{entity_aabb_from_skinned_mesh_bounds, SkinnedMeshInverseBindposes},
+                VertexAttributeValues,
             },
         };
 
@@ -3579,15 +3578,28 @@ mod prop_tests {
         world
             .entity_mut(joint)
             .insert(Transform::from_xyz(0.0, 5.0, 0.0));
-        world.entity_mut(skinned).insert(Aabb::default());
         app.update();
-        app.world_mut()
-            .run_system_once(update_skinned_mesh_bounds)
+        let aabb = app
+            .world_mut()
+            .run_system_once(
+                move |meshes: Query<(&Mesh3d, &SkinnedMesh, &GlobalTransform)>,
+                      joints: Query<&GlobalTransform>,
+                      mesh_assets: Res<Assets<Mesh>>,
+                      inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>| {
+                    let (mesh, skin, transform) = meshes.get(skinned).unwrap();
+                    entity_aabb_from_skinned_mesh_bounds(
+                        &joints,
+                        mesh_assets.get(mesh).unwrap(),
+                        skin,
+                        inverse_bindposes.get(&skin.inverse_bindposes).unwrap(),
+                        Some(transform),
+                    )
+                    .unwrap()
+                },
+            )
             .unwrap();
-
-        let aabb = app.world().get::<Aabb>(skinned).unwrap();
-        assert!(Vec3::from(aabb.min()).abs_diff_eq(Vec3::new(0.0, 5.0, 0.0), 1e-4));
-        assert!(Vec3::from(aabb.max()).abs_diff_eq(Vec3::new(1.0, 6.0, 0.0), 1e-4));
+        assert!(Vec3::from(aabb.min).abs_diff_eq(Vec3::new(0.0, 5.0, 0.0), 1e-4));
+        assert!(Vec3::from(aabb.max).abs_diff_eq(Vec3::new(1.0, 6.0, 0.0), 1e-4));
     }
 
     #[test]

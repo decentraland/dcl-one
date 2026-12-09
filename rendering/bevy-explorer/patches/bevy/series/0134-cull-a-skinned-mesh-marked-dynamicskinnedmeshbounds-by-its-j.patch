@@ -833,7 +833,7 @@ index 6aeeb53ba480443515b10101a32d24cc71f06995..0c09dfd6e2ea05125fb86a396f61f6e4
  
 +/// Updates the [`Aabb`] of every skinned mesh entity with a [`DynamicSkinnedMeshBounds`]
 +/// component.
-+pub fn update_skinned_mesh_bounds(
++fn update_skinned_mesh_bounds(
 +    inverse_bindposes_assets: Res<Assets<SkinnedMeshInverseBindposes>>,
 +    mesh_assets: Res<Assets<Mesh>>,
 +    mut mesh_entities: Query<
