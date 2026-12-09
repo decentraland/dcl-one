@@ -871,7 +871,7 @@ fn refused_world_entry(
     let boot = boot.filter(|_| held);
     let link = boot.is_some();
     // stood down for an identity change: the boot world is asked again for the new one
-    if matches!(error, RealmChangeError::Refused(refusal) if refusal == world_access::SUPERSEDED) {
+    if error.is_superseded() {
         if let Some(boot) = boot {
             boot.asked = false;
         }
@@ -984,6 +984,11 @@ enum RealmChangeError {
 }
 
 impl RealmChangeError {
+    /// Stood down by a later change id, see `world_access::Superseded`.
+    fn is_superseded(&self) -> bool {
+        matches!(self, Self::Refused(refusal) if refusal == world_access::SUPERSEDED)
+    }
+
     fn into_message(self) -> String {
         match self {
             Self::Refused(message) | Self::NotInvited(message) | Self::Load(message) => message,
@@ -1040,7 +1045,10 @@ pub fn change_realm(
         // for the new one must not carry over to a later change. Only the latest request owns it.
         if change.id == latest {
             if let Err(error) = &result {
-                *target = RealmInitialLocation::None;
+                // a change stood down for another identity leaves the target to its retry
+                if !error.is_superseded() {
+                    *target = RealmInitialLocation::None;
+                }
                 if let Some(refusal) = refused_world_entry(
                     change.world.as_ref(),
                     error,
