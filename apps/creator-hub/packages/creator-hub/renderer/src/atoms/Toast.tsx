@@ -107,13 +107,16 @@ export function Toast({
       setHeld('away', !document.hasFocus());
       if (!inOwnFrame()) clearInterval(poll);
     };
+    const startWatchingFrame = () => {
+      clearInterval(poll);
+      poll = setInterval(watchFrame, 1000);
+    };
     const onAway = () => {
       clearTimeout(check);
       // The page knows where focus went only after the blur.
       check = setTimeout(() => {
         if (!inOwnFrame()) return setHeld('away', true);
-        clearInterval(poll);
-        poll = setInterval(watchFrame, 1000);
+        startWatchingFrame();
       }, 0);
     };
     const onBack = () => {
@@ -124,6 +127,10 @@ export function Toast({
     if (holdOnWindowBlur) {
       window.addEventListener('blur', onAway);
       window.addEventListener('focus', onBack);
+      // A toast that opens while focus is already in a frame, or while another app is active, sees
+      // no blur until the window has been active again.
+      if (inOwnFrame()) startWatchingFrame();
+      else if (!document.hasFocus()) setHeld('away', true);
     }
     return () => {
       clearTimeout(timer.current);

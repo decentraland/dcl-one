@@ -49,9 +49,9 @@ export function sanitizePreviewError(raw: string | undefined): string {
 export function createGenericNotification(
   severity: Severity,
   message: string,
-  opts?: Opts & { description?: string },
+  opts?: Opts & { description?: string; scene?: string },
 ): GenericNotification {
-  const { description, ...rest } = opts || {};
+  const { description, scene, ...rest } = opts || {};
   return {
     ...rest,
     id: rest?.requestId || getId('generic'),
@@ -59,5 +59,6 @@ export function createGenericNotification(
     severity,
     message,
     description,
+    ...(scene !== undefined && { scene }),
   };
 }

@@ -161,6 +161,115 @@ describe('Snackbar', () => {
   });
 });
 
+// A notice can open while focus is already in the editor frame, or while another app is active:
+// no blur comes after it opens.
+describe('Snackbar notice that opens while focus is in a frame of the page', () => {
+  let pageHasFocus: boolean;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    dismissed.mockClear();
+    const frame = document.createElement('iframe');
+    pageHasFocus = true;
+    vi.spyOn(document, 'activeElement', 'get').mockImplementation(() => frame);
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => pageHasFocus);
+    notifications.length = 0;
+    notifications.push({
+      id: 'saved',
+      type: 'generic',
+      severity: 'success',
+      message: 'Scene saved',
+      duration: 4_000,
+    });
+    render(<Snackbar />);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('should ask to close after its duration', () => {
+    wait(3_900);
+    expect(dismissed).not.toHaveBeenCalled();
+
+    wait(200);
+
+    expect(dismissed).toHaveBeenCalledWith('saved', 'timeout');
+  });
+
+  describe('and another app takes over', () => {
+    beforeEach(() => {
+      pageHasFocus = false;
+      wait(60_000);
+    });
+
+    it('should keep the notice', () => {
+      expect(dismissed).not.toHaveBeenCalled();
+      expect(screen.getByText('Scene saved')).toBeTruthy();
+    });
+
+    describe('and the page has focus again', () => {
+      beforeEach(() => {
+        pageHasFocus = true;
+        wait(1_000);
+      });
+
+      it('should ask to close after half of the duration', () => {
+        wait(1_900);
+        expect(dismissed).not.toHaveBeenCalled();
+
+        wait(200);
+
+        expect(dismissed).toHaveBeenCalledWith('saved', 'timeout');
+      });
+    });
+  });
+});
+
+describe('Snackbar notice that opens while another app is active', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    dismissed.mockClear();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    notifications.length = 0;
+    notifications.push({
+      id: 'saved',
+      type: 'generic',
+      severity: 'success',
+      message: 'Scene saved',
+      duration: 4_000,
+    });
+    render(<Snackbar />);
+    wait(60_000);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('should keep the notice', () => {
+    expect(dismissed).not.toHaveBeenCalled();
+    expect(screen.getByText('Scene saved')).toBeTruthy();
+  });
+
+  describe('and the window is active again', () => {
+    beforeEach(() => {
+      fireEvent.focus(window);
+    });
+
+    it('should ask to close after half of the duration', () => {
+      wait(1_900);
+      expect(dismissed).not.toHaveBeenCalled();
+
+      wait(200);
+
+      expect(dismissed).toHaveBeenCalledWith('saved', 'timeout');
+    });
+  });
+});
+
 describe('Snackbar notice that closes on its own', () => {
   beforeEach(() => {
     closed.mockClear();

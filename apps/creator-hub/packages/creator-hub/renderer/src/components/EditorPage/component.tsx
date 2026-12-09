@@ -286,6 +286,7 @@ export function EditorPage() {
           snackbarActions.pushSnackbar(
             createGenericNotification('warning', t('editor.realm_server_unavailable'), {
               requestId: `realm-server-unavailable:${path}`,
+              scene: path,
             }),
           ),
         );
@@ -298,7 +299,10 @@ export function EditorPage() {
               : t('editor.realm_restarted');
         dispatch(
           snackbarActions.pushSnackbar(
-            createGenericNotification('warning', message, { requestId: realmRestartId(path) }),
+            createGenericNotification('warning', message, {
+              requestId: realmRestartId(path),
+              scene: path,
+            }),
           ),
         );
         if (cause !== 'server') setBevyRealm(null);
@@ -421,6 +425,7 @@ export function EditorPage() {
         createGenericNotification('info', t('editor.bevy_unsupported_sdk'), {
           requestId: id,
           duration: 0,
+          scene: openedPath,
         }),
       ),
     );
@@ -715,7 +720,9 @@ export function EditorPage() {
     } catch (error: unknown) {
       dispatch(
         snackbarActions.pushSnackbar(
-          createGenericNotification('error', t('snackbar.generic.mobile_qr_failed')),
+          createGenericNotification('error', t('snackbar.generic.mobile_qr_failed'), {
+            scene: project.path,
+          }),
         ),
       );
     }
