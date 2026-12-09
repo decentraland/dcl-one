@@ -543,7 +543,7 @@ fn main() -> AppExit {
         wallet,
     );
     app.insert_resource(delegations);
-    if args.orchestrated || args.server_mode {
+    if args.server_mode {
         webgpu_build::run_schedules_in_order(&mut app, webgpu_build::InOrderSchedules::All);
     }
     if !args.server_mode {
