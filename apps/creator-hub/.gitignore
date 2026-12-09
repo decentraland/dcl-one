@@ -28,6 +28,7 @@ yarn-error.log*
 **/public/terrain-worker*
 **/public/bin
 **/public/bevy-engine
+**/bevy-engine.local
 **/public/bevy-agent
 packages/creator-hub/node-bin
 packages/creator-hub/devtools-frontend

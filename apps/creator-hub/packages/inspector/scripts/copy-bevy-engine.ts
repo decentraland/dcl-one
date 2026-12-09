@@ -57,6 +57,29 @@ fs.cpSync(sourceDir, destDir, {
   filter: src => !src.includes(`${PACKAGE}/node_modules`),
 });
 
+// A local engine build replaces the package's `engine/` files, for trying engine changes that
+// no published package has yet. Set BEVY_ENGINE_DIR, or write the path into the gitignored
+// `bevy-engine.local` beside package.json, to a built web engine folder holding `engine/boot.js`
+// (for this repo, `rendering/bevy-explorer/source/deploy/web` after `just wasm`). The package is
+// still copied first, for the files a local build does not make (the package root).
+const localFile = resolve(import.meta.dirname, '../bevy-engine.local');
+const localSetting =
+  process.env.BEVY_ENGINE_DIR?.trim() ||
+  (fs.existsSync(localFile) ? fs.readFileSync(localFile, 'utf8').trim() : '');
+if (localSetting) {
+  const localDir = resolve(import.meta.dirname, '..', localSetting);
+  if (!fs.existsSync(resolve(localDir, 'engine', 'boot.js'))) {
+    throw new Error(
+      `Local Bevy engine "${localDir}" has no engine/boot.js. Build it, or unset it.`,
+    );
+  }
+  fs.cpSync(resolve(localDir, 'engine'), resolve(destDir, 'engine'), {
+    recursive: true,
+    filter: src => !src.endsWith('.gitignore'),
+  });
+  console.warn(`Using the LOCAL Bevy engine from ${localDir}, not ${PACKAGE}.`);
+}
+
 // Add our host page. The engine boots into THIS document (same-origin) rather
 // than the package's CDN React HUD.
 const hostSrc = resolve(import.meta.dirname, 'bevy-engine-host');
