@@ -14,6 +14,7 @@ import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain
 import { fetchTransakOrder, fetchTransakWidgetUrl } from "@shop/checkout/lib/api";
 import {
   TRANSAK_FOLLOW_MS,
+  TRANSAK_MAX_BACKOFF_POLLS,
   isTransakAwaitingPayment,
   readTransakMessage,
   type TransakNetwork,
@@ -299,14 +300,16 @@ export default function BuyManaModal({
       orderId: following,
       until: startedAt(following) + followMs,
       pollMs,
-      // The buyer is watching this dialog: it always reads, and other tabs' notices hold off while it does. Its claim
-      // covers a read, and `keep` renews it over each wait, the longest backoff too: a tab closed on the dialog leaves
-      // the lease until that wait ends.
-      mayRead: () => claimManaFollow(account, following, "dialog", pollMs * 2),
+      // The buyer is watching this dialog: it always reads, and other tabs' notices hold off while it does. A read has
+      // no bound here and the node's can run near a minute when Transak is slow (a timed-out call retried, a token
+      // wait), so its claim holds for as long as the longest backoff: a notice taking over mid-read would announce the
+      // end this dialog then shows too. `keep` renews the lease over each wait; a tab closed on the dialog leaves it
+      // until then.
+      mayRead: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1)),
       keep: (holdMs) => claimManaFollow(account, following, "dialog", holdMs),
       // The buyer watches this dialog, so it acts on the end it read: it takes the lease back first, so a notice that
       // took a lapsed lease meanwhile finds it gone after its own read and leaves the end to this dialog.
-      holds: () => claimManaFollow(account, following, "dialog", pollMs * 2),
+      holds: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1)),
       hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null),
       onRead: (order, outcome) => {
         // A closed-on order (resumed from the notice) still awaiting payment: no purchase, as when the widget closes.

@@ -340,9 +340,14 @@ describe("BuyManaModal", () => {
       expect(JSON.parse(localStorage.getItem(manaFollowerKey(ACCOUNT)) ?? "null")?.tab).not.toBe("another-window");
     });
 
-    it("keeps other windows' notices off the order through a long backoff wait", async () => {
+    it("keeps other windows' notices off the order through a slow read and the longest backoff wait after it", async () => {
       const failure = { status: 503, body: { error: "Service Unavailable" } };
-      const { client, sent } = opened({ orders: [failure, failure, failure, { status: 200, body: nodeOrder({ id: "o-16", status: "COMPLETED", transactionHash: HASH }) }] });
+      let read = 0;
+      const { client, sent } = opened({
+        orders: [failure, failure, failure, failure, { status: 200, body: nodeOrder({ id: "o-16", status: "COMPLETED", transactionHash: HASH }) }],
+        // The fourth read takes 5 s.
+        gate: () => (++read === 4 ? new Promise<void>((resolve) => setTimeout(resolve, 5_000)) : Promise.resolve()),
+      });
       clients.signed = client;
       show({ pollMs: 1_000 });
       await openWidget();
@@ -350,22 +355,27 @@ describe("BuyManaModal", () => {
       await waitFor(() => expect(reads(sent, "o-16")).toHaveLength(1));
       await advance(2_000);
       await advance(4_000);
-      expect(reads(sent, "o-16")).toHaveLength(3);
-      // The third failure waits 8 polls, far past a claim's 2: the renewal as it scheduled that wait holds the lease.
-      await advance(4_000);
-      expect(claimManaFollow(ACCOUNT, "o-16", "notice", 1_000, { tab: "another-window" })).toBe(false);
+      await advance(8_000);
+      expect(reads(sent, "o-16")).toHaveLength(4);
+      // That read fails at 19 s and the next waits 12 polls, to 31 s. Its claim at 14 s held to 27 s: past that, only
+      // the renewal as it scheduled the wait keeps another window's notice off.
       await advance(5_000);
+      await advance(10_000);
+      expect(claimManaFollow(ACCOUNT, "o-16", "notice", 1_000, { tab: "another-window" })).toBe(false);
+      await advance(3_000);
       expect(await screen.findByRole("heading", { name: "You're all set!" })).toBeInTheDocument();
+      expect(reads(sent, "o-16")).toHaveLength(5);
     });
 
-    it("lets another window's notice take the order over once a read hangs past two polls", async () => {
+    it("keeps other windows' notices off through a read that hangs for as long as its longest backoff, and not past it", async () => {
       const { client, sent } = opened({ orders: [{ status: 200, body: nodeOrder({ id: "o-17", status: "PROCESSING" }) }], gate: () => new Promise<void>(() => undefined) });
       clients.signed = client;
       show({ pollMs: 1_000 });
       await openWidget();
       widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-17", status: "PROCESSING" });
       await waitFor(() => expect(reads(sent, "o-17")).toHaveLength(1));
-      await advance(1_000);
+      // 13 polls: the claim outlasts a node read slowed by Transak, so no notice announces an end this dialog shows too.
+      await advance(12_000);
       expect(claimManaFollow(ACCOUNT, "o-17", "notice", 1_000, { tab: "another-window" })).toBe(false);
       await advance(1_500);
       expect(claimManaFollow(ACCOUNT, "o-17", "notice", 1_000, { tab: "another-window" })).toBe(true);
