@@ -146,7 +146,7 @@ describe('in-world shop lands', () => {
     expect(Object.fromEntries(nfts.searchParams)).toMatchObject({ isLand: 'true', isOnSale: 'true', sortBy: 'recently_listed', first: '24', skip: '0' })
   })
 
-  it('searches the LAND on sale from the Shop\'s search, and has no Filters or Sort, which are the catalogue\'s', async () => {
+  it('searches the LAND on sale from the Shop\'s search, and has its own Filters but no Sort, which is the catalogue\'s', async () => {
     const f = serve({
       flags: MARKETPLACE_ON,
       pages: () => ({ data: [], total: 0 })
@@ -154,7 +154,7 @@ describe('in-world shop lands', () => {
     renderShop()
     await openLands()
     expect(await screen.findByText('No LAND on sale right now', {}, { timeout: 5000 })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Filters' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Sort by/ })).toBeNull()
     await userEvent.type(screen.getByPlaceholderText('Search LAND'), 'Genesis')
     // the LAND browse is asked again with the search, and the section stays Lands
@@ -164,6 +164,73 @@ describe('in-world shop lands', () => {
     })
     expect(screen.getByRole('tab', { name: 'Lands' })).toHaveAttribute('aria-selected', 'true')
     expect(await screen.findByText('No LAND on sale matches “genesis”')).toBeInTheDocument()
+  })
+
+  it('filters the LAND by the web browse\'s own filters, each change asking again from the first page', async () => {
+    const f = serve({ flags: MARKETPLACE_ON })
+    renderShop()
+    await openLands()
+    await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })
+    const lastAsk = (): URLSearchParams => {
+      const asks = f.mock.calls.map(([input]) => new URL(String(input instanceof Request ? input.url : input), location.href)).filter((u) => u.pathname.endsWith('/v1/nfts'))
+      return asks[asks.length - 1]!.searchParams
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const menu = screen.getByRole('dialog', { name: 'Filters' })
+    // the web browse's Land type and Status, not the catalogue's rarities
+    expect(within(menu).queryByText('Rarity')).toBeNull()
+    expect(within(menu).getByRole('radio', { name: 'On Sale' })).toHaveAttribute('aria-checked', 'true')
+
+    await userEvent.click(within(menu).getByRole('checkbox', { name: 'Estates' }))
+    await waitFor(() => expect(lastAsk().get('category')).toBe('estate'))
+    expect(lastAsk().get('isLand')).toBeNull()
+    expect(lastAsk().get('skip')).toBe('0')
+
+    await userEvent.click(within(menu).getByRole('checkbox', { name: 'Adjacent to road' }))
+    await waitFor(() => expect(lastAsk().get('adjacentToRoad')).toBe('true'))
+
+    await userEvent.click(within(menu).getByRole('checkbox', { name: 'Near a plaza' }))
+    await waitFor(() => expect(lastAsk().get('maxDistanceToPlaza')).toBe('10'))
+    expect(lastAsk().get('minDistanceToPlaza')).toBe('1')
+    expect(within(menu).getByRole('group', { name: 'Distance from a plaza (parcels)' })).toBeInTheDocument()
+
+    const min = within(menu).getByRole('textbox', { name: 'Minimum price' })
+    await userEvent.type(min, '1500{Enter}')
+    await waitFor(() => expect(lastAsk().get('minPrice')).not.toBeNull())
+
+    // For Rent prices per day; Not for Sale has no price at all, and asks for LAND with no open order
+    await userEvent.click(within(menu).getByRole('radio', { name: 'For Rent' }))
+    expect(within(menu).getByText('Price per day')).toBeInTheDocument()
+    await waitFor(() => expect(lastAsk().get('isOnRent')).toBe('true'))
+    await userEvent.click(within(menu).getByRole('radio', { name: 'Not for Sale' }))
+    expect(within(menu).queryByRole('textbox', { name: 'Minimum price' })).toBeNull()
+    await waitFor(() => expect(lastAsk().get('isOnSale')).toBe('false'))
+    expect(lastAsk().get('minPrice')).toBeNull()
+
+    // Parcels alone have no estate size to pick
+    expect(within(menu).getByText('Estate size (parcels)')).toBeInTheDocument()
+    await userEvent.click(within(menu).getByRole('checkbox', { name: 'Parcels' }))
+    expect(within(menu).queryByText('Estate size (parcels)')).toBeNull()
+    await waitFor(() => expect(lastAsk().get('category')).toBe('parcel'))
+  })
+
+  it('keeps a typed estate size range from inverting: a minimum past the maximum clears it', async () => {
+    const f = serve({ flags: MARKETPLACE_ON })
+    renderShop()
+    await openLands()
+    await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })
+    const lastAsk = (): URLSearchParams => {
+      const asks = f.mock.calls.map(([input]) => new URL(String(input instanceof Request ? input.url : input), location.href)).filter((u) => u.pathname.endsWith('/v1/nfts'))
+      return asks[asks.length - 1]!.searchParams
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const menu = screen.getByRole('dialog', { name: 'Filters' })
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Maximum estate size' }), '4{Enter}')
+    await waitFor(() => expect(lastAsk().get('maxEstateSize')).toBe('4'))
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Minimum estate size' }), '9{Enter}')
+    await waitFor(() => expect(lastAsk().get('minEstateSize')).toBe('9'))
+    expect(lastAsk().get('maxEstateSize')).toBeNull()
+    expect(within(menu).getByRole('textbox', { name: 'Maximum estate size' })).toHaveValue('')
   })
 
   it('keeps a section the player picks while a search typed in Lands is still on its way', async () => {

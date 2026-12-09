@@ -7638,6 +7638,10 @@
           "kind": "regular"
         },
         {
+          "name": "MarketFilterMenus.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "PriceTag.module.css",
           "kind": "regular"
         },

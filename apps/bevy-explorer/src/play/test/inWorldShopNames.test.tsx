@@ -429,6 +429,36 @@ describe('the in-world Shop’s Names', () => {
     expect(await screen.findByRole('button', { name: 'Mojito.dcl.eth' })).toBeInTheDocument()
   })
 
+  it('filters RESALE NAME by its MANA price and On Sale, each change asking again from the first page', async () => {
+    const f = serveTwoResalePages()
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    await userEvent.click(screen.getByRole('button', { name: '2' }))
+    await screen.findByRole('button', { name: 'Second0.dcl.eth' })
+    const last = (): URLSearchParams => resaleReads(f).at(-1)!.searchParams
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const menu = screen.getByRole('dialog', { name: 'Filters' })
+    expect(within(menu).getByRole('checkbox', { name: 'On Sale' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(menu).queryByText('Rarity')).toBeNull()
+
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Maximum price' }), '300{Enter}')
+    await waitFor(() => expect(last().get('maxPrice')).toBe('300'))
+    expect(last().get('skip')).toBe('0')
+    // a typed minimum past the maximum clears the maximum
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Minimum price' }), '500{Enter}')
+    await waitFor(() => expect(last().get('minPrice')).toBe('500'))
+    expect(last().get('maxPrice')).toBeNull()
+
+    // On Sale off lists the NAMEs not on sale too, once no price bound asks for live listings
+    await userEvent.clear(within(menu).getByRole('textbox', { name: 'Minimum price' }))
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Minimum price' }), '{Enter}')
+    await userEvent.click(within(menu).getByRole('checkbox', { name: 'On Sale' }))
+    await waitFor(() => expect(last().get('isOnSale')).toBeNull())
+    expect(last().get('minPrice')).toBeNull()
+  })
+
   it('keeps UNIQUE NAME when the player picks it while a search typed in RESALE NAME is still on its way', async () => {
     serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'Mojito', priceWei: '500000000000000000000' }] } })
     renderShop()

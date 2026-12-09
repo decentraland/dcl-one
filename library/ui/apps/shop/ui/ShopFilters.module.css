@@ -158,3 +158,10 @@
   border-color: var(--accent);
   background: var(--accent);
 }
+
+/* Near a plaza's slider title (the LAND popover): the options' own type, on its own line. */
+.distance {
+  color: var(--ink-on-light);
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+}
