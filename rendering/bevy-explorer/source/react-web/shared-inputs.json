@@ -18843,7 +18843,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSearch.module.css",
-      "sha256": "735bd0d1bd1aa320b5038a64ba912f1a9f310facf320544af8ff203ba5426dd3"
+      "sha256": "e10a11fe175ffb9317e14320a08c419985f670ebd485263734a86ccfbd619539"
     },
     {
       "path": "library/ui/apps/shop/ShopSearch.tsx",

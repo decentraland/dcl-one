@@ -7,7 +7,7 @@ import { waitForFixture } from './fixture-state.helpers'
 // states, measured in the fixture at Figma's 364px width.
 const browser = productionBrowser('test/consumer/shop-search.tsx')
 
-async function open(state: 'results' | 'history' | 'not-found', width = 1440) {
+async function open(state: 'results' | 'history' | 'not-found', width = 1440, query = '') {
   await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: false })
   await browser.session.send('Emulation.setDeviceMetricsOverride', {
     width,
@@ -15,7 +15,7 @@ async function open(state: 'results' | 'history' | 'not-found', width = 1440) {
     deviceScaleFactor: 1,
     mobile: false
   })
-  await browser.session.navigate(`${browser.origin}?state=${state}`)
+  await browser.session.navigate(`${browser.origin}?state=${state}${query}`)
   await waitForFixture(
     `Shop search ${state}`,
     () => browser.evaluate("Boolean(document.querySelector('[data-testid=search-panel]'))"),
@@ -28,6 +28,47 @@ async function open(state: 'results' | 'history' | 'not-found', width = 1440) {
   await browser.evaluate(
     'Promise.all(document.getAnimations().map((animation) => animation.finished)).then(() => null)'
   )
+}
+
+async function arrowDown() {
+  for (const type of ['keyDown', 'keyUp'] as const)
+    await browser.session.send('Input.dispatchKeyEvent', {
+      type,
+      key: 'ArrowDown',
+      code: 'ArrowDown',
+      windowsVirtualKeyCode: 40
+    })
+  await browser.evaluate('new Promise(resolve=>requestAnimationFrame(()=>resolve(null)))')
+}
+
+/** What a row draws: the option itself, or the ResultsAssetEntry an item or collection option holds. */
+const DRAWN = `(option) => (option.firstElementChild?.matches('[data-product]') ? option.firstElementChild : option)`
+
+/** The keyboard's row (the field's active descendant): its id, background and shadow, and how many rows draw the ring. */
+const KEYBOARD_ROW = `(() => {
+  const drawn = ${DRAWN}
+  const field = document.querySelector('[role=combobox]')
+  const option = document.getElementById(field.getAttribute('aria-activedescendant'))
+  const style = getComputedStyle(drawn(option))
+  // See all's divider is a 1px shadow of its own: count the 2px ring only.
+  const ringed = [...document.querySelectorAll('[role=option]')].filter((o) =>
+    getComputedStyle(drawn(o)).boxShadow.includes('0px 0px 0px 2px inset')
+  ).length
+  return [option.id, style.backgroundColor, style.boxShadow, ringed]
+})()`
+
+/** Moves the pointer onto the option `id` and reads what that row draws: its background and shadow. */
+async function hover(id: string) {
+  await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+  const [x, y] = await browser.evaluate<[number, number]>(`(() => {
+    const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect()
+    return [r.left + r.width / 2, r.top + r.height / 2]
+  })()`)
+  await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+  return browser.evaluate<[string, string]>(`(() => {
+    const style = getComputedStyle((${DRAWN})(document.getElementById(${JSON.stringify(id)})))
+    return [style.backgroundColor, style.boxShadow]
+  })()`)
 }
 
 describe('Shop search with only the shared foundations loaded', () => {
@@ -220,6 +261,67 @@ describe('Shop search with only the shared foundations loaded', () => {
         [36, 4, 6, 24, 36, 4, 8, 20, 'rgba(0, 0, 0, 0)']
       ]
     })
+  })
+
+  it("should ring the keyboard's row over bg/hover, for every kind of row, and leave the pointer's hover plain", async () => {
+    const hovered = 'rgba(255, 255, 255, 0.1)'
+    const ring = 'rgb(252, 252, 252) 0px 0px 0px 2px inset'
+    const seen: unknown[] = []
+    await open('results', 1440, '&keys')
+    await browser.evaluate("document.querySelector('[role=combobox]').focus()")
+    for (let i = 0; i < 5; i++) {
+      await arrowDown()
+      seen.push(await browser.evaluate(KEYBOARD_ROW))
+    }
+    // The keyboard is on See all: an entry and a facet under the pointer take bg/hover alone.
+    expect(await hover('item-0')).toEqual([hovered, 'none'])
+    expect(await hover('facet-0')).toEqual([hovered, 'none'])
+    await open('history', 1440, '&keys')
+    await browser.evaluate("document.querySelector('[role=combobox]').focus()")
+    for (let i = 0; i < 5; i++) {
+      await arrowDown()
+      seen.push(await browser.evaluate(KEYBOARD_ROW))
+    }
+    expect(await hover('recent-Volcano')).toEqual([hovered, 'none'])
+    expect(await hover('popular-Wings')).toEqual([hovered, 'none'])
+    expect(seen).toEqual(
+      [
+        'facet-0',
+        'item-0',
+        'col-0',
+        'creator-0',
+        'see-all',
+        'recent-Volcano',
+        'recent-Genesis City',
+        'recent-Wondermine',
+        'popular-Wings',
+        'popular-Halo'
+      ].map((id) => [id, hovered, ring, 1])
+    )
+  })
+
+  it("should outline the keyboard's row in the system highlight when colours are forced", async () => {
+    await open('results', 1440, '&keys')
+    await browser.evaluate("document.querySelector('[role=combobox]').focus()")
+    await browser.session.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'forced-colors', value: 'active' }]
+    })
+    try {
+      const outlines: unknown[] = []
+      for (let i = 0; i < 5; i++) {
+        await arrowDown()
+        outlines.push(
+          await browser.evaluate(`(() => {
+            const field = document.querySelector('[role=combobox]')
+            const style = getComputedStyle((${DRAWN})(document.getElementById(field.getAttribute('aria-activedescendant'))))
+            return [style.outlineStyle, style.outlineWidth, style.outlineOffset]
+          })()`)
+        )
+      }
+      expect(outlines).toEqual(Array.from({ length: 5 }, () => ['solid', '2px', '-2px']))
+    } finally {
+      await browser.session.send('Emulation.setEmulatedMedia', { features: [] })
+    }
   })
 
   it('should draw not-found as one centred line, 20px from the panel edges', async () => {
