@@ -5,7 +5,7 @@ import stg from './env/stg.json'
 
 export { Env } from './env'
 
-// A build is production unless its host or `VITE_CREATORS_ENV` says otherwise; the dev server uses the development services.
+// A build is production unless `VITE_CREATORS_ENV` says otherwise; the dev server uses the development services.
 const fallback =
   resolveEnv({ host: '', search: `?env=${import.meta.env.VITE_CREATORS_ENV ?? ''}` }, import.meta.env.DEV ? Env.DEVELOPMENT : Env.PRODUCTION)
 
@@ -15,7 +15,7 @@ const BY_ENV = {
   [Env.PRODUCTION]: prod
 }
 
-/** The page's environment: in the browser, the one its address names, or its node's network on a deployed host. */
+/** The page's environment: its node's network on a deployed host, else the one `?env=` names. */
 export const config = createEnvConfig(
   BY_ENV,
   typeof window === 'undefined'
