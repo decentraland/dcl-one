@@ -72,7 +72,7 @@ describe('BlogSearchForm', () => {
         })
 
         it('should highlight the typed query in the article option', () => {
-          expect(article.querySelector('mark')).toHaveTextContent('Dece')
+          expect(article.querySelector('strong')).toHaveTextContent('Dece')
         })
 
         it('should paint the hover state on the article the keyboard selects', async () => {

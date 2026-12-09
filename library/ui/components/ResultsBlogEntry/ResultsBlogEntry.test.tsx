@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fireEvent, render } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { textClasses } from '../../text-styles'
 import { highlightRuns } from './highlight'
 import { ResultsBlogEntry } from './ResultsBlogEntry'
 
@@ -19,16 +22,23 @@ describe('ResultsBlogEntry', () => {
       ))
     })
 
-    it('should highlight the matched word in the title', () => {
-      expect([...titleOf(container)!.querySelectorAll('mark')].map((m) => m.textContent)).toEqual([
-        'Decentraland'
-      ])
+    it('should draw the matched word of the title in body/md-strong and the rest unmarked', () => {
+      const strong = [...titleOf(container)!.querySelectorAll('strong')]
+      expect(strong.map((m) => m.textContent)).toEqual(['Decentraland'])
+      expect(strong[0]).toHaveClass(textClasses.bodyMdStrong)
+      expect(titleOf(container)!.childNodes).toHaveLength(2)
     })
 
-    it('should highlight the matched word in the summary', () => {
-      expect([...summaryOf(container)!.querySelectorAll('mark')].map((m) => m.textContent)).toEqual([
-        'Decentraland'
-      ])
+    it('should draw the matched word of the summary in body/sm-strong', () => {
+      const strong = [...summaryOf(container)!.querySelectorAll('strong')]
+      expect(strong.map((m) => m.textContent)).toEqual(['Decentraland'])
+      expect(strong[0]).toHaveClass(textClasses.bodySmStrong)
+    })
+
+    it('should use no mark element, and its stylesheet no accent colour', () => {
+      expect(container.querySelector('mark')).toBeNull()
+      const css = readFileSync(join(__dirname, 'ResultsBlogEntry.module.css'), 'utf8')
+      expect(css).not.toMatch(/--dcl-primary|accent/)
     })
 
     it('should keep the full title and summary text', () => {
@@ -55,21 +65,21 @@ describe('ResultsBlogEntry', () => {
       ))
       expect(container.querySelector('b')).toBeNull()
       expect(container.textContent).toBe('<b>bold</b> claims')
-      expect(container.querySelector('mark')?.textContent).toBe('b')
+      expect(container.querySelector('strong')?.textContent).toBe('b')
     })
   })
 
   describe('when the term is empty', () => {
     it('should mark nothing', () => {
       ;({ container } = render(<ResultsBlogEntry title={title} summary={summary} term="" />))
-      expect(container.querySelector('mark')).toBeNull()
+      expect(container.querySelector('strong')).toBeNull()
     })
   })
 
   describe('when the term is not found', () => {
     it('should mark nothing and keep the text', () => {
       ;({ container } = render(<ResultsBlogEntry title={title} summary={summary} term="zzz" />))
-      expect(container.querySelector('mark')).toBeNull()
+      expect(container.querySelector('strong')).toBeNull()
       expect(container.textContent).toBe(title + summary)
     })
   })

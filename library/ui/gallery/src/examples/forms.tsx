@@ -1065,7 +1065,7 @@ export const formEntries: GalleryEntry[] = [
     name: 'ResultsBlogEntry',
     group: 'Forms',
     summary:
-      'A blog search result: the article picture, a one-line title and a two-line summary, the search term highlighted.',
+      'A blog search result: the article picture, a one-line title and a two-line summary, the words the search term starts drawn bold.',
     components: ['ResultsBlogEntry'],
     examples: [
       {

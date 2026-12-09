@@ -15,14 +15,12 @@
   .root[data-product='explorer'] {
     --results-blog-entry-title: var(--dcl-neutrals-shadow);
     --results-blog-entry-summary: var(--dcl-neutrals-cloudy-sky);
-    --results-blog-entry-accent: var(--dcl-primary-alt-primary-alt);
     --results-blog-entry-hover: var(--dcl-neutrals-pearl);
   }
 
   .root[data-product='web'] {
     --results-blog-entry-title: var(--dcl-neutrals-snow);
     --results-blog-entry-summary: var(--dcl-neutrals-silver);
-    --results-blog-entry-accent: var(--dcl-primary-primary);
     --results-blog-entry-hover: var(--dcl-transparencies-white-10);
   }
 
@@ -59,7 +57,7 @@
   }
 
   .title {
-    composes: text626f64792f6d642d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
     display: block;
     overflow: hidden;
     color: var(--results-blog-entry-title);
@@ -76,10 +74,5 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     line-clamp: 2;
-  }
-
-  .match {
-    background: none;
-    color: var(--results-blog-entry-accent);
   }
 }
