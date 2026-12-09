@@ -116,6 +116,7 @@ describe('scene-mcp server', () => {
         'ask_user',
         'attach_script',
         'create_entity',
+        'create_entities',
         'editor_screenshot',
         'entity_detail',
         'explorer_call',
@@ -380,6 +381,94 @@ describe('scene-mcp data-layer gate', () => {
 
     it('should count the mutation for the turn', () => {
       expect(getTurnMutations()).toBe(1);
+    });
+  });
+
+  describe('when a batch of entities is created', () => {
+    let sent: { op: string; params: Record<string, unknown> }[];
+    let result: ToolResult;
+    const entities = [
+      { name: 'Level', components: { GltfContainer: { src: 'assets/Models/level.glb' } } },
+      { name: 'Tree', parent: { entry: 0 } },
+      { name: 'Lamp', parent: 512, components: { Transform: { position: { x: 1, y: 0, z: 1 } } } },
+    ];
+
+    beforeEach(async () => {
+      sent = [];
+      windowMock.getWindow.mockReturnValue({
+        isDestroyed: () => false,
+        webContents: {
+          send: (
+            _channel: string,
+            req: { id: string; op: string; params: Record<string, unknown> },
+          ) => {
+            sent.push({ op: req.op, params: req.params });
+            resolveSceneOp(req.id, true, {
+              entities: [
+                { entity: 600, name: 'Level' },
+                { entity: 601, name: 'Tree' },
+                { entity: 602, name: 'Lamp' },
+              ],
+            });
+          },
+        },
+      });
+      result = (await client.callTool({
+        name: 'create_entities',
+        arguments: { entities },
+      })) as ToolResult;
+    });
+
+    it('should send the whole batch to the editor as one op', () => {
+      expect(sent).toEqual([{ op: 'create_entities', params: { entities } }]);
+    });
+
+    it('should return the new entities in input order', () => {
+      expect(
+        JSON.parse(result.content[0].text).entities.map((e: { entity: number }) => e.entity),
+      ).toEqual([600, 601, 602]);
+    });
+
+    it('should count the batch as one undo step for the turn', () => {
+      expect(getTurnMutations()).toBe(1);
+    });
+  });
+
+  describe('when a batch is larger than the limit', () => {
+    let result: ToolResult;
+    let send: ReturnType<typeof vi.fn>;
+
+    beforeEach(async () => {
+      send = vi.fn();
+      windowMock.getWindow.mockReturnValue({ isDestroyed: () => false, webContents: { send } });
+      result = (await client.callTool({
+        name: 'create_entities',
+        arguments: { entities: Array.from({ length: 201 }, () => ({ name: 'Rock' })) },
+      })) as ToolResult;
+    });
+
+    it('should refuse it without reaching the editor', () => {
+      expect(result.isError).toBe(true);
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when a batch entry carries a field the tool does not take', () => {
+    let result: ToolResult;
+    let send: ReturnType<typeof vi.fn>;
+
+    beforeEach(async () => {
+      send = vi.fn();
+      windowMock.getWindow.mockReturnValue({ isDestroyed: () => false, webContents: { send } });
+      result = (await client.callTool({
+        name: 'create_entities',
+        arguments: { entities: [{ name: 'Rock', position: { x: 1, y: 0, z: 1 } }] },
+      })) as ToolResult;
+    });
+
+    it('should refuse it instead of dropping the field', () => {
+      expect(result.isError).toBe(true);
+      expect(send).not.toHaveBeenCalled();
     });
   });
 });

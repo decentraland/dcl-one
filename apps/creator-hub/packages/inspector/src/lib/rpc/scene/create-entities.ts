@@ -1,0 +1,162 @@
+import type { Entity, IEngine, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs';
+import { ComponentType, Name as NameEngine, Transform as TransformEngine } from '@dcl/ecs';
+import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
+
+import type { Operations } from '../../sdk/operations';
+import { requireEntity, resolveComponent } from './entity-args';
+
+/** The most entities one `create_entities` call adds. */
+export const MAX_CREATE_ENTITIES = 200;
+
+/** An existing entity id, or `{ entry }`: the index of an earlier entry of the same batch. */
+export type EntityParent = number | { entry: number };
+
+export type CreateEntitiesEntry = {
+  name?: string;
+  parent?: EntityParent;
+  /** Component name → value, as `set_component` takes them. */
+  components?: Record<string, Record<string, unknown>>;
+};
+
+export type CreatedEntity = { entity: number; name: string };
+
+type LwwComponent = LastWriteWinElementSetComponentDefinition<unknown>;
+
+export type PlannedEntry = {
+  name: string;
+  parent: { existing: Entity } | { entry: number };
+  components: { component: LwwComponent; value: Record<string, unknown> }[];
+};
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * Checks every entry of a batch against the live engine and resolves its parent and
+ * components. Throws on the first invalid entry, naming it, before anything is changed.
+ */
+export function planCreateEntities(engine: IEngine, entries: unknown): PlannedEntry[] {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    throw new Error('entities must be a non-empty array. Nothing was created.');
+  }
+  if (entries.length > MAX_CREATE_ENTITIES) {
+    throw new Error(
+      `A batch holds at most ${MAX_CREATE_ENTITIES} entities and this one has ${entries.length}; split it into several calls. Nothing was created.`,
+    );
+  }
+  return entries.map((entry: unknown, index) => {
+    try {
+      return planEntry(engine, entry, index);
+    } catch (e) {
+      const name =
+        isPlainObject(entry) && typeof entry.name === 'string' ? ` ("${entry.name}")` : '';
+      const reason = e instanceof Error ? e.message : String(e);
+      throw new Error(`Entry ${index}${name}: ${reason} Nothing was created.`);
+    }
+  });
+}
+
+function planEntry(engine: IEngine, entry: unknown, index: number): PlannedEntry {
+  if (!isPlainObject(entry)) throw new Error('each entry must be an object.');
+  const { name, parent, components } = entry;
+  if (name !== undefined && typeof name !== 'string') throw new Error('name must be a string.');
+  return {
+    name: name ?? 'Entity',
+    parent: planParent(engine, parent, index),
+    components: planComponents(engine, components ?? {}),
+  };
+}
+
+function planParent(engine: IEngine, parent: unknown, index: number): PlannedEntry['parent'] {
+  if (parent === undefined) return { existing: engine.RootEntity };
+  if (typeof parent === 'number') return { existing: requireEntity(engine, parent) };
+  if (isPlainObject(parent) && Number.isInteger(parent.entry)) {
+    const entry = parent.entry as number;
+    if (index === 0) {
+      throw new Error('the first entry has no earlier entry to parent to; use an entity id.');
+    }
+    if (entry < 0 || entry >= index) {
+      throw new Error(
+        `parent { entry: ${entry} } must name an earlier entry of this batch (0 to ${index - 1}).`,
+      );
+    }
+    return { entry };
+  }
+  throw new Error('parent must be an entity id or { entry: <index of an earlier entry> }.');
+}
+
+function planComponents(engine: IEngine, components: unknown): PlannedEntry['components'] {
+  if (!isPlainObject(components)) {
+    throw new Error('components must be an object of component name → value.');
+  }
+  const seen = new Set<string>();
+  return Object.entries(components).map(([key, value]) => {
+    const component = resolveComponent(engine, key);
+    if (component === null) throw new Error(`Unknown component "${key}".`);
+    if (component.componentType !== ComponentType.LastWriteWinElementSet) {
+      throw new Error(`"${key}" cannot be set here: it is not a last-write-wins component.`);
+    }
+    if (component.componentName === NameEngine.componentName) {
+      throw new Error('set the name with the entry\'s "name" field, not a Name component.');
+    }
+    if (seen.has(component.componentName)) {
+      throw new Error(`"${key}" sets ${component.componentName} a second time.`);
+    }
+    seen.add(component.componentName);
+    if (!isPlainObject(value)) throw new Error(`the value of "${key}" must be an object.`);
+    if (component.componentName === TransformEngine.componentName && 'parent' in value) {
+      throw new Error('a Transform value cannot set parent; use the entry\'s "parent" field.');
+    }
+    assertSerializable(component as LwwComponent, key, value);
+    return { component: component as LwwComponent, value };
+  });
+}
+
+// The engine serializes each value on the tick that follows the batch, after every entity has
+// been added; a value its schema cannot write would fail there with the batch half applied.
+function assertSerializable(component: LwwComponent, key: string, value: Record<string, unknown>) {
+  const { schema } = component;
+  try {
+    schema.serialize(
+      (schema.extend ? schema.extend(value) : value) as never,
+      new ReadWriteByteBuffer(),
+    );
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    throw new Error(
+      `the value of "${key}" does not fit the ${component.componentName} schema (${reason}).`,
+    );
+  }
+}
+
+/**
+ * Adds a validated batch to the engine without ticking it, so the caller's one dispatch
+ * turns the whole batch into one engine update: one undo step and one save. Names are made
+ * unique the way `create_entity` does it, each entry seeing the ones added before it.
+ */
+export function applyCreateEntities(
+  engine: IEngine,
+  operations: Pick<Operations, 'addChild' | 'addComponent' | 'updateValue' | 'removeEntity'>,
+  plan: PlannedEntry[],
+): CreatedEntity[] {
+  const Name = engine.getComponent(NameEngine.componentName) as typeof NameEngine;
+  const created: Entity[] = [];
+  try {
+    for (const entry of plan) {
+      const parent =
+        'existing' in entry.parent ? entry.parent.existing : created[entry.parent.entry];
+      const entity = operations.addChild(parent, entry.name);
+      created.push(entity);
+      for (const { component, value } of entry.components) {
+        if (component.has(entity)) operations.updateValue(component, entity, value);
+        else operations.addComponent(entity, component.componentId, value);
+      }
+    }
+  } catch (e) {
+    // planCreateEntities makes every check this loop relies on, so this only guards against
+    // a bug: take back what was added, children first, so a failed batch leaves nothing.
+    for (const entity of [...created].reverse()) operations.removeEntity(entity);
+    throw e;
+  }
+  return created.map(entity => ({ entity: entity as number, name: Name.get(entity).value }));
+}

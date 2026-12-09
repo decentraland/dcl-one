@@ -76,6 +76,9 @@ function dataLayerDown(): boolean {
 }
 
 const MAX_ROSTER_ROWS = 200;
+// The inspector enforces the same cap (MAX_CREATE_ENTITIES); stating it here puts it in the
+// tool's schema, so a client sees the limit before it sends a batch.
+const MAX_BATCH_ENTITIES = 200;
 const SCREENSHOT_TIMEOUT_MS = 12_000;
 // Cap the request body so a buggy/compromised MCP client can't OOM the main process, and cap
 // live sessions so a client that opens without closing (or crashes) can't leak them forever.
@@ -176,9 +179,11 @@ function requestSceneOpRaw(op: string, params: Record<string, unknown>): Promise
 // How many undo entries each mutating op adds to the shared history — used to size a
 // per-turn "revert". Reads (scene_state, search_catalog, entity_detail) aren't here.
 // place_smart_item is 2 (one file-import undo + one composite-spawn undo — catalog items
-// always ship model files); everything else is a single dispatch = 1 entry.
+// always ship model files); everything else is a single dispatch = 1 entry, create_entities
+// included: its whole batch is one engine update.
 const MUTATION_UNDO_COST: Record<string, number> = {
   create_entity: 1,
+  create_entities: 1,
   remove_entity: 1,
   set_parent: 1,
   set_component: 1,
@@ -598,6 +603,44 @@ function registerTools(server: McpServer, caller: McpCaller): void {
         .optional()
         .describe('Human-readable Name shown in the hierarchy (e.g. "Front Door")'),
       parent: z.number().optional().describe('Parent entity id; omit to place at the scene root'),
+    },
+  });
+
+  registerSceneOpTool(server, caller, 'create_entities', {
+    title: 'Create entities',
+    description: `Add up to ${MAX_BATCH_ENTITIES} entities, with their components, in one editor operation: one autosave, one preview reload and one undo step for the whole batch. Use it instead of create_entity + set_component whenever you place more than a few entities (props, walls, floors, lights, sounds). Each entry has an optional name (renumbered like create_entity: a second "Tree" becomes "Tree_2"), an optional parent (an existing entity id, or { entry: i } for an earlier entry i of this batch) and components (component name → value, the same names and value shapes set_component takes; Transform takes position/rotation/scale, its parent comes from the entry). Every entry is checked before anything is added: if one is invalid, nothing is created and the error names the entry. Returns the new entities (id + final name) in input order.`,
+    inputSchema: {
+      entities: z
+        .array(
+          z
+            .object({
+              name: z
+                .string()
+                .optional()
+                .describe('Name shown in the hierarchy; code finds the entity by it'),
+              parent: z
+                .union([
+                  z.number(),
+                  z.object({
+                    entry: z.number().int().min(0).describe('Index of an earlier entry'),
+                  }),
+                ])
+                .optional()
+                .describe(
+                  'An existing entity id, or { entry: i } for an earlier entry; omit for the scene root',
+                ),
+              components: z
+                .record(z.string(), z.record(z.string(), z.unknown()))
+                .optional()
+                .describe(
+                  'Component name → value, e.g. { "Transform": { "position": { "x": 8, "y": 0, "z": 8 } }, "GltfContainer": { "src": "assets/Models/tree.glb" } }',
+                ),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(MAX_BATCH_ENTITIES)
+        .describe('The entities to add, in order'),
     },
   });
 

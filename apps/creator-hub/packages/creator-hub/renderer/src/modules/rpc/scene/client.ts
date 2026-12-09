@@ -46,6 +46,7 @@ export enum Method {
   NOTIFY_SCENE_BUILD = 'notify_scene_build',
   NOTIFY_ASSETS_CHANGED = 'notify_assets_changed',
   CREATE_ENTITY = 'create_entity',
+  CREATE_ENTITIES = 'create_entities',
   REMOVE_ENTITY = 'remove_entity',
   SET_PARENT = 'set_parent',
   SET_COMPONENT = 'set_component',
@@ -73,6 +74,13 @@ export interface ViewportRect {
 }
 
 type CatalogHit = { id: string; name: string; category: string; tags: string[] };
+// One entity of a create_entities batch (mirrors the inspector's CreateEntitiesEntry).
+// `parent` is an existing entity id, or `{ entry }`: the index of an earlier entry.
+export type CreateEntitiesEntry = {
+  name?: string;
+  parent?: number | { entry: number };
+  components?: Record<string, Record<string, unknown>>;
+};
 // The editor's scene budget counters (mirrors the inspector's SceneMetrics).
 type SceneMetrics = {
   triangles: number;
@@ -114,6 +122,7 @@ export type Params = {
   /** `paths`: the changed files, relative to the project; omitted when unknown. */
   [Method.NOTIFY_ASSETS_CHANGED]: { paths?: string[] };
   [Method.CREATE_ENTITY]: { name?: string; parent?: number };
+  [Method.CREATE_ENTITIES]: { entities: CreateEntitiesEntry[] };
   [Method.REMOVE_ENTITY]: { entity: number };
   [Method.SET_PARENT]: { entity: number; parent: number };
   [Method.SET_COMPONENT]: { entity: number; component: string; value: Record<string, unknown> };
@@ -158,6 +167,7 @@ export type Result = {
   [Method.NOTIFY_SCENE_BUILD]: void;
   [Method.NOTIFY_ASSETS_CHANGED]: void;
   [Method.CREATE_ENTITY]: { entity: number };
+  [Method.CREATE_ENTITIES]: { entities: { entity: number; name: string }[] };
   [Method.REMOVE_ENTITY]: { entity: number };
   [Method.SET_PARENT]: { entity: number; parent: number };
   [Method.SET_COMPONENT]: { entity: number; component: string };
@@ -334,6 +344,10 @@ export class SceneRpcClient extends RPC<Method, Params, Result> {
 
   createEntity = (name?: string, parent?: number) => {
     return this.request('create_entity', { name, parent });
+  };
+
+  createEntities = (entities: CreateEntitiesEntry[]) => {
+    return this.request('create_entities', { entities });
   };
 
   removeEntity = (entity: number) => {
