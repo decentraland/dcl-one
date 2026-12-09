@@ -144,18 +144,33 @@ describe('ResultsAssetEntry', () => {
         .map((match) => match[1])
     )
 
+    // Figma results-asset-entry state=hover: neutrals/pearl on the Explorer's light panel, bg/hover on the web's.
     it.each([
-      ['white', '10'],
-      ['semiTransparent', '20']
+      ['white', 'neutrals-pearl'],
+      ['semiTransparent', 'bg-hover']
     ])(
-      'should draw the %s hover, white %s%, for a pointer and for an active option',
-      (product, alpha) => {
+      'should draw the %s hover, %s, for a pointer and for an active option',
+      (product, token) => {
         const rule = new RegExp(
-          String.raw`:is\(\[data-active\], \[aria-selected='true'\]\) > \.root\[data-product='${product}'\],\s*\.root\[data-product='${product}'\]:hover\s*\{\s*background: var\(--dcl-transparencies-white-${alpha}\);`
+          String.raw`:is\(\[data-active\], \[aria-selected='true'\]\) > \.root\[data-product='${product}'\],\s*\.root\[data-product='${product}'\]:hover\s*\{\s*background: var\(--dcl-${token}\);`
         )
         expect(css).toMatch(rule)
       }
     )
+
+    // Figma results-asset-entry text: the rest of the name, the matched runs and the creator, per product.
+    it.each([
+      ['white', '', 'neutrals-graffito'],
+      ['white', ' .match', 'neutrals-shadow'],
+      ['white', ' .creator', 'neutrals-cloudy-sky'],
+      ['semiTransparent', '', 'text-secondary'],
+      ['semiTransparent', ' .match', 'text-primary']
+    ])("should colour the %s row's text%s in %s", (product, part, token) => {
+      const rule = new RegExp(
+        String.raw`\.root\[data-product='${product}'\]${part.replace('.', '\\.')}\s*\{\s*color: var\(--dcl-${token}\);`
+      )
+      expect(css).toMatch(rule)
+    })
 
     it('should name only tokens the foundations define', () => {
       const used = [...css.matchAll(/var\((--dcl-[\w-]+)/g)].map((match) => match[1])

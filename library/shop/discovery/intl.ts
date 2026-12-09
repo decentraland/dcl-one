@@ -193,7 +193,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "search.placeholder": "Search item, creator, collection, name...",
   "search.suggestions": "Search suggestions",
   "search.recent": "Recent searches",
-  "search.clearRecent": "Clear",
+  "search.clearRecent": "Clear all",
   "search.removeRecent": "Remove “{query}” from recent searches",
   "search.searching": "Searching…",
   "search.seeAll": "See all {count} results",

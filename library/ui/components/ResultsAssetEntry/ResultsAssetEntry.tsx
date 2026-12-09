@@ -22,7 +22,7 @@ export type ResultsAssetEntryProps = {
   image?: string | null
   /** Its rarity: the thumbnail is the image on top of that rarity's Light colour. */
   rarity?: RarityTagRarity
-  /** Figma's `product`: `white` on a dark panel, `semiTransparent` over the scene. */
+  /** Figma's `product`: `white` on a light panel (the Explorer's), `semiTransparent` on the web's dark overlay. */
   product?: 'white' | 'semiTransparent'
   className?: string
 }
@@ -62,7 +62,7 @@ export function ResultsAssetEntry({
         <span className={`${styles.name} ${textClasses.bodyMd}`} title={name}>
           {runs.map((segment, i) =>
             segment.match ? (
-              <strong key={i} className={textClasses.bodyMdStrong}>
+              <strong key={i} className={`${styles.match} ${textClasses.bodyMdStrong}`}>
                 {segment.text}
               </strong>
             ) : (

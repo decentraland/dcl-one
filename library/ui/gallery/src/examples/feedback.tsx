@@ -217,7 +217,7 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'white',
-        title: 'White, on a dark panel',
+        title: 'White, on the Explorer light panel',
         render: () => (
           <div
             style={{
@@ -226,7 +226,7 @@ export const feedbackEntries: GalleryEntry[] = [
               maxInlineSize: 348,
               boxSizing: 'border-box',
               padding: 8,
-              background: '#161518'
+              background: 'var(--dcl-neutrals-snow)'
             }}
           >
             <ResultsAssetEntry
@@ -267,7 +267,7 @@ export const feedbackEntries: GalleryEntry[] = [
         id: 'semi-transparent',
         title: 'Semi-transparent, in the search results container',
         render: () => (
-          // Figma's results-shop list (Search Bar page): bg/surface-overlay, a 25px background blur, 12px corners.
+          // Figma's results-shop list (searchbar-semi-transparent): bg/surface-overlay with elevation/menu-blur, 12px corners.
           <div
             style={{
               display: 'grid',
@@ -278,7 +278,7 @@ export const feedbackEntries: GalleryEntry[] = [
               borderRadius: 'var(--dcl-radius-md)',
               background: 'var(--dcl-bg-surface-overlay)',
               backdropFilter: 'blur(25px)',
-              boxShadow: '0 0 8px rgb(0 0 0 / 25%)'
+              boxShadow: '0 4px 8px var(--dcl-transparencies-black-40)'
             }}
           >
             <ResultsAssetEntry
@@ -306,7 +306,7 @@ export const feedbackEntries: GalleryEntry[] = [
               maxInlineSize: 348,
               boxSizing: 'border-box',
               padding: 8,
-              background: '#161518'
+              background: 'var(--dcl-neutrals-snow)'
             }}
           >
             <ResultsAssetEntry
