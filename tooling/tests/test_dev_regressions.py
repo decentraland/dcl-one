@@ -636,6 +636,132 @@ class InventoryTests(unittest.TestCase):
             mock.call([*runtime, "--no-run", "--message-format=json-render-diagnostics"], ROOT / "services/catalyst"),
         ])
 
+    def test_every_mandatory_target_declares_its_workspace_package(self):
+        manifest = json.loads((ROOT / "tooling/dev-regressions.json").read_text())
+        for target, kind in guard.MANDATORY_ARCHIPELAGO:
+            self.assertIn((target, kind), guard.TARGET_PACKAGES)
+        for target, kind, _ in guard.EXTERNAL:
+            self.assertIn((target, kind), guard.TARGET_PACKAGES)
+        for section in ("catalyst", "unix"):
+            for target in manifest[section]:
+                self.assertIn((target, "test"), guard.TARGET_PACKAGES)
+
+    def test_package_filter_scopes_inventory_and_external_checks_explicitly(self):
+        self.assertIsNone(guard.selected_packages({}))
+        self.assertIsNone(guard.selected_packages({"CATALYST_TEST_PACKAGES": "   "}))
+        self.assertEqual(
+            guard.selected_packages({"CATALYST_TEST_PACKAGES": "catalyst catalyst-builder catalyst"}),
+            ["catalyst", "catalyst-builder"],
+        )
+        for bad in ("catalyst;rm", "-p", "a/b", "pkg\nother"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "invalid package name"):
+                guard.selected_packages({"CATALYST_TEST_PACKAGES": bad})
+        for excluded in guard.EXCLUDED_PACKAGES:
+            with self.subTest(excluded=excluded), self.assertRaisesRegex(ValueError, "excluded package"):
+                guard.selected_packages({"CATALYST_TEST_PACKAGES": excluded})
+        for env in (
+            {"CATALYST_TEST_PACKAGES": "dcl-auth", "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "push"},
+            {"CATALYST_TEST_PACKAGES": "dcl-auth", "GITHUB_ACTIONS": "true"},
+            {"CATALYST_TEST_PACKAGES": "dcl-auth", "GITHUB_EVENT_NAME": "workflow_dispatch"},
+        ):
+            with self.subTest(env=env), self.assertRaisesRegex(ValueError, "only allowed on pull_request"):
+                guard.selected_packages(env)
+        self.assertEqual(
+            guard.selected_packages(
+                {"CATALYST_TEST_PACKAGES": "dcl-auth", "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request"}
+            ),
+            ["dcl-auth"],
+        )
+        self.assertEqual(
+            guard.selection_args(["dcl-auth"]),
+            ["-p", "dcl-auth"],
+        )
+        self.assertEqual(
+            guard.selection_args(["catalyst", "catalyst-builder"]),
+            ["-p", "catalyst", "-p", "catalyst-builder", "--features", "catalyst/test-support"],
+        )
+
+        # When CATALYST_TEST_PACKAGES excludes `catalyst`, main() skips the workspace inventory
+        # build and proceeds directly to the vendor ENet check.
+        manifest = '{"catalyst": {"sockets_3": ["case"]}, "unix": {}, "vendor": ["v"], "vendor_ignored": []}'
+        with (
+            mock.patch.object(guard, "run", side_effect=[guard.BROAD]) as execute,
+            mock.patch.object(guard, "regression_targets") as reg_targets,
+            mock.patch.object(guard, "compiled_targets", return_value={"rusty_enet": "vendor-bin"}) as compiled,
+            mock.patch.object(guard, "check_executable") as check_exec,
+            mock.patch.object(guard.sys, "argv", ["dev-regressions.py"]),
+            mock.patch.dict(guard.os.environ, {"CATALYST_TEST_PACKAGES": "dcl-auth"}, clear=True),
+            mock.patch.object(Path, "read_text", side_effect=["", manifest, "", ""]),
+            mock.patch.object(guard, "validate_auth_stress_workflow"),
+            mock.patch.object(guard, "verify_resolution"),
+            mock.patch.object(guard, "validate_runtime_script"),
+            mock.patch.object(guard, "validate_test_script"),
+        ):
+            guard.main()
+        reg_targets.assert_not_called()
+        execute.assert_called_once_with(["make", "--no-print-directory", "-n", "catalyst-test"])
+        compiled.assert_called_once()
+        check_exec.assert_called_once()
+
+        # When CATALYST_TEST_PACKAGES includes `catalyst`, main() compiles only those packages.
+        with (
+            mock.patch.object(guard, "run", side_effect=[guard.BROAD, ""]) as execute,
+            mock.patch.object(guard.sys, "argv", ["dev-regressions.py"]),
+            mock.patch.dict(guard.os.environ, {"CATALYST_TEST_PACKAGES": "catalyst catalyst-builder"}, clear=True),
+            mock.patch.object(Path, "read_text", side_effect=["", manifest, "", ""]),
+            mock.patch.object(guard, "validate_auth_stress_workflow"),
+            mock.patch.object(guard, "verify_resolution"),
+            mock.patch.object(guard, "validate_runtime_script"),
+            mock.patch.object(guard, "validate_test_script"),
+            self.assertRaisesRegex(ValueError, "missing required target: sockets_3"),
+        ):
+            guard.main()
+        self.assertEqual(execute.call_args_list[1], mock.call(
+            ["cargo", "test", "--locked", "-p", "catalyst", "-p", "catalyst-builder",
+             "--features", "catalyst/test-support", "--no-run", "--message-format=json-render-diagnostics"],
+            ROOT / "services/catalyst",
+        ))
+
+        # check_external() skips compilation completely when no mandatory/external crate is selected.
+        with (
+            mock.patch.object(guard, "external_prerequisites", return_value="/bin/nats-server"),
+            mock.patch.object(guard, "external_shard", return_value=(True, "1/3")),
+            mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "nats 2.0\n")),
+            mock.patch.object(guard, "run") as cargo_run,
+            mock.patch.dict(guard.os.environ, {"CATALYST_TEST_PACKAGES": "catalyst-builder"}, clear=True),
+        ):
+            guard.check_external()
+        cargo_run.assert_not_called()
+
+        # check_external() builds and checks only in-scope mandatory targets when dcl-auth is selected.
+        dcl_auth_artifact = json.dumps({
+            "reason": "compiler-artifact",
+            "executable": "/target/dcl_auth",
+            "profile": {"test": True},
+            "target": {"name": "dcl_auth", "kind": ["lib"]},
+        }) + "\n"
+        with (
+            mock.patch.object(guard, "external_prerequisites", return_value="/bin/nats-server"),
+            mock.patch.object(guard, "external_shard", return_value=(True, "1/3")),
+            mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "nats 2.0\n")),
+            mock.patch.object(guard, "run", return_value=dcl_auth_artifact) as cargo_run,
+            mock.patch.object(guard, "check_executable") as check_exec,
+            mock.patch.object(guard, "run_external") as run_ext,
+            mock.patch.dict(guard.os.environ, {"CATALYST_TEST_PACKAGES": "dcl-auth"}, clear=True),
+        ):
+            guard.check_external()
+        cargo_run.assert_called_once_with(
+            ["cargo", "test", "--locked", "-p", "dcl-auth", "--lib", "--no-run",
+             "--message-format=json-render-diagnostics"],
+            ROOT / "services/catalyst",
+        )
+        check_exec.assert_called_once_with(
+            guard.MANDATORY_ARCHIPELAGO[("dcl_auth", "lib")],
+            "/target/dcl_auth",
+            "mandatory dcl_auth corpus/transitions",
+        )
+        run_ext.assert_not_called()
+
     def test_inventory_distinguishes_same_named_targets_by_kind(self):
         import json
         unit = {"reason": "compiler-artifact", "executable": "unit-test", "profile": {"test": True},

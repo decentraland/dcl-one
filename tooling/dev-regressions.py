@@ -12,7 +12,28 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
-SELECTION = "--workspace --exclude dcl-scene-cli --exclude dcl-scene-authoring --exclude dcl-scene-build --exclude dcl-preview-tunnel --exclude dcl-preview-tunnel-protocol --features catalyst/test-support"
+EXCLUDED_PACKAGES = (
+    "dcl-scene-cli",
+    "dcl-scene-authoring",
+    "dcl-scene-build",
+    "dcl-preview-tunnel",
+    "dcl-preview-tunnel-protocol",
+)
+SELECTION = " ".join(["--workspace", *(f"--exclude {pkg}" for pkg in EXCLUDED_PACKAGES), "--features", "catalyst/test-support"])
+TARGET_PACKAGES = {
+    ("catalyst", "lib"): "catalyst",
+    ("catalyst_comms", "lib"): "catalyst-comms",
+    ("catalyst_config", "lib"): "catalyst-config",
+    ("catalyst_content", "lib"): "catalyst-content",
+    ("catalyst_storage", "lib"): "catalyst-storage",
+    ("catalyst_worlds", "lib"): "catalyst-worlds",
+    ("dcl_auth", "lib"): "dcl-auth",
+    ("node_2", "test"): "catalyst",
+    ("sockets_1", "test"): "catalyst",
+    ("sockets_2", "test"): "catalyst",
+    ("sockets_3", "test"): "catalyst",
+    ("retry_keeps_the_record_until_written", "test"): "catalyst-content",
+}
 BROAD = "tooling/catalyst-test.sh " + SELECTION
 VENDOR = "cargo test --locked --manifest-path library/vendor/rusty_enet/Cargo.toml --lib"
 VENDOR_CHECK = "cargo check --locked --manifest-path library/vendor/rusty_enet/Cargo.toml --all-features --all-targets"
@@ -325,6 +346,10 @@ TEST_SCRIPT = [
     'cargo test --locked "$@" --no-run --message-format=json-render-diagnostics | tee "${inventory:-/dev/null}" | python3 -c \'',
     'if artifact.get("executable") and artifact.get("profile", {}).get("test"):',
     'print(os.path.relpath(target["src_path"]), ",".join(target["kind"]), artifact["executable"], sep="\\t")',
+    'if [ -z "$inventory" ] && [ -n "${CATALYST_TEST_PACKAGES:-}" ]; then',
+    'pkgs+=(-p "$pkg")',
+    '[ "$item" = "catalyst/test-support" ] || kept="${kept:+$kept,}$item"',
+    'set -- "${selected[@]}"',
     'python3 "$root/tooling/catalyst-test-targets.py" plan "$@" > "$logs/binaries"',
     'if [ "$planned" = false ]; then build_targets "$@" > "$logs/binaries"; fi',
     '[ -s "$logs/binaries" ] || { echo "catalyst-test: no test binaries found" >&2; exit 1; }',
@@ -347,6 +372,7 @@ TEST_SCRIPT = [
     'for row in order(shards[index - 1]):',
     'print(row[2])',
     '\' "$index" "$total" "$durations" > "$logs/shard"',
+    'if [ -n "$inventory" ] || [ -s "$logs/shard" ]; then',
     'case "$target" in test/*) targets+=(--test "${target#test/}");; esac',
     'done < "$logs/shard"',
     'build_targets "$@" "${targets[@]}" > "$logs/artifacts"',
@@ -615,6 +641,43 @@ def external_shard(environ):
     return index == int(chosen), f"{int(chosen)}/{total}"
 
 
+def selected_packages(environ=None):
+    env = os.environ if environ is None else environ
+    raw = env.get("CATALYST_TEST_PACKAGES", "")
+    require("\n" not in raw and "\r" not in raw,
+            f"invalid package name in CATALYST_TEST_PACKAGES: {raw!r}")
+    names = [token for token in raw.split(" ") if token]
+    if not names:
+        return None
+    event = env.get("GITHUB_EVENT_NAME", "")
+    if env.get("GITHUB_ACTIONS") == "true" or event:
+        require(event == "pull_request",
+                f"CATALYST_TEST_PACKAGES is only allowed on pull_request events, got {event!r}")
+    for name in names:
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name) is not None,
+                f"invalid package name in CATALYST_TEST_PACKAGES: {name!r}")
+        require(name not in EXCLUDED_PACKAGES,
+                f"excluded package in CATALYST_TEST_PACKAGES: {name!r}")
+    return list(dict.fromkeys(names))
+
+
+def selection_args(packages):
+    if packages is None:
+        return SELECTION.split()
+    args = []
+    for pkg in packages:
+        args.extend(["-p", pkg])
+    if "catalyst" in packages:
+        args.extend(["--features", "catalyst/test-support"])
+    return args
+
+
+def target_package(target, kind):
+    key = (target, kind)
+    require(key in TARGET_PACKAGES, f"mandatory {kind} target has no declared workspace package: {target}")
+    return TARGET_PACKAGES[key]
+
+
 def external_targets():
     return set(MANDATORY_ARCHIPELAGO) | {(target, kind) for target, kind, _ in EXTERNAL}
 
@@ -625,22 +688,42 @@ def check_external():
     version = subprocess.run([binary, "--version"], text=True, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, check=True, timeout=10)
     print(version.stdout, flush=True)
+    packages = selected_packages(os.environ)
+    if packages is None:
+        mandatory = MANDATORY_ARCHIPELAGO
+        external = EXTERNAL
+    else:
+        pkg_set = set(packages)
+        mandatory = {key: names for key, names in MANDATORY_ARCHIPELAGO.items()
+                     if target_package(*key) in pkg_set}
+        external = [(target, kind, name) for target, kind, name in EXTERNAL
+                    if target_package(target, kind) in pkg_set]
+        print(
+            f"provisioned Archipelago guard: CATALYST_TEST_PACKAGES active ({' '.join(packages)}); "
+            f"checking {len(mandatory)}/{len(MANDATORY_ARCHIPELAGO)} mandatory targets and "
+            f"{len(external)}/{len(EXTERNAL)} external tests",
+            flush=True,
+        )
+        if not mandatory and not external:
+            return
     # Preserve the broad runner's feature graph; choose targets from this exact build.
-    selected = external_targets()
-    filters = ["--lib"]
+    selected = set(mandatory) | {(target, kind) for target, kind, _ in external}
+    filters = []
+    if any(kind == "lib" for _, kind in selected):
+        filters.append("--lib")
     for name, kind in sorted(selected):
         if kind != "lib":
             filters.extend([f"--{kind}", name])
-    output = run(["cargo", "test", "--locked", *SELECTION.split(), *filters, "--no-run",
+    output = run(["cargo", "test", "--locked", *selection_args(packages), *filters, "--no-run",
                   "--message-format=json-render-diagnostics"], ROOT / "services/catalyst")
     targets = {kind: artifact_targets(output, {target for target, selected_kind in selected
                                               if selected_kind == kind}, kind=kind)
                for kind in {kind for _, kind in selected}}
-    for (target, kind), names in MANDATORY_ARCHIPELAGO.items():
+    for (target, kind), names in mandatory.items():
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
         # The broad runner executes these normally; guard their presence without a second run.
         check_executable(names, targets[kind][target], f"mandatory {target} corpus/transitions")
-    for target, kind, name in EXTERNAL:
+    for target, kind, name in external:
         require(target in targets[kind], f"missing provisioned {kind} target: {target}")
         if execute:
             run_external(targets[kind][target], name)
@@ -689,14 +772,18 @@ def check_auth_stress():
     run_external(targets["dcl_auth"], AUTH_STRESS, show_output=True)
 
 
-def regression_targets(required):
+def regression_targets(required, packages=None):
+    selection = selection_args(packages)
     if os.environ.get("CATALYST_TEST_SHARD", "1/1") == "1/1":
-        return compiled_targets(SELECTION.split(), ROOT / "services/catalyst", selected=required, kind="test")
-    names = set(required) | {name for name, kind in external_targets() if kind == "test"}
+        return compiled_targets(selection, ROOT / "services/catalyst", selected=required, kind="test")
+    names = set(required) | {
+        name for name, kind in external_targets()
+        if kind == "test" and (packages is None or target_package(name, kind) in packages)
+    }
     with tempfile.TemporaryDirectory() as temporary:
         inventory = Path(temporary) / "artifacts.jsonl"
         subprocess.run([str(ROOT / "tooling/catalyst-test.sh"), "--write-inventory", str(inventory),
-                        *sorted(names), "--", *SELECTION.split()], check=True)
+                        *sorted(names), "--", *selection], check=True)
         return artifact_targets(inventory.read_text(), required, kind="test")
 
 
@@ -731,9 +818,21 @@ def main():
     if os.name != "nt":
         for target, names in manifest["unix"].items():
             required[target] += names
+    packages = selected_packages(os.environ)
+    if packages is not None:
+        pkg_set = set(packages)
+        scoped = {target: names for target, names in required.items()
+                  if target_package(target, "test") in pkg_set}
+        print(
+            f"catalyst regression guard: CATALYST_TEST_PACKAGES active ({' '.join(packages)}); "
+            f"checking {len(scoped)}/{len(required)} mandatory catalyst test targets",
+            flush=True,
+        )
+        required = scoped
     # Match the runtime selection so Cargo reuses the same feature graph and binaries.
-    targets = regression_targets(required)
-    verify_targets(required, targets)
+    if required:
+        targets = regression_targets(required, packages=packages)
+        verify_targets(required, targets)
     vendor_targets = compiled_targets(["--manifest-path", "library/vendor/rusty_enet/Cargo.toml", "--lib"], ROOT)
     require("rusty_enet" in vendor_targets, "missing vendor lib target")
     check_executable(manifest["vendor"], vendor_targets["rusty_enet"], "vendored ENet deterministic suite", manifest["vendor_ignored"])

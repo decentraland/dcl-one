@@ -204,11 +204,13 @@ class DevCiTest(unittest.TestCase):
         workflow = (dev.ROOT / '.github/workflows/development.yml').read_text()
         job = workflow.split('\n  clippy:\n', 1)[1].split('\n  smoke:\n', 1)[0] + '\n'
         target = 'CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy\n'
-        command = 'cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets '
+        command = 'cargo clippy --manifest-path services/catalyst/Cargo.toml --locked "${scope[@]}" --all-targets '
         self.assertEqual(job.count(target), 2)
+        self.assertEqual(job.count('scope=(--workspace)\n'), 4)
+        self.assertEqual(job.count('feats="catalyst/ts"\n'), 2)
         self.assertIn(command + '-- -D warnings\n', job)
-        self.assertIn(command + '--features catalyst/ts -- -D warnings\n', job)
-        self.assertLess(job.index(command + '-- -D'), job.index(command + '--features catalyst/ts'))
+        self.assertIn(command + '--features "$feats" -- -D warnings\n', job)
+        self.assertLess(job.index(command + '-- -D'), job.index(command + '--features "$feats"'))
 
     def test_clippy_then_fails_on_unused_dependencies_with_the_flake_machete(self):
         workflow = (dev.ROOT / '.github/workflows/development.yml').read_text()
@@ -217,7 +219,7 @@ class DevCiTest(unittest.TestCase):
         run = '.cache/cargo-machete/bin/cargo-machete services/catalyst library/dcl-* apps/dcl-scene-cli\n'
         self.assertIn(build, job)
         self.assertIn(run, job)
-        self.assertLess(job.index('--features catalyst/ts -- -D warnings'), job.index(build))
+        self.assertLess(job.index('--features "$feats" -- -D warnings'), job.index(build))
         self.assertLess(job.index(build), job.index(run))
         # Machete skips gitignored paths: the job's target dir must be one of them.
         self.assertIn('/target-*/\n', (dev.ROOT / 'services/catalyst/.gitignore').read_text())

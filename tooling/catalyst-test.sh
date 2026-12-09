@@ -62,6 +62,53 @@ for line in sys.stdin:
         print(os.path.relpath(target["src_path"]), ",".join(target["kind"]), artifact["executable"], sep="\t")
 '
 }
+# When CATALYST_TEST_PACKAGES names affected crates on a pull request (never during --write-inventory),
+# replace --workspace/--exclude with explicit -p flags while preserving other Cargo args and filtering
+# catalyst/test-support if `catalyst` is not selected.
+if [ -z "$inventory" ] && [ -n "${CATALYST_TEST_PACKAGES:-}" ]; then
+  pkgs=()
+  has_catalyst=false
+  IFS=' ' read -ra _pkg_list <<< "$CATALYST_TEST_PACKAGES"
+  for pkg in ${_pkg_list[@]+"${_pkg_list[@]}"}; do
+    [ -n "$pkg" ] || continue
+    pkgs+=(-p "$pkg")
+    [ "$pkg" = "catalyst" ] && has_catalyst=true
+  done
+  if [ "${#pkgs[@]}" -gt 0 ]; then
+    if [ "${GITHUB_ACTIONS:-}" = "true" ] || [ -n "${GITHUB_EVENT_NAME:-}" ]; then
+      [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || { echo "catalyst-test: CATALYST_TEST_PACKAGES is only allowed on pull_request events (got '${GITHUB_EVENT_NAME:-}')" >&2; exit 1; }
+    fi
+    selected=("${pkgs[@]}")
+    skip_next=false
+    prev_features=false
+    for arg in "$@"; do
+      if [ "$skip_next" = true ]; then
+        skip_next=false
+      elif [ "$prev_features" = true ]; then
+        prev_features=false
+        if [ "$has_catalyst" = true ]; then
+          selected+=(--features "$arg")
+        else
+          kept=""
+          IFS=, read -ra feat_items <<< "$arg"
+          for item in ${feat_items[@]+"${feat_items[@]}"}; do
+            [ "$item" = "catalyst/test-support" ] || kept="${kept:+$kept,}$item"
+          done
+          [ -z "$kept" ] || selected+=(--features "$kept")
+        fi
+      elif [ "$arg" = "--workspace" ]; then
+        :
+      elif [ "$arg" = "--exclude" ]; then
+        skip_next=true
+      elif [ "$arg" = "--features" ]; then
+        prev_features=true
+      else
+        selected+=("$arg")
+      fi
+    done
+    set -- "${selected[@]}"
+  fi
+fi
 planned=false
 if [ "${CATALYST_TEST_SHARD:-1/1}" != 1/1 ]; then
   python3 "$root/tooling/catalyst-test-targets.py" plan "$@" > "$logs/binaries"
@@ -121,13 +168,15 @@ for row in order(shards[index - 1]):
     print(row[2])
 ' "$index" "$total" "$durations" > "$logs/shard"
 if [ "$planned" = true ]; then
-  phase="building the test binaries"
-  while IFS= read -r target; do
-    case "$target" in test/*) targets+=(--test "${target#test/}");; esac
-  done < "$logs/shard"
-  build_targets "$@" "${targets[@]}" > "$logs/artifacts"
-  python3 "$root/tooling/catalyst-test-targets.py" resolve "$logs/shard" "$logs/binaries" "$logs/artifacts" > "$logs/executables"
-  mv "$logs/executables" "$logs/shard"
+  if [ -n "$inventory" ] || [ -s "$logs/shard" ]; then
+    phase="building the test binaries"
+    while IFS= read -r target; do
+      case "$target" in test/*) targets+=(--test "${target#test/}");; esac
+    done < "$logs/shard"
+    build_targets "$@" "${targets[@]}" > "$logs/artifacts"
+    python3 "$root/tooling/catalyst-test-targets.py" resolve "$logs/shard" "$logs/binaries" "$logs/artifacts" > "$logs/executables"
+    mv "$logs/executables" "$logs/shard"
+  fi
 fi
 if [ -n "$inventory" ]; then exit 0; fi
 cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)

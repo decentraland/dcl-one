@@ -67,6 +67,9 @@ jobs:
       run: ${{ steps.plan.outputs.run }}
       web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
       rust: ${{ steps.plan.outputs.rust }}
+      rust-packages: ${{ steps.rust-crates.outputs.rust-packages }}
+      clippy-packages: ${{ steps.rust-crates.outputs.clippy-packages }}
+      clippy-ts-packages: ${{ steps.rust-crates.outputs.clippy-ts-packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,6 +79,11 @@ jobs:
         env:
           CI_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
         run: python3 tooling/dev-ci.py plan
+      - name: Select affected Rust crates
+        id: rust-crates
+        env:
+          CI_FULL_TESTS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full-tests') }}
+        run: python3 tooling/catalyst-crate-select.py
       - name: Select web unit coverage
         id: web-coverage
         env:
@@ -103,6 +111,7 @@ jobs:
     timeout-minutes: 100
     env:
       CATALYST_TEST_SHARD: ${{ matrix.shard }}/3
+      CATALYST_TEST_PACKAGES: ${{ needs.changes.outputs.rust-packages }}
       CATALYST_TEST_PROVISIONED_SHARD: '1'
       # The doc-tests run in one shard (tooling/catalyst-test.sh).
       CATALYST_TEST_DOC_SHARD: '2'
@@ -274,18 +283,46 @@ jobs:
       - name: Clippy over every workspace target
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+          CATALYST_CLIPPY_PACKAGES: ${{ needs.changes.outputs.clippy-packages }}
         run: |
+          scope=(--workspace)
+          if [ -n "${CATALYST_CLIPPY_PACKAGES:-}" ]; then
+            scope=()
+            IFS=' ' read -ra _clippy_pkgs <<< "$CATALYST_CLIPPY_PACKAGES"
+            for pkg in "${_clippy_pkgs[@]}"; do [ -n "$pkg" ] && scope+=(-p "$pkg"); done
+            [ "${#scope[@]}" -gt 0 ] || scope=(--workspace)
+            echo "Clippy scope: ${scope[*]}"
+          fi
           nix develop .#ci --command bash -c \
             '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
-            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings
+            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked "${scope[@]}" --all-targets -- -D warnings
       - name: Clippy with the TypeScript export types
+        if: ${{ needs.changes.outputs.clippy-ts-packages != 'none' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+          CATALYST_CLIPPY_TS_PACKAGES: ${{ needs.changes.outputs.clippy-ts-packages }}
         # catalyst/ts turns on every crate's ts feature, which gates the export shapes and their tests.
         run: |
+          scope=(--workspace)
+          feats="catalyst/ts"
+          if [ -n "${CATALYST_CLIPPY_TS_PACKAGES:-}" ]; then
+            scope=()
+            feats=""
+            IFS=' ' read -ra _ts_pkgs <<< "$CATALYST_CLIPPY_TS_PACKAGES"
+            for pkg in "${_ts_pkgs[@]}"; do
+              [ -n "$pkg" ] || continue
+              scope+=(-p "$pkg")
+              feats="${feats:+$feats,}${pkg}/ts"
+            done
+            if [ "${#scope[@]}" -eq 0 ]; then
+              scope=(--workspace)
+              feats="catalyst/ts"
+            fi
+            echo "Clippy TS scope: ${scope[*]} --features $feats"
+          fi
           nix develop .#ci --command bash -c \
             '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
-            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets --features catalyst/ts -- -D warnings
+            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked "${scope[@]}" --all-targets --features "$feats" -- -D warnings
       - name: No unused dependencies
         # Reads sources only; services/catalyst covers cast-bot, and its gitignored target dirs are skipped.
         run: |

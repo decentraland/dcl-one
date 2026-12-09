@@ -44,8 +44,10 @@ RUST_INPUTS = ('services/catalyst/**', 'apps/dcl-scene-cli/Cargo.toml', 'library
                'infra/dev/**', 'infra/packages/**',
                # The worker's image, which the flake evaluates beside the packages, and what it imports.
                'infra/containers/profile-images.nix', 'infra/containers/layered.nix',
-               'tooling/dev*', 'tooling/catalyst-test*', 'tooling/ci-local.py', 'tooling/ci_paths.py',
+               'tooling/dev*', 'tooling/catalyst-test*', 'tooling/catalyst-crate-select.py',
+               'tooling/ci-local.py', 'tooling/ci_paths.py',
                'tooling/archipelago-fixtures.py', 'tooling/enet-provenance.py',
+               'tooling/tests/test_catalyst_crate_select.py',
                'tooling/tests/test_catalyst_test_resources.py', 'tooling/tests/test_dev_regressions.py',
                'tooling/tests/test_archipelago_fixtures.py', 'tooling/tests/test_enet_provenance.py',
                '.github/workflows/development.yml')

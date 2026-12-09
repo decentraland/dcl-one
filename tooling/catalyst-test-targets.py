@@ -7,12 +7,24 @@ import sys
 
 
 def candidates(arguments):
-    # Delegate custom package and target selections to the ordinary Cargo build.
-    if len(arguments) % 2 != 1 or arguments[0] != "--workspace":
+    # Delegate custom target selections to the ordinary Cargo build.
+    if not arguments:
         return None
-    if any(arg.startswith("-") for arg in arguments[2::2]):
-        return None
-    if set(arguments[1::2]) - {"--exclude", "--features"}:
+    if arguments[0] == "--workspace":
+        if len(arguments) % 2 != 1:
+            return None
+        if any(arg.startswith("-") for arg in arguments[2::2]):
+            return None
+        if set(arguments[1::2]) - {"--exclude", "--features"}:
+            return None
+    elif arguments[0] == "-p":
+        if len(arguments) % 2 != 0:
+            return None
+        if any(arg.startswith("-") for arg in arguments[1::2]):
+            return None
+        if set(arguments[0::2]) - {"-p", "--features"}:
+            return None
+    else:
         return None
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
