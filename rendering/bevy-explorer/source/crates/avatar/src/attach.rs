@@ -14,7 +14,7 @@ use common::{
     structs::{AttachPoints, PrimaryUser},
     util::TryPushChildrenEx,
 };
-use comms::global_crdt::{CrdtContexts, ForeignPlayer};
+use comms::global_crdt::ForeignPlayer;
 use dcl_component::{
     proto_components::sdk::components::{AvatarAnchorPointType, PbAvatarAttach},
     SceneComponentId,
@@ -22,7 +22,7 @@ use dcl_component::{
 use dcl_types::interface::ComponentPosition;
 use scene_material::{SceneMaterial, SCENE_MATERIAL_NO_DITHERING_MESH_TAG};
 use scene_runner::{
-    renderer_context::RendererSceneContext,
+    renderer_context::SceneCrdtContexts,
     update_world::{
         mesh_collider::DisableCollisions,
         transform_and_parent::{AvatarAttachStage, ParentPositionSync},
@@ -34,20 +34,48 @@ use scene_runner::{
 
 use crate::AvatarShape;
 
-pub struct AttachPlugin;
+/// `AvatarAttach` without rendering: registers the component and keeps attached entities on
+/// their player's anchors. `AvatarCorePlugin` adds it; [`AttachTargets`] says how a player and
+/// its anchors are found.
+pub struct AttachCorePlugin;
 
-impl Plugin for AttachPlugin {
+impl Plugin for AttachCorePlugin {
     fn build(&self, app: &mut App) {
         app.add_crdt_lww_component::<PbAvatarAttach, AvatarAttachment>(
             SceneComponentId::AVATAR_ATTACHMENT,
             ComponentPosition::Any,
         );
+        app.init_resource::<AttachTargets>();
+        app.add_systems(Update, update_attached.in_set(SceneSets::PostLoop));
+    }
+}
+
+/// `AvatarAttach` on drawn avatars: targets are avatar bodies, and the local player's attached
+/// items are not dithered.
+pub struct AttachPlugin;
+
+impl Plugin for AttachPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(AttachTargets::Avatars);
         app.add_systems(
             Update,
-            (update_attached, undither_materials_on_attached_items).in_set(SceneSets::PostLoop),
+            undither_materials_on_attached_items.in_set(SceneSets::PostLoop),
         );
         app.add_plugins(HierarchyPropagatePlugin::<AttachedToPlayer>::default());
     }
+}
+
+/// How an `AvatarAttach` finds its player and that player's anchors.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AttachTargets {
+    /// Drawn avatars: `avatarId` names an `AvatarShape`, none names the local player, and the
+    /// anchors are the body's bones.
+    Avatars,
+    /// No avatar bodies (the headless engine): `avatarId` is the address of a remote player in
+    /// the scene's crdt context, none follows nobody, and the anchors are stand-ins made under
+    /// the player's root once something attaches to it.
+    #[default]
+    Players,
 }
 
 #[derive(Component, Clone, PartialEq)]
@@ -64,85 +92,181 @@ impl From<PbAvatarAttach> for AvatarAttachment {
     }
 }
 
-pub fn update_attached(
+/// A player an attachment follows.
+struct Target<'a> {
+    player: Entity,
+    /// `None`: a player without a body that has no anchors yet.
+    points: Option<&'a AttachPoints>,
+    is_primary: bool,
+}
+
+/// Finds attachment targets the way [`AttachTargets`] says.
+#[derive(SystemParam)]
+struct Targets<'w, 's> {
+    mode: Res<'w, AttachTargets>,
+    primary_user: Query<'w, 's, (Entity, &'static AttachPoints), With<PrimaryUser>>,
+    avatars: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static AttachPoints,
+            &'static AvatarShape,
+            Has<PrimaryUser>,
+        ),
+    >,
+    players: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static ForeignPlayer,
+            Option<&'static AttachPoints>,
+        ),
+    >,
+    scene_contexts: SceneCrdtContexts<'w, 's>,
+    changed_avatars: Query<'w, 's, (), Or<(Added<AttachPoints>, Changed<AvatarShape>)>>,
+    new_players: Query<'w, 's, (), Added<ForeignPlayer>>,
+}
+
+impl Targets<'_, '_> {
+    /// A target appeared or changed this frame, so attachments that missed one may find it.
+    fn arrived(&self) -> bool {
+        match *self.mode {
+            AttachTargets::Avatars => !self.changed_avatars.is_empty(),
+            AttachTargets::Players => !self.new_players.is_empty(),
+        }
+    }
+
+    /// `report`: log a miss, for an attachment that just changed.
+    fn find(
+        &self,
+        attach: &PbAvatarAttach,
+        scene: Option<&SceneEntity>,
+        report: bool,
+    ) -> Option<Target<'_>> {
+        match (*self.mode, attach.avatar_id.as_deref()) {
+            (AttachTargets::Avatars, None) => {
+                let Ok((player, points)) = self.primary_user.single() else {
+                    warn!("no primary user");
+                    return None;
+                };
+                Some(Target {
+                    player,
+                    points: Some(points),
+                    is_primary: true,
+                })
+            }
+            (AttachTargets::Avatars, Some(id)) => {
+                let id = id.to_lowercase();
+                let found = self
+                    .avatars
+                    .iter()
+                    .find(|(_, _, avatar_shape, _)| avatar_shape.0.id.to_lowercase() == id);
+                if found.is_none() && report {
+                    warn!("avatar shape id {:?} not found", id);
+                    warn!(
+                        "available avatar shapes: {:?}",
+                        self.avatars
+                            .iter()
+                            .map(|(_, _, avatar_shape, _)| &avatar_shape.0.id)
+                            .collect::<Vec<_>>()
+                    );
+                }
+                found.map(|(player, points, _, is_primary)| Target {
+                    player,
+                    points: Some(points),
+                    is_primary,
+                })
+            }
+            (AttachTargets::Players, None) => None,
+            (AttachTargets::Players, Some(id)) => {
+                let found = id
+                    .parse::<Address>()
+                    .ok()
+                    .zip(scene.and_then(|scene| self.scene_contexts.of(scene.root)));
+                let found = found.and_then(|(address, context)| {
+                    self.players
+                        .iter()
+                        .filter(|(_, player, _)| {
+                            player.context == context && player.address == address
+                        })
+                        .min_by_key(|(player, ..)| *player)
+                });
+                if found.is_none() && report {
+                    debug!("AvatarAttach target {id:?} not found");
+                }
+                found.map(|(player, _, points)| Target {
+                    player,
+                    points,
+                    is_primary: false,
+                })
+            }
+        }
+    }
+}
+
+fn update_attached(
     mut commands: Commands,
     attachments: Query<(
         Entity,
         Ref<AvatarAttachment>,
+        Option<&SceneEntity>,
         Option<&ParentPositionSync<AvatarAttachStage>>,
     )>,
     mut removed_attachments: RemovedComponents<AvatarAttachment>,
     visibility_component: Query<&VisibilityComponent>,
-    primary_user: Query<(Entity, &AttachPoints), With<PrimaryUser>>,
-    all_users: Query<(Entity, &AttachPoints, &AvatarShape, Has<PrimaryUser>)>,
-    // an avatar appeared or changed this frame: retry attachments that missed
-    // their target, or whose target has since despawned
-    changed_avatars: Query<(), Or<(Added<AttachPoints>, Changed<AvatarShape>)>>,
+    targets: Targets,
     entities: &Entities,
 ) {
-    detach(
-        &mut commands,
-        &mut removed_attachments,
-        &visibility_component,
-    );
+    for removed in removed_attachments.read() {
+        unsync(&mut commands, removed, &visibility_component);
+    }
 
-    let retry = !changed_avatars.is_empty();
-    for (ent, attach, current_sync) in attachments.iter() {
-        if !attach.is_changed()
-            && (!retry || current_sync.is_some_and(|sync| entities.contains(sync.sync_to)))
-        {
+    let arrived = targets.arrived();
+    // stand-in anchors, made for a player only once something attaches to them
+    let mut new_points = HashMap::<Entity, AttachPoints>::default();
+    for (ent, attach, scene, current_sync) in attachments.iter() {
+        // the anchors despawn with their player
+        let target_gone = current_sync.is_some_and(|sync| !entities.contains(sync.sync_to));
+        if !attach.is_changed() && !target_gone && (current_sync.is_some() || !arrived) {
             continue;
         }
-        let (is_primary, player, attach_points) = match attach.0.avatar_id.as_ref() {
-            None => {
-                let Ok((player, data)) = primary_user.single() else {
-                    warn!("no primary user");
-                    continue;
-                };
-                (true, player, data)
+        let Some(target) = targets.find(&attach.0, scene, attach.is_changed()) else {
+            if current_sync.is_some() {
+                unsync(&mut commands, ent, &visibility_component);
             }
-            Some(id) => {
-                let id = id.to_lowercase();
-                let Some((player, attach_points, _, has_primary)) = all_users
-                    .iter()
-                    .find(|(_, _, avatar_shape, _)| avatar_shape.0.id.to_lowercase() == id)
-                else {
-                    if attach.is_changed() {
-                        warn!("avatar shape id {:?} not found", id);
-                        warn!(
-                            "available avatar shapes: {:?}",
-                            all_users
-                                .iter()
-                                .map(|(_, _, avatar_shape, _)| &avatar_shape.0.id)
-                                .collect::<Vec<_>>()
-                        );
-                    }
-                    continue;
-                };
-                (has_primary, player, attach_points)
-            }
+            continue;
         };
 
-        let sync_entity = anchor_entity(attach_points, attach.0.anchor_point_id());
-
-        let mut commands = commands.entity(ent);
-        commands.try_insert((
-            ParentPositionSync::<AvatarAttachStage>::new_with_scene_writeback(sync_entity, player),
+        let anchor = attach.0.anchor_point_id();
+        let sync_entity = match target.points {
+            Some(points) => anchor_entity(points, anchor),
+            None => anchor_entity(
+                new_points
+                    .entry(target.player)
+                    .or_insert_with(|| stand_in_attach_points(&mut commands)),
+                anchor,
+            ),
+        };
+        commands.entity(ent).try_insert((
+            ParentPositionSync::<AvatarAttachStage>::new_with_scene_writeback(
+                sync_entity,
+                target.player,
+            ),
             DisableCollisions,
-            AttachedToPlayer { is_primary },
+            AttachedToPlayer {
+                is_primary: target.is_primary,
+            },
         ));
         debug!("syncing {ent:?} to {sync_entity:?}");
     }
-}
 
-/// Undoes an attachment whose `AvatarAttach` went.
-fn detach(
-    commands: &mut Commands,
-    removed_attachments: &mut RemovedComponents<AvatarAttachment>,
-    visibility_component: &Query<&VisibilityComponent>,
-) {
-    for removed in removed_attachments.read() {
-        unsync(commands, removed, visibility_component);
+    for (player, points) in new_points {
+        commands
+            .entity(player)
+            .try_push_children(&points.entities())
+            .try_insert(points);
     }
 }
 
@@ -203,25 +327,10 @@ fn anchor_entity(attach_points: &AttachPoints, anchor: AvatarAnchorPointType) ->
     }
 }
 
-/// `AvatarAttach` on an engine that draws no avatars (the server): an attached entity follows a
-/// remote player, named by `avatarId`, from that player's root. There is no local avatar, so an
-/// attachment without `avatarId` follows nobody.
-pub struct ServerAttachPlugin;
-
-impl Plugin for ServerAttachPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_crdt_lww_component::<PbAvatarAttach, AvatarAttachment>(
-            SceneComponentId::AVATAR_ATTACHMENT,
-            ComponentPosition::Any,
-        );
-        app.add_systems(Update, update_server_attached.in_set(SceneSets::PostLoop));
-    }
-}
-
 /// Anchors for a player without a body. No skeleton runs here, so each bone anchor sits on the
 /// player's vertical axis at about its height on a standing avatar (root at the feet), with the
 /// root's rotation; position and name tag are where the client puts them.
-fn server_attach_points(commands: &mut Commands) -> AttachPoints {
+fn stand_in_attach_points(commands: &mut Commands) -> AttachPoints {
     let mut at = |height: f32| {
         commands
             .spawn((
@@ -257,122 +366,6 @@ fn server_attach_points(commands: &mut Commands) -> AttachPoints {
         right_shin: at(0.5),
         right_foot: at(0.1),
         right_toe_base: at(0.0),
-    }
-}
-
-#[derive(SystemParam)]
-struct ServerAttachments<'w, 's> {
-    commands: Commands<'w, 's>,
-    attachments: Query<
-        'w,
-        's,
-        (
-            Entity,
-            Ref<'static, AvatarAttachment>,
-            Option<&'static SceneEntity>,
-            Option<&'static ParentPositionSync<AvatarAttachStage>>,
-        ),
-    >,
-    removed_attachments: RemovedComponents<'w, 's, AvatarAttachment>,
-    visibility_component: Query<'w, 's, &'static VisibilityComponent>,
-    scenes: Query<'w, 's, &'static RendererSceneContext>,
-    crdt_contexts: Option<Res<'w, CrdtContexts>>,
-    entities: &'w Entities,
-}
-
-/// [`update_attached`] for the server: the target is the remote player with the `avatarId`
-/// address in the attaching scene's crdt context.
-fn update_server_attached(
-    attachments: ServerAttachments,
-    players: Query<(Entity, &ForeignPlayer, Option<&AttachPoints>)>,
-    new_players: Query<(), Added<ForeignPlayer>>,
-) {
-    attachments.retarget(
-        players
-            .iter()
-            .map(|(player, foreign, points)| (player, foreign.context, foreign.address, points)),
-        !new_players.is_empty(),
-    );
-}
-
-impl ServerAttachments<'_, '_> {
-    /// `players` are `(entity, crdt context, address, anchors)`; `retry` when a player arrived.
-    fn retarget<'a>(
-        mut self,
-        players: impl Iterator<Item = (Entity, Entity, Address, Option<&'a AttachPoints>)> + Clone,
-        retry: bool,
-    ) {
-        detach(
-            &mut self.commands,
-            &mut self.removed_attachments,
-            &self.visibility_component,
-        );
-
-        // anchors are made for a player only once something attaches to them
-        let mut new_points = HashMap::<Entity, AttachPoints>::default();
-        for (ent, attach, scene_entity, current_sync) in self.attachments.iter() {
-            if !attach.is_changed()
-                && (!retry || current_sync.is_some_and(|sync| self.entities.contains(sync.sync_to)))
-            {
-                continue;
-            }
-            let context = scene_entity
-                .and_then(|scene_entity| self.scenes.get(scene_entity.root).ok())
-                .zip(self.crdt_contexts.as_ref())
-                .and_then(|(scene, contexts)| contexts.try_for_scene_hash(&scene.hash));
-            let target = attach
-                .0
-                .avatar_id
-                .as_ref()
-                .zip(context)
-                .and_then(|(id, context)| {
-                    let id = id.to_lowercase();
-                    players
-                        .clone()
-                        .filter(|(_, player_context, address, _)| {
-                            *player_context == context && format!("{address:#x}") == id
-                        })
-                        .min_by_key(|(player, ..)| *player)
-                });
-            let Some((player, _, _, points)) = target else {
-                if attach.is_changed() {
-                    debug!(
-                        "{ent:?}: AvatarAttach target {:?} not found",
-                        attach.0.avatar_id
-                    );
-                }
-                if current_sync.is_some() {
-                    unsync(&mut self.commands, ent, &self.visibility_component);
-                }
-                continue;
-            };
-
-            let anchor = attach.0.anchor_point_id();
-            let sync_entity = match points {
-                Some(points) => anchor_entity(points, anchor),
-                None => anchor_entity(
-                    new_points
-                        .entry(player)
-                        .or_insert_with(|| server_attach_points(&mut self.commands)),
-                    anchor,
-                ),
-            };
-            self.commands.entity(ent).try_insert((
-                ParentPositionSync::<AvatarAttachStage>::new_with_scene_writeback(
-                    sync_entity,
-                    player,
-                ),
-                DisableCollisions,
-            ));
-            debug!("syncing {ent:?} to {sync_entity:?}");
-        }
-
-        for (player, points) in new_points {
-            self.commands
-                .entity(player)
-                .try_push_children(&points.entities())
-                .try_insert(points);
-        }
     }
 }
 
@@ -422,95 +415,131 @@ fn undither_materials_on_attached_items(
 
 #[cfg(test)]
 mod tests {
+    use common::{
+        rpc::RpcCallEvent,
+        structs::{CurrentRealm, NoRenderApp, PreviewMode},
+    };
+    use comms::{
+        chat_reaction::ChatReactionEvent,
+        global_crdt::{
+            CrdtContexts, GlobalCrdtPlugin, GlobalCrdtState, PlayerMessage, PlayerUpdate,
+        },
+        scene_messages::SceneMessageTraffic,
+        SceneRoomConnection, ServerSceneRooms, Transport, TransportType,
+    };
+    use dcl_component::ComponentNameRegistry;
     use dcl_types::SceneId;
-    use scene_runner::update_world::transform_and_parent::parent_position_sync;
+    use scene_runner::{
+        renderer_context::RendererSceneContext,
+        update_world::{
+            transform_and_parent::parent_position_sync, CrdtExtractors, TrackComponents,
+        },
+        SceneLoopSchedule,
+    };
+    use system_bridge::SystemApi;
 
     use super::*;
 
     const ADDRESS: &str = "0x00000000000000000000000000000000000000aa";
     const OTHER_ADDRESS: &str = "0x00000000000000000000000000000000000000bb";
+    const SCENE_HASH: &str = "scene";
 
-    /// Stands in for comms' `ForeignPlayer`, which only comms can build.
-    #[derive(Component)]
-    struct TestForeignPlayer {
-        context: Entity,
-        address: Address,
-    }
-
-    /// The attaching scene's root and its crdt context.
-    #[derive(Resource, Clone, Copy)]
-    struct TestScene {
-        root: Entity,
-        context: Entity,
-    }
-
-    fn update_test_attached(
-        attachments: ServerAttachments,
-        players: Query<(Entity, &TestForeignPlayer, Option<&AttachPoints>)>,
-        new_players: Query<(), Added<TestForeignPlayer>>,
-    ) {
-        attachments.retarget(
-            players
-                .iter()
-                .map(|(player, test, points)| (player, test.context, test.address, points)),
-            !new_players.is_empty(),
-        );
-    }
-
+    /// The headless engine's attach: the real plugin over comms' players.
     fn server_app() -> App {
         let mut app = App::new();
-        app.add_systems(Update, update_test_attached)
+        app.insert_resource(NoRenderApp)
+            .init_resource::<Time>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<PreviewMode>()
+            .init_resource::<SceneRoomConnection>()
+            .init_resource::<ServerSceneRooms>()
+            .init_resource::<SceneMessageTraffic>()
+            .init_resource::<CrdtExtractors>()
+            .init_resource::<ComponentNameRegistry>()
+            .init_resource::<SceneLoopSchedule>()
+            .init_resource::<TrackComponents>()
+            .add_event::<RpcCallEvent>()
+            .add_event::<ChatReactionEvent>()
+            .add_event::<SystemApi>()
+            .add_plugins(GlobalCrdtPlugin)
+            .add_plugins(AttachCorePlugin)
             .add_systems(PostUpdate, parent_position_sync::<AvatarAttachStage>);
-        let world = app.world_mut();
-        let root = world.spawn(Transform::default()).id();
-        world.entity_mut(root).insert(RendererSceneContext::new(
-            SceneId(root),
-            "scene".to_owned(),
-            String::new(),
-            false,
-            0,
-            String::new(),
-            IVec2::ZERO,
-            default(),
-            Vec::new(),
-            default(),
-            Vec::new(),
-            root,
-            0.,
-            false,
-            "",
-            false,
-            false,
-        ));
-        let context = world.spawn_empty().id();
-        world.insert_resource(CrdtContexts(HashMap::from_iter([(
-            "scene".to_owned(),
-            context,
-        )])));
-        world.insert_resource(TestScene { root, context });
+        let root = app.world_mut().spawn(Transform::default()).id();
+        app.world_mut()
+            .entity_mut(root)
+            .insert(RendererSceneContext::new(
+                SceneId(root),
+                SCENE_HASH.to_owned(),
+                String::new(),
+                false,
+                0,
+                String::new(),
+                IVec2::ZERO,
+                default(),
+                Vec::new(),
+                default(),
+                Vec::new(),
+                root,
+                0.,
+                false,
+                "",
+                false,
+                false,
+            ));
         app
     }
 
-    fn scene(app: &App) -> TestScene {
-        *app.world().resource::<TestScene>()
+    fn scene_root(app: &mut App) -> Entity {
+        app.world_mut()
+            .query_filtered::<Entity, With<RendererSceneContext>>()
+            .single(app.world())
+            .unwrap()
     }
 
-    fn spawn_player_in(app: &mut App, context: Entity, at: Vec3) -> Entity {
+    /// A transport into `context`; despawning it is the player leaving.
+    fn spawn_transport(app: &mut App, context: Entity) -> Entity {
+        let (sender, _) = tokio::sync::mpsc::channel(1);
         app.world_mut()
-            .spawn((
-                Transform::from_translation(at),
-                Visibility::default(),
-                TestForeignPlayer {
-                    context,
-                    address: ADDRESS.parse().unwrap(),
-                },
-            ))
+            .spawn(Transport {
+                transport_type: TransportType::Pulse,
+                sender,
+                control: None,
+                context,
+            })
             .id()
     }
 
-    fn spawn_player(app: &mut App, at: Vec3) -> Entity {
-        let context = scene(app).context;
-        spawn_player_in(app, context, at)
+    /// `ADDRESS` joins `context` through comms and stands at `at`.
+    fn join_in(app: &mut App, context: Entity, at: Vec3) -> (Entity, Entity) {
+        let transport = spawn_transport(app, context);
+        app.world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender()
+            .try_send(
+                PlayerUpdate {
+                    transport_id: transport,
+                    address: ADDRESS.parse().unwrap(),
+                    message: PlayerMessage::Joined,
+                }
+                .into(),
+            )
+            .unwrap();
+        app.update();
+        let player = app
+            .world_mut()
+            .query::<(Entity, &ForeignPlayer)>()
+            .iter(app.world())
+            .find(|(_, player)| player.context == context)
+            .unwrap()
+            .0;
+        move_player(app, player, at);
+        (player, transport)
+    }
+
+    fn join(app: &mut App, at: Vec3) -> (Entity, Entity) {
+        let shared = app.world().resource::<CrdtContexts>().shared();
+        join_in(app, shared, at)
     }
 
     fn spawn_attached(
@@ -518,7 +547,7 @@ mod tests {
         avatar_id: Option<&str>,
         anchor: AvatarAnchorPointType,
     ) -> Entity {
-        let root = scene(app).root;
+        let root = scene_root(app);
         app.world_mut()
             .spawn((
                 ChildOf(root),
@@ -562,10 +591,72 @@ mod tests {
             .is_some()
     }
 
+    /// The client's attach: the same core with the drawn-avatar plugin.
+    fn client_app() -> App {
+        let mut app = server_app();
+        app.add_plugins(AttachPlugin);
+        app
+    }
+
+    /// An avatar body at `at`, with its bone anchors.
+    fn spawn_avatar(app: &mut App, id: &str, at: Vec3) -> Entity {
+        let world = app.world_mut();
+        let points = stand_in_attach_points(&mut world.commands());
+        world.flush();
+        let children = points.entities();
+        world
+            .spawn((
+                Transform::from_translation(at),
+                Visibility::default(),
+                AvatarShape(
+                    dcl_component::proto_components::sdk::components::PbAvatarShape {
+                        id: id.to_owned(),
+                        ..Default::default()
+                    },
+                ),
+                points,
+            ))
+            .add_children(&children)
+            .id()
+    }
+
+    #[test]
+    fn on_the_client_an_attachment_follows_the_avatar_named_by_its_avatar_id() {
+        let mut app = client_app();
+        // a remote player with that address is not what the client follows: its avatar body is
+        join(&mut app, Vec3::new(9.0, 0.0, 9.0));
+        spawn_avatar(&mut app, ADDRESS, Vec3::new(2.0, 0.0, 3.0));
+        let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptHead);
+
+        app.update();
+        assert_eq!(translation(&app, attached), Vec3::new(2.0, 1.65, 3.0));
+        assert!(app
+            .world()
+            .get::<AttachedToPlayer>(attached)
+            .is_some_and(|a| !a.is_primary));
+    }
+
+    #[test]
+    fn on_the_client_an_attachment_without_an_avatar_id_follows_the_local_player() {
+        let mut app = client_app();
+        let local = spawn_avatar(&mut app, "local", Vec3::new(4.0, 0.0, 1.0));
+        app.world_mut()
+            .entity_mut(local)
+            .insert(PrimaryUser::default());
+        let attached = spawn_attached(&mut app, None, AvatarAnchorPointType::AaptPosition);
+
+        app.update();
+        assert_eq!(translation(&app, attached), Vec3::new(4.0, 0.0, 1.0));
+        assert!(app
+            .world()
+            .get::<AttachedToPlayer>(attached)
+            .is_some_and(|a| a.is_primary));
+    }
+
     #[test]
     fn an_attached_entity_follows_the_player_named_by_its_avatar_id() {
         let mut app = server_app();
-        let player = spawn_player(&mut app, Vec3::new(10.0, 0.0, 5.0));
+        let (player, _) = join(&mut app, Vec3::new(10.0, 0.0, 5.0));
         let attached = spawn_attached(
             &mut app,
             Some(&ADDRESS.to_uppercase().replace("0X", "0x")),
@@ -584,7 +675,7 @@ mod tests {
     #[test]
     fn a_player_gets_anchors_only_once_something_attaches_to_them() {
         let mut app = server_app();
-        let player = spawn_player(&mut app, Vec3::ZERO);
+        let (player, _) = join(&mut app, Vec3::ZERO);
         app.update();
         assert!(app.world().get::<AttachPoints>(player).is_none());
 
@@ -602,7 +693,7 @@ mod tests {
         app.update();
         assert!(!is_synced(&app, attached));
 
-        spawn_player(&mut app, Vec3::new(3.0, 0.0, 4.0));
+        join(&mut app, Vec3::new(3.0, 0.0, 4.0));
         app.update();
         assert_eq!(translation(&app, attached), Vec3::new(3.0, 1.65, 4.0));
     }
@@ -610,21 +701,36 @@ mod tests {
     #[test]
     fn a_player_in_another_rooms_context_is_not_followed() {
         let mut app = server_app();
-        let other_context = app.world_mut().spawn_empty().id();
-        spawn_player_in(&mut app, other_context, Vec3::new(3.0, 0.0, 4.0));
+        // the scene has a room context of its own; the player is in the shared one
+        let room = app
+            .world_mut()
+            .spawn(GlobalCrdtState::new(Some("room".to_owned())))
+            .id();
+        app.world_mut()
+            .resource_mut::<CrdtContexts>()
+            .0
+            .insert(SCENE_HASH.to_owned(), room);
+        join(&mut app, Vec3::new(3.0, 0.0, 4.0));
         let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptPosition);
 
         app.update();
         assert!(!is_synced(&app, attached));
         assert_eq!(translation(&app, attached), Vec3::ZERO);
+
+        join_in(&mut app, room, Vec3::new(6.0, 0.0, 2.0));
+        app.update();
+        assert_eq!(translation(&app, attached), Vec3::new(6.0, 0.0, 2.0));
     }
 
     #[test]
-    fn an_attachment_whose_scene_has_no_crdt_context_follows_nobody() {
+    fn an_attachment_outside_a_loaded_scene_follows_nobody() {
         let mut app = server_app();
-        spawn_player(&mut app, Vec3::new(3.0, 0.0, 4.0));
-        app.world_mut().remove_resource::<CrdtContexts>();
+        join(&mut app, Vec3::new(3.0, 0.0, 4.0));
         let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptPosition);
+        let root = scene_root(&mut app);
+        app.world_mut()
+            .entity_mut(root)
+            .remove::<RendererSceneContext>();
 
         app.update();
         assert!(!is_synced(&app, attached));
@@ -633,7 +739,9 @@ mod tests {
     #[test]
     fn an_attachment_without_an_avatar_id_follows_nobody_on_the_server() {
         let mut app = server_app();
-        spawn_player(&mut app, Vec3::new(8.0, 0.0, 8.0));
+        join(&mut app, Vec3::new(8.0, 0.0, 8.0));
+        app.world_mut()
+            .spawn((PrimaryUser::default(), Transform::default()));
         let attached = spawn_attached(&mut app, None, AvatarAnchorPointType::AaptPosition);
 
         app.update();
@@ -644,7 +752,7 @@ mod tests {
     #[test]
     fn clearing_the_avatar_id_stops_the_following() {
         let mut app = server_app();
-        let player = spawn_player(&mut app, Vec3::new(1.0, 0.0, 1.0));
+        let (player, _) = join(&mut app, Vec3::new(1.0, 0.0, 1.0));
         let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptPosition);
         app.update();
         assert!(is_synced(&app, attached));
@@ -661,7 +769,7 @@ mod tests {
     #[test]
     fn naming_an_absent_player_stops_following_the_previous_one() {
         let mut app = server_app();
-        let player = spawn_player(&mut app, Vec3::new(1.0, 0.0, 1.0));
+        let (player, _) = join(&mut app, Vec3::new(1.0, 0.0, 1.0));
         let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptPosition);
         app.update();
         assert!(is_synced(&app, attached));
@@ -676,9 +784,27 @@ mod tests {
     }
 
     #[test]
+    fn a_player_leaving_stops_the_following() {
+        let mut app = server_app();
+        let (player, transport) = join(&mut app, Vec3::new(1.0, 0.0, 1.0));
+        let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptHead);
+        app.update();
+        assert!(is_synced(&app, attached));
+
+        app.world_mut().despawn(transport);
+        app.update();
+        assert!(app.world().get_entity(player).is_err(), "the player left");
+        app.update();
+
+        assert!(!is_synced(&app, attached));
+        assert!(app.world().get::<DisableCollisions>(attached).is_none());
+        assert_eq!(translation(&app, attached), Vec3::new(1.0, 1.65, 1.0));
+    }
+
+    #[test]
     fn removing_the_attachment_stops_the_following() {
         let mut app = server_app();
-        let player = spawn_player(&mut app, Vec3::new(1.0, 0.0, 1.0));
+        let (player, _) = join(&mut app, Vec3::new(1.0, 0.0, 1.0));
         let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptPosition);
         app.update();
 

@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
-use bevy::{platform::collections::HashSet, prelude::*};
+use bevy::{ecs::system::SystemParam, platform::collections::HashSet, prelude::*};
 
 use common::{
     structs::{PortableExperiencesToggle, SpawnPoint},
     util::{dcl_assert, RingBuffer},
 };
+use comms::global_crdt::CrdtContexts;
 use console::log_ring;
 use dcl_component::{
     DclReader, DclWriter, SceneComponentId, SceneCrdtTimestamp, SceneEntityId, ToDclWriter,
@@ -51,6 +52,21 @@ pub enum SceneState {
         in_flight: bool,
     },
     Broken,
+}
+
+/// The crdt context of a loaded scene: the player view its remote players are in.
+#[derive(SystemParam)]
+pub struct SceneCrdtContexts<'w, 's> {
+    scenes: Query<'w, 's, &'static RendererSceneContext>,
+    contexts: Res<'w, CrdtContexts>,
+}
+
+impl SceneCrdtContexts<'_, '_> {
+    /// `None` while the scene is not loaded or its context is not registered.
+    pub fn of(&self, scene_root: Entity) -> Option<Entity> {
+        let scene = self.scenes.get(scene_root).ok()?;
+        self.contexts.try_for_scene_hash(&scene.hash)
+    }
 }
 
 // mapping from script entity -> bevy entity
