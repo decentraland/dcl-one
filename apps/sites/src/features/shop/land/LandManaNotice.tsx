@@ -60,27 +60,30 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
     );
   }
 
+  // The dialog sits beside the notice, not in its `note`; the notice stays at the same place in both states, so the
+  // dialog stays mounted through them.
   return (
-    <ShopManaNotice
-      className={className}
-      processing={pending !== null}
-      live
-      lead={pending ? SHOP_MANA_ON_ITS_WAY.lead : "LAND purchases require MANA."}
-      rest={pending ? SHOP_MANA_ON_ITS_WAY.rest : "Don't have any? You can buy MANA with a credit or debit card."}
-      action={
-        <Button
-          ref={action}
-          size="md"
-          variant="secondary"
-          className={shopManaNoticeActionClass}
-          startIcon={pending ? undefined : <GeneralMana size={20} aria-hidden="true" />}
-          onClick={pending ? viewStatus : () => (account && byCard === "on" ? setBuying(account) : toWallets())}
-        >
-          {pending ? "View status" : "Buy MANA"}
-        </Button>
-      }
-    >
+    <>
+      <ShopManaNotice
+        className={className}
+        processing={pending !== null}
+        live
+        lead={pending ? SHOP_MANA_ON_ITS_WAY.lead : "LAND purchases require MANA."}
+        rest={pending ? SHOP_MANA_ON_ITS_WAY.rest : "Don't have any? You can buy MANA with a credit or debit card."}
+        action={
+          <Button
+            ref={action}
+            size="md"
+            variant="secondary"
+            className={shopManaNoticeActionClass}
+            startIcon={pending ? undefined : <GeneralMana size={20} aria-hidden="true" />}
+            onClick={pending ? viewStatus : () => (account && byCard === "on" ? setBuying(account) : toWallets())}
+          >
+            {pending ? "View status" : "Buy MANA"}
+          </Button>
+        }
+      />
       {modal}
-    </ShopManaNotice>
+    </>
   );
 }

@@ -17,16 +17,14 @@ export type ShopManaNoticeProps = {
   action: ReactNode
   live?: boolean
   className?: string
-  children?: ReactNode
 }
 
 /**
  * Figma `mana-notice` (Design System | Web 3742:474): a MANA line above a page's results, with one action. `default`
  * shows the MANA mark; `processing` shows the spinner while an order is on its way. With `live`, a change of its words
  * is announced: the paragraph stays the same element, so only the words change inside a region already present.
- * `children` sit after the action, outside what changes between the states (the notice's dialog).
  */
-export function ShopManaNotice({ processing, lead, rest, action, live = false, className, children }: ShopManaNoticeProps) {
+export function ShopManaNotice({ processing, lead, rest, action, live = false, className }: ShopManaNoticeProps) {
   return (
     <div className={[styles.root, className].filter(Boolean).join(' ')} role="note">
       <span className={styles.chip} aria-hidden="true">
@@ -36,7 +34,6 @@ export function ShopManaNotice({ processing, lead, rest, action, live = false, c
         <strong>{lead}</strong> {rest}
       </p>
       {action}
-      {children}
     </div>
   )
 }

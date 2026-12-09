@@ -119,7 +119,7 @@ describe("LandManaNotice", () => {
       await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(2));
     });
 
-    it("opens View status on the order, and an end in that dialog brings Buy MANA back, focused", async () => {
+    it("opens View status on the order beside the notice, and an end in that dialog brings Buy MANA back, focused", async () => {
       const node = transakNode();
       clients.signed = node.client;
       writePendingManaOrder(ACCOUNT, record());
@@ -130,6 +130,9 @@ describe("LandManaNotice", () => {
       fireEvent.click(screen.getByRole("button", { name: "View status" }));
       expect(await screen.findByRole("heading", { name: "Your MANA is on its way!" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Continue to Transak" })).toBeNull();
+      // Beside the notice, not inside its note.
+      const dialog = screen.getByRole("dialog");
+      expect(dialog.closest('[role="note"]')).toBeNull();
       // The dialog follows it now, at its own pace: the notice reads nothing more.
       const atOpen = node.reads("o-1");
       await advance(150);
@@ -138,6 +141,8 @@ describe("LandManaNotice", () => {
       await screen.findByRole("heading", { name: "You're all set!" });
       await waitFor(() => expect(words()).toHaveTextContent("LAND purchases require MANA."));
       expect(words()).toBe(region);
+      // The same dialog, through the notice's change of state.
+      expect(screen.getByRole("dialog")).toBe(dialog);
       fireEvent.click(screen.getByRole("button", { name: "Close" }));
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Buy MANA" }));

@@ -35,22 +35,15 @@ describe('ShopManaNotice', () => {
   })
 
   describe('when its words are live', () => {
-    it('should announce a change of its words from the same paragraph, and keep its children after the action', () => {
+    it('should announce a change of its words from the same paragraph', () => {
       const { rerender } = render(
-        <ShopManaNotice processing={false} live lead="A." rest="B." action={<button type="button">Act</button>}>
-          <span data-testid="dialog-slot" />
-        </ShopManaNotice>
+        <ShopManaNotice processing={false} live lead="A." rest="B." action={<button type="button">Act</button>} />
       )
       const words = screen.getByRole('note').querySelector('p')!
       expect(words).toHaveAttribute('aria-live', 'polite')
-      rerender(
-        <ShopManaNotice processing live lead="C." rest="D." action={<button type="button">Act</button>}>
-          <span data-testid="dialog-slot" />
-        </ShopManaNotice>
-      )
+      rerender(<ShopManaNotice processing live lead="C." rest="D." action={<button type="button">Act</button>} />)
       expect(screen.getByRole('note').querySelector('p')).toBe(words)
       expect(words).toHaveTextContent('C. D.')
-      expect(screen.getByRole('button', { name: 'Act' }).nextElementSibling).toBe(screen.getByTestId('dialog-slot'))
     })
 
     it('should not be a live region unless asked', () => {
