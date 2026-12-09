@@ -426,8 +426,12 @@ fn update_scrollables(
                     let scroll_delta =
                         scroll_delta.clamp(Vec2::splat(-1000.0), Vec2::splat(1000.0));
 
-                    *new_slider_deltas.get_or_insert(Default::default()) +=
-                        scroll_delta / slide_amount;
+                    // an idle wheel must not update the slider, or the slider and content nodes
+                    // are rewritten (and `DataChanged` raised) every frame the cursor rests here
+                    if scroll_delta != Vec2::ZERO {
+                        *new_slider_deltas.get_or_insert(Default::default()) +=
+                            scroll_delta / slide_amount;
+                    }
                 }
             }
         }
@@ -1005,4 +1009,4 @@ impl DuiTemplate for TwoWayScrollTemplate {
 }
 
 #[cfg(test)]
-mod bench;
+mod tests;
