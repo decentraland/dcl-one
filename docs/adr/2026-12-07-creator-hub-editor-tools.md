@@ -49,7 +49,8 @@ terrain is its first tool.
 5a. **Live meshes in Bevy go straight to the engine console.** `/editor_mesh` (engine crate
    `scene_inspector`, `editor_mesh.rs`) creates, replaces and removes a mesh by id: positions,
    optional normals, vertex colours and texture coordinates, and parts that each have their own
-   texture and roughness. The meshes belong to the editor alone: they are never pickable,
+   texture, roughness, colour and sides, taken from the material the bake writes for them, so the
+   live mesh and the saved model look the same. The meshes belong to the editor alone: they are never pickable,
    never collide, are not entities of any scene and are never saved. The wire format lives in
    `@dcl/inspector-bevy-protocol` with a version number (`EDITOR_MESH_VERSION`) and a size
    limit for each message, which both sides check. The page sends the command over the
@@ -58,6 +59,11 @@ terrain is its first tool.
    reboots: an engine that does not answer the version it knows leaves the surface on model
    previews, as before. Each id has one command in flight at a time; a newer mesh replaces
    one still waiting, so a slow engine skips frames instead of queueing them.
+   A live mesh gives way to the saved model when the engine shows it: `/model_ready <entity>
+   <src>` (`model_ready.rs`) answers once the entity's model for that file is loaded and
+   processed, or fails when it cannot load or after a timeout. Until then the entity would
+   still show its model from before the edit. An engine without the command gets the surface's
+   usual swap time (`modelSwapMs`).
 5b. **The terrain's maths runs in a worker.** A `TerrainEngine` (`tools/terrain/engine.ts`)
    holds its own copy of the height and paint field and answers preview, bake, triangle count,
    usage and height sample requests; it runs in a web worker (`public/terrain-worker.js`,
