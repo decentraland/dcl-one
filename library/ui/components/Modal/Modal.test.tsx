@@ -655,13 +655,13 @@ describe('when the modal shows an event or place detail', () => {
     expect(screen.getByRole('dialog')).toHaveAccessibleDescription('By the Foundation')
   })
 
-  it('should leave the message layout untouched: no layout attribute and the plain close button', () => {
+  it("should draw the message layout without a layout attribute and with the design's thick close", () => {
     render(<Modal title="Saved" onClose={vi.fn()} />)
     const dialog = screen.getByRole('dialog', { name: 'Saved' })
     expect(dialog).not.toHaveAttribute('data-layout')
     expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveAttribute(
       'data-variant',
-      'plain'
+      'thick'
     )
     expect(within(dialog).getByRole('heading', { name: 'Saved' })).not.toHaveAttribute(
       'data-hidden'

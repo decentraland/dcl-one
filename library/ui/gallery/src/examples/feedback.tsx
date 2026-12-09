@@ -103,7 +103,7 @@ function ModalDemo({ open: initiallyOpen = false, trigger, actions, ...props }: 
             <Button
               key={label}
               size="md"
-              variant={index === actions.length - 1 ? 'primary' : 'secondary'}
+              variant={index === actions.length - 1 ? 'primary' : 'dark'}
               onClick={close}
             >
               {label}

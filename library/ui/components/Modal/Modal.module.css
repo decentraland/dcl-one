@@ -1,11 +1,12 @@
 @layer dcl.reset, dcl.foundations, dcl.components;
-/* Figma `MessageModal` (type=info|error, Device=Desktop|Mobile): the brand surface, radius 16px,
+/* Figma `MessageModal` (type=info|error, Device=Desktop|Mobile): the brand surface under the Modal Glow (the
+ * `web-modal` and `explorer-modal` fill), radius 16px, the thick close (general/close-thick),
  * 32px padding and 48px between the illustration, the text and the actions (24px and 32px on a
  * phone); a heading/4 title and body/lg text 12px apart (heading/5 and body/md on a phone); a line
  * 24px above the actions of an error; one 240px action, or two of the same width 12px apart. The
  * width is 560px on a desktop and the screen less 16px a side on a phone. The Explorer modals
- * (`ModalSingleCTA`, `ModalPlusCheckbox`, `Modal&Img`) hold the same parts; their 24px radius,
- * 70 by 60px padding and glow artwork are not drawn. The backdrop and the close button's place are
+ * (`ModalSingleCTA`, `ModalPlusCheckbox`, `Modal&Img`) hold the same parts; their 24px radius and
+ * 70 by 60px padding are not drawn. The backdrop and the close button's place are
  * not in the design. The `drawer` layout is not in Figma: it comes from decentraland.org's places
  * filter drawer. The `detail` and `scene` layouts are not in Figma: they come from
  * decentraland.org's event detail and place card (SceneJumpInModal). */
@@ -320,8 +321,9 @@
     text-align: start;
   }
 
-  /* The Modal Glow surface, shared by the titled and the purchase layouts. */
-  .root:is([data-layout='titled'], [data-layout='purchase']) {
+  /* The Modal Glow surface, shared by the message (Figma web-modal and explorer-modal without a title bar), titled and
+   * purchase layouts. */
+  .root:is(:not([data-layout]), [data-layout='titled'], [data-layout='purchase']) {
     background:
       radial-gradient(
         62% 45% at 92% -12%,

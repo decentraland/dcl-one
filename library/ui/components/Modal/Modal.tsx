@@ -457,7 +457,7 @@ export function Modal({
           </div>
         ) : closeButton && !bare ? (
           <CloseButton
-            variant={detailed ? 'filled' : 'plain'}
+            variant={detailed ? 'filled' : layout === 'message' ? 'thick' : 'plain'}
             className={styles.close}
             aria-label={closeLabel}
             onClick={dismiss}
