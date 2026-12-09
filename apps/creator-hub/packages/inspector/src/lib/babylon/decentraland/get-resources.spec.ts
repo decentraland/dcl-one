@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   failing: new Set<string>(),
   inFlight: 0,
   maxInFlight: 0,
-  resourcesByPath: new Map<string, Set<string>>(),
+  dependencies: new Map<unknown, Set<string>>(),
 }));
 
 vi.mock('@babylonjs/core', () => ({
@@ -24,10 +24,14 @@ vi.mock('../../../redux/data-layer', () => ({
 }));
 
 vi.mock('./sdkComponents/gltf-container', () => ({
-  resourcesByPath: mocks.resourcesByPath,
+  collectDependencies: (scene: unknown) => {
+    const dependencies = new Set<string>();
+    mocks.dependencies.set(scene, dependencies);
+    return dependencies;
+  },
   loadAssetContainer: (
     _file: File,
-    _scene: unknown,
+    scene: unknown,
     onSuccess: () => void,
     _onProgress: unknown,
     onError: (scene: unknown, message: string) => void,
@@ -39,7 +43,7 @@ vi.mock('./sdkComponents/gltf-container', () => ({
     setTimeout(() => {
       mocks.inFlight--;
       if (mocks.failing.has(path)) return onError(undefined, 'bad file');
-      mocks.resourcesByPath.set(path, new Set([`${path}.bin`]));
+      mocks.dependencies.get(scene)!.add(`${path}.bin`);
       onSuccess();
     }, 0);
   },
@@ -51,7 +55,7 @@ describe('getResourcesFromModels', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.failing.clear();
-    mocks.resourcesByPath.clear();
+    mocks.dependencies.clear();
     mocks.inFlight = 0;
     mocks.maxInFlight = 0;
   });

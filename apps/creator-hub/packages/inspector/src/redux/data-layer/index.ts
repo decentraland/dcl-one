@@ -48,6 +48,8 @@ export function getDataLayerInterface(): IDataLayer {
 export interface DataLayerState {
   reconnectAttempts: number;
   error: ErrorType | undefined;
+  // Counts the errors shown, so a repeat of the same error still restarts its dismissal timer.
+  errorCount: number;
   removingAsset: Record<string, boolean>;
   reloadAssets: string[];
   assetToRename: { id: string; name: string } | undefined;
@@ -66,6 +68,7 @@ export const SCENE_INFO_FILE = 'SCENE_README.md';
 export const initialState: DataLayerState = {
   reconnectAttempts: 0,
   error: undefined,
+  errorCount: 0,
   removingAsset: {},
   reloadAssets: [],
   assetToRename: undefined,
@@ -105,6 +108,7 @@ export const dataLayer = createSlice({
       // A failed operation must not hide that the connection is down.
       if (isConnectionError(state.error) && !isConnectionError(payload.error)) return;
       state.error = payload.error;
+      state.errorCount++;
     },
     clearError: (state, { payload }: PayloadAction<{ error: ErrorType }>) => {
       if (state.error === payload.error) state.error = undefined;
@@ -224,6 +228,7 @@ export const {
 
 // Selectors
 export const selectDataLayerError = (state: RootState) => state.dataLayer.error;
+export const selectDataLayerErrorCount = (state: RootState) => state.dataLayer.errorCount;
 export const selectDataLayerReconnectAttempts = (state: RootState) =>
   state.dataLayer.reconnectAttempts;
 export const selectDataLayerRemovingAsset = (state: RootState) => state.dataLayer.removingAsset;

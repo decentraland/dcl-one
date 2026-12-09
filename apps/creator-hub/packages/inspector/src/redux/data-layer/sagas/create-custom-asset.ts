@@ -24,9 +24,10 @@ export function* createCustomAssetSaga(
   if (!dataLayer) return;
 
   try {
-    const models = action.payload.resources.filter(
-      resource => resource.endsWith('.gltf') || resource.endsWith('.glb'),
-    );
+    const models = action.payload.resources.filter(resource => {
+      const lower = resource.toLowerCase();
+      return lower.endsWith('.gltf') || lower.endsWith('.glb');
+    });
     const resourcesFromModels: string[] = yield call(getResourcesFromModels, models);
     const resources = Array.from(new Set([...action.payload.resources, ...resourcesFromModels]));
     const result: CreateCustomAssetResponse = yield call([dataLayer, 'createCustomAsset'], {

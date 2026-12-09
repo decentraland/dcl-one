@@ -16,7 +16,16 @@ import { applyVideoPlayerMaterialToGltf } from './video-player';
 
 let sceneContext: WeakRef<SceneContext>;
 
-export const resourcesByPath = new Map<string, Set<string>>();
+// The files a model load reads, recorded per Babylon scene. Only a caller that asks for them
+// (finding a custom item's files) registers a set, and it loads into a scene of its own, so two
+// loads of the same model never share a list and a model exported again lists only its new files.
+const dependenciesByScene = new WeakMap<BABYLON.Scene, Set<string>>();
+
+export function collectDependencies(scene: BABYLON.Scene): Set<string> {
+  const dependencies = new Set<string>();
+  dependenciesByScene.set(scene, dependencies);
+  return dependencies;
+}
 
 /**
  * Tracks load versions per entity to invalidate stale async GLTF callbacks.
@@ -71,20 +80,25 @@ async function readSceneFile(path: string): Promise<Uint8Array | null> {
   return data;
 }
 
+// glTF URIs are percent-encoded (a texture named `fabric normal.png` is `fabric%20normal.png`),
+// while the data layer keys files by their name on disk.
+function decodeUri(uri: string): string {
+  try {
+    return decodeURIComponent(uri);
+  } catch {
+    return uri;
+  }
+}
+
 async function resolveGltfDependency(
-  gltfFilename: string,
+  scene: BABYLON.Scene,
   base: string,
   uri: string,
 ): Promise<Uint8Array> {
-  const filePath = normalizeScenePath(`${base}/${uri}`);
+  const filePath = normalizeScenePath(`${base}/${decodeUri(uri)}`);
   const content = await readSceneFile(filePath);
   if (!content) throw new Error('Cannot resolve file ' + uri);
-
-  // This is a hack to get the resources loaded by the gltf file
-  if (!resourcesByPath.has(gltfFilename)) {
-    resourcesByPath.set(gltfFilename, new Set());
-  }
-  resourcesByPath.get(gltfFilename)!.add(filePath);
+  dependenciesByScene.get(scene)?.add(filePath);
   return content;
 }
 
@@ -102,7 +116,7 @@ registerGLTFExtension(DCL_FILE_RESOLVER, false, loader => ({
     if (uri.startsWith('data:')) return null;
     const file = getLoaderFile(loader);
     if (!file) return null;
-    return resolveGltfDependency(file.gltfFilename, file.base, uri);
+    return resolveGltfDependency(loader.babylonScene, file.base, uri);
   },
 }));
 
@@ -128,7 +142,7 @@ BABYLON.SceneLoader.OnPluginActivatedObservable.add(function (plugin) {
       const loader: GLTFLoader = (plugin as any)._loader;
       const file = getLoaderFile(loader);
       if (file) {
-        const content = await resolveGltfDependency(file.gltfFilename, file.base, url);
+        const content = await resolveGltfDependency(loader.babylonScene, file.base, url);
         // TODO: this works with File, but it doesn't match the types (it requires string)
         return new File([content as BlobPart], file.gltfFilename) as any;
       }

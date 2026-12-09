@@ -1,7 +1,7 @@
 import { NullEngine, Scene } from '@babylonjs/core';
 import { future } from '../../utils/future';
 import { getDataLayerInterface } from '../../../redux/data-layer';
-import { loadAssetContainer, resourcesByPath } from './sdkComponents/gltf-container';
+import { collectDependencies, loadAssetContainer } from './sdkComponents/gltf-container';
 
 // This function takes a path to a gltf or glb file, loads it in Babylon, checks for all the resources loaded by the file, and returns them
 export async function getResourcesFromModel(path: string): Promise<Set<string>> {
@@ -17,6 +17,7 @@ export async function getResourcesFromModel(path: string): Promise<Set<string>> 
   const engine = new NullEngine();
   const scene = new Scene(engine);
   try {
+    const dependencies = collectDependencies(scene);
     const load = future<void>();
     loadAssetContainer(
       file,
@@ -28,7 +29,7 @@ export async function getResourcesFromModel(path: string): Promise<Set<string>> 
       path,
     );
     await load;
-    return new Set(resourcesByPath.get(path));
+    return dependencies;
   } finally {
     // Each load holds the whole parsed model; without this, saving a group of hundreds of
     // models kept every copy alive and could exhaust the renderer's memory.

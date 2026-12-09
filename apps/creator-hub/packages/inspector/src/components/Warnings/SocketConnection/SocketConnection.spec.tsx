@@ -73,6 +73,28 @@ describe('SocketConnection', () => {
     expect(store.getState().dataLayer.error).toBeUndefined();
   });
 
+  it('shows a repeated failure for its full time', () => {
+    renderWarning();
+    act(() => {
+      store.dispatch(error({ error: ErrorType.Save }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(OPERATION_ERROR_VISIBLE_MS - 1000);
+    });
+    act(() => {
+      store.dispatch(error({ error: ErrorType.Save }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(OPERATION_ERROR_VISIBLE_MS - 1000);
+    });
+    expect(screen.getByText('Failed to save. Please try again.')).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByText('Failed to save. Please try again.')).toBeNull();
+  });
+
   it('keeps a connection error until the data layer reconnects', () => {
     renderWarning();
     act(() => {
