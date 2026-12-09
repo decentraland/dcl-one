@@ -8,13 +8,13 @@ import { RarityTag, type RarityTagProps } from './RarityTag'
 
 const sheet = postcss.parse(readFileSync(join(__dirname, 'RarityTag.module.css'), 'utf8'))
 
-/** The `background` values of every rule outside a media query whose selector matches `element`, in source order. */
+/** The `background*` declarations of every rule outside a media query whose selector matches `element`, in source order. */
 function backgroundRules(element: Element): string[] {
   const values: string[] = []
-  sheet.walkDecls('background', (decl) => {
+  sheet.walkDecls(/^background/, (decl) => {
     const rule = decl.parent as Rule
     if (rule.parent?.type === 'atrule' && (rule.parent as AtRule).name === 'media') return
-    if (rule.selectors.some((selector) => element.matches(selector))) values.push(decl.value)
+    if (rule.selectors.some((selector) => element.matches(selector))) values.push(`${decl.prop}: ${decl.value}`)
   })
   return values
 }
@@ -65,8 +65,8 @@ describe('RarityTag', () => {
       const uncounted = screen.getByText('Uncounted').parentElement as Element
 
       expect(backgroundRules(counted)).toEqual(backgroundRules(uncounted))
-      expect(backgroundRules(counted)).toContain(
-        "color-mix(in srgb, var(--rarity-fill) 40%, transparent)"
+      expect(backgroundRules(counted).at(-1)).toBe(
+        'background: color-mix(in srgb, var(--rarity-fill) 40%, transparent)'
       )
     })
   })
