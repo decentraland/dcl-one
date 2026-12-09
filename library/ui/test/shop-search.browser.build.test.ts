@@ -123,6 +123,50 @@ describe('Shop search with only the shared foundations loaded', () => {
     })
   })
 
+  // Figma item-card size=small (the thumbnail of results-asset-entry), legendary: Brand/Purple under the rarity's glow
+  // from the bottom right and its Light from the top left, and a 1px inside shine of the Light drawn over the image.
+  it("should draw each thumbnail as the small item-card: its rarity's glows on Brand/Purple and a 1px shine", async () => {
+    await open('results')
+    expect(
+      await browser.evaluate(`(() => {
+        const entry = document.querySelector('[data-testid=search-panel] [role=option] > [data-product]')
+        const thumb = entry.querySelector('[data-rarity]')
+        const r = thumb.getBoundingClientRect()
+        const s = getComputedStyle(thumb)
+        const shine = getComputedStyle(thumb, '::after')
+        const image = thumb.querySelector('img, svg').getBoundingClientRect()
+        return {
+          box: [r.left - entry.getBoundingClientRect().left, r.width, r.height, s.borderRadius],
+          fill: [s.backgroundColor, s.backgroundImage],
+          shine: [shine.position, shine.zIndex, shine.width, shine.height, shine.borderTopWidth, shine.borderRadius, shine.backgroundImage],
+          mask: [shine.maskImage, shine.maskClip, shine.maskComposite],
+          imageUnderShine: image.left >= r.left && image.right <= r.right
+        }
+      })()`)
+    ).toEqual({
+      box: [8, 56, 56, '8px'],
+      fill: [
+        'rgb(105, 31, 169)',
+        'radial-gradient(78% 78% at 8% 4%, rgb(232, 185, 255) 0%, rgba(0, 0, 0, 0) 100%), radial-gradient(100% 100% at 70% 68%, rgb(161, 75, 243) 0%, rgba(0, 0, 0, 0) 100%), none'
+      ],
+      shine: [
+        'absolute',
+        '1',
+        '56px',
+        '56px',
+        '1px',
+        '8px',
+        'conic-gradient(from 220.7deg at 52.74% 52.49%, rgb(232, 185, 255) 0deg, rgba(0, 0, 0, 0) 131.44deg, rgba(0, 0, 0, 0) 154.86deg, rgb(232, 185, 255) 180deg, color(srgb 0.909804 0.72549 1 / 0.5) 218.62deg, color(srgb 0.909804 0.72549 1 / 0.5) 308.73deg, rgb(232, 185, 255) 360deg)'
+      ],
+      mask: [
+        'linear-gradient(rgb(0, 0, 0) 0px, rgb(0, 0, 0) 0px), linear-gradient(rgb(0, 0, 0) 0px, rgb(0, 0, 0) 0px)',
+        'padding-box, border-box',
+        'exclude, exclude'
+      ],
+      imageUnderShine: true
+    })
+  })
+
   it('should lay out history: the heading with Clear all, then 36px rows with their crosses at the right end', async () => {
     await open('history')
     expect(

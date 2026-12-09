@@ -1,11 +1,7 @@
-import type { CSSProperties } from 'react'
-import { theme } from '../../foundations/theme'
 import { textClasses } from '../../text-styles'
 import { CardImage } from '../CardImage/CardImage'
 import type { RarityTagRarity } from '../RarityTag/RarityTag'
 import styles from './ResultsAssetEntry.module.css'
-
-const { rarities } = theme.palette
 
 export type ResultsAssetEntryProps = {
   /** The item or collection name, its accessible text and tooltip. */
@@ -20,7 +16,7 @@ export type ResultsAssetEntryProps = {
   creator?: string
   /** The real item image. A missing or failing image shows the shared image icon. */
   image?: string | null
-  /** Its rarity: the thumbnail is the image on top of that rarity's Light colour. */
+  /** Its rarity: the thumbnail draws the image on that rarity's ItemCard glow and shine (gray for base or none). */
   rarity?: RarityTagRarity
   /** Figma's `product`: `white` on a light panel (the Explorer's), `semiTransparent` on the web's dark overlay. */
   product?: 'white' | 'semiTransparent'
@@ -41,8 +37,6 @@ export function ResultsAssetEntry({
   product = 'white',
   className
 }: ResultsAssetEntryProps) {
-  // Base items are never sold, so the Shop shows none and the base rarity has no Light colour to draw.
-  const light = !rarity || rarity === 'base' ? undefined : rarities[`${rarity}Light`]
   const creatorLine = creator?.trim()
   // Compared composed: a matcher such as the Shop's `highlightMatches` returns NFC runs for a name that may arrive decomposed.
   const spellsName = match && match.map((run) => run.text).join('').normalize('NFC') === name.normalize('NFC')
@@ -52,11 +46,7 @@ export function ResultsAssetEntry({
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-product={product}
     >
-      <span
-        className={styles.thumb}
-        data-rarity={rarity}
-        style={light ? ({ '--results-asset-light': light } as CSSProperties) : undefined}
-      >
+      <span className={styles.thumb} data-rarity={rarity}>
         <CardImage src={image} alt="" fit="contain" className={styles.image} />
       </span>
       <span className={styles.text}>

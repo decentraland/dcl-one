@@ -84,23 +84,16 @@ describe('ResultsAssetEntry', () => {
   })
 
   describe('when a rarity is given', () => {
-    it("should put the image on that rarity's Light colour", () => {
+    it('should mark the thumbnail with it, so the stylesheet draws that rarity\'s glow and shine', () => {
       const { container } = render(<ResultsAssetEntry name="Shark" rarity="epic" image="https://example.com/a.png" />)
-      expect(container.querySelector('[data-rarity="epic"]')).toHaveStyle({
-        '--results-asset-light': 'var(--dcl-rarities-epic-light)'
-      })
-    })
-
-    it('should set no background colour for base, which the Shop never sells', () => {
-      const { container } = render(<ResultsAssetEntry name="Shark" rarity="base" />)
-      expect(container.querySelector('[style*="--results-asset-light"]')).toBeNull()
+      expect(container.querySelector('[data-rarity="epic"]')).not.toBeNull()
     })
   })
 
   describe('when no rarity is given', () => {
-    it('should set no background colour', () => {
+    it('should leave the thumbnail unmarked, on the gray glow', () => {
       const { container } = render(<ResultsAssetEntry name="Shark" />)
-      expect(container.querySelector('[style*="--results-asset-light"]')).toBeNull()
+      expect(container.querySelector('[data-rarity]')).toBeNull()
     })
   })
 
@@ -162,6 +155,22 @@ describe('ResultsAssetEntry', () => {
         new RegExp(String.raw`\.root\[data-product='${product}'\]:hover\s*\{\s*background: var\(--dcl-${token}\);`)
       )
       expect(css.slice(0, media)).not.toMatch(/:hover/)
+    })
+
+    // Figma item-card size=small: each rarity sets its own colour and Light; exotic glows with its Light twice.
+    it.each(['common', 'uncommon', 'rare', 'epic', 'legendary', 'exotic', 'mythic', 'unique'])(
+      'should give the %s thumbnail its rarity and Light',
+      (rarity) => {
+        expect(css).toMatch(
+          new RegExp(
+            String.raw`\.thumb\[data-rarity='${rarity}'\]\s*\{\s*--results-asset-rarity: var\(--dcl-rarities-${rarity}\);\s*--results-asset-light: var\(--dcl-rarities-${rarity}-light\);`
+          )
+        )
+      }
+    )
+
+    it('should glow an exotic thumbnail with its Light from both corners', () => {
+      expect(css).toMatch(/\.thumb\[data-rarity='exotic'\]\s*\{\s*--results-asset-glow: var\(--results-asset-light\);\s*\}/)
     })
 
     // Figma results-asset-entry text: the rest of the name, the matched runs and the creator, per product.
