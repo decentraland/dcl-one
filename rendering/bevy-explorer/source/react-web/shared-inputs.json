@@ -18722,7 +18722,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.tsx",
-      "sha256": "35b912710c5bb2ec24424c98269630c20bf367a5f898a32697a84e16958324fa"
+      "sha256": "dbb3e1088a451eff1726d1cd70cb0487f1b58c99e66f92587926631eaee907f9"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameArt.module.css",
@@ -20770,7 +20770,7 @@
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.tsx",
-      "sha256": "ad0beb69158a384370620d888375afd14dad554b98e465cbf3328ef2ccb23607"
+      "sha256": "d6b013da2ab271b13fb97f47af5253439ab9be237174f13b7808491fa7e6f31c"
     },
     {
       "path": "library/ui/components/NavArrow/NavArrow.module.css",
@@ -21158,7 +21158,7 @@
     },
     {
       "path": "library/ui/components/Tooltip/ModalPortalContext.ts",
-      "sha256": "ee49561d9fa6d892f4375e334e96b01cc9d15f6bcf4eae2dc7f4f3f7143c6a5a"
+      "sha256": "f5f4da021ad1f04499217e9172c6feca9def6683f850aa2266302e472dc7ffd6"
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.module.css",
@@ -21322,7 +21322,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "32a02a9c3475f0f5dfe595d068d4b19a435672705cdd7ae7803a065e613ddd85"
+      "sha256": "2efcc7b6c726779296e16bb2c752e4f0b83add6df396e679906d798e23d233dd"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -66863,21 +66863,6 @@
     },
     {
       "from": "library/ui/apps/shop/ui/ShopModal.tsx",
-      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ui/ShopModal.tsx",
-      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ui/ShopModal.tsx",
-      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ui/ShopModal.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -82384,6 +82369,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Toast/Toast.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "kind": "test:runtime"
     },
     {
