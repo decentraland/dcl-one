@@ -6,17 +6,20 @@
 //!
 //! The server is the Explorer's headless engine, the one that runs a deployed
 //! scene's server: it joins the LiveKit scene room as `authoritative-server`,
-//! where clients are. Nothing stands in for it: without the engine (none for
-//! this machine, or one that does not start here) or without a LiveKit server
-//! (`--no-livekit`, `--tunnel`, one that did not start) the scene has no
-//! server, and the preview says why once.
+//! where clients are. Nothing stands in for it, and a scene that declares a
+//! server is not previewed without one: without the engine (none for this
+//! machine, or one that does not start here) or without a LiveKit server
+//! (`--no-livekit`, `--tunnel`, one that did not start) `start` refuses, at
+//! startup or, for what is only found out later, by stopping the preview
+//! with the same error ([`NoServer`]). `--no-host` is the one way to run
+//! such a scene without its server.
 //!
 //! Nothing but this preview starts the engine again, so [`AppState::watch_host`]
 //! looks at it: an engine that stops is said, and started again a few times.
 
 use super::AppState;
 use crate::live_reload::ReloadEvent;
-use crate::ux;
+use crate::ux::{self, TrySteps, UserError};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
@@ -30,6 +33,70 @@ const RESTARTS: u32 = 3;
 /// An engine that ran this long had started well: its end is a new failure,
 /// not one more of the same.
 const STEADY: Duration = Duration::from_secs(60);
+
+/// Why this preview cannot run the server its scene declares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoServer {
+    /// No LiveKit server for the engine to join, and what left it out.
+    NoLivekit(&'static str),
+    /// The built-in livekit-server was started and did not come up.
+    LivekitDown,
+    /// The binary embeds no engine for this machine.
+    NoEngine,
+    /// The embedded engine does not start on this machine.
+    EngineBroken,
+    /// The engine ran and said it cannot serve here.
+    EngineRefused,
+    /// The engine's process could not be started.
+    Spawn(String),
+}
+
+impl NoServer {
+    pub(super) fn why(&self) -> String {
+        match self {
+            NoServer::NoLivekit(left_out) => format!(
+                "the headless engine joins LiveKit scene rooms only, and this preview has no \
+                 LiveKit server ({left_out})"
+            ),
+            NoServer::LivekitDown => "the headless engine joins LiveKit scene rooms only, and the \
+             built-in livekit-server did not start"
+                .to_string(),
+            NoServer::NoEngine => {
+                "this build carries no headless engine for this machine".to_string()
+            }
+            NoServer::EngineBroken => {
+                "the built-in headless engine does not start on this machine".to_string()
+            }
+            NoServer::EngineRefused => {
+                "the headless engine said it cannot run on this machine; its lines above say why"
+                    .to_string()
+            }
+            NoServer::Spawn(e) => format!("the headless engine could not be started: {e}"),
+        }
+    }
+
+    /// The error `start` ends with, at startup or under a running preview.
+    pub(crate) fn error(&self) -> UserError {
+        let fix = match self {
+            NoServer::NoLivekit(_) | NoServer::LivekitDown => {
+                "pass --livekit-url (with --livekit-api-key and --livekit-api-secret) to name a \
+                 LiveKit server the engine and the clients can reach"
+                    .to_string()
+            }
+            _ => format!(
+                "set {} to a `headless` executable that runs here, with `dcl_deno_ipc` beside it",
+                crate::host::ENGINE_BIN_ENV
+            ),
+        };
+        UserError::new(
+            "the scene declares a server (scene.json authoritativeMultiplayer) and this preview \
+             cannot run it",
+            TrySteps::one(fix)
+                .and("pass --no-host to preview the scene without its server, on purpose"),
+        )
+        .why(self.why())
+    }
+}
 
 /// Ends a server that is no longer wanted without holding up a runtime
 /// thread for the engine's grace.
@@ -67,8 +134,7 @@ impl AppState {
         self.engine_refused.load(Ordering::Relaxed)
     }
 
-    /// The engine is not used again by this preview: the scene has no server
-    /// from here.
+    /// The engine is not used again by this preview.
     pub(super) fn give_up_engine(&self) {
         self.engine_refused.store(true, Ordering::Relaxed);
     }
@@ -109,30 +175,56 @@ impl AppState {
         self.livekit.get()
     }
 
-    /// Why a scene that asks for a server has none in this preview, said the
-    /// first time it is found out and not on every build after it.
-    fn note_no_server(&self) {
-        if self.no_server_said.swap(true, Ordering::Relaxed) {
-            return;
+    /// Why this preview could not run a server for its first scene, if it
+    /// could not: asked before the scene's flag is switched on, and when it
+    /// is found on. Nothing is said while the built-in livekit-server is
+    /// still starting. Looks for the embedded engine, so it can block.
+    pub(super) fn cannot_host(&self) -> Option<NoServer> {
+        if self.no_host || *self.voice_starting.borrow() {
+            return None;
         }
-        let why = if self.livekit.get().is_none() {
-            "the headless engine joins LiveKit scene rooms only and this preview has no LiveKit \
-             server (--no-livekit, --tunnel, or one that did not start)"
-                .to_string()
-        } else if self.engine_refused() {
-            "the headless engine cannot run it on this machine".to_string()
-        } else if crate::server_engine_embed::present() {
-            "the built-in headless engine does not start on this machine".to_string()
-        } else {
-            format!(
-                "this build carries no headless engine for this machine; {} names one",
-                crate::host::ENGINE_BIN_ENV
-            )
-        };
-        ux::note_clocked(format!(
-            "\u{25c9} multiplayer: the scene has no server in this preview: {why}. Clients run it \
-             as they would with its server down; --no-host says the same without this line"
-        ));
+        if self.livekit.get().is_none() {
+            return Some(match self.no_livekit {
+                Some(left_out) => NoServer::NoLivekit(left_out),
+                None => NoServer::LivekitDown,
+            });
+        }
+        if self.engine_refused() {
+            return Some(NoServer::EngineRefused);
+        }
+        if self.engine().is_none() {
+            return Some(if crate::server_engine_embed::present() {
+                NoServer::EngineBroken
+            } else {
+                NoServer::NoEngine
+            });
+        }
+        None
+    }
+
+    /// Stops the preview: its scene declares a server that cannot run here.
+    /// The first reason is the one `start` ends with.
+    pub(super) fn refuse(&self, why: NoServer) {
+        self.stop.send_if_modified(|stop| {
+            if stop.is_some() {
+                return false;
+            }
+            *stop = Some(why);
+            true
+        });
+    }
+
+    /// Returns once the preview was refused under way, with why.
+    pub(super) async fn refused(&self) -> NoServer {
+        let mut stop = self.stop.subscribe();
+        loop {
+            if let Some(why) = stop.borrow_and_update().clone() {
+                return why;
+            }
+            if stop.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
     }
 
     /// The router's clones of the state outlive `start`; the isolate must
@@ -192,9 +284,9 @@ impl AppState {
                     self.give_up_engine();
                     ux::note_clocked(format!(
                         "\u{25c9} multiplayer: the headless engine cannot run this preview's server ({how}) \
-                         and is not started again; its lines above say why. The scene has no server in \
-                         this preview from here"
+                         and is not started again"
                     ));
+                    self.refuse(NoServer::EngineRefused);
                 } else if failures > RESTARTS {
                     retry_at = None;
                     ux::note_clocked(format!(
@@ -251,9 +343,17 @@ impl AppState {
         if slot.is_some() {
             return;
         }
+        // Whether there is a LiveKit server is not known yet: `attach_host`
+        // follows once it is, and a slow one must not read as none.
+        if *self.voice_starting.borrow() {
+            return;
+        }
+        if let Some(why) = self.cannot_host() {
+            self.refuse(why);
+            return;
+        }
         // the engine has a room to join only where there is a LiveKit server
         let Some((bin, lk)) = self.engine().zip(self.livekit.get()) else {
-            self.note_no_server();
             return;
         };
         let spawned = crate::host::spawn_engine(
@@ -286,7 +386,7 @@ impl AppState {
                      (scene.json authoritativeMultiplayer; --no-host or --no-server to skip)"
                 });
             }
-            Err(e) => ux::report_watch(&e),
+            Err(e) => self.refuse(NoServer::Spawn(format!("{e:#}"))),
         }
     }
 }

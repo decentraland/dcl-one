@@ -288,13 +288,18 @@ pub(crate) struct AppState {
     host: Mutex<Option<crate::host::Isolate>>,
     /// The Explorer's headless engine this preview runs the scene's server
     /// with: it joins the LiveKit scene room, where clients are. Holding
-    /// none: the scene has no server here. Empty until a scene needs a
+    /// none: a scene that declares a server is refused. Empty until a scene needs a
     /// server, when [`host_slot`] looks for the embedded engine.
     server_engine: OnceLock<Option<PathBuf>>,
     /// The engine said it cannot run here: it is not started again.
     engine_refused: std::sync::atomic::AtomicBool,
-    /// Why the scene has no server was said: once is enough.
-    no_server_said: std::sync::atomic::AtomicBool,
+    /// What left this preview without a LiveKit server, when it was started
+    /// without one: `--no-livekit`, a tunnel. None where one is named or
+    /// the built-in one is started.
+    no_livekit: Option<&'static str>,
+    /// Set once the preview must end: its scene declares a server that
+    /// cannot run here. See [`host_slot::NoServer`].
+    stop: tokio::sync::watch::Sender<Option<host_slot::NoServer>>,
     port: u16,
     data_layer: Option<DataLayerState>,
     entity_cache: Mutex<HashMap<PathBuf, (Instant, Value)>>,
@@ -349,7 +354,8 @@ impl AppState {
             host: Mutex::new(None),
             server_engine: OnceLock::from(None),
             engine_refused: std::sync::atomic::AtomicBool::new(false),
-            no_server_said: std::sync::atomic::AtomicBool::new(false),
+            no_livekit: None,
+            stop: tokio::sync::watch::channel(None).0,
             port,
             data_layer: None,
             entity_cache: Mutex::new(HashMap::new()),
@@ -725,38 +731,68 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         );
     }
 
-    let hosts_scene = !opts.no_host && crate::entrypoint::authoritative_multiplayer(&first);
-    // A named engine is checked now, so a typo is an error and not a scene
-    // left without its server. The embedded one is unpacked and run only for
-    // a scene that has a server: now, or when its flag comes on under this
-    // preview.
-    let server_engine = if opts.no_host {
-        OnceLock::from(None)
-    } else {
-        match crate::host::named_engine()? {
-            Some(bin) => OnceLock::from(Some(bin)),
-            None if hosts_scene => {
-                OnceLock::from(tokio::task::spawn_blocking(crate::host::embedded_engine).await?)
-            }
-            None => OnceLock::new(),
-        }
-    };
     let mut embed_livekit = false;
-    if opts.embedded_livekit && opts.livekit.is_none() && !opts.offline_comms {
+    // what leaves this preview without a LiveKit server, if anything does,
+    // and what is said of it where no scene's server needs one
+    let (mut no_livekit, mut voice_off) = (None, None);
+    if opts.livekit.is_some() {
+    } else if opts.offline_comms {
+        no_livekit = Some("--offline-comms");
+    } else if !opts.embedded_livekit {
+        no_livekit = Some("--no-livekit");
+    } else {
         crate::livekit::validate_room(&opts.livekit_room)?;
         if trunk_url.is_some() {
-            ux::note(
+            no_livekit = Some(
+                "--tunnel: the built-in livekit-server is reachable from this machine and its \
+                 LAN only",
+            );
+            voice_off = Some(
                 "voice off over a tunnel: the built-in livekit-server is reachable from this machine and its LAN only; \
                  pass --livekit-url with a LiveKit server the tunnel's peers can reach",
             );
         } else if public_url.as_ref().is_some_and(|public| public.https) {
-            ux::note(
+            no_livekit = Some(
+                "an https --public-url: a page served over https cannot open the built-in \
+                 livekit-server's ws:// port",
+            );
+            voice_off = Some(
                 "voice off behind an https --public-url: a page served over https cannot open the built-in livekit-server's ws:// port; \
                  pass --livekit-url with a wss:// LiveKit server to keep voice",
             );
         } else {
             embed_livekit = true;
         }
+    }
+    let hosts_scene = !opts.no_host && crate::entrypoint::authoritative_multiplayer(&first);
+    // A scene that declares a server is not previewed without it. A named
+    // engine is checked first, so a typo is an error; then the LiveKit
+    // server, before the embedded engine, which is unpacked and run only for
+    // a scene that has a server: now, or when its flag comes on under this
+    // preview.
+    let server_engine = if opts.no_host {
+        OnceLock::from(None)
+    } else {
+        let named = crate::host::named_engine()?;
+        if hosts_scene && let Some(left_out) = no_livekit {
+            return Err(host_slot::NoServer::NoLivekit(left_out).error().into());
+        }
+        match named {
+            Some(bin) => OnceLock::from(Some(bin)),
+            None if hosts_scene => {
+                match tokio::task::spawn_blocking(crate::host::embedded_engine).await? {
+                    Some(bin) => OnceLock::from(Some(bin)),
+                    None if crate::server_engine_embed::present() => {
+                        return Err(host_slot::NoServer::EngineBroken.error().into());
+                    }
+                    None => return Err(host_slot::NoServer::NoEngine.error().into()),
+                }
+            }
+            None => OnceLock::new(),
+        }
+    };
+    if let Some(voice_off) = voice_off {
+        ux::note(voice_off);
     }
 
     let data_layer = if opts.data_layer {
@@ -784,6 +820,7 @@ pub async fn start(opts: StartOptions) -> Result<()> {
     let (voice_ready, voice_starting) = tokio::sync::watch::channel(embed_livekit);
     state.voice_starting = voice_starting;
     state.no_host = opts.no_host;
+    state.no_livekit = no_livekit;
     state.server_engine = server_engine;
     state.data_layer = data_layer;
     state.local_ab = opts.local_ab;
@@ -1001,6 +1038,7 @@ pub async fn start(opts: StartOptions) -> Result<()> {
             app.into_make_service_with_connect_info::<SocketAddr>(),
         ) => r.context("serving"),
         _ = shutdown_signal() => Ok(()),
+        why = state.refused() => Err(why.error().into()),
     };
     // The server first: an engine that loses its LiveKit server under it
     // reconnects and reports errors instead of leaving.

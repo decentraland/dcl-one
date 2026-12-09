@@ -1458,10 +1458,12 @@ mod tests {
     }
 
     /// The engine joins LiveKit scene rooms only, and nothing stands in for
-    /// it: a scene whose server cannot run has none, its clients stay where
-    /// the preview's comms are, and no link names a room the server is not in.
+    /// it: a preview that cannot run the server its scene declares is
+    /// refused with the reason, voice stays where it is, and no link names a
+    /// room the server is not in.
     #[test]
-    fn without_livekit_or_a_usable_engine_the_scene_has_no_server() {
+    fn without_livekit_or_a_usable_engine_the_preview_is_refused() {
+        use super::super::host_slot::NoServer;
         let tmp = testkit::Tmp::new("server-adapter-no-server");
         let state = |livekit: bool, engine: bool| {
             let project = Project {
@@ -1487,14 +1489,34 @@ mod tests {
             }
             st
         };
+        let refusal = |st: &AppState| st.stop.borrow().clone();
         let up = state(true, true);
         assert!(up.voice().is_some() && up.serves_engine_room());
+        assert_eq!(up.cannot_host(), None);
 
-        let down = state(false, true);
+        let mut down = state(false, true);
+        down.no_livekit = Some("--no-livekit");
         assert!(down.voice().is_none(), "there is no LiveKit server");
         assert!(!down.serves_engine_room(), "no link names a gatekeeper");
         down.follow_host(None);
         assert!(!down.host_running(), "nothing stands in for the engine");
+        assert_eq!(refusal(&down), Some(NoServer::NoLivekit("--no-livekit")));
+
+        // the built-in livekit-server was started and did not come up
+        let failed = state(false, true);
+        failed.follow_host(None);
+        assert_eq!(refusal(&failed), Some(NoServer::LivekitDown));
+
+        // ... and is not judged before it has answered or been given up on
+        let mut starting = state(false, true);
+        let (settled, voice_starting) = tokio::sync::watch::channel(true);
+        starting.voice_starting = voice_starting;
+        starting.follow_host(None);
+        assert_eq!(starting.cannot_host(), None);
+        assert_eq!(refusal(&starting), None, "a slow LiveKit start is not none");
+        settled.send(false).unwrap();
+        starting.follow_host(None);
+        assert_eq!(refusal(&starting), Some(NoServer::LivekitDown));
 
         let refused = state(true, true);
         refused.give_up_engine();
@@ -1505,12 +1527,38 @@ mod tests {
         assert!(!refused.serves_engine_room());
         refused.follow_host(None);
         assert!(!refused.host_running());
+        assert_eq!(refusal(&refused), Some(NoServer::EngineRefused));
 
         let none = state(true, false);
         assert!(none.voice().is_some());
         assert!(!none.serves_engine_room());
         none.follow_host(None);
         assert!(!none.host_running());
+        assert!(matches!(
+            refusal(&none),
+            Some(NoServer::NoEngine | NoServer::EngineBroken)
+        ));
+        let said = crate::ux::render(&none.cannot_host().unwrap().error().into(), false, false);
+        assert!(
+            said.contains(crate::host::ENGINE_BIN_ENV) && said.contains("--no-host"),
+            "the refusal says how to go on: {said}"
+        );
+
+        // --no-host is the one way to preview such a scene without its server
+        let mut skipped = state(false, false);
+        skipped.no_host = true;
+        skipped.follow_host(None);
+        assert_eq!(skipped.cannot_host(), None);
+        assert_eq!(refusal(&skipped), None);
+
+        // a scene with no server asks for nothing
+        let plain = state(false, false);
+        plain.set_scene_json(
+            &tmp.0,
+            json!({ "scene": { "base": "0,0", "parcels": ["0,0"] } }),
+        );
+        plain.follow_host(None);
+        assert_eq!(refusal(&plain), None);
 
         // a scene whose flag came on before the engine was looked for
         let mut pending = state(true, true);

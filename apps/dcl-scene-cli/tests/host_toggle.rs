@@ -83,7 +83,8 @@ async fn page_token(client: &reqwest::Client, base: &str) -> String {
     html[at..][..html[at..].find('"').unwrap()].to_string()
 }
 
-async fn flip(client: &reqwest::Client, base: &str, on: bool) {
+/// The switch's answer: its status and, when refused, why.
+async fn try_flip(client: &reqwest::Client, base: &str, on: bool) -> (reqwest::StatusCode, String) {
     let token = page_token(client, base).await;
     let resp = client
         .post(format!("{base}/scene-json"))
@@ -92,26 +93,21 @@ async fn flip(client: &reqwest::Client, base: &str, on: bool) {
         .send()
         .await
         .unwrap();
-    assert!(resp.status().is_success(), "{}", resp.status());
+    (resp.status(), resp.text().await.unwrap_or_default())
 }
 
-async fn server_state(client: &reqwest::Client, base: &str) -> String {
-    let html = client
-        .get(format!("{base}/scene"))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    let at = html.find("data-server=\"").expect("the Multiplayer pane") + "data-server=\"".len();
-    html[at..][..html[at..].find('"').unwrap()].to_string()
+async fn flip(client: &reqwest::Client, base: &str, on: bool) {
+    let (status, said) = try_flip(client, base, on).await;
+    assert!(status.is_success(), "{status}: {said}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_switch_attaches_and_drops_the_server_under_a_running_preview() {
-    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("dcl-scene-cli-host-toggle-{}", std::process::id()));
+/// A fresh scaffold under a running `start`, with `extra` on its command
+/// line: the scene, the preview's log and its process.
+fn preview_of_a_scaffold(name: &str, extra: &[&str]) -> (PathBuf, PathBuf, ChildGuard) {
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "dcl-scene-cli-host-toggle-{name}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&tmp);
     let scene = tmp.join("scene");
     let init = Command::new(BIN)
@@ -139,6 +135,7 @@ async fn the_switch_attaches_and_drops_the_server_under_a_running_preview() {
             "--no-mcp",
             "--skip-type-check",
         ])
+        .args(extra)
         .env_remove("RUST_LOG")
         .env_remove("DCL_SCENE_CLI_SERVER_BIN")
         .env_remove("LIVEKIT_URL")
@@ -147,7 +144,25 @@ async fn the_switch_attaches_and_drops_the_server_under_a_running_preview() {
         .stderr(out)
         .spawn()
         .unwrap();
-    let mut guard = ChildGuard(child);
+    (scene, log, ChildGuard(child))
+}
+
+async fn server_state(client: &reqwest::Client, base: &str) -> String {
+    let html = client
+        .get(format!("{base}/scene"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let at = html.find("data-server=\"").expect("the Multiplayer pane") + "data-server=\"".len();
+    html[at..][..html[at..].find('"').unwrap()].to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_switch_attaches_and_drops_the_server_under_a_running_preview() {
+    let (scene, log, mut guard) = preview_of_a_scaffold("on", &[]);
 
     let port = common::preview::wait_for_port(&log, &mut guard.0, Duration::from_secs(120)).await;
     let base = format!("http://127.0.0.1:{port}");
@@ -157,20 +172,21 @@ async fn the_switch_attaches_and_drops_the_server_under_a_running_preview() {
     assert_eq!(loader_armed(&scene), Some(false));
     assert!(!logged(&log, "authoritative server attached"));
 
-    flip(&client, &base, true).await;
-    assert_eq!(flag(&scene), Some(json!(true)));
-    wait_until("the server, or why there is none", &log, || {
-        logged(&log, "server running (headless engine)")
-            || logged(&log, "the scene has no server in this preview")
-    })
-    .await;
-    if logged(&log, "the scene has no server in this preview") {
+    let (status, said) = try_flip(&client, &base, true).await;
+    if status == reqwest::StatusCode::CONFLICT {
+        assert_eq!(flag(&scene), None, "a refused switch writes nothing");
         let _: Option<()> = common::testgate::unavailable(
             "the headless engine and a livekit-server (embedded or named)",
-            "start said the scene has no server in this preview",
+            &said,
         );
         return;
     }
+    assert!(status.is_success(), "{status}: {said}");
+    assert_eq!(flag(&scene), Some(json!(true)));
+    wait_until("the server", &log, || {
+        logged(&log, "server running (headless engine)")
+    })
+    .await;
     assert_eq!(
         loader_armed(&scene),
         Some(true),
@@ -184,4 +200,34 @@ async fn the_switch_attaches_and_drops_the_server_under_a_running_preview() {
     wait_until("the host leaving", &log, || logged(&log, "host detached")).await;
     assert_eq!(loader_armed(&scene), Some(false));
     assert_eq!(server_state(&client, &base).await, "off");
+}
+
+/// A scene that declares a server is not previewed without it, so a preview
+/// that cannot run one refuses the switch: nothing is written, the page is
+/// told why, and the preview goes on serving the scene it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_that_cannot_run_a_server_refuses_the_switch() {
+    let (scene, log, mut guard) = preview_of_a_scaffold("refused", &["--no-livekit"]);
+
+    let port = common::preview::wait_for_port(&log, &mut guard.0, Duration::from_secs(120)).await;
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+    wait_until("the preview", &log, || logged(&log, "Preview server ready")).await;
+
+    let (status, said) = try_flip(&client, &base, true).await;
+    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{said}");
+    assert!(
+        said.contains("cannot run the scene's server") && said.contains("--no-livekit"),
+        "the refusal says why: {said}"
+    );
+    assert_eq!(flag(&scene), None, "a refused switch writes nothing");
+    assert_eq!(server_state(&client, &base).await, "off");
+    assert!(
+        guard.0.try_wait().unwrap().is_none(),
+        "the preview goes on serving"
+    );
+
+    // switching off is never refused
+    flip(&client, &base, false).await;
+    assert_eq!(flag(&scene), None);
 }

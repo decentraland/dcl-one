@@ -4,7 +4,8 @@
 //! engine that runs a deployed scene's server, joined to the preview's LiveKit
 //! scene room under the identity `authoritative-server` the preview mints for
 //! it, and started again when it stops. Nothing stands in for the engine: a
-//! preview without it, or without a LiveKit server, has no server.
+//! preview without it, or without a LiveKit server, refuses a scene that
+//! declares a server (`--no-host` previews it without one).
 //!
 //! `dcl-scene-cli host` is a command of its own: a node process running the
 //! built scene with `isServer() == true` ([`spawn_isolate`]), joined through
@@ -175,9 +176,9 @@ pub fn named_engine() -> Result<Option<PathBuf>> {
 /// The engine this binary embeds, unpacked and checked, else none. Asked for
 /// only once a scene needs a server: unpacking writes the engine to the
 /// temporary folder and the check runs it, which a preview of a scene with no
-/// server should not pay for. An embedded engine that cannot start on this
-/// machine is said once, and the scene has no server. Blocks while it
-/// unpacks.
+/// server should not pay for. Why an embedded engine cannot start on this
+/// machine is said here; the preview then refuses the scene. Blocks while
+/// it unpacks.
 pub fn embedded_engine() -> Option<PathBuf> {
     let bin = crate::server_engine_embed::ensure_extracted()?;
     match engine_starts(&bin) {

@@ -486,11 +486,16 @@ explorer asks this preview, not the hosted gatekeeper, for that room: open the s
 links. An engine that stops is reported and started again, three times in a row at most; the next
 build of the scene tries once more. `RUST_LOG` shows the engine's own log unfiltered.
 
-Nothing stands in for the engine. The scene has no server, and `start` says why, on a target the
-engine is not published for (Linux arm64, the Nix package), when the engine does not start on this
-machine, with `--no-livekit` or `--tunnel`, and when the LiveKit server did not start.
-`DCL_SCENE_CLI_SERVER_BIN` names another engine (the `headless` executable, with `dcl_deno_ipc`
-beside it). `host` is a separate command: it runs the built scene's server under node against a
+Nothing stands in for the engine, and a scene that declares a server is not previewed without it.
+`start` stops with an error that says why and how to go on when the preview has no LiveKit server
+(`--no-livekit`, `--offline-comms`, `--tunnel` or an https `--public-url` without `--livekit-url`,
+or a built-in one that did not start), on a target the engine is not published for (Linux arm64,
+the Nix package), and when the engine does not start or says it cannot run on this machine. The
+LiveKit server is checked first, so the engine is not unpacked only to refuse. The /scene page's
+Multiplayer switch is refused the same way, with nothing written, in a preview that could not run
+the server; a hand edit that turns the flag on there stops the preview. `--no-host` is the one way
+to preview such a scene without its server. `DCL_SCENE_CLI_SERVER_BIN` names another engine (the
+`headless` executable, with `dcl_deno_ipc` beside it). `host` is a separate command: it runs the built scene's server under node against a
 running preview that is on the ws-room.
 
 `Storage` and `EnvVar` of `@dcl/sdk/server` read and write this preview's storage (below) under

@@ -115,6 +115,18 @@ pub(super) async fn scene_json(
         return reply(StatusCode::NOT_FOUND, "no scene loaded");
     };
     let outcome = tokio::task::spawn_blocking(move || {
+        // A scene that declares a server is not previewed without it: the
+        // switch is refused here, where the page can say why, rather than
+        // written and answered by the preview stopping.
+        if edit.authoritative_multiplayer == Some(true)
+            && !crate::entrypoint::authoritative_multiplayer(&project)
+            && let Some(why) = st.cannot_host()
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                format!("this preview cannot run the scene's server: {}", why.why()),
+            ));
+        }
         edit_scene_json(&st, &project.root, |scene| apply(scene, &edit))
     })
     .await;
