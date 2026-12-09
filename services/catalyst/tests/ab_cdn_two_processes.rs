@@ -6,7 +6,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -160,7 +159,9 @@ fn client() -> reqwest::Client {
 }
 
 fn tail(log: &Path) -> String {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let text = std::fs::read(log)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(20)..].join("\n")
 }
@@ -169,6 +170,7 @@ struct Node {
     /// Killed on drop.
     _child: Child,
     url: String,
+    log: PathBuf,
 }
 
 impl Node {
@@ -228,13 +230,15 @@ fn serve_command(
         .env("TEMP", &home)
         .env("TMP", &home)
         .env("TMPDIR", &home)
-        .kill_on_drop(true)
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(home.join("serve.log")).unwrap());
+        .env("RUST_LOG", "info")
+        .kill_on_drop(true);
+    let log = std::fs::File::create(home.join("serve.log")).unwrap();
+    cmd.stdout(log.try_clone().unwrap()).stderr(log);
     (cmd, home, port)
 }
 
-/// A serve process admitting its loopback stand-ins, once healthy.
+/// A serve process admitting its loopback stand-ins, once healthy. Another process may bind the
+/// picked port first: startup then tries a fresh one, at most 5 times.
 async fn start(
     db: &OwnedDatabase,
     root: &Path,
@@ -243,29 +247,50 @@ async fn start(
     upstream: &Cdn,
     results: &Cdn,
 ) -> Node {
-    let (mut cmd, home, port) = serve_command(db, root, name, mount, upstream, results);
-    cmd.env(catalyst::explore::api::LOOPBACK_UPSTREAMS_ENV, "true");
-    let mut child = cmd.spawn().unwrap();
-    let url = format!("http://127.0.0.1:{port}");
-    let probe = client();
-    tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "serve {name} exited during startup: {}",
-                tail(&home.join("serve.log"))
-            );
-            if let Ok(resp) = probe.get(format!("{url}/health")).send().await
-                && resp.status() == StatusCode::OK
-            {
-                return;
+    for _ in 0..5 {
+        let (mut cmd, home, port) = serve_command(db, root, name, mount, upstream, results);
+        cmd.env(catalyst::explore::api::LOOPBACK_UPSTREAMS_ENV, "true");
+        let mut child = cmd.spawn().unwrap();
+        let url = format!("http://127.0.0.1:{port}");
+        let log = home.join("serve.log");
+        // Only this process's listening line counts, not another server on the port.
+        let listening = format!("127.0.0.1:{port}");
+        let probe = client();
+        let healthy = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                if child.try_wait().unwrap().is_some() {
+                    let tail = tail(&log);
+                    assert!(
+                        tail.contains("Address already in use"),
+                        "serve {name} exited during startup: {tail}"
+                    );
+                    return false;
+                }
+                let own = std::fs::read(&log)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .is_ok_and(|text| {
+                        text.contains("catalyst listening") && text.contains(&listening)
+                    });
+                if own
+                    && let Ok(resp) = probe.get(format!("{url}/health")).send().await
+                    && resp.status() == StatusCode::OK
+                {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+        })
+        .await
+        .expect("serve did not become healthy");
+        if healthy {
+            return Node {
+                _child: child,
+                url,
+                log,
+            };
         }
-    })
-    .await
-    .expect("serve did not become healthy");
-    Node { _child: child, url }
+    }
+    panic!("serve {name} lost the port race 5 times");
 }
 
 /// Two serve processes over one database and one mount.
@@ -705,7 +730,15 @@ async fn concurrent_cold_requests_on_both_processes_publish_once() {
         node.get(&key)
     });
     for (status, _, got) in futures::future::join_all(requests).await {
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}\nupstream asked {} times\na: {}\nb: {}",
+            String::from_utf8_lossy(&got),
+            f.upstream.hits(&key),
+            tail(&f.a.log),
+            tail(&f.b.log),
+        );
         assert!(got == body, "every request gets the bytes");
     }
     f.wait_published(&key, &body).await;
