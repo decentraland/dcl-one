@@ -1,5 +1,7 @@
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
-use common::structs::{Landing, OutOfWorld, PrimaryUser};
+use common::structs::{
+    AvatarDynamicState, EngineMovementControl, Landing, OutOfWorld, PrimaryUser,
+};
 
 use super::{reload_all, reload_hash, ParcelReloadTarget};
 use crate::initialize_scene::{LiveScenes, PointerResult, ScenePointers};
@@ -28,14 +30,30 @@ fn world() -> (World, Entity) {
     }
     world.insert_resource(pointers);
     world.insert_resource(live);
+    world.init_resource::<EngineMovementControl>();
     let player = world
         .spawn((
             PrimaryUser::default(),
             Transform::from_translation(STANDING),
             GlobalTransform::from_translation(STANDING),
+            AvatarDynamicState {
+                velocity: Vec3::new(4.0, -9.0, 0.0),
+                ..Default::default()
+            },
         ))
         .id();
     (world, player)
+}
+
+fn engine_holds_the_avatar(world: &World) -> bool {
+    world
+        .resource::<EngineMovementControl>()
+        .suppress_avatar_physics
+        .contains(Landing::STAY_HOLD)
+}
+
+fn velocity(world: &World, player: Entity) -> Vec3 {
+    world.get::<AvatarDynamicState>(player).unwrap().velocity
 }
 
 fn reload(world: &mut World, hash: &'static str) {
@@ -68,6 +86,16 @@ fn a_reload_of_the_players_scene_keeps_them_where_they_stand() {
 }
 
 #[test]
+fn a_held_player_is_kept_still_by_the_engine_until_they_land() {
+    let (mut world, player) = world();
+
+    reload(&mut world, "h");
+
+    assert!(engine_holds_the_avatar(&world));
+    assert_eq!(velocity(&world, player), Vec3::ZERO);
+}
+
+#[test]
 fn a_reload_of_a_neighbouring_scene_leaves_the_player_in_the_world() {
     let (mut world, player) = world();
 
@@ -75,6 +103,8 @@ fn a_reload_of_a_neighbouring_scene_leaves_the_player_in_the_world() {
 
     assert!(!world.resource::<LiveScenes>().scenes.contains_key("other"));
     assert_eq!(landing(&world, player), None);
+    assert!(!engine_holds_the_avatar(&world));
+    assert_eq!(velocity(&world, player), Vec3::new(4.0, -9.0, 0.0));
 }
 
 #[test]
@@ -90,6 +120,7 @@ fn a_landing_under_way_wins_over_a_reload() {
         landing(&world, player),
         Some(Landing::SpawnPoint(Some("door".to_owned())))
     );
+    assert!(!engine_holds_the_avatar(&world));
 }
 
 #[test]

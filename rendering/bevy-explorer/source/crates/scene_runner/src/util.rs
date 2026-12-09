@@ -13,7 +13,9 @@ use bevy::{
 use bevy_console::{ConsoleCommand, PrintConsoleLine};
 use common::{
     runtime_analytics::LoadingEvent,
-    structs::{Landing, OutOfWorld, PreviewCommand, PrimaryUser},
+    structs::{
+        AvatarDynamicState, EngineMovementControl, Landing, OutOfWorld, PreviewCommand, PrimaryUser,
+    },
     util::{JoinRelativeExt, TaskExt},
 };
 use console::{DoAddConsoleCommand, PendingConsoleResponses};
@@ -300,15 +302,34 @@ impl ParcelReloadTarget<'_, '_> {
             .then_some(hash)
     }
 
-    /// Keeps the player where they stand until the parcel scene under them can hold them again,
-    /// unless a landing is already under way.
+    /// Keeps the player still where they stand until the parcel scene under them can hold them
+    /// again, unless a landing is already under way: the engine takes avatar physics for the
+    /// hold, and the landing gives it back.
     fn hold_player(&self, commands: &mut Commands) {
         if let Ok((player, transform)) = self.player.single() {
-            commands.entity(player).try_insert_if_new(OutOfWorld {
-                landing: Landing::Stay(transform.translation()),
-            });
+            let stood = transform.translation();
+            commands.queue(move |world: &mut World| hold_in_place(world, player, stood));
         }
     }
+}
+
+fn hold_in_place(world: &mut World, player: Entity, stood: Vec3) {
+    let Ok(mut player) = world.get_entity_mut(player) else {
+        return;
+    };
+    if player.contains::<OutOfWorld>() {
+        return;
+    }
+    player.insert(OutOfWorld {
+        landing: Landing::Stay(stood),
+    });
+    if let Some(mut dynamics) = player.get_mut::<AvatarDynamicState>() {
+        dynamics.velocity = Vec3::ZERO;
+    }
+    world
+        .get_resource_or_init::<EngineMovementControl>()
+        .suppress_avatar_physics
+        .insert(Landing::STAY_HOLD);
 }
 
 fn reload_hash(

@@ -9,7 +9,8 @@ use common::{
     rpc::{RpcCall, RpcCallEvent, RpcResultSender},
     runtime_analytics::{LoadingEvent, LoadingOrigin},
     structs::{
-        AvatarDynamicState, Landing, PermissionType, PrimaryUser, ReturnedToWorld, SpawnPoint,
+        AvatarDynamicState, EngineMovementControl, Landing, PermissionType, PrimaryUser,
+        ReturnedToWorld, SpawnPoint,
     },
 };
 use comms::global_crdt::ForeignPlayer;
@@ -215,9 +216,18 @@ fn default_spawn_points(spawn_points: &[SpawnPoint]) -> Vec<&SpawnPoint> {
     }
 }
 
-/// Lets the player into the world. A landing that named a spawn point keeps whether its scene
-/// had it.
-fn end_landing(commands: &mut Commands, player: Entity, out_of_world: &OutOfWorld, found: bool) {
+/// Lets the player into the world, with avatar physics back from a `Stay` hold. A landing that
+/// named a spawn point keeps whether its scene had it.
+fn end_landing(
+    commands: &mut Commands,
+    movement_control: &mut EngineMovementControl,
+    player: Entity,
+    out_of_world: &OutOfWorld,
+    found: bool,
+) {
+    movement_control
+        .suppress_avatar_physics
+        .remove(Landing::STAY_HOLD);
     let mut player = commands.entity(player);
     player.remove::<OutOfWorld>();
     if let Some(name) = out_of_world.spawn_point() {
@@ -308,30 +318,22 @@ pub(crate) fn handle_out_of_world(
         ),
         With<SceneHash>,
     >,
-    mut player: Query<
-        (
-            Entity,
-            &mut Transform,
-            &OutOfWorld,
-            Option<&mut AvatarDynamicState>,
-        ),
-        With<PrimaryUser>,
-    >,
+    mut player: Query<(Entity, &mut Transform, &OutOfWorld), With<PrimaryUser>>,
     pointers: Res<ScenePointers>,
     live_scenes: Res<LiveScenes>,
     foreign_players: Query<&GlobalTransform, With<ForeignPlayer>>,
     wallet: Res<Wallet>,
     bans: comms::SceneBanGate,
     mut returned: EventWriter<LoadingEvent>,
+    mut movement_control: ResMut<EngineMovementControl>,
 ) {
-    let Ok((player, mut t, out_of_world, dynamics)) = player.single_mut() else {
+    let Ok((player, mut t, out_of_world)) = player.single_mut() else {
         return;
     };
 
     if let Landing::Stay(position) = out_of_world.landing {
-        t.translation = position;
-        if let Some(mut dynamics) = dynamics {
-            dynamics.velocity = Vec3::ZERO;
+        if t.translation != position {
+            t.translation = position;
         }
     }
 
@@ -351,7 +353,13 @@ pub(crate) fn handle_out_of_world(
         Ok(hash) => hash,
         Err(NoParcelScene::Refused) => {
             // A refused scene deliberately has no live root. Arrival must not wait for it.
-            end_landing(&mut commands, player, out_of_world, false);
+            end_landing(
+                &mut commands,
+                &mut movement_control,
+                player,
+                out_of_world,
+                false,
+            );
             returned.write(LoadingEvent::returned(
                 player,
                 t.translation,
@@ -363,7 +371,13 @@ pub(crate) fn handle_out_of_world(
         Err(NoParcelScene::Empty) => {
             debug!("scene {parcel} doesn't exist, returning to world");
             debug!("everything: {:?}", pointers);
-            end_landing(&mut commands, player, out_of_world, false);
+            end_landing(
+                &mut commands,
+                &mut movement_control,
+                player,
+                out_of_world,
+                false,
+            );
             returned.write(LoadingEvent::returned(
                 player,
                 t.translation,
@@ -390,7 +404,13 @@ pub(crate) fn handle_out_of_world(
     // fetched has one and never ticks past its spawn tick.
     if matches!(maybe_loadstate, Some(SceneLoading::Failed)) {
         debug!("failed, returning to world");
-        end_landing(&mut commands, player, out_of_world, false);
+        end_landing(
+            &mut commands,
+            &mut movement_control,
+            player,
+            out_of_world,
+            false,
+        );
         returned.write(LoadingEvent::returned(
             player,
             t.translation,
@@ -433,7 +453,13 @@ pub(crate) fn handle_out_of_world(
             };
             debug!("chose {position}");
             t.translation = position;
-            end_landing(&mut commands, player, out_of_world, found);
+            end_landing(
+                &mut commands,
+                &mut movement_control,
+                player,
+                out_of_world,
+                found,
+            );
             let outcome = if context.broken() {
                 ReturnedToWorld::SceneBroken
             } else {
@@ -537,6 +563,7 @@ mod tests {
             world.insert_resource(pointers);
             world.init_resource::<LiveScenes>();
             world.init_resource::<Events<LoadingEvent>>();
+            world.init_resource::<EngineMovementControl>();
             let player = world
                 .spawn((
                     PrimaryUser::default(),
@@ -632,6 +659,7 @@ mod tests {
         world.init_resource::<common::structs::CurrentRealm>();
         world.init_resource::<common::structs::PreviewMode>();
         world.init_resource::<Events<LoadingEvent>>();
+        world.init_resource::<EngineMovementControl>();
         let player = world
             .spawn((
                 PrimaryUser::default(),
@@ -752,10 +780,6 @@ mod tests {
                 landing: Landing::Stay(stood),
             },
             Transform::from_xyz(20.0, 0.0, -8.0),
-            AvatarDynamicState {
-                velocity: Vec3::new(4.0, -9.0, 0.0),
-                ..Default::default()
-            },
         ));
 
         world.run_system_once(handle_out_of_world).unwrap();
@@ -765,15 +789,27 @@ mod tests {
             world.entity(player).get::<Transform>().unwrap().translation,
             stood
         );
-        assert_eq!(
-            world
-                .entity(player)
-                .get::<AvatarDynamicState>()
-                .unwrap()
-                .velocity,
-            Vec3::ZERO
-        );
         assert_eq!(returned(&world), vec![]);
+    }
+
+    #[test]
+    fn a_held_player_gets_avatar_physics_back_when_they_land() {
+        let (mut world, player) = landing(None, Some((None, two_spawn_points())));
+        world.entity_mut(player).insert(OutOfWorld {
+            landing: Landing::Stay(Vec3::new(5.0, 7.0, -6.0)),
+        });
+        let mut control = world.resource_mut::<EngineMovementControl>();
+        control.suppress_avatar_physics.insert(Landing::STAY_HOLD);
+        control.suppress_avatar_physics.insert("player_move");
+
+        world.run_system_once(handle_out_of_world).unwrap();
+
+        assert!(!world.entity(player).contains::<OutOfWorld>());
+        let held = &world
+            .resource::<EngineMovementControl>()
+            .suppress_avatar_physics;
+        assert!(!held.contains(Landing::STAY_HOLD));
+        assert!(held.contains("player_move"));
     }
 
     #[test]
@@ -1183,6 +1219,7 @@ mod tests {
             .init_resource::<comms::SceneAdmission>()
             .init_resource::<common::structs::PreviewMode>()
             .init_resource::<PortableScenes>()
+            .init_resource::<EngineMovementControl>()
             .insert_resource(RealmInitialLocation::None)
             .insert_resource(wallet)
             .add_systems(Update, landing_systems());

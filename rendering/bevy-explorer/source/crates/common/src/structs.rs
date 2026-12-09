@@ -2811,8 +2811,15 @@ pub enum Landing {
     /// On a spawn point of the destination scene: the one of this name, compared in lowercase.
     /// Without one, or when the scene has none of that name, the scene's default spawn points.
     SpawnPoint(Option<String>),
-    /// Back where the player stood when the parcel scene under them reloaded.
+    /// Where a reload of the parcel scene under the player holds them: where they stood when it
+    /// started, or where a move during the hold took them.
     Stay(Vec3),
+}
+
+impl Landing {
+    /// The [`EngineMovementControl::suppress_avatar_physics`] entry a `Stay` hold keeps until the
+    /// player lands, so nothing moves the avatar from where it is held.
+    pub const STAY_HOLD: &'static str = "reload_hold";
 }
 
 impl Default for Landing {
