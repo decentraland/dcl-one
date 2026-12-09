@@ -2741,9 +2741,11 @@ async fn seed_rights_and_serve(pool: &PgPool) -> i64 {
 /// rows read (its key, owner and updated_block) as they were captures
 /// nothing: one of any other column, alone; the four set to their own
 /// values, on an owned row and on an unowned one (whose owner is NULL on
-/// both sides); the fold's upsert rewriting rows with their values; and a
-/// backfill of every row, past the capture bound, which leaves both networks
-/// clean and the rows served.
+/// both sides); the fold's upsert rewriting rows with their values, its
+/// event time included; and two backfills of every row, past the capture
+/// bound (another column, then only the event time and its block, as the
+/// land-authz time fill writes them), which leave both networks clean and
+/// the rows served.
 #[tokio::test]
 async fn a_token_right_update_that_keeps_the_read_columns_captures_nothing() {
     let Some(db) = OwnDb::create("account_token_right_guard").await else {
@@ -2765,6 +2767,8 @@ async fn a_token_right_update_that_keeps_the_read_columns_captures_nothing() {
         "minted_block = 3",
         "minted_log = 1",
         "estate_size = 2",
+        "updated_time = 9",
+        "updated_time_block = 1",
         "token_address = token_address, token_id = token_id, owner = owner, updated_block = updated_block",
     ] {
         for token in [1, 10] {
@@ -2778,27 +2782,31 @@ async fn a_token_right_update_that_keeps_the_read_columns_captures_nothing() {
     let fold = format!(
         "INSERT INTO land_authz.token_right
              (token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log,
-              minted_block, minted_log)
+              minted_block, minted_log, updated_time, updated_time_block)
          SELECT token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log,
-                minted_block, minted_log
+                minted_block, minted_log, 1700000000 + updated_block, updated_block
          FROM land_authz.token_right WHERE token_address = '{RIGHTS}' AND token_id IN (1, 10)
          ON CONFLICT (token_address, token_id) DO UPDATE SET
              owner = EXCLUDED.owner, operator = EXCLUDED.operator, update_operator = EXCLUDED.update_operator,
              x = EXCLUDED.x, y = EXCLUDED.y, updated_block = EXCLUDED.updated_block,
              updated_log = EXCLUDED.updated_log, minted_block = EXCLUDED.minted_block,
-             minted_log = EXCLUDED.minted_log"
+             minted_log = EXCLUDED.minted_log, updated_time = EXCLUDED.updated_time,
+             updated_time_block = EXCLUDED.updated_time_block"
     );
     assert_eq!(token_right_captures(pool, &fold).await, []);
-    // A backfill of all 4,100 rows, unowned ones included, in one
-    // transaction: one capture each would be past the bound.
-    exec(
-        pool,
-        &format!(
-            "UPDATE land_authz.token_right SET minted_block = coalesce(minted_block, 0) + 1
-             WHERE token_address = '{RIGHTS}'"
-        ),
-    )
-    .await;
+    // Two backfills of all 4,100 rows, unowned ones included, each in one
+    // transaction: one capture each would be past the bound. The second
+    // writes only the event time and its block, as the time fill does.
+    for set in [
+        "minted_block = coalesce(minted_block, 0) + 1",
+        "updated_time = 1700000000 + updated_block, updated_time_block = updated_block",
+    ] {
+        exec(
+            pool,
+            &format!("UPDATE land_authz.token_right SET {set} WHERE token_address = '{RIGHTS}'"),
+        )
+        .await;
+    }
     assert_eq!(networks(pool).await, net_state((0, 0), (0, 0)));
     let overflows: i64 = sqlx::query_scalar(
         "SELECT sum(overflow_captures)::bigint FROM shop.account_listing_network",
