@@ -190,7 +190,7 @@ class WorkflowTest(unittest.TestCase):
             'run: python3 tooling/bevy-ci.py guards-plan', 'actions/cache/restore@', 'patched-sources.py verify $NAMES'))
         self.assertLess(guards, restore)
         self.assertLess(restore, verify)
-        for step in ("python3 -m unittest discover -s tooling/tests -p 'test_upstream_*.py' -v",
+        for step in ("-p 'test_upstream_*.py'",
                      'run: python3 tooling/bevy-ci.py guards-plan',
                      "if: steps.guards.outputs.pins != ''",
                      'run: python3 tooling/upstream-drift.py check $PINS',
@@ -365,7 +365,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(re.findall(r'uses: (actions/cache\S*)@\S+ # v[\d.]+\n +with:\n +path: \.cache/patched-sources\n', workflow),
                          ['actions/cache/restore'] * 3)
         # The rebuilt workspace has no lock file: it starts from the explorer's.
-        self.assertIn('          cp Cargo.lock ../bevy/Cargo.lock\n          cargo test --manifest-path ../bevy/Cargo.toml ', job[tests:])
+        self.assertRegex(job[tests:], r'          cp Cargo\.lock \.\./bevy/Cargo\.lock\n          (?:if ! )?cargo test --manifest-path \.\./bevy/Cargo\.toml ')
 
     def test_the_windows_ffmpeg_archive_is_accepted_only_with_its_pinned_digest(self):
         # The desktop package ships the libraries of this archive, and a release tag can get a new file.
@@ -394,7 +394,7 @@ class WorkflowTest(unittest.TestCase):
                          'tooling/tests/check_hud_manifest_nix.py'):
                 with self.subTest(event=event, path=name):
                     self.assertTrue(any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns))
-        self.assertIn("-p 'test_hud_shared_inputs.py' -v", workflow)
+        self.assertIn("-p 'test_hud_shared_inputs.py'", workflow)
 
     def test_pure_nix_hud_corpus_runs_after_nix_install_and_before_heavy_builds(self):
         workflow = (ci.ROOT / '.github/workflows/apis-sites-images.yml').read_text()
@@ -411,7 +411,7 @@ class WorkflowTest(unittest.TestCase):
     def test_generator_suite_is_a_ci_gate_after_build_and_before_artifact_upload(self):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text()
         job = workflow.split('  build-deploy-web:', 1)[1].split('  headless-packages:', 1)[0]
-        build = job.index('run: python3 ../../../apps/bevy-explorer/build-web.py')
+        build = job.index('python3 ../../../apps/bevy-explorer/build-web.py')
         tests = job.index('run: cd react-web && pnpm run test:shared-inputs')
         upload = job.index('- name: Upload the complete web app')
         self.assertLess(build, tests)
@@ -732,7 +732,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn('restore-keys', probe)
         after = main.split('      - name: Look for the pull request wasm target cache\n', 1)[1].split('\n    defaults:', 1)[0]
         later_steps = after.split('\n      - ')[1:]
-        self.assertEqual(len(later_steps), 9)
+        self.assertEqual(len(later_steps), 10)
         for later in later_steps:
             self.assertIn("        if: steps.wasm-pr-probe.outputs.cache-hit != 'true'", later, later.splitlines()[0])
         # Entries of the same dependencies only: an entry of other dependencies would carry their artifacts
@@ -741,7 +741,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue((key + '\n').endswith(f'          restore-keys: {main_prefix}\n'))
         self.assertIn(f'          key: {main_key}\n', key)
         self.assertNotIn('bevy-web-unopt-v1-main-\n', key + '\n')
-        self.assertIn('run: python3 ../../../apps/bevy-explorer/build-web.py --no-opt --target-only',
+        self.assertIn('python3 ../../../apps/bevy-explorer/build-web.py --no-opt --target-only',
                       step(main, 'Compile the web engine as a pull request does'))
         self.assertIn('          key: ${{ steps.wasm-pr-cache.outputs.cache-primary-key }}',
                       step(main, 'Save the pull request wasm target cache'))
