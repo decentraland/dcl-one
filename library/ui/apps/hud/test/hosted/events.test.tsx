@@ -239,6 +239,34 @@ describe('events: the calendar', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 
+  it('reads the highlighted events answered after the calendar failed as none, until Retry', () => {
+    const hud = renderHud()
+    hud.open()
+    hud.answer('live', [])
+    hud.answer('range', 'failed')
+    const pills = screen.getAllByRole('button', { name: /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), / }).length
+    hud.answer('highlight', [eventAt('h', at(2, 18), { name: 'On-time headliner', highlighted: true })])
+    expect(screen.queryByRole('region', { name: 'Highlighted events' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), / })).toHaveLength(pills)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    hud.answer('highlight', [eventAt('h', at(2, 18), { name: 'On-time headliner', highlighted: true })])
+    hud.answer('live', [])
+    hud.answer('range', [])
+    expect(screen.getByRole('region', { name: 'Highlighted events' })).toBeInTheDocument()
+  })
+
+  it('still takes a live answer that comes after its timeout', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    const hud = renderHud()
+    hud.open()
+    hud.answer('highlight', [])
+    hud.answer('range', [eventAt('a', at(0, 18), { name: 'Evening set' })])
+    act(() => void vi.advanceTimersByTime(EVENTS_REPLY_TIMEOUT_MS))
+    hud.answer('live', [eventAt('l', at(-1, 9), { name: 'Late live', live: true })])
+    expect(screen.getByRole('button', { name: 'Event: Late live' })).toBeInTheDocument()
+  })
+
   it('keeps a day\'s Retry in place when its late answer arrives', () => {
     vi.useFakeTimers()
     vi.setSystemTime(NOW)
