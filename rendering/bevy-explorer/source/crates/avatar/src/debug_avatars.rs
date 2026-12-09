@@ -237,10 +237,7 @@ impl Plugin for DebugAvatarsPlugin {
                     kind: DebugInputKind::Text,
                 }],
             })
-            .add_plugins((
-                crate::debug_wear::DebugWearPlugin,
-                crate::debug_own_emote::DebugOwnEmotePlugin,
-            ));
+            .add_plugins(crate::debug_wear::DebugWearPlugin);
     }
 }
 

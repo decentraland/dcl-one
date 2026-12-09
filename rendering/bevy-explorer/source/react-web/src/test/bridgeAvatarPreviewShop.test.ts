@@ -40,8 +40,10 @@ const ecs = vi.hoisted(() => {
     CameraLayers: component('CameraLayers'),
     Material: { setPbrMaterial: () => undefined },
     MeshRenderer: { setCylinder: () => undefined },
+    PostProcessing: component('PostProcessing'),
     PrimaryPointerInfo: component('PrimaryPointerInfo'),
     TextureCamera: component('TextureCamera'),
+    Tonemapping: { TONEMAP_DEFAULT: 0, TONEMAP_NONE: 1, TONEMAP_ACES: 2 },
     Transform: component('Transform')
   }
   const reset = (): void => stores.forEach((s) => s.clear())
@@ -742,5 +744,17 @@ describe("the outfit pictures' queues", () => {
     expect(await first).toBe('data:image/png;base64,PNG')
     expect(consoleCommand.mock.calls).toEqual([['texture_camera_screenshot', ['14', '480']]])
     expect(offScreen()).toHaveLength(2)
+  })
+
+  it('asks for no image effects on the preview camera and on a picture camera, set with each camera', async () => {
+    const { captureAvatarThumbnail, frames } = await openBackpack()
+    const effects = (): unknown[] => [...ecs.stores.get('TextureCamera')!.keys()].map((camera) => ecs.stores.get('PostProcessing')!.get(camera))
+    const shown = effects().length
+    expect(shown).toBeGreaterThan(0)
+    expect(effects()).toEqual(Array(shown).fill({ tonemapping: 1 }))
+
+    void captureAvatarThumbnail()
+    await frames(2)
+    expect(effects()).toEqual(Array(shown + 1).fill({ tonemapping: 1 }))
   })
 })

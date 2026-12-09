@@ -2,15 +2,11 @@
 // one, and assigning one to a slot.
 //   from: the Backpack's look (equipped, by slot index; ./avatarDraft, which deploys it on close),
 //         catalyst GET /explorer/:address/emotes (owned catalog), /lambdas/collections/emotes
-//         (equipped-by-urn resolve, via ./collections), RestrictedActions.triggerEmote (play),
-//         the engine's `/own_emote` debug list (BevyApi.consoleCommand; ./debugEmotes keeps it and
-//         its wheel slots, which never enter the look).
+//         (equipped-by-urn resolve, via ./collections), RestrictedActions.triggerEmote (play).
 import { getPlayer } from '@dcl/sdk/players'
 import { triggerEmote } from '~system/RestrictedActions'
-import { BevyApi } from '../bevy-api'
 import { catalystBase, getJson } from '../http'
-import { resolveDefsByUrn, thumbnailUrl, type ItemDef } from './collections'
-import { clearDebugSlot, debugEmotes, isDebugEmote, ownedInReply, placeDebugEmote, setDebugEmotes, withDebugSlots } from './debugEmotes'
+import { resolveDefsByUrn, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
 import { itemUrn, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
@@ -95,22 +91,6 @@ async function getOwned(base: string, address: string): Promise<CatalogElement[]
   return elements
 }
 
-// The engine holds the `/own_emote` list. Outside preview mode it has no such command, so the list
-// is empty there.
-async function readDebugEmotes(): Promise<void> {
-  const run = BevyApi.consoleCommand
-  if (run == null) return
-  setDebugEmotes(await run('own_emote', []).then(ownedInReply, () => []))
-}
-
-// An emote only `/own_emote` gave the player: its wheel slot stays on this client. One the wallet
-// holds too is the player's own, and equips through the look as usual.
-function isLocalEmote(urn: string): boolean {
-  if (!isDebugEmote(urn) || isBase(urn)) return false
-  const item = itemUrn(urn).toLowerCase()
-  return !(ownedCache?.elements.some((el) => itemUrn(el.urn).toLowerCase() === item) ?? false)
-}
-
 // Resolve a slot value for equip: clear → '', base emote → as-is, collection emote → token form.
 function equipUrn(urn: string): string {
   if (urn === '') return ''
@@ -160,15 +140,6 @@ export function registerEmotes(ctx: Ctx): void {
   ctx.on('equipEmote', async (msg) => {
     const me = getPlayer()
     if (me == null) return
-    if (isLocalEmote(msg.urn)) {
-      placeDebugEmote(msg.slot, msg.urn)
-      return
-    }
-    // Emptying a slot that held a debug emote shows the look's own emote there again.
-    if (clearDebugSlot(msg.slot) && msg.urn === '') {
-      await sendEmotes(ctx)
-      return
-    }
     if (!isBase(msg.urn) && tokenUrnByItem.size === 0) await getOwned(await catalystBase(), me.userId).catch(() => [])
     const look = currentLook()
     if (look == null) return
@@ -180,64 +151,47 @@ export function registerEmotes(ctx: Ctx): void {
     editLook({ emotes: slots })
   })
 
-  // `debugOwned`: the page ran `/own_emote`, so the engine's list is read again first.
-  ctx.on('getEmotes', async (msg) => {
-    if (msg.debugOwned === true) await readDebugEmotes()
-    await sendEmotes(ctx)
+  ctx.on('getEmotes', async () => {
+    const player = getPlayer()
+    const base = await catalystBase()
+
+    // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).
+    // Normalize short base-emote names to the full urn so equipped base emotes match a slot.
+    const slotByItem = new Map<string, number>()
+    lookSlots(currentLook()?.emotes, player?.emotes).forEach((urn, slot) => {
+      if (urn !== '') slotByItem.set(itemUrn(fullEmoteUrn(urn)), slot)
+    })
+
+    // base emotes are always available to everyone
+    const baseEmotes: Emote[] = BASE_EMOTES.map((urn) => ({
+      urn,
+      name: baseEmoteName(urn),
+      rarity: 'base',
+      thumbnail: thumbnailUrl(base, urn),
+      slot: slotByItem.get(itemUrn(urn))
+    }))
+
+    // + owned custom emotes from the catalog (cached per address)
+    const owned = player != null ? await getOwned(base, player.userId).catch(() => []) : []
+    const customEmotes: Emote[] = owned.map((el) => ({
+      urn: el.urn,
+      name: el.entity?.metadata?.name ?? el.name ?? baseEmoteName(el.urn),
+      // The catalog's JSON is unchecked and the HUD trims this, so only text goes through.
+      description: typeof el.entity?.metadata?.description === 'string' ? el.entity.metadata.description : undefined,
+      rarity: el.rarity ?? el.entity?.metadata?.rarity ?? 'base',
+      thumbnail: thumbUrl(base, el),
+      slot: slotByItem.get(itemUrn(el.urn)),
+      ...acquired(el)
+    }))
+
+    // dedupe by item urn (base first, so a base emote equipped in a slot isn't duplicated)
+    const seen = new Set<string>()
+    const emotes = [...baseEmotes, ...customEmotes].filter((e) => {
+      const k = itemUrn(e.urn)
+      if (seen.has(k)) return false
+      seen.add(k)
+      return true
+    })
+    ctx.send({ kind: 'emotes', emotes })
   })
-}
-
-async function sendEmotes(ctx: Ctx): Promise<void> {
-  const player = getPlayer()
-  const base = await catalystBase()
-
-  // equipped array index = wheel slot; map item-urn → slot (base defaults when the wheel is empty).
-  // Normalize short base-emote names to the full urn so equipped base emotes match a slot.
-  const lookSlotByItem = new Map<string, number>()
-  lookSlots(currentLook()?.emotes, player?.emotes).forEach((urn, slot) => {
-    if (urn !== '') lookSlotByItem.set(itemUrn(fullEmoteUrn(urn)), slot)
-  })
-  const slotByItem = withDebugSlots(lookSlotByItem)
-
-  // base emotes are always available to everyone
-  const baseEmotes: Emote[] = BASE_EMOTES.map((urn) => ({
-    urn,
-    name: baseEmoteName(urn),
-    rarity: 'base',
-    thumbnail: thumbnailUrl(base, urn),
-    slot: slotByItem.get(itemUrn(urn))
-  }))
-
-  // + owned custom emotes from the catalog (cached per address)
-  const owned = player != null ? await getOwned(base, player.userId).catch(() => []) : []
-  const customEmotes: Emote[] = owned.map((el) => ({
-    urn: el.urn,
-    name: el.entity?.metadata?.name ?? el.name ?? baseEmoteName(el.urn),
-    // The catalog's JSON is unchecked and the HUD trims this, so only text goes through.
-    description: typeof el.entity?.metadata?.description === 'string' ? el.entity.metadata.description : undefined,
-    rarity: el.rarity ?? el.entity?.metadata?.rarity ?? 'base',
-    thumbnail: thumbUrl(base, el),
-    slot: slotByItem.get(itemUrn(el.urn)),
-    ...acquired(el)
-  }))
-
-  // + the emotes `/own_emote` gave the player, named by the catalog when it knows them
-  const debugUrns = debugEmotes()
-  const defByItem = new Map<string, ItemDef>()
-  for (const def of (await resolveDefsByUrn('emotes', base, [...debugUrns])).values()) defByItem.set(def.id.toLowerCase(), def)
-  const debugOwned: Emote[] = debugUrns.map((urn) => {
-    const def = defByItem.get(urn)
-    return { urn, name: def?.name ?? urn, rarity: def?.rarity ?? 'base', thumbnail: thumbnailUrl(base, urn), slot: slotByItem.get(urn) }
-  })
-
-  // dedupe by item urn (base first, so a base emote equipped in a slot isn't duplicated; the
-  // wallet's own before the debug tool's, so an emote it holds stays its own)
-  const seen = new Set<string>()
-  const emotes = [...baseEmotes, ...customEmotes, ...debugOwned].filter((e) => {
-    const k = itemUrn(e.urn).toLowerCase()
-    if (seen.has(k)) return false
-    seen.add(k)
-    return true
-  })
-  ctx.send({ kind: 'emotes', emotes })
 }

@@ -2034,11 +2034,6 @@ pub struct StageLight;
 #[derive(Component)]
 pub struct ShadowlessLight;
 
-/// A camera drawn with no post-processing (a cut-out the system scene lays over the HUD's page,
-/// see `texture_camera`): the bloom setting leaves it alone.
-#[derive(Component)]
-pub struct UnprocessedCamera;
-
 /// The sun's cascades for a quality and a shadow distance, `None` when it casts no shadows. Low's
 /// one cascade stops at `SUN_LOW_MAX_DISTANCE`.
 pub fn sun_cascades(setting: ShadowSetting, distance: f32) -> Option<CascadeShadowConfig> {

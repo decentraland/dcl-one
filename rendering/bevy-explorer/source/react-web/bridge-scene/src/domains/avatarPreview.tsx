@@ -14,7 +14,7 @@
 //
 // The Backpack's page keeps its hole shut until told the avatar is drawn (avatarPreviewReady).
 import ReactEcs, { UiEntity } from '@dcl/react-ecs'
-import { AssetLoadLoadingState, AvatarShape, CameraLayer, CameraLayers, Material, MeshRenderer, PrimaryPointerInfo, TextureCamera, Transform, engine } from '@dcl/sdk/ecs'
+import { AssetLoadLoadingState, AvatarShape, CameraLayer, CameraLayers, Material, MeshRenderer, PostProcessing, PrimaryPointerInfo, TextureCamera, Tonemapping, Transform, engine } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { getPlayer } from '@dcl/sdk/players'
 import type { Entity } from '@dcl/ecs'
@@ -349,6 +349,10 @@ function createPreview(): void {
     showFog: false,
     ambientBrightnessOverride: lobby ? 2 : FLAT_PREVIEW_AMBIENT
   })
+  // a cut-out over the HUD's page is drawn as it is lit: with no tonemapping curve, a texture
+  // camera gets none of the engine's grading or bloom either. Set with the camera, since the
+  // engine rebuilds a camera whose curve changes.
+  PostProcessing.create(c, { tonemapping: Tonemapping.TONEMAP_NONE })
   TextureCamera.create(c, {
     width: res.width,
     height: res.height,
@@ -1198,6 +1202,8 @@ async function pictureOf(layer: number, yaw: number, current: () => boolean): Pr
     showFog: false,
     ambientBrightnessOverride: FLAT_PREVIEW_AMBIENT
   })
+  // no image effects, as the Backpack's preview
+  PostProcessing.create(camera, { tonemapping: Tonemapping.TONEMAP_NONE })
   TextureCamera.create(camera, {
     width: THUMBNAIL_SIZE * 2,
     height: THUMBNAIL_SIZE * 2,

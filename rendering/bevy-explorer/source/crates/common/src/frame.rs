@@ -4,7 +4,10 @@
 
 use bevy::{
     prelude::*,
-    render::view::screenshot::{Screenshot, ScreenshotCaptured},
+    render::{
+        render_resource::TextureFormat,
+        view::screenshot::{Screenshot, ScreenshotCaptured},
+    },
 };
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage, ImageFormat};
 use tokio::sync::oneshot;
@@ -78,11 +81,54 @@ pub fn read_back(commands: &mut Commands, shot: Screenshot) -> oneshot::Receiver
     receiver
 }
 
-/// The pixels of a frame that was read back.
+/// The pixels of a frame that was read back. A 16-bit float frame (a texture camera drawn with no
+/// tonemapping curve, see `texture_camera`) holds linear light: it comes out as the 8-bit sRGB
+/// frame the same picture is on an sRGB target, with brightness above white cut off.
 pub fn pixels(frame: Image) -> Result<DynamicImage, String> {
+    if frame.texture_descriptor.format == TextureFormat::Rgba16Float {
+        return linear_float_pixels(&frame);
+    }
     frame
         .try_into_dynamic()
         .map_err(|e| format!("the frame cannot be read: {e:?}"))
+}
+
+fn linear_float_pixels(frame: &Image) -> Result<DynamicImage, String> {
+    let data = frame
+        .data
+        .as_ref()
+        .ok_or("the frame cannot be read: it holds no pixels")?;
+    let bytes = data
+        .chunks_exact(2)
+        .enumerate()
+        .map(|(index, half)| {
+            let value = half_to_f32(u16::from_le_bytes([half[0], half[1]]));
+            // a pixel's fourth value is its alpha, which is not light
+            let encoded = if index % 4 == 3 {
+                value
+            } else {
+                Srgba::gamma_function_inverse(value)
+            };
+            // not a number becomes 0
+            (encoded.clamp(0.0, 1.0) * 255.0).round() as u8
+        })
+        .collect();
+    image::RgbaImage::from_raw(frame.width(), frame.height(), bytes)
+        .map(DynamicImage::ImageRgba8)
+        .ok_or_else(|| "the frame cannot be read: its size does not match its pixels".to_owned())
+}
+
+/// The value of an IEEE 754 half-precision float.
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
+    let mantissa = f32::from(bits & 0x03ff);
+    let magnitude = match (bits >> 10) & 0x1f {
+        0 => mantissa * 2f32.powi(-24),
+        0x1f if mantissa == 0.0 => f32::INFINITY,
+        0x1f => f32::NAN,
+        exponent => (1.0 + mantissa / 1024.0) * 2f32.powi(i32::from(exponent) - 15),
+    };
+    sign * magnitude
 }
 
 pub fn encode(image: &DynamicImage, encoding: Encoding) -> Result<Vec<u8>, String> {
@@ -117,6 +163,50 @@ mod tests {
 
     fn size(image: &DynamicImage) -> (u32, u32) {
         (image.width(), image.height())
+    }
+
+    #[test]
+    fn a_half_float_is_read_as_its_value() {
+        for (bits, value) in [
+            (0x0000, 0.0),
+            (0x3c00, 1.0),
+            (0x3800, 0.5),
+            (0xc000, -2.0),
+            (0x4100, 2.5),
+            (0x0001, 2f32.powi(-24)),
+            (0x7c00, f32::INFINITY),
+        ] {
+            assert_eq!(half_to_f32(bits), value, "{bits:#06x}");
+        }
+        assert!(half_to_f32(0x7e00).is_nan());
+    }
+
+    /// A texture camera with no tonemapping curve draws to a 16-bit float texture.
+    #[test]
+    fn a_linear_float_frame_is_read_as_srgb() {
+        use bevy::{
+            asset::RenderAssetUsages,
+            render::render_resource::{Extent3d, TextureDimension},
+        };
+
+        // linear 1, 0.5 and 4 (above white) at alpha 0.5, then a clear pixel
+        let halves: [u16; 8] = [0x3c00, 0x3800, 0x4400, 0x3800, 0, 0, 0, 0];
+        let frame = Image::new(
+            Extent3d {
+                width: 2,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            halves.iter().flat_map(|half| half.to_le_bytes()).collect(),
+            TextureFormat::Rgba16Float,
+            RenderAssetUsages::default(),
+        );
+
+        let read = pixels(frame).unwrap().into_rgba8();
+        // 0.5 in linear light is 188 in sRGB; alpha is kept as it is
+        assert_eq!(read.get_pixel(0, 0).0, [255, 188, 255, 128]);
+        assert_eq!(read.get_pixel(1, 0).0, [0, 0, 0, 0]);
     }
 
     #[test]

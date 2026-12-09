@@ -235,12 +235,6 @@ export function resolveGoto(target: GotoTarget, local: boolean, here: GotoHere, 
   return { kind: 'travel', realm, parcel: target.parcel ?? (toGenesis ? GENESIS_PLAZA : undefined), spawnPoint, reply, world }
 }
 
-/** Whether a console line changes the emotes the engine's `/own_emote` debug command gave the
- *  player (the bare command only reports them): the Backpack and the wheel then list them again. */
-export function changesOwnedEmotes(line: string): boolean {
-  return /^\/own_emote\s+\S/.test(line)
-}
-
 /** Parse a raw chat input into an action. Non-`/` lines pass through as `send`. */
 export function parseChatCommand(input: string): ChatCommand {
   const text = input.trim()

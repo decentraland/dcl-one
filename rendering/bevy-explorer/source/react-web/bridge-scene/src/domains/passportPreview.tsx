@@ -9,7 +9,7 @@
 // Backpack's, the Shop's, the lobby's), which stops drawing meanwhile. The page hears when the avatar is
 // loaded and drawn, or cannot be (passportPreviewState), and shows its picture of the avatar until then.
 import ReactEcs, { UiEntity } from '@dcl/react-ecs'
-import { AssetLoadLoadingState, AvatarShape, CameraLayer, CameraLayers, TextureCamera, Transform, engine } from '@dcl/sdk/ecs'
+import { AssetLoadLoadingState, AvatarShape, CameraLayer, CameraLayers, PostProcessing, TextureCamera, Tonemapping, Transform, engine } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import type { Entity } from '@dcl/ecs'
 import type { Ctx } from '../bridge'
@@ -113,6 +113,8 @@ function build(o: Open): void {
     showFog: false,
     ambientBrightnessOverride: FLAT_PREVIEW_AMBIENT
   })
+  // no image effects, as the Backpack's preview
+  PostProcessing.create(camera, { tonemapping: Tonemapping.TONEMAP_NONE })
   TextureCamera.create(camera, {
     ...resolution(o),
     layer: LAYER,

@@ -34,11 +34,11 @@ const SCROLL_DEGREES = Math.pow(6, 0.7) / 6
 export const SCROLL_FOLLOW = 3.5
 
 /** The flat ambient light of an avatar picture with no light of its own (the Backpack's, an
- *  outfit's thumbnail, a passport's), as a camera layer's `ambientBrightnessOverride`, in light
- *  units: the engine takes the system scene's override as it is, whatever the player's ambient
- *  setting, and draws these pictures with no tonemapping or bloom. The toon avatar is fully lit
- *  from a quarter of a unit up. An emote's prop is a PBR mesh, which flat ambient lights at 0.45
- *  of its base colour for each unit, so 2.2 units draw it in its own colours. */
+ *  outfit's thumbnail, a passport's), as a camera layer's `ambientBrightnessOverride`: light
+ *  units at the player's default ambient setting, which scales it. These pictures are drawn with
+ *  no tonemapping or bloom. The toon avatar is fully lit from a quarter of a unit up. An emote's
+ *  prop is a PBR mesh, which flat ambient lights at 0.45 of its base colour for each unit, so 2.2
+ *  units draw it in its own colours. */
 export const FLAT_PREVIEW_AMBIENT = 2.2
 /** Metres the view's centre moves per pixel dragged (on the 1080-high canvas, the avatar at twice its size). */
 const PAN_PER_PX = (0.3 / 60) * 2

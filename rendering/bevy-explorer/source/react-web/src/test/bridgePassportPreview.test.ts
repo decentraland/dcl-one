@@ -38,8 +38,10 @@ const ecs = vi.hoisted(() => {
     CameraLayers: component('CameraLayers'),
     Material: { setPbrMaterial: () => undefined },
     MeshRenderer: { setCylinder: () => undefined },
+    PostProcessing: component('PostProcessing'),
     PrimaryPointerInfo: component('PrimaryPointerInfo'),
     TextureCamera: component('TextureCamera'),
+    Tonemapping: { TONEMAP_DEFAULT: 0, TONEMAP_NONE: 1, TONEMAP_ACES: 2 },
     Transform: component('Transform')
   }
   const reset = (): void => stores.forEach((s) => s.clear())
@@ -139,6 +141,12 @@ describe('when the page opens the passport avatar', () => {
     expect(camera.layer).toBe(14)
     // the column's width of a picture 960 tall on the 928 canvas
     expect([camera.width, camera.height]).toEqual([514, 960])
+  })
+
+  it('should ask for no image effects on its camera, set with the camera', () => {
+    s.open(1)
+    const [[camera]] = s.cameras()
+    expect(ecs.stores.get('PostProcessing')!.get(camera)).toEqual({ tonemapping: 1 })
   })
 
   it('should tell the page it is ready once the engine has loaded it and its parts are drawn, and wave', () => {

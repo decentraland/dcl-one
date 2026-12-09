@@ -2709,9 +2709,6 @@ export interface OutfitHistoryMessage {
 
 export interface GetEmotesRequest {
   kind: 'getEmotes'
-  /** The page ran the engine's `/own_emote` debug command: the scene reads the engine's list of
-   *  debug-owned emotes again before it answers. */
-  debugOwned?: boolean
 }
 
 export interface TriggerEmoteRequest {
