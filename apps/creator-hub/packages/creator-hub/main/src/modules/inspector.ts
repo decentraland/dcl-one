@@ -102,12 +102,13 @@ export async function start() {
       });
   });
   server.on('error', error => {
+    setInspectorOrigin(null);
     log.error('Inspector server error:', error);
   });
   server.listen(port, INSPECTOR_HOST, () => {
+    setInspectorOrigin(`http://${origin}`);
     log.info(`Inspector running at http://localhost:${port}`);
   });
-  setInspectorOrigin(`http://${origin}`);
   inspectorServer = server;
 
   return port;
