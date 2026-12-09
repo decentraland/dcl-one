@@ -74,6 +74,37 @@ async function moveToCard(id: string) {
   await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
 }
 
+async function centerOf(selector: string) {
+  return browser.evaluate<{ x: number; y: number }>(`(() => {
+    const element = document.querySelector('${selector}')
+    element.scrollIntoView({ block: 'center', inline: 'center' })
+    const { x, y, width, height } = element.getBoundingClientRect()
+    return { x: x + width / 2, y: y + height / 2 }
+  })()`)
+}
+
+async function tap(selector: string) {
+  const point = await centerOf(selector)
+  await browser.session.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [point]
+  })
+  await browser.session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  return point
+}
+
+/** The hash the tap or click led to, read once the synthesized click has run; then cleared. */
+async function followedHash() {
+  const hash = await browser.evaluate<string>(`(async () => {
+    for (let attempt = 0; attempt < 50 && !location.hash; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    return location.hash
+  })()`)
+  await browser.evaluate("history.replaceState(null, '', location.pathname)")
+  return hash
+}
+
 describe('when PlaceCard renders the desktop below layout', () => {
   beforeEach(async () => {
     await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: false })
@@ -475,5 +506,80 @@ describe('when PlaceCard renders the desktop below layout', () => {
     })()`)
     expect(target.visible).toBe(true)
     expect(target.height).toBeGreaterThanOrEqual(44)
+  })
+
+  it.each([400, 1100])(
+    'should follow the live card host link, JUMP IN and cover with one tap each on a %ipx touch screen',
+    async (width) => {
+      await browser.session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+      await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      await browser.session.navigate(browser.origin)
+      await browser.evaluate(`(async () => {
+        for (let attempt = 0; attempt < 100 && !document.querySelector('#live a'); attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+      })()`)
+      expect(await browser.evaluate<boolean>("matchMedia('(hover: none)').matches")).toBe(true)
+
+      // The first tap leaves the card hovered, so the later taps also cover the sticky hover state.
+      await tap('#live [href="#live-profile"]')
+      expect(await followedHash()).toBe('#live-profile')
+      expect(
+        await browser.evaluate<boolean>(
+          "document.querySelector('#live > div > div').matches(':hover')"
+        )
+      ).toBe(true)
+      await tap('#live [href="#live-jump"]')
+      expect(await followedHash()).toBe('#live-jump')
+      await tap('#live [href="#live-profile"]')
+      expect(await followedHash()).toBe('#live-profile')
+
+      // A tap outside the host and JUMP IN still opens the place, not a hover state.
+      const cover = await browser.evaluate<{ x: number; y: number }>(`(() => {
+        const card = document.querySelector('#live > div > div')
+        const { x, y, width } = card.firstElementChild.getBoundingClientRect()
+        return { x: x + width / 2, y: y + 40 }
+      })()`)
+      await browser.session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [cover]
+      })
+      await browser.session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      expect(await followedHash()).toBe('#live-details')
+    }
+  )
+
+  it('should still hand the live card host row to JUMP IN under a desktop pointer', async () => {
+    expect(await browser.evaluate<boolean>("matchMedia('(hover: hover)').matches")).toBe(true)
+    const host = await centerOf('#live [href="#live-profile"]')
+    await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...host })
+    expect(
+      await browser.evaluate<{ hostPointer: string; hit: boolean }>(`(() => {
+        const host = document.querySelector('#live [href="#live-profile"]')
+        return {
+          hostPointer: getComputedStyle(host.closest('p').parentElement).pointerEvents,
+          hit: document.querySelector('#live [href="#live-jump"]').contains(document.elementFromPoint(${host.x}, ${host.y}))
+        }
+      })()`)
+    ).toEqual({ hostPointer: 'none', hit: true })
+
+    await browser.session.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      ...host,
+      button: 'left',
+      clickCount: 1
+    })
+    await browser.session.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      ...host,
+      button: 'left',
+      clickCount: 1
+    })
+    expect(await followedHash()).toBe('#live-jump')
   })
 })
