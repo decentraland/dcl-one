@@ -557,6 +557,19 @@ The owner is the seller with the most open legacy orders (1,409).
 
 Without triggers, the same writers commit in under 1 ms, and the concurrent inserts take 11–13 ms at the median.
 
+**Same-value LAND rights updates (2026-12-08).** An update of `land_authz.token_right` that leaves `token_address`, `token_id`, `owner` and `updated_block` as they were now captures nothing. Before, it captured every row it touched, so a backfill of another column overflowed past 4,096 rows. The method:
+- One transaction ran `UPDATE land_authz.token_right SET estate_size = estate_size` over 99,000 rights, every tenth unowned, with capture on.
+- It ran on a local PostgreSQL 17.6 with 128 MB shared buffers. The table was vacuumed before each run, and each transaction was rolled back.
+- Each body ran seven times, interleaved, after a warm-up round.
+
+| Capture function | Its trigger time, median (min–max) | Per row | Captures |
+| --- | ---: | ---: | ---: |
+| before | 160 ms (111–187) | 1.6 µs | 4,096, then an overflow that turns Ethereum dirty at commit |
+| with the guard | 93 ms (82–111) | 0.9 µs | none |
+
+- Before, the function wrote one capture per row up to the bound. Past it, each row returned at the overflow check.
+- The statement times overlap and do not separate the two: 1.0–1.9 s with no listing trigger, 1.2–2.0 s with the guard and 1.0–2.1 s before. The table's other triggers fire in all three, and other test runs shared the database.
+
 **The pass after each write.** On Polygon, the pass walks 70,000 keys in 71 pages of at most 1,024 keys and 256 collections each.
 
 | Pass after | Pass | Page statement p50 / p95 / max | Page commit p50 / p95 / max | Trade insert p50 / p95 / max | Exact reader p95 (1,409 / 1,100 orders) |
@@ -1520,6 +1533,8 @@ A synthetic PostgreSQL 17.6 fixture on a laptop held 1.05M `land_authz.authz_eve
 | 5,000 transfers, 90% of them sales | 500 | 94 ms | 17 to 30 ms |
 
 On the heavy wallet each side read its 2,500 rows through its index (a bitmap scan and a sort at that size) and made one `sale_asset_pkey` probe per row. The readiness probe (`EXISTS` over the due set) took 0.05 ms.
+
+On dcl.dev on 2026-12-09 (PostgreSQL 18.6), the log held 498,180 rows. 310,314 of them were transfers, none of them due. That `EXISTS` read the whole log: a sequential scan of 16,925 buffers, 120 to 277 ms warm, and 1.04 s and 1.59 s in the slow log. The planner expected 189,979 matching rows: the share of transfers (0.622) times the chance of a NULL sender or hash, each 0.378 and taken as independent (0.613), which is 0.381 of the log. Every NULL sender and hash belonged to another kind. With `ORDER BY block_number LIMIT 1` inside the `EXISTS`, the plan was the same scan. The ordered read on its own walked `authz_event_transfer_unrepaired_idx`: 6 buffers, 0.03 ms. The repair's next-row read (`min(block_number)`) took the same index, also 6 buffers. Its unfilled-row check runs only inside a repair. On the densest 50,000-block window it walked the primary key: 34,161 buffers, 17 ms.
 
 The repair, with every transfer due: the next due row took 4.1 ms; one 50,000-block window's `UPDATE` of 1,111 rows took 20 ms; the check for an unfilled row took 0.4 ms. The fixture's history is about 322 windows. Each costs two header reads and at least one `eth_getLogs`. At the defaults (`LAND_AUTHZ_INDEX_REQUESTS_PER_PASS` 50, which counts the repair's header reads, a pass every 120 s), an idle pass leaves room for about 15 windows. The repair then takes about 22 passes, some 45 minutes, unless the endpoint narrows the ranges. That estimate is not a measurement against a real endpoint. Other agents' builds were running during these measurements.
 
@@ -2686,6 +2701,20 @@ Both indexes cover `updated_block` and `updated_log`, which a fold write changes
 ### Continued passes
 
 A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the dev deployment (2026-12-06), the orders past a position, as an open range, took the primary key and 813 buffers whatever they returned (0, 1 or 6 orders): `updated_block`'s statistics include Polygon's higher block numbers, so the range past an Ethereum block was estimated as most of the table. Closed at the newest order's block, the same read is one range of `nft_order_position_idx` per registry and took 6 buffers when empty, 10 for a month (4) and 21 for a year (15) as custom plans, and 7 for a day back (1 order) as a custom or a generic plan. The names, closed the same way, took 21 buffers for a day's 3 and 2,165 for a year's 507, mostly the log probe per name. Trades and rentals are read whole; on the dev deployment the trades read took 74,508 buffers for 141 trades, read live as the digest is.
+
+### The names' time (step 0135)
+
+A process's first map pass reads every name with its time. On the dev deployment (PostgreSQL 18.6, 2026-12-08) that read took 58,306 buffers: 49,869 of them were the 12,467 primary-key probes of `shop.nft_event`, about 4 per name, for one `block_time` each. It took 1,014 ms with 7,825 disk reads, and 2.86 s at a deploy. Step 0131 stores each name's time with its position, and the read takes the log only for a row whose stored time is not its position's.
+
+The fill that stores the time of the rows written before the step runs once per index: at each lease acquisition, and after an attempt is cut short, after that index's first Ethereum fold. With nothing to fill it is one scan of the table. On the dev deployment its join, read alone and cold, took 50,170 buffers and 2.25 s, 7,441 of them disk reads; warm, 71 ms. A PostgreSQL 17.6 copy with the same 12,467 names and 2,012,467 `shop.nft_event` rows measured:
+
+| Statement | Buffers | Time |
+| --- | ---: | ---: |
+| the fill, every row to fill (OS cache warm) | | 69–82 ms |
+| the names read, every row filled | 555, a scan of the table; no probe ran | 2.2 ms |
+| the fill, nothing to fill | a scan of the table: 1,158 on a copy repeated fills had grown to 1,158 pages | 7.5 ms |
+
+The fill writes a new version of every row, and the table's pages are full, so the table grows from 302 pages to about 555, as it did on the copy. Until the fill has run, each row reads its log as before, so a deploy pays the old read at most once more.
 
 ### The trades on the LAND offers (2026-12-06)
 

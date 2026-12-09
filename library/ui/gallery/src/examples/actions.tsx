@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import {
   Button,
+  ButtonSplit,
   BarButton,
   CardActionButton,
   CardActionLink,
@@ -22,16 +24,62 @@ import {
   MenusShare,
   GeneralStar,
   ButtonDownload,
+  CreditsButton,
   JumpInCTA,
   JumpInIcon,
   ProfilePic,
   RailButton,
   SocialLink,
+  ToggleIconTextButton,
   type FriendCTAStatus
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
 import { people } from './data'
 import layout from './layout.module.css'
+
+function ToggleIconTextButtonExample({
+  product,
+  viewport
+}: {
+  product: 'web' | 'explorer'
+  viewport: 'desktop' | 'mobile'
+}) {
+  const [selected, setSelected] = useState('xl')
+  return (
+    <div className={layout.stack}>
+      {(['xl', 'lg', 'md', 'sm'] as const).map((size) => (
+        <div key={size} className={layout.row}>
+          <ToggleIconTextButton
+            label={`Selected ${size}`}
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={selected === size}
+            onClick={() => setSelected(size)}
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+          <ToggleIconTextButton
+            label="Default"
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={false}
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+          <ToggleIconTextButton
+            label="Disabled"
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={false}
+            disabled
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
 
 const variants = [
   'primary',
@@ -44,6 +92,12 @@ const variants = [
   'quaternary'
 ] as const
 const sizes = ['xl', 'lg', 'md', 'sm'] as const
+const splitItems = [
+  { label: 'Save as draft' },
+  { label: 'Schedule' },
+  { kind: 'separator' as const },
+  { label: 'Discard', danger: true }
+]
 const friendStatuses: FriendCTAStatus[] = ['add', 'sent', 'friend', 'reject', 'blocked']
 
 export const actionEntries: GalleryEntry[] = [
@@ -340,6 +394,104 @@ export const actionEntries: GalleryEntry[] = [
           </div>
         )
       }
+    ]
+  },
+  {
+    name: 'ButtonSplit',
+    group: 'Actions',
+    summary: 'A main action and a chevron that opens a menu of related actions.',
+    components: ['ButtonSplit'],
+    examples: [
+      ...(['primary', 'secondary'] as const).map((variant) => ({
+        id: `${variant}-sizes`,
+        title: `${variant === 'primary' ? 'Primary' : 'Secondary'} · sizes, desktop and mobile`,
+        render: () => (
+          <div className={layout.stack}>
+            {(['desktop', 'mobile'] as const).map((viewport) => (
+              <div key={viewport} className={layout.row}>
+                {sizes.map((size) => (
+                  <ButtonSplit
+                    key={size}
+                    variant={variant}
+                    size={size}
+                    viewport={viewport}
+                    label={`${size} ${viewport}`}
+                    menuLabel={`More ${size} ${viewport} actions`}
+                    items={splitItems}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      })),
+      {
+        id: 'icon',
+        title: 'With an icon · sizes',
+        render: () => (
+          <div className={layout.stack}>
+            {(['primary', 'secondary'] as const).map((variant) => (
+              <div key={variant} className={layout.row}>
+                {sizes.map((size) => (
+                  <ButtonSplit
+                    key={size}
+                    variant={variant}
+                    size={size}
+                    icon={<JumpInIcon />}
+                    label={`Jump in ${size}`}
+                    menuLabel={`More ${variant} ${size} jump options`}
+                    items={splitItems}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      },
+      ...(['primary', 'secondary'] as const).map((variant) => ({
+        id: `${variant}-states`,
+        title: `${variant === 'primary' ? 'Primary' : 'Secondary'} · states`,
+        note: 'Hover and pressed are forced on one part. Press the chevron of the last one to see the open state.',
+        render: () => (
+          <div className={layout.row}>
+            {(['main', 'menu'] as const).flatMap((part) =>
+              (['hover', 'pressed'] as const).map((state) => (
+                <ButtonSplit
+                  key={`${part}-${state}`}
+                  variant={variant}
+                  size="md"
+                  label={`${part} ${state}`}
+                  menuLabel={`More actions (${part} ${state})`}
+                  items={splitItems}
+                  forceState={{ part, state }}
+                />
+              ))
+            )}
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="Disabled"
+              menuLabel="More actions (disabled)"
+              items={splitItems}
+              disabled
+            />
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="No entries"
+              menuLabel="More actions (none)"
+              items={[]}
+            />
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="Default"
+              menuLabel="More actions"
+              items={splitItems}
+            />
+          </div>
+        )
+      }))
     ]
   },
   {
@@ -690,6 +842,35 @@ export const actionEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'CreditsButton',
+    group: 'Actions',
+    summary:
+      'The call to buy Shop credits: a gradient face in a 4px frame, ringed on hover and press.',
+    components: ['CreditsButton'],
+    examples: [
+      {
+        id: 'default',
+        title: 'Default (hover or press it for the ring; 48px tall below 768px)',
+        render: () => (
+          <div className={layout.row}>
+            <CreditsButton />
+            <CreditsButton href="#credits" />
+          </div>
+        )
+      },
+      {
+        id: 'states',
+        title: 'Disabled and loading',
+        render: () => (
+          <div className={layout.row}>
+            <CreditsButton disabled />
+            <CreditsButton loading />
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'JumpInCTA',
     group: 'Actions',
     summary: 'JUMP IN as a button or a link, and its icon.',
@@ -819,5 +1000,22 @@ export const actionEntries: GalleryEntry[] = [
         )
       }
     ]
+  },
+  {
+    name: 'ToggleIconTextButton',
+    group: 'Actions',
+    summary: 'A selectable rectangular button with an icon, for tabs, filters and title bars.',
+    components: ['ToggleIconTextButton'],
+    examples: (['web', 'explorer'] as const).flatMap((product) =>
+      (['desktop', 'mobile'] as const).map((viewport) => ({
+        id: `${product}-${viewport}`,
+        title: `${product === 'web' ? 'Web' : 'Explorer'} · ${viewport}`,
+        note:
+          viewport === 'desktop'
+            ? 'Click a button in the first column to select its size; hover the others.'
+            : 'The mobile button is taller and has no hover state.',
+        render: () => <ToggleIconTextButtonExample product={product} viewport={viewport} />
+      }))
+    )
   }
 ]

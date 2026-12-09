@@ -876,6 +876,7 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0111_shop_escrow_name_write_ahead",
             "0112_shop_escrow_reclaim_retry",
             "0113_world_admission_redemption",
+            "0114_explore_place_removal_deployer",
             "0115_job_projection_revisions",
             "0116_rate_limit_buckets_unlogged",
             "0117_land_authz_token_rank",
@@ -885,12 +886,17 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0121_shop_land_listing_map_mana",
             "0122_shop_nft_autovacuum",
             "0123_shop_land_listing_geography",
+            "0124_player_report_evidence_namespace",
             "0125_shop_land_listing_minted_at",
             "0126_credits_card_admission",
             "0127_credits_card_evidence",
             "0128_shop_account_listing_legacy_price",
             "0129_content_deleter_queue_any_status",
             "0130_shop_campaign_content",
+            "0131_onboarding_checkpoints_retired",
+            "0133_blob_handoff_pins_expiry_index",
+            "0134_shop_account_listing_token_right_guard",
+            "0135_shop_land_data_time",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
