@@ -5,7 +5,6 @@ use common::{
     rpc::{PeerMessage, RpcCall, RpcStreamReceiver, RpcStreamSender},
     util::AsH160,
 };
-use serde::{Deserialize, Serialize};
 
 use dcl_types::{CommsMessageType, RpcCalls, SceneResourceCounters};
 
@@ -33,12 +32,6 @@ pub(crate) fn try_spend_budget(state: &mut impl State) -> bool {
     }
     budget.sent += 1;
     true
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct MessageBusMessage {
-    sender: String,
-    data: Vec<u8>,
 }
 
 struct BinaryBusReceiver(RpcStreamReceiver<PeerMessage>);

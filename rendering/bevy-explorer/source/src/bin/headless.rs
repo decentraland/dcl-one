@@ -370,8 +370,9 @@ fn spawn_stdin_reader() -> std::sync::mpsc::Receiver<ControlCommand> {
 
 /// Transparent huge pages back the allocator's sparse arenas with 2 MiB pages, so on a node with
 /// THP set to `always` an idle engine commits several times the memory it uses. Turned off for
-/// this process before anything large is allocated; the scene sidecar inherits the setting. mimalloc means to do this itself (`allow_large_os_pages` off)
-/// but only acts when THP is already disabled.
+/// this process before anything large is allocated; the scene sidecar inherits the setting.
+/// mimalloc means to do this itself (`allow_large_os_pages` off) but only acts when THP is
+/// already disabled.
 #[cfg(target_os = "linux")]
 fn disable_transparent_huge_pages() {
     // SAFETY: PR_SET_THP_DISABLE takes integer arguments and changes no memory we hold
