@@ -566,11 +566,11 @@ fn shadow_bias_console_command(
 /// geometry edge-on to it shimmers every frame; holding the direction trades that for a jump.
 /// `/shadow_hold` sets it live.
 #[derive(Resource, Clone, Copy, PartialEq, Debug)]
-pub struct LightDirectionHold {
+pub(crate) struct LightDirectionHold {
     /// Degrees the target must move before the light jumps to it; 0 follows it every frame.
-    pub angle: f32,
+    pub(crate) angle: f32,
     /// Seconds after which the light jumps to a moved target however little it moved; 0 never.
-    pub secs: f32,
+    pub(crate) secs: f32,
 }
 
 impl Default for LightDirectionHold {
@@ -601,8 +601,10 @@ fn light_direction_jumps(
     if held == target {
         return false;
     }
-    // a NaN angle (a zero direction) jumps too
-    let within_angle = held.angle_between(target) < hold.angle.to_radians();
+    // atan2 stays accurate at small angles, where acos of the dot product steps by ~0.02°; a NaN
+    // direction jumps, a zero one holds until the time limit or settling
+    let within_angle =
+        held.cross(target).length().atan2(held.dot(target)) < hold.angle.to_radians();
     let within_time = hold.secs <= 0.0 || held_secs < hold.secs;
     settled || !within_angle || !within_time
 }
@@ -626,9 +628,9 @@ fn shadow_hold_console_command(
     mut hold: ResMut<LightDirectionHold>,
 ) {
     if let Some(Ok(command)) = input.take() {
-        let invalid = |value: f32| value.is_nan() || value < 0.0;
+        let invalid = |value: f32| !value.is_finite() || value < 0.0;
         if command.angle.is_some_and(invalid) || command.secs.is_some_and(invalid) {
-            input.reply_failed("the hold angle and time cannot be negative");
+            input.reply_failed("the hold angle and time must be finite and not negative");
             return;
         }
         let next = if command.reset {
