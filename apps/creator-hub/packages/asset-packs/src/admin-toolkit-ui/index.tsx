@@ -37,6 +37,7 @@ import {
   getAdminMessageBus,
   readDefaultVideoSources,
 } from './admin-message-bus';
+import { sceneScreenStore } from './scene-screens';
 import { state } from './store';
 import {
   setActiveTab,
@@ -201,6 +202,7 @@ export async function initializeAdminData(
       playersHelper,
       fetchSceneAdmins,
       defaultSources,
+      sceneScreenStore,
     );
 
     adminDataInitialized = true;
