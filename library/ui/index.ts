@@ -39,6 +39,13 @@ export type { SiteLayoutProps } from './components/AppChrome/SiteLayout'
 
 export { Button } from './components/Button/Button'
 export type { ButtonProps } from './components/Button/Button'
+export { ButtonSplit } from './components/ButtonSplit/ButtonSplit'
+export type {
+  ButtonSplitPart,
+  ButtonSplitProps,
+  ButtonSplitSize,
+  ButtonSplitVariant
+} from './components/ButtonSplit/ButtonSplit'
 
 export * from './components/AnimatedBackground/AnimatedBackground'
 export { FRAGMENT_SHADER, VERTEX_SHADER } from './components/AnimatedBackground/shaders'
