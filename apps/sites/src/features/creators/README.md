@@ -27,9 +27,13 @@ suite drives these pages with every service faked; see its README.
   `/collections/:id/items` answer a bare array; numeric columns such as `item_count` arrive as strings.
 - **A draft's files are read signed.** Storage serves an unpublished item's files only to a signed reader, so every
   byte read goes through the session's signed fetch, never into the HTTP cache, and a draft's thumbnails show as
-  object URLs of those reads (`hooks/useItemFileSrc.ts`, at most four at a time, revoked once off screen); the
-  editor's preview takes the selected draft's model files from memory (`hooks/useDraftPreviewFiles.ts`). A published
-  item's files keep their plain storage URLs.
+  object URLs of those reads (`hooks/useItemFileSrc.ts`, at most four at a time, revoked once off screen). A private
+  draft is never sent to the preview iframe as a URL, which it would read unsigned: the editor's preview takes every
+  dressed draft's model files for the avatar's body shape from memory (`hooks/useDraftPreviewFiles.ts`, sharing
+  those reads), keeps its loader up while the selected one's load and shows an error if one of them can't be read. The selected draft goes as
+  `blob` and the other dressed drafts as `blobs`, which a wearable-preview without that option ignores, drawing only
+  the selected one; a draft whose files can't be read is left out. A published item's files, and every file on a
+  Decentraland host, keep their plain storage URLs.
 - **Chain-copy lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and
   ownership from the node's Polygon catalogue, minutes behind a mined transaction. After an on-chain write the
   page patches the cached collection (and remembers roles and "sales enabled" for the session) instead of

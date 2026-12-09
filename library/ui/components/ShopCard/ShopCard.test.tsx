@@ -127,6 +127,18 @@ describe('ShopCard', () => {
 
   })
 
+  describe('when the price is set at the start of its row', () => {
+    it('should mark the row so the price leads it, as the NAMEs card draws it', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" />, priceAlign: 'start' })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toHaveAttribute('data-price-align', 'start')
+    })
+
+    it('should leave the row unmarked by default', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" /> })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toBeNull()
+    })
+  })
+
   describe('when the rarity is missing', () => {
     beforeEach(() => {
       setup({ rarity: undefined })
@@ -709,6 +721,17 @@ describe('ShopDiscountBadge', () => {
       const badge = screen.getByText('-25%').parentElement
       expect(badge).toHaveAttribute('data-size', 'lg')
       expect(badge).toHaveClass('beside-rarity')
+    })
+  })
+
+  describe('when given a test id', () => {
+    beforeEach(() => {
+      render(<ShopDiscountBadge label="-10%" testId="sale" />)
+    })
+
+    it('should put it on the badge, which defaults to the small size', () => {
+      expect(screen.getByTestId('sale')).toHaveTextContent('🔥-10%')
+      expect(screen.getByTestId('sale')).toHaveAttribute('data-size', 'sm')
     })
   })
 })

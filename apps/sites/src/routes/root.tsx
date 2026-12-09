@@ -38,7 +38,9 @@ import { reloadingForAccount } from "@/features/components/chrome/explorer-host"
 import { sessionChangePending, useSessionChangeRevalidation } from "@/data/lib/auth/session-change";
 import NotFoundPage from "@/features/not-found/NotFoundPage";
 import { EMBED_BOOT_SCRIPT } from "@/core/lib/embed";
+import { RemoteFlagsProvider } from "@dcl/one-ui/apps/shop/remote-flags";
 import { isShopPath } from "./shop/native-contract";
+import { readDappsFlags } from "@/data/lib/feature-flags.browser";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
 import { isPublicResponsePath, pageSid, parseCookies, publicResponseContext, readVerifiedWallet, sessionMiddleware } from "@/core/lib/telemetry/session";
 import { useNotFoundPageView, useRoutePageView } from "@/core/lib/telemetry/page-view";
@@ -47,7 +49,7 @@ import { readWallet } from "@/data/lib/auth/wallet-cookie";
 import { browserCatalystBase } from "@/data/lib/catalyst/bases";
 import { isCommitteeMember } from "@/data/lib/catalyst/creator-hub/committee-membership.server";
 import { nodeAbout } from "@/data/lib/catalyst/node-network.server";
-import { followsNodeNetwork } from "@/data/lib/creators/config/env";
+import { followsNodeNetwork, isDecentralandHost } from "@/data/lib/creators/config/env";
 import { intercomAppId } from "@/data/lib/help/config.server";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
@@ -80,7 +82,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const shared = context.get(publicResponseContext);
   const wallet = shared ? null : readWallet(request);
   const [about, committee] = await Promise.all([
-    followsNodeNetwork(requestUrl.host) ? nodeAbout() : undefined,
+    // A local node's lambdas address is the token metadata base its builder accepts, so it is read there too.
+    isDecentralandHost(requestUrl.host) ? undefined : nodeAbout(),
     wallet && isCreatorPath(requestUrl.pathname)
       ? isCommitteeMember(wallet, request.signal).catch(() => false)
       : false
@@ -99,7 +102,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     /** The Intercom workspace of the Create pages' help chat; empty when the deployment turned it off. */
     intercomAppId: intercomAppId(),
     /** The node's Ethereum network id, where the Creator Hub's environment follows it. */
-    nodeNetworkId: about?.networkId,
+    nodeNetworkId: followsNodeNetwork(requestUrl.host) ? about?.networkId : undefined,
     /** The address the node serves lambdas at, which a collection it publishes names as its token metadata base. */
     nodeLambdasUrl: about?.lambdasUrl,
     catalystBase,
@@ -406,13 +409,15 @@ export default function App() {
   }, []);
   return (
     <QueryClientProvider client={queryClient}>
-      <ChromeAuthBridge>
-        <ChromeNavBridge>
-          <RoutePending />
-          <Outlet />
-          <EmbedBridge />
-        </ChromeNavBridge>
-      </ChromeAuthBridge>
+      <RemoteFlagsProvider reader={readDappsFlags}>
+        <ChromeAuthBridge>
+          <ChromeNavBridge>
+            <RoutePending />
+            <Outlet />
+            <EmbedBridge />
+          </ChromeNavBridge>
+        </ChromeAuthBridge>
+      </RemoteFlagsProvider>
     </QueryClientProvider>
   );
 }

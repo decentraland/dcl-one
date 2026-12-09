@@ -25,7 +25,7 @@ import FavoriteButton from "../market/components/FavoriteButton";
 import { fetchCatalogItems, fetchCollection, fetchCollectionItems, fetchRelatedItems, type UnifiedListing } from "@shop/discovery/api";
 import { cardEligibility } from "@shop/discovery/cardPrice";
 import { cartInputFor } from "../discovery/components/AssetCard";
-import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
+import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { DetailCollection, DetailCreator } from "./components/DetailBadges";
 
 import Rail from "../discovery/components/Rail";
@@ -83,6 +83,7 @@ import { landCategoryOf } from "@shop/land/contracts";
 import { serviceBase } from "@web-core/catalyst/client";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { shopReads } from "@/data/lib/shop/reads";
+import LandTokenSkeleton from "./components/LandTokenSkeleton";
 import "./itemdetail.css";
 
 // The purchase dialogs and the LAND page carry the checkout and LAND code: a visitor needs them only after a buy click
@@ -284,7 +285,8 @@ export default function ItemDetail() {
   const buysInPlace = useBuysInPlace();
   // Resales, bids, owner actions, LAND, owners and sales are the Marketplace: on only for a web3 wallet session
   // while the rollout is on (market/access.tsx). Off, the page is the old shop's: the item and its primary sale.
-  const marketplace = useMarketplace();
+  const marketplaceAccess = useMarketplaceAccess();
+  const marketplace = marketplaceAccess === "on";
 
   const contractAddress = (routeSegment(params.contractAddress) ?? "").toLowerCase();
   const routeItemId = routeSegment(params.itemId) ?? null;
@@ -1017,10 +1019,16 @@ export default function ItemDetail() {
         </div>
       </div>
 
-      {marketplace && isTokenRoute && (current.category === "parcel" || current.category === "estate") ? (
-        <Suspense fallback={null}>
-          <LandBranch contractAddress={contractAddress} tokenId={routeTokenId!} viewer={account} />
-        </Suspense>
+      {/* A LAND or Estate registry token is a LAND page from the start: its skeleton, in the LAND page's layout, stands
+          in while the Marketplace switch is read and the page's code loads, never the item page's. */}
+      {isTokenRoute && (landToken || current.category === "parcel" || current.category === "estate") && marketplaceAccess !== "off" ? (
+        marketplace ? (
+          <Suspense fallback={<LandTokenSkeleton />}>
+            <LandBranch contractAddress={contractAddress} tokenId={routeTokenId!} viewer={account} />
+          </Suspense>
+        ) : landToken ? (
+          <LandTokenSkeleton />
+        ) : null
       ) : null}
 
       {showResales ? (

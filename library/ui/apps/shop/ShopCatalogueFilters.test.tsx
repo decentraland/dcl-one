@@ -1,9 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ShopBrowseLayout } from './ShopBrowseLayout'
 import { ShopCatalogueFilters } from './ShopCatalogueFilters'
-import { ShopCategoryFilter as CategoryFilter } from './ShopCategoryFilter'
+import { ShopCategoryButton, ShopCategoryFilter as CategoryFilter } from './ShopCategoryFilter'
 
 function filter(category: string) {
   return (
@@ -45,8 +45,43 @@ describe('CategoryFilter', () => {
   })
 })
 
+describe('CategoryFilter with a group picked', () => {
+  it('keeps the group open while its header drops it, and lists the rows it is given after the categories', () => {
+    const onSub = vi.fn()
+    const onCategory = vi.fn()
+    render(
+      <CategoryFilter category="wearable" subCategory="Head" onCategory={onCategory} onSub={onSub}>
+        <ShopCategoryButton label="Bids" selected={false} onClick={() => undefined} />
+      </CategoryFilter>
+    )
+    const head = screen.getByRole('button', { name: 'Head' })
+    expect(head).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Wearables' })).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(head)
+    expect(onSub).toHaveBeenCalledWith(null)
+    expect(head).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Accessories' })).toHaveAttribute('aria-expanded', 'true')
+    const rows = within(screen.getByTestId('category-filter'))
+      .getAllByRole('button')
+      .map((row) => row.textContent)
+    expect(rows.at(-1)).toBe('Bids')
+    expect(rows.indexOf('NAMEs')).toBe(rows.length - 2)
+  })
+
+  it('drops only the sub-category when the browsed category is pressed with one picked', () => {
+    const onSub = vi.fn()
+    const onCategory = vi.fn()
+    render(<CategoryFilter category="wearable" subCategory="Hat" onCategory={onCategory} onSub={onSub} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Wearables' }))
+    expect(onSub).toHaveBeenCalledWith(null)
+    expect(onCategory).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
+    expect(onCategory).toHaveBeenCalledWith('emote')
+  })
+})
+
 describe('ShopBrowseLayout on a phone', () => {
-  it('retains expanded filters while closing and reopening its sheet', () => {
+  it('keeps its filters mounted, groups open, while closing and reopening its sheet', () => {
     vi.stubGlobal('matchMedia', (query: string) => ({
       matches: query === '(max-width: 900px)',
       addEventListener() {},
@@ -54,21 +89,20 @@ describe('ShopBrowseLayout on a phone', () => {
     }))
     try {
       const layout = (open: boolean) => (
-        <ShopBrowseLayout open={open} onClose={() => {}} sidebar={filter('all')}>
+        <ShopBrowseLayout open={open} onClose={() => {}} sidebar={filter('wearable')}>
           Results
         </ShopBrowseLayout>
       )
       const { rerender } = render(layout(false))
       expect(screen.queryByRole('dialog')).toBeNull()
       rerender(layout(true))
-      const wearables = screen.getByRole('button', { name: 'Wearables' })
-      fireEvent.click(wearables)
-      expect(wearables).toHaveAttribute('aria-expanded', 'true')
+      const head = screen.getByRole('button', { name: 'Head' })
+      expect(head).toHaveAttribute('aria-expanded', 'true')
       rerender(layout(false))
       expect(screen.queryByRole('dialog')).toBeNull()
       rerender(layout(true))
-      expect(screen.getByRole('button', { name: 'Wearables' })).toBe(wearables)
-      expect(wearables).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByRole('button', { name: 'Head' })).toBe(head)
+      expect(head).toHaveAttribute('aria-expanded', 'true')
     } finally {
       vi.unstubAllGlobals()
     }
@@ -109,6 +143,26 @@ describe('ShopCatalogueFilters price slider', () => {
       fireEvent.change(handle, { target: { value: position } })
       fireEvent.pointerUp(handle)
       expect(onBound).toHaveBeenLastCalledWith(committed)
+    })
+  })
+
+  describe('when the typed minimum is above the typed maximum', () => {
+    it('should say so under the fields, which it marks invalid', () => {
+      render(filters('50', '10', noop, noop))
+      expect(screen.getByRole('alert').textContent).toBe('The minimum is above the maximum.')
+      expect(screen.getByRole('spinbutton', { name: 'Maximum price in Credits' }).getAttribute('aria-invalid')).toBe('true')
+    })
+  })
+
+  describe.each([
+    ['in order', '10', '50'],
+    ['equal', '10', '10'],
+    ['open above', '50', ''],
+    ['open below', '', '10']
+  ] as const)('when the typed bounds are %s', (_, priceMin, priceMax) => {
+    it('should say nothing', () => {
+      render(filters(priceMin, priceMax, noop, noop))
+      expect(screen.queryByRole('alert')).toBeNull()
     })
   })
 })
