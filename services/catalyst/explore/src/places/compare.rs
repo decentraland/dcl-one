@@ -41,6 +41,8 @@
 //! (`following_legacy_rule`). An owner or a creator that differs because the
 //! derived place serves its deployment's signer is counted too
 //! (`differing_as_expected`), pair by pair, whatever the derive rules serve.
+//! A pair can be both, so `unexplained` counts the differing pairs neither
+//! accounts for, each once.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -253,6 +255,10 @@ pub struct FieldReport {
     /// with the legacy rule's value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legacy_rule_note: Option<&'static str>,
+    /// Of `differing`, the rows neither `following_legacy_rule` nor
+    /// `differing_as_expected` counts. Those two can count one row both, so
+    /// they do not add up; this counts each row once.
+    pub unexplained: u64,
     /// Positions only. Matched rows that cover the same parcels and store
     /// them differently (another order, or a parcel repeated): none of them
     /// is in `differing`.
@@ -903,9 +909,10 @@ fn field_reports(
         differing: u64,
         following: u64,
         as_expected: u64,
+        unexplained: u64,
         order_only: u64,
-        unexplained: Vec<Sample>,
-        explained: Vec<Sample>,
+        unexplained_samples: Vec<Sample>,
+        explained_samples: Vec<Sample>,
     }
     let mut tallies: Vec<Tally> = FIELDS
         .iter()
@@ -913,9 +920,10 @@ fn field_reports(
             differing: 0,
             following: 0,
             as_expected: 0,
+            unexplained: 0,
             order_only: 0,
-            unexplained: Vec::new(),
-            explained: Vec::new(),
+            unexplained_samples: Vec::new(),
+            explained_samples: Vec::new(),
         })
         .collect();
     for &(d, m) in pairs {
@@ -941,10 +949,12 @@ fn field_reports(
                 .signer_rule
                 .then(|| serves_signer(d.signer.as_deref(), &ours[i], &theirs[i]));
             tally.as_expected += u64::from(as_expected.unwrap_or(false));
-            let kept = if follows_rule || as_expected.unwrap_or(false) {
-                &mut tally.explained
+            let explained = follows_rule || as_expected.unwrap_or(false);
+            tally.unexplained += u64::from(!explained);
+            let kept = if explained {
+                &mut tally.explained_samples
             } else {
-                &mut tally.unexplained
+                &mut tally.unexplained_samples
             };
             if kept.len() < samples {
                 kept.push(Sample {
@@ -963,8 +973,10 @@ fn field_reports(
         .iter()
         .zip(tallies)
         .map(|(field, mut tally)| {
-            tally.unexplained.append(&mut tally.explained);
-            tally.unexplained.truncate(samples);
+            tally
+                .unexplained_samples
+                .append(&mut tally.explained_samples);
+            tally.unexplained_samples.truncate(samples);
             (
                 field.name,
                 FieldReport {
@@ -974,8 +986,9 @@ fn field_reports(
                     differing_as_expected: field.signer_rule.then_some(tally.as_expected),
                     following_legacy_rule: field.legacy_rule.then_some(tally.following),
                     legacy_rule_note: (field.name == IMAGE).then_some(IMAGE_RULE_NOTE),
+                    unexplained: tally.unexplained,
                     order_only: (field.name == POSITIONS).then_some(tally.order_only),
-                    samples: tally.unexplained,
+                    samples: tally.unexplained_samples,
                 },
             )
         })
@@ -1321,6 +1334,8 @@ mod tests {
             ),
             (&json!(1), &json!(1), &json!(0))
         );
+        assert_eq!(owner["unexplained"], 0);
+        assert_eq!(report["fields"]["title"]["unexplained"], 1);
         assert_eq!(
             owner["samples"],
             json!([{
@@ -1835,6 +1850,56 @@ mod tests {
         // no difference, or nobody signed
         assert!(!serves_signer(Some(signer), &json!(signer), &json!(signer)));
         assert!(!serves_signer(None, &Value::Null, &named));
+    }
+
+    #[test]
+    fn a_differing_pair_both_rules_explain_is_counted_unexplained_by_neither() {
+        // a scene that names no owner: the legacy service stores none, and
+        // the derived place serves the signer
+        let pointers = vec!["1,1".to_string()];
+        let meta = json!({ "scene": { "base": "1,1" } });
+        let derived = |signer: Option<&str>| {
+            let place = derive::derive(DEPLOYER, &pointers, None, &meta, None, "", false).unwrap();
+            Derived {
+                legacy: legacy_values(&meta, &pointers, &place),
+                place,
+                entity_id: "bafyexample".to_string(),
+                signer: signer.map(str::to_string),
+                thumbnail_hash: None,
+            }
+        };
+        let mirrored = |owner: Option<&str>| Mirrored {
+            id: "mirrored-1,1".to_string(),
+            base_position: "1,1".to_string(),
+            title: None,
+            description: None,
+            content_rating: None,
+            categories: Vec::new(),
+            deployed_at: None,
+            disabled: false,
+            positions: Vec::new(),
+            owner: owner.map(str::to_string),
+            creator_address: None,
+            contact_name: None,
+            image: None,
+            sdk: None,
+        };
+        let signer = DEPLOYER.to_lowercase();
+        let derived = [derived(Some(&signer)), derived(None)];
+        let other = "0x00000000000000000000000000000000000000cc";
+        let mirrored = [mirrored(None), mirrored(Some(other))];
+        // both rules; the signer alone; neither (nobody signed)
+        let pairs = [(0, 0), (0, 1), (1, 1)];
+        let owner = &field_reports(&derived, &mirrored, &pairs, 5)["owner"];
+        assert_eq!(
+            (
+                owner.differing,
+                owner.following_legacy_rule,
+                owner.differing_as_expected,
+                owner.unexplained
+            ),
+            (3, Some(1), Some(2), 1)
+        );
     }
 
     #[test]

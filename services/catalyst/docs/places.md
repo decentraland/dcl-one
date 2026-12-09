@@ -43,7 +43,8 @@ Each derived place is matched to one mirrored row, at most, in three steps:
 - `legacy_rule_note`, on `image` only: how its `following_legacy_rule` is decided, since the command does not rebuild the old service's image (below);
 - `order_only`, on `positions` only: the pairs that cover the same parcels and store the list differently (another order, or a parcel repeated). They are not in `differing`;
 - `expected_to_differ` and `reason`, on `owner` and `creator_address`: a pair may differ by design (below);
-- `differing_as_expected`, on the same two: how many of `differing` are such pairs;
+- `differing_as_expected`, on the same two: how many of `differing` are such pairs. A pair can count both here and in `following_legacy_rule` (a scene that names no owner, whose mirrored row stores none, and whose derived place serves the signer), so the two do not add up;
+- `unexplained`, on every field: the pairs of `differing` that neither `following_legacy_rule` nor `differing_as_expected` counts, each pair once. On a field with neither rule it equals `differing`;
 - `samples`: rows with both values, the ones neither a legacy rule nor an expected difference accounts for first. On `owner` and `creator_address` each sample says whether it differs as expected (`as_expected`).
 
 The values are compared as stored, apart from representation: an empty text counts as none, wallets compare in lowercase, `deployed_at` to the millisecond, `image` by the content hash after `/contents/`, since each catalogue names its own content server, and `positions` as a set of parcels, since the map and the derive job's overlap check read them without order. The compared fields and the old service's rule for each:

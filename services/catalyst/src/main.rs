@@ -342,7 +342,8 @@ enum ExploreCommand {
     /// parcel, on one side only) and, per compared field, the differing rows,
     /// how many of them follow the legacy rule for that field, how many
     /// differ as expected (an owner or a creator that is the deployment's
-    /// signer), and `--samples` rows of it. Positions differ by the parcels
+    /// signer), how many neither accounts for (`unexplained`; a row can be
+    /// counted by both), and `--samples` rows of it. Positions differ by the parcels
     /// covered; the rows that only store them in another order are counted
     /// apart (`order_only`).
     ComparePlaces {
