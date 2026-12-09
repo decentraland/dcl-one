@@ -1,6 +1,7 @@
 // Standard lighting with the softened sun shadows of the ground, grass and scene materials. With
 // LANDSCAPE_STONE, the base colour first takes the ground's colour near the ground and moss on the
-// faces turned up.
+// faces turned up. Fragments in the cone between the camera and the player are dithered out, as
+// scene meshes are; landscape_tree_prepass.wgsl discards the same ones.
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::{lights, view},
@@ -9,6 +10,7 @@
     shadows,
 }
 #import "embedded://shaders/shadow_softening.wgsl"::soften_directional_shadow
+#import "embedded://shaders/bound_material_effect.wgsl"::discard_dither
 
 override fn shadows::fetch_directional_shadow(light_id: u32, frag_position: vec4<f32>, surface_normal: vec3<f32>, view_z: f32) -> f32 {
     let base = shadows::fetch_directional_shadow(light_id, frag_position, surface_normal, view_z);
@@ -76,6 +78,7 @@ fn stone_color(rock: vec3<f32>, ground: vec3<f32>, world_y: f32, up: f32) -> vec
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    discard_dither(in.position.xy, in.world_position.xyz, view.user_value, 0.0, vec3(0.0), false);
 #ifdef LANDSCAPE_STONE
     // sampled before any branch, for its implicit derivatives
     let ground_uv = terrain_uv(in.world_position.xyz);
