@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  AvatarAnchorPointType, AvatarAttach, AvatarMovementInfo, engine, Entity, ParticleSystem, PBParticleSystem,
+  AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem,
   PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform,
 } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { ModelState } from '../src/animation-parameters'
 import {
-  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SHEET, DUST_SIDES, DUST_TICK, dustSheet,
+  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SIDES, DUST_TICK, dustSheet,
   Emitter, FOOT_DUST, FootDust, JOG_DUST, LEAD_FRAME, LocomotionVfx, MovementEvents, RING, RING_SIDES, ringSheet, ROLL_ARC,
   RUN_DUST, slotsFor, STEP_LEAD, StepGait, StepsAhead,
 } from '../src/locomotion-vfx'

@@ -10,7 +10,7 @@ import { beginTick } from '../src/clock'
 import { GRAVITY, SLIDE_ANGLE, STUCK_PRESS_SPEED } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { initParameters } from '../src/parameters'
-import { noSlope, Slope } from '../src/slope'
+import { noSlope } from '../src/slope'
 import { animationVerticalSpeed, expectSlide, initialVState, slideResync, verticalTick } from '../src/vertical'
 import { model, nextSlopeFacingX, on, rad } from './player'
 
