@@ -377,6 +377,29 @@ export const actionEntries: GalleryEntry[] = [
           </div>
         )
       })),
+      {
+        id: 'icon',
+        title: 'With an icon · sizes',
+        render: () => (
+          <div className={layout.stack}>
+            {(['primary', 'secondary'] as const).map((variant) => (
+              <div key={variant} className={layout.row}>
+                {sizes.map((size) => (
+                  <ButtonSplit
+                    key={size}
+                    variant={variant}
+                    size={size}
+                    icon={<JumpInIcon />}
+                    label={`Jump in ${size}`}
+                    menuLabel={`More ${variant} ${size} jump options`}
+                    items={splitItems}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      },
       ...(['primary', 'secondary'] as const).map((variant) => ({
         id: `${variant}-states`,
         title: `${variant === 'primary' ? 'Primary' : 'Secondary'} · states`,

@@ -232,4 +232,25 @@ describe('KebabMenu', () => {
     expect(rule).toMatch(/background:\s*none/)
     expect(css.indexOf(rule)).toBeGreaterThan(css.indexOf('.item:hover'))
   })
+
+  it('opens nothing while disabled, and closes an open menu as close does when it turns disabled', () => {
+    const onClosed = vi.fn()
+    const { rerender } = render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} onClosed={onClosed} />)
+    const button = screen.getByRole('button', { name: 'Options' })
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    expect(screen.getByRole('menuitem', { name: 'A' })).toHaveFocus()
+    rerender(<KebabMenu label="Options" items={() => [{ label: 'A' }]} onClosed={onClosed} disabled />)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(onClosed).toHaveBeenCalledTimes(1)
+    expect(button).toHaveFocus()
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(button)
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it("puts the caller's class on the box around the button", () => {
+    render(<KebabMenu label="Options" items={() => []} className="split" />)
+    expect(screen.getByRole('button', { name: 'Options' }).parentElement).toHaveClass('split')
+  })
 })

@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom/vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { ButtonSplit } from './ButtonSplit'
 
 const items = (run = vi.fn()) => [
@@ -103,7 +105,7 @@ describe('ButtonSplit', () => {
     const main = screen.getByRole('button', { name: 'Publish' })
     const menu = screen.getByRole('button', { name: 'More' })
     expect(main).toBeDisabled()
-    expect(menu).toBeDisabled()
+    expect(menu).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(main)
     fireEvent.click(menu)
     fireEvent.keyDown(menu, { key: 'ArrowDown' })
@@ -114,24 +116,91 @@ describe('ButtonSplit', () => {
   it('disables only the menu button when it has no entries, or none enabled', () => {
     const { rerender } = render(<ButtonSplit label="Publish" menuLabel="More" items={[]} />)
     expect(screen.getByRole('button', { name: 'Publish' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'More' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-disabled', 'true')
     rerender(
       <ButtonSplit label="Publish" menuLabel="More" items={[{ kind: 'separator' }, { label: 'Archive', disabled: true }]} />
     )
-    expect(screen.getByRole('button', { name: 'More' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
-  it('closes an open menu when the split turns disabled, or its entries go away', () => {
-    const { rerender } = render(<ButtonSplit label="Publish" menuLabel="More" items={items()} />)
-    fireEvent.click(screen.getByRole('button', { name: 'More' }))
+  it('closes an open menu when the split turns disabled, runs onMenuClosed and gives the focus back to the chevron', () => {
+    const onMenuClosed = vi.fn()
+    const { rerender } = render(
+      <ButtonSplit label="Publish" menuLabel="More" items={items()} onMenuClosed={onMenuClosed} />
+    )
+    const menu = screen.getByRole('button', { name: 'More' })
+    fireEvent.keyDown(menu, { key: 'ArrowDown' })
+    expect(screen.getByRole('menuitem', { name: 'Save as draft' })).toHaveFocus()
+    rerender(<ButtonSplit label="Publish" menuLabel="More" items={items()} onMenuClosed={onMenuClosed} disabled />)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(onMenuClosed).toHaveBeenCalledTimes(1)
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(menu).toHaveFocus()
+  })
+
+  it('closes an open menu when its entries go away, and runs onMenuClosed', () => {
+    const onMenuClosed = vi.fn()
+    const { rerender } = render(
+      <ButtonSplit label="Publish" menuLabel="More" items={items()} onMenuClosed={onMenuClosed} />
+    )
+    const menu = screen.getByRole('button', { name: 'More' })
+    fireEvent.keyDown(menu, { key: 'ArrowDown' })
+    rerender(<ButtonSplit label="Publish" menuLabel="More" items={[]} onMenuClosed={onMenuClosed} />)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(onMenuClosed).toHaveBeenCalledTimes(1)
+    expect(menu).toHaveFocus()
+  })
+
+  it('closes the menu on Tab from an entry', () => {
+    const onMenuClosed = vi.fn()
+    render(<ButtonSplit label="Publish" menuLabel="More" items={items()} onMenuClosed={onMenuClosed} />)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More' }), { key: 'ArrowDown' })
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Save as draft' }), { key: 'Tab' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(onMenuClosed).toHaveBeenCalledTimes(1)
+  })
+
+  it("registers the open menu with a host's cancel, which closes it, and leaves the arrow keys to the host", () => {
+    let cancel: (() => void) | undefined
+    const off = vi.fn()
+    const whileOpen = vi.fn((close: () => void) => {
+      cancel = close
+      return off
+    })
+    const onMenuClosed = vi.fn()
+    render(
+      <ButtonSplit label="Publish" menuLabel="More" items={items()} whileOpen={whileOpen} onMenuClosed={onMenuClosed} />
+    )
+    const menu = screen.getByRole('button', { name: 'More' })
+    fireEvent.keyDown(menu, { key: 'ArrowDown' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(menu)
     expect(screen.getByRole('menu')).toBeInTheDocument()
-    rerender(<ButtonSplit label="Publish" menuLabel="More" items={items()} disabled />)
+    expect(whileOpen).toHaveBeenCalledTimes(1)
+    act(() => cancel?.())
     expect(screen.queryByRole('menu')).toBeNull()
-    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-expanded', 'false')
-    rerender(<ButtonSplit label="Publish" menuLabel="More" items={items()} />)
-    fireEvent.click(screen.getByRole('button', { name: 'More' }))
-    rerender(<ButtonSplit label="Publish" menuLabel="More" items={[]} />)
-    expect(screen.queryByRole('menu')).toBeNull()
+    expect(onMenuClosed).toHaveBeenCalledTimes(1)
+    expect(off).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts the icon before the label in the main button', () => {
+    render(<ButtonSplit label="Publish" icon={<svg data-testid="icon" />} menuLabel="More" items={items()} />)
+    const main = screen.getByRole('button', { name: 'Publish' })
+    const icon = screen.getByTestId('icon')
+    expect(main).toContainElement(icon)
+    expect(icon.compareDocumentPosition(screen.getByText('Publish')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('declares the fill and chevron transitions, and turns them off under reduced motion', () => {
+    const css = readFileSync(join(process.cwd(), 'components/ButtonSplit/ButtonSplit.module.css'), 'utf8')
+    const parts = /\.root\[data-size\] :is\(\.main, \.menu\) \{([^}]*)\}/.exec(css)?.[1] ?? ''
+    const chevron = /\n {2}\.chevron \{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(parts).toMatch(/transition:\s*background-color \d+ms/)
+    expect(chevron).toMatch(/transition:\s*transform \d+ms/)
+    const reduced = /@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n {2}\}/.exec(css)?.[1] ?? ''
+    expect(reduced).toMatch(/\.root\[data-size\] :is\(\.main, \.menu\),\s*\.chevron \{\s*transition: none;/)
   })
 
   it('forces the hover or pressed look on one part only', () => {
@@ -147,6 +216,13 @@ describe('ButtonSplit', () => {
       expect(button).toHaveAttribute('data-variant', 'secondary')
       expect(button).toHaveAttribute('data-size', 'sm')
       expect(button).toHaveAttribute('data-viewport', 'mobile')
+    }
+  })
+
+  it('passes the responsive viewport to both parts', () => {
+    render(<ButtonSplit label="Publish" menuLabel="More" items={items()} viewport="responsive" />)
+    for (const name of ['Publish', 'More']) {
+      expect(screen.getByRole('button', { name })).toHaveAttribute('data-viewport', 'responsive')
     }
   })
 })

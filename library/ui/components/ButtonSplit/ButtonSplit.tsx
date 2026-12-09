@@ -11,16 +11,21 @@ export type ButtonSplitPart = 'main' | 'menu'
 export interface ButtonSplitProps {
   /** The main action's visible label. */
   label: Exclude<ReactNode, null | undefined | boolean>
+  /** An icon before the label, sized for the split button's size. */
+  icon?: ReactNode
   onClick?: () => void
   /** The menu button's accessible name, and the menu's. */
   menuLabel: string
-  /** The menu's entries. A pressed entry closes the menu before its action. With none enabled, the menu button is disabled. */
+  /**
+   * The menu's entries. A pressed entry closes the menu before its action. With none enabled, the menu button is
+   * unavailable (`aria-disabled`, still focusable) and an open menu closes.
+   */
   items: ContextMenuItem[]
   variant?: ButtonSplitVariant
   size?: ButtonSplitSize
   /** Responsive uses the mobile dimensions below 768px or with a coarse primary pointer, as Button does. */
   viewport?: 'desktop' | 'mobile' | 'responsive'
-  /** Disables both parts. */
+  /** Disables both parts: the main button natively, the menu button as unavailable, so a focus in its menu returns to it. */
   disabled?: boolean
   /** Draws one part hovered or pressed, for documentation. */
   forceState?: { part: ButtonSplitPart; state: 'hover' | 'pressed' }
@@ -65,6 +70,7 @@ function enabled(item: ContextMenuItem): boolean {
  */
 export function ButtonSplit({
   label,
+  icon,
   onClick,
   menuLabel,
   items,
@@ -83,6 +89,7 @@ export function ButtonSplit({
     <div
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-variant={variant}
+      data-size={size}
       data-disabled={disabled || undefined}
     >
       <Button
@@ -93,25 +100,24 @@ export function ButtonSplit({
         disabled={disabled}
         forceState={forced('main')}
         onClick={onClick}
+        leadingIcon={icon}
         label={label}
       />
-      {/* A menu that turns unavailable while open is remounted closed, so none of its entries stays pressable. */}
       <KebabMenu
-        key={menuDisabled ? 'unavailable' : 'available'}
+        className={styles.menuBox}
         label={menuLabel}
+        disabled={menuDisabled}
         onClosed={onMenuClosed}
         whileOpen={whileOpen}
         items={(close) => closingOnPress(items, close)}
         trigger={(props, open) => (
           <Button
             {...props}
-            onClick={menuDisabled ? undefined : props.onClick}
-            onKeyDown={menuDisabled ? undefined : props.onKeyDown}
             className={styles.menu}
             variant={variant}
             size={size}
             viewport={viewport}
-            disabled={menuDisabled}
+            aria-disabled={menuDisabled || undefined}
             forceState={forced('menu')}
             data-open={open || undefined}
           >

@@ -44,6 +44,13 @@ export interface KebabMenuProps {
   whileOpen?: MenuWhileOpen
   /** The button that opens the menu, in place of the kebab: it spreads `props` on a native button. */
   trigger?: (props: MenuTriggerProps, open: boolean) => ReactNode
+  /**
+   * Keeps the menu shut: the button opens nothing, and an open menu closes as `close` does, so `onClosed` runs and a
+   * focus inside the menu goes back to the button.
+   */
+  disabled?: boolean
+  /** A class on the box that holds the button and positions the menu below it. */
+  className?: string
 }
 
 /**
@@ -52,7 +59,16 @@ export interface KebabMenuProps {
  * its first or last row, and outside a dialog a pointer press also moves the focus to its first row. With one, as in
  * the Explorer HUD, a pointer press leaves the focus on the button and the arrow keys on a closed menu stay the host's.
  */
-export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trigger: drawTrigger }: KebabMenuProps) {
+export function KebabMenu({
+  label,
+  items,
+  size = 'md',
+  onClosed,
+  whileOpen,
+  trigger: drawTrigger,
+  disabled = false,
+  className
+}: KebabMenuProps) {
   const [open, setOpen] = useState(false)
   const hosted = whileOpen != null
   const root = useRef<HTMLDivElement>(null)
@@ -131,6 +147,16 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trig
     focusFirstRow(which)
   }, [open, portal, position])
 
+  useLayoutEffect(() => {
+    if (!disabled || !open) return
+    // Entries that went away with the menu's availability can have taken the focus with them, to the body.
+    const active = document.activeElement
+    if (surface.current?.contains(active) || (returnFocus.current && (active == null || active === document.body))) {
+      trigger.current?.focus({ preventScroll: true })
+    }
+    close()
+  }, [disabled, open, close])
+
   useEffect(() => {
     if (!open) return
     const press = (event: PointerEvent): void => {
@@ -150,6 +176,7 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trig
     'aria-haspopup': 'menu',
     'aria-expanded': open,
     onClick: (event) => {
+      if (disabled) return
       if (open) close()
       else {
         // In a dialog's portal a pointer press leaves the focus on the button too, where Tab enters the menu.
@@ -158,6 +185,7 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trig
       }
     },
     onKeyDown: (event) => {
+      if (disabled) return
       // A host's focused button leaves the arrow keys to the host (the HUD's go to the engine).
       if (!hosted && !open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
         focusOnOpen.current = event.key === 'ArrowDown' ? 'first' : 'last'
@@ -208,11 +236,19 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trig
     </div>
   )
   return (
-    <div ref={root} className={styles.kebabWrap}>
+    <div ref={root} className={[styles.kebabWrap, className].filter(Boolean).join(' ')}>
       {drawTrigger ? (
         drawTrigger(triggerProps, open)
       ) : (
-        <Button appearance="hud" control="square" variant="faint" size={size} active={open} {...triggerProps}>
+        <Button
+          appearance="hud"
+          control="square"
+          variant="faint"
+          size={size}
+          active={open}
+          aria-disabled={disabled || undefined}
+          {...triggerProps}
+        >
           <svg viewBox="0 0 24 24" width={dots} height={dots} fill="currentColor" aria-hidden="true">
             <circle cx="12" cy="5" r="2" />
             <circle cx="12" cy="12" r="2" />
