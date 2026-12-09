@@ -384,9 +384,9 @@ def build_leaves(work, snapshot, realm, content, section, capture, digests, prev
         staged = read_json(retry_path, {})
         retry = staged if staged.get("digest") == digests[batch] else {}
         pending = retry and retry_pending(retry_path, retry)
-        if pending and retry.get("failed"):
-            raise ValueError(f"batch {batch} waiting to retry a failed capture")
         complete = read_json(marker, None) == digests[batch]
+        if not complete and pending and retry.get("failed"):
+            raise ValueError(f"batch {batch} waiting to retry a failed capture")
         if complete or pending:
             try:
                 for tile in tiles:
@@ -398,7 +398,8 @@ def build_leaves(work, snapshot, realm, content, section, capture, digests, prev
                 LOG.warning("recapturing damaged checkpoint %s", batch)
         # A partial rewrite must never become reusable if the authority later reverts.
         marker.unlink(missing_ok=True)
-        retry_path.unlink(missing_ok=True)
+        if staged and not retry:
+            retry_path.unlink(missing_ok=True)
         sync_directory(work)
         if prior_digests.get(batch) == digests[batch] and reuse_batch(previous, leaves, tiles):
             sync_directory(leaves)
@@ -416,6 +417,10 @@ def build_leaves(work, snapshot, realm, content, section, capture, digests, prev
         with tempfile.TemporaryDirectory(dir=work) as temp:
             output = Path(temp) / "output"
             output.mkdir()
+            if retry:
+                # Persist the existing delay before launching. A kill during the retry
+                # must neither reset backoff nor certify partially rewritten leaves.
+                atomic_json(retry_path, dict(retry, failed=True, after=time.time() + retry["delay"]))
             try:
                 capture(job, output)
                 if output.is_symlink() or output.resolve().parent != Path(temp).resolve():
@@ -433,6 +438,7 @@ def build_leaves(work, snapshot, realm, content, section, capture, digests, prev
             degraded[batch] = record_retry(retry_path, digests[batch], retry, failed=False)
         else:
             atomic_json(marker, digests[batch])
+            retry_path.unlink(missing_ok=True)
     return degraded
 
 

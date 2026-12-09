@@ -166,6 +166,30 @@ class MapPublisherTests(unittest.TestCase):
         self.assertEqual(failures, [A, A, B])
         self.assertFalse((self.root / "manifest.json").exists())
 
+    def test_interrupted_retry_preserves_delay_until_capture_completes(self):
+        clock = self.enterContext(patch.object(self.pub.time, "time", return_value=self.pub.time.time()))
+
+        def fail(*_):
+            raise subprocess.TimeoutExpired("renderer", 1)
+
+        self.assertFalse(self.publish(capture=fail))
+        clock.return_value += 301
+        self.assertFalse(self.publish(capture=fail))
+        clock.return_value += 601
+
+        def stop(*_):
+            raise SystemExit(143)
+
+        with self.assertRaises(SystemExit):
+            self.publish(capture=stop)
+        self.source = self.pub.ActiveScenes(self.origin)
+        clock.return_value += 599
+        self.assertFalse(self.publish(capture=lambda *_: self.fail("interruption reset the delay")))
+        clock.return_value += 1
+        self.assertFalse(self.publish(capture=fail))
+        clock.return_value += 1199
+        self.assertFalse(self.publish(capture=lambda *_: self.fail("retry did not double")))
+
     def test_incomplete_run_remembers_degraded_and_timed_out_batches(self):
         clock = self.enterContext(patch.object(self.pub.time, "time", return_value=self.pub.time.time()))
         self.state["rows"] = [scene(A, "-149,150")]
