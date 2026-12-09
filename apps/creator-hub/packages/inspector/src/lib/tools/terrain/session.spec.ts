@@ -206,6 +206,39 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
+  it('should keep a live preview until the viewport shows the saved model', async () => {
+    let show: (result: 'shown') => void = () => {};
+    const asked: Array<[number, string]> = [];
+    Object.assign(surface, {
+      preview: 'mesh',
+      modelSwapMs: 5,
+      whenModelShown: vi.fn((entity: number, src: string) => {
+        asked.push([entity, src]);
+        return new Promise(resolve => (show = resolve));
+      }),
+    });
+    const session = await start();
+    pointer('move', 8, 8);
+    pointer('down', 8, 8);
+    await until(() => surface.setPreviewMesh.mock.calls.some(([, mesh]) => mesh !== null));
+    const hiddenCalls = (surface.setEntitiesHidden as ReturnType<typeof vi.fn>).mock.calls;
+    const before = hiddenCalls.length;
+    pointer('up', 8, 8);
+    await until(() => asked.length > 0);
+    // well past the viewport's usual swap time: the saved model is still loading
+    await new Promise(r => setTimeout(r, 50));
+
+    const removed = () => surface.setPreviewMesh.mock.calls.some(([, mesh]) => mesh === null);
+    const unhidden = () => hiddenCalls.slice(before).some(([, hidden]) => hidden === false);
+    expect(removed()).toBe(false);
+    expect(unhidden()).toBe(false);
+    expect(chunkSrcs()).toContain(asked[0][1]);
+
+    show('shown');
+    await until(() => removed() && unhidden());
+    expect(session.getState().error).toBeNull();
+  });
+
   it('should save the stroke as one undo step and draw the saved model again', async () => {
     const session = await start();
     const commitsBefore = dataLayer.importAsset.mock.calls.length;

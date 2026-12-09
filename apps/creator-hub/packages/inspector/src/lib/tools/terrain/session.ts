@@ -757,7 +757,8 @@ export async function startTerrainSession(
   let frame = 0;
   const strokeDirty = new Map<string, Coords>();
   const previewed = new Map<string, Coords>();
-  const handovers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Per parcel, the handover in progress; a newer one, or clearing the previews, ends it. */
+  const handovers = new Map<string, { cancelled: boolean }>();
 
   // A viewport that can only draw model files (Bevy) previews a stroke with baked chunks
   // written outside the undo history, at most every MODEL_PREVIEW_INTERVAL_MS.
@@ -971,7 +972,7 @@ export async function startTerrainSession(
   const clearPreviews = () => {
     previewEpoch++;
     previewWanted.clear();
-    for (const timer of handovers.values()) clearTimeout(timer);
+    for (const handover of handovers.values()) handover.cancelled = true;
     handovers.clear();
     for (const key of previewed.keys()) removePreview(key);
     const hidden = [...previewed.keys()]
@@ -1536,22 +1537,40 @@ export async function startTerrainSession(
     if (parcels.size > 0) countUseSoon();
   };
 
+  /**
+   * Take each parcel's live preview away once the viewport shows its saved model, and show
+   * the chunk again: before that, it would show the model from before the stroke. A viewport
+   * that cannot tell when a model is shown gets its usual swap time.
+   */
   const handOver = (parcels: Coords[]) => {
+    const swapMs = ctx.surface?.modelSwapMs ?? PREVIEW_HANDOVER_MS;
     for (const parcel of parcels) {
       const key = parcelKey(parcel);
       const previous = handovers.get(key);
-      if (previous) clearTimeout(previous);
-      handovers.set(
-        key,
-        setTimeout(() => {
+      if (previous) previous.cancelled = true;
+      const handover = { cancelled: false };
+      handovers.set(key, handover);
+      const chunk = chunks.get(key);
+      const shown =
+        chunk && ctx.surface?.whenModelShown
+          ? ctx.surface.whenModelShown(chunk.entity, chunk.src)
+          : Promise.resolve('unsupported' as const);
+      void shown
+        .catch(() => 'unsupported' as const)
+        .then(result =>
+          result === 'unsupported'
+            ? new Promise<void>(resolve => setTimeout(resolve, swapMs))
+            : undefined,
+        )
+        .then(() => {
+          if (handover.cancelled || disposed) return;
           handovers.delete(key);
           if (strokeDirty.has(key)) return; // a new stroke is drawing it again
           removePreview(key);
           const entity = chunks.get(key)?.entity;
           if (entity !== undefined) ctx.surface?.setEntitiesHidden([entity], false);
           previewed.delete(key);
-        }, ctx.surface?.modelSwapMs ?? PREVIEW_HANDOVER_MS),
-      );
+        });
     }
   };
 

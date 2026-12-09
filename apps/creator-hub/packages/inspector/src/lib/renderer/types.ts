@@ -543,6 +543,12 @@ export interface RendererToolSurface {
    */
   readonly modelSwapMs?: number;
   /**
+   * Resolves once the viewport shows `entity` with the model file `src` (scene-relative):
+   * `shown`, or `failed` when it cannot load or takes too long. `unsupported` when the
+   * viewport cannot tell, so a caller waits {@link modelSwapMs} instead. Absent: never tells.
+   */
+  whenModelShown?(entity: Entity, src: string): Promise<'shown' | 'failed' | 'unsupported'>;
+  /**
    * `model` viewports: draw an entity with another model file (scene-relative) without
    * touching the scene; null draws the scene's own model again.
    */

@@ -93,6 +93,11 @@ export type BevyToolSurface = RendererToolSurface & {
   disconnect(): void;
 };
 
+/** How long the engine has to show a saved model before a live mesh gives way anyway. */
+const MODEL_SHOWN_TIMEOUT_MS = 10_000;
+/** How `/model_ready` says the model did not come: it could not load or ran out of time. */
+const MODEL_NOT_SHOWN = /could not load|not shown in time/;
+
 export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyToolSurface {
   const channel =
     options.channel ?? (new BroadcastChannel(EDITOR_BUS_CHANNEL) as unknown as Channel);
@@ -229,6 +234,16 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     // The engine loads a committed chunk's model file from the scene folder, then its
     // textures: slower than Babylon's in-memory swap.
     modelSwapMs: 1500,
+    whenModelShown(entity, src) {
+      if (!options.console) return Promise.resolve('unsupported');
+      return options
+        .console('model_ready', [String(entity), src, String(MODEL_SHOWN_TIMEOUT_MS)])
+        .then(
+          () => 'shown' as const,
+          // An engine without the command refuses it in other words: wait the usual swap.
+          (error: unknown) => (MODEL_NOT_SHOWN.test(String(error)) ? 'failed' : 'unsupported'),
+        );
+    },
     capturePointer(on) {
       capture = on;
       postPointerMode();

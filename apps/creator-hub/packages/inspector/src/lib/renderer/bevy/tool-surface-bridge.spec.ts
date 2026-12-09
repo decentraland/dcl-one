@@ -90,6 +90,47 @@ describe('createBevyToolSurface', () => {
     surface.disconnect();
   });
 
+  describe('whenModelShown', () => {
+    const surfaceAnswering = (answer: (cmd: string, args: string[]) => Promise<string>) => {
+      surface.disconnect();
+      surface = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        channel,
+        console: answer,
+      });
+    };
+
+    it('should ask the engine to answer once the entity shows the model', async () => {
+      const asked: string[][] = [];
+      surfaceAnswering((cmd, args) => {
+        asked.push([cmd, ...args]);
+        return Promise.resolve(cmd === 'model_ready' ? 'shown a.glb' : 'editor_mesh 1');
+      });
+      await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('shown');
+      expect(asked).toContainEqual(['model_ready', '512', 'assets/a.glb', '10000']);
+    });
+
+    it('should report a model that could not load or took too long', async () => {
+      surfaceAnswering(cmd =>
+        cmd === 'model_ready'
+          ? Promise.reject(new Error('assets/a.glb not shown in time'))
+          : Promise.resolve('editor_mesh 1'),
+      );
+      await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('failed');
+    });
+
+    it('should leave an engine without the command to the usual swap time', async () => {
+      surfaceAnswering(cmd =>
+        cmd === 'model_ready'
+          ? Promise.reject(new Error('unknown command /model_ready'))
+          : Promise.resolve('editor_mesh 1'),
+      );
+      await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('unsupported');
+    });
+  });
+
   it('should ask for model previews', () => {
     expect(surface.preview).toBe('model');
   });
