@@ -1,0 +1,4 @@
+{
+  "extends": "../../tsconfig.scene.json",
+  "include": ["src/**/*.ts", "../../../src/system.d.ts"]
+}

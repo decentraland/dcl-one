@@ -144,10 +144,11 @@
     },
     {
       "id": "sdk",
-      "description": "The creator SDK packages (@dcl/sdk, ecs, react-ecs, js-runtime, sdk-commands, playground-assets)",
+      "description": "The creator SDK packages (@dcl/sdk, ecs, react-ecs, js-runtime, sdk-commands, playground-assets) and the tiny-sdk7 proof of concept",
       "owners": [],
       "paths": [
         "/library/js-sdk-toolchain/",
+        "/library/tiny-sdk7/",
         "/library/hashing/",
         "/.github/workflows/sdk.yml",
         "/.github/workflows/sdk-release.yml"
