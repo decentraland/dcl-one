@@ -859,12 +859,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   while the key is down. The reason is the web: forward is W, and Ctrl+W closes the browser tab,
   so a player who taps Ctrl and then holds W never forms the chord. Scenes see the result as the
   key: the engine reports `IaWalk` down when walking starts and up when it stops, so a scene reads
-  it held while walking is toggled on, and photo mode's camera slows on the same state. The toggle
-  reads the key where scenes do: while a HUD surface (a menu, photo mode) or a text field holds
-  input, a tap toggles nothing and scenes hear nothing of it; walking toggled on before stays on,
-  and photo mode's camera still slows while the key is held. Any short press toggles, including
-  one that starts a chord meant for something else (Ctrl+wheel, Ctrl+click, Ctrl+Tab), and
-  nothing beyond the avatar's pace shows the state.
+  it held while walking is toggled on. The toggle reads the key where scenes do: while a HUD
+  surface (a menu, photo mode) or a text field holds input, a tap toggles nothing and scenes hear
+  nothing of it; walking toggled on before stays on. Photo mode's camera slows only while the key
+  is held, so walking toggled on before photo mode does not keep the camera slow. Any short press
+  toggles, including one that starts a chord meant for something else (Ctrl+wheel, Ctrl+click,
+  Ctrl+Tab), and a press that starts in the world and ends under a HUD surface; nothing beyond the
+  avatar's pace shows the state.
   Known limits of reporting the toggle as the key: the engine sends a scene's root input events
   only to the scenes around the player, so a scene the player enters while walking is toggled on
   does not see `IaWalk` held, and a scene left behind does not get its up. A scene that reads
@@ -873,14 +874,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   still Ctrl+W. So on the web, while a bound Ctrl or Cmd is held, the shell asks before the page
   goes (the browser's own dialog, whose words a page cannot change). A chord the browser keeps
   (close or open a tab or window, restore a tab, step through tabs) never reaches the page, so the
-  HUD tells the player what happened from what the chord did: the shell asked and the page is
-  still there a moment later, or the page was hidden or lost the focus with the bound modifier
-  held. It says so once the player is back on the page. In fullscreen (F11) the browser keeps only
-  its fullscreen keys, so those chords already reach the engine. There the shell locks the bound
-  keys and Escape (`navigator.keyboard.lock`, Chromium only) so that Escape reaches it too: Escape
-  no longer leaves fullscreen by itself, a first Cancel frees a locked cursor, a second leaves
-  fullscreen, and holding Escape or pressing F11 always leaves it. Escape is locked whatever
-  Cancel is bound to, so with Cancel moved to another key, that key, F11 or a held Escape leaves
+  HUD tells the player what happened from what the chord did: the shell asked and the player stayed
+  (the shell tells the HUD as it asks), or the page was hidden or lost the focus with the bound
+  modifier held. It says so once the player is back on the page. The question takes the focus, so
+  after it the hold counts until the page sees the modifier let go (its keyup, or a key or mouse
+  event without it). The notice follows the hold, not the chord: a mouse close, reload or Back while
+  Ctrl is still held after Cancel gets the Ctrl+W hint, and a focus loss with Ctrl held (another
+  window clicked, Ctrl+Shift+Esc) the Ctrl+T one. In fullscreen (F11) the browser keeps only its
+  fullscreen keys, so those chords already reach the engine. There the shell locks the bound keys
+  and Escape (`navigator.keyboard.lock`, Chromium only) so that Escape reaches it too: Escape no
+  longer leaves fullscreen by itself, a first Cancel frees a locked cursor, a second leaves
+  fullscreen, and holding Escape or pressing F11 always leaves it. Escape is locked whatever Cancel
+  is bound to, so with Cancel moved to another key, that key, F11 or a held Escape leaves
   fullscreen. A Cancel that only ends a scene text field's focus does not leave fullscreen.
 - **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
   first-person camera then comes back with the aim it had when the player last left first person.

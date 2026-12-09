@@ -2,8 +2,8 @@
 // forward is W, and Ctrl+W closes the tab: a page cannot stop it (preventDefault is ignored, and the
 // page never even hears the W), so while the app says a bound Ctrl or Cmd is held
 // (bevy-shell:modifier) the page asks before it goes, and a mouse close or a reload at any other
-// time stays silent. When that question came and the page is still here a moment later, the player
-// stayed, and the app is told (bevy-shell:browser-chord) so it can say what happened.
+// time stays silent. The app is told as the page asks (bevy-shell:browser-chord), so it can say what
+// happened if the player stays: if the tab closes, the app goes with it.
 //
 // In fullscreen Chrome keeps only its own fullscreen keys, so Ctrl+W and the rest already reach the
 // engine. There the bound keys and Escape are locked (navigator.keyboard.lock, which only the
@@ -26,7 +26,7 @@ export interface ShellKeyGuard {
   modifier(held: unknown): void
   /** The page asks before it goes for this: a bound modifier is held. */
   armed(): boolean
-  /** The page asked before it went because of the hold: the app hears of it if the page stays. */
+  /** The page asks before it goes because of the hold: the app hears of it as it asks. */
   asked(): void
   /** The engine's Cancel found the cursor free and nothing to close (bevy-shell:exit-fullscreen). */
   exitFullscreen(): void
@@ -37,8 +37,6 @@ export interface ShellKeyGuardOptions {
   post: (message: { type: string }) => void
   doc?: Document
   keyboard?: KeyboardLock | undefined
-  /** How long after the question the page must still be here: a closed tab never tells the app. */
-  delayMs?: number
 }
 
 /** A KeyboardEvent code: letters and digits only. */
@@ -48,12 +46,10 @@ const MAX_CODES = 256
 export function createShellKeyGuard({
   post,
   doc = document,
-  keyboard = (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard,
-  delayMs = 1000
+  keyboard = (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard
 }: ShellKeyGuardOptions): ShellKeyGuard {
   let codes: string[] = []
   let held = false
-  let stayed: ReturnType<typeof setTimeout> | null = null
 
   // Locks the bound keys and Escape while the page is fullscreen. No codes would lock every key, so
   // the lock waits for the app's list.
@@ -82,11 +78,7 @@ export function createShellKeyGuard({
     },
     armed: () => held,
     asked() {
-      if (stayed != null) clearTimeout(stayed)
-      stayed = setTimeout(() => {
-        stayed = null
-        post({ type: 'bevy-shell:browser-chord' })
-      }, delayMs)
+      post({ type: 'bevy-shell:browser-chord' })
     },
     exitFullscreen() {
       if (doc.fullscreenElement != null) void doc.exitFullscreen().catch(() => {})

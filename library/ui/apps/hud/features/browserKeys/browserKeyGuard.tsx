@@ -7,11 +7,15 @@
 // A kept chord never reaches the page: Chrome takes the ones it reserves (Chromium
 // chrome/browser/ui/accelerator_table.cc, kReservedCommandIds: close tab or window, new tab or
 // window, next and previous tab) before the page sees the keydown. So the notice follows what the
-// chord did instead. Ctrl+W, Ctrl+Shift+W and Ctrl+F4 go to leave the page: the shell asks first and,
-// when the page is still here a moment later, says so (bevy-shell:browser-chord). Ctrl+T, Ctrl+N and
-// Ctrl+Tab take the player to another tab or window: the page is hidden or loses the focus with the
-// bound modifier held. In fullscreen Chrome keeps only its fullscreen keys, so the chords reach the
-// page and no notice comes.
+// chord did instead. Ctrl+W, Ctrl+Shift+W and Ctrl+F4 go to leave the page: the shell asks first and
+// says so as it asks (bevy-shell:browser-chord), and the notice shows if the player stays. Ctrl+T,
+// Ctrl+N and Ctrl+Tab take the player to another tab or window: the page is hidden or loses the focus
+// with the bound modifier held. In fullscreen Chrome keeps only its fullscreen keys, so the chords
+// reach the page and no notice comes.
+//
+// The question takes the focus from the page, so the keyup of a modifier let go meanwhile never
+// comes, and one still held after Stay sends no new keydown. So after the question the hold counts
+// until the page sees the modifier let go: its keyup, or a key or mouse event without it.
 
 import { KeyCap } from '@dcl/one-ui'
 import { showToast } from '../../design'
@@ -39,6 +43,8 @@ const CTRL = new Set(['ControlLeft', 'ControlRight'])
 const META = new Set(['MetaLeft', 'MetaRight'])
 /** The modifiers whose hold arms the shell's question: Ctrl, and Cmd on a Mac. */
 const GUARD_MODIFIERS = new Set([...CTRL, ...META])
+/** A modifier's key as `getModifierState` names it. */
+const modifierKey = (code: string): string => (CTRL.has(code) ? 'Control' : 'Meta')
 
 export interface BrowserChord {
   /** the bound modifier the player held */
@@ -95,12 +101,14 @@ export function startBrowserKeyGuard({
   let bound = new Set<string>()
   const held = new Set<string>()
   let armed = false
-  // the bound modifier last held: the shell's word comes after the page heard it let go
+  // the bound modifier last held: the shell's word can come after the question's blur let it go
   let lastModifier = 'ControlLeft'
   let waiting: BrowserChord | null = null
+  // the bound modifier held when the shell asked, until the page sees it let go
+  let asked: string | null = null
 
   const sync = (): void => {
-    const holding = [...held].find((m) => bound.has(m))
+    const holding = [...held].find((m) => bound.has(m)) ?? (asked != null && bound.has(asked) ? asked : undefined)
     if (holding != null) lastModifier = holding
     const next = holding != null
     if (next === armed) return
@@ -124,12 +132,21 @@ export function startBrowserKeyGuard({
     toast(chord)
   }
   // the page went from the player with the bound modifier held: a chord took them to another tab
-  // or window. Not in fullscreen, where the chords reach the page
+  // or window. Not in fullscreen, where the chords reach the page, and not for the hold the
+  // shell's question already told of (its dialog takes the focus too)
   const away = (): void => {
-    if (armed && document.fullscreenElement == null && waiting == null) waiting = { modifier: lastModifier, leave: false }
+    if (armed && asked == null && document.fullscreenElement == null && waiting == null) waiting = { modifier: lastModifier, leave: false }
+  }
+  const released = (e: KeyboardEvent | MouseEvent): void => {
+    if (asked == null) return
+    if ((e instanceof KeyboardEvent && e.type === 'keyup' && e.code === asked) || !e.getModifierState(modifierKey(asked))) {
+      asked = null
+      sync()
+    }
   }
 
   const onKey = (e: KeyboardEvent): void => {
+    released(e)
     if (!GUARD_MODIFIERS.has(e.code)) return
     if (e.type === 'keydown') held.add(e.code)
     else held.delete(e.code)
@@ -148,13 +165,17 @@ export function startBrowserKeyGuard({
 
   relayBindings()
   const offBindings = onBindingsChange(relayBindings)
-  // the shell asked before the page went while the modifier was held, and the page is still here
+  // the shell asks before the page goes while the modifier is held: if the page stays, the player did
   const offLeave = listen('bevy-shell:browser-chord', () => {
+    asked = lastModifier
+    sync()
     waiting = { modifier: lastModifier, leave: true }
     showWhenBack()
   })
   window.addEventListener('keydown', onKey, true)
   window.addEventListener('keyup', onKey, true)
+  window.addEventListener('pointerdown', released, true)
+  window.addEventListener('pointermove', released, true)
   window.addEventListener('blur', onBlur)
   window.addEventListener('focus', showWhenBack)
   document.addEventListener('visibilitychange', onVisibility)
@@ -163,6 +184,8 @@ export function startBrowserKeyGuard({
     offLeave()
     window.removeEventListener('keydown', onKey, true)
     window.removeEventListener('keyup', onKey, true)
+    window.removeEventListener('pointerdown', released, true)
+    window.removeEventListener('pointermove', released, true)
     window.removeEventListener('blur', onBlur)
     window.removeEventListener('focus', showWhenBack)
     document.removeEventListener('visibilitychange', onVisibility)

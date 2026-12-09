@@ -11988,7 +11988,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "b618a2d90f549aa15684b5888ab5382788ca7f453f392e38e86e94750173d825"
+      "sha256": "052afa0cbf200945ebfcf9187280462f459e4c433a85a61ce3a8f5bacf616c69"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -15426,7 +15426,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
-      "sha256": "47f4c093a5c1fccc7f9bbad34e35f84a9444985a4ee162f004dd34187b7d368b"
+      "sha256": "19cbee31127c44d0dd37aaecc87f2fd8870dbe436b45571333bc67940568ebb9"
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.module.css",
@@ -16850,7 +16850,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
-      "sha256": "0f916039bdf81a6f69d0e6269ba46c41c26c760c3ae2b5d36c3b0270cadb3ef5"
+      "sha256": "9987f7afe0800f2d5bb56f42033c21d56c99363c3b3466523a6517972ce907b8"
     },
     {
       "path": "library/ui/apps/hud/test/cancelKey.test.ts",

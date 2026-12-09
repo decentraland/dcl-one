@@ -419,14 +419,6 @@ impl InputManager<'_, '_> {
         }
     }
 
-    /// Whether the player walks: walking toggled on or held ([`WalkToggle`], read at the scene
-    /// level), or the walk key held at `priority`, which a reader above scenes (photo mode at
-    /// `Ui`) still sees while the toggle does not.
-    pub fn walking(&self, priority: InputPriority) -> bool {
-        self.walk.as_deref().is_some_and(WalkToggle::active)
-            || self.is_down(CommonInputAction::IaWalk, priority)
-    }
-
     pub fn get_analog(&self, set: InputDirectionalSet, priority: InputPriority) -> Vec2 {
         let mut amts = set.actions.iter().map(|a| {
             let Some(a) = a else {

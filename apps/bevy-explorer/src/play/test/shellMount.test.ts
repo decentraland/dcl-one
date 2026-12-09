@@ -164,20 +164,15 @@ describe('the question before the page goes', () => {
     expect(asks()).toBe(false)
   })
 
-  it('tells the app when the player stays after a question the held Ctrl armed, and not after a session’s', async () => {
-    const moment = (): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, 1100))
-    // the question of the test before, with its Ctrl held, has had its moment
-    await moment()
+  it('tells the app as it asks after a question the held Ctrl armed, and not after a session’s', () => {
     const posted = vi.spyOn(app, 'postMessage').mockImplementation(() => {})
-    const told = (): number => posted.mock.calls.filter(([m]) => (m as { type?: string }).type === 'bevy-shell:browser-chord').length
+    const told = (): unknown[] => posted.mock.calls.filter(([m]) => (m as { type?: string }).type === 'bevy-shell:browser-chord')
     sessionLive(true)
     expect(asks()).toBe(true)
-    await moment()
-    expect(told()).toBe(0)
+    expect(told()).toEqual([])
     window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:modifier', held: true }, origin: location.origin, source: app }))
     expect(asks()).toBe(true)
-    await vi.waitFor(() => expect(told()).toBe(1), { timeout: 3000 })
-    expect(posted).toHaveBeenCalledWith({ type: 'bevy-shell:browser-chord' }, location.origin)
+    expect(told()).toEqual([[{ type: 'bevy-shell:browser-chord' }, location.origin]])
     window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:modifier', held: false }, origin: location.origin, source: app }))
   })
 

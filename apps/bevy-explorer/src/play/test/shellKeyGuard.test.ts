@@ -1,5 +1,5 @@
 // The shell's side of the chords the browser keeps (shell/keyGuard.ts): the question armed while the app says a
-// bound modifier is held and the word to the app when the player stays, the bound keys and Escape locked in
+// bound modifier is held and the word to the app as it asks, the bound keys and Escape locked in
 // fullscreen and unlocked after, and the engine's way out of fullscreen. The document's fullscreen and
 // navigator.keyboard are faked: jsdom has neither.
 
@@ -27,7 +27,6 @@ function rig(lockResult: Promise<void> = Promise.resolve()) {
 }
 
 afterEach(() => {
-  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -47,24 +46,10 @@ describe('the question before the page goes', () => {
     expect(guard.armed()).toBe(false)
   })
 
-  it('tells the app when the page is still here a moment after it asked: the player stayed', () => {
-    vi.useFakeTimers()
+  it('tells the app as it asks: if the tab closes, the app goes with it', () => {
     const { guard, post } = rig()
     guard.asked()
-    vi.advanceTimersByTime(999)
-    expect(post).not.toHaveBeenCalled()
-    vi.advanceTimersByTime(1)
-    expect(post).toHaveBeenCalledWith({ type: 'bevy-shell:browser-chord' })
-  })
-
-  it('tells the app once for questions in a row', () => {
-    vi.useFakeTimers()
-    const { guard, post } = rig()
-    guard.asked()
-    vi.advanceTimersByTime(500)
-    guard.asked()
-    vi.advanceTimersByTime(5000)
-    expect(post).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls).toEqual([[{ type: 'bevy-shell:browser-chord' }]])
   })
 })
 

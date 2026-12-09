@@ -4,8 +4,8 @@
 //!
 //! Scenes see the result as the key: [`InputManager::iter_scene_just_down`] and
 //! [`InputManager::iter_scene_just_up`] report `IaWalk` down when walking starts and up when it
-//! stops, so a scene reads it held while walking is toggled on. Photo mode reads the same state
-//! through [`InputManager::walking`].
+//! stops, so a scene reads it held while walking is toggled on. Photo mode reads the key itself:
+//! its camera slows while the key is held, not while walking is toggled on.
 
 use bevy::prelude::*;
 use common::inputs::CommonInputAction;
@@ -19,7 +19,7 @@ use crate::{
 /// scenes keeps the key from the toggle as it keeps it from scenes. A HUD surface (a menu, photo
 /// mode) or a text field (Ctrl+C typed in chat) neither toggles walking nor sends scenes the
 /// walk key; walking toggled on before stays on. Photo mode still slows its camera while the key
-/// is held ([`InputManager::walking`]).
+/// is held: it reads the key at its own level, never the toggle.
 pub const WALK_PRIORITY: InputPriority = InputPriority::Scene;
 
 #[derive(Resource, Default, Debug)]
@@ -75,19 +75,23 @@ mod tests {
     use super::*;
     use crate::{CumulativeAxisData, InputPriorities, InputType};
 
-    /// What a frame's readers saw: the scene stream's walk edges and photo mode's state.
+    /// What a frame's readers saw: the scene stream's walk edges, the walk state and what photo
+    /// mode reads to slow its camera.
     #[derive(Resource, Default)]
     struct Seen {
         downs: usize,
         ups: usize,
         walking: bool,
+        photo_slow: bool,
     }
 
-    fn read(input: InputManager, mut seen: ResMut<Seen>) {
+    fn read(input: InputManager, toggle: Res<WalkToggle>, mut seen: ResMut<Seen>) {
         let walk = CommonInputAction::IaWalk;
         seen.downs += input.iter_scene_just_down().filter(|a| **a == walk).count();
         seen.ups += input.iter_scene_just_up().filter(|a| **a == walk).count();
-        seen.walking = input.walking(InputPriority::Ui);
+        seen.walking = toggle.active();
+        // as photo mode reads it (camera_reel's move_photo_camera)
+        seen.photo_slow = input.is_down(walk, InputPriority::Ui);
     }
 
     struct Rig(App);
@@ -150,6 +154,11 @@ mod tests {
         fn seen(&self) -> (usize, usize, bool) {
             let seen = self.0.world().resource::<Seen>();
             (seen.downs, seen.ups, seen.walking)
+        }
+
+        /// Photo mode's camera slowed in the last frame.
+        fn photo_slow(&self) -> bool {
+            self.0.world().resource::<Seen>().photo_slow
         }
     }
 
@@ -248,10 +257,12 @@ mod tests {
         hud_surface(&mut rig, true);
         rig.press();
         rig.frame(16);
-        assert_eq!(rig.seen(), (0, 0, true), "photo mode sees the key held");
+        assert_eq!(rig.seen(), (0, 0, false));
+        assert!(rig.photo_slow(), "photo mode sees the key held");
         rig.release();
         rig.frame(100);
         assert_eq!(rig.seen(), (0, 0, false), "the tap toggled nothing");
+        assert!(!rig.photo_slow());
     }
 
     #[test]
@@ -260,6 +271,11 @@ mod tests {
         rig.tap();
         rig.frame(100);
         hud_surface(&mut rig, true);
+        rig.frame(100);
+        assert!(
+            !rig.photo_slow(),
+            "walking toggled on leaves photo mode's camera at its pace"
+        );
         rig.tap();
         rig.frame(100);
         assert_eq!(rig.seen(), (1, 0, true), "Ctrl+C in a HUD panel");

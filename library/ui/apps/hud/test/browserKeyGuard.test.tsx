@@ -89,6 +89,33 @@ describe('what the shell hears', () => {
     window.dispatchEvent(new Event('blur'))
     expect(modifierPosts(rig)).toEqual([true, false])
   })
+
+  it('the hold kept after the question until the page sees the modifier let go: Ctrl still held after Stay sends no keydown', () => {
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    window.dispatchEvent(new Event('blur'))
+    rig.shell({ type: 'bevy-shell:browser-chord' })
+    window.dispatchEvent(new Event('focus'))
+    key('keydown', 'KeyW', { ctrlKey: true, repeat: true })
+    window.dispatchEvent(new MouseEvent('pointermove', { ctrlKey: true }))
+    expect(modifierPosts(rig).at(-1)).toBe(true)
+    window.dispatchEvent(new MouseEvent('pointermove'))
+    expect(modifierPosts(rig).at(-1)).toBe(false)
+  })
+
+  it('the hold kept after the question over at the modifier’s keyup or a key without it', () => {
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    rig.shell({ type: 'bevy-shell:browser-chord' })
+    window.dispatchEvent(new Event('blur'))
+    expect(modifierPosts(rig)).toEqual([true])
+    key('keyup', 'ControlLeft')
+    expect(modifierPosts(rig)).toEqual([true, false])
+
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    rig.shell({ type: 'bevy-shell:browser-chord' })
+    window.dispatchEvent(new Event('blur'))
+    key('keydown', 'KeyW')
+    expect(modifierPosts(rig)).toEqual([true, false, true, false])
+  })
 })
 
 describe('the notice after a kept chord', () => {
@@ -107,13 +134,21 @@ describe('the notice after a kept chord', () => {
     window.dispatchEvent(new Event('focus'))
   }
 
-  it('comes when the shell says the player stayed after the question a held Ctrl armed (Ctrl+W)', () => {
+  it('comes once, for Ctrl+W, when the player stays after the question a held Ctrl armed', () => {
     key('keydown', 'ControlLeft', { ctrlKey: true })
-    // the question takes the focus from the page
+    // the question takes the focus from the page, and the shell says it asked
+    leaveFocus()
+    rig.shell({ type: 'bevy-shell:browser-chord' })
+    regainFocus()
+    expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', leave: true }])
+  })
+
+  it('comes once, for Ctrl+W, when the shell’s word comes before the question takes the focus', () => {
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    rig.shell({ type: 'bevy-shell:browser-chord' })
     leaveFocus()
     regainFocus()
-    rig.shell({ type: 'bevy-shell:browser-chord' })
-    expect(rig.toasts.at(-1)).toEqual({ modifier: 'ControlLeft', leave: true })
+    expect(rig.toasts).toEqual([{ modifier: 'ControlLeft', leave: true }])
   })
 
   it('waits for the player to be back on the page when the shell says it', () => {

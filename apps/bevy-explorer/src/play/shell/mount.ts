@@ -84,7 +84,7 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
   // Back, a closed tab or a typed address would drop the session: while the app says one runs
   // (bevy-shell:session, said only when the player turned Ask Before Leaving the Page on in
   // Settings), the browser asks first. It asks too while the app says a bound Ctrl or Cmd is held,
-  // when Ctrl+W would close the tab mid-walk, and tells the app if the player stays (keyGuard.ts).
+  // when Ctrl+W would close the tab mid-walk, and tells the app as it asks (keyGuard.ts).
   // The page's own exits (sign-in, the untrusted-link gate) go through leave().
   const keys = createShellKeyGuard({ post: (message) => frame?.contentWindow?.postMessage(message, location.origin) })
   let live = false
@@ -102,7 +102,7 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
     if (leaving || !(live || held)) return
     e.preventDefault()
     e.returnValue = ''
-    // most likely Ctrl+W: if the player stays, the app says what the browser did
+    // most likely Ctrl+W: the app hears of it now, and says what the browser did if the player stays
     if (held) keys.asked()
   }
   function mount(): void {
