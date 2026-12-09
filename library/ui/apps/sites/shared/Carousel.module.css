@@ -53,7 +53,7 @@
   min-width: 0;
 }
 
-/* Source's nav buttons show on hover only (and here on focus); phones and tablets have none. */
+/* Source's nav buttons show on hover only; phones and tablets have none. */
 .arrow {
   position: absolute;
   top: 45%;
@@ -64,8 +64,7 @@
   transition: opacity 250ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.carousel:hover .arrow,
-.arrow:focus-within {
+.carousel:hover .arrow {
   opacity: 1;
 }
 
@@ -98,16 +97,13 @@
   right: var(--dcl-space-24);
 }
 
+/* Figma's pagination-carrousel pill, centred under the slide. */
 .dots {
   position: relative;
   z-index: 3;
-  padding-top: var(--dcl-space-24);
-}
-
-/* Figma's pagination-carrousel pill, centred under the slide. */
-.controls {
   display: flex;
   justify-content: center;
+  padding-top: var(--dcl-space-24);
 }
 
 /* Source's sm breakpoint: neighbours fade and shrink, masked at their outer edge; the current slide
@@ -163,7 +159,8 @@
   .track,
   .track[data-animated='true'],
   .slide,
-  .active {
+  .active,
+  .arrow {
     transition: none;
   }
 }

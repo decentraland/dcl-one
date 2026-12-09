@@ -340,7 +340,10 @@ describe("carousel pointer lifecycle", () => {
     });
   });
 
-  describe("when the screen is narrower than 991px", () => {
+  describe.each([
+    ["narrower than 991px", false],
+    ["991px or wider", true],
+  ])("when the screen is %s", (_, isWide) => {
     // NavArrow, the pill's arrow, has an appearance and no Button variant; the desktop hover arrows are Buttons.
     const isNavArrow = (button: HTMLElement) =>
       button.hasAttribute("data-appearance") && !button.hasAttribute("data-variant");
@@ -354,7 +357,7 @@ describe("carousel pointer lifecycle", () => {
       screen.getByRole("group", { name }).querySelector("a")?.getAttribute("href");
 
     beforeEach(() => {
-      wide = false;
+      wide = isWide;
     });
 
     function renderThree() {
@@ -395,6 +398,14 @@ describe("carousel pointer lifecycle", () => {
       expect(slideHref("2 of 2")).toBe("/two");
     });
 
+    it("should draw the page dots as Figma's pill dots, not decentraland.org's plain white ones", () => {
+      renderThree();
+      const dots = screen.getByRole("button", { name: "Slide 1" }).parentElement!;
+      expect(dots.getAttribute("data-appearance")).toBe("lobby");
+      // The dots sit in the pill beside its arrows: PaginationDots, inside the pill's dots slot, inside the pill.
+      expect(dots.parentElement?.parentElement?.contains(pillArrow("Next"))).toBe(true);
+    });
+
     it("should page Catch the Vibe's clips with the pill", () => {
       clips = [...clips, { ...clips[0]!, id: "b", creator: { name: "B" } }];
       renderVibe();
@@ -416,33 +427,18 @@ describe("carousel pointer lifecycle", () => {
       expect(screen.queryByRole("button", { name: "Slide 1" })).toBeNull();
     });
 
-    it("should go back to the hover arrows when the screen widens", () => {
-      renderCarousel();
-      wide = true;
-      act(() => mediaListeners.get("(min-width: 991px)")?.());
-      const previous = screen.getAllByRole("button", { name: "Previous" });
-      expect(previous).toHaveLength(1);
-      expect(isNavArrow(previous[0]!)).toBe(false);
-    });
-
-    it("should hand the keyboard focus to the same control when the screen widens", () => {
-      renderThree();
-      pillArrow("Next").focus();
-      wide = true;
-      act(() => mediaListeners.get("(min-width: 991px)")?.());
-      const next = screen.getByRole("button", { name: "Next" });
-      expect(isNavArrow(next)).toBe(false);
-      expect(document.activeElement).toBe(next);
-    });
-
-    it("should hand the focus from a dot to the current dot of the pill when the screen narrows", () => {
-      wide = true;
-      renderThree();
-      screen.getByRole("button", { name: "Slide 1" }).focus();
-      wide = false;
-      act(() => mediaListeners.get("(min-width: 991px)")?.());
-      expect(pillArrow("Next")).toBeTruthy();
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Slide 1" }));
+    it("should keep the hover arrows out of the tab order and the accessibility tree, and working for the pointer", () => {
+      const { container } = renderThree();
+      const hover = [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
+        (button) => !isNavArrow(button) && button.getAttribute("aria-label") === "Next",
+      );
+      expect(hover).toHaveLength(1);
+      expect(hover[0]!.tabIndex).toBe(-1);
+      expect(hover[0]!.closest('[aria-hidden="true"]')).not.toBeNull();
+      // Pressing it takes no focus, which would rest inside aria-hidden.
+      expect(fireEvent.mouseDown(hover[0]!)).toBe(false);
+      fireEvent.click(hover[0]!);
+      expect(slideHref("2 of 3")).toBe("/two");
     });
   });
 

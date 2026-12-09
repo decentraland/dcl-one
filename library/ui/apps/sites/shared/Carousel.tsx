@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -12,8 +11,6 @@ import {
 } from 'react'
 import { Button } from '../../../components/Button/Button'
 import { CarrouselControls } from '../../../components/PagedRail/PagedRail'
-import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
-import { useMediaQuery } from '../../../hooks/useMediaQuery'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import styles from './Carousel.module.css'
 
@@ -37,8 +34,6 @@ type CarouselProps<T> = {
 const SWIPE_THRESHOLD_PX = 50
 const TRANSITION_MS = 400
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
-// Source's useDesktopMediaQuery, as the arrows' breakpoint in Carousel.module.css.
-const DESKTOP = '(min-width: 991px)'
 
 /** Adjacent copies let source's track slide through a wrap before an invisible reset. */
 function Carousel<T>({
@@ -52,8 +47,6 @@ function Carousel<T>({
   autoplayDelay = 0
 }: CarouselProps<T>) {
   const total = items.length
-  // Server markup is the desktop one, as before; a narrower screen swaps in Figma's pill once hydrated.
-  const desktop = useMediaQuery(DESKTOP, true)
   const [position, setPosition] = useState(total)
   const [animated, setAnimated] = useState(false)
   const [dragOffset, setDragOffset] = useState(0)
@@ -72,39 +65,6 @@ function Carousel<T>({
   const drag = useRef<{ x: number; y: number } | null>(null)
   const dragged = useRef(false)
   const clickReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  // Crossing 991px swaps the hover arrows and plain dots for the pill. The control that held the keyboard focus
-  // is noted while the old one is still mounted, and its counterpart takes the focus once the new one is.
-  const pager = useRef<HTMLDivElement | null>(null)
-  const laidOutDesktop = useRef(desktop)
-  const handOver = useRef<'previous' | 'next' | 'dot' | null>(null)
-  if (laidOutDesktop.current !== desktop) {
-    laidOutDesktop.current = desktop
-    const focused = typeof document === 'undefined' ? null : document.activeElement
-    const label = focused?.getAttribute('aria-label')
-    handOver.current =
-      !focused ||
-      !root.current?.contains(focused) ||
-      activeSlide.current?.parentElement?.contains(focused)
-        ? null
-        : label === labels.previous
-          ? 'previous'
-          : label === labels.next
-            ? 'next'
-            : 'dot'
-  }
-  useLayoutEffect(() => {
-    const control = handOver.current
-    handOver.current = null
-    if (!control) return
-    const target = [...(root.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find(
-      (button) =>
-        control === 'dot'
-          ? pager.current?.contains(button) && button.getAttribute('aria-current') === 'true'
-          : button.getAttribute('aria-label') === labels[control] &&
-            !activeSlide.current?.contains(button)
-    )
-    target?.focus()
-  }, [desktop, labels])
 
   useEffect(() => {
     const preference = window.matchMedia?.(REDUCED_MOTION)
@@ -269,6 +229,8 @@ function Carousel<T>({
     move(event.key === 'ArrowLeft' ? -1 : 1)
     event.preventDefault()
   }
+  // A pressed hover arrow takes no focus, which would rest inside aria-hidden on an arrow that fades away.
+  const keepFocusOff = (event: MouseEvent<HTMLButtonElement>) => event.preventDefault()
   if (!total) return null
   return (
     <div
@@ -338,49 +300,49 @@ function Carousel<T>({
           )
         })}
       </div>
-      {total > 1 && desktop ? (
+      {total > 1 ? (
         <>
-          <div className={`${styles.arrow} ${styles.arrowStart}`}>
+          {/* Source's hover arrows, from 991px up, for the pointer alone: the pill below holds the same actions for
+              the keyboard and assistive technology. */}
+          <div className={`${styles.arrow} ${styles.arrowStart}`} aria-hidden="true">
             <Button
               size="lg"
               variant="quaternary"
+              tabIndex={-1}
               aria-label={labels.previous}
+              onMouseDown={keepFocusOff}
               onClick={() => move(-1)}
             >
               <GeneralLeftArrow size={24} aria-hidden="true" />
             </Button>
           </div>
-          <div className={`${styles.arrow} ${styles.arrowEnd}`}>
-            <Button size="lg" variant="quaternary" aria-label={labels.next} onClick={() => move(1)}>
+          <div className={`${styles.arrow} ${styles.arrowEnd}`} aria-hidden="true">
+            <Button
+              size="lg"
+              variant="quaternary"
+              tabIndex={-1}
+              aria-label={labels.next}
+              onMouseDown={keepFocusOff}
+              onClick={() => move(1)}
+            >
               <GeneralRightArrow size={24} aria-hidden="true" />
             </Button>
           </div>
-          <div ref={pager} className={styles.dots}>
-            <PaginationDots
-              appearance="plain"
+          {/* Figma's pagination-carrousel pill pages the slides at every width. Its arrows stay on: the carousel
+              wraps around. */}
+          <div className={styles.dots}>
+            <CarrouselControls
               count={total}
               current={current}
               onSelect={go}
               pageLabel={labels.goTo}
+              previousLabel={labels.previous}
+              nextLabel={labels.next}
+              onPrevious={() => move(-1)}
+              onNext={() => move(1)}
             />
           </div>
         </>
-      ) : null}
-      {/* Below 991px, where the hover arrows never show, Figma's pagination-carrousel pill pages the slides. Its
-          arrows stay on: the carousel wraps around. */}
-      {total > 1 && !desktop ? (
-        <div ref={pager} className={`${styles.dots} ${styles.controls}`}>
-          <CarrouselControls
-            count={total}
-            current={current}
-            onSelect={go}
-            pageLabel={labels.goTo}
-            previousLabel={labels.previous}
-            nextLabel={labels.next}
-            onPrevious={() => move(-1)}
-            onNext={() => move(1)}
-          />
-        </div>
       ) : null}
     </div>
   )
