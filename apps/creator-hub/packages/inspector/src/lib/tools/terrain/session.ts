@@ -19,9 +19,13 @@ import {
   setHeights,
 } from './brush';
 import { raycastTerrain } from './ray';
-import { VISIBLE_LIFT, chunkOrigin, visibleTriangles } from './mesh';
+import { perfMeasure, perfNow } from './perf';
+import { VISIBLE_LIFT, chunkOrigin } from './mesh';
 import type { ChunkMesh } from './mesh';
-import { bakeChunk, bakeField, chunkGeometry } from './bake';
+import { bakeChunk, bakeField } from './bake';
+import type { EngineBake, EngineReply, EngineRequest, PreviewChunk } from './engine';
+import { fieldData, parcelPatch } from './engine';
+import { startTerrainEngine } from './engine-client';
 import type {
   ColorVariation,
   GrassSettings,
@@ -59,8 +63,9 @@ import type { AnalysisView } from './analysis';
 import { NO_ANALYSIS, analysisMesh, isAnalysisOn } from './analysis';
 import type { StampMode } from './stamps';
 import { MAX_STAMP_SIDE, STAMP_PRESETS, applyStamp, isPresetStamp, presetStamp } from './stamps';
-import { effectiveLayerAt, slopeAt } from './effective';
-import { GRASS_CARD_PATH, bakeGrass, grassCardBytes, grassDemand } from './grass';
+import { EffectiveField, effectiveLayerAt, slopeAt } from './effective';
+import type { BakedGrass } from './grass';
+import { GRASS_CARD_PATH, bakeGrass, grassCardBytes } from './grass';
 import { exportHeightmap } from './png-write';
 import { readHeightmap } from './heightmap';
 import type { GreyImage } from './generate';
@@ -135,6 +140,10 @@ export const SCENE = 'inspector::SceneMetadata';
 const TRIANGLES_PER_PARCEL_BUDGET = 10_000;
 /** How long a stroke's preview stays after saving, while the viewport loads the new models. */
 const PREVIEW_HANDOVER_MS = 700;
+/** Shortest time between two updates of the panel's counts while a stroke runs. */
+const COUNTS_INTERVAL_MS = 250;
+/** Most brush applications one frame spreads along the pointer's path. */
+const MAX_SUBSTEPS = 8;
 /** Longest brush step: a stall (a tab switch) must not dump seconds of brush at once. */
 const MAX_STEP_SECONDS = 0.25;
 const CURSOR_SEGMENTS = 48;
@@ -478,6 +487,7 @@ function inScene(mesh: ChunkMesh, origin: { x: number; z: number }): Float32Arra
 export async function startTerrainSession(
   ctx: ToolContext,
 ): Promise<ToolSession<TerrainState, TerrainAction>> {
+  const openedAt = perfNow();
   const listeners = new Set<(state: TerrainState) => void>();
   let state: TerrainState = {
     status: 'loading',
@@ -555,6 +565,115 @@ export async function startTerrainSession(
   let settings: TerrainSettings = decodeSettings(null);
   let field: TerrainField | null = null;
   let root: Entity | null = null;
+
+  // The heavy work (preview geometry, bakes, counts) runs in the terrain engine, a worker
+  // where the page can start one, on its own copy of the field. `touch` notes the parcels
+  // the session changed; `ask` sends them before its request, so every request reads the
+  // field as it was when sent.
+  let engineField: TerrainField | null = null;
+  let engineEdges: Float32Array | null = null;
+  let engineSettings: TerrainSettings | null = null;
+  const engine = startTerrainEngine(() => {
+    engineField = null; // the page's own engine starts from the whole field
+  });
+  const enginePending = new Map<string, Coords>();
+  /** The field as the bake reads it, kept up to date around each change. */
+  let effective: EffectiveField | null = null;
+  let effectiveLayers = '';
+  let effectiveEdges: Float32Array | null = null;
+  const effectivePending = new Map<string, Coords>();
+
+  /** Note parcels whose heights, paint, flags, tint or grass the session changed. */
+  const touch = (parcels: Iterable<Coords>) => {
+    for (const parcel of parcels) {
+      const key = parcelKey(parcel);
+      enginePending.set(key, parcel);
+      effectivePending.set(key, parcel);
+    }
+  };
+  /** Note a change across the whole field. */
+  const touchAll = () => {
+    engineField = null;
+    effective = null;
+  };
+
+  const syncEngine = () => {
+    if (!field) return;
+    const quiet = (p: Promise<unknown>) => void p.catch(() => {});
+    if (engineField !== field || engineEdges !== field.edgeWeights) {
+      quiet(engine.request({ kind: 'reset', field: fieldData(field, settings.edges), settings }));
+      engineField = field;
+      engineEdges = field.edgeWeights;
+      engineSettings = settings;
+      enginePending.clear();
+      return;
+    }
+    if (engineSettings !== settings) {
+      quiet(engine.request({ kind: 'settings', settings }));
+      engineSettings = settings;
+    }
+    if (enginePending.size > 0) {
+      const live = field;
+      const patches = [...enginePending.values()]
+        .filter(p => live.isOwned(p))
+        .map(p => parcelPatch(live, p));
+      enginePending.clear();
+      quiet(engine.request({ kind: 'patch', patches }));
+    }
+  };
+
+  /** Ask the engine; once more, in the page, if its worker stopped meanwhile. */
+  const ask = async <K extends EngineRequest['kind']>(
+    request: Extract<EngineRequest, { kind: K }>,
+  ): Promise<EngineReply[K]> => {
+    syncEngine();
+    try {
+      return await engine.request(request);
+    } catch (e) {
+      if (engine.inWorker || disposed) throw e;
+      syncEngine();
+      return engine.request(request);
+    }
+  };
+
+  /** The field as the bake reads it now (`bakeField`), without working out all of it again. */
+  const bakedNow = (): TerrainField => {
+    const source = field!;
+    const layers = JSON.stringify(settings.layers);
+    if (
+      !effective ||
+      effective.source !== source ||
+      effectiveLayers !== layers ||
+      effectiveEdges !== source.edgeWeights
+    ) {
+      effective = new EffectiveField(source, settings.layers);
+      effectiveLayers = layers;
+      effectiveEdges = source.edgeWeights;
+      effectivePending.clear();
+    }
+    const n = source.cellsPerParcel;
+    for (const parcel of effectivePending.values()) {
+      if (!source.isOwned(parcel)) continue;
+      const { col, row } = source.parcelOrigin(parcel);
+      effective.update(col, row, col + n, row + n);
+    }
+    effectivePending.clear();
+    return effective.field;
+  };
+
+  let countsTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Show the triangle and scatter counts soon: a stroke changes them every frame. */
+  const showCountsSoon = () => {
+    countsTimer ??= setTimeout(() => {
+      countsTimer = null;
+      if (disposed) return;
+      setState({
+        triangles: totalTriangles(),
+        scatter: scatterViews(),
+        scatterTriangles: totalScatterTriangles(),
+      });
+    }, COUNTS_INTERVAL_MS);
+  };
   /** Chunk entity and the src this session last saw or wrote, by parcel key. */
   let chunks = new Map<string, { entity: Entity; parcel: Coords; src: string }>();
   /** Editor URL of each layer's texture. */
@@ -620,7 +739,7 @@ export async function startTerrainSession(
   const strokeWater = (): WaterProbe => {
     if (strokeWet) return strokeWet;
     if (!field || settings.water.length === 0) return (strokeWet = noWater);
-    return (strokeWet = waterProbe(bakeField(field, settings), settings.water));
+    return (strokeWet = waterProbe(bakedNow(), settings.water));
   };
   /** Where the stroke last pressed its stamp, and the height under its start. */
   let lastStamp: { x: number; z: number } | null = null;
@@ -642,7 +761,7 @@ export async function startTerrainSession(
 
   // A viewport that can only draw model files (Bevy) previews a stroke with baked chunks
   // written outside the undo history, at most every MODEL_PREVIEW_INTERVAL_MS.
-  const modelPreview = ctx.surface?.preview === 'model';
+  const modelPreview = () => ctx.surface?.preview === 'model';
   /** Parcels changed since their last model preview. */
   const modelDirty = new Map<string, Coords>();
   /** Chunk entities drawn with a preview model, by parcel key. */
@@ -750,27 +869,21 @@ export async function startTerrainSession(
 
   /**
    * The textures and materials the baked files use (ground layers drawn, water, grass), the
-   * highest ground, and the grass of parcels not baked this session.
+   * highest ground, and the grass of parcels not baked this session, as the engine counts them.
    */
-  const countUse = (baked: TerrainField) => {
-    const used = new Set<number>();
-    let highest = 0;
-    for (const chunk of chunks.values()) {
-      if (!baked.isOwned(chunk.parcel)) continue;
-      const key = parcelKey(chunk.parcel);
-      if (!grassTriangles.has(key)) {
-        const budget = Math.floor(settings.grass.budget / 4) * 4;
-        grassTriangles.set(
-          key,
-          Math.min(budget, Math.round(grassDemand(baked, chunk.parcel, settings))),
-        );
-      }
+  const countUse = async () => {
+    if (!field) return;
+    const live = field;
+    const missing = [...chunks.values()]
+      .map(c => c.parcel)
+      .filter(p => live.isOwned(p) && !grassTriangles.has(parcelKey(p)));
+    const usage = await ask({ kind: 'usage', parcels: missing });
+    if (disposed || field !== live) return;
+    for (const { parcel, triangles } of usage.grass) {
+      const key = parcelKey(parcel);
+      if (!grassTriangles.has(key)) grassTriangles.set(key, triangles);
     }
-    for (let i = 0; i < baked.paint.length; i++) {
-      if (!(baked.flags[i] & CELL_HOLE)) used.add(baked.paint[i]);
-    }
-    for (const h of baked.heights) highest = Math.max(highest, h);
-    const layers = [...used].map(i => settings.layers[i]).filter(Boolean);
+    const layers = usage.layers.map(i => settings.layers[i]).filter(Boolean);
     const textures = new Set(layers.map(l => l.texture));
     if (waterEntities.size > 0) textures.add(WATER_NORMAL_PATH);
     const grass = totalGrassTriangles() > 0;
@@ -781,25 +894,39 @@ export async function startTerrainSession(
       materials: layers.length + waterEntities.size + (grass ? 1 : 0),
       textureBudget: Math.floor(10 * Math.log2(n + 1)),
       materialBudget: Math.floor(20 * Math.log2(n + 1)),
-      highest: Math.round(highest * 100) / 100,
+      highest: Math.round(usage.highest * 100) / 100,
       grassTriangles: totalGrassTriangles(),
     });
+  };
+  const countUseSoon = () =>
+    void countUse().catch(e => setState({ error: e instanceof Error ? e.message : String(e) }));
+
+  /** Count the triangles of chunks not counted yet, in the engine, then show them. */
+  const countTriangles = async () => {
+    if (!field) return;
+    const live = field;
+    const missing = [...chunks]
+      .filter(([key, chunk]) => !chunkTriangles.has(key) && live.isOwned(chunk.parcel))
+      .map(([, chunk]) => chunk.parcel);
+    if (missing.length === 0) return;
+    const counted = await ask({ kind: 'triangles', parcels: missing });
+    if (disposed || field !== live) return;
+    for (const { parcel, triangles } of counted) {
+      const key = parcelKey(parcel);
+      if (!chunkTriangles.has(key)) chunkTriangles.set(key, triangles);
+    }
+    setState({ triangles: totalTriangles() });
   };
 
   const summarize = (layout: { parcels: Coords[] }) => {
     const sameParcels =
       chunks.size === layout.parcels.length && layout.parcels.every(p => chunks.has(parcelKey(p)));
     if (field) {
-      const baked = bakeField(field, settings);
-      for (const [key, chunk] of chunks) {
-        if (!chunkTriangles.has(key) && field.isOwned(chunk.parcel)) {
-          chunkTriangles.set(
-            key,
-            visibleTriangles(chunkGeometry(field, chunk.parcel, settings, baked)),
-          );
-        }
-      }
-      countUse(baked);
+      // Counted in the engine, so opening shows the panel before every chunk is counted.
+      void countTriangles().catch(e =>
+        setState({ error: e instanceof Error ? e.message : String(e) }),
+      );
+      countUseSoon();
     }
     setState({
       layoutChanged: chunks.size > 0 && !sameParcels,
@@ -842,6 +969,8 @@ export async function startTerrainSession(
   };
 
   const clearPreviews = () => {
+    previewEpoch++;
+    previewWanted.clear();
     for (const timer of handovers.values()) clearTimeout(timer);
     handovers.clear();
     for (const key of previewed.keys()) removePreview(key);
@@ -930,7 +1059,7 @@ export async function startTerrainSession(
     knownFiles.clear();
     for (const path of await ctx.files.list(TERRAIN_DIR)) {
       knownFiles.add(path);
-      if (modelPreview) keptFiles.add(path);
+      keptFiles.add(path);
     }
     const ground = await ctx.scene.query(GROUND);
     root = null;
@@ -1103,10 +1232,9 @@ export async function startTerrainSession(
     parent: Entity | { ref: string },
     files: Record<string, Uint8Array>,
     ecs: EcsEdit[],
-    baked?: TerrainField,
+    baked0?: TerrainField,
   ) => {
     if (!field) return;
-    const ground = baked ?? bakeField(field, settings);
     const key = parcelKey(parcel);
     const copies: ScatterCopy[] = scatterCopies.get(key) ?? [];
     if (scatterDirty.has(key)) {
@@ -1114,13 +1242,16 @@ export async function startTerrainSession(
       scatterDirty.delete(key);
     }
     const origin = chunkOrigin(field, parcel);
-    const water = waterProbe(ground, settings.water);
+    let ground: TerrainField | null = null;
+    let water: WaterProbe | null = null;
     for (const [index, model] of settings.scatter.entries()) {
       const entityKey = scatterKey(parcel, model.id);
       const existing = scatterEntities.get(entityKey);
       let baked = null;
       if (copies.some(c => c.model === index)) {
         try {
+          ground ??= baked0 ?? bakedNow();
+          water ??= waterProbe(ground, settings.water);
           baked = await bakeScatter(
             ground,
             parcel,
@@ -1180,7 +1311,23 @@ export async function startTerrainSession(
     baked?: TerrainField,
   ) => {
     if (!field || bodies.length === 0) return;
-    const ground = baked ?? bakeField(field, settings);
+    const ground = baked ?? bakedNow();
+    await putWater(
+      bodies.map(body => ({ body, baked: bakeWater(ground, body) })),
+      parent,
+      files,
+      ecs,
+    );
+  };
+
+  /** Edits that show water bodies as baked (a null bake: the body holds no water now). */
+  const putWater = async (
+    bodies: EngineBake['water'],
+    parent: Entity | { ref: string },
+    files: Record<string, Uint8Array>,
+    ecs: EcsEdit[],
+  ) => {
+    if (bodies.length === 0) return;
     if (!knownFiles.has(WATER_NORMAL_PATH)) {
       addFile(
         files,
@@ -1188,9 +1335,8 @@ export async function startTerrainSession(
         (await ctx.files.read(WATER_NORMAL_PATH)) ?? (await waterNormalBytes()),
       );
     }
-    for (const body of bodies) {
+    for (const { body, baked } of bodies) {
       const existing = waterEntities.get(body.id);
-      const baked = bakeWater(ground, body);
       if (!baked) {
         if (existing) {
           ecs.push({ op: 'removeEntity', entity: existing.entity });
@@ -1235,9 +1381,19 @@ export async function startTerrainSession(
     files: Record<string, Uint8Array>,
     ecs: EcsEdit[],
   ) => {
+    await putGrass(parcel, bakeGrass(baked, parcel, settings), parent, files, ecs);
+  };
+
+  /** Edits that show one parcel's grass as baked (null: nothing grows there). */
+  const putGrass = async (
+    parcel: Coords,
+    grown: BakedGrass | null,
+    parent: Entity | { ref: string },
+    files: Record<string, Uint8Array>,
+    ecs: EcsEdit[],
+  ) => {
     const key = parcelKey(parcel);
     const existing = grassEntities.get(key);
-    const grown = bakeGrass(baked, parcel, settings);
     grassTriangles.set(key, grown?.triangles ?? 0);
     if (!grown) {
       if (existing) {
@@ -1264,7 +1420,7 @@ export async function startTerrainSession(
       });
       existing.src = grown.path;
     } else {
-      const origin = chunkOrigin(baked, parcel);
+      const origin = chunkOrigin(field!, parcel);
       ecs.push({
         op: 'createEntity',
         ref: `grass:${key}`,
@@ -1280,48 +1436,82 @@ export async function startTerrainSession(
     }
   };
 
+  type SaveWhat = { ground?: boolean; source?: boolean; water?: boolean; scatter?: boolean };
+
+  /**
+   * What a save of the given parcels writes, frozen now: their heights rounded as files keep
+   * them, a copy of the field, and the engine's bake of it. A save waits its turn in the
+   * queue while the creator may already be on the next stroke; it writes this, not that.
+   */
+  const snapshotSave = (parcels: Coords[], what: SaveWhat = {}) => {
+    const live = field!;
+    const ground = what.ground ?? true;
+    const kept = parcels.filter(p => chunks.has(parcelKey(p)));
+    if (ground) quantizeParcels(live, kept);
+    touch(kept);
+    const scattered =
+      (what.scatter ?? true) && kept.some(p => (scatterCopies.get(parcelKey(p))?.length ?? 0) > 0);
+    const bake = ask({
+      kind: 'bake',
+      parcels: kept,
+      ground,
+      grass: true,
+      water: (what.water ?? ground) ? settings.water : [],
+    });
+    bake.catch(() => {}); // awaited by the save, which reports it
+    return {
+      field: live.clone(),
+      baked: scattered ? bakedNow().clone() : null,
+      bake,
+    };
+  };
+  type SaveSnapshot = ReturnType<typeof snapshotSave>;
+
   /**
    * Files and edits that save the given parcels' current heights and paint, the copies
    * scattered on them, their grass, and the water (which may now hold more or less).
    * `ground: false` keeps the ground models; `source` still saves the parcels' files.
    */
-  const saveParcels = async (
-    parcels: Coords[],
-    what: { ground?: boolean; source?: boolean; water?: boolean; scatter?: boolean } = {},
-  ) => {
+  const saveParcels = async (parcels: Coords[], what: SaveWhat = {}, snapshot?: SaveSnapshot) => {
     const files: Record<string, Uint8Array> = takePendingTextures();
     const ecs: EcsEdit[] = [];
     if (!field || root === null) return { files, ecs };
     const ground = what.ground ?? true;
-    if (ground) quantizeParcels(field, parcels);
-    const bakedField = bakeField(field, settings);
+    const snap = snapshot ?? snapshotSave(parcels, what);
+    const baked = await snap.bake;
+    const chunkOf = new Map(baked.ground.map(c => [parcelKey(c.parcel), c]));
+    const grassOf = new Map(baked.grass.map(g => [parcelKey(g.parcel), g.baked]));
     for (const parcel of parcels) {
-      const chunk = chunks.get(parcelKey(parcel));
+      const key = parcelKey(parcel);
+      const chunk = chunks.get(key);
       if (!chunk) continue;
-      if (!ground && what.source) files[sourcePath(parcel)] = encodeParcel(field, parcel);
-      if (ground) {
-        const baked = bakeChunk(field, parcel, settings, bakedField);
-        files[sourcePath(parcel)] = encodeParcel(field, parcel);
-        files[baked.path] = baked.bytes;
-        keptFiles.add(baked.path);
-        knownFiles.add(baked.path);
-        chunkTriangles.set(parcelKey(parcel), baked.triangles);
-        if (baked.path !== chunk.src) {
+      if (!ground && what.source) files[sourcePath(parcel)] = encodeParcel(snap.field, parcel);
+      const made = chunkOf.get(key);
+      if (ground && made) {
+        files[sourcePath(parcel)] = encodeParcel(snap.field, parcel);
+        files[made.path] = made.bytes;
+        keptFiles.add(made.path);
+        knownFiles.add(made.path);
+        chunkTriangles.set(key, made.triangles);
+        if (made.path !== chunk.src) {
           ecs.push({
             op: 'put',
             entity: chunk.entity,
             component: GLTF,
-            value: chunkValue(baked.path),
+            value: chunkValue(made.path),
           });
           // Recorded before the commit lands, so the change it causes isn't taken for an outside edit.
-          chunk.src = baked.path;
+          chunk.src = made.path;
         }
       }
-      if (what.scatter ?? true) await saveScatter(parcel, root, files, ecs, bakedField);
-      await saveGrass(parcel, bakedField, root, files, ecs);
+      if (what.scatter ?? true) {
+        await saveScatter(parcel, root, files, ecs, snap.baked ?? undefined);
+      }
+      await putGrass(parcel, grassOf.get(key) ?? null, root, files, ecs);
     }
-    if (what.water ?? ground) await saveWater(settings.water, root, files, ecs, bakedField);
-    countUse(bakedField);
+    await putWater(baked.water, root, files, ecs);
+    countUseSoon();
+    setState({ triangles: totalTriangles() });
     return { files, ecs };
   };
 
@@ -1335,7 +1525,7 @@ export async function startTerrainSession(
     ecs: EcsEdit[],
   ) => {
     if (!field || root === null) return;
-    const ground = bakeField(field, settings);
+    const ground = bakedNow();
     const parcels = new Map<string, Coords>();
     for (const parcel of wetParcels(ground, bodies)) parcels.set(parcelKey(parcel), parcel);
     for (const parcel of parcels.values()) {
@@ -1343,7 +1533,7 @@ export async function startTerrainSession(
       await saveScatter(parcel, root, files, ecs, ground);
       await saveGrass(parcel, ground, root, files, ecs);
     }
-    if (parcels.size > 0) countUse(ground);
+    if (parcels.size > 0) countUseSoon();
   };
 
   const handOver = (parcels: Coords[]) => {
@@ -1360,51 +1550,89 @@ export async function startTerrainSession(
           const entity = chunks.get(key)?.entity;
           if (entity !== undefined) ctx.surface?.setEntitiesHidden([entity], false);
           previewed.delete(key);
-        }, PREVIEW_HANDOVER_MS),
+        }, ctx.surface?.modelSwapMs ?? PREVIEW_HANDOVER_MS),
       );
     }
   };
 
   const removePreview = (key: string) => ctx.surface?.setPreviewMesh(`terrain:${key}`, null);
 
-  /** Draw parcels as their bake would: the ground, its triangles split by layer. */
+  /** Parcels a preview should draw again; a newer epoch drops replies to older requests. */
+  const previewWanted = new Map<string, Coords>();
+  let previewBusy = false;
+  let previewEpoch = 0;
+
+  /**
+   * Draw parcels as their bake would: the ground, its triangles split by layer. The engine
+   * builds the geometry; one request is out at a time, and parcels changed meanwhile go in
+   * the next, so a stroke previews as fast as the engine keeps up.
+   */
   const drawPreview = (parcels: Iterable<Coords>) => {
     if (!field || !ctx.surface) return;
     const list = [...parcels];
     if (list.length === 0) return;
-    const baked = bakeField(field, settings);
-    for (const parcel of list) {
+    touch(list);
+    for (const parcel of list) previewWanted.set(parcelKey(parcel), parcel);
+    void pumpPreview();
+  };
+
+  const pumpPreview = async () => {
+    if (previewBusy) return;
+    previewBusy = true;
+    try {
+      while (previewWanted.size > 0 && field && ctx.surface && !disposed) {
+        const list = [...previewWanted.values()];
+        previewWanted.clear();
+        const epoch = previewEpoch;
+        const started = perfNow();
+        const drawn = await ask({ kind: 'preview', parcels: list });
+        if (disposed || epoch !== previewEpoch || modelPreview()) continue;
+        showPreview(drawn);
+        drawAnalysis(list);
+        perfMeasure('preview', started);
+      }
+    } catch (e) {
+      setState({ error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      previewBusy = false;
+    }
+  };
+
+  const showPreview = (drawn: PreviewChunk[]) => {
+    if (!field || !ctx.surface) return;
+    for (const { parcel, ground, parts, triangles } of drawn) {
       const key = parcelKey(parcel);
-      const geometry = chunkGeometry(field, parcel, settings, baked);
-      const origin = chunkOrigin(field, parcel);
-      chunkTriangles.set(key, visibleTriangles(geometry));
+      chunkTriangles.set(key, triangles);
       ctx.surface.setPreviewMesh(`terrain:${key}`, {
-        ...geometry.ground,
-        positions: inScene(geometry.ground, origin),
+        ...ground,
+        positions: inScene(ground, chunkOrigin(field, parcel)),
         color: [1, 1, 1, 1],
         shading: 'lit',
-        parts: geometry.parts.map(part => ({
+        parts: parts.map(part => ({
           indices: part.indices,
           texture: layerUrls[part.layer] || undefined,
+          texturePath: settings.layers[part.layer]?.texture,
+          roughness: settings.layers[part.layer]?.roughness,
         })),
       });
-      setState({ triangles: totalTriangles() });
       if (!previewed.has(key)) {
         previewed.set(key, parcel);
         const entity = chunks.get(key)?.entity;
         if (entity !== undefined) ctx.surface.setEntitiesHidden([entity], true);
       }
     }
-    drawAnalysis(list, baked);
+    showCountsSoon();
   };
 
   /** Parcels with an analysis mesh drawn (Babylon), by key. */
   const analysisShown = new Set<string>();
 
   /** Draw the analysis view over parcels as a preview mesh, or remove it when it is off. */
-  const drawAnalysis = (parcels: Coords[], baked: TerrainField) => {
-    if (!ctx.surface || modelPreview) return;
+  const drawAnalysis = (parcels: Coords[]) => {
+    if (!ctx.surface || !field || modelPreview()) return;
     const on = isAnalysisOn(state.analysis);
+    if (!on && analysisShown.size === 0) return;
+    const baked = on ? bakedNow() : field;
     for (const parcel of parcels) {
       const key = parcelKey(parcel);
       const mesh = on && chunks.has(key) ? analysisMesh(baked, parcel, state.analysis) : null;
@@ -1426,7 +1654,7 @@ export async function startTerrainSession(
   const showAnalysis = () => {
     if (!field || !ctx.surface) return;
     const parcels = [...chunks.values()].map(c => c.parcel).filter(p => field!.isOwned(p));
-    if (modelPreview) {
+    if (modelPreview()) {
       if (isAnalysisOn(state.analysis)) queueModelPreview(parcels);
       else if (modelShown.size > 0 && !stroking) void endModelPreview();
       return;
@@ -1437,7 +1665,7 @@ export async function startTerrainSession(
         ctx.surface.setPreviewMesh(`terrain-analysis:${key}`, null);
       }
     }
-    drawAnalysis(parcels, bakeField(field, settings));
+    drawAnalysis(parcels);
   };
 
   /** Bake as a save would (heights rounded to 1 cm), so a stroke's last preview is the saved file. */
@@ -1493,6 +1721,7 @@ export async function startTerrainSession(
         ctx.surface.setPreviewModel(entity, path);
         modelShown.set(key, entity);
       }
+      perfMeasure('preview', started);
       const wait = MODEL_PREVIEW_INTERVAL_MS - (performance.now() - started);
       if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
     }
@@ -1527,12 +1756,19 @@ export async function startTerrainSession(
     }
     const [scene] = await ctx.scene.query<{ spawnPoints?: SpawnPointValue[] }>(SCENE);
     if (!scene?.value.spawnPoints?.length) return [];
-    const baked = bakeField(field, settings);
-    const lifted = liftBuriedSpawnPoints(scene.value.spawnPoints, (x, z) =>
-      !baked.containsPoint(x, z) || baked.hasFlagAt(x, z, CELL_HOLE)
-        ? null
-        : baked.sample(x, z) + VISIBLE_LIFT,
-    );
+    // The engine samples the ground: first learn where, then lift with its answers.
+    const where = new Map<string, { x: number; z: number }>();
+    liftBuriedSpawnPoints(scene.value.spawnPoints, (x, z) => {
+      where.set(`${x},${z}`, { x, z });
+      return 0;
+    });
+    const points = [...where.values()];
+    const heights = await ask({ kind: 'sample', points });
+    const ground = new Map(points.map((p, i) => [`${p.x},${p.z}`, heights[i]]));
+    const lifted = liftBuriedSpawnPoints(scene.value.spawnPoints, (x, z) => {
+      const h = ground.get(`${x},${z}`);
+      return h === null || h === undefined ? null : h + VISIBLE_LIFT;
+    });
     if (!lifted) return [];
     return [
       {
@@ -1749,92 +1985,121 @@ export async function startTerrainSession(
     ctx.surface.setOverlay('terrain:cursor', shapes);
   };
 
+  /** Where the brush last went down this stroke, which the next frame continues from. */
+  let lastApplied: { x: number; z: number } | null = null;
+
+  /** Apply the stroke's brush once at a point, for `dt` seconds; the parcels it changed. */
+  const applyAt = (at: { x: number; z: number }, dt: number): Coords[] => {
+    if (!field) return [];
+    const { radius, strength, falloff, layer } = state.brush;
+    const mask = strokeMasks ?? strokeMask(field, NO_MASK);
+    let changed: Coords[] = [];
+    if (strokeLocks) {
+      changed = applyCellFlag(field, at, radius, CELL_LOCK, !modifiers.shift);
+      if (changed.length > 0) drawLocks();
+    } else if (strokeMode === 'paint') {
+      const mode = state.brush.paintMode;
+      if (mode === 'tint') {
+        const tint = modifiers.shift ? null : state.brush.tint;
+        changed = applyTint(field, at, { radius, strength, falloff }, tint, dt, mask.vertex);
+      } else if (mode === 'holes') {
+        const cut = !modifiers.shift;
+        changed = applyHoles(field, at, radius, cut, state.brush.holeFloor, mask.cell);
+      } else {
+        const paint = modifiers.shift ? 0 : layer === AUTO_LAYER ? null : layer;
+        changed = applyPaint(field, at, radius, paint, mask.cell);
+      }
+    } else if (strokeMode === 'scatter' && state.brush.scatterMode === 'grass') {
+      changed = applyGrass(
+        field,
+        at,
+        { radius, strength, falloff },
+        !modifiers.shift,
+        dt,
+        mask.cell,
+      );
+    } else if (strokeMode === 'scatter') {
+      const indices = brushModels();
+      if (modifiers.shift || state.brush.erase) {
+        // Erasing takes every copy of the ticked models under the brush, whatever the
+        // masks for placing say (a lake bed outside the layer mask, say), except where
+        // the ground is locked.
+        const unlocked = (x: number, z: number) => !field!.hasFlagAt(x, z, CELL_LOCK);
+        changed = eraseCopies(field, scatterCopies, at, radius, new Set(indices), unlocked);
+      } else {
+        const wet = strokeWater();
+        const mix = indices.map(index => {
+          const model = settings.scatter[index];
+          return { index, model, reach: reachOfModel(model) };
+        });
+        changed = scatterDab(
+          field,
+          scatterCopies,
+          at,
+          radius,
+          strength,
+          mix,
+          random,
+          (x, z, index) =>
+            mask.point(x, z) && fitsWater(wet, settings.scatter[index]?.water ?? 'anywhere', x, z),
+        );
+      }
+      for (const parcel of changed) scatterDirty.set(parcelKey(parcel), parcel);
+    } else if (sculptKind() === 'stamp') {
+      changed = pressStamp(at, mask);
+    } else {
+      const brush: Brush = {
+        kind: sculptKind() as Brush['kind'],
+        radius,
+        strength,
+        falloff,
+        target: flattenTarget,
+      };
+      changed = applyBrush(field, brush, at, dt, mask.vertex);
+    }
+    return changed;
+  };
+
   const step = () => {
     if (!stroking || disposed) return;
+    const stepStart = perfNow();
     // The frame's own timestamp can precede the press, so time steps on one clock.
     const now = performance.now();
     const dt = Math.min(MAX_STEP_SECONDS, Math.max(0, now - lastFrame) / 1000);
     lastFrame = now;
     if (field && hit) {
-      const { radius, strength, falloff, layer } = state.brush;
-      const mask = strokeMasks ?? strokeMask(field, NO_MASK);
-      let changed: Coords[] = [];
-      if (strokeLocks) {
-        changed = applyCellFlag(field, hit, radius, CELL_LOCK, !modifiers.shift);
-        if (changed.length > 0) drawLocks();
-      } else if (strokeMode === 'paint') {
-        const mode = state.brush.paintMode;
-        if (mode === 'tint') {
-          const tint = modifiers.shift ? null : state.brush.tint;
-          changed = applyTint(field, hit, { radius, strength, falloff }, tint, dt, mask.vertex);
-        } else if (mode === 'holes') {
-          const cut = !modifiers.shift;
-          changed = applyHoles(field, hit, radius, cut, state.brush.holeFloor, mask.cell);
-        } else {
-          const paint = modifiers.shift ? 0 : layer === AUTO_LAYER ? null : layer;
-          changed = applyPaint(field, hit, radius, paint, mask.cell);
-        }
-      } else if (strokeMode === 'scatter' && state.brush.scatterMode === 'grass') {
-        changed = applyGrass(
-          field,
-          hit,
-          { radius, strength, falloff },
-          !modifiers.shift,
-          dt,
-          mask.cell,
-        );
-      } else if (strokeMode === 'scatter') {
-        const indices = brushModels();
-        if (modifiers.shift || state.brush.erase) {
-          // Erasing takes every copy of the ticked models under the brush, whatever the
-          // masks for placing say (a lake bed outside the layer mask, say), except where
-          // the ground is locked.
-          const unlocked = (x: number, z: number) => !field!.hasFlagAt(x, z, CELL_LOCK);
-          changed = eraseCopies(field, scatterCopies, hit, radius, new Set(indices), unlocked);
-        } else {
-          const wet = strokeWater();
-          const mix = indices.map(index => {
-            const model = settings.scatter[index];
-            return { index, model, reach: reachOfModel(model) };
-          });
-          changed = scatterDab(
-            field,
-            scatterCopies,
-            hit,
-            radius,
-            strength,
-            mix,
-            random,
-            (x, z, index) =>
-              mask.point(x, z) &&
-              fitsWater(wet, settings.scatter[index]?.water ?? 'anywhere', x, z),
-          );
-        }
-        for (const parcel of changed) scatterDirty.set(parcelKey(parcel), parcel);
-      } else if (sculptKind() === 'stamp') {
-        changed = pressStamp(hit, mask);
-      } else {
-        const brush: Brush = {
-          kind: sculptKind() as Brush['kind'],
-          radius,
-          strength,
-          falloff,
-          target: flattenTarget,
-        };
-        changed = applyBrush(field, brush, hit, dt, mask.vertex);
+      // A fast drag moves the pointer several brush widths a frame: lay the brush down
+      // along the way, so the stroke stays one line instead of a row of dabs. Stamps and
+      // scatter keep their own spacing.
+      const spreads = strokeMode !== 'scatter' && sculptKind() !== 'stamp';
+      const from = spreads && lastApplied ? lastApplied : hit;
+      const spacing = Math.max(field.cellSize, state.brush.radius * 0.25);
+      const steps = Math.min(
+        MAX_SUBSTEPS,
+        Math.max(1, Math.ceil(Math.hypot(hit.x - from.x, hit.z - from.z) / spacing)),
+      );
+      const changed = new Map<string, Coords>();
+      for (let k = 1; k <= steps; k++) {
+        const t = k / steps;
+        const at = { x: from.x + (hit.x - from.x) * t, z: from.z + (hit.z - from.z) * t };
+        for (const parcel of applyAt(at, dt / steps)) changed.set(parcelKey(parcel), parcel);
       }
-      for (const parcel of changed) strokeDirty.set(parcelKey(parcel), parcel);
+      lastApplied = { x: hit.x, z: hit.z };
+      const list = [...changed.values()];
+      touch(list);
+      for (const parcel of list) strokeDirty.set(parcelKey(parcel), parcel);
       if (strokeLocks || (strokeMode === 'scatter' && state.brush.scatterMode === 'grass')) {
         // Neither changes the ground's look; the grass appears when the stroke is saved.
       } else if (strokeMode !== 'scatter') {
-        if (modelPreview) queueModelPreview(changed);
-        else drawPreview(changed);
-      } else if (changed.length > 0) {
-        setState({ scatter: scatterViews(), scatterTriangles: totalScatterTriangles() });
+        if (modelPreview()) queueModelPreview(list);
+        else drawPreview(list);
+      } else if (list.length > 0) {
+        showCountsSoon();
       }
       hit = { ...hit, y: field.sample(hit.x, hit.z) };
       drawCursor();
     }
+    perfMeasure('step', stepStart);
     frame = requestAnimationFrame(step);
   };
 
@@ -1851,18 +2116,20 @@ export async function startTerrainSession(
     // Scatter, grass and locks leave the ground's models as they are.
     const keepsGround = strokeMode === 'scatter' || strokeLocks;
     const grass = strokeMode === 'scatter' && state.brush.scatterMode === 'grass';
+    const releasedAt = perfNow();
+    const what: SaveWhat = keepsGround
+      ? { ground: false, source: grass || strokeLocks, water: false, scatter: !grass }
+      : {};
+    // Frozen now: the creator may start the next stroke before this one is saved.
+    const snapshot = field && root !== null ? snapshotSave(parcels, what) : undefined;
     void enqueue(async () => {
-      const saved = await saveParcels(
-        parcels,
-        keepsGround
-          ? { ground: false, source: grass || strokeLocks, water: false, scatter: !grass }
-          : {},
-      );
-      if (modelPreview && !keepsGround) modelDirty.clear();
+      const saved = await saveParcels(parcels, what, snapshot);
+      if (modelPreview() && !keepsGround) modelDirty.clear();
       await commit(saved);
       if (keepsGround) showLists();
-      else if (modelPreview) await endModelPreview();
+      else if (modelPreview()) await endModelPreview();
       else handOver(parcels);
+      perfMeasure('save', releasedAt);
     });
   };
 
@@ -1971,11 +2238,12 @@ export async function startTerrainSession(
     }
     setState({ rampStart: null });
     const parcels = applyRamp(field, start, point, state.brush.radius * 2);
+    touch(parcels);
     if (parcels.length === 0) return;
-    if (!modelPreview) drawPreview(parcels);
+    if (!modelPreview()) drawPreview(parcels);
     void enqueue(async () => {
       await commit(await saveParcels(parcels));
-      if (!modelPreview) handOver(parcels);
+      if (!modelPreview()) handOver(parcels);
     });
   };
 
@@ -2068,12 +2336,9 @@ export async function startTerrainSession(
       // Masks follow the ground as the stroke found it, so a stroke can't fight itself.
       const tab = state.mode as MaskTab;
       const mask = locks ? NO_MASK : (state.masks[tab] ?? NO_MASK);
-      strokeMasks = strokeMask(
-        field,
-        mask,
-        mask.layers ? bakeField(field, settings).paint : field.paint,
-      );
+      strokeMasks = strokeMask(field, mask, mask.layers ? bakedNow().paint : field.paint);
       strokeWet = null;
+      lastApplied = null;
       flattenTarget = state.flattenHeight ?? point.y;
       lastFrame = performance.now();
       frame = requestAnimationFrame(step);
@@ -2328,6 +2593,7 @@ export async function startTerrainSession(
     async setEdges(edges: EdgeSettings) {
       settings = { ...settings, edges };
       field?.setEdges(edges);
+      touchAll();
       setState({ edges });
       await commit({ files: { [SETTINGS_PATH]: encodeSettings(settings) } });
     },
@@ -2394,6 +2660,7 @@ export async function startTerrainSession(
     async removeLayer(index: number) {
       if (!field || !settings.layers[index] || !canRemoveLayer(settings.layers)) return;
       settings = { ...settings, layers: settings.layers.filter((_, i) => i !== index) };
+      touchAll();
       const saved = await saveParcels(removePaintLayer(field, index));
       await commit({
         files: { ...saved.files, [SETTINGS_PATH]: encodeSettings(settings) },
@@ -2445,9 +2712,10 @@ export async function startTerrainSession(
     async fill(height: number) {
       if (!field) return;
       const parcels = fillHeight(field, height).filter(p => chunks.has(parcelKey(p)));
-      if (!modelPreview) drawPreview(parcels);
+      touch(parcels);
+      if (!modelPreview()) drawPreview(parcels);
       await commit(await saveParcels(parcels));
-      if (!modelPreview) handOver(parcels);
+      if (!modelPreview()) handOver(parcels);
     },
     setMode(mode: TerrainMode) {
       if (mode === state.mode) return;
@@ -2460,6 +2728,7 @@ export async function startTerrainSession(
       generateBackup ??= { heights: field.heights.slice(), paint: field.paint.slice() };
       field.heights.set(generateBackup.heights);
       field.paint.set(generateBackup.paint);
+      touchAll();
       const made = generate(field, recipe);
       setHeights(field, made.heights);
       if (made.paint) {
@@ -2473,7 +2742,7 @@ export async function startTerrainSession(
           recipe.kind === 'heightmap' ? heightPicture(field, recipe.low, recipe.high) : null,
       });
       const parcels = field.layout.parcels.filter(p => chunks.has(parcelKey(p)));
-      if (modelPreview) queueModelPreview(parcels);
+      if (modelPreview()) queueModelPreview(parcels);
       else drawPreview(parcels);
     },
     async applyGenerate() {
@@ -2481,11 +2750,11 @@ export async function startTerrainSession(
       generateBackup = null;
       const parcels = field.layout.parcels.filter(p => chunks.has(parcelKey(p)));
       const saved = await saveParcels(parcels);
-      if (modelPreview) modelDirty.clear();
+      if (modelPreview()) modelDirty.clear();
       await commit(saved);
       hideForGenerate(false);
       setState({ generating: false, generatePicture: null });
-      if (modelPreview) await endModelPreview();
+      if (modelPreview()) await endModelPreview();
       else handOver(parcels);
       showLists();
     },
@@ -2493,15 +2762,17 @@ export async function startTerrainSession(
       if (!field || !generateBackup) return;
       field.heights.set(generateBackup.heights);
       field.paint.set(generateBackup.paint);
+      touchAll();
       generateBackup = null;
       hideForGenerate(false);
       setState({ generating: false, generatePicture: null });
-      if (modelPreview) await endModelPreview();
+      if (modelPreview()) await endModelPreview();
       else clearPreviews();
     },
     async raiseBase(amount: number, moveItems: boolean) {
       if (!field || root === null || amount === 0) return;
       const parcels = raiseAll(field, amount);
+      touch(parcels);
       settings = {
         ...settings,
         water: settings.water.map(w => ({
@@ -2524,9 +2795,9 @@ export async function startTerrainSession(
           });
         }
       }
-      if (!modelPreview) drawPreview(parcels);
+      if (!modelPreview()) drawPreview(parcels);
       await commit(saved);
-      if (!modelPreview) handOver(parcels);
+      if (!modelPreview()) handOver(parcels);
       showLists();
       summarize(await ctx.scene.layout());
     },
@@ -3015,6 +3286,8 @@ export async function startTerrainSession(
     dispose() {
       if (disposed) return;
       disposed = true;
+      engine.dispose();
+      if (countsTimer) clearTimeout(countsTimer);
       stroking = false;
       cancelAnimationFrame(frame);
       unsubscribePointer?.();
@@ -3036,6 +3309,7 @@ export async function startTerrainSession(
   };
 
   await enqueue(loadOrFail);
+  perfMeasure('open', openedAt);
   void enqueue(sweepOrphans);
   return session;
 }

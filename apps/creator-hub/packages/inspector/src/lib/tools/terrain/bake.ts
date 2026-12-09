@@ -1,7 +1,7 @@
 import type { Coords, TerrainField } from './field';
 import type { PaintLayer, TerrainSettings } from './codec';
 import { chunkPath, textureUri } from './codec';
-import type { ChunkGeometry, ChunkMesh } from './mesh';
+import type { ChunkGeometry, ChunkMesh, GeometryCache } from './mesh';
 import { HOLE_BACKING_LAYER, buildChunkGeometry, visibleTriangles } from './mesh';
 import type { GlbMaterial, GlbNode } from './glb';
 import { contentHash, writeGlb } from './glb';
@@ -51,15 +51,22 @@ export function chunkGeometry(
   parcel: Coords,
   settings: TerrainSettings,
   baked: TerrainField = bakeField(field, settings),
+  /** Shared by the parcels of one bake of an unchanged field (see `GeometryCache`). */
+  cache?: GeometryCache,
 ): ChunkGeometry {
-  return buildChunkGeometry(baked, parcel, {
-    detail: settings.meshDetail,
-    layerEdges: settings.layers.map(layer => layer.edge),
-    holeWall: settings.holeWall,
-    projection: settings.cliffProjection,
-    breakUp: settings.breakUpRepeats,
-    variation: settings.variation,
-  });
+  return buildChunkGeometry(
+    baked,
+    parcel,
+    {
+      detail: settings.meshDetail,
+      layerEdges: settings.layers.map(layer => layer.edge),
+      holeWall: settings.holeWall,
+      projection: settings.cliffProjection,
+      breakUp: settings.breakUpRepeats,
+      variation: settings.variation,
+    },
+    cache,
+  );
 }
 
 /**
@@ -76,8 +83,9 @@ export function bakeChunk(
   baked: TerrainField = bakeField(field, settings),
   /** Nodes a preview adds (the analysis view); a save adds none. */
   extra: GlbNode[] = [],
+  cache?: GeometryCache,
 ): BakedChunk {
-  const geometry = chunkGeometry(field, parcel, settings, baked);
+  const geometry = chunkGeometry(field, parcel, settings, baked, cache);
   const nodes = (): GlbNode[] => [
     {
       name: 'terrain',

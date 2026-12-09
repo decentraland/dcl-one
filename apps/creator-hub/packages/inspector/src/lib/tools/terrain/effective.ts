@@ -138,6 +138,195 @@ export function effectiveField(field: TerrainField, layers: PaintLayer[]): Terra
   return out;
 }
 
+/**
+ * `effectiveField` kept up to date as the source changes, recomputing only around the change:
+ * a brush stroke touches a few metres, and the whole scene's slopes, rules and cover blur
+ * cost far more than one frame. `field` always equals `effectiveField(source, layers)`.
+ */
+export class EffectiveField {
+  field: TerrainField;
+  private readonly rules: boolean;
+  private readonly covers: boolean;
+  /** Per layer with a cover, the cells drawn with it, which decide the blur's reach. */
+  private coverCells: number[] = [];
+  private widest = 0;
+
+  constructor(
+    readonly source: TerrainField,
+    readonly layers: PaintLayer[],
+  ) {
+    this.rules = layers.some(l => l.rule);
+    this.covers = layers.some(l => l.cover);
+    this.field = source;
+    this.rebuild();
+  }
+
+  /** Compute everything again, as `effectiveField` does. */
+  rebuild(): void {
+    this.field = effectiveField(this.source, this.layers);
+    if (!this.covers) return;
+    this.coverCells = this.layers.map(() => 0);
+    for (const layer of this.field.paint) if (this.layers[layer]?.cover) this.coverCells[layer]++;
+    this.widest = this.coverWidth();
+  }
+
+  /**
+   * The source changed at the vertices `col0..col1` × `row0..row1` (inclusive) and at the
+   * cells those vertices bound; bring `field` up to date.
+   */
+  update(col0: number, row0: number, col1: number, row1: number): void {
+    if (this.field === this.source) return;
+    const src = this.source;
+    const out = this.field;
+    const { columns, rows, cellColumns, cellRows } = src;
+    const v0c = Math.max(0, col0);
+    const v0r = Math.max(0, row0);
+    const v1c = Math.min(columns - 1, col1);
+    const v1r = Math.min(rows - 1, row1);
+    if (v0c > v1c || v0r > v1r) return;
+    for (let row = v0r; row <= v1r; row++) {
+      for (let col = v0c; col <= v1c; col++) {
+        const i = src.index(col, row);
+        out.tint[i * 3] = src.tint[i * 3];
+        out.tint[i * 3 + 1] = src.tint[i * 3 + 1];
+        out.tint[i * 3 + 2] = src.tint[i * 3 + 2];
+      }
+    }
+    // Every cell with a corner in the range.
+    const c0 = Math.max(0, v0c - 1);
+    const r0 = Math.max(0, v0r - 1);
+    const c1 = Math.min(cellColumns - 1, v1c);
+    const r1 = Math.min(cellRows - 1, v1r);
+    for (let row = r0; row <= r1; row++) {
+      for (let col = c0; col <= c1; col++) {
+        const cell = src.cellIndex(col, row);
+        out.flags[cell] = src.flags[cell];
+        out.grass[cell] = src.grass[cell];
+        let layer = src.paint[cell];
+        if (this.rules && !(src.flags[cell] & CELL_HAND)) {
+          const slope = Math.fround(cellSlope(src, col, row));
+          const ruled = ruleLayer(this.layers, slope, cellHeight(src, col, row));
+          if (ruled >= 0) layer = ruled;
+        }
+        const was = out.paint[cell];
+        if (this.covers && was !== layer) {
+          if (this.layers[was]?.cover) this.coverCells[was]--;
+          if (this.layers[layer]?.cover) this.coverCells[layer]++;
+        }
+        out.paint[cell] = layer;
+      }
+    }
+    if (!this.covers) {
+      for (let row = v0r; row <= v1r; row++) {
+        for (let col = v0c; col <= v1c; col++) {
+          out.heights[src.index(col, row)] = src.heights[src.index(col, row)];
+        }
+      }
+      return;
+    }
+    if (this.coverWidth() !== this.widest) {
+      this.rebuild();
+      return;
+    }
+    const radius = Math.round(this.widest / src.cellSize / 2);
+    // The vertices whose cover can change: the cells' corners, spread by the blur.
+    const w0c = Math.max(0, v0c - 1 - radius);
+    const w0r = Math.max(0, v0r - 1 - radius);
+    const w1c = Math.min(columns - 1, v1c + 1 + radius);
+    const w1r = Math.min(rows - 1, v1r + 1 + radius);
+    // The unblurred lift the blur reads for them.
+    const l0c = Math.max(0, w0c - radius);
+    const l0r = Math.max(0, w0r - radius);
+    const l1c = Math.min(columns - 1, w1c + radius);
+    const l1r = Math.min(rows - 1, w1r + radius);
+    const lw = l1c - l0c + 1;
+    const lh = l1r - l0r + 1;
+    const depthOf = (col: number, row: number) => {
+      const cell = src.cellIndex(col, row);
+      const cover = this.layers[out.paint[cell]]?.cover;
+      if (!cover) return 0;
+      const slope = Math.fround(cellSlope(src, col, row));
+      const fade = Math.min(1, Math.max(0, (cover.maxSlope - slope) / COVER_FADE));
+      return Math.fround(cover.depth * fade);
+    };
+    const lift = new Float32Array(lw * lh);
+    for (let row = l0r; row <= l1r; row++) {
+      for (let col = l0c; col <= l1c; col++) {
+        let sum = 0;
+        let count = 0;
+        for (let dr = -1; dr <= 0; dr++) {
+          for (let dc = -1; dc <= 0; dc++) {
+            const c = col + dc;
+            const r = row + dr;
+            if (c < 0 || r < 0 || c >= cellColumns || r >= cellRows) continue;
+            sum += depthOf(c, r);
+            count++;
+          }
+        }
+        lift[(row - l0r) * lw + (col - l0c)] = count ? sum / count : 0;
+      }
+    }
+    let blurred = lift;
+    let b0c = l0c;
+    let b0r = l0r;
+    let bw = lw;
+    if (radius > 0) {
+      // Along rows for the output's columns, over every row the second pass reads.
+      const ww = w1c - w0c + 1;
+      const across = new Float32Array(ww * lh);
+      for (let y = 0; y < lh; y++) {
+        for (let col = w0c; col <= w1c; col++) {
+          let sum = 0;
+          let count = 0;
+          for (let d = -radius; d <= radius; d++) {
+            const cc = col + d;
+            if (cc < 0 || cc >= columns) continue;
+            sum += lift[y * lw + (cc - l0c)];
+            count++;
+          }
+          across[y * ww + (col - w0c)] = sum / count;
+        }
+      }
+      const wh = w1r - w0r + 1;
+      blurred = new Float32Array(ww * wh);
+      for (let row = w0r; row <= w1r; row++) {
+        for (let x = 0; x < ww; x++) {
+          let sum = 0;
+          let count = 0;
+          for (let d = -radius; d <= radius; d++) {
+            const rr = row + d;
+            if (rr < 0 || rr >= rows) continue;
+            sum += across[(rr - l0r) * ww + x];
+            count++;
+          }
+          blurred[(row - w0r) * ww + x] = sum / count;
+        }
+      }
+      b0c = w0c;
+      b0r = w0r;
+      bw = ww;
+    }
+    for (let row = w0r; row <= w1r; row++) {
+      for (let col = w0c; col <= w1c; col++) {
+        const i = src.index(col, row);
+        const l = blurred[(row - b0r) * bw + (col - b0c)];
+        out.heights[i] =
+          l > 0 && src.edgeWeights[i] > 0
+            ? Math.min(src.maxHeight, src.heights[i] + l * src.edgeWeights[i])
+            : src.heights[i];
+      }
+    }
+  }
+
+  private coverWidth(): number {
+    let widest = 0;
+    this.layers.forEach((layer, i) => {
+      if (layer.cover && this.coverCells[i] > 0) widest = Math.max(widest, layer.edge);
+    });
+    return widest;
+  }
+}
+
 /** A separable box blur of `radius` vertices, clamped at the grid's sides. */
 function boxBlur(values: Float32Array, columns: number, rows: number, radius: number) {
   const pass = (from: Float32Array, along: 'row' | 'col') => {

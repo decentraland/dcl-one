@@ -241,8 +241,8 @@ export function scatterDab(
       col: Math.min(field.cellColumns - 1, Math.floor((x - field.xOf(0)) / field.cellSize)),
       row: Math.min(field.cellRows - 1, Math.floor((z - field.zOf(0)) / field.cellSize)),
     };
+    if (!field.ownsCell(cell.col, cell.row)) continue;
     const parcel = field.parcelOfCell(cell.col, cell.row);
-    if (!field.isOwned(parcel)) continue;
     const origin = chunkOrigin(field, parcel);
     const key = parcelKey(parcel);
     const list = copies.get(key) ?? [];

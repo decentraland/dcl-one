@@ -86,7 +86,8 @@ export class TerrainField {
   readonly maxHeight: number;
   /** Per vertex: 1 inside the scene, falling to 0 on its outer border (see `computeEdgeWeights`). */
   edgeWeights: Float32Array;
-  private readonly ownedKeys: Set<string>;
+  /** Per parcel of the grid's bounding box, 1 when the scene owns it. */
+  private readonly owned: Uint8Array;
 
   constructor(
     layout: SceneLayout,
@@ -98,7 +99,6 @@ export class TerrainField {
     this.cellSize = cellSize;
     this.cellsPerParcel = cellsPerParcel(cellSize);
     this.verticesPerParcel = this.cellsPerParcel + 1;
-    this.ownedKeys = new Set(layout.parcels.map(parcelKey));
     const offsets = layout.parcels.map(p => ({ x: p.x - layout.base.x, y: p.y - layout.base.y }));
     const minX = Math.min(...offsets.map(o => o.x));
     const minY = Math.min(...offsets.map(o => o.y));
@@ -107,6 +107,8 @@ export class TerrainField {
     this.minOffset = { x: minX, y: minY };
     this.widthParcels = maxX - minX + 1;
     this.depthParcels = maxY - minY + 1;
+    this.owned = new Uint8Array(this.widthParcels * this.depthParcels);
+    for (const o of offsets) this.owned[(o.y - minY) * this.widthParcels + (o.x - minX)] = 1;
     this.columns = this.widthParcels * this.cellsPerParcel + 1;
     this.rows = this.depthParcels * this.cellsPerParcel + 1;
     this.heights = new Float32Array(this.columns * this.rows);
@@ -121,7 +123,51 @@ export class TerrainField {
   }
 
   isOwned(parcel: Coords): boolean {
-    return this.ownedKeys.has(parcelKey(parcel));
+    return this.ownsParcelAt(
+      parcel.x - this.layout.base.x - this.minOffset.x,
+      parcel.y - this.layout.base.y - this.minOffset.y,
+    );
+  }
+
+  /** Whether the scene owns the parcel at a column and row of the grid's parcels. */
+  ownsParcelAt(parcelCol: number, parcelRow: number): boolean {
+    if (parcelCol < 0 || parcelRow < 0) return false;
+    if (parcelCol >= this.widthParcels || parcelRow >= this.depthParcels) return false;
+    return this.owned[parcelRow * this.widthParcels + parcelCol] === 1;
+  }
+
+  /** Whether a cell lies on one of the scene's parcels; no allocation, for hot loops. */
+  ownsCell(cellCol: number, cellRow: number): boolean {
+    return this.ownsParcelAt(
+      Math.floor(cellCol / this.cellsPerParcel),
+      Math.floor(cellRow / this.cellsPerParcel),
+    );
+  }
+
+  /** Whether any parcel containing a vertex is the scene's (`parcelsOfVertex(...).some(isOwned)`). */
+  ownsVertex(col: number, row: number): boolean {
+    const n = this.cellsPerParcel;
+    const c = Math.floor(col / n);
+    const r = Math.floor(row / n);
+    if (this.ownsParcelAt(c, r)) return true;
+    const onCol = col % n === 0;
+    const onRow = row % n === 0;
+    if (onCol && this.ownsParcelAt(c - 1, r)) return true;
+    if (onRow && this.ownsParcelAt(c, r - 1)) return true;
+    return onCol && onRow && this.ownsParcelAt(c - 1, r - 1);
+  }
+
+  /** Whether every parcel around a vertex is the scene's (it touches no outer border). */
+  vertexInside(col: number, row: number): boolean {
+    const n = this.cellsPerParcel;
+    const c = Math.floor(col / n);
+    const r = Math.floor(row / n);
+    if (!this.ownsParcelAt(c, r)) return false;
+    const onCol = col % n === 0;
+    const onRow = row % n === 0;
+    if (onCol && !this.ownsParcelAt(c - 1, r)) return false;
+    if (onRow && !this.ownsParcelAt(c, r - 1)) return false;
+    return !(onCol && onRow && !this.ownsParcelAt(c - 1, r - 1));
   }
 
   index(col: number, row: number): number {
@@ -332,11 +378,7 @@ export class TerrainField {
     const distance = new Float32Array(columns * rows).fill(Number.POSITIVE_INFINITY);
     for (let row = 0; row < rows; row++) {
       for (let col = 0; col < columns; col++) {
-        const touching = this.parcelsOfVertex(col, row);
-        const expected =
-          (col % this.cellsPerParcel === 0 ? 2 : 1) * (row % this.cellsPerParcel === 0 ? 2 : 1);
-        const allOwned = touching.length === expected && touching.every(p => this.isOwned(p));
-        if (!allOwned) distance[this.index(col, row)] = 0;
+        if (!this.vertexInside(col, row)) distance[this.index(col, row)] = 0;
       }
     }
     // Two-pass chamfer distance transform, in cells (orthogonal 1, diagonal √2).
@@ -371,8 +413,7 @@ export class TerrainField {
     if (!lock) {
       for (let row = 0; row < rows; row++) {
         for (let col = 0; col < columns; col++) {
-          const inside = this.parcelsOfVertex(col, row).some(p => this.isOwned(p));
-          weights[this.index(col, row)] = inside ? 1 : 0;
+          weights[this.index(col, row)] = this.ownsVertex(col, row) ? 1 : 0;
         }
       }
       return weights;

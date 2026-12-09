@@ -284,9 +284,8 @@ function cellsWithin(
       const x = field.xOf(col) + cellSize / 2;
       const z = field.zOf(row) + cellSize / 2;
       if (Math.hypot(x - center.x, z - center.z) > radius) continue;
-      const parcel = field.parcelOfCell(col, row);
-      if (!field.isOwned(parcel)) continue;
-      visit(field.cellIndex(col, row), parcel, col, row);
+      if (!field.ownsCell(col, row)) continue;
+      visit(field.cellIndex(col, row), field.parcelOfCell(col, row), col, row);
     }
   }
 }
@@ -394,7 +393,7 @@ export function applyTint(
   for (let row = rowMin; row <= rowMax; row++) {
     for (let col = colMin; col <= colMax; col++) {
       const i = field.index(col, row);
-      if (!field.parcelsOfVertex(col, row).some(p => field.isOwned(p))) continue;
+      if (!field.ownsVertex(col, row)) continue;
       const w =
         falloffWeight(
           brush.falloff,

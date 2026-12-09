@@ -113,8 +113,16 @@ export function buildChunkGeometry(
   field: TerrainField,
   parcel: Coords,
   options: ChunkOptions,
+  cache: GeometryCache = new Map(),
 ): ChunkGeometry {
-  const paint = paintWindow(field, parcel, options);
+  const memo = <T>(key: string, p: Coords, make: () => T): T => {
+    const k = `${key}:${p.x},${p.y}`;
+    if (!cache.has(k)) cache.set(k, make());
+    return cache.get(k) as T;
+  };
+  const paintOf = (p: Coords) => memo('paint', p, () => paintWindow(field, p, options, holesOf));
+  const holesOf = (p: Coords) => memo('holes', p, () => holeVertices(field, p));
+  const paint = paintOf(parcel);
 
   const tolerance = DETAIL_TOLERANCE[options.detail];
   const groundTriangles = seamlessTriangles(
@@ -122,13 +130,19 @@ export function buildChunkGeometry(
     parcel,
     tolerance,
     1,
-    p => paintWindow(field, p, options).forcedVertex,
+    p => paintOf(p).forcedVertex,
+    (p, make) => memo(`ground${tolerance}`, p, make),
   );
-  const nearHoles = holeVertices(field, parcel).includes(1);
+  const nearHoles = holesOf(parcel).includes(1);
   // Near a hole the collider follows the cut outline, which needs its finest cells there.
   const colliderSpan = nearHoles ? 1 : Math.max(1, Math.round(COLLIDER_MIN_SPAN / field.cellSize));
-  const colliderTriangles = seamlessTriangles(field, parcel, COLLIDER_TOLERANCE, colliderSpan, p =>
-    holeVertices(field, p),
+  const colliderTriangles = seamlessTriangles(
+    field,
+    parcel,
+    COLLIDER_TOLERANCE,
+    colliderSpan,
+    holesOf,
+    (p, make) => memo(`collider${colliderSpan}`, p, make),
   );
 
   let { ground, parts } = paintedGround(field, parcel, groundTriangles, paint, options);
@@ -169,6 +183,13 @@ export function buildChunkGeometry(
   return { ground, parts, collider };
 }
 
+/**
+ * Work `buildChunkGeometry` shares between parcels: each parcel's paint borders, hole
+ * vertices and simplified triangles, which its neighbours read for their seams. Pass one
+ * cache to the parcels of one bake, over one unchanged field and the same options.
+ */
+export type GeometryCache = Map<string, unknown>;
+
 /** Triangles a chunk draws; the collider isn't drawn. */
 export function visibleTriangles(geometry: ChunkGeometry): number {
   return geometry.ground.indices.length / 3;
@@ -202,17 +223,19 @@ function seamlessTriangles(
   tolerance: number,
   minSpan: number,
   forcedOf: ((parcel: Coords) => Uint8Array) | undefined,
+  memo: (parcel: Coords, make: () => Uint32Array) => Uint32Array = (_p, make) => make(),
 ): Uint32Array {
   const side = field.verticesPerParcel;
-  const own = (p: Coords) => {
-    const base = forcedOf ? forcedOf(p) : null;
-    return rtinTriangles(
-      rtinErrors(parcelHeights(field, p), side, base ? i => base[i] === 1 : undefined),
-      side,
-      tolerance,
-      minSpan,
-    );
-  };
+  const own = (p: Coords) =>
+    memo(p, () => {
+      const base = forcedOf ? forcedOf(p) : null;
+      return rtinTriangles(
+        rtinErrors(parcelHeights(field, p), side, base ? i => base[i] === 1 : undefined),
+        side,
+        tolerance,
+        minSpan,
+      );
+    });
   const alone = own(parcel);
   const mine = edgeVertices(alone, side);
   const seam = new Set<number>();
@@ -243,7 +266,7 @@ const isHole = (field: TerrainField, col: number, row: number) =>
   row >= 0 &&
   col < field.cellColumns &&
   row < field.cellRows &&
-  field.isOwned(field.parcelOfCell(col, row)) &&
+  field.ownsCell(col, row) &&
   (field.flags[field.cellIndex(col, row)] & CELL_HOLE) !== 0;
 
 /**
@@ -256,13 +279,31 @@ function holeVertices(field: TerrainField, parcel: Coords): Uint8Array {
   const cells = field.cellsPerParcel;
   const { col: col0, row: row0 } = field.parcelOrigin(parcel);
   const forced = new Uint8Array(side * side);
+  // The holes of the parcel's cells and the ring around them, read once.
+  const wide = cells + 2;
+  const hole = new Uint8Array(wide * wide);
+  let any = false;
+  for (let j = 0; j < wide; j++) {
+    for (let i = 0; i < wide; i++) {
+      if (!isHole(field, col0 + i - 1, row0 + j - 1)) continue;
+      hole[j * wide + i] = 1;
+      any = true;
+    }
+  }
+  if (!any) return forced;
   for (let j = 0; j < cells; j++) {
     for (let i = 0; i < cells; i++) {
-      let near = false;
-      for (let dj = -1; dj <= 1 && !near; dj++) {
-        for (let di = -1; di <= 1 && !near; di++)
-          near = isHole(field, col0 + i + di, row0 + j + dj);
-      }
+      const at = (j + 1) * wide + i + 1;
+      const near =
+        hole[at - wide - 1] |
+        hole[at - wide] |
+        hole[at - wide + 1] |
+        hole[at - 1] |
+        hole[at] |
+        hole[at + 1] |
+        hole[at + wide - 1] |
+        hole[at + wide] |
+        hole[at + wide + 1];
       if (!near) continue;
       forced[j * side + i] = 1;
       forced[j * side + i + 1] = 1;
@@ -272,6 +313,18 @@ function holeVertices(field: TerrainField, parcel: Coords): Uint8Array {
   }
   return forced;
 }
+
+/** A cell's eight neighbours. */
+const AROUND = [
+  [-1, 0],
+  [1, 0],
+  [0, -1],
+  [0, 1],
+  [-1, -1],
+  [1, -1],
+  [-1, 1],
+  [1, 1],
+] as const;
 
 /** The paint around a parcel: each cell's layer, the borders and which vertices stay. */
 type PaintWindow = {
@@ -293,18 +346,39 @@ type PaintWindow = {
  * layer's distance from each vertex. A border wanders up to its layers' widths, so cells
  * that close to another layer keep their vertices.
  */
-function paintWindow(field: TerrainField, parcel: Coords, options: ChunkOptions): PaintWindow {
+function paintWindow(
+  field: TerrainField,
+  parcel: Coords,
+  options: ChunkOptions,
+  holesOf: (parcel: Coords) => Uint8Array = p => holeVertices(field, p),
+): PaintWindow {
   const { layerEdges } = options;
   const side = field.verticesPerParcel;
   const cells = field.cellsPerParcel;
   const { col: col0, row: row0 } = field.parcelOrigin(parcel);
   const layerCount = layerEdges.length;
-  const layerAt = (col: number, row: number) => {
-    if (col < 0 || row < 0 || col >= field.cellColumns || row >= field.cellRows) return -1;
-    if (!field.isOwned(field.parcelOfCell(col, row))) return -1;
-    const painted = field.paint[field.cellIndex(col, row)];
-    return painted < layerCount ? painted : 0;
-  };
+  const widest = Math.max(0, ...layerEdges);
+  const reach = Math.ceil(widest / field.cellSize) + 1;
+  // Every cell's layer over the window the borders read, once: -1 off the scene.
+  const margin = reach + 1;
+  const wide = cells + 2 * margin;
+  const layers = new Int16Array(wide * wide);
+  for (let j = 0; j < wide; j++) {
+    const row = row0 + j - margin;
+    for (let i = 0; i < wide; i++) {
+      const col = col0 + i - margin;
+      let layer = -1;
+      if (col >= 0 && row >= 0 && col < field.cellColumns && row < field.cellRows) {
+        if (field.ownsCell(col, row)) {
+          const painted = field.paint[field.cellIndex(col, row)];
+          layer = painted < layerCount ? painted : 0;
+        }
+      }
+      layers[j * wide + i] = layer;
+    }
+  }
+  const layerAt = (col: number, row: number) =>
+    layers[(row - row0 + margin) * wide + (col - col0 + margin)];
 
   const layerOf = new Uint8Array(cells * cells);
   for (let j = 0; j < cells; j++) {
@@ -312,8 +386,6 @@ function paintWindow(field: TerrainField, parcel: Coords, options: ChunkOptions)
   }
 
   // Each layer's distance from a vertex, over a window wide enough for the widest border.
-  const widest = Math.max(0, ...layerEdges);
-  const reach = Math.ceil(widest / field.cellSize) + 1;
   const span = side + 2 * reach;
   const distances: Array<Float32Array | null> = new Array(layerCount).fill(null);
   const present = new Set<number>();
@@ -363,19 +435,14 @@ function paintWindow(field: TerrainField, parcel: Coords, options: ChunkOptions)
     for (let i = 0; i < cells; i++) {
       const own = layerOf[j * cells + i];
       // A paint border keeps its vertices, so a cell's layer never spills into the next.
-      const around = [
-        layerAt(col0 + i - 1, row0 + j),
-        layerAt(col0 + i + 1, row0 + j),
-        layerAt(col0 + i, row0 + j - 1),
-        layerAt(col0 + i, row0 + j + 1),
-        layerAt(col0 + i - 1, row0 + j - 1),
-        layerAt(col0 + i + 1, row0 + j - 1),
-        layerAt(col0 + i - 1, row0 + j + 1),
-        layerAt(col0 + i + 1, row0 + j + 1),
-      ];
-      const others = around.filter(layer => layer >= 0 && layer !== own);
-      if (others.length > 0) {
-        force(i, j, Math.min(...others.map(layer => Math.max(layerEdges[layer], layerEdges[own]))));
+      let border = Number.POSITIVE_INFINITY;
+      for (const [di, dj] of AROUND) {
+        const layer = layerAt(col0 + i + di, row0 + j + dj);
+        if (layer < 0 || layer === own) continue;
+        border = Math.min(border, Math.max(layerEdges[layer], layerEdges[own]));
+      }
+      if (border < Number.POSITIVE_INFINITY) {
+        force(i, j, border);
         continue;
       }
       // Within reach of a wandering border.
@@ -398,7 +465,7 @@ function paintWindow(field: TerrainField, parcel: Coords, options: ChunkOptions)
   }
 
   // Hole borders, tint changes and, with colour variation, a lattice its patches show on.
-  const holes = holeVertices(field, parcel);
+  const holes = holesOf(parcel);
   const hole = new Uint8Array(cells * cells);
   for (let j = 0; j < cells; j++) {
     for (let i = 0; i < cells; i++) if (isHole(field, col0 + i, row0 + j)) hole[j * cells + i] = 1;
