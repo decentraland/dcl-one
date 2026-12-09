@@ -306,10 +306,7 @@ impl Settings {
             satellite_allow_private: false,
             satellite_source_budget_bytes: satellite::DEFAULT_SOURCE_BUDGET_BYTES,
             satellite_output_entries: satellite::DEFAULT_OUTPUT_ENTRIES,
-            world_manifest_upstream: value_or(
-                &config.explore.world_manifest_upstream_url,
-                String::new(),
-            ),
+            world_manifest_upstream: config.explore.world_manifest_upstream().to_string(),
             world_manifest_interval: Duration::from_secs(
                 config.explore.world_manifest_mirror_interval_secs.max(60),
             ),

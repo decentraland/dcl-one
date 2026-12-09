@@ -792,6 +792,9 @@ fn a_world_manifest_copy_without_the_explorer_mirrors_is_warned_about() {
         &[db, (ENV, "journey")][..],
         &[db, url, on][..],
         &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", " ")][..],
+        // The route reads a bare `/` as no copy and serves the computed manifest.
+        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", "/")][..],
+        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", " / ")][..],
     ] {
         assert_eq!(run(pairs), None, "{pairs:?}");
     }

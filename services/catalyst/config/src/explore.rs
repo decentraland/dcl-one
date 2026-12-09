@@ -234,7 +234,8 @@ pub struct ExploreConfig {
     /// The genesis manifest served at `/world-manifest.json`, mirrored with
     /// the explorer mirrors (the old worldManifestMirror; the mirror
     /// posture's); empty runs no manifest mirror, and the node serves the
-    /// manifest it computes from its own active scenes instead.
+    /// manifest it computes from its own active scenes instead. Read through
+    /// [`ExploreConfig::world_manifest_upstream`].
     #[arg(long, env = "WORLD_MANIFEST_UPSTREAM_URL", default_value = "")]
     pub world_manifest_upstream_url: String,
 
@@ -282,6 +283,17 @@ pub struct ExploreConfig {
     /// The realm document's `bff.publicUrl`.
     #[arg(long, env = "BFF_URL", default_value = "/bff")]
     pub bff_url: String,
+}
+
+impl ExploreConfig {
+    /// `WORLD_MANIFEST_UPSTREAM_URL` trimmed and without trailing slashes,
+    /// so a blank or a bare `/` names no copy. The route's copy mode and the
+    /// startup warning both read this one value, so they cannot disagree.
+    pub fn world_manifest_upstream(&self) -> &str {
+        self.world_manifest_upstream_url
+            .trim()
+            .trim_end_matches('/')
+    }
 }
 
 /// The imposter store and its bakes.

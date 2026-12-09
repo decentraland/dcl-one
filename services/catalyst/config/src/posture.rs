@@ -1112,7 +1112,7 @@ const UNMIRRORED_WORLD_MANIFEST: &str = "WORLD_MANIFEST_UPSTREAM_URL is set but 
 /// world manifest ADR records), so that combination is warned about at
 /// startup.
 pub fn unmirrored_world_manifest(config: &Config) -> Option<&'static str> {
-    (!config.explore.world_manifest_upstream_url.trim().is_empty()
+    (!config.explore.world_manifest_upstream().is_empty()
         && !config.explore.explorer_mirrors_enabled)
         .then_some(UNMIRRORED_WORLD_MANIFEST)
 }
