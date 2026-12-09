@@ -1266,6 +1266,9 @@ export interface WorldPasswordRequestMessage {
   world: string
   /** Why the previous answer was refused; absent on the first ask. */
   error?: string
+  /** A world entered from a link at startup, held until entered: there is nowhere to go back to,
+   *  so other destinations are offered rather than Cancel. */
+  link?: boolean
 }
 
 /** A realm change's refusal for a known platform ban (the engine's `common::platform_ban::REALM_CHANGE_BANNED`). */
@@ -1303,6 +1306,20 @@ export interface SceneBanMessage {
 /** The engine no longer needs the password prompt answered (its realm change is over). */
 export interface WorldPasswordWithdrawnMessage {
   kind: 'worldPasswordWithdrawn'
+}
+
+/** The latest realm change into a world was refused (scene → page): a link's world that refused
+ *  the player leaves them with nowhere to stay, so the HUD offers somewhere else to go. */
+export interface WorldAccessDeniedMessage {
+  kind: 'worldAccessDenied'
+  /** The world's name, e.g. 'my-world.dcl.eth'. */
+  world: string
+  /** The refusal, in words for the player. */
+  reason: string
+  /** Refused by the world's allow-list: an invitation is missing. */
+  inviteOnly: boolean
+  /** A world entered from a link at startup, as for WorldPasswordRequestMessage.link. */
+  link: boolean
 }
 
 /** The player's answer to the world password prompt (page → scene → SystemApi): the password, or
@@ -3018,6 +3035,7 @@ export type SceneToPage =
   | PermissionRulesMessage
   | WorldPasswordRequestMessage
   | WorldPasswordWithdrawnMessage
+  | WorldAccessDeniedMessage
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
   | PlatformBanMessage

@@ -13,4 +13,9 @@ world: string,
  * Why the previous answer was refused (a wrong password, too many attempts), to show with
  * the prompt; absent on the first ask
  */
-error: string | null, };
+error: string | null, 
+/**
+ * A world entered from a link at startup: there is nowhere to go back to, so other
+ * destinations are offered rather than Cancel
+ */
+link: boolean, };

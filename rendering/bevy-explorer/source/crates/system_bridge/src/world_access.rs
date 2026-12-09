@@ -1,13 +1,13 @@
 //! Relays the engine's world password prompt (`ipfs::world_access`) to the HUD as a stream and
-//! the HUD's answer back.
+//! the HUD's answer back, and a refused world entry so the HUD can offer somewhere else to go.
 
 use std::fmt;
 
 use bevy::prelude::*;
 use common::rpc::RpcStreamSender;
-use common::structs::{WorldPasswordPrompt, WorldPasswordPrompter};
+use common::structs::{WorldEntryRefused, WorldPasswordPrompt, WorldPasswordPrompter};
 use serde::{Deserialize, Serialize};
-use system_api_types::{WorldAccessEvent, WorldPasswordRequest};
+use system_api_types::{WorldAccessEvent, WorldEntryDenial, WorldPasswordRequest};
 use tokio::sync::mpsc;
 
 use crate::SystemApi;
@@ -33,6 +33,7 @@ pub struct WorldPasswordPrompts {
 
 pub fn install_prompter(app: &mut App) {
     let (sender, incoming) = mpsc::unbounded_channel();
+    app.add_event::<WorldEntryRefused>();
     app.insert_resource(WorldPasswordPrompter(sender));
     app.insert_resource(WorldPasswordPrompts {
         incoming,
@@ -45,12 +46,14 @@ fn request(prompt: &WorldPasswordPrompt) -> WorldAccessEvent {
     WorldAccessEvent::PasswordRequest(WorldPasswordRequest {
         world: prompt.world.clone(),
         error: prompt.error.clone(),
+        link: prompt.link,
     })
 }
 
 pub fn handle_world_access(
     mut prompts: ResMut<WorldPasswordPrompts>,
     mut events: EventReader<SystemApi>,
+    mut refused: EventReader<WorldEntryRefused>,
 ) {
     let prompts = &mut *prompts;
     for ev in events.read() {
@@ -100,5 +103,55 @@ pub fn handle_world_access(
             let _ = stream.send(request(&prompt));
         }
         prompts.pending = Some(prompt);
+    }
+
+    for refusal in refused.read() {
+        let denial = WorldAccessEvent::Denied(WorldEntryDenial {
+            world: refusal.world.clone(),
+            reason: refusal.reason.clone(),
+            invite_only: refusal.invite_only,
+            link: refusal.link,
+        });
+        for stream in &prompts.streams {
+            let _ = stream.send(denial.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_world_entry_reaches_every_stream_as_a_denial() {
+        let mut app = App::new();
+        app.add_event::<SystemApi>()
+            .add_systems(Update, handle_world_access);
+        install_prompter(&mut app);
+        let (stream, mut received) = RpcStreamSender::channel();
+        app.world_mut()
+            .send_event(SystemApi::GetWorldAccessStream(stream));
+        app.update();
+        app.world_mut().send_event(WorldEntryRefused {
+            world: "club.dcl.eth".to_owned(),
+            reason: "you are not on this world's access list".to_owned(),
+            invite_only: true,
+            link: true,
+        });
+        app.update();
+        match received.try_recv() {
+            Ok(WorldAccessEvent::Denied(denial)) => assert_eq!(
+                denial,
+                WorldEntryDenial {
+                    world: "club.dcl.eth".to_owned(),
+                    reason: "you are not on this world's access list".to_owned(),
+                    invite_only: true,
+                    link: true,
+                }
+            ),
+            other => panic!("expected a denial, got {other:?}"),
+        }
+        app.update();
+        assert!(received.try_recv().is_err(), "reported once");
     }
 }

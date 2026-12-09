@@ -245,6 +245,7 @@ pub(super) async fn check_world_access(
     known_secret: Option<String>,
     client: &reqwest::Client,
     prompter: Option<&WorldPasswordPrompter>,
+    link: bool,
     superseded: &mut Superseded,
 ) -> Result<Option<String>, RealmChangeError> {
     match world_entry(world, wallet, client)
@@ -252,7 +253,7 @@ pub(super) async fn check_world_access(
         .map_err(RealmChangeError::Load)?
     {
         WorldEntry::Open | WorldEntry::Listed => Ok(None),
-        WorldEntry::NotListed => Err(RealmChangeError::Refused(
+        WorldEntry::NotListed => Err(RealmChangeError::NotInvited(
             "you are not on this world's access list".to_owned(),
         )),
         WorldEntry::Password => {
@@ -275,6 +276,7 @@ pub(super) async fn check_world_access(
                 let prompt = WorldPasswordPrompt {
                     world: world.to_owned(),
                     error: error.take(),
+                    link,
                     answer,
                 };
                 let password = match prompter.0.send(prompt) {

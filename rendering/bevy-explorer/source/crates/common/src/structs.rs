@@ -3564,6 +3564,9 @@ pub struct WorldPasswordPrompt {
     pub world: String,
     /// Why the previous answer was refused; `None` on the first ask
     pub error: Option<String>,
+    /// For a world entered from a link at startup, held until entered: the player has nowhere to
+    /// go back to, so the HUD offers other destinations rather than Cancel.
+    pub link: bool,
     pub answer: tokio::sync::oneshot::Sender<Option<String>>,
 }
 
@@ -3571,6 +3574,20 @@ pub struct WorldPasswordPrompt {
 /// it a password-protected world can't be entered.
 #[derive(Resource, Clone)]
 pub struct WorldPasswordPrompter(pub tokio::sync::mpsc::UnboundedSender<WorldPasswordPrompt>);
+
+/// The latest realm change into a world was refused (see `ipfs::world_access`), for the HUD to
+/// offer somewhere else to go when the player has nowhere to stay: a link's world. A change that a
+/// later one superseded is not reported.
+#[derive(Event, Clone, Debug, PartialEq, Eq)]
+pub struct WorldEntryRefused {
+    pub world: String,
+    pub reason: String,
+    /// Refused by the world's allow-list, rather than a failed check or a password given up.
+    pub invite_only: bool,
+    /// For a world entered from a link at startup, held until entered: the player has nowhere to
+    /// go back to, so the HUD offers other destinations rather than Cancel.
+    pub link: bool,
+}
 
 #[cfg(test)]
 mod tests {
