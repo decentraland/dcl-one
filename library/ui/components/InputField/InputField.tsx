@@ -127,7 +127,8 @@ export function InputField({
       <div className={styles.fieldRow}>
         <div
           className={surface === 'web' ? `${styles.field} ${styles.webField}` : styles.field}
-          data-invalid={!!errorId || undefined}
+          // A caller that shows its own message marks the field invalid with aria-invalid: same ring.
+          data-invalid={!!errorId || isAriaInvalid(nativeInput['aria-invalid']) || undefined}
         >
           {hasRenderableContent(leadingIcon) ? (
             <span className={styles.icon} aria-hidden="true">
@@ -171,6 +172,10 @@ export function InputField({
       </div>
     </FieldChrome>
   )
+}
+
+function isAriaInvalid(value: InputHTMLAttributes<HTMLInputElement>['aria-invalid']): boolean {
+  return value === true || value === 'true' || value === 'grammar' || value === 'spelling'
 }
 
 type FieldMessages = { description?: string; error?: string; counter?: string; hint?: string }

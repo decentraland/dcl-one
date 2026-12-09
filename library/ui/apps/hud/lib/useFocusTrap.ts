@@ -13,7 +13,8 @@ function tabbable(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0 && el.closest('[inert]') == null)
 }
 
-/** While `active`, trap focus inside `ref`: focus it on activate, cycle Tab/Shift+Tab within it, and
+/** While `active`, trap focus inside `ref`: focus it on activate (or the control inside it marked
+ *  `data-autofocus`: React's autoFocus runs before this and would be overridden), cycle Tab/Shift+Tab within it, and
  *  restore focus to the previously-focused element on deactivate. No-op while `ref` is unmounted.
  *  Only focus on the element or inside it is cycled: an upper dialog (a popup over it) keeps its own. */
 export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean): void {
@@ -21,7 +22,7 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
     const root = ref.current
     if (!active || !root) return
     const prev = document.activeElement
-    root.focus()
+    ;(root.querySelector<HTMLElement>('[data-autofocus]') ?? root).focus()
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Tab') return
       const at = document.activeElement

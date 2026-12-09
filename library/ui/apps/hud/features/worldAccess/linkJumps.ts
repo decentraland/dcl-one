@@ -3,9 +3,9 @@
 
 export type LinkJump = 'lobby' | 'genesis'
 
-/** The order the jumps are offered in: the first is the password prompt's second action and the
- *  refusal's only one, the next the password prompt's third. Pending Design's confirmation. */
-export const LINK_JUMP_ORDER: readonly LinkJump[] = ['lobby', 'genesis']
+/** The order the jumps are offered in, left to right, as Design draws them: under the password
+ *  prompt's Continue, and as the refusal's actions (its last one the main action). */
+export const LINK_JUMP_ORDER: readonly LinkJump[] = ['genesis', 'lobby']
 
 export const LINK_JUMP_LABEL: Record<LinkJump, string> = {
   lobby: 'Jump to Lobby',

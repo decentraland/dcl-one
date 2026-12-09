@@ -57,8 +57,8 @@ describe('world access domain', () => {
     await enterAsGuest(h)
     h.driver.emit(REQ)
     act(() => h.session().worldPassword.resolve('wrong'))
-    h.driver.emit({ ...REQ, error: 'Incorrect password' })
-    expect(h.session().worldPassword.pending).toEqual({ ...REQ, error: 'Incorrect password', ask: 1 })
+    h.driver.emit({ ...REQ, error: 'Incorrect password. Please try again.' })
+    expect(h.session().worldPassword.pending).toEqual({ ...REQ, error: 'Incorrect password. Please try again.', ask: 1 })
     // a fresh ask is a new one
     h.driver.emit(REQ)
     expect(h.session().worldPassword.pending).toEqual({ ...REQ, ask: 2 })
@@ -101,7 +101,7 @@ describe('world access domain', () => {
     act(() => h.session().worldPassword.resolve(null))
     expect(h.session().worldPassword.pending).toBeNull()
     expect(h.driver.last('worldPasswordResolve')).toEqual({ kind: 'worldPasswordResolve', password: 'wrong' })
-    h.driver.emit({ ...REQ, error: 'Incorrect password' })
+    h.driver.emit({ ...REQ, error: 'Incorrect password. Please try again.' })
     expect(h.session().worldPassword.pending).toBeNull()
     expect(h.driver.last('worldPasswordResolve')).toEqual({ kind: 'worldPasswordResolve', password: null })
     // another world's prompt is shown
@@ -120,8 +120,8 @@ describe('world access domain', () => {
     const h = renderSession()
     await enterAsGuest(h)
     h.driver.emit(REQ)
-    h.driver.emit({ ...REQ, error: 'Incorrect password' })
-    expect(h.session().worldPassword.pending).toMatchObject({ error: 'Incorrect password' })
+    h.driver.emit({ ...REQ, error: 'Incorrect password. Please try again.' })
+    expect(h.session().worldPassword.pending).toMatchObject({ error: 'Incorrect password. Please try again.' })
   })
 
   it('a prompt for a newer travel replaces the unanswered one', async () => {
@@ -251,7 +251,7 @@ describe('openWorldPasswordDialog', () => {
     resetPopups()
     render(<PopupHost />)
     const resolve = vi.fn()
-    act(() => void openWorldPasswordDialog(LINK_REQ, resolve, ['lobby', 'genesis'], vi.fn()))
+    act(() => void openWorldPasswordDialog(LINK_REQ, resolve, ['genesis', 'lobby'], vi.fn()))
     act(() => closeTopPopup())
     await userEvent.click(screen.getByRole('dialog', { name: 'World password' }).parentElement!)
     expect(screen.getByRole('dialog', { name: 'World password' })).toBeInTheDocument()
@@ -266,23 +266,23 @@ describe('openWorldPasswordDialog', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
     act(() => void openWorldDeniedDialog(DENIED, ['genesis'], vi.fn()))
     act(() => closeTopPopup())
-    expect(screen.getByRole('alertdialog', { name: 'World access denied' })).toBeInTheDocument()
+    expect(screen.getByRole('alertdialog', { name: 'You need an invitation to access this world.' })).toBeInTheDocument()
     act(() => resetPopups())
   })
 })
 
 // A wrong password keeps the card: the reason shows on the field, and Enter waits for an edit.
 describe('a wrong password', () => {
-  const WRONG = 'Incorrect password'
+  const WRONG = 'Incorrect password. Please try again.'
   const open = (request: WorldPasswordRequestMessage, resolve = vi.fn()) => {
     resetPopups()
     render(<PopupHost />)
     let card!: ReturnType<typeof openWorldPasswordDialog>
-    act(() => void (card = openWorldPasswordDialog(request, resolve, request.link === true ? ['lobby', 'genesis'] : [], vi.fn())))
+    act(() => void (card = openWorldPasswordDialog(request, resolve, request.link === true ? ['genesis', 'lobby'] : [], vi.fn())))
     return { card, resolve }
   }
   const field = (): HTMLElement => screen.getByLabelText('Password')
-  const enter = (): HTMLElement => screen.getByRole('button', { name: 'Enter' })
+  const enter = (): HTMLElement => screen.getByRole('button', { name: 'Continue' })
   // the engine checks the answer, then re-asks with the reason
   const refuse = (card: ReturnType<typeof openWorldPasswordDialog>, request: WorldPasswordRequestMessage): void => {
     act(() => card.update({ ...request, checking: true }))
@@ -292,7 +292,7 @@ describe('a wrong password', () => {
   it.each([
     ['an explorer travel', REQ],
     ['a link', LINK_REQ]
-  ])('on %s keeps the same card, shows the reason on the field and disables Enter', async (_, request) => {
+  ])('on %s keeps the same card, shows the reason on the field and disables Continue', async (_, request) => {
     const { card, resolve } = open(request)
     const dialog = screen.getByRole('dialog', { name: 'World password' })
     await userEvent.type(field(), 'wrong{Enter}')
@@ -314,7 +314,7 @@ describe('a wrong password', () => {
     act(() => resetPopups())
   })
 
-  it('keeps Enter off while the value is unchanged, and an edit clears the reason and turns it on', async () => {
+  it('keeps Continue off while the value is unchanged, and an edit clears the reason and turns it on', async () => {
     const { card, resolve } = open(REQ)
     await userEvent.type(field(), 'wrong{Enter}')
     refuse(card, REQ)
@@ -333,7 +333,7 @@ describe('a wrong password', () => {
     act(() => resetPopups())
   })
 
-  it('an emptied field clears the reason and keeps Enter off', async () => {
+  it('an emptied field clears the reason and keeps Continue off', async () => {
     const { card } = open(REQ)
     await userEvent.type(field(), 'wrong{Enter}')
     refuse(card, REQ)
@@ -383,7 +383,7 @@ describe('a wrong password', () => {
     act(() => closeTopPopup())
     expect(screen.getByRole('dialog', { name: 'World password' })).toBeInTheDocument()
     expect(resolve).toHaveBeenCalledOnce()
-    expect(screen.getAllByRole('button', { name: /^Jump to/ }).map((b) => b.textContent)).toEqual(['Jump to Lobby', 'Jump to Genesis Plaza'])
+    expect(screen.getAllByRole('button', { name: /^Jump to/ }).map((b) => b.textContent)).toEqual(['Jump to Genesis Plaza', 'Jump to Lobby'])
     expect(screen.getByRole('button', { name: 'Jump to Lobby' })).toBeEnabled()
     act(() => resetPopups())
   })
@@ -406,7 +406,7 @@ describe('useWorldPasswordCard', () => {
     resetPopups()
     render(<PopupHost />)
     const resolve = vi.fn()
-    const { rerender, unmount } = renderHook(({ prompt }: { prompt: WorldPasswordPrompt | null }) => useWorldPasswordCard(prompt, resolve, ['lobby', 'genesis'], vi.fn()), {
+    const { rerender, unmount } = renderHook(({ prompt }: { prompt: WorldPasswordPrompt | null }) => useWorldPasswordCard(prompt, resolve, ['genesis', 'lobby'], vi.fn()), {
       initialProps: { prompt: { ...LINK_REQ, ask: 1 } as WorldPasswordPrompt | null }
     })
     const card = screen.getByRole('dialog', { name: 'World password' })
@@ -414,10 +414,10 @@ describe('useWorldPasswordCard', () => {
     await userEvent.type(input, 'wrong{Enter}')
     expect(resolve).toHaveBeenCalledWith('wrong')
     rerender({ prompt: { ...LINK_REQ, ask: 1, checking: true } })
-    rerender({ prompt: { ...LINK_REQ, ask: 1, error: 'Incorrect password' } })
+    rerender({ prompt: { ...LINK_REQ, ask: 1, error: 'Incorrect password. Please try again.' } })
     expect(screen.getByRole('dialog', { name: 'World password' })).toBe(card)
     expect(screen.getByLabelText('Password')).toBe(input)
-    expect(screen.getByRole('alert')).toHaveTextContent('Incorrect password')
+    expect(screen.getByRole('alert')).toHaveTextContent('Incorrect password. Please try again.')
     // a jump, then a fresh ask of the same world: a fresh card, its actions live again
     await userEvent.click(screen.getByRole('button', { name: 'Jump to Genesis Plaza' }))
     expect(screen.getByRole('button', { name: 'Jump to Lobby' })).toBeDisabled()
@@ -467,70 +467,115 @@ describe('world access exit', () => {
 })
 
 describe('link jumps', () => {
-  it('offer the Lobby first, then Genesis Plaza, and the desktop engine only Genesis Plaza', () => {
-    expect(LINK_JUMP_ORDER).toEqual(['lobby', 'genesis'])
-    expect(linkJumps(false)).toEqual(['lobby', 'genesis'])
+  it('offer Genesis Plaza first, then the Lobby, and the desktop engine only Genesis Plaza', () => {
+    expect(LINK_JUMP_ORDER).toEqual(['genesis', 'lobby'])
+    expect(linkJumps(false)).toEqual(['genesis', 'lobby'])
     expect(linkJumps(true)).toEqual(['genesis'])
   })
 })
 
 describe('WorldPasswordDialog', () => {
-  it('names the world and shows the refusal reason', () => {
-    render(<WorldPasswordDialog request={{ ...REQ, error: 'Incorrect password' }} onResolve={vi.fn()} />)
-    expect(screen.getByText('secret-garden.dcl.eth')).toBeInTheDocument()
-    expect(screen.getByRole('alert')).toHaveTextContent('Incorrect password')
+  // Design's World access modal: the buttons a player can press, in order, the reveal aside
+  const actions = (): string[] =>
+    screen
+      .getAllByRole('button')
+      .map((b) => b.textContent ?? '')
+      .filter((name) => name !== '')
+
+  it('names the world, titles the field and shows the refusal reason', () => {
+    render(<WorldPasswordDialog request={{ ...REQ, error: 'Incorrect password. Please try again.' }} onResolve={vi.fn()} />)
+    expect(screen.getByRole('heading', { name: 'secret-garden.dcl.eth is password-protected.' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Password')).toHaveAttribute('placeholder', 'Enter your password')
+    expect(screen.getByText('Password', { selector: 'span' })).toBeVisible()
+    expect(screen.getByRole('alert')).toHaveTextContent('Incorrect password. Please try again.')
+    expect(screen.getByLabelText('Password').parentElement).toHaveAttribute('data-invalid', 'true')
+  })
+
+  it('reveals the typed password on request', async () => {
+    render(<WorldPasswordDialog request={REQ} onResolve={vi.fn()} />)
+    await userEvent.type(screen.getByLabelText('Password'), 'hunter2')
+    await userEvent.click(screen.getByRole('button', { name: 'Show password' }))
+    expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'text')
   })
 
   it('Enter submits the typed password', async () => {
     const onResolve = vi.fn()
     render(<WorldPasswordDialog request={REQ} onResolve={onResolve} />)
-    expect(screen.getByRole('button', { name: 'Enter' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
     await userEvent.type(screen.getByLabelText('Password'), 'hunter2{Enter}')
     expect(onResolve).toHaveBeenCalledWith('hunter2')
   })
 
-  it('Cancel gives up, and an explorer travel offers no jumps', async () => {
+  it('Cancel gives up, beside Continue, and an explorer travel offers no jumps', async () => {
     const onResolve = vi.fn()
-    render(<WorldPasswordDialog request={REQ} onResolve={onResolve} jumps={['lobby', 'genesis']} onJump={vi.fn()} />)
-    expect(screen.queryByRole('button', { name: /^Jump to/ })).toBeNull()
+    render(<WorldPasswordDialog request={REQ} onResolve={onResolve} jumps={['genesis', 'lobby']} onJump={vi.fn()} />)
+    expect(actions()).toEqual(['Cancel', 'Continue'])
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onResolve).toHaveBeenCalledWith(null)
   })
 
-  it("a link's prompt offers its jumps in order instead of Cancel, and a jump disables the rest", async () => {
+  it("a link's prompt offers Continue, then its jumps in order instead of Cancel, and a jump disables the rest", async () => {
     const onResolve = vi.fn()
     const onJump = vi.fn()
-    render(<WorldPasswordDialog request={{ ...LINK_REQ, error: 'Incorrect password' }} onResolve={onResolve} jumps={['lobby', 'genesis']} onJump={onJump} />)
-    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
-    expect(screen.getAllByRole('button', { name: /^Jump to/ }).map((b) => b.textContent)).toEqual(['Jump to Lobby', 'Jump to Genesis Plaza'])
+    render(<WorldPasswordDialog request={{ ...LINK_REQ, error: 'Incorrect password. Please try again.' }} onResolve={onResolve} jumps={['genesis', 'lobby']} onJump={onJump} />)
+    expect(actions()).toEqual(['Continue', 'Jump to Genesis Plaza', 'Jump to Lobby'])
     await userEvent.type(screen.getByLabelText('Password'), 'wrong')
     await userEvent.click(screen.getByRole('button', { name: 'Jump to Genesis Plaza' }))
     expect(onJump).toHaveBeenCalledWith('genesis')
     expect(screen.getByRole('button', { name: 'Jump to Lobby' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Enter' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
     expect(onResolve).not.toHaveBeenCalled()
   })
 
+  it("a desktop link's prompt offers Genesis Plaza alone under Continue", () => {
+    render(<WorldPasswordDialog request={LINK_REQ} onResolve={vi.fn()} jumps={linkJumps(true)} onJump={vi.fn()} />)
+    expect(actions()).toEqual(['Continue', 'Jump to Genesis Plaza'])
+  })
+
   it("a link's prompt with the order swapped follows it", () => {
-    render(<WorldPasswordDialog request={LINK_REQ} onResolve={vi.fn()} jumps={['genesis', 'lobby']} onJump={vi.fn()} />)
-    expect(screen.getAllByRole('button', { name: /^Jump to/ }).map((b) => b.textContent)).toEqual(['Jump to Genesis Plaza', 'Jump to Lobby'])
+    render(<WorldPasswordDialog request={LINK_REQ} onResolve={vi.fn()} jumps={['lobby', 'genesis']} onJump={vi.fn()} />)
+    expect(screen.getAllByRole('button', { name: /^Jump to/ }).map((b) => b.textContent)).toEqual(['Jump to Lobby', 'Jump to Genesis Plaza'])
   })
 })
 
 describe('WorldDeniedDialog', () => {
-  it('an invite-only refusal offers one jump, the first of the order', async () => {
+  it('an invite-only refusal asks for an invitation and offers the jumps in order, the last the main one', async () => {
     const onJump = vi.fn()
-    render(<WorldDeniedDialog denial={DENIED} jump="lobby" onJump={onJump} />)
-    expect(screen.getByText('club.dcl.eth').parentElement).toHaveTextContent('club.dcl.eth is invite only')
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Jump to Lobby'])
+    render(<WorldDeniedDialog denial={DENIED} jumps={['genesis', 'lobby']} onJump={onJump} />)
+    expect(screen.getByRole('heading', { name: 'You need an invitation to access this world.' })).toBeInTheDocument()
+    const buttons = screen.getAllByRole('button')
+    expect(buttons.map((b) => [b.textContent, b.getAttribute('data-variant')])).toEqual([
+      ['Jump to Genesis Plaza', 'dark'],
+      ['Jump to Lobby', 'primary']
+    ])
     await userEvent.click(screen.getByRole('button', { name: 'Jump to Lobby' }))
     expect(onJump).toHaveBeenCalledWith('lobby')
     expect(screen.getByRole('button', { name: 'Jump to Lobby' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Jump to Genesis Plaza' })).toBeDisabled()
   })
 
-  it('a failed check says why', () => {
-    render(<WorldDeniedDialog denial={{ ...DENIED, inviteOnly: false, reason: "couldn't check who may enter" }} jump="genesis" onJump={vi.fn()} />)
-    expect(screen.getByText("couldn't check who may enter")).toBeInTheDocument()
+  it('on the desktop, offers Genesis Plaza alone as the main action', () => {
+    render(<WorldDeniedDialog denial={DENIED} jumps={linkJumps(true)} onJump={vi.fn()} />)
+    expect(screen.getAllByRole('button').map((b) => [b.textContent, b.getAttribute('data-variant')])).toEqual([['Jump to Genesis Plaza', 'primary']])
+  })
+
+  it('a failed check is named by its title and described by its reason', () => {
+    render(<WorldDeniedDialog denial={{ ...DENIED, inviteOnly: false, reason: "couldn't check who may enter" }} jumps={['genesis']} onJump={vi.fn()} />)
+    expect(screen.getByRole('alertdialog', { name: "club.dcl.eth couldn't be entered." })).toHaveAccessibleDescription("couldn't check who may enter")
+  })
+})
+
+// The popup layer's focus trap focuses the card on open: it lands on the control Design starts on.
+describe('world access focus', () => {
+  it("opens the password card with the field focused, and a link's refusal on its main jump", () => {
+    resetPopups()
+    render(<PopupHost />)
+    act(() => void openWorldPasswordDialog(LINK_REQ, vi.fn(), ['genesis', 'lobby'], vi.fn()))
+    expect(screen.getByLabelText('Password')).toHaveFocus()
+    act(() => resetPopups())
+    act(() => void openWorldDeniedDialog(DENIED, ['genesis', 'lobby'], vi.fn()))
+    expect(screen.getByRole('button', { name: 'Jump to Lobby' })).toHaveFocus()
+    act(() => resetPopups())
   })
 })
 
@@ -543,12 +588,12 @@ describe('world access motion', () => {
     expect(css).toMatch(/\.modal\.leaving \{\s*animation: cardOut/)
     expect(css).toMatch(/\.error \{\s*transition:\s*grid-template-rows [^;]*,\s*margin-top [^;]*,\s*opacity /)
     expect(css).toMatch(/\.error\[data-shown\] \{[^}]*grid-template-rows: 1fr;[^}]*opacity: 1;/)
-    expect(css).toMatch(/\.actions button,\s*\.more button \{\s*transition: opacity/)
+    expect(css).toMatch(/\.actions button \{\s*transition: opacity/)
   })
 
   it('turns every animation off under reduced motion', () => {
     expect(reduced).toMatch(/\.modal,\s*\.modal\.leaving \{\s*animation: none/)
-    expect(reduced).toMatch(/\.error,\s*\.actions button,\s*\.more button \{\s*transition: none/)
+    expect(reduced).toMatch(/\.error,\s*\.actions button \{\s*transition: none/)
   })
 
   it('shows and hides the reason by its shown mark, whatever the motion', async () => {
@@ -560,7 +605,7 @@ describe('world access motion', () => {
     const line = (): Element => screen.getByRole('dialog', { name: 'World password' }).querySelector('div[aria-hidden="true"]')!
     expect(line()).not.toHaveAttribute('data-shown')
     await userEvent.type(screen.getByLabelText('Password'), 'wrong{Enter}')
-    act(() => card.update({ ...REQ, error: 'Incorrect password' }))
+    act(() => card.update({ ...REQ, error: 'Incorrect password. Please try again.' }))
     expect(line()).toHaveAttribute('data-shown')
     await userEvent.type(screen.getByLabelText('Password'), '!')
     expect(line()).not.toHaveAttribute('data-shown')

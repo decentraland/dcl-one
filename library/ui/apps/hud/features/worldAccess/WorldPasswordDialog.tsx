@@ -1,24 +1,28 @@
 // World password prompt — a password-protected world the player is travelling to. The engine
 // holds the travel until this is answered (ipfs::world_access): the password goes back as a
 // worldPasswordResolve, and a refused one comes back as a fresh prompt with the reason, shown on
-// the field of the same card: the player retries in place. Same violet card as the scene
-// permission prompt. A link's world has nowhere to go back to: its
-// prompt, and its refusal (WorldDeniedDialog), block until the player enters or jumps elsewhere.
+// the field of the same card: the player retries in place. Design's World access modal (the
+// Explorer modal with an illustration). A link's world has nowhere to go back to: its prompt, and
+// its refusal (WorldDeniedDialog), block until the player enters or jumps elsewhere.
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
-import { TextInput, openPopup } from '../../design'
+import { openPopup } from '../../design'
 import type { WorldAccessDeniedMessage } from '@explorer-core/engine/protocol'
 import type { WorldPasswordPrompt } from '../session/useEngineSession'
 import { LINK_JUMP_LABEL, type LinkJump } from './linkJumps'
+import passwordArt from '../../assets/world-access/password.png'
+import invitationArt from '../../assets/world-access/invitation.png'
 import styles from './WorldPasswordDialog.module.css'
-import { Button, FieldError } from '@dcl/one-ui'
+import { Button, FieldError, InputExplorerNames } from '@dcl/one-ui'
 
-function LockIcon(): React.JSX.Element {
+/** The modal's 60px illustration, cropped as Design places it. */
+function Illustration({ kind }: { kind: 'password' | 'invitation' }): React.JSX.Element {
   return (
-    <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true" fill="none">
-      <rect x="4" y="10" width="16" height="11" rx="2" fill="currentColor" />
-      <path d="M8 10V7a4 4 0 0 1 8 0v3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-    </svg>
+    <span className={`${styles.illustration} ${styles[kind]}`} aria-hidden="true">
+      <span>
+        <img src={kind === 'password' ? passwordArt : invitationArt} alt="" />
+      </span>
+    </span>
   )
 }
 
@@ -45,11 +49,40 @@ function exiting(dialog: number, close: () => void): () => void {
   }
 }
 
-function JumpButton({ jump, onJump, busy }: { jump: LinkJump; onJump: (to: LinkJump) => void; busy: boolean }): React.JSX.Element {
+/** A row of jumps, equal widths: the last is the main one when `lastIsMain`. */
+function JumpRow({
+  jumps,
+  onJump,
+  busy,
+  lastIsMain = false,
+  focusMain = false
+}: {
+  jumps: LinkJump[]
+  onJump: (to: LinkJump) => void
+  busy: boolean
+  lastIsMain?: boolean
+  /** The popup layer's focus trap lands on the main jump when the card opens. */
+  focusMain?: boolean
+}): React.JSX.Element {
   return (
-    <Button appearance="hud" variant="ghost" type="button" className={styles.cancel} disabled={busy} onClick={() => onJump(jump)}>
-      {LINK_JUMP_LABEL[jump]}
-    </Button>
+    <div className={styles.row}>
+      {jumps.map((jump, i) => {
+        const main = lastIsMain && i === jumps.length - 1
+        return (
+          <Button
+            key={jump}
+            variant={main ? 'primary' : 'dark'}
+            size="lg"
+            type="button"
+            data-autofocus={(focusMain && main) || undefined}
+            disabled={busy}
+            onClick={() => onJump(jump)}
+          >
+            {LINK_JUMP_LABEL[jump]}
+          </Button>
+        )
+      })}
+    </div>
   )
 }
 
@@ -64,7 +97,7 @@ export function WorldPasswordDialog({
   /** Names the card for its exit, see `exiting`. */
   dialog?: number
   onResolve: (password: string | null) => void
-  /** A link's prompt: these replace Cancel, in order (the first beside Enter, the rest below). */
+  /** A link's prompt: these replace Cancel, in a row under Continue. */
   jumps?: LinkJump[]
   onJump?: (to: LinkJump) => void
 }): React.JSX.Element {
@@ -72,7 +105,7 @@ export function WorldPasswordDialog({
   // a jump is under way: the engine withdraws this prompt once the travel supersedes it
   const [jumping, setJumping] = useState(false)
   // The refusal the field shows: each re-ask is a new request, and editing the value clears it.
-  // Until then Enter stays off, so the refused value is not sent again unchanged.
+  // Until then Continue stays off, so the refused value is not sent again unchanged.
   const [refused, setRefused] = useState(request.error != null)
   // the last reason stays in place while its line fades out
   const [reason, setReason] = useState(request.error)
@@ -95,7 +128,11 @@ export function WorldPasswordDialog({
     setJumping(true)
     onJump?.(to)
   }
-  const [first, ...rest] = link ? jumps : []
+  const continueButton = (
+    <Button variant="primary" size="lg" type="submit" disabled={blocked}>
+      Continue
+    </Button>
+  )
 
   // Just the card — the popup layer draws the scrim, and dismissing it (Escape / scrim-click) gives
   // up via openWorldPasswordDialog's onClose. stopPropagation keeps a click on the card from dismissing.
@@ -112,100 +149,120 @@ export function WorldPasswordDialog({
         submit()
       }}
     >
-      <span className={styles.icon}>
-        <LockIcon />
-      </span>
-      <div className={styles.prompt}>
-        <span className={styles.world}>{request.world}</span> is password protected
-      </div>
-      <div className={styles.hint}>Enter the password to join this world</div>
-      <TextInput
-        className={styles.field}
-        type="password"
-        aria-label="Password"
-        placeholder="Password"
-        autoFocus
-        autoComplete="off"
-        value={password}
-        readOnly={checking}
-        invalid={refused}
-        aria-describedby={refused ? errorId : undefined}
-        onChange={(value) => {
-          setPassword(value)
-          setRefused(false)
-        }}
-      />
-      {/* Always laid out, so the reason grows in and shrinks away. The field's description; the
-          announcement is the live region below, there from the start so each refusal is read. */}
-      <div className={styles.error} data-shown={refused || undefined} aria-hidden="true">
-        <div className={styles.errorBody}>
-          <FieldError id={errorId} surface="explorer">
-            {reason}
-          </FieldError>
+      <header className={styles.header}>
+        <Illustration kind="password" />
+        <h2 className={styles.title}>
+          {/* a long name wraps before the phrase, never inside it */}
+          {request.world} <span className={styles.phrase}>is password-protected.</span>
+        </h2>
+      </header>
+      <div className={styles.entry}>
+        {/* The field's visible title; the field's own label names it, so this one is not read twice. */}
+        <span className={styles.label} aria-hidden="true">
+          Password
+        </span>
+        <InputExplorerNames
+          className={styles.field}
+          label="Password"
+          type="password"
+          allowPasswordReveal
+          placeholder="Enter your password"
+          // the popup layer's focus trap lands here when the card opens
+          data-autofocus
+          autoComplete="off"
+          value={password}
+          readOnly={checking}
+          aria-invalid={refused || undefined}
+          aria-describedby={refused ? errorId : undefined}
+          onChange={(e) => {
+            setPassword(e.target.value)
+            setRefused(false)
+          }}
+        />
+        {/* Always laid out, so the reason grows in and shrinks away. The field's description; the
+            announcement is the live region below, there from the start so each refusal is read. */}
+        <div className={styles.error} data-shown={refused || undefined} aria-hidden="true">
+          <div className={styles.errorBody}>
+            <FieldError id={errorId} surface="explorer">
+              {reason}
+            </FieldError>
+          </div>
         </div>
       </div>
       <div role="alert" className={styles.announce}>
         {refused ? reason : null}
       </div>
-      <div className={styles.actions}>
-        {link ? (
-          first != null && <JumpButton jump={first} onJump={jump} busy={jumping} />
-        ) : (
-          <Button appearance="hud" variant="ghost" type="button" className={styles.cancel} onClick={() => onResolve(null)}>
+      {link ? (
+        <div className={styles.actions}>
+          {continueButton}
+          {jumps.length > 0 ? <JumpRow jumps={jumps} onJump={jump} busy={jumping} /> : null}
+        </div>
+      ) : (
+        <div className={`${styles.actions} ${styles.row}`}>
+          <Button variant="dark" size="lg" type="button" onClick={() => onResolve(null)}>
             Cancel
           </Button>
-        )}
-        <Button appearance="hud" variant="primary" type="submit" disabled={blocked}>
-          Enter
-        </Button>
-      </div>
-      {rest.length > 0 ? (
-        <div className={styles.more}>
-          {rest.map((other) => (
-            <JumpButton key={other} jump={other} onJump={jump} busy={jumping} />
-          ))}
+          {continueButton}
         </div>
-      ) : null}
+      )}
     </form>
   )
 }
 
-/** A link's world refused the player: one way out, the first jump. */
+/** A link's world refused the player: its jumps, the last one the main action. */
 export function WorldDeniedDialog({
   denial,
-  jump,
+  jumps,
   onJump,
   dialog
 }: {
   denial: WorldAccessDeniedMessage
-  jump: LinkJump
+  jumps: LinkJump[]
   onJump: (to: LinkJump) => void
   dialog?: number
 }): React.JSX.Element {
   const [jumping, setJumping] = useState(false)
+  const invite = denial.inviteOnly
+  const titleId = useId()
+  const reasonId = useId()
   return (
-    <div className={styles.modal} data-world-access={dialog} role="alertdialog" aria-modal="true" aria-label="World access denied" onClick={(e) => e.stopPropagation()}>
-      <span className={styles.icon}>
-        <LockIcon />
-      </span>
-      <div className={styles.prompt}>
-        <span className={styles.world}>{denial.world}</span> {denial.inviteOnly ? 'is invite only' : "couldn't be entered"}
-      </div>
-      <div className={styles.hint}>{denial.inviteOnly ? 'You need an invitation to join this world' : denial.reason}</div>
+    <div
+      className={styles.modal}
+      data-world-access={dialog}
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={invite ? undefined : reasonId}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <header className={styles.header}>
+        <Illustration kind={invite ? 'invitation' : 'password'} />
+        <h2 id={titleId} className={styles.title}>
+          {invite ? (
+            'You need an invitation to access this world.'
+          ) : (
+            <>
+              {denial.world} <span className={styles.phrase}>couldn&apos;t be entered.</span>
+            </>
+          )}
+        </h2>
+      </header>
+      {invite ? null : (
+        <p id={reasonId} className={styles.description}>
+          {denial.reason}
+        </p>
+      )}
       <div className={styles.actions}>
-        <Button
-          appearance="hud"
-          variant="primary"
-          type="button"
-          autoFocus
-          disabled={jumping}
-          onClick={() => {
+        <JumpRow
+          jumps={jumps}
+          busy={jumping}
+          lastIsMain
+          focusMain
+          onJump={(to) => {
             setJumping(true)
-            onJump(jump)
+            onJump(to)
           }}
-        >
-          {LINK_JUMP_LABEL[jump]}
-        </Button>
+        />
       </div>
     </div>
   )
@@ -309,8 +366,7 @@ export function useWorldPasswordCard(
 /** Open a link's refusal as a blocking popup; returns the close handle. Nothing opens without a
  *  jump to offer. */
 export function openWorldDeniedDialog(denial: WorldAccessDeniedMessage, jumps: LinkJump[], onJump: (to: LinkJump) => void): () => void {
-  const [jump] = jumps
-  if (jump == null) return () => {}
+  if (jumps.length === 0) return () => {}
   const dialog = ++nextDialog
-  return exiting(dialog, openPopup(() => <WorldDeniedDialog denial={denial} jump={jump} onJump={onJump} dialog={dialog} />, BLOCKING))
+  return exiting(dialog, openPopup(() => <WorldDeniedDialog denial={denial} jumps={jumps} onJump={onJump} dialog={dialog} />, BLOCKING))
 }

@@ -1585,7 +1585,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       if (msg.password == null) return
       const link = new URLSearchParams(location.search).get('worldpw') === 'link'
       setTimeout(() => {
-        if (msg.password !== 'open-sesame') reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth', error: 'Incorrect password', link })
+        if (msg.password !== 'open-sesame') reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth', error: 'Incorrect password. Please try again.', link })
         else reply({ kind: 'worldPasswordWithdrawn' })
       }, 400)
       return
