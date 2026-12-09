@@ -171,12 +171,19 @@ pub async fn create_checkout(
     );
 
     let (success_url, cancel_url) = state.settings.checkout_session_urls(source, &order_id);
+    // Fixed here and saved with the purchase: a replay of this signed request sends the same form.
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        + super::super::stripe::CHECKOUT_SESSION_TTL_SECS;
     let provider_params = super::super::stripe::StripeClient::checkout_body(
         &order,
         signer.as_str(),
         &order_id,
         &success_url,
         &cancel_url,
+        expires_at,
     );
     let profile_first = if state.settings.new_account_card_age_days == 0 {
         None

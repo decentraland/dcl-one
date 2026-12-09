@@ -12697,6 +12697,13 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
     assert_eq!(intent["priceCents"], 250);
     assert_eq!(intent["currency"], "eur");
     assert_eq!(intent["credits"], "25");
+    let unix_now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let asked_from = unix_now();
     let (status, checkout) = call(
         &app,
         &wallet,
@@ -12706,6 +12713,7 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
         Some(json!({"packId":"fresh-offer"})),
     )
     .await;
+    let asked_by = unix_now();
     assert_eq!(status, StatusCode::OK, "{checkout}");
     let (status, mock) = call(
         &app,
@@ -12726,6 +12734,12 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
         assert_eq!(sent[0]["metadata[credits]"], "25");
         assert_eq!(sent[1]["line_items[0][price_data][unit_amount]"], "250");
         assert_eq!(sent[1]["line_items[0][price_data][currency]"], "eur");
+        let expires_at: u64 = sent[1]["expires_at"].parse().unwrap();
+        let ttl = super::stripe::CHECKOUT_SESSION_TTL_SECS;
+        assert!(
+            (asked_from + ttl..=asked_by + ttl).contains(&expires_at),
+            "the session expires one TTL after the order asked for it: {expires_at}"
+        );
     }
     let terms: Vec<(String, i64, String)> = sqlx::query_as(
         "SELECT credits::text, amount_cents, currency FROM credits.purchases WHERE address = $1",
