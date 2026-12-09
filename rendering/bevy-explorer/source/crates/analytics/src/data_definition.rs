@@ -674,7 +674,7 @@ pub fn build_segment_event_batch_item(
     }
 
     let mut properties = serde_json::to_value(common)?;
-    // Segment normalizes property names before writing warehouse columns.
+    // The engine owns warehouse routing fields. Segment normalizes their names for storage.
     let routing_fields = [
         "deployment",
         "environment",
@@ -1064,9 +1064,11 @@ mod tests {
 
         let cases: Vec<Case> =
             serde_json::from_str(include_str!("../tests/fixtures/commerce-wire.json")).unwrap();
+        let mut common = signed_in();
+        common.dcl_dev_deployment = true;
         for case in cases {
             let wire = item(
-                &signed_in(),
+                &common,
                 SegmentEvent::Page {
                     name: case.event.clone(),
                     properties: case.input,
@@ -1078,6 +1080,12 @@ mod tests {
             assert!(wire.get("context").is_none());
 
             let mut props = wire["properties"].as_object().unwrap().clone();
+            assert_eq!(
+                props.remove("deployment"),
+                Some("dcl_dev".into()),
+                "{}",
+                case.event
+            );
             for key in [
                 "dcl_renderer_type",
                 "renderer_version",

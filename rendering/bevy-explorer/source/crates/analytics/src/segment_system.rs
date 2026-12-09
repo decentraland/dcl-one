@@ -94,17 +94,21 @@ fn analytics_debug(
         timer.0.set_elapsed(duration);
         cmd.reply_ok("Flush requested");
     } else {
-        let deployment = segment.common().deployment();
+        let common = segment.common();
+        let deployment = common.deployment();
         let mut status = serde_json::json!({
             "service": "Segment", "consent": config.terms_accepted(), "queued": events.events.len(),
-            "environment": segment.common().environment, "deployment": deployment,
+            "environment": common.environment, "deployment": deployment,
             "pointerSummaries": events.pointer_requests.iter().flatten().count(),
             "inFlight": events.in_flight.is_some(), "rejections": events.rejections
         });
         if deployment.is_none() {
-            status["unavailable"] = serde_json::json!({
-                "deployment": "A deployment label requires a regular hosted dcl.dev launch and a non-local scene."
-            });
+            let reason = if common.dcl_dev_deployment {
+                "The current scene is local or in preview."
+            } else {
+                "This launch is outside the standard hosted dcl.dev configuration."
+            };
+            status["unavailable"] = serde_json::json!({ "deployment": reason });
         }
         cmd.reply_ok(status.to_string());
     }
