@@ -1,14 +1,15 @@
-//! The scene's authoritative server beside a preview. Two things can run it:
+//! The scene's authoritative server beside a preview.
 //!
-//! - the Explorer's headless engine ([`spawn_engine`]): the engine that runs
-//!   a deployed scene's server, joined to the preview's LiveKit scene room
-//!   under the identity `authoritative-server` the preview's gatekeeper mints
-//!   for it. `start` uses it when it has the engine and its LiveKit server
-//!   is up, and starts it again when it stops;
-//! - a node process running the built scene with `isServer() == true`
-//!   ([`spawn_isolate`]), joined to the preview's mini-comms room through the
-//!   JSON host door. `start` falls back to it, and `dcl-scene-cli host` runs it
-//!   against an ALREADY RUNNING preview.
+//! `start` runs it on the Explorer's headless engine ([`spawn_engine`]): the
+//! engine that runs a deployed scene's server, joined to the preview's LiveKit
+//! scene room under the identity `authoritative-server` the preview mints for
+//! it, and started again when it stops. Nothing stands in for the engine: a
+//! preview without it, or without a LiveKit server, has no server.
+//!
+//! `dcl-scene-cli host` is a command of its own: a node process running the
+//! built scene with `isServer() == true` ([`spawn_isolate`]), joined through
+//! the JSON host door to the mini-comms room of an ALREADY RUNNING preview
+//! that is on the ws-room.
 //!
 //! Under both, the scene's `Storage` and `EnvVar` are the preview's own
 //! storage routes: the node harness binds them, and the SDK's
@@ -30,20 +31,20 @@ pub struct HostOptions {
 }
 
 /// Names the Explorer's headless engine (`headless`, with its `dcl_deno_ipc`
-/// sidecar in the same folder) that `start` runs as the scene's server, or
-/// `none` for no engine: the server then runs under node, on the ws-room.
+/// sidecar in the same folder) that `start` runs as the scene's server, in
+/// place of the one this binary embeds.
 pub const ENGINE_BIN_ENV: &str = "DCL_SCENE_CLI_SERVER_BIN";
 
 /// The engine's exit status for "permanently unavailable here" (EX_CONFIG):
-/// not worth another try, the caller runs the server some other way.
+/// not worth another try.
 pub const ENGINE_UNAVAILABLE: i32 = 78;
 
 /// The LiveKit identity explorers take authoritative scene traffic from.
 pub const ENGINE_IDENTITY: &str = "authoritative-server";
 
-/// A running server. Dropping a node isolate closes the stdin lifeline the
-/// harness exits on, which covers the hard exit(0) paths that skip
-/// kill_on_drop. The engine reads no stdin: dropping it ends its process
+/// A running server. Dropping the node isolate of `host` closes the stdin
+/// lifeline the harness exits on, which covers the hard exit(0) paths that
+/// skip kill_on_drop. The engine reads no stdin: dropping it ends its process
 /// group, sidecar included.
 pub struct Isolate {
     pub child: tokio::process::Child,
@@ -54,13 +55,6 @@ pub struct Isolate {
 }
 
 impl Isolate {
-    /// Whether this is the Explorer's engine, which follows the preview's
-    /// reloads itself, and not the node harness, which runs the bundle it
-    /// loaded.
-    pub fn is_engine(&self) -> bool {
-        self.engine
-    }
-
     /// How long ago the server was started.
     pub fn age(&self) -> std::time::Duration {
         self.started.elapsed()
@@ -138,26 +132,14 @@ pub fn kill_engine_group() {
     );
 }
 
-/// What [`ENGINE_BIN_ENV`] says about the engine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NamedEngine {
-    /// Unset: the engine this binary embeds, if any.
-    Unset,
-    /// `none`: no engine, the server runs under node.
-    Off,
-    /// An engine that was found and starts.
-    Bin(PathBuf),
-}
-
-/// The engine [`ENGINE_BIN_ENV`] names, checked: a value that is not an
-/// engine that starts is an error, so a typo does not fall back silently.
-pub fn named_engine() -> Result<NamedEngine> {
+/// The engine [`ENGINE_BIN_ENV`] names, checked, or none when it is unset
+/// and the engine is the one this binary embeds, if any. A value that is not
+/// an engine that starts is an error, so a typo does not silently leave the
+/// scene without its server.
+pub fn named_engine() -> Result<Option<PathBuf>> {
     let Some(named) = std::env::var_os(ENGINE_BIN_ENV).filter(|v| !v.is_empty()) else {
-        return Ok(NamedEngine::Unset);
+        return Ok(None);
     };
-    if named == "none" {
-        return Ok(NamedEngine::Off);
-    }
     let bin = PathBuf::from(named);
     let sidecar = bin.with_file_name(if cfg!(windows) {
         "dcl_deno_ipc.exe"
@@ -175,8 +157,8 @@ pub fn named_engine() -> Result<NamedEngine> {
                 sidecar.file_name().unwrap_or_default().to_string_lossy()
             ))
             .and(format!(
-                "unset {ENGINE_BIN_ENV} to use the engine this binary carries, or set it to `none` \
-                 to run the server under node"
+                "unset {ENGINE_BIN_ENV} to use the engine this binary carries, or pass --no-host \
+                 to run the preview without the scene's server"
             )),
         )
         .caused_by(anyhow::anyhow!(why))
@@ -187,14 +169,14 @@ pub fn named_engine() -> Result<NamedEngine> {
     if let Err(why) = engine_starts(&bin) {
         return Err(refused(why).into());
     }
-    Ok(NamedEngine::Bin(bin))
+    Ok(Some(bin))
 }
 
 /// The engine this binary embeds, unpacked and checked, else none. Asked for
 /// only once a scene needs a server: unpacking writes the engine to the
 /// temporary folder and the check runs it, which a preview of a scene with no
 /// server should not pay for. An embedded engine that cannot start on this
-/// machine is said once and the server runs under node. Blocks while it
+/// machine is said once, and the scene has no server. Blocks while it
 /// unpacks.
 pub fn embedded_engine() -> Option<PathBuf> {
     let bin = crate::server_engine_embed::ensure_extracted()?;
@@ -202,7 +184,7 @@ pub fn embedded_engine() -> Option<PathBuf> {
         Ok(()) => Some(bin),
         Err(why) => {
             crate::ux::note(format!(
-                "the scene's server runs under node: the built-in headless engine does not start on this machine ({why}); \
+                "the built-in headless engine does not start on this machine ({why}); \
                  {ENGINE_BIN_ENV} names one that does"
             ));
             None

@@ -286,14 +286,15 @@ pub(crate) struct AppState {
     no_host: bool,
     /// The first project's server isolate; [`host_slot`] keeps it on the flag.
     host: Mutex<Option<crate::host::Isolate>>,
-    /// The Explorer's headless engine this preview may run the scene's server
-    /// with: it joins the LiveKit scene room, so comms stay there. Holding
-    /// none: the node harness on the built-in ws-room. Empty until a scene
-    /// needs a server, when [`host_slot`] looks for the embedded engine.
+    /// The Explorer's headless engine this preview runs the scene's server
+    /// with: it joins the LiveKit scene room, where clients are. Holding
+    /// none: the scene has no server here. Empty until a scene needs a
+    /// server, when [`host_slot`] looks for the embedded engine.
     server_engine: OnceLock<Option<PathBuf>>,
-    /// The engine said it cannot run here: the server is the node harness
-    /// from then on.
+    /// The engine said it cannot run here: it is not started again.
     engine_refused: std::sync::atomic::AtomicBool,
+    /// Why the scene has no server was said: once is enough.
+    no_server_said: std::sync::atomic::AtomicBool,
     port: u16,
     data_layer: Option<DataLayerState>,
     entity_cache: Mutex<HashMap<PathBuf, (Instant, Value)>>,
@@ -348,6 +349,7 @@ impl AppState {
             host: Mutex::new(None),
             server_engine: OnceLock::from(None),
             engine_refused: std::sync::atomic::AtomicBool::new(false),
+            no_server_said: std::sync::atomic::AtomicBool::new(false),
             port,
             data_layer: None,
             entity_cache: Mutex::new(HashMap::new()),
@@ -724,29 +726,25 @@ pub async fn start(opts: StartOptions) -> Result<()> {
     }
 
     let hosts_scene = !opts.no_host && crate::entrypoint::authoritative_multiplayer(&first);
-    // A named engine is checked now, so a typo is an error and not a silent
-    // node server. The embedded one is unpacked and run only for a scene that
-    // has a server: now, or when its flag comes on under this preview.
-    use crate::host::NamedEngine;
-    let named_engine = if opts.no_host {
-        NamedEngine::Off
+    // A named engine is checked now, so a typo is an error and not a scene
+    // left without its server. The embedded one is unpacked and run only for
+    // a scene that has a server: now, or when its flag comes on under this
+    // preview.
+    let server_engine = if opts.no_host {
+        OnceLock::from(None)
     } else {
-        crate::host::named_engine()?
-    };
-    let server_engine = match &named_engine {
-        NamedEngine::Off => OnceLock::from(None),
-        NamedEngine::Bin(bin) => OnceLock::from(Some(bin.clone())),
-        NamedEngine::Unset if hosts_scene => {
-            OnceLock::from(tokio::task::spawn_blocking(crate::host::embedded_engine).await?)
+        match crate::host::named_engine()? {
+            Some(bin) => OnceLock::from(Some(bin)),
+            None if hosts_scene => {
+                OnceLock::from(tokio::task::spawn_blocking(crate::host::embedded_engine).await?)
+            }
+            None => OnceLock::new(),
         }
-        NamedEngine::Unset => OnceLock::new(),
     };
     let mut embed_livekit = false;
     if opts.embedded_livekit && opts.livekit.is_none() && !opts.offline_comms {
         crate::livekit::validate_room(&opts.livekit_room)?;
-        if hosts_scene && server_engine.get().is_some_and(Option::is_none) {
-            host_slot::note_voice_off();
-        } else if trunk_url.is_some() {
+        if trunk_url.is_some() {
             ux::note(
                 "voice off over a tunnel: the built-in livekit-server is reachable from this machine and its LAN only; \
                  pass --livekit-url with a LiveKit server the tunnel's peers can reach",
@@ -786,18 +784,7 @@ pub async fn start(opts: StartOptions) -> Result<()> {
     let (voice_ready, voice_starting) = tokio::sync::watch::channel(embed_livekit);
     state.voice_starting = voice_starting;
     state.no_host = opts.no_host;
-    // The engine takes LiveKit scene rooms only: without a LiveKit server the
-    // scene's server is the node harness. Whether the built-in one comes up
-    // is known later; `host_slot` asks again then.
-    let has_livekit = embed_livekit || opts.livekit.is_some();
-    if matches!(named_engine, NamedEngine::Bin(_)) && !has_livekit && hosts_scene {
-        host_slot::note_engine_needs_livekit();
-    }
-    state.server_engine = if has_livekit {
-        server_engine
-    } else {
-        OnceLock::from(None)
-    };
+    state.server_engine = server_engine;
     state.data_layer = data_layer;
     state.local_ab = opts.local_ab;
     state.mcp = opts.mcp;

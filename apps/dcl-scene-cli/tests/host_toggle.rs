@@ -1,8 +1,9 @@
 //! The /scene page's Multiplayer switch, end to end against a running
 //! preview: `POST /scene-json` with `authoritativeMultiplayer` writes the
-//! flag, the watcher's rebuild re-arms the loader stub and attaches the server
-//! isolate, `/scene` reports it running, and switching it off takes the key,
-//! the isolate and the loader's arming away again, with no restart between.
+//! flag, the watcher's rebuild re-arms the loader stub and attaches the server,
+//! the headless engine in the LiveKit scene room, `/scene` reports it running,
+//! and switching it off takes the key, the engine and the loader's arming away
+//! again, with no restart between.
 #![allow(clippy::unwrap_used, reason = "test support")]
 
 mod common {
@@ -109,13 +110,6 @@ async fn server_state(client: &reqwest::Client, base: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_switch_attaches_and_drops_the_server_under_a_running_preview() {
-    if dcl_scene_cli::build::find_node().is_none() {
-        let _: Option<()> = common::testgate::unavailable(
-            "node",
-            "install node; the authoritative host runs the scene under it",
-        );
-        return;
-    }
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("dcl-scene-cli-host-toggle-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -141,12 +135,13 @@ async fn the_switch_attaches_and_drops_the_server_under_a_running_preview() {
             &scene.display().to_string(),
             "--port",
             "0",
-            "--no-livekit",
             "--no-asset-bundles",
             "--no-mcp",
             "--skip-type-check",
         ])
         .env_remove("RUST_LOG")
+        .env_remove("DCL_SCENE_CLI_SERVER_BIN")
+        .env_remove("LIVEKIT_URL")
         .stdin(Stdio::null())
         .stdout(out.try_clone().unwrap())
         .stderr(out)
@@ -160,14 +155,22 @@ async fn the_switch_attaches_and_drops_the_server_under_a_running_preview() {
     wait_until("the preview", &log, || logged(&log, "Preview server ready")).await;
     assert_eq!(server_state(&client, &base).await, "off");
     assert_eq!(loader_armed(&scene), Some(false));
-    assert!(!logged(&log, "authoritative host attached"));
+    assert!(!logged(&log, "authoritative server attached"));
 
     flip(&client, &base, true).await;
     assert_eq!(flag(&scene), Some(json!(true)));
-    wait_until("the host in the room", &log, || {
-        logged(&log, "host joined the room")
+    wait_until("the server, or why there is none", &log, || {
+        logged(&log, "server running (headless engine)")
+            || logged(&log, "the scene has no server in this preview")
     })
     .await;
+    if logged(&log, "the scene has no server in this preview") {
+        let _: Option<()> = common::testgate::unavailable(
+            "the headless engine and a livekit-server (embedded or named)",
+            "start said the scene has no server in this preview",
+        );
+        return;
+    }
     assert_eq!(
         loader_armed(&scene),
         Some(true),

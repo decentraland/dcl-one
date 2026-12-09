@@ -1457,14 +1457,13 @@ mod tests {
         );
     }
 
-    /// The engine joins LiveKit scene rooms only. A preview whose LiveKit
-    /// server did not come up, or whose engine said it cannot run here, runs
-    /// the server under node, and nothing may send clients, links or the
-    /// engine's room elsewhere.
+    /// The engine joins LiveKit scene rooms only, and nothing stands in for
+    /// it: a scene whose server cannot run has none, its clients stay where
+    /// the preview's comms are, and no link names a room the server is not in.
     #[test]
-    fn without_livekit_or_a_usable_engine_the_server_is_the_node_one() {
-        let tmp = testkit::Tmp::new("server-adapter-fallback");
-        let state = |livekit: bool| {
+    fn without_livekit_or_a_usable_engine_the_scene_has_no_server() {
+        let tmp = testkit::Tmp::new("server-adapter-no-server");
+        let state = |livekit: bool, engine: bool| {
             let project = Project {
                 root: tmp.0.clone(),
                 scene_json: json!({
@@ -1474,7 +1473,7 @@ mod tests {
             };
             let mut st = testkit::state(vec![project]);
             st.offline_comms = false;
-            st.server_engine = Some(PathBuf::from("/opt/engine/headless")).into();
+            st.server_engine = engine.then(|| PathBuf::from("/opt/engine/headless")).into();
             if livekit {
                 st.livekit = std::sync::OnceLock::from(
                     crate::livekit::Livekit::new(
@@ -1488,64 +1487,36 @@ mod tests {
             }
             st
         };
-        let up = state(true);
+        let up = state(true, true);
         assert!(up.voice().is_some() && up.serves_engine_room());
 
-        let down = state(false);
-        assert!(
-            down.voice().is_none(),
-            "clients go where the node server is"
-        );
+        let down = state(false, true);
+        assert!(down.voice().is_none(), "there is no LiveKit server");
         assert!(!down.serves_engine_room(), "no link names a gatekeeper");
+        down.follow_host(None);
+        assert!(!down.host_running(), "nothing stands in for the engine");
 
-        let refused = state(true);
+        let refused = state(true, true);
         refused.give_up_engine();
         assert!(
-            refused.voice().is_none(),
-            "clients go where the node server is"
+            refused.voice().is_some(),
+            "clients stay on LiveKit: no server moves them to the ws-room"
         );
         assert!(!refused.serves_engine_room());
+        refused.follow_host(None);
+        assert!(!refused.host_running());
 
-        // a scene whose flag came on before the engine was looked for keeps LiveKit meanwhile
-        let mut pending = state(true);
+        let none = state(true, false);
+        assert!(none.voice().is_some());
+        assert!(!none.serves_engine_room());
+        none.follow_host(None);
+        assert!(!none.host_running());
+
+        // a scene whose flag came on before the engine was looked for
+        let mut pending = state(true, true);
         pending.server_engine = std::sync::OnceLock::new();
         assert!(pending.voice().is_some());
         assert!(!pending.serves_engine_room());
-    }
-
-    #[tokio::test]
-    async fn clients_stay_on_livekit_when_the_engine_serves_the_scene() {
-        let tmp = testkit::Tmp::new("server-adapter-voice");
-        let project = |flag: bool| Project {
-            root: tmp.0.clone(),
-            scene_json: json!({
-                "authoritativeMultiplayer": flag,
-                "scene": { "base": "0,0", "parcels": ["0,0"] }
-            }),
-        };
-        let with = |engine: bool| {
-            let mut st = testkit::state(vec![project(true)]);
-            st.offline_comms = false;
-            st.server_engine = engine.then(|| PathBuf::from("/opt/engine/headless")).into();
-            st.livekit = std::sync::OnceLock::from(
-                crate::livekit::Livekit::new(
-                    "ws://127.0.0.1:7880",
-                    "devkey",
-                    "devsecret",
-                    "LocalPreview",
-                )
-                .unwrap(),
-            );
-            st
-        };
-        assert!(
-            with(true).voice().is_some(),
-            "the engine is in the LiveKit room"
-        );
-        assert!(
-            with(false).voice().is_none(),
-            "the node harness is on the ws-room, so clients are sent there"
-        );
     }
 
     #[test]

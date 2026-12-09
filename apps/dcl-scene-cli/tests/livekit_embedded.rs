@@ -428,19 +428,14 @@ async fn a_scene_with_an_engine_server_keeps_comms_on_livekit() {
         .to_string();
     let text = log_text(&log);
     if fixed.starts_with("ws-room:") {
-        // no engine for this target or machine, or no livekit-server: the
-        // server is under node, and start must have said so
+        // no livekit-server on this machine: the engine has no room to join
         let detail = text
             .lines()
-            .find(|l| l.contains("voice off") || l.contains("runs under node"))
-            .unwrap_or_else(|| {
-                panic!("the server fell back to the ws-room without a word:\n{text}")
-            })
+            .find(|l| l.contains("voice off"))
+            .unwrap_or_else(|| panic!("comms are on the ws-room without a word:\n{text}"))
             .to_string();
-        let _: Option<()> = common::testgate::unavailable(
-            "the headless engine and a livekit-server (embedded or named)",
-            &detail,
-        );
+        let _: Option<()> =
+            common::testgate::unavailable("a livekit-server (embedded or named)", &detail);
         return;
     }
     assert_eq!(fixed, format!("signed-login:{base}/signed-login"));
@@ -449,6 +444,14 @@ async fn a_scene_with_an_engine_server_keeps_comms_on_livekit() {
         let text = log_text(&log);
         if text.contains("multiplayer: server running (headless engine)") {
             break text;
+        }
+        if let Some(detail) = text
+            .lines()
+            .find(|l| l.contains("the scene has no server in this preview"))
+        {
+            // no engine for this target, or one that does not start here
+            let _: Option<()> = common::testgate::unavailable("the headless engine", detail);
+            return;
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -537,24 +540,23 @@ fn children_named(parent: u32, comm: &str) -> Vec<u32> {
     found
 }
 
-/// Without the engine a scene with a server keeps its clients where the
-/// server is: the node host joins the built-in ws-room and has no LiveKit
-/// transport, so `/about` must not send clients to a LiveKit room the host
-/// never reaches. `--no-host` leaves the server out, which is exactly the
-/// bare start above.
+/// Nothing stands in for the engine. A scene with a server in a preview that
+/// has no LiveKit server gets none: `start` says why, starts no node process
+/// for it, and its clients stay on the ws-room.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_scene_with_a_node_server_keeps_comms_on_the_ws_room() {
+async fn a_scene_whose_engine_has_no_room_to_join_gets_no_server() {
     let tmp = fresh_tmp("authoritative");
     let root = server_scene(&tmp, "export function main() {}\n");
 
     let log = tmp.join("start.log");
     let child = start_command(&log)
-        .env("DCL_SCENE_CLI_SERVER_BIN", "none")
+        .env_remove("DCL_SCENE_CLI_SERVER_BIN")
         .args([
             "--dir",
             &root.display().to_string(),
             "--port",
             "0",
+            "--no-livekit",
             "--skip-build",
             "--no-watch",
             "--no-asset-bundles",
@@ -571,17 +573,27 @@ async fn a_scene_with_a_node_server_keeps_comms_on_the_ws_room() {
     let fixed = about["comms"]["fixedAdapter"]
         .as_str()
         .expect("fixedAdapter");
+    assert!(fixed.starts_with("ws-room:"), "got {fixed}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let text = loop {
+        let text = log_text(&log);
+        if text.contains("the scene has no server in this preview") {
+            break text;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "start must say why a flagged scene runs without its server:\n{text}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
     assert!(
-        fixed.starts_with("ws-room:"),
-        "clients of a scene with a server must join the room its server is in, got {fixed}"
+        !text.contains("authoritative host attached") && !text.contains("under node"),
+        "no node server stands in for the engine:\n{text}"
     );
-    let text = log_text(&log);
+    #[cfg(target_os = "linux")]
     assert!(
-        text.contains("voice off for this preview: without the headless engine"),
-        "start must say why a flagged scene runs without voice:\n{text}"
-    );
-    assert!(
-        !text.contains("Voice: comms on "),
-        "no livekit-server should come up beside an authoritative host:\n{text}"
+        children_named(guard.0.id(), "node").is_empty()
+            && children_named(guard.0.id(), "headless").is_empty(),
+        "no server process runs beside the preview"
     );
 }
