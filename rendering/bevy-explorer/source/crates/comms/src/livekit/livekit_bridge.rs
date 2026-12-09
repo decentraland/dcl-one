@@ -43,8 +43,7 @@ impl AudioTrackKiraBridge {
                     .unwrap();
 
                 let rtc_track = audio_track.rtc_track();
-                // The worker exits when the track leaves `Live`, the stream ends, or the decoder
-                // drops its receiver.
+                // The worker exits when the track leaves `Live` or the decoder drops its receiver.
                 runtime.block_on(async move {
                     let mut liveness = tokio::time::interval(Duration::from_millis(100));
                     liveness.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
