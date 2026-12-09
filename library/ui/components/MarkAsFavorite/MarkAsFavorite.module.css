@@ -134,3 +134,127 @@
     }
   }
 }
+
+/* Figma `favorite-counter`: the heart and its count in a pill. md 40px tall, 20px heart, padding 12, gap 8, body/md-strong;
+   sm 24px tall, 16px heart, padding 6, gap 4, label/tag. Smart Animate 150ms ease-out (the foundations have no motion
+   tokens). */
+@layer dcl.components {
+  .counter {
+    display: inline-flex;
+    box-sizing: border-box;
+    flex-shrink: 0;
+    align-items: center;
+    --fav-glyph: 20px;
+
+    gap: var(--dcl-space-8);
+    height: 40px;
+    margin: 0;
+    padding: 0 var(--dcl-space-12);
+    border: none;
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-neutrals-white);
+    color: var(--dcl-neutrals-black);
+    font-family: Inter, sans-serif;
+    font-size: var(--dcl-font-size-body-md-strong);
+    font-weight: 600;
+    line-height: 1.5;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+
+    &:focus-visible {
+      outline: 2px solid var(--dcl-primary-primary);
+      outline-offset: 2px;
+    }
+
+    &[aria-busy='true'] {
+      cursor: progress;
+    }
+  }
+
+  .counter[data-size='sm'] {
+    --fav-glyph: 16px;
+
+    gap: var(--dcl-space-4);
+    height: 24px;
+    padding: 0 6px;
+    font-size: var(--dcl-font-size-label-tag);
+    line-height: 1.25;
+  }
+
+  .counter[data-theme='dark'] {
+    background: var(--dcl-transparencies-white-10);
+    color: var(--dcl-neutrals-snow);
+  }
+
+  @media (hover: hover) {
+    .counter[data-theme='light'][data-state='default']:hover:not([aria-disabled='true']) {
+      background: var(--dcl-neutrals-pearl);
+    }
+
+    .counter[data-theme='dark'][data-state='default']:hover:not([aria-disabled='true']) {
+      background: var(--dcl-transparencies-white-20);
+
+      & .glyph path {
+        fill: var(--dcl-transparencies-white-10);
+      }
+    }
+  }
+
+  .counter[data-state='selected'] .glyph path {
+    fill: var(--dcl-primary-primary);
+  }
+
+  .counter[data-theme='light'][data-state='selected'] .glyph {
+    color: var(--dcl-primary-primary);
+  }
+
+  /* Forced colours drop the pill's background, so its edge is drawn instead. */
+  @media (forced-colors: active) {
+    .counter {
+      outline: 1px solid ButtonText;
+      outline-offset: -1px;
+    }
+  }
+
+  .count {
+    display: inline-flex;
+    overflow: hidden;
+  }
+
+  .digits {
+    display: inline-block;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .counter,
+    .counter .glyph,
+    .counter .glyph path {
+      transition:
+        background-color 150ms ease-out,
+        color 150ms ease-out,
+        fill 150ms ease-out;
+    }
+
+    .digits[data-trend='up'] {
+      animation: fav-count-rise 150ms ease-out;
+    }
+
+    .digits[data-trend='down'] {
+      animation: fav-count-drop 150ms ease-out;
+    }
+  }
+
+  @keyframes fav-count-rise {
+    from {
+      transform: translateY(100%);
+      opacity: 0;
+    }
+  }
+
+  @keyframes fav-count-drop {
+    from {
+      transform: translateY(-100%);
+      opacity: 0;
+    }
+  }
+}

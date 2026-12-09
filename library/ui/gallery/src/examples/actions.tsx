@@ -41,6 +41,31 @@ import layout from './layout.module.css'
 
 const favoriteSizes = ['xl', 'lg', 'md', 'sm'] as const
 
+// A fake request for the counter: busy for 800ms, then flips and moves the count by one.
+function FavoriteCounterToggle({ theme, size }: { theme: 'light' | 'dark'; size: 'md' | 'sm' }) {
+  const [selected, setSelected] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [count, setCount] = useState(1199)
+  return (
+    <MarkAsFavorite
+      count={count}
+      size={size}
+      theme={theme}
+      selected={selected}
+      busy={busy}
+      aria-label={`Favorite Hat, ${count} saves`}
+      onClick={() => {
+        setBusy(true)
+        setTimeout(() => {
+          setCount((value) => value + (selected ? -1 : 1))
+          setSelected((value) => !value)
+          setBusy(false)
+        }, 800)
+      }}
+    />
+  )
+}
+
 // A fake request: the heart is busy for 800ms, then flips.
 function FavoriteToggle({ viewport, label }: { viewport: MarkAsFavoriteViewport; label: string }) {
   const [selected, setSelected] = useState(false)
@@ -782,7 +807,7 @@ export const actionEntries: GalleryEntry[] = [
     name: 'MarkAsFavorite',
     group: 'Actions',
     summary:
-      'The favorite toggle (heart): default, selected and blocked, in four sizes on desktop and mobile.',
+      'The favorite toggle (heart): default, selected and blocked, in four sizes on desktop and mobile; with `count`, the favorite counter pill (light and dark, md and sm).',
     components: ['MarkAsFavorite'],
     examples: [
       ...(['desktop', 'mobile'] as const).map((viewport) => ({
@@ -816,6 +841,64 @@ export const actionEntries: GalleryEntry[] = [
             <FavoriteToggle viewport="desktop" label="Favorite Hat (desktop)" />
             <FavoriteToggle viewport="mobile" label="Favorite Hat (mobile)" />
             <FavoriteToggle viewport="responsive" label="Favorite Hat (responsive)" />
+          </div>
+        )
+      },
+      ...(['light', 'dark'] as const).map((theme) => ({
+        id: `counter-${theme}`,
+        title: `Counter, ${theme}: default and selected in md and sm (hover a default one), then 0, 1,000 and an invalid count`,
+        render: () => (
+          <div className={layout.stack}>
+            {(['md', 'sm'] as const).map((size) => (
+              <div key={size} className={layout.row}>
+                <MarkAsFavorite
+                  count={12}
+                  size={size}
+                  theme={theme}
+                  selected={false}
+                  aria-label={`Favorite, 12 saves (${size})`}
+                />
+                <MarkAsFavorite
+                  count={12}
+                  size={size}
+                  theme={theme}
+                  selected
+                  aria-label={`Unfavorite, 12 saves (${size})`}
+                />
+                <MarkAsFavorite
+                  count={0}
+                  size={size}
+                  theme={theme}
+                  selected={false}
+                  aria-label={`Favorite, no saves (${size})`}
+                />
+                <MarkAsFavorite
+                  count={1234}
+                  size={size}
+                  theme={theme}
+                  selected={false}
+                  aria-label={`Favorite, 1234 saves (${size})`}
+                />
+                <MarkAsFavorite
+                  count={-1}
+                  size={size}
+                  theme={theme}
+                  selected={false}
+                  aria-label={`Favorite (${size}, invalid count)`}
+                />
+              </div>
+            ))}
+          </div>
+        )
+      })),
+      {
+        id: 'counter-interactive',
+        title:
+          'Counter, interactive: click to toggle; busy for 800ms, then the count rises or drops (1,199 to 1.2K)',
+        render: () => (
+          <div className={layout.row}>
+            <FavoriteCounterToggle theme="light" size="sm" />
+            <FavoriteCounterToggle theme="dark" size="md" />
           </div>
         )
       }

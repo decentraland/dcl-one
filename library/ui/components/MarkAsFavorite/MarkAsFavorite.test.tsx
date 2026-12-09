@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { GeneralFavoritesBlocked } from '../../foundations/icon-additions'
-import { MarkAsFavorite } from './MarkAsFavorite'
+import { MarkAsFavorite, formatFavoriteCount } from './MarkAsFavorite'
 
 describe('MarkAsFavorite', () => {
   describe('when the item is not a favorite', () => {
@@ -129,5 +131,128 @@ describe('MarkAsFavorite', () => {
     render(<MarkAsFavorite selected blocked aria-label="Favorite" />)
     const glyph = screen.getByRole('button').firstElementChild
     expect(glyph).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  describe('when given a count (the favorite counter)', () => {
+    const digits = () => screen.getByRole('button').querySelector('[data-trend], .digits')
+
+    it('should draw the pill with the heart and the count, md and light by default', () => {
+      render(<MarkAsFavorite selected={false} count={12} aria-label="Favorite Hat, 12 saves" />)
+      const button = screen.getByRole('button', { name: 'Favorite Hat, 12 saves' })
+      expect(button.className.split(' ')).toContain('counter')
+      expect(button).toHaveAttribute('data-size', 'md')
+      expect(button).toHaveAttribute('data-theme', 'light')
+      expect(button).toHaveAttribute('aria-pressed', 'false')
+      expect(button).toHaveTextContent('12')
+      expect(button.querySelector('svg')).toHaveAttribute('width', '20')
+      expect(button).not.toHaveAttribute('data-viewport')
+    })
+
+    it('should draw the sm dark selected pill with a 16px heart', () => {
+      render(<MarkAsFavorite selected count={3} size="sm" theme="dark" aria-label="Unfavorite" />)
+      const button = screen.getByRole('button')
+      expect(button).toHaveAttribute('data-size', 'sm')
+      expect(button).toHaveAttribute('data-theme', 'dark')
+      expect(button).toHaveAttribute('data-state', 'selected')
+      expect(button).toHaveAttribute('aria-pressed', 'true')
+      expect(button.querySelector('svg')).toHaveAttribute('width', '16')
+    })
+
+    it('should draw zero', () => {
+      render(<MarkAsFavorite selected={false} count={0} aria-label="Favorite" />)
+      expect(screen.getByRole('button')).toHaveTextContent(/^0$/)
+    })
+
+    it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+      'should keep the pill but draw no count for %s',
+      (count) => {
+        render(<MarkAsFavorite selected={false} count={count} aria-label="Favorite" />)
+        const button = screen.getByRole('button')
+        expect(button.className.split(' ')).toContain('counter')
+        expect(button.querySelector('svg')).not.toBeNull()
+        expect(button).toHaveTextContent(/^$/)
+      }
+    )
+
+    it('should ignore presses while busy and keep the focusable button', () => {
+      const onClick = vi.fn()
+      render(<MarkAsFavorite selected busy count={4} aria-label="Favorite" onClick={onClick} />)
+      const button = screen.getByRole('button')
+      expect(button).toHaveAttribute('aria-busy', 'true')
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).not.toHaveAttribute('disabled')
+      fireEvent.click(button)
+      expect(onClick).not.toHaveBeenCalled()
+    })
+
+    it('should call onClick when idle', () => {
+      const onClick = vi.fn()
+      render(<MarkAsFavorite selected={false} count={4} aria-label="Favorite" onClick={onClick} />)
+      fireEvent.click(screen.getByRole('button'))
+      expect(onClick).toHaveBeenCalledTimes(1)
+    })
+
+    it('should not animate the first count, rise when it grows and drop when it shrinks', () => {
+      const { rerender } = render(<MarkAsFavorite selected={false} count={4} aria-label="Favorite" />)
+      expect(digits()).not.toHaveAttribute('data-trend')
+      rerender(<MarkAsFavorite selected count={5} aria-label="Favorite" />)
+      expect(digits()).toHaveAttribute('data-trend', 'up')
+      expect(digits()).toHaveTextContent('5')
+      rerender(<MarkAsFavorite selected={false} count={4} aria-label="Favorite" />)
+      expect(digits()).toHaveAttribute('data-trend', 'down')
+      rerender(<MarkAsFavorite selected={false} count={4} aria-label="Favorite" />)
+      expect(digits()).toHaveAttribute('data-trend', 'down')
+    })
+
+    it('should not animate a count that follows an invalid one', () => {
+      const { rerender } = render(<MarkAsFavorite selected={false} count={-1} aria-label="Favorite" />)
+      rerender(<MarkAsFavorite selected={false} count={7} aria-label="Favorite" />)
+      expect(digits()).toHaveTextContent('7')
+      expect(digits()).not.toHaveAttribute('data-trend')
+    })
+
+    it('should still reject the heart-only props at the type level', () => {
+      // @ts-expect-error viewport is not allowed with count
+      render(<MarkAsFavorite selected={false} count={1} viewport="mobile" aria-label="a" />)
+      // @ts-expect-error blocked is not allowed with count
+      render(<MarkAsFavorite selected={false} count={1} blocked aria-label="b" />)
+      // @ts-expect-error theme needs count
+      render(<MarkAsFavorite selected={false} theme="dark" aria-label="c" />)
+      // @ts-expect-error the counter has no lg size
+      render(<MarkAsFavorite selected={false} count={1} size="lg" aria-label="d" />)
+      expect(screen.getAllByRole('button')).toHaveLength(4)
+    })
+  })
+
+  describe('formatFavoriteCount', () => {
+    it.each([
+      [0, undefined, '0'],
+      [999, undefined, '999'],
+      [1000, undefined, '1K'],
+      [1234, undefined, '1.2K'],
+      [1_250_000, 'en-US', '1.3M'],
+      [1234, 'not a locale!', '1.2K']
+    ])('should show %i in %s as %s', (count, locale, expected) => {
+      expect(formatFavoriteCount(count, locale)).toBe(expected)
+    })
+
+    it('should follow the locale', () => {
+      expect(formatFavoriteCount(1234, 'es-ES')).toBe(new Intl.NumberFormat('es-ES', { notation: 'compact', maximumFractionDigits: 1 }).format(1234))
+      expect(formatFavoriteCount(1234, 'es-ES')).not.toBe('1.2K')
+    })
+  })
+
+  describe('motion', () => {
+    const css = readFileSync(join(process.cwd(), 'components/MarkAsFavorite/MarkAsFavorite.module.css'), 'utf8')
+    const motionBlock = css.slice(css.indexOf('@media (prefers-reduced-motion: no-preference)'))
+
+    it('should declare the 150ms ease-out transitions and count animations only without a reduced-motion preference', () => {
+      expect(css.indexOf('@media (prefers-reduced-motion: no-preference)')).toBeGreaterThan(-1)
+      expect(motionBlock).toMatch(/background-color 150ms ease-out/)
+      expect(motionBlock).toMatch(/\[data-trend='up'\][^}]*animation: fav-count-rise 150ms ease-out/)
+      expect(motionBlock).toMatch(/\[data-trend='down'\][^}]*animation: fav-count-drop 150ms ease-out/)
+      const outside = css.slice(0, css.indexOf('@media (prefers-reduced-motion: no-preference)'))
+      expect(outside).not.toMatch(/\b(transition|animation):/)
+    })
   })
 })

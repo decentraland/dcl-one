@@ -11146,6 +11146,10 @@
         {
           "name": "MarkAsFavorite.tsx",
           "kind": "regular"
+        },
+        {
+          "name": "MarkAsFavoriteCounter.figma.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -21126,11 +21130,11 @@
     },
     {
       "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "sha256": "1544967677129a27628ca6fa0146144faf63cb935756f99c830a1e38089f8c10"
+      "sha256": "3b9fb6c0d9a9c7f23f25c50843dc02dcee098ac483c8966acf917c0c6413f787"
     },
     {
       "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "sha256": "8320b160ae9f0b7e8bbfada4b4e3001cc3a427da7ee9c8ef3600a98e183498cc"
+      "sha256": "02c9fb904d6093aa21d0d3e5aa3e3c56f5875b4bd619943d2899c6724647d90e"
     },
     {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
@@ -21758,7 +21762,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "5081c16991a4cf656028e82c300aa3e8242dabbdbe565a3ca20593bf2de47342"
+      "sha256": "87c301f41859c8d761215f780aa51333f7fa5a5b3ecae544b4c001376b1879b7"
     },
     {
       "path": "library/ui/link.helpers.ts",
