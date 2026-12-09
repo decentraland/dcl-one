@@ -45,7 +45,10 @@ impl Plugin for LivestreamManagerPlugin {
             )
                 .chain(),
         );
-        app.add_systems(OnEnter(Receiver::Off), drop_transmissions);
+        app.add_systems(
+            OnEnter(Receiver::Off),
+            (drop_transmissions, clear_automatic_image).chain(),
+        );
         app.add_systems(OnEnter(TransmissionKind::Off), clear_automatic_image);
         app.add_systems(
             OnEnter(TransmissionState::Cast),
