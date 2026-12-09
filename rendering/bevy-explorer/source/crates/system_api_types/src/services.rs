@@ -49,7 +49,7 @@ pub enum Service {
     Reels,
     /// Map tile api — HUD only
     MapApi,
-    /// Genesis City satellite manifest and versioned JPEG tiles
+    /// Genesis City satellite manifest and versioned JPEG tiles — HUD only
     SatelliteMaps,
     /// Camera-reel api: user, community and place photos — HUD only
     CameraReel,

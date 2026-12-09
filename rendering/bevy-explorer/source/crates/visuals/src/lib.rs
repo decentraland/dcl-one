@@ -64,9 +64,14 @@ use crate::{
 };
 
 /// Genesis terrain, vegetation and coast for an offscreen camera with fixed lighting.
-pub fn add_capture_landscape(app: &mut App) {
-    app.insert_resource(landscape_trees::TreeWind(false))
-        .add_plugins(landscape);
+pub struct CaptureLandscapePlugin;
+
+impl Plugin for CaptureLandscapePlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(landscape_trees::TreeWind(false))
+            .add_plugins(landscape)
+            .add_systems(Last, landscape_textures::abort_failed_capture);
+    }
 }
 
 fn landscape(app: &mut App) {

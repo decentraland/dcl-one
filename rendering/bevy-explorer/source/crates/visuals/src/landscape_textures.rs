@@ -182,6 +182,16 @@ fn tiling_sampler() -> ImageSampler {
     })
 }
 
+pub(crate) fn abort_failed_capture(
+    textures: Res<LandscapeTextures>,
+    mut exit: EventWriter<AppExit>,
+) {
+    if textures.states.contains(&TextureState::Failed) {
+        error!("Cannot capture the landscape with missing ground textures");
+        exit.write(AppExit::error());
+    }
+}
+
 pub(crate) fn all_ready(textures: &LandscapeTextures) -> bool {
     textures
         .states

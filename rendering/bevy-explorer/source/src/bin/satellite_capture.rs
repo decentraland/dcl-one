@@ -112,6 +112,7 @@ impl Tile {
 const MIN: IVec2 = IVec2::new(-150, -150);
 const MAX: IVec2 = IVec2::new(163, 158);
 const TILE_STALL_TIMEOUT: Duration = Duration::from_secs(240);
+const SCENE_ASSET_TIMEOUT: Duration = Duration::from_secs(120);
 const SNAPSHOT_TICK: u32 = 8;
 const TILE_PIXELS: u32 = 1024;
 
@@ -173,6 +174,23 @@ struct Capture {
     reading: bool,
     degraded: bool,
     avatars_ready: bool,
+    scene_assets_timed_out: bool,
+}
+
+impl Capture {
+    fn scene_assets_ready(&mut self, loaded: bool) -> bool {
+        if !loaded
+            && !self.scene_assets_timed_out
+            && self.last_progress.elapsed() >= SCENE_ASSET_TIMEOUT
+        {
+            eprintln!(
+                "satellite_capture: scene assets still pending, retaining available geometry"
+            );
+            self.scene_assets_timed_out = true;
+            self.degraded = true;
+        }
+        loaded || self.scene_assets_timed_out
+    }
 }
 
 fn main() -> AppExit {
@@ -270,7 +288,7 @@ fn run(args: Args) -> Result<AppExit> {
     ));
     app.add_event::<system_bridge::settings::NewCameraEvent>()
         .init_resource::<SceneDrivenAnimationFeedback>();
-    visuals::add_capture_landscape(&mut app);
+    app.add_plugins(visuals::CaptureLandscapePlugin);
 
     let pipelines = PipelinesReady::default();
     app.sub_app_mut(RenderApp)
@@ -310,6 +328,7 @@ fn run(args: Args) -> Result<AppExit> {
         reading: false,
         degraded: false,
         avatars_ready: false,
+        scene_assets_timed_out: false,
     })
     .insert_resource(job)
     // The live lifecycle both resolves current pointers and unloads roots outside the player ring.
@@ -577,6 +596,7 @@ fn drive_capture(
         capture.settled = 0;
         return;
     }
+    clock.pause();
     let tile = job.tiles[capture.index];
     if capture.target.is_none() {
         // The guest ticks are over. Only now may terrain and vegetation follow the
@@ -626,8 +646,7 @@ fn drive_capture(
         capture.target = Some(target);
         return;
     }
-    ready &= capture.avatars_ready && pipelines.0.load(Ordering::Acquire);
-    ready &= models.iter().all(|(handle, finished, processed)| {
+    let models_ready = models.iter().all(|(handle, finished, processed)| {
         // A missing file has no handle. A failed or empty glTF completes processing
         // without an instance. Neither can become a visible model by waiting.
         if handle.is_some_and(|h| asset_failed(&assets, h.id().untyped())) {
@@ -637,22 +656,22 @@ fn drive_capture(
         processed.is_some_and(|model| model.instance_id.is_none())
             || handle.is_none_or(|h| finished && assets.is_loaded_with_dependencies(h.id()))
     });
-    if ready {
+    let mut scene_ready = models_ready && capture.avatars_ready;
+    if scene_ready {
         for (_, material) in materials.iter() {
             material.base.visit_dependencies(&mut |id| {
                 if assets.get_path(id).is_some() {
                     let failed = asset_failed(&assets, id);
                     capture.degraded |= failed;
-                    ready &= assets.is_loaded_with_dependencies(id) || failed;
+                    scene_ready &= assets.is_loaded_with_dependencies(id) || failed;
                 }
             });
         }
     }
-    if !ready {
+    if !capture.scene_assets_ready(scene_ready) || !pipelines.0.load(Ordering::Acquire) {
         capture.settled = 0;
         return;
     }
-    clock.pause();
     // Allow scene instantiation, render extraction and asynchronous pipeline creation to reach the camera.
     capture.settled += 1;
     if capture.settled < 12 {
@@ -745,6 +764,7 @@ mod tests {
                 reading: false,
                 degraded: false,
                 avatars_ready: false,
+                scene_assets_timed_out: false,
             });
         add_capture_systems(&mut app);
         app
@@ -757,6 +777,23 @@ mod tests {
         app.update();
         assert_eq!(app.should_exit(), Some(AppExit::error()));
         assert_eq!(app.world().resource::<Capture>().index, 0);
+    }
+
+    #[test]
+    fn stalled_scene_assets_allow_degraded_tiles_but_never_bypass_the_watchdog() {
+        let mut app = capture_test_app(Instant::now());
+        {
+            let mut capture = app.world_mut().resource_mut::<Capture>();
+            assert!(!capture.scene_assets_ready(false));
+            capture.last_progress -= SCENE_ASSET_TIMEOUT;
+            assert!(capture.scene_assets_ready(false));
+            assert!(capture.degraded);
+            capture.last_progress = Instant::now();
+            assert!(capture.scene_assets_ready(false));
+            capture.last_progress -= TILE_STALL_TIMEOUT;
+        }
+        app.update();
+        assert_eq!(app.should_exit(), Some(AppExit::error()));
     }
 
     #[test]
