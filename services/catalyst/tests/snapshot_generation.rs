@@ -1623,7 +1623,6 @@ fn sync_settings(peer: &str) -> SyncSettings {
             scene_concurrency: 1,
         },
         flush_concurrency: 2,
-        bloom_expected_elements: 10_000,
         profile_max_age_ms: 31_536_000_000,
         retry_failed_enabled: false,
         max_retries: 3,

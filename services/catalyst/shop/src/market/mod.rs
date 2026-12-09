@@ -122,6 +122,7 @@ pub mod prices;
 pub mod profiles;
 pub mod rankings;
 mod rates;
+mod read_route;
 pub mod readers;
 pub mod rentals;
 pub mod royalty_notices;
@@ -1268,7 +1269,8 @@ async fn lambdas_status(
     }))
 }
 
-/// The routes this module serves, with lamb2's CORS and the gateway's 404
+/// The routes this module serves, with lamb2's CORS on `/lambdas/`,
+/// `/explorer/`, `/outfits/` and `/lamb2/status` and the gateway's 404
 /// under `/lambdas/` ([`lambdas_http`]), the NUL guard and the request
 /// timeout: `main.rs` merges it into the content router, whose layers cover
 /// only the routes it built itself.
@@ -1389,6 +1391,11 @@ pub fn router(state: SharedState) -> Router {
         .route("/v1/trades/{id}", get(trades::get_trade))
         .layer(axum::middleware::from_fn(mirrors::stamp_copies))
         .layer(axum::middleware::from_fn(nul_guard::nul_guard_middleware))
+        // Inside CORS: the statement bound's 503 replaces the response, and
+        // CORS adds its headers to the replacement.
+        .layer(axum::middleware::from_fn(move |req, next| {
+            read_route::scoped(request_timeout, req, next)
+        }))
         .layer(axum::middleware::from_fn(lambdas_http::cors_middleware));
     if let Some(timeout) = request_timeout {
         app = app.layer(TimeoutLayer::with_status_code(
@@ -1599,6 +1606,11 @@ pub fn market_router(state: SharedState) -> Router {
         .layer(axum::middleware::from_fn(mirrors::stamp_copies))
         .layer(axum::middleware::from_fn(signed::mounted_path))
         .layer(axum::middleware::from_fn(nul_guard::nul_guard_middleware))
+        // Inside CORS: the statement bound's 503 replaces the response, and
+        // CORS adds its headers to the replacement.
+        .layer(axum::middleware::from_fn(move |req, next| {
+            read_route::scoped(request_timeout, req, next)
+        }))
         .layer(axum::middleware::from_fn(cors::cors_middleware));
     let app = if let Some(timeout) = request_timeout {
         app.layer(TimeoutLayer::with_status_code(

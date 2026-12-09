@@ -27,7 +27,6 @@ fn every_decided_path_is_registered_once() {
         "/local/scratch/world-scene-uploads",
         "/local/scratch/item-video-uploads",
         "/local/scratch/peer-snapshots",
-        "/local/scratch/avatar-renders",
         "/local/scratch/imposter-bakes",
         "/local/state/pulse-replay",
     ];
@@ -106,7 +105,6 @@ fn filesystem_contracts_name_what_their_writers_need() {
         Namespace::WorldSceneUploads,
         Namespace::ItemVideoUploads,
         Namespace::PeerSnapshots,
-        Namespace::AvatarRenders,
         Namespace::ImposterBakes,
         Namespace::PulseReplay,
     ] {
@@ -158,7 +156,6 @@ fn the_legacy_layout_keeps_storage_root_folder_paths() {
         Some(root.join("tmp/peer-snapshots")),
         "peer snapshot downloads stay out of the content tree"
     );
-    assert_eq!(layout.scratch_dir_of(Namespace::AvatarRenders), None);
     assert_eq!(layout.scratch_dir_of(Namespace::Content), None);
 }
 

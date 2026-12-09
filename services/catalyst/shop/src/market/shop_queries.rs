@@ -1,6 +1,7 @@
 //! Shop queries implementation.
 
 use super::*;
+use crate::market::catalog::is_canonical_item_id;
 use crate::market::trending_sales::ItemKey;
 
 /// Where a branch's rows come from.
@@ -136,14 +137,11 @@ fn stored_branch_base(
                         CASE WHEN t.token_id IS NOT NULL THEN mod(t.token_id::numeric, {shift}::numeric)::text END AS issued_id \
                  FROM (SELECT o.*, false AS land_branch FROM shop.item_offer o) t \
                  WHERE t.acquisition = 'trade' AND t.received_asset_type = {asset_type}{primary}{fresh} \
-                   AND t.expires_at > {now_p} AND t.effective_since <= {now_p} AND {counted} \
-                   AND EXISTS (SELECT 1 FROM item_offer_cursor c WHERE c.network = t.network_key AND c.chain_id = t.chain_id \
-                               AND t.verdict_block BETWEEN 0 AND c.folded_block) \
+                   AND {served} \
                    AND (t.type <> 'public_nft_order' OR {backed})",
                 source = source.as_str(),
                 shift = ITEM_ID_SHIFT,
-                now_p = stored.now_p,
-                counted = super::super::trades::counted_sql("t.", stored.since_p),
+                served = stored_trade_served_sql(stored.now_p, stored.since_p),
                 backed = crate::market::catalog::nft_leg_backed_sql(stored.now_p, eth, matic, true),
             )
         }
@@ -158,9 +156,25 @@ fn stored_branch_base(
     }
 }
 
+/// Whether a stored trade offer `t` (a `shop.item_offer` row) serves a read
+/// at `now_p` with trades floor `since_p`: not expired, effective, past the
+/// floor (`trades::counted_sql`), and its verdict published by its network's
+/// ready trade-events cursor (`item_offer_cursor`, [`item_offer_cursor_cte_sql`]).
+/// The one spelling of these clauses: the grouped read's stored branch and
+/// the items grid's winners both take it. An NFT order is also backed over
+/// its stored copy of `shop.nft`, which the caller adds.
+pub(crate) fn stored_trade_served_sql(now_p: &str, since_p: &str) -> String {
+    format!(
+        "t.expires_at > {now_p} AND t.effective_since <= {now_p} AND {counted} \
+         AND EXISTS (SELECT 1 FROM item_offer_cursor c WHERE c.network = t.network_key AND c.chain_id = t.chain_id \
+                     AND t.verdict_block BETWEEN 0 AND c.folded_block)",
+        counted = super::super::trades::counted_sql("t.", since_p),
+    )
+}
+
 /// The CTE item [`StoredRows`] reads the verdict publication from: each
 /// served network's trade-events cursor, ready at `now_p`.
-pub(super) fn item_offer_cursor_cte_sql(now_p: &str) -> String {
+pub(crate) fn item_offer_cursor_cte_sql(now_p: &str) -> String {
     format!(
         "item_offer_cursor AS MATERIALIZED ( \
            SELECT c.network, c.chain_id, c.folded_block FROM shop.chain_cursor c \
@@ -1013,15 +1027,6 @@ fn unified_listings_sql(
         page_order = order.replace("sub.", "page."),
     ));
     b
-}
-
-/// A canonical decimal uint256 (`0` or `[1-9][0-9]{0,77}`): the exact
-/// spellings `shop.items.item_id::text` can produce, safe to cast `::numeric`.
-fn is_canonical_item_id(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 78
-        && s.bytes().all(|b| b.is_ascii_digit())
-        && (s == "0" || !s.starts_with('0'))
 }
 
 /// A predicate on `shop.items` (`i`) matching the bound `keys` through its

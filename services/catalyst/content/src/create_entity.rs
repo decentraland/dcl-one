@@ -8,7 +8,7 @@
 //! server checks, runs the content validator (the LAND leg through
 //! `land_authz`) and persists the whole deployment in ONE call of the
 //! hash-named deploy function, `content.local_entities` provenance included
-//! for a local scene.
+//! for a local scene, wearable or emote.
 //!
 //! Answers: 200 `{creationTimestamp}`, the stored `local_timestamp`; an
 //! entity already deployed answers its stored one once the form carries its
