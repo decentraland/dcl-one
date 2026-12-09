@@ -70,7 +70,8 @@ const landQueries = {
               // Through the serving node's map mirror where it has one, as the web Shop's LAND cards draw it.
               image: nodeMapImage(r.nft.image) ?? null,
               owner: r.nft.owner,
-              priceWei: r.order?.status === 'open' ? parseManaWei(r.order.price) : null,
+              // a rental's card shows no sale price: listed For Rent, its sale order's price would read as its rate
+              priceWei: filters.status !== 'rent' && r.order?.status === 'open' ? parseManaWei(r.order.price) : null,
               network: r.nft.network === 'MATIC' ? 'polygon' : 'ethereum'
             }
           ]

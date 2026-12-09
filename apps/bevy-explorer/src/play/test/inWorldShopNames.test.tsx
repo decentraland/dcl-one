@@ -514,6 +514,41 @@ describe('the in-world Shop’s Names', () => {
     expect(last().get('minPrice')).toBe('1300.25')
   })
 
+  it('keeps a minimum when a zero maximum is typed, zero being no bound', async () => {
+    const f = serveTwoResalePages()
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    const last = (): URLSearchParams => resaleReads(f).at(-1)!.searchParams
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const menu = screen.getByRole('dialog', { name: 'Filters' })
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Minimum price' }), '10{Enter}')
+    await waitFor(() => expect(last().get('minPrice')).toBe('10'))
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Maximum price' }), '0{Enter}')
+    expect(within(menu).getByRole('textbox', { name: 'Minimum price' })).toHaveValue('10')
+    expect(within(menu).getByRole('textbox', { name: 'Maximum price' })).toHaveValue('')
+    expect(last().get('minPrice')).toBe('10')
+  })
+
+  it('meets a typed bound at the ladder’s end too: a 0.1 maximum takes the minimum dragged onto it', async () => {
+    const f = serveTwoResalePages()
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    const last = (): URLSearchParams => resaleReads(f).at(-1)!.searchParams
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const menu = screen.getByRole('dialog', { name: 'Filters' })
+    await userEvent.type(within(menu).getByRole('textbox', { name: 'Maximum price' }), '0.1{Enter}')
+    await waitFor(() => expect(last().get('maxPrice')).toBe('0.1'))
+    const minSlider = within(menu).getByRole('slider', { name: 'Price minimum slider' })
+    fireEvent.change(minSlider, { target: { value: '5' } })
+    fireEvent.pointerUp(minSlider)
+    await waitFor(() => expect(last().get('minPrice')).toBe('0.1'))
+    expect(last().get('maxPrice')).toBe('0.1')
+  })
+
   it('offers no BUY RESALE for a NAME with no open order', async () => {
     const f = serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'Mojito', priceWei: '500000000000000000000' }] } })
     const served = f.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>

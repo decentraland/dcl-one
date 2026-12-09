@@ -247,7 +247,9 @@ function RangeField({
     // an amount the query would not take falls back to the bound kept before it; a zero minimum is no minimum
     let a = normalized(nextLo, places) ?? min
     let b = normalized(nextHi, places) ?? max
+    // zero is no bound on either side, as the queries read it
     if (a !== '' && scaled(a) === 0n) a = ''
+    if (b !== '' && scaled(b) === 0n) b = ''
     // the bound typed last wins: one past the other clears it (compared as the query reads them)
     if (a !== '' && b !== '' && scaled(a) > scaled(b)) {
       if (a !== min) b = ''
@@ -278,7 +280,7 @@ function RangeField({
           onChange={(e) => {
             const pos = Math.min(Number(e.target.value), hiPos)
             // meeting the maximum takes its exact amount: its step would round a typed 2,400.5 onto 2,500
-            setLo(pos === 0 ? '' : pos >= hiPos && hi !== '' ? hi : String(toAmount(pos)))
+            setLo(pos >= hiPos && hi !== '' ? hi : pos === 0 ? '' : String(toAmount(pos)))
           }}
           onPointerUp={() => commit()}
           onKeyUp={() => commit()}
@@ -293,7 +295,7 @@ function RangeField({
           onChange={(e) => {
             const pos = Math.max(Number(e.target.value), loPos)
             // meeting the minimum takes its exact amount, as above
-            setHi(pos >= steps || toAmount(pos) >= top ? '' : pos <= loPos && lo !== '' ? lo : String(toAmount(pos)))
+            setHi(pos <= loPos && lo !== '' ? lo : pos >= steps || toAmount(pos) >= top ? '' : String(toAmount(pos)))
           }}
           onPointerUp={() => commit()}
           onKeyUp={() => commit()}

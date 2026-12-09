@@ -1171,7 +1171,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       <LoadError title="Couldn't load the NAMEs on resale" onRetry={() => void resales.refetch()} />
                     ) : resales.data.total === 0 ? (
                       filters.search !== '' ? (
-                        <EmptyState variant="inline" title={`No NAMEs on resale match “${filters.search}”`} subtitle="Try another search." />
+                        <EmptyState
+                          variant="inline"
+                          title={nameFiltered ? `No NAMEs match “${filters.search}” with these filters` : `No NAMEs on resale match “${filters.search}”`}
+                          subtitle={nameFiltered ? 'Try another search or other filters.' : 'Try another search.'}
+                        />
                       ) : (
                         nameFiltered ? (
                           <EmptyState variant="inline" title="No NAMEs match these filters" subtitle="Try other filters." />
@@ -1255,7 +1259,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   <LoadError title="Couldn't load the LAND on sale" onRetry={() => void lands.refetch()} />
                 ) : lands.data.total === 0 ? (
                   filters.search !== '' ? (
-                    <EmptyState variant="inline" title={`No LAND on sale matches “${filters.search}”`} subtitle="Try another search." />
+                    <EmptyState
+                      variant="inline"
+                      title={landFiltered ? `No LAND matches “${filters.search}” with these filters` : `No LAND on sale matches “${filters.search}”`}
+                      subtitle={landFiltered ? 'Try another search or other filters.' : 'Try another search.'}
+                    />
                   ) : (
                     landFiltered ? (
                       <EmptyState variant="inline" title="No LAND matches these filters" subtitle="Try other filters." />

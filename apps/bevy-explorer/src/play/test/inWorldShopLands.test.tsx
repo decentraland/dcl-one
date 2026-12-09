@@ -250,7 +250,18 @@ describe('in-world shop lands', () => {
     })
   })
 
-  it('says the filters, not the market, left the list empty', async () => {
+  it('shows no sale price on the LAND listed For Rent', async () => {
+    serve({ flags: MARKETPLACE_ON, lands: [parcelRow({ price: '12500000000000000000000' })] })
+    renderShop()
+    await openLands()
+    const card = (await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })).closest('article') as HTMLElement
+    expect(within(card).getByText('12,500')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Filters' })).getByRole('radio', { name: 'For Rent' }))
+    await waitFor(() => expect(within(screen.getByText('Parcel 23,-14').closest('article') as HTMLElement).queryByText('12,500')).toBeNull())
+  })
+
+  it('says the filters, not the market, left the list empty, a search included', async () => {
     serve({ flags: MARKETPLACE_ON, pages: () => ({ data: [], total: 0 }) })
     renderShop()
     await openLands()
@@ -258,6 +269,8 @@ describe('in-world shop lands', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
     await userEvent.click(within(screen.getByRole('dialog', { name: 'Filters' })).getByRole('radio', { name: 'For Rent' }))
     expect(await screen.findByText('No LAND matches these filters')).toBeInTheDocument()
+    await userEvent.type(screen.getByPlaceholderText('Search LAND'), 'Genesis')
+    expect(await screen.findByText('No LAND matches “genesis” with these filters')).toBeInTheDocument()
   })
 
   it('keeps a section the player picks while a search typed in Lands is still on its way', async () => {
