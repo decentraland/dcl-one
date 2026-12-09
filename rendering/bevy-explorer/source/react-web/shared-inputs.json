@@ -13354,7 +13354,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "351f8d928b038e5654955399d68f19287fd5320513fdd86f30fb4edc04b6129e"
+      "sha256": "cbe78ac40ac0721e183f4792699038f5aee93d787360ac8899be51d8298b1e4c"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -13394,7 +13394,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "0e9f9142cd5dbb037f3b37625fe000efc6306b576103e86bf4104b22a1e0f3b0"
+      "sha256": "4d70b9b56e39aabd053f253dd637e3ef58b81e167a787316e05407ace66a1092"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -14158,7 +14158,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "f4aca08fe958b2a959c837217f42f359b1fc86689edb96ae04de7d50d2e70b6e"
+      "sha256": "283813de0f19155f6e7b800eb57365df7937580d37989913b49322dc40b96838"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -17002,7 +17002,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "62d191bd04658b8d363f3018e739018ba8fc87e92797322892ef2f069d3db90e"
+      "sha256": "afab5f4dfd2ae73a676c70ed87efc3b526d334ccaecacbee3679e3963b3a628c"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -17262,11 +17262,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.module.css",
-      "sha256": "df84298fa9551e60207667ffd11f0ef8be6a2ef5e6d4d0e8aa8744c34ab3301b"
+      "sha256": "b3bb720ae9c8f3876d6bb84d67740c43113653b416cac6f3b938dff91695fb9c"
     },
     {
       "path": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
-      "sha256": "7dfe831dd189c0c8273452c29d0b88cc63f3f7cff481f891c734c5d7c6aab3ea"
+      "sha256": "e9789bcb336ad6adbaeb16841f957b59f606f44d7fff6e5168ae3149a907c18d"
     },
     {
       "path": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
@@ -18002,7 +18002,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
-      "sha256": "b064d37294a2943c4db7baa63d1d95cde2ae8ea025694b2c1a5f510bc49ffe69"
+      "sha256": "cf2ac919f7af7f6d251a61b162814148170aec55e34f39223c146ff44da2e5e7"
     },
     {
       "path": "library/ui/apps/hud/test/hudInset.test.tsx",
@@ -20702,7 +20702,7 @@
     },
     {
       "path": "library/ui/components/InputExplorerNames/InputExplorerNames.module.css",
-      "sha256": "ebd668693be26150b2797297e5f07b2aace779bb156e294186419d676e7d56ef"
+      "sha256": "ddba5074865572e3087133d6b59f28d8bd2155d2c9ddf8425d629ebb35136f98"
     },
     {
       "path": "library/ui/components/InputExplorerNames/InputExplorerNames.tsx",

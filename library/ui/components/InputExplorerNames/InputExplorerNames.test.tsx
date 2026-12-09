@@ -1,4 +1,6 @@
 import '@testing-library/jest-dom/vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
@@ -140,5 +142,14 @@ describe('when the hud InputExplorerNames is multiline', () => {
   it('should stay a single-line input when multiline is false', () => {
     render(<InputExplorerNames appearance="hud" multiline={false} label="Name" />)
     expect(screen.getByRole('textbox', { name: 'Name' }).tagName).toBe('INPUT')
+  })
+})
+
+describe('when the reader asks for reduced motion', () => {
+  it('should turn off the hud field, area and action transitions', () => {
+    const css = readFileSync(join(__dirname, 'InputExplorerNames.module.css'), 'utf8')
+    const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
+    expect(css).toMatch(/\.hud \{[^}]*transition: border-color/)
+    expect(reduced).toMatch(/\.hud,\s*\.hudArea,\s*\.hudAction \{\s*transition: none/)
   })
 })

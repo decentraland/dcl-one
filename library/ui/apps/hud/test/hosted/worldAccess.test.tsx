@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderSession, enterAsGuest } from '../harness'
-import { WorldDeniedDialog, WorldPasswordDialog, openWorldDeniedDialog, openWorldPasswordDialog } from '../../features/worldAccess/WorldPasswordDialog'
+import { FakeDriver, renderSession, enterAsGuest } from '../harness'
+import { WorldDeniedDialog, WorldPasswordDialog, openWorldDeniedDialog, openWorldPasswordDialog, useWorldPasswordCard } from '../../features/worldAccess/WorldPasswordDialog'
+import type { WorldPasswordPrompt } from '../../features/session/useEngineSession'
 import { LINK_JUMP_ORDER, linkJumps } from '../../features/worldAccess/linkJumps'
 import { PopupHost, closeTopPopup, resetPopups } from '../../design'
 import { DEFAULT_REALM } from '@hud-host'
@@ -33,13 +34,55 @@ describe('world access domain', () => {
     expect(h.session().worldPassword.pending).toMatchObject({ world: 'secret-garden.dcl.eth' })
   })
 
-  it('answering posts the password and clears the prompt', async () => {
+  it('answering posts the password and holds the prompt while the engine checks it', async () => {
     const h = renderSession()
     await enterAsGuest(h)
     h.driver.emit(REQ)
     act(() => h.session().worldPassword.resolve('hunter2'))
     expect(h.driver.last('worldPasswordResolve')).toEqual({ kind: 'worldPasswordResolve', password: 'hunter2' })
+    expect(h.session().worldPassword.pending).toMatchObject({ world: 'secret-garden.dcl.eth', checking: true })
+  })
+
+  it('a second answer while the first is checked is dropped', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit(REQ)
+    act(() => h.session().worldPassword.resolve('hunter2'))
+    act(() => h.session().worldPassword.resolve('again'))
+    expect(h.driver.sentOf('worldPasswordResolve')).toEqual([{ kind: 'worldPasswordResolve', password: 'hunter2' }])
+  })
+
+  it('a refused answer comes back as the same prompt with the reason', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit(REQ)
+    act(() => h.session().worldPassword.resolve('wrong'))
+    h.driver.emit({ ...REQ, error: 'Incorrect password' })
+    expect(h.session().worldPassword.pending).toEqual({ ...REQ, error: 'Incorrect password', ask: 1 })
+    // a fresh ask is a new one
+    h.driver.emit(REQ)
+    expect(h.session().worldPassword.pending).toEqual({ ...REQ, ask: 2 })
+  })
+
+  it("the engine's withdrawal after a check closes the prompt: the answer was accepted", async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit(REQ)
+    act(() => h.session().worldPassword.resolve('open-sesame'))
+    h.driver.emit({ kind: 'worldPasswordWithdrawn' })
     expect(h.session().worldPassword.pending).toBeNull()
+  })
+
+  it.each([
+    ['a travel result', { kind: 'travelResult', travelId: 1, realm: 'elsewhere', ok: true }],
+    ['a realm snapshot', { kind: 'realmInfo', realm: 'elsewhere', satelliteView: null }]
+  ] as const)('%s while an answer is checked leaves the prompt to the engine', async (_, msg) => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit(REQ)
+    act(() => h.session().worldPassword.resolve('wrong'))
+    h.driver.emit(msg)
+    expect(h.session().worldPassword.pending).toMatchObject({ world: 'secret-garden.dcl.eth', checking: true })
   })
 
   it('giving up posts a null password', async () => {
@@ -48,6 +91,22 @@ describe('world access domain', () => {
     h.driver.emit(REQ)
     act(() => h.session().worldPassword.resolve(null))
     expect(h.driver.last('worldPasswordResolve')).toEqual({ kind: 'worldPasswordResolve', password: null })
+  })
+
+  it('giving up while an answer is checked drops the prompt and gives up its refusal', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit(REQ)
+    act(() => h.session().worldPassword.resolve('wrong'))
+    act(() => h.session().worldPassword.resolve(null))
+    expect(h.session().worldPassword.pending).toBeNull()
+    expect(h.driver.last('worldPasswordResolve')).toEqual({ kind: 'worldPasswordResolve', password: 'wrong' })
+    h.driver.emit({ ...REQ, error: 'Incorrect password' })
+    expect(h.session().worldPassword.pending).toBeNull()
+    expect(h.driver.last('worldPasswordResolve')).toEqual({ kind: 'worldPasswordResolve', password: null })
+    // another world's prompt is shown
+    h.driver.emit({ ...REQ, world: 'other.dcl.eth' })
+    expect(h.session().worldPassword.pending).toMatchObject({ world: 'other.dcl.eth' })
   })
 
   it('an answer with no prompt open is dropped', async () => {
@@ -128,11 +187,54 @@ describe('world access domain', () => {
   })
 })
 
+// A link's travel that fails while the engine asks for another world's password.
+describe("a failed link travel and another world's prompt", () => {
+  async function linkTravel(): Promise<{ h: ReturnType<typeof renderSession>; travelId: number }> {
+    const driver = new FakeDriver()
+    driver.welcome = null
+    const h = renderSession({ userId: null }, driver)
+    await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
+    act(() => h.session().login.exploreAsGuest())
+    await waitFor(() => expect(h.driver.sentOf('getWelcome')).toHaveLength(1))
+    h.driver.emit({ kind: 'welcome', terms: true, newProfile: false })
+    h.driver.emit({ kind: 'welcomeAccepted', ok: true })
+    await waitFor(() => expect(h.driver.last('changeRealm')).toMatchObject({ realm: 'club.dcl.eth' }))
+    return { h, travelId: h.driver.last('changeRealm')!.travelId! }
+  }
+  const withLink = async (run: () => Promise<void>): Promise<void> => {
+    const url = new URL(location.href)
+    history.replaceState(null, '', '/?realm=club.dcl.eth')
+    try {
+      await run()
+    } finally {
+      history.replaceState(null, '', url.pathname + url.search)
+    }
+  }
+
+  it('leaves the other prompt open and offers no denial', () =>
+    withLink(async () => {
+      const { h, travelId } = await linkTravel()
+      h.driver.emit({ ...REQ, world: 'other.dcl.eth' })
+      h.driver.emit({ kind: 'travelResult', travelId, realm: 'club.dcl.eth', ok: false, message: 'superseded' })
+      expect(h.session().worldPassword.pending).toMatchObject({ world: 'other.dcl.eth' })
+      expect(h.session().worldPassword.denied).toBeNull()
+    }))
+
+  it("replaces the link's own prompt with the denial", () =>
+    withLink(async () => {
+      const { h, travelId } = await linkTravel()
+      h.driver.emit({ ...REQ, world: 'club.dcl.eth' })
+      h.driver.emit({ kind: 'travelResult', travelId, realm: 'club.dcl.eth', ok: false, message: 'boom' })
+      expect(h.session().worldPassword.pending).toBeNull()
+      expect(h.session().worldPassword.denied).toMatchObject({ world: 'club.dcl.eth', reason: 'boom' })
+    }))
+})
+
 describe('openWorldPasswordDialog', () => {
   it('closing through the handle is not an answer', () => {
     resetPopups()
     const resolve = vi.fn()
-    const close = openWorldPasswordDialog(REQ, resolve)
+    const { close } = openWorldPasswordDialog(REQ, resolve)
     close()
     expect(resolve).not.toHaveBeenCalled()
   })
@@ -169,6 +271,166 @@ describe('openWorldPasswordDialog', () => {
   })
 })
 
+// A wrong password keeps the card: the reason shows on the field, and Enter waits for an edit.
+describe('a wrong password', () => {
+  const WRONG = 'Incorrect password'
+  const open = (request: WorldPasswordRequestMessage, resolve = vi.fn()) => {
+    resetPopups()
+    render(<PopupHost />)
+    let card!: ReturnType<typeof openWorldPasswordDialog>
+    act(() => void (card = openWorldPasswordDialog(request, resolve, request.link === true ? ['lobby', 'genesis'] : [], vi.fn())))
+    return { card, resolve }
+  }
+  const field = (): HTMLElement => screen.getByLabelText('Password')
+  const enter = (): HTMLElement => screen.getByRole('button', { name: 'Enter' })
+  // the engine checks the answer, then re-asks with the reason
+  const refuse = (card: ReturnType<typeof openWorldPasswordDialog>, request: WorldPasswordRequestMessage): void => {
+    act(() => card.update({ ...request, checking: true }))
+    act(() => card.update({ ...request, error: WRONG }))
+  }
+
+  it.each([
+    ['an explorer travel', REQ],
+    ['a link', LINK_REQ]
+  ])('on %s keeps the same card, shows the reason on the field and disables Enter', async (_, request) => {
+    const { card, resolve } = open(request)
+    const dialog = screen.getByRole('dialog', { name: 'World password' })
+    await userEvent.type(field(), 'wrong{Enter}')
+    expect(resolve).toHaveBeenCalledWith('wrong')
+    // checked: the card stays, with nothing more to send
+    act(() => card.update({ ...request, checking: true }))
+    expect(screen.getByRole('dialog', { name: 'World password' })).toBe(dialog)
+    expect(field()).toHaveAttribute('readonly')
+    expect(enter()).toBeDisabled()
+    act(() => card.update({ ...request, error: WRONG }))
+    expect(screen.getByRole('dialog', { name: 'World password' })).toBe(dialog)
+    expect(screen.getByRole('alert')).toHaveTextContent(WRONG)
+    expect(field()).toHaveAttribute('aria-invalid', 'true')
+    expect(field()).toHaveAccessibleDescription(WRONG)
+    expect(field()).toHaveValue('wrong')
+    expect(field()).not.toHaveAttribute('readonly')
+    expect(enter()).toBeDisabled()
+    expect(resolve).toHaveBeenCalledOnce()
+    act(() => resetPopups())
+  })
+
+  it('keeps Enter off while the value is unchanged, and an edit clears the reason and turns it on', async () => {
+    const { card, resolve } = open(REQ)
+    await userEvent.type(field(), 'wrong{Enter}')
+    refuse(card, REQ)
+    const describedBy = field().getAttribute('aria-describedby')!
+    await userEvent.type(field(), '{Enter}')
+    expect(resolve).toHaveBeenCalledOnce()
+    await userEvent.type(field(), '!')
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    expect(field()).not.toHaveAttribute('aria-invalid')
+    expect(field()).not.toHaveAttribute('aria-describedby')
+    expect(enter()).toBeEnabled()
+    // the reason's line stays laid out, unmarked, to shrink away
+    const line = document.getElementById(describedBy)!.closest('[aria-hidden="true"]')
+    expect(line).toHaveTextContent(WRONG)
+    expect(line).not.toHaveAttribute('data-shown')
+    act(() => resetPopups())
+  })
+
+  it('an emptied field clears the reason and keeps Enter off', async () => {
+    const { card } = open(REQ)
+    await userEvent.type(field(), 'wrong{Enter}')
+    refuse(card, REQ)
+    await userEvent.clear(field())
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    expect(enter()).toBeDisabled()
+    act(() => resetPopups())
+  })
+
+  it('a second refusal shows its reason again', async () => {
+    const { card } = open(REQ)
+    await userEvent.type(field(), 'wrong{Enter}')
+    refuse(card, REQ)
+    await userEvent.type(field(), '2{Enter}')
+    refuse(card, REQ)
+    expect(screen.getByRole('alert')).toHaveTextContent(WRONG)
+    expect(enter()).toBeDisabled()
+    act(() => resetPopups())
+  })
+
+  it('the correct password after a refusal is sent from the same card', async () => {
+    const { card, resolve } = open(REQ)
+    await userEvent.type(field(), 'wrong{Enter}')
+    refuse(card, REQ)
+    await userEvent.clear(field())
+    await userEvent.type(field(), 'open-sesame{Enter}')
+    expect(resolve).toHaveBeenLastCalledWith('open-sesame')
+    expect(resolve).toHaveBeenCalledTimes(2)
+    act(() => resetPopups())
+  })
+
+  it('Escape after a refusal still gives up an explorer travel, once', async () => {
+    const { card, resolve } = open(REQ)
+    await userEvent.type(field(), 'wrong{Enter}')
+    refuse(card, REQ)
+    act(() => closeTopPopup())
+    expect(resolve).toHaveBeenLastCalledWith(null)
+    act(() => closeTopPopup())
+    expect(resolve).toHaveBeenCalledTimes(2)
+    act(() => resetPopups())
+  })
+
+  it("Escape after a refusal leaves a link's card open, unanswered", async () => {
+    const { card, resolve } = open(LINK_REQ)
+    await userEvent.type(field(), 'wrong{Enter}')
+    refuse(card, LINK_REQ)
+    act(() => closeTopPopup())
+    expect(screen.getByRole('dialog', { name: 'World password' })).toBeInTheDocument()
+    expect(resolve).toHaveBeenCalledOnce()
+    expect(screen.getAllByRole('button', { name: /^Jump to/ }).map((b) => b.textContent)).toEqual(['Jump to Lobby', 'Jump to Genesis Plaza'])
+    expect(screen.getByRole('button', { name: 'Jump to Lobby' })).toBeEnabled()
+    act(() => resetPopups())
+  })
+
+  it('an update to the same request changes nothing', async () => {
+    const { card } = open(REQ)
+    await userEvent.type(field(), 'wrong{Enter}')
+    refuse(card, REQ)
+    await userEvent.type(field(), '!')
+    act(() => card.update({ ...REQ, checking: false }))
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    expect(enter()).toBeEnabled()
+    act(() => resetPopups())
+  })
+})
+
+// The HUD's wiring: one card per ask, updated in place through its check and re-asks.
+describe('useWorldPasswordCard', () => {
+  it('keeps one card from the answer to the refusal, and opens a fresh one for a fresh ask', async () => {
+    resetPopups()
+    render(<PopupHost />)
+    const resolve = vi.fn()
+    const { rerender, unmount } = renderHook(({ prompt }: { prompt: WorldPasswordPrompt | null }) => useWorldPasswordCard(prompt, resolve, ['lobby', 'genesis'], vi.fn()), {
+      initialProps: { prompt: { ...LINK_REQ, ask: 1 } as WorldPasswordPrompt | null }
+    })
+    const card = screen.getByRole('dialog', { name: 'World password' })
+    const input = screen.getByLabelText('Password')
+    await userEvent.type(input, 'wrong{Enter}')
+    expect(resolve).toHaveBeenCalledWith('wrong')
+    rerender({ prompt: { ...LINK_REQ, ask: 1, checking: true } })
+    rerender({ prompt: { ...LINK_REQ, ask: 1, error: 'Incorrect password' } })
+    expect(screen.getByRole('dialog', { name: 'World password' })).toBe(card)
+    expect(screen.getByLabelText('Password')).toBe(input)
+    expect(screen.getByRole('alert')).toHaveTextContent('Incorrect password')
+    // a jump, then a fresh ask of the same world: a fresh card, its actions live again
+    await userEvent.click(screen.getByRole('button', { name: 'Jump to Genesis Plaza' }))
+    expect(screen.getByRole('button', { name: 'Jump to Lobby' })).toBeDisabled()
+    rerender({ prompt: { ...LINK_REQ, ask: 2 } })
+    await waitFor(() => expect(screen.getAllByRole('dialog', { name: 'World password', hidden: true }).at(-1)).not.toBe(card))
+    const fresh = screen.getAllByRole('dialog', { name: 'World password', hidden: true }).at(-1)!
+    expect(within(fresh).getByRole('button', { name: 'Jump to Lobby', hidden: true })).toBeEnabled()
+    rerender({ prompt: null })
+    unmount()
+    act(() => resetPopups())
+  })
+})
+
 describe('world access exit', () => {
   it('the card leaves before the popup goes, and at once under reduced motion', () => {
     vi.useFakeTimers()
@@ -177,7 +439,7 @@ describe('world access exit', () => {
       vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduce && query.includes('reduce'), media: query }))
       render(<PopupHost />)
       let close = (): void => {}
-      act(() => void (close = openWorldPasswordDialog(REQ, vi.fn())))
+      act(() => void (close = openWorldPasswordDialog(REQ, vi.fn()).close))
       act(() => close())
       const card = screen.queryByRole('dialog', { name: 'World password' })
       if (reduce) expect(card).toBeNull()
@@ -276,15 +538,32 @@ describe('world access motion', () => {
   const css = readFileSync(join(__dirname, '../../features/worldAccess/WorldPasswordDialog.module.css'), 'utf8')
   const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
 
-  it('animates the card, the refusal reason and the disabled buttons', () => {
+  it('animates the card, the refusal reason in and out, and the disabled buttons', () => {
     expect(css).toMatch(/\.modal \{\s*animation: cardIn/)
     expect(css).toMatch(/\.modal\.leaving \{\s*animation: cardOut/)
-    expect(css).toMatch(/\.error \{\s*animation: reasonIn/)
-    expect(css).toMatch(/\.more button \{\s*transition: opacity/)
+    expect(css).toMatch(/\.error \{\s*transition:\s*grid-template-rows [^;]*,\s*margin-top [^;]*,\s*opacity /)
+    expect(css).toMatch(/\.error\[data-shown\] \{[^}]*grid-template-rows: 1fr;[^}]*opacity: 1;/)
+    expect(css).toMatch(/\.actions button,\s*\.more button \{\s*transition: opacity/)
   })
 
   it('turns every animation off under reduced motion', () => {
-    expect(reduced).toMatch(/\.modal,\s*\.modal\.leaving,\s*\.error \{\s*animation: none/)
-    expect(reduced).toMatch(/\.more button \{\s*transition: none/)
+    expect(reduced).toMatch(/\.modal,\s*\.modal\.leaving \{\s*animation: none/)
+    expect(reduced).toMatch(/\.error,\s*\.actions button,\s*\.more button \{\s*transition: none/)
+  })
+
+  it('shows and hides the reason by its shown mark, whatever the motion', async () => {
+    resetPopups()
+    render(<PopupHost />)
+    let card!: ReturnType<typeof openWorldPasswordDialog>
+    act(() => void (card = openWorldPasswordDialog(REQ, vi.fn())))
+    // the reason's line: the dialog's one hidden element besides the lock icon
+    const line = (): Element => screen.getByRole('dialog', { name: 'World password' }).querySelector('div[aria-hidden="true"]')!
+    expect(line()).not.toHaveAttribute('data-shown')
+    await userEvent.type(screen.getByLabelText('Password'), 'wrong{Enter}')
+    act(() => card.update({ ...REQ, error: 'Incorrect password' }))
+    expect(line()).toHaveAttribute('data-shown')
+    await userEvent.type(screen.getByLabelText('Password'), '!')
+    expect(line()).not.toHaveAttribute('data-shown')
+    act(() => resetPopups())
   })
 })

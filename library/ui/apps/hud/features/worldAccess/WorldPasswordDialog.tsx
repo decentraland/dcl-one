@@ -1,15 +1,17 @@
 // World password prompt — a password-protected world the player is travelling to. The engine
 // holds the travel until this is answered (ipfs::world_access): the password goes back as a
-// worldPasswordResolve, and a refused one comes back as a fresh prompt with the reason. Same
-// violet card as the scene permission prompt. A link's world has nowhere to go back to: its
+// worldPasswordResolve, and a refused one comes back as a fresh prompt with the reason, shown on
+// the field of the same card: the player retries in place. Same violet card as the scene
+// permission prompt. A link's world has nowhere to go back to: its
 // prompt, and its refusal (WorldDeniedDialog), block until the player enters or jumps elsewhere.
 
-import { useState } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { TextInput, openPopup } from '../../design'
-import type { WorldAccessDeniedMessage, WorldPasswordRequestMessage } from '@explorer-core/engine/protocol'
+import type { WorldAccessDeniedMessage } from '@explorer-core/engine/protocol'
+import type { WorldPasswordPrompt } from '../session/useEngineSession'
 import { LINK_JUMP_LABEL, type LinkJump } from './linkJumps'
 import styles from './WorldPasswordDialog.module.css'
-import { Button } from '@dcl/one-ui'
+import { Button, FieldError } from '@dcl/one-ui'
 
 function LockIcon(): React.JSX.Element {
   return (
@@ -58,7 +60,7 @@ export function WorldPasswordDialog({
   onJump,
   dialog
 }: {
-  request: WorldPasswordRequestMessage
+  request: WorldPasswordPrompt
   /** Names the card for its exit, see `exiting`. */
   dialog?: number
   onResolve: (password: string | null) => void
@@ -69,9 +71,25 @@ export function WorldPasswordDialog({
   const [password, setPassword] = useState('')
   // a jump is under way: the engine withdraws this prompt once the travel supersedes it
   const [jumping, setJumping] = useState(false)
+  // The refusal the field shows: each re-ask is a new request, and editing the value clears it.
+  // Until then Enter stays off, so the refused value is not sent again unchanged.
+  const [refused, setRefused] = useState(request.error != null)
+  // the last reason stays in place while its line fades out
+  const [reason, setReason] = useState(request.error)
+  const [seen, setSeen] = useState(request)
+  if (seen !== request) {
+    setSeen(request)
+    if (request.error != null && request.checking !== true) {
+      setRefused(true)
+      setReason(request.error)
+    }
+  }
+  const errorId = useId()
   const link = request.link === true
+  const checking = request.checking === true
+  const blocked = password.length === 0 || jumping || checking || refused
   const submit = (): void => {
-    if (password.length > 0 && !jumping) onResolve(password)
+    if (!blocked) onResolve(password)
   }
   const jump = (to: LinkJump): void => {
     setJumping(true)
@@ -109,15 +127,26 @@ export function WorldPasswordDialog({
         autoFocus
         autoComplete="off"
         value={password}
-        invalid={request.error != null}
-        onChange={setPassword}
+        readOnly={checking}
+        invalid={refused}
+        aria-describedby={refused ? errorId : undefined}
+        onChange={(value) => {
+          setPassword(value)
+          setRefused(false)
+        }}
       />
-      {request.error ? (
-        // keyed by the reason, so each refusal animates in afresh
-        <div key={request.error} className={styles.error} role="alert">
-          {request.error}
+      {/* Always laid out, so the reason grows in and shrinks away. The field's description; the
+          announcement is the live region below, there from the start so each refusal is read. */}
+      <div className={styles.error} data-shown={refused || undefined} aria-hidden="true">
+        <div className={styles.errorBody}>
+          <FieldError id={errorId} surface="explorer">
+            {reason}
+          </FieldError>
         </div>
-      ) : null}
+      </div>
+      <div role="alert" className={styles.announce}>
+        {refused ? reason : null}
+      </div>
       <div className={styles.actions}>
         {link ? (
           first != null && <JumpButton jump={first} onJump={jump} busy={jumping} />
@@ -126,7 +155,7 @@ export function WorldPasswordDialog({
             Cancel
           </Button>
         )}
-        <Button appearance="hud" variant="primary" type="submit" disabled={password.length === 0 || jumping}>
+        <Button appearance="hud" variant="primary" type="submit" disabled={blocked}>
           Enter
         </Button>
       </div>
@@ -185,21 +214,49 @@ export function WorldDeniedDialog({
 /** A link's dialog cannot be dismissed: the player enters or jumps elsewhere. */
 const BLOCKING = { backdropClickCloses: false, confirmClose: () => false }
 
-/** Open a world password prompt as a popup; returns the close handle. Escape / scrim-click give up
- *  (the travel is refused), except on a link's prompt, which blocks. Resolves at most once, and not
- *  at all when closed through the handle: the owner closing it (a newer prompt replacing this one,
- *  or the engine withdrawing it) is not an answer. */
+export interface WorldPasswordDialogHandle {
+  /** The owner closing the prompt (a newer travel's prompt, or the engine withdrawing it): no answer. */
+  close: () => void
+  /** The same prompt again: its answer being checked, or the engine re-asking with the reason. */
+  update: (request: WorldPasswordPrompt) => void
+}
+
+/** Open a world password prompt as a popup. Escape / scrim-click give up (the travel is refused),
+ *  except on a link's prompt, which blocks. Enter answers and keeps the card: the engine checks the
+ *  answer, and a refusal comes back through `update`. Gives up at most once, and nothing is answered
+ *  once it has, or once the owner closed it through the handle. */
 export function openWorldPasswordDialog(
-  request: WorldPasswordRequestMessage,
+  request: WorldPasswordPrompt,
   resolve: (password: string | null) => void,
   jumps: LinkJump[] = [],
   onJump?: (to: LinkJump) => void
-): () => void {
+): WorldPasswordDialogHandle {
   let settled = false
   const done = (password: string | null): void => {
     if (settled) return
-    settled = true
+    if (password == null) settled = true
     resolve(password)
+  }
+  let current = request
+  const listeners = new Set<() => void>()
+  const subscribe = (cb: () => void): (() => void) => {
+    listeners.add(cb)
+    return () => listeners.delete(cb)
+  }
+  const Current = (): React.JSX.Element => {
+    const live = useSyncExternalStore(subscribe, () => current)
+    return (
+      <WorldPasswordDialog
+        request={live}
+        dialog={dialog}
+        jumps={jumps}
+        onJump={onJump}
+        onResolve={(password) => {
+          done(password)
+          if (password == null) leave()
+        }}
+      />
+    )
   }
   const dialog = ++nextDialog
   // Escape and the scrim give up at once; the card leaves first, then the popup goes
@@ -209,26 +266,44 @@ export function openWorldPasswordDialog(
     return false
   }
   const options = request.link === true ? BLOCKING : { onClose: () => done(null), confirmClose: giveUp }
-  const close = openPopup(
-    () => (
-      <WorldPasswordDialog
-        request={request}
-        dialog={dialog}
-        jumps={jumps}
-        onJump={onJump}
-        onResolve={(password) => {
-          done(password)
-          leave()
-        }}
-      />
-    ),
-    options
-  )
+  const close = openPopup(() => <Current />, options)
   const leave = exiting(dialog, close)
-  return () => {
-    settled = true
-    leave()
+  return {
+    close: () => {
+      settled = true
+      leave()
+    },
+    update: (next) => {
+      if (next === current) return
+      current = next
+      listeners.forEach((cb) => cb())
+    }
   }
+}
+
+/** The card for the session's prompt: opened for each fresh ask, and updated in place while its
+ *  answer is checked and when the engine re-asks with the reason. */
+export function useWorldPasswordCard(
+  prompt: WorldPasswordPrompt | null,
+  resolve: (password: string | null) => void,
+  jumps: LinkJump[],
+  onJump: (to: LinkJump) => void
+): void {
+  const card = useRef<WorldPasswordDialogHandle | null>(null)
+  const key = prompt == null ? null : `${prompt.ask ?? 0}:${prompt.link === true}:${prompt.world}`
+  useEffect(() => {
+    if (prompt == null) return
+    const open = openWorldPasswordDialog(prompt, resolve, jumps, onJump)
+    card.current = open
+    return () => {
+      card.current = null
+      open.close()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one card per ask
+  }, [key])
+  useEffect(() => {
+    if (prompt != null) card.current?.update(prompt)
+  }, [prompt])
 }
 
 /** Open a link's refusal as a blocking popup; returns the close handle. Nothing opens without a

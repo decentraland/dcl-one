@@ -842,11 +842,23 @@ export interface PermissionsState {
   resolve: (id: number, allow: boolean, level: PermissionLevelChoice) => void
 }
 
+/** The engine's password prompt as the HUD holds it: `checking` from the moment a password is sent
+ *  until the engine re-asks with the reason (a refusal) or withdraws the prompt (accepted, or the
+ *  realm change is over). */
+export type WorldPasswordPrompt = WorldPasswordRequestMessage & {
+  checking?: boolean
+  /** Counts the engine's fresh asks: its re-asks after a refusal keep the number, so one card serves
+   *  an ask and its retries, and a fresh ask gets a fresh card. */
+  ask?: number
+}
+
 export interface WorldPasswordState {
   /** The engine's open password prompt for the world being travelled to, if any. `link` is set
-   *  for a link's world, which has nowhere to go back to. */
-  pending: WorldPasswordRequestMessage | null
-  /** Answer the prompt: the password, or null to give up (the travel is refused). */
+   *  for a link's world, which has nowhere to go back to. It stays while its answer is checked, so
+   *  a refusal comes back to the same prompt. */
+  pending: WorldPasswordPrompt | null
+  /** Answer the prompt: the password, or null to give up (the travel is refused). Giving up while
+   *  an answer is checked drops the prompt, and a refusal of that answer is given up for the player. */
   resolve: (password: string | null) => void
   /** A link's world refused the player, who has nowhere to stay: somewhere else is offered. */
   denied: WorldAccessDeniedMessage | null
@@ -1938,7 +1950,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // reloads it: a boolean answers the scene's later requests too ('visit'); null does not (a
   // dismissed prompt asks again; an "Always …" answer is the engine's stored rule from here on).
   const answeredPermissions = useRef(new Map<string, boolean | null>())
-  const [worldPassword, setWorldPassword] = useState<WorldPasswordRequestMessage | null>(null)
+  const [worldPassword, setWorldPassword] = useState<WorldPasswordPrompt | null>(null)
+  // read by the answer, which must decide and send outside a state updater (StrictMode replays those)
+  const worldPasswordRef = useRef<WorldPasswordPrompt | null>(null)
+  const showWorldPassword = useCallback((prompt: WorldPasswordPrompt | null) => {
+    worldPasswordRef.current = prompt
+    setWorldPassword(prompt)
+  }, [])
+  // The world whose prompt the player gave up while its answer was checked: the engine's re-ask
+  // for it is answered with the same giving up rather than shown again.
+  const abandonedWorld = useRef<string | null>(null)
+  const worldPasswordAsks = useRef(0)
   const [worldDenied, setWorldDenied] = useState<WorldAccessDeniedMessage | null>(null)
   // The link's travel the HUD sent after the terms (releaseLink) has not landed: its world's
   // prompt and refusal are a link's, as the engine marks those of a link it enters itself.
@@ -2852,6 +2874,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setTravellingTo(null)
           if (!msg.ok) {
             if (banned) setBanRefusedTravel(true)
+            // a newer realm change already asks for another world's password: the player is on
+            // their way there, and that prompt stays
+            else if (worldPasswordRef.current != null && worldPasswordRef.current.world !== (worldOfRealm(msg.realm) ?? msg.realm)) {
+              /* nothing to offer */
+            }
             // a link's refusal is the denial dialog, which offers somewhere else to go: offered
             // afresh when a jump from it fails, as the engine re-asks a link it holds itself
             else if (worldDeniedRef.current != null || linkPending.current) {
@@ -2866,7 +2893,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
                   link: true
                 }
               }
-              setWorldPassword(null)
+              showWorldPassword(null)
               setWorldDenied({ ...worldDeniedRef.current })
             }
             else if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
@@ -3103,18 +3130,26 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (!submittedRef.current) break
           worldDeniedRef.current = null
           setWorldDenied(null)
-          setWorldPassword(linkPending.current ? { ...msg, link: true } : msg)
+          if (abandonedWorld.current != null && abandonedWorld.current === msg.world && msg.error != null) {
+            abandonedWorld.current = null
+            driverRef.current?.send({ kind: 'worldPasswordResolve', password: null })
+            break
+          }
+          abandonedWorld.current = null
+          if (msg.error == null) worldPasswordAsks.current += 1
+          showWorldPassword({ ...msg, ...(linkPending.current ? { link: true } : {}), ask: worldPasswordAsks.current })
           break
         case 'worldAccessDenied':
           // elsewhere the player stays where they were, and the travel's own error says why
           if (!submittedRef.current || (!msg.link && !linkPending.current)) break
-          setWorldPassword(null)
+          showWorldPassword(null)
           setTravelError(null)
           worldDeniedRef.current = { ...msg, link: true }
           setWorldDenied(worldDeniedRef.current)
           break
         case 'worldPasswordWithdrawn':
-          setWorldPassword(null)
+          abandonedWorld.current = null
+          showWorldPassword(null)
           break
         case 'itemPurchaseRequest':
           // answered here, on receipt: the engine holds the scene's call until it is. The bridge
@@ -4195,12 +4230,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const stopPortable = useCallback((hash: string) => ownConsoleCommand('stop_portable', [hash]), [ownConsoleCommand])
   const restartSmartWearable = useCallback((urn: string) => ownConsoleCommand('smart_wearable', ['restart', urn]), [ownConsoleCommand])
   const resolveWorldPassword = useCallback((password: string | null) => {
-    setWorldPassword((p) => {
-      if (p == null) return p
-      driverRef.current?.send({ kind: 'worldPasswordResolve', password })
-      return null
-    })
-  }, [])
+    const prompt = worldPasswordRef.current
+    if (prompt == null) return
+    // the engine holds no prompt while it checks an answer: another answer has nothing to go to
+    if (prompt.checking === true) {
+      if (password != null) return
+      abandonedWorld.current = prompt.world
+      showWorldPassword(null)
+      return
+    }
+    driverRef.current?.send({ kind: 'worldPasswordResolve', password })
+    showWorldPassword(password == null ? null : { ...prompt, checking: true })
+  }, [showWorldPassword])
   const jumpFromLink = useCallback(
     (to: LinkJump) => {
       if (to === 'lobby') returnToLobby()
@@ -5044,8 +5085,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // a world's prompt or refusal belongs to the session it was for
     linkPending.current = false
     worldDeniedRef.current = null
+    abandonedWorld.current = null
     setWorldDenied(null)
-    setWorldPassword(null)
+    showWorldPassword(null)
     // a /goto still waiting for its answer has no chat of this session to post it in
     gotoReplies.current.clear()
     // the next sign-in starts with the whole UI shown; sent before the logout, while the engine listens

@@ -1581,10 +1581,13 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'worldPasswordResolve') {
-      if (msg.password != null && msg.password !== 'open-sesame') {
-        const link = new URLSearchParams(location.search).get('worldpw') === 'link'
-        reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth', error: 'Incorrect password', link })
-      }
+      // the engine checks the answer, then re-asks with the reason or withdraws the prompt
+      if (msg.password == null) return
+      const link = new URLSearchParams(location.search).get('worldpw') === 'link'
+      setTimeout(() => {
+        if (msg.password !== 'open-sesame') reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth', error: 'Incorrect password', link })
+        else reply({ kind: 'worldPasswordWithdrawn' })
+      }, 400)
       return
     }
     // no engine to apply the decision in, and no editor in mock mode
