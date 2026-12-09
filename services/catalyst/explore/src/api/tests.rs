@@ -911,6 +911,37 @@ async fn published_bevy_sections_overlay_the_bootstrap_manifest() {
     assert_eq!(mock.hits(&format!("satellite:3,3/{version}/3/3,3.ktx2")), 0);
 }
 
+#[tokio::test]
+async fn satellite_partial_manifests_use_the_healthy_source_without_caching() {
+    let addr = serve_mock(mock()).await;
+    let dir = TempDir(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+    std::fs::create_dir(&dir.0).unwrap();
+    let document = dir.0.join("manifest.json");
+    let path = "/satellite-maps/manifest.json";
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.satellite_maps_published_dir = Some(dir.0.clone());
+    std::fs::write(&document, b"invalid").unwrap();
+    let node = node_without_db(settings).await;
+    let (status, headers, body) = call(&router(node.state.clone()), "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["sections"]["3,3"],
+        "2026-11-09-143044"
+    );
+
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.sources.satellite_maps.push_str("/unavailable");
+    settings.satellite_maps_published_dir = Some(dir.0.clone());
+    let local = serde_json::json!({"sections":{"3,3":format!("bevy-{}", "c".repeat(56))}});
+    std::fs::write(document, local.to_string()).unwrap();
+    let node = node_without_db(settings).await;
+    let (status, headers, body) = call(&router(node.state.clone()), "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), local);
+}
+
 /// Run against the output of the capture publisher to check the HTTP contract at every zoom.
 #[tokio::test]
 #[ignore = "requires SATELLITE_MAPS_PUBLISHED_DIR containing a complete canary section"]

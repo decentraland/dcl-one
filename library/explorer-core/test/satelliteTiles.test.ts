@@ -101,6 +101,53 @@ describe('SatelliteDetail', () => {
     expect(store.getSnapshot().map((t) => t.url)).toEqual(decoded)
   })
 
+  it.each([404, 500])('cancels the response body after a manifest error (%i)', async (status) => {
+    const response = new Response('error', { status })
+    const cancel = vi.spyOn(response.body!, 'cancel')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ sections: { '3,3': 'v1' } })).mockResolvedValueOnce(response))
+    const store = new SatelliteDetail({ base: BASE, decodeTile: async () => {} })
+    store.setView(centre)
+    await settle()
+    expect(store.getSnapshot()[0].url).toBe(centreUrl('v1'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(cancel).toHaveBeenCalledOnce()
+    if (status === 500) expect(store.getSnapshot()[0].url).toBe(centreUrl('v1'))
+    store.setView(null)
+  })
+
+  it('backs off repeated manifest failures and resets the delay after recovery', async () => {
+    let available = false
+    const { store, loadManifest } = setup({ loadManifest: async () => available ? full('v1') : null })
+    store.setView(centre)
+    await vi.advanceTimersByTimeAsync(89_999)
+    expect(loadManifest).toHaveBeenCalledTimes(2)
+    available = true
+    await vi.advanceTimersByTimeAsync(1)
+    expect(loadManifest).toHaveBeenCalledTimes(3)
+    available = false
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(loadManifest).toHaveBeenCalledTimes(5)
+    store.setView(null)
+  })
+
+  it('backs off a failing tile and tries a new version immediately', async () => {
+    let manifest = full('v1')
+    const { store, requests } = setup({ loadManifest: async () => manifest })
+    store.setView(centre)
+    await settle()
+    requests[0].reject()
+    await vi.advanceTimersByTimeAsync(30_000)
+    requests[1].reject()
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(requests).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    requests[2].reject()
+    manifest = full('v2')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(requests[3].url).toBe(centreUrl('v2'))
+    store.setView(null)
+  })
+
   it('recovers when the manifest starts out missing, even with the view kept still', async () => {
     const fetchManifest = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 })).mockResolvedValueOnce(Response.json({ sections: { '3,3': 'v2' } }))
     vi.stubGlobal('fetch', fetchManifest)

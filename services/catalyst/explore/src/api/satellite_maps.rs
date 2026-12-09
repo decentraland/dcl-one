@@ -534,16 +534,20 @@ fn answer(served: anyhow::Result<Served>, key: &str) -> Response {
 /// The capture versions this node serves tiles at: `{"sections": {"<sx>,<sy>": "<version>", ...}}`.
 async fn manifest(State(state): State<Shared>) -> Response {
     let mut local = BTreeMap::new();
+    let mut cache = MANIFEST_CACHE;
     if let Some(root) = &state.settings.satellite_maps_published_dir {
         match published_sections(root).await {
             Ok(sections) => local = sections,
             Err(err) => {
                 tracing::warn!(error = %err, "published satellite manifest read failed");
-                return plain(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    NO_STORE,
-                    "published satellite manifest unavailable",
-                );
+                if !serves_tiles(&state) {
+                    return plain(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        NO_STORE,
+                        "published satellite manifest unavailable",
+                    );
+                }
+                cache = NO_STORE;
             }
         }
     }
@@ -570,6 +574,7 @@ async fn manifest(State(state): State<Shared>) -> Response {
             }
             Err(err) => {
                 tracing::warn!(error = %format!("{err:#}"), "satellite map manifest failed");
+                cache = NO_STORE;
                 if local.is_empty() {
                     return plain(
                         StatusCode::BAD_GATEWAY,
@@ -581,10 +586,7 @@ async fn manifest(State(state): State<Shared>) -> Response {
         }
     }
     (
-        [(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(MANIFEST_CACHE),
-        )],
+        [(header::CACHE_CONTROL, HeaderValue::from_static(cache))],
         axum::Json(serde_json::json!({ "sections": local })),
     )
         .into_response()

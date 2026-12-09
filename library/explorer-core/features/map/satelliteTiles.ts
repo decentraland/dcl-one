@@ -42,6 +42,7 @@ interface SatelliteDetailOptions {
 const MAX_IN_FLIGHT = 4
 const CAPACITY = 128
 const RETRY_MS = 30_000
+const MAX_RETRY_MS = 5 * 60_000
 // The deployment advertises a one-minute cache lifetime for the unversioned manifest.
 const MANIFEST_REFRESH_MS = 60_000
 
@@ -53,8 +54,11 @@ async function decodeTile(url: string): Promise<void> {
 
 async function loadManifest(url: string): Promise<SatelliteManifest | null> {
   const response = await fetch(url, { signal: AbortSignal.timeout(15_000) })
-  if (response.status === 404) return null
-  if (!response.ok) throw new Error(`satellite map manifest ${response.status}`)
+  if (!response.ok) {
+    await response.body?.cancel()
+    if (response.status === 404) return null
+    throw new Error(`satellite map manifest ${response.status}`)
+  }
   const manifest = parseSatelliteManifest(await response.json())
   if (manifest == null) throw new Error('invalid satellite map manifest')
   return manifest
@@ -89,11 +93,12 @@ export class SatelliteDetail {
   private manifest: SatelliteManifest | null = null
   private manifestLoading = false
   private nextManifestAt = 0
+  private manifestRetryMs = RETRY_MS
   /** One decoded capture per coordinate, least recently drawn first. */
   private readonly cache = new Map<string, Loaded>()
   /** Immutable URLs distinguish overlapping requests for different captures of one tile. */
   private readonly inFlight = new Set<string>()
-  private readonly retryAt = new Map<string, number>()
+  private readonly retries = new Map<string, { at: number; delay: number }>()
   private wanted: TileId[] = []
   private snapshot: readonly DetailTile[] = []
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -145,8 +150,9 @@ export class SatelliteDetail {
     if (this.timer !== null) clearTimeout(this.timer)
     this.timer = null
     const now = Date.now()
-    for (const [url, at] of this.retryAt) {
-      if (at <= now) this.retryAt.delete(url)
+    if (this.retries.size) {
+      const wanted = new Set(this.wanted.map((tile) => this.url(tile)))
+      for (const url of this.retries.keys()) if (!wanted.has(url)) this.retries.delete(url)
     }
     if (this.wanted.length && !this.manifestLoading && this.nextManifestAt <= now) void this.refreshManifest()
     let wakeAt = this.manifestLoading ? Infinity : this.nextManifestAt
@@ -155,8 +161,8 @@ export class SatelliteDetail {
       const url = this.url(tile)
       if (url == null) continue
       visible.push(tile)
-      const retryAt = this.retryAt.get(url)
-      if (retryAt !== undefined) wakeAt = Math.min(wakeAt, retryAt)
+      const retry = this.retries.get(url)
+      if (retry && retry.at > now) wakeAt = Math.min(wakeAt, retry.at)
       else if (this.inFlight.size < MAX_IN_FLIGHT && !this.inFlight.has(url) && this.cache.get(tileKey(tile))?.url !== url) {
         void this.load(tile, url)
       }
@@ -169,13 +175,15 @@ export class SatelliteDetail {
 
   private async refreshManifest(): Promise<void> {
     this.manifestLoading = true
+    let available = false
     try {
       this.manifest = await this.readManifest(`${this.base}/manifest.json`)
-      this.nextManifestAt = Date.now() + (this.manifest == null ? RETRY_MS : MANIFEST_REFRESH_MS)
+      available = this.manifest != null
     } catch {
       // Keep drawing the last known capture while a refresh is unavailable.
-      this.nextManifestAt = Date.now() + RETRY_MS
     } finally {
+      this.nextManifestAt = Date.now() + (available ? MANIFEST_REFRESH_MS : this.manifestRetryMs)
+      this.manifestRetryMs = available ? RETRY_MS : Math.min(MAX_RETRY_MS, this.manifestRetryMs * 2)
       this.manifestLoading = false
       this.refresh()
     }
@@ -191,6 +199,7 @@ export class SatelliteDetail {
         src = jpegObjectUrl(bytes)
       }
       await this.decode(src)
+      this.retries.delete(url)
       if (this.wanted.length && this.url(tile) === url) {
         const key = tileKey(tile)
         const previous = this.cache.get(key)
@@ -200,7 +209,11 @@ export class SatelliteDetail {
         this.evict()
       }
     } catch {
-      if (this.url(tile) === url) this.retryAt.set(url, Date.now() + RETRY_MS)
+      if (this.url(tile) === url) {
+        const previous = this.retries.get(url)
+        const delay = previous ? Math.min(MAX_RETRY_MS, previous.delay * 2) : RETRY_MS
+        this.retries.set(url, { at: Date.now() + delay, delay })
+      }
     } finally {
       this.release(src)
       this.inFlight.delete(url)
