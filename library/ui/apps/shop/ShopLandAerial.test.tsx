@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -529,6 +531,27 @@ describe('ShopLandCard aerial', () => {
     expect(buy.getAttribute('aria-hidden')).toBe('true')
     // the card's own link stays the one announced
     expect(getByRole('link', { name: base.linkLabel })).toBeTruthy()
+  })
+
+  it('on a LAND for sale and for rent, BUY comes in and the rental badge steps aside while the photo shows', () => {
+    const { getByTestId, getByText } = render(<ShopLandCard {...base} sale="500" rent="5" aerial={shot} />)
+    const card = getByTestId('land-card')
+    const badge = getByText('Listed for rent')
+    const layer = card.querySelector('[data-state]')!
+    // the stylesheet hides the badge after an active shot layer in the same box (jsdom applies no CSS modules, so the
+    // rule is read from the file and its selector matched against the card)
+    const css = readFileSync(join(__dirname, 'ShopPropertyCards.module.css'), 'utf8')
+    expect(css).toMatch(/span\[data-active\] ~ \.rental \{\s*opacity: 0;\s*\}/)
+    expect(badge.parentElement).toBe(layer.parentElement)
+    expect(badge.matches('span[data-active] ~ *')).toBe(false)
+    fireEvent.pointerEnter(card)
+    act(() => card.querySelectorAll('[data-state] img').forEach((img) => fireEvent.load(img)))
+    expect(layer.getAttribute('data-active')).toBe('true')
+    expect(badge.matches('span[data-active] ~ *')).toBe(true)
+    expect(getByTestId('land-card-buy').textContent).toBe('BUY')
+    // the pointer leaves: the photo goes and the badge is back
+    fireEvent.pointerLeave(card)
+    expect(badge.matches('span[data-active] ~ *')).toBe(false)
   })
 
   it('offers no BUY on a LAND listed only for rent, nor on one not for sale', () => {
