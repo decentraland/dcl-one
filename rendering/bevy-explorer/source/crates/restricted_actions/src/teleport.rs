@@ -14,6 +14,7 @@ use common::{
     },
 };
 use comms::global_crdt::ForeignPlayer;
+use dcl_component::proto_components::common::Vector3;
 use ipfs::{ChangeRealmEvent, RealmInitialLocation};
 use rand::{seq::SliceRandom, Rng};
 use scene_runner::{
@@ -27,9 +28,10 @@ use scene_runner::{
     update_world::mesh_collider::SceneColliderData,
     OutOfWorld,
 };
+use user_input::avatar_movement::AvatarMovementInfo;
 use wallet::Wallet;
 
-// (parcel, realm, spawn point name, response, report a realm change's outcome)
+/// The parcel, realm, spawn point name, response and whether to report a realm change's outcome.
 type TeleportAction = (
     Option<IVec2>,
     Option<String>,
@@ -308,6 +310,13 @@ fn spawn_position(
     (best_position, named.is_some())
 }
 
+/// Keeps a player out of the world until the scene they land in can hold them, then places them.
+///
+/// During a reload hold ([`Landing::Stay`]) the avatar's physics is suppressed
+/// ([`EngineMovementControl::RELOAD_HOLD`]), so the engine does not move it. Each frame the
+/// player is also put back at the held position, so a write to their `Transform` from outside
+/// the movement systems cannot move them onto another parcel's scene. The controller scene is
+/// told the player is still (`AvatarMovementInfo`'s `actual_velocity`).
 pub(crate) fn handle_out_of_world(
     mut commands: Commands,
     mut scenes: Query<
@@ -326,6 +335,7 @@ pub(crate) fn handle_out_of_world(
     bans: comms::SceneBanGate,
     mut returned: EventWriter<LoadingEvent>,
     mut movement_control: ResMut<EngineMovementControl>,
+    mut movement_info: ResMut<AvatarMovementInfo>,
 ) {
     let Ok((player, mut t, out_of_world)) = player.single_mut() else {
         return;
@@ -334,6 +344,10 @@ pub(crate) fn handle_out_of_world(
     if let Landing::Stay(position) = out_of_world.landing {
         if t.translation != position {
             t.translation = position;
+        }
+        let still = Some(Vector3::world_vec_from_vec3(&Vec3::ZERO));
+        if movement_info.0.actual_velocity != still {
+            movement_info.0.actual_velocity = still;
         }
     }
 
@@ -564,6 +578,7 @@ mod tests {
             world.init_resource::<LiveScenes>();
             world.init_resource::<Events<LoadingEvent>>();
             world.init_resource::<EngineMovementControl>();
+            world.init_resource::<AvatarMovementInfo>();
             let player = world
                 .spawn((
                     PrimaryUser::default(),
@@ -660,6 +675,7 @@ mod tests {
         world.init_resource::<common::structs::PreviewMode>();
         world.init_resource::<Events<LoadingEvent>>();
         world.init_resource::<EngineMovementControl>();
+        world.init_resource::<AvatarMovementInfo>();
         let player = world
             .spawn((
                 PrimaryUser::default(),
@@ -793,13 +809,38 @@ mod tests {
     }
 
     #[test]
+    fn a_held_player_tells_the_controller_scene_they_are_still() {
+        let (mut world, player) = landing(None, Some((None, vec![])));
+        let scene = world.resource::<LiveScenes>().scenes["scene"];
+        world
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .tick_number = 0;
+        world.entity_mut(player).insert(OutOfWorld {
+            landing: Landing::Stay(Vec3::new(8.0, 0.0, -8.0)),
+        });
+        world.resource_mut::<AvatarMovementInfo>().0.actual_velocity =
+            Some(Vector3::world_vec_from_vec3(&Vec3::new(4.0, 0.0, 0.0)));
+
+        world.run_system_once(handle_out_of_world).unwrap();
+
+        assert!(world.entity(player).contains::<OutOfWorld>());
+        assert_eq!(
+            world.resource::<AvatarMovementInfo>().0.actual_velocity,
+            Some(Vector3::world_vec_from_vec3(&Vec3::ZERO))
+        );
+    }
+
+    #[test]
     fn a_held_player_gets_avatar_physics_back_when_they_land() {
         let (mut world, player) = landing(None, Some((None, two_spawn_points())));
         world.entity_mut(player).insert(OutOfWorld {
             landing: Landing::Stay(Vec3::new(5.0, 7.0, -6.0)),
         });
         let mut control = world.resource_mut::<EngineMovementControl>();
-        control.suppress_avatar_physics.insert(EngineMovementControl::RELOAD_HOLD);
+        control
+            .suppress_avatar_physics
+            .insert(EngineMovementControl::RELOAD_HOLD);
         control.suppress_avatar_physics.insert("player_move");
 
         world.run_system_once(handle_out_of_world).unwrap();
@@ -1220,6 +1261,7 @@ mod tests {
             .init_resource::<common::structs::PreviewMode>()
             .init_resource::<PortableScenes>()
             .init_resource::<EngineMovementControl>()
+            .init_resource::<AvatarMovementInfo>()
             .insert_resource(RealmInitialLocation::None)
             .insert_resource(wallet)
             .add_systems(Update, landing_systems());

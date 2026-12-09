@@ -238,6 +238,12 @@ fn release_timed_move(
     dynamics.velocity = Vec3::ZERO;
 }
 
+/// Whether a reload holds the player where they stand ([`Landing::Stay`]): a move is applied at once
+/// and a walk is refused until they land.
+fn held_by_reload(out_of_world: Option<&OutOfWorld>) -> bool {
+    out_of_world.is_some_and(|out_of_world| matches!(out_of_world.landing, Landing::Stay(_)))
+}
+
 fn cancel_active_move(
     commands: &mut Commands,
     entity: Entity,
@@ -425,6 +431,14 @@ fn apply_player_move(
     )]
     let (_, mut player_transform, mut dynamics, maybe_active, maybe_out_of_world) =
         player.single_mut().unwrap();
+    let held = held_by_reload(maybe_out_of_world.as_deref());
+    let pending = match pending {
+        PendingPlayerMove::Walk { response, .. } if held => {
+            response.send(false);
+            return;
+        }
+        pending => pending,
+    };
     if let Some(active) = maybe_active {
         cancel_active_move(
             commands,
@@ -436,16 +450,6 @@ fn apply_player_move(
         );
     }
 
-    let held = maybe_out_of_world
-        .as_ref()
-        .is_some_and(|out_of_world| matches!(out_of_world.landing, Landing::Stay(_)));
-    let pending = match pending {
-        PendingPlayerMove::Walk { response, .. } if held => {
-            response.send(false);
-            return;
-        }
-        pending => pending,
-    };
     if let Some(mut out_of_world) = maybe_out_of_world.filter(|_| held) {
         out_of_world.landing = Landing::Stay(world_target);
     }
@@ -586,6 +590,7 @@ pub fn update_player_move(
             &mut AvatarDynamicState,
             &mut ActivePlayerMove,
             Ref<ActivePlayerComponent<AvatarMovement>>,
+            Option<&OutOfWorld>,
         ),
         With<PrimaryUser>,
     >,
@@ -593,12 +598,25 @@ pub fn update_player_move(
     mut movement_control: ResMut<EngineMovementControl>,
     mut movement_info: ResMut<AvatarMovementInfo>,
 ) {
-    let Ok((entity, mut transform, mut dynamics, mut active, movement)) = player.single_mut()
+    let Ok((entity, mut transform, mut dynamics, mut active, movement, out_of_world)) =
+        player.single_mut()
     else {
         movement_info.0.walk_target = None;
         movement_info.0.walk_threshold = None;
         return;
     };
+
+    if held_by_reload(out_of_world) {
+        cancel_active_move(
+            &mut commands,
+            entity,
+            &active,
+            &mut dynamics,
+            &mut movement_control,
+            &mut movement_info,
+        );
+        return;
+    }
 
     active.elapsed += time.delta_secs();
 
@@ -3931,6 +3949,88 @@ mod player_move_tests {
         assert!(!app.world().entity(player).contains::<ActivePlayerMove>());
         let landing = &app.world().get::<OutOfWorld>(player).unwrap().landing;
         assert_eq!(landing, &Landing::Stay(held));
+    }
+
+    /// A reload starts holding the player where they stand, as `hold_in_place` does.
+    fn hold(app: &mut App, player: Entity) -> Vec3 {
+        let stood = app.world().get::<Transform>(player).unwrap().translation;
+        app.world_mut().entity_mut(player).insert(OutOfWorld {
+            landing: Landing::Stay(stood),
+        });
+        app.world_mut()
+            .resource_mut::<EngineMovementControl>()
+            .suppress_avatar_physics
+            .insert(EngineMovementControl::RELOAD_HOLD);
+        stood
+    }
+
+    #[test]
+    fn a_timed_move_under_way_when_a_reload_holds_the_player_stops_where_they_stood() {
+        let (mut app, player, _) = app();
+        let (response, mut moved) = RpcResultSender::<bool>::channel();
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::move_player(
+                [8.0, 0.0, 8.0],
+                None,
+                None,
+                Some(2.0),
+                Some(response),
+            )));
+        for _ in 0..3 {
+            app.update();
+        }
+
+        let stood = hold(&mut app, player);
+        assert_ne!(stood, Vec3::ZERO);
+        app.update();
+        app.update();
+
+        assert_eq!(moved.poll_once(), Ok(Some(false)));
+        assert!(!app.world().entity(player).contains::<ActivePlayerMove>());
+        assert_eq!(
+            app.world().get::<Transform>(player).unwrap().translation,
+            stood
+        );
+        let landing = &app.world().get::<OutOfWorld>(player).unwrap().landing;
+        assert_eq!(landing, &Landing::Stay(stood));
+        let suppressed = &app
+            .world()
+            .resource::<EngineMovementControl>()
+            .suppress_avatar_physics;
+        assert!(!suppressed.contains("player_move"));
+        assert!(suppressed.contains(EngineMovementControl::RELOAD_HOLD));
+    }
+
+    #[test]
+    fn a_walk_under_way_when_a_reload_holds_the_player_is_refused() {
+        let (mut app, player, _) = app();
+        let (response, mut walked) = RpcResultSender::<bool>::channel();
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::WalkPlayer {
+                to: Vec3::new(8.0, 0.0, -8.0),
+                stop_threshold: 0.5,
+                timeout: None,
+                response,
+            }));
+        app.update();
+        assert!(app
+            .world()
+            .resource::<AvatarMovementInfo>()
+            .0
+            .walk_target
+            .is_some());
+
+        hold(&mut app, player);
+        app.update();
+
+        assert_eq!(walked.poll_once(), Ok(Some(false)));
+        assert!(!app.world().entity(player).contains::<ActivePlayerMove>());
+        assert!(app
+            .world()
+            .resource::<AvatarMovementInfo>()
+            .0
+            .walk_target
+            .is_none());
     }
 }
 
