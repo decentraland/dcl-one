@@ -292,4 +292,40 @@ describe('KebabMenu', () => {
     fireEvent.click(button)
     expect(screen.queryByRole('menu')).toBeNull()
   })
+
+  it('does not take the focus back for a menu the focus left before it turned disabled', () => {
+    const { rerender } = render(
+      <>
+        <KebabMenu label="Options" items={() => [{ label: 'A' }]} whileOpen={() => () => undefined} />
+        <input aria-label="elsewhere" />
+      </>
+    )
+    const button = screen.getByRole('button', { name: 'Options' })
+    fireEvent.click(button, { detail: 1 })
+    const row = screen.getByRole('menuitem', { name: 'A' })
+    act(() => row.focus())
+    const elsewhere = screen.getByRole('textbox', { name: 'elsewhere' })
+    act(() => elsewhere.focus())
+    rerender(
+      <KebabMenu label="Options" items={() => []} whileOpen={() => () => undefined} disabled />
+    )
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(button).not.toHaveFocus()
+  })
+
+  it('stops the native action of a disabled custom trigger', () => {
+    const submit = vi.fn((event: SubmitEvent) => event.preventDefault())
+    render(
+      <form onSubmit={(event) => submit(event.nativeEvent as SubmitEvent)}>
+        <KebabMenu
+          label="Options"
+          items={() => [{ label: 'A' }]}
+          disabled
+          trigger={(props) => <button {...props}>more</button>}
+        />
+      </form>
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+    expect(submit).not.toHaveBeenCalled()
+  })
 })

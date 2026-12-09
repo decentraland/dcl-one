@@ -183,7 +183,11 @@ export function KebabMenu({
     'aria-expanded': open,
     'aria-disabled': disabled || undefined,
     onClick: (event) => {
-      if (disabled) return
+      if (disabled) {
+        // `aria-disabled` keeps the trigger focusable, so its native action (a form's submit) is stopped here.
+        event.preventDefault()
+        return
+      }
       if (open) close()
       else {
         // In a dialog's portal a pointer press leaves the focus on the button too, where Tab enters the menu.
@@ -218,6 +222,12 @@ export function KebabMenu({
       className={portal ? styles.kebabPortal : styles.kebabMenu}
       onFocus={() => {
         focusedInside.current = true
+      }}
+      onBlur={(event) => {
+        // A focus that left for a control outside the menu is not the menu's to give back.
+        if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) {
+          focusedInside.current = false
+        }
       }}
       style={portal ? (position ?? { visibility: 'hidden' }) : undefined}
       onKeyDown={(event) => {
