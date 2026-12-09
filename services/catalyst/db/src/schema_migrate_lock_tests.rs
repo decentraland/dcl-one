@@ -1793,6 +1793,7 @@ const MAIN_STEP_LOCKS: &str = r#"
 0111 shop.name_transfers ACCESS EXCLUSIVE
 0112 shop.escrow_actions ACCESS EXCLUSIVE
 0113 social.world_admission_reservations ACCESS EXCLUSIVE
+0114 -
 0115 explore.event ACCESS EXCLUSIVE
 0115 -
 0116 ops.rate_limit_buckets ACCESS EXCLUSIVE
