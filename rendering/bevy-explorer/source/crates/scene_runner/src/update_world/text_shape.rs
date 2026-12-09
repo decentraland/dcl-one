@@ -1341,7 +1341,6 @@ pub struct LaidOutText {
 /// colour.
 #[derive(Clone)]
 struct LaidOutGlyph {
-    /// The index of the glyph's span.
     span: usize,
     key: CacheKey,
     pen: Vec2,
@@ -1540,7 +1539,6 @@ pub fn glyph_quads(
     Ok((sdf_quads, color_quads))
 }
 
-/// The quads of `glyphs` with their rects in `atlas`, as [`glyph_quads`] gives a block's.
 fn quads_of(
     glyphs: &[LaidOutGlyph],
     atlas: &mut GlyphAtlas,

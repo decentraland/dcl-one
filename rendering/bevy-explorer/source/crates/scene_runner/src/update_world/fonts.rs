@@ -79,12 +79,10 @@ impl FamilyKey {
 pub struct SceneFonts {
     families: HashMap<FamilyKey, SceneFontFamily>,
     builtin_metrics: HashMap<FontName, FamilyMetrics>,
-    /// The Chinese and Japanese face, once a text has asked for it.
     cjk: Option<Slot>,
 }
 
-/// Noto Sans SC's Simplified Chinese file at Fontsource, regular weight: 7,946 characters, the
-/// kana among them, in 2.5 MB. The version is pinned so the url-hashed cache stays valid.
+/// The version is pinned so the url-hashed cache stays valid.
 const CJK_FACE_URL: &str =
     "https://cdn.jsdelivr.net/fontsource/fonts/noto-sans-sc@5.3.2/chinese-simplified-400-normal.ttf";
 
@@ -258,7 +256,6 @@ impl SceneFontServer<'_, '_> {
         &self.assets
     }
 
-    /// The Chinese and Japanese face, if a text has asked for it.
     pub(crate) fn requested_cjk_face(&self) -> Option<AssetId<Font>> {
         self.families.cjk.as_ref().map(|slot| slot.handle.id())
     }

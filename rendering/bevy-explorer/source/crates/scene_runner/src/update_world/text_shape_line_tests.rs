@@ -271,7 +271,6 @@ fn glyphs_kept_apart_leave_the_familys_atlas() {
         |glyphs: &[LaidOutGlyph]| glyphs.iter().map(|glyph| glyph.key).collect::<Vec<_>>();
     assert_eq!(keys_of(&text.apart), keys[2..4]);
     assert_eq!(keys_of(&text.glyphs), [keys[0], keys[1], keys[4]]);
-    // a rebuild of the family's atlas keeps only the glyphs it holds
     let family = AtlasGlyphUse::new(AtlasKey::Builtin(FontName::Mono), [&text]);
     assert_eq!(family.glyphs, keys_of(&text.glyphs));
 }
