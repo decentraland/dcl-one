@@ -1530,6 +1530,46 @@ async fn an_unreadable_content_list_ends_the_cleanup_run() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// An upload with more files than one hold unlinks is reclaimed over later runs: each starts
+/// from the files the last did not reach.
+#[tokio::test]
+async fn an_upload_larger_than_one_hold_is_reclaimed_over_runs() {
+    require_test_db!(Some(pool) = crate::db::scratch::isolated_pool(4).await);
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-partial-large-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let storage = Storage::from_config(&tmp).await.unwrap();
+    let ids = vec![format!("large-{}", uuid::Uuid::new_v4().simple())];
+    insert_expired(&pool, &ids).await;
+    let mut keys = Vec::new();
+    for i in 0..=catalyst_storage::gc::UNLINK_BATCH {
+        let bytes = Bytes::from(format!("{}-{i}", ids[0]));
+        let key = hash_bytes_v1(&bytes);
+        storage.store(&key, bytes).await.unwrap();
+        keys.push(key);
+    }
+    sqlx::query(
+        "INSERT INTO content.pending_deployment_files (entity_id, hash, size, stored, written)
+         SELECT $1, hash, 1, true, true FROM unnest($2::text[]) AS hash",
+    )
+    .bind(&ids[0])
+    .bind(&keys)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        cleanup_until_gone(&pool, &storage, &Limits::default(), &ids).await,
+        1
+    );
+    assert_eq!(pending_among(&pool, &ids).await, 0);
+    for key in &keys {
+        assert!(!storage.exist(key).await.unwrap(), "{key} is reclaimed");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// An upload a blob of which cannot be unlinked keeps its row for the next
 /// run; the uploads reclaimed under the same lock go.
 #[tokio::test]
