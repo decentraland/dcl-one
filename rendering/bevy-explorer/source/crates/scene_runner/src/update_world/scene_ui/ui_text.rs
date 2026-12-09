@@ -364,6 +364,10 @@ pub fn set_ui_text(
             })
             .id();
 
+        // first among the node's children, so behind the scene's child nodes: those are only
+        // ever appended, both when spawned and when `layout_scene_ui` re-inserts their
+        // `ChildOf`, which moves them to the end. the only other child inserted at 0 is the
+        // background, and its `ZIndex` keeps it behind the text whichever of them comes first
         ent_cmds.insert_children(0, &[text_element]);
 
         // try and enforce wrapping ? not sure if this is a good idea but

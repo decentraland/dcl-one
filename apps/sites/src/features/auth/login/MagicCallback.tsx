@@ -6,7 +6,9 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { readStoredReferrer, signInReferrer } from "@/core/lib/referrer";
 import { setIdentity } from "@/data/lib/auth/session";
+import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
 import { useAuthTracker } from "../telemetry";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
@@ -19,6 +21,7 @@ import {
   finishMagicSignIn,
   isConsumedSession,
   mobileSignInFromState,
+  referrerFromState,
   returnFromState,
   socialMethodFromState,
 } from "./magic";
@@ -50,12 +53,16 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
   );
   const started = useRef(false);
   const returnTo = useRef("/");
+  const referrer = useRef<string | null>(null);
   const mobile = useRef<MobileSignIn | null>(null);
   const tracker = useAuthTracker();
 
   // A mobile app's sign-in starts again at /auth/mobile, for the same request; the site's at its sign-in page.
   const backToSignIn = useCallback(
-    () => window.location.replace(mobile.current ? mobilePath(mobile.current) : loginPath(returnTo.current)),
+    () =>
+      window.location.replace(
+        mobile.current ? mobilePath(mobile.current) : loginPath(returnTo.current, { referrer: referrer.current }),
+      ),
     [],
   );
 
@@ -64,6 +71,7 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
     started.current = true;
     const params = new URLSearchParams(window.location.search);
     returnTo.current = safeRedirectTarget(returnFromState(params.get("state")), new URL(window.location.href));
+    referrer.current = signInReferrer(params, referrerFromState(params.get("state"))) ?? readStoredReferrer();
     const fromState = mobileHandoff ? mobileSignInFromState(params.get("state")) : null;
     mobile.current = fromState === "malformed" ? null : fromState;
     const error = params.get("error");
@@ -110,6 +118,7 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
         tracker.loginSuccess(identity.signer, "web2");
         setIdentity(identity);
         setState("redirecting");
+        if (referrer.current) await attributeInvitedSignIn(identity, referrer.current);
         window.location.assign(returnTo.current);
       } catch (err) {
         if (isConsumedSession(err)) {

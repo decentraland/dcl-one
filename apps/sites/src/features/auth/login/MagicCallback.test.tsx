@@ -14,6 +14,11 @@ vi.hoisted(() => {
 const SIGNER = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const finish = vi.hoisted(() => vi.fn());
 vi.mock("./magic", async (original) => ({ ...(await original<typeof import("./magic")>()), finishMagicSignIn: finish }));
+const attribute = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("@/data/lib/catalyst/social/referrals", async (original) => ({
+  ...(await original<typeof import("@/data/lib/catalyst/social/referrals")>()),
+  attributeInvitedSignIn: attribute,
+}));
 const tracker = vi.hoisted(() => ({
   loginClick: vi.fn(),
   loginSuccess: vi.fn(),
@@ -232,5 +237,19 @@ describe("returning from Magic in the mobile app's sign-in", () => {
     });
     expect(finish).toHaveBeenCalledWith("pk_example123");
     expect(getIdentity()?.signer).toBe(SIGNER);
+  });
+
+  it("attributes the OAuth state referrer before navigating on web sign-in", async () => {
+    const inviter = "0xabcdef0123456789abcdef0123456789abcdef01";
+    finish.mockResolvedValueOnce(IDENTITY);
+    const withInviter = btoa(
+      JSON.stringify({ customData: JSON.stringify({ redirectTo: "/download", nonce: NONCE, referrer: inviter }) }),
+    );
+    at(`?state=${encodeURIComponent(withInviter)}`);
+    await act(async () => {
+      render(<MagicCallback magicApiKey="pk_example123" />);
+    });
+    expect(attribute).toHaveBeenCalledWith(IDENTITY, inviter);
+    expect(assign).toHaveBeenCalledWith("/download");
   });
 });

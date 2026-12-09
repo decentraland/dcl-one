@@ -176,8 +176,12 @@ CREATE TABLE content.server_sync_cursors (
 -- ── content: local authority and audit ─────────────────────────────────────
 
 -- Provenance for entities published directly against this node's write API,
--- as opposed to rows mirrored from peers by sync. Additive: the shared tables
--- above are untouched.
+-- as opposed to rows mirrored from peers by sync: scenes, wearables and emotes
+-- (a profile, store or outfits entity records none). Additive: the shared
+-- tables above are untouched. `tombstoned_at` is a scene's unpublish; `origin`
+-- is its default, 'land-publish', for every row, a wearable's or an emote's
+-- included: it marks what the write API accepted. The history prune deletes the row of a
+-- wearable or emote with its superseded deployment and never a scene's.
 CREATE TABLE content.local_entities (
     entity_id text PRIMARY KEY,
     signer text NOT NULL,
@@ -438,7 +442,7 @@ $$ LANGUAGE plpgsql;
 -- ── content: the local write path's functions ──────────────────────────────
 
 -- The deploy function (src/content/write_deployer.rs, one variant per
--- provenance: a local scene also writes content.local_entities) and the
+-- provenance: a local scene, wearable or emote also writes content.local_entities) and the
 -- unpublish function (src/content/land_publish.rs). Each is named by a hash
 -- of its body: the binary computes the name from its own SQL and checks it
 -- exists before its first call, so a binary never runs SQL it was not built
