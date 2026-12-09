@@ -315,6 +315,33 @@ Web: port 8080, UID/GID 101; serves the app at `/` (a gateway must keep engine, 
 movement-scene and service-worker paths same-origin). Headless: UID/GID 1000, writable `/data` and `/tmp`; supply realm,
 scene, admission and deployment settings explicitly (no Catalyst or LiveKit included).
 
+Run the headless image with a read-only root filesystem, all capabilities dropped,
+and bounded tmpfs mounts. The engine writes logs and cached content to `/data`.
+The scene hosts create their sockets in `/tmp`.
+
+```bash
+docker run -i --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=512m \
+  --tmpfs /data:rw,nosuid,nodev,noexec,size=1g,uid=1000,gid=1000 <image> \
+  --orchestrated --scene-host-sandbox require
+```
+
+Keep the container runtime's seccomp profile active. If it blocks the `landlock_*`
+or `seccomp` system calls, extend the profile to allow those calls. The engine exits with status `78`
+if the shared scene host cannot apply the required sandbox. Block cloud
+metadata endpoints and internal networks at the container's network boundary.
+See [Scene host sandbox](../../rendering/bevy-explorer/source/deploy/headless/launcher/README.md#scene-host-sandbox).
+
+For a Docker deployment, use these same container restrictions for the self-test in the
+[scene-node preflight](#scene-node-preflight). Pass `--init` so the scene host runs as a child process.
+
+```bash
+docker run --rm --init --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,nosuid,nodev,noexec,size=512m \
+  --tmpfs /data:rw,nosuid,nodev,noexec,size=1g,uid=1000,gid=1000 \
+  --entrypoint /usr/local/bin/dcl_deno_ipc <image> --sandbox-self-test --require
+```
+
 ## Profile picture parity
 
 `profile-image-parity.py` compares the pictures `avatar_render` writes with the ones production's profile

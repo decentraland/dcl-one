@@ -7,6 +7,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type Ref,
   type SetStateAction
 } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../foundations/icons/general'
@@ -149,6 +150,68 @@ function pageAt(el: HTMLDivElement, pages: number, perPage: number | 'fit', gap:
 }
 
 const pageName = (page: number): string => `Page ${page}`
+
+type CarrouselControlsProps = {
+  /** How many pages there are, two at least for anything to show. */
+  count: number
+  /** The page in view, counted from zero. */
+  current: number
+  onSelect: (page: number) => void
+  dotsLabel?: string
+  pageLabel?: (page: number, pages: number) => string
+  previousLabel: string
+  nextLabel: string
+  onPrevious: () => void
+  onNext: () => void
+  /** A rail turns an arrow off at its end; a carousel that wraps around keeps both on. */
+  previousDisabled?: boolean
+  nextDisabled?: boolean
+  previousRef?: Ref<HTMLButtonElement>
+  nextRef?: Ref<HTMLButtonElement>
+}
+
+/**
+ * Figma's `pagination-carrousel` of type `controls`: the NavArrows either side of the page dots in one pill. The
+ * rail's `controls` pager, and Sites' looping carousel on phones, draw it.
+ */
+export function CarrouselControls({
+  count,
+  current,
+  onSelect,
+  dotsLabel,
+  pageLabel,
+  previousLabel,
+  nextLabel,
+  onPrevious,
+  onNext,
+  previousDisabled = false,
+  nextDisabled = false,
+  previousRef,
+  nextRef
+}: CarrouselControlsProps) {
+  return (
+    <div className={styles.pill}>
+      <NavArrow
+        ref={previousRef}
+        direction="left"
+        aria-label={previousLabel}
+        disabled={previousDisabled}
+        onClick={onPrevious}
+      />
+      <div className={styles.pillDots}>
+        <PaginationDots
+          appearance="lobby"
+          count={count}
+          current={current}
+          label={dotsLabel}
+          onSelect={onSelect}
+          pageLabel={pageLabel}
+        />
+      </div>
+      <NavArrow ref={nextRef} direction="right" aria-label={nextLabel} disabled={nextDisabled} onClick={onNext} />
+    </div>
+  )
+}
 
 /**
  * A row of cards paged a whole page at a time, with previous and next arrows and a dot per page. Without
@@ -296,29 +359,16 @@ export function PagedRail({
   )
 
   if (pagination != null) {
-    const carrouselDots = (
-      <PaginationDots
-        appearance="lobby"
-        count={pages}
-        current={page}
-        label={dotsLabel}
-        onSelect={goTo}
-        pageLabel={pageLabel}
-      />
-    )
+    // `dots`: a NavArrow over each edge of the cards, hidden at its end.
     const arrow = (direction: 'left' | 'right') => {
       const previous = direction === 'left'
-      const atEnd = previous ? page === 0 : page === pages - 1
       return (
         <NavArrow
           ref={previous ? previousArrow : nextArrow}
           direction={direction}
-          className={
-            pagination === 'dots' ? (previous ? styles.side : `${styles.side} ${styles.sideNext}`) : undefined
-          }
+          className={previous ? styles.side : `${styles.side} ${styles.sideNext}`}
           aria-label={previous ? previousLabel : nextLabel}
-          hidden={pagination === 'dots' && atEnd}
-          disabled={pagination === 'controls' && atEnd}
+          hidden={previous ? page === 0 : page === pages - 1}
           onClick={() => goTo(page + (previous ? -1 : 1))}
         />
       )
@@ -337,14 +387,33 @@ export function PagedRail({
         </div>
         {pages > 1 &&
           (pagination === 'dots' ? (
-            <div className={styles.pager}>{carrouselDots}</div>
+            <div className={styles.pager}>
+              <PaginationDots
+                appearance="lobby"
+                count={pages}
+                current={page}
+                label={dotsLabel}
+                onSelect={goTo}
+                pageLabel={pageLabel}
+              />
+            </div>
           ) : (
             <div className={styles.pager}>
-              <div className={styles.pill}>
-                {arrow('left')}
-                <div className={styles.pillDots}>{carrouselDots}</div>
-                {arrow('right')}
-              </div>
+              <CarrouselControls
+                count={pages}
+                current={page}
+                onSelect={goTo}
+                dotsLabel={dotsLabel}
+                pageLabel={pageLabel}
+                previousLabel={previousLabel}
+                nextLabel={nextLabel}
+                onPrevious={() => goTo(page - 1)}
+                onNext={() => goTo(page + 1)}
+                previousDisabled={page === 0}
+                nextDisabled={page === pages - 1}
+                previousRef={previousArrow}
+                nextRef={nextArrow}
+              />
             </div>
           ))}
       </div>

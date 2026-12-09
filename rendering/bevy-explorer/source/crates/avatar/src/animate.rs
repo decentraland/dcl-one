@@ -18,7 +18,10 @@ use bevy::{
     math::Vec3Swizzles,
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::mesh::MeshTag,
+    render::{
+        mesh::{skinning::SkinnedMesh, MeshTag},
+        view::DynamicSkinnedMeshBounds,
+    },
     scene::InstanceId,
 };
 #[cfg(feature = "explorer")]
@@ -1332,6 +1335,7 @@ struct PlayParams<'w, 's> {
         (
             &'static Mesh3d,
             Option<&'static MeshMaterial3d<StandardMaterial>>,
+            Has<SkinnedMesh>,
         ),
     >,
     meshes: ResMut<'w, Assets<Mesh>>,
@@ -1555,7 +1559,7 @@ fn ensure_prop(
             .scene_spawner
             .iter_instance_entities(instance)
             .filter_map(|ent| params.prop_meshes.get(ent).ok())
-            .all(|(_, material)| {
+            .all(|(_, material, _)| {
                 material.is_none_or(|material| params.std_materials.contains(material))
             });
         if !materials_loaded {
@@ -1628,10 +1632,15 @@ fn show_prop(
     // prop would break the batch
     for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
         // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
-        if let Ok((mesh, material)) = params.prop_meshes.get(spawned_ent) {
-            upload_cpu_mesh(&mut params.meshes, mesh);
+        if let Ok((mesh, material, skinned)) = params.prop_meshes.get(spawned_ent) {
+            let mesh_id = mesh.id();
+            upload_cpu_mesh(&mut params.meshes, mesh_id);
             let base = material.and_then(|material| params.std_materials.get(material));
             let mut mesh = commands.entity(spawned_ent);
+            // skinning draws a prop off its vertices' rest box, which alone would cull it
+            if skinned && crate::generate_joint_bounds(&mut params.meshes, mesh_id) {
+                mesh.try_insert(DynamicSkinnedMeshBounds);
+            }
             if let (Some(material), Some(base)) = (material, base) {
                 let scene_material = params.prop_materials.get_or_add(
                     PropMatKey::new(material.id(), bounds.clone(), oob),
@@ -3501,6 +3510,96 @@ mod prop_tests {
         // the glb's rule for scene models: an unlit material casts no shadow
         assert!(prop_material(&app, unlit).base.unlit);
         assert!(world.get::<NotShadowCaster>(unlit).is_some());
+    }
+
+    #[test]
+    fn a_skinned_prop_mesh_is_culled_by_its_joints() {
+        use bevy::{
+            ecs::system::RunSystemOnce,
+            render::mesh::{
+                skinning::{entity_aabb_from_skinned_mesh_bounds, SkinnedMeshInverseBindposes},
+                VertexAttributeValues,
+            },
+        };
+
+        let (mut app, _) = prop_app(SceneBounds::unbounded(), false);
+        app.register_type::<SkinnedMesh>()
+            .init_asset::<SkinnedMeshInverseBindposes>();
+        let world = app.world_mut();
+        // transforms propagate to the prop only under an avatar that has one
+        let avatar = world
+            .query_filtered::<Entity, With<AvatarAnimPlayer>>()
+            .single(world)
+            .expect("the fixture has one avatar");
+        world.entity_mut(avatar).insert(Transform::default());
+        for (_, mesh) in world.resource_mut::<Assets<Mesh>>().iter_mut() {
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            );
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+            );
+            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+        }
+        let inverse_bindposes = world
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(vec![Mat4::IDENTITY]);
+        for (_, scene) in world.resource_mut::<Assets<Scene>>().iter_mut() {
+            let scene = &mut scene.world;
+            let mut names = scene.query::<(Entity, &Name)>();
+            let find = |scene: &World, names: &mut QueryState<(Entity, &Name)>, name: &str| {
+                names
+                    .iter(scene)
+                    .find(|(_, n)| n.as_str() == name)
+                    .map(|(entity, _)| entity)
+                    .expect("the fixture names it")
+            };
+            let armature = find(scene, &mut names, "Armature");
+            let glider = find(scene, &mut names, "Glider");
+            let joint = scene
+                .spawn((Name::new("Joint"), Transform::default(), ChildOf(armature)))
+                .id();
+            scene.entity_mut(glider).insert(SkinnedMesh {
+                inverse_bindposes: inverse_bindposes.clone(),
+                joints: vec![joint],
+            });
+        }
+        app.update();
+        app.update();
+
+        let (skinned, unskinned) = (named(&mut app, "Glider"), named(&mut app, "Trim"));
+        let joint = named(&mut app, "Joint");
+        let world = app.world_mut();
+        assert!(world.get::<DynamicSkinnedMeshBounds>(skinned).is_some());
+        assert!(world.get::<DynamicSkinnedMeshBounds>(unskinned).is_none());
+
+        world
+            .entity_mut(joint)
+            .insert(Transform::from_xyz(0.0, 5.0, 0.0));
+        app.update();
+        let aabb = app
+            .world_mut()
+            .run_system_once(
+                move |meshes: Query<(&Mesh3d, &SkinnedMesh, &GlobalTransform)>,
+                      joints: Query<&GlobalTransform>,
+                      mesh_assets: Res<Assets<Mesh>>,
+                      inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>| {
+                    let (mesh, skin, transform) = meshes.get(skinned).unwrap();
+                    entity_aabb_from_skinned_mesh_bounds(
+                        &joints,
+                        mesh_assets.get(mesh).unwrap(),
+                        skin,
+                        inverse_bindposes.get(&skin.inverse_bindposes).unwrap(),
+                        Some(transform),
+                    )
+                    .unwrap()
+                },
+            )
+            .unwrap();
+        assert!(Vec3::from(aabb.min).abs_diff_eq(Vec3::new(0.0, 5.0, 0.0), 1e-4));
+        assert!(Vec3::from(aabb.max).abs_diff_eq(Vec3::new(1.0, 6.0, 0.0), 1e-4));
     }
 
     #[test]

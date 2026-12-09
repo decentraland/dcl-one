@@ -91,11 +91,11 @@ export const homeQueries = {
 }
 
 /** The campaign running now (shop-api's `/v1/campaigns/active`), or null: the home shows nothing of one then. */
-export const campaignQuery = () =>
+const campaignQuery = () =>
   queryOptions({ queryKey: ['shop', 'campaign', 'active'] as const, queryFn: ({ signal }) => readActiveCampaign(shopReads(signal)), staleTime: 60_000 })
 
 /** The campaign's row: its single items, then its collections' newest primary sales, each once (readCampaignRail). */
-export const campaignRailQuery = (campaign: Pick<Campaign, 'id' | 'updatedAt' | 'items' | 'collections'>, creatorSales: boolean) =>
+const campaignRailQuery = (campaign: Pick<Campaign, 'id' | 'updatedAt' | 'items' | 'collections'>, creatorSales: boolean) =>
   queryOptions({
     // An edit to the campaign is a new row; the rollout is the one the rows' mapping reads.
     queryKey: ['shop', 'campaign', 'rail', campaign.id, campaign.updatedAt, { creatorSales }] as const,
