@@ -46,14 +46,14 @@ import { useShopFlag } from './flagsQuery'
 import { homeQueries, useActiveCampaign, useCampaignRail, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
 import { campaignArt, campaignContracts, campaignText } from '@shop/model/campaign'
 import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
-import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
+import { DEFAULT_NAME_RESALE_FILTERS, NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale, type NameResaleFilters } from './namesQuery'
 import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
-import { LANDS_KEY, landPageCount, useLands, type ShopLand } from './landsQuery'
+import { DEFAULT_LANDS_FILTERS, LANDS_KEY, landPageCount, useLands, type LandsFilters, type ShopLand } from './landsQuery'
 import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
 import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
-import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
+import { CreditsPill, EmoteControls, LandFilterMenu, ManaPill, NameFilterMenu, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import styles from './InWorldShop.module.css'
 import { inShell } from '@explorer-core/lib/shell'
 import { trackCreditsFallback, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
@@ -250,6 +250,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const favouritesScroller = useRef<HTMLDivElement>(null)
   // Lands: its page, and its scroller.
   const [landsPage, setLandsPage] = useState(0)
+  // What the Lands and RESALE NAME FILTERS popovers picked: the web Shop's LAND and NAME browse filters. A change shows
+  // the first page.
+  const [landFilters, setLandFilters] = useState<LandsFilters>(DEFAULT_LANDS_FILTERS)
+  const [nameFilters, setNameFilters] = useState<NameResaleFilters>(DEFAULT_NAME_RESALE_FILTERS)
+  // whether a popover narrowed its list: an empty one then says so, not that nothing is on sale
+  const landFiltered = JSON.stringify(landFilters) !== JSON.stringify(DEFAULT_LANDS_FILTERS)
+  const nameFiltered = JSON.stringify(nameFilters) !== JSON.stringify(DEFAULT_NAME_RESALE_FILTERS)
   const landsScroller = useRef<HTMLDivElement>(null)
 
   // Any change of what is listed starts again at its first page, at the top, in the catalogue: the only section that
@@ -338,10 +345,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   useEffect(() => {
     if (favouritesScroller.current) favouritesScroller.current.scrollTop = 0
   }, [favouritesShown])
-  const lands = useLands(landsPage, shop.open && section === 'lands' && marketplaceFlag, filters.search)
+  const lands = useLands(landsPage, shop.open && section === 'lands' && marketplaceFlag, filters.search, landFilters)
   useEffect(() => {
     if (landsScroller.current) landsScroller.current.scrollTop = 0
-  }, [landsPage])
+  }, [landsPage, landFilters])
   // A page past the end (its LAND sold since the pager was drawn) goes back to the last one there is, once its own answer
   // says how many are left, before it paints; the other pages are read again, as RESALE NAME's are.
   const landsTotal = lands.isPlaceholderData ? undefined : lands.data?.total
@@ -349,10 +356,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (landsTotal == null) return
     const last = landPageCount(landsTotal) - 1
     if (landsPage <= last) return
-    queryClient.removeQueries({ queryKey: [...LANDS_KEY, filters.search, landsPage], exact: true })
+    queryClient.removeQueries({ queryKey: [...LANDS_KEY, filters.search, landFilters, landsPage], exact: true })
     void queryClient.invalidateQueries({ queryKey: LANDS_KEY, refetchType: 'none' })
     setLandsPage(last)
-  }, [landsTotal, landsPage, filters.search, queryClient])
+  }, [landsTotal, landsPage, filters.search, landFilters, queryClient])
   // Lands is left for the Shop home if the Marketplace goes away under it (another login, the rollout off).
   useEffect(() => {
     if (section === 'lands' && flagsKnown && !marketplaceFlag) setSection('all')
@@ -399,7 +406,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // RESALE NAME is the Marketplace's: without it the section stays on UNIQUE NAME and the resale feed is never read.
   const namesTab: ShopNamesTab = marketplaceFlag ? nameTab : 'unique'
   const nameCheck = useNameCheck(nameDraft, shop.open && section === 'names' && namesTab === 'unique')
-  const resales = useNameResales(resalePage, shop.open && section === 'names' && namesTab === 'resale', filters.search)
+  const resales = useNameResales(resalePage, shop.open && section === 'names' && namesTab === 'resale', filters.search, nameFilters)
   // The pick is its listing as the page on screen reads it now (a new asking price included), and holds only while the page
   // still lists it: one sold since (the page read again without it) is left behind, its nametag and panel with it. So is
   // one a sale on an earlier page moved onto another: rare, and the player picks it again where it now stands.
@@ -409,7 +416,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [resalePicked, resaleShown, resales.data, resales.isPlaceholderData])
   useEffect(() => {
     if (resaleScroller.current) resaleScroller.current.scrollTop = 0
-  }, [resalePage])
+  }, [resalePage, nameFilters])
   // Another page, tab or section of the Shop leaves the pick behind (and its nametag with it).
   useEffect(() => {
     setResalePicked(null)
@@ -425,10 +432,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (resaleTotal == null) return
     const last = resalePageCount(resaleTotal) - 1
     if (resalePage <= last) return
-    queryClient.removeQueries({ queryKey: [...NAME_RESALES_KEY, filters.search, resalePage], exact: true })
+    queryClient.removeQueries({ queryKey: [...NAME_RESALES_KEY, filters.search, nameFilters, resalePage], exact: true })
     void queryClient.invalidateQueries({ queryKey: NAME_RESALES_KEY, refetchType: 'none' })
     setResalePage(last)
-  }, [resaleTotal, resalePage, filters.search, queryClient, setResalePage])
+  }, [resaleTotal, resalePage, filters.search, nameFilters, queryClient, setResalePage])
   const onHome = shop.open && section === 'all'
   const outfits = useShopOutfits(onHome)
   // Each outfit's items, for its tile's price (wearing it reads the same query).
@@ -981,7 +988,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const openLand = (land: ShopLand): Promise<void> =>
     openWebShop(webTokenUrl(land.contract, land.tokenId), 'Shop', undefined, {
       title: 'You’ll Be Redirected to Your Browser',
-      body: 'LAND purchases require MANA and can only be completed in the web Shop.'
+      // LAND with no open sale order (listed For Rent, not for sale) is only viewed there
+      body: land.priceWei != null ? 'LAND purchases require MANA and can only be completed in the web Shop.' : 'This LAND opens on its page in the web Shop.'
     })
   // A NAME on resale is bought on its page on the web Marketplace.
   const openNameResale = (resale: NameResale): void => void openWebShop(webTokenUrl(resale.contract, resale.tokenId), 'Marketplace')
@@ -1031,7 +1039,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         network="ethereum"
         favourite={false}
         onClose={() => setResalePicked(null)}
-        onOpenOnWeb={() => openNameResale(resaleShown)}
+        // BUY RESALE only for a NAME with an open order (On Sale off lists the others too)
+        onOpenOnWeb={resaleShown.priceWei != null ? () => openNameResale(resaleShown) : undefined}
       />
     ) : null
   const shell = (body: React.ReactNode): React.JSX.Element =>
@@ -1084,6 +1093,38 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   )}
                 </div>
             </>
+            )}
+            {/* LAND and RESALE NAME filter by their own browse's filters (their FILTERS popovers). */}
+            {(section === 'lands' || (section === 'names' && namesTab === 'resale')) && (
+              <div className={styles.menuWrap}>
+                <Button appearance="hud" variant="light" className={styles.toolBtn} aria-expanded={menu === 'filters'} onClick={() => setMenu((m) => (m === 'filters' ? null : 'filters'))}>
+                  <MaskIcon src={filterIcon} size={24} />
+                  Filters
+                  <ChevronDown size={18} />
+                </Button>
+                {menu === 'filters' &&
+                  (section === 'lands' ? (
+                    <LandFilterMenu
+                      className={styles.menu}
+                      filters={landFilters}
+                      onChange={(change) => {
+                        setLandFilters((f) => ({ ...f, ...change }))
+                        setLandsPage(0)
+                      }}
+                      onClose={() => setMenu(null)}
+                    />
+                  ) : (
+                    <NameFilterMenu
+                      className={styles.menu}
+                      filters={nameFilters}
+                      onChange={(change) => {
+                        setNameFilters((f) => ({ ...f, ...change }))
+                        setResalePage(0)
+                      }}
+                      onClose={() => setMenu(null)}
+                    />
+                  ))}
+              </div>
             )}
             {searchPlaceholder != null && (
               <div className={styles.searchWrap}>
@@ -1193,9 +1234,17 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       <LoadError title="Couldn't load the NAMEs on resale" onRetry={() => void resales.refetch()} />
                     ) : resales.data.total === 0 ? (
                       filters.search !== '' ? (
-                        <EmptyState variant="inline" title={`No NAMEs on resale match “${filters.search}”`} subtitle="Try another search." />
+                        <EmptyState
+                          variant="inline"
+                          title={nameFiltered ? `No NAMEs match “${filters.search}” with these filters` : `No NAMEs on resale match “${filters.search}”`}
+                          subtitle={nameFiltered ? 'Try another search or other filters.' : 'Try another search.'}
+                        />
                       ) : (
-                        <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
+                        nameFiltered ? (
+                          <EmptyState variant="inline" title="No NAMEs match these filters" subtitle="Try other filters." />
+                        ) : (
+                          <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
+                        )
                       )
                     ) : (
                       <>
@@ -1273,9 +1322,17 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   <LoadError title="Couldn't load the LAND on sale" onRetry={() => void lands.refetch()} />
                 ) : lands.data.total === 0 ? (
                   filters.search !== '' ? (
-                    <EmptyState variant="inline" title={`No LAND on sale matches “${filters.search}”`} subtitle="Try another search." />
+                    <EmptyState
+                      variant="inline"
+                      title={landFiltered ? `No LAND matches “${filters.search}” with these filters` : `No LAND on sale matches “${filters.search}”`}
+                      subtitle={landFiltered ? 'Try another search or other filters.' : 'Try another search.'}
+                    />
                   ) : (
-                    <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                    landFiltered ? (
+                      <EmptyState variant="inline" title="No LAND matches these filters" subtitle="Try other filters." />
+                    ) : (
+                      <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                    )
                   )
                 ) : (
                   <>
