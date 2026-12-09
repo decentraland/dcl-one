@@ -2,17 +2,17 @@
 
 ## Places live player counts (2026-12-08)
 
-Places reads the presence collector's latest snapshot at most once per 30 s per serve process, and once per 5 s while reads fail ([places](services/catalyst/docs/places.md#player-counts)). A snapshot older than three collector intervals (`PRESENCE_SNAPSHOT_INTERVAL_SECS`, 300 s by default) is not read.
+Places reads the presence collector's latest snapshot at most once per 30 s per serve process, sooner when that snapshot passes its bound first, and once per 5 s while reads fail. Concurrent requests wait on one read and share its answer or its failure ([places](services/catalyst/docs/places.md#player-counts)). A snapshot older than three collector intervals (`PRESENCE_SNAPSHOT_INTERVAL_SECS`, 300 s by default) is not read.
 
 **Series.**
 
-- `dcl_places_live_counts_reads_total{outcome}` counts those reads. `outcome` is `fresh` (the counts were read), `stale` (the latest snapshot is past the bound), `missing` (no snapshot at all, counted from start-up on) or `failed` (the read returned an error).
+- `dcl_places_live_counts_reads_total{outcome}` counts those reads, one per read whatever number of requests shared it. `outcome` is `fresh` (the counts were read), `stale` (the latest snapshot is past the bound), `missing` (no snapshot at all, counted from start-up on) or `failed` (the read returned an error).
 - One warn line when a process enters a stale, missing or failed state, and an info line when it reads a fresh snapshot again. The stale line has `age_secs` and `bound_secs`. A missing snapshot is logged only once the process has been up for one bound.
 - At startup each serve process logs `interval_secs` and `stale_after_secs`. They must match across the processes of one database.
 
 **Before,** a failed read was logged at `debug`, and every row answered 0 for 30 s. Nothing told a stale snapshot from a missing one or from a working collector.
 
-**After,** in the tests of `places::live`: a failed read keeps the last good counts while their snapshot is within the bound, and is retried after 5 s. Each outcome increments its series once.
+**After,** in the tests of `places::live`: a failed read keeps the last good counts while their snapshot is within the bound, and is retried after 5 s. Each outcome increments its series once. Eight concurrent requests make one read, both while the pool cannot hand out a connection and once it can. A good read whose snapshot has 20 s left is read again after 21 s and finds the newer snapshot.
 
 **To measure after the deploy:**
 - `sum by (outcome) (rate(dcl_places_live_counts_reads_total{job="catalyst-serve"}[15m]))`. Any `stale` or `missing` rate means every count reads 0 on that process. A steady `failed` rate is a database fault.

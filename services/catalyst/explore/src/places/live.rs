@@ -4,12 +4,13 @@
 //! both are in the process. Headcounts are the presence collector's latest
 //! snapshot (`presence.hot_scene_snapshots` by base parcel,
 //! `presence.world_membership` by world name, `live_users` when known), read
-//! once per 30 s and only while it is fresh ([`STALE_AFTER_INTERVALS`]). They
-//! count the players of this deployment, whichever replica serves them (one
-//! leased collector over shared sources), and are the only figure a row
-//! answers ([`fill_user_counts`]): the `user_count` the catalogue mirrors
-//! from the old places service is never shown or ordered on, and without a
-//! fresh snapshot every row answers 0. A failed read keeps the last good
+//! once per 30 s (sooner when the snapshot reaches its bound first, one read
+//! shared by concurrent requests) and only while it is fresh
+//! ([`STALE_AFTER_INTERVALS`]). They count the players of this deployment,
+//! whichever replica serves them (one leased collector over shared sources),
+//! and are the only figure a row answers ([`fill_user_counts`]): the
+//! `user_count` the catalogue mirrors from the old places service is never
+//! shown or ordered on, and without a fresh snapshot every row answers 0. A failed read keeps the last good
 //! counts until their snapshot passes the bound, and is retried after
 //! [`FAILURE_TTL`]; each read's outcome is counted
 //! (`dcl_places_live_counts_reads_total`) and a stale, missing or failing
@@ -104,6 +105,16 @@ struct Held {
     counts: Arc<LiveUserCounts>,
     snapshot_left: Option<Duration>,
 }
+
+impl Held {
+    /// How long the read is answered without reading again: [`COUNTS_TTL`],
+    /// or less when its snapshot passes the bound first, so a cached fresh
+    /// read never answers 0 while a newer snapshot waits to be read.
+    fn answered_for(&self) -> Duration {
+        self.snapshot_left
+            .map_or(COUNTS_TTL, |left| left.min(COUNTS_TTL))
+    }
+}
 const PARTICIPANTS_TTL: Duration = Duration::from_secs(30);
 const UNKNOWN_TTL: Duration = Duration::from_secs(15);
 const COMMS_CONCURRENCY: usize = 16;
@@ -174,8 +185,9 @@ pub struct Live {
     pool: PgPool,
     /// The age past which the latest snapshot is ignored.
     snapshot_max_age: Duration,
-    /// The last good read: answered for [`COUNTS_TTL`], kept through failed
-    /// reads while its snapshot is within the bound.
+    /// The last good read: answered for [`COUNTS_TTL`] or until its snapshot
+    /// passes the bound, whichever comes first ([`Held::answered_for`]), and
+    /// kept through failed reads while its snapshot is within the bound.
     counts: TtlMap<(), Held>,
     /// A failed read, answered for [`FAILURE_TTL`].
     failed: TtlMap<(), ()>,
@@ -214,34 +226,59 @@ impl Live {
     }
 
     /// The latest presence snapshot's headcounts; empty when no fresh
-    /// snapshot exists. A failed read answers the last good counts while
-    /// their snapshot is within the bound, else none, and is retried after
-    /// [`FAILURE_TTL`].
+    /// snapshot exists. Concurrent callers share one read, so a failing
+    /// database sees one transaction per process, not one per request. A
+    /// failed read answers the last good counts while their snapshot is
+    /// within the bound, else none, and is retried after [`FAILURE_TTL`].
     pub async fn live_user_counts(&self) -> Arc<LiveUserCounts> {
-        if self.counts.get_fresh(&()).is_some() || self.failed.get_fresh(&()).is_some() {
+        let seen = self.counts.get_stale(&());
+        if let Some(held) = seen
+            .as_ref()
+            .and_then(|held| self.counts.get_within(&(), held.answered_for()))
+        {
+            return held.counts;
+        }
+        if self.failed.get_fresh(&()).is_some() {
             return self.kept().unwrap_or_default();
         }
+        // The read just answered is accepted however short its own window:
+        // a caller that waited on it does not read again. Only the one this
+        // caller found expired is not.
+        let expired = seen.map(|held| held.counts);
+        let newer = |held: &Held| {
+            !expired
+                .as_ref()
+                .is_some_and(|e| Arc::ptr_eq(e, &held.counts))
+        };
+        match self
+            .counts
+            .get_or_fetch_shared_if((), newer, || self.read())
+            .await
+        {
+            Ok(held) => held.counts,
+            Err(()) => self.kept().unwrap_or_default(),
+        }
+    }
+
+    /// One read of the snapshot, counted and logged; a failure is kept for
+    /// [`FAILURE_TTL`] before the callers that shared it return.
+    async fn read(&self) -> Result<Held, ()> {
         match read_counts(&self.pool, self.snapshot_max_age).await {
             Ok(read) => {
                 self.note(read.outcome, read.age, None);
-                let counts = Arc::new(read.counts);
                 let snapshot_left = (read.outcome == SnapshotRead::Fresh).then(|| {
                     self.snapshot_max_age
                         .saturating_sub(read.age.unwrap_or_default())
                 });
-                self.counts.insert(
-                    (),
-                    Held {
-                        counts: Arc::clone(&counts),
-                        snapshot_left,
-                    },
-                );
-                counts
+                Ok(Held {
+                    counts: Arc::new(read.counts),
+                    snapshot_left,
+                })
             }
             Err(e) => {
                 self.note(SnapshotRead::Failed, None, Some(&e));
                 self.failed.insert((), ());
-                self.kept().unwrap_or_default()
+                Err(())
             }
         }
     }
@@ -752,6 +789,93 @@ mod tests {
         live.failed.backdate(&(), FAILURE_TTL);
         assert_eq!(live.live_user_counts().await.places, [("1,2".into(), 30)]);
         assert!(FAILURE_TTL < COUNTS_TTL);
+        db.drop().await;
+    }
+
+    /// A read whose snapshot has less than 30 s left is answered only until
+    /// the snapshot passes the bound: the next request reads again and finds
+    /// the collector's newer snapshot, instead of answering 0 from the cache.
+    #[tokio::test]
+    async fn a_good_read_is_answered_no_longer_than_its_snapshot_is_fresh() {
+        let Some(db) = presence_db("places_read_within_bound").await else {
+            return;
+        };
+        // Twenty seconds left of the default fifteen-minute bound.
+        busy_snapshot(&db.pool, "14 minutes 40 seconds").await;
+        let live = Live::new(db.pool.clone());
+        assert_eq!(live.live_user_counts().await.places, [("1,2".into(), 30)]);
+
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO presence.snapshots (taken_at) VALUES (timezone('UTC', now())) RETURNING id",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO presence.hot_scene_snapshots (snapshot_id, scene_id, base_x, base_y, users_count)
+             VALUES ($1, 'next', 1, 2, 12)",
+        )
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            live.live_user_counts().await.places,
+            [("1,2".into(), 30)],
+            "within the snapshot's time the read is answered"
+        );
+        live.counts.backdate(&(), Duration::from_secs(21));
+        assert_eq!(
+            live.live_user_counts().await.places,
+            [("1,2".into(), 12)],
+            "past it, well within 30 s, the newer snapshot is read"
+        );
+        db.drop().await;
+    }
+
+    /// While the pool cannot hand out a connection, the requests that come
+    /// at once wait on one read and share its failure, and the requests that
+    /// come once it is answered share one read again: each makes one count.
+    #[tokio::test]
+    async fn concurrent_requests_share_one_read_failed_or_not() {
+        let Some(db) = presence_db("places_shared_read").await else {
+            return;
+        };
+        busy_snapshot(&db.pool, "1 minute").await;
+        let recorder = dcl_metrics::Registry::new(&[FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_millis(300))
+            .connect_with((*db.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let live = Live::new(pool.clone());
+        let requests = || futures::future::join_all((0..8).map(|_| live.live_user_counts()));
+
+        let held = pool.acquire().await.unwrap();
+        let answers = requests().await;
+        assert!(answers.iter().all(|counts| counts.places.is_empty()));
+        drop(held);
+
+        live.failed.backdate(&(), FAILURE_TTL);
+        let answers = requests().await;
+        assert!(
+            answers
+                .iter()
+                .all(|counts| counts.places == [("1,2".into(), 30)])
+        );
+
+        let scrape = recorder.handle().render();
+        for outcome in ["failed", "fresh"] {
+            let line = format!("dcl_places_live_counts_reads_total{{outcome=\"{outcome}\"}} 1");
+            assert!(scrape.lines().any(|l| l == line), "{line} in\n{scrape}");
+        }
+        pool.close().await;
         db.drop().await;
     }
 
