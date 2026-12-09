@@ -95,12 +95,13 @@ export function useBuyManaPending(
   if (live && !dialogOpen && started !== live.orderId) setStarted(live.orderId);
   const pending = live && started === live.orderId ? live : null;
 
-  // The order's backoff outlives each stop (a hidden tab, an open dialog), so coming back never reads before its retry.
+  // The order's backoff outlives each stop (a hidden tab, an open dialog), so coming back never reads before its retry
+  // or a poll after the last read.
   const backoff = useRef<{ orderId: string; state: FollowBackoff } | null>(null);
   useEffect(() => {
     if (!account || !pending || dialogOpen || !visible) return;
     const order = pending;
-    if (backoff.current?.orderId !== order.orderId) backoff.current = { orderId: order.orderId, state: { failures: 0, retryAt: 0 } };
+    if (backoff.current?.orderId !== order.orderId) backoff.current = { orderId: order.orderId, state: { failures: 0, retryAt: 0, lastReadAt: 0 } };
     const stop = followTransakOrder({
       backoff: backoff.current.state,
       orderId: order.orderId,

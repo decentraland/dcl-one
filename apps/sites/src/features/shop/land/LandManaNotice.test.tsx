@@ -422,6 +422,22 @@ describe("LandManaNotice", () => {
       expect(node.reads("o-1")).toBe(2);
     });
 
+    it("reads no sooner than a poll after its last read when the tab is shown again", async () => {
+      const node = transakNode((id) => nodeOrder({ id, status: "PROCESSING" }));
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      for (let flip = 0; flip < 5; flip += 1) {
+        setVisibility("hidden");
+        setVisibility("visible");
+        await advance(100);
+      }
+      expect(node.reads("o-1")).toBe(1);
+      await advance(500);
+      expect(node.reads("o-1")).toBe(2);
+    });
+
     it("starts a new order's follow with no backoff of its own, even right after the last one's failed read", async () => {
       const node = transakNode((id) => (id === "o-1" ? { status: 503, body: { ok: false, error: { code: "unavailable" } } } : nodeOrder({ id, status: "PROCESSING" })));
       clients.signed = node.client;

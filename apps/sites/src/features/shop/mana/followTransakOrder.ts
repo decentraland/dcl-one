@@ -44,11 +44,12 @@ export function followOutcome(status: string | null | undefined, hint: TransakFo
 }
 
 /**
- * One order's failed reads in a row, and when the backoff lets the next read go out. A caller that stops and starts
- * the same order's follow (the notice, while the tab is hidden) keeps it, so a restart neither forgets the failures nor
- * reads before their retry.
+ * One order's failed reads in a row, when the backoff lets the next read go out, and when the last read came back. A
+ * caller that stops and starts the same order's follow (the notice: a hidden tab, View status, another tab rewriting the
+ * record) keeps it, so a restart neither forgets the failures nor reads before their retry or a poll after the last
+ * read. Switching tabs back and forth then costs no extra reads.
  */
-export type FollowBackoff = { failures: number; retryAt: number };
+export type FollowBackoff = { failures: number; retryAt: number; lastReadAt: number };
 
 export type FollowTransakOrderOptions = {
   orderId: string;
@@ -76,8 +77,9 @@ export type FollowTransakOrderOptions = {
 
 /**
  * Reads the order now, then again every `pollMs` until it ends, the node refuses to read it, or `until` passes. A read
- * that fails is tried again after a backoff (`transakOrderReadRetry`); a restart within a `backoff` it carries reads
- * first at that backoff's retry, not now. Returns the function that stops it; after a stop no callback runs.
+ * that fails is tried again after a backoff (`transakOrderReadRetry`); a restart with a `backoff` it carries reads first
+ * at that backoff's retry or a poll after its last read, whichever is later, not now. Returns the function that stops
+ * it; after a stop no callback runs.
  */
 export function followTransakOrder({
   orderId,
@@ -87,7 +89,7 @@ export function followTransakOrder({
   onRead,
   onStop,
   read = (id) => fetchTransakOrder(id, sitesShopClient()),
-  backoff = { failures: 0, retryAt: 0 },
+  backoff = { failures: 0, retryAt: 0, lastReadAt: 0 },
   mayRead = () => true,
 }: FollowTransakOrderOptions): () => void {
   let stopped = false;
@@ -101,6 +103,7 @@ export function followTransakOrder({
     try {
       const order = await read(orderId);
       if (stopped) return;
+      backoff.lastReadAt = Date.now();
       backoff.failures = 0;
       backoff.retryAt = 0;
       const outcome = followOutcome(order.status, hint());
@@ -108,6 +111,7 @@ export function followTransakOrder({
       if (outcome !== "pending") return;
     } catch (error) {
       if (stopped) return;
+      backoff.lastReadAt = Date.now();
       backoff.failures += 1;
       const retry = transakOrderReadRetry(isShopApiError(error) ? error.status : null, backoff.failures, pollMs);
       if (retry.kind === "stop") {
@@ -124,7 +128,7 @@ export function followTransakOrder({
     }
     timer = setTimeout(() => void next(), delay);
   };
-  const wait = backoff.retryAt - Date.now();
+  const wait = Math.max(backoff.retryAt, backoff.lastReadAt + pollMs) - Date.now();
   if (wait > 0) timer = setTimeout(() => void next(), wait);
   else void next();
   return () => {

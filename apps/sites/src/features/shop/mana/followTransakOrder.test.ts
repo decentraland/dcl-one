@@ -118,10 +118,10 @@ describe("followTransakOrder", () => {
   });
 
   it("carries a backoff across a restart: the count goes on, and the first read waits for the retry", async () => {
-    const backoff = { failures: 0, retryAt: 0 };
+    const backoff = { failures: 0, retryAt: 0, lastReadAt: 0 };
     const first = follow([new Error("offline")], { backoff });
     await vi.advanceTimersByTimeAsync(0);
-    expect(backoff).toEqual({ failures: 1, retryAt: Date.now() + 2_000 });
+    expect(backoff).toEqual({ failures: 1, retryAt: Date.now() + 2_000, lastReadAt: Date.now() });
     first.stop();
     await vi.advanceTimersByTimeAsync(500);
     // Restarted 0.5 s into a 2 s wait: it reads at the retry, and a second failure waits 4 polls, not 2.
@@ -136,12 +136,33 @@ describe("followTransakOrder", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(second.reads).toHaveLength(2);
     // An answer clears it.
-    expect(backoff).toEqual({ failures: 0, retryAt: 0 });
+    expect(backoff).toEqual({ failures: 0, retryAt: 0, lastReadAt: Date.now() });
     second.stop();
   });
 
+  it("starts a restart a poll after the last read, so stopping and starting again reads no sooner", async () => {
+    const backoff = { failures: 0, retryAt: 0, lastReadAt: 0 };
+    const first = follow([order("PROCESSING")], { backoff });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.reads).toHaveLength(1);
+    first.stop();
+    await vi.advanceTimersByTimeAsync(300);
+    const second = follow([order("PROCESSING")], { backoff });
+    await vi.advanceTimersByTimeAsync(699);
+    expect(second.reads).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(second.reads).toHaveLength(1);
+    second.stop();
+    // Long after the last read, a restart reads at once.
+    await vi.advanceTimersByTimeAsync(5_000);
+    const third = follow([order("PROCESSING")], { backoff });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(third.reads).toHaveLength(1);
+    third.stop();
+  });
+
   it("still makes the first read of a restart whose retry falls past `until`", async () => {
-    const backoff = { failures: 3, retryAt: Date.now() + 5_000 };
+    const backoff = { failures: 3, retryAt: Date.now() + 5_000, lastReadAt: Date.now() - 1_000 };
     const late = follow([order("PROCESSING")], { backoff, until: Date.now() + 1_000 });
     await vi.advanceTimersByTimeAsync(4_999);
     expect(late.reads).toHaveLength(0);
