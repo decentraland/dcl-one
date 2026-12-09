@@ -30,6 +30,8 @@ import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 const MANA = 10n ** 18n;
 const BUYER = "0x0000000000000000000000000000000000000b0b";
 const MAINNET = LAND_NETWORKS[CHAIN.ETHEREUM]!;
+// The transaction opens in a new tab: the link's name says so, and its mark is only drawn.
+const TX_LINK = "View transaction (opens in a new tab)";
 // A relayed `useCredits` transaction, for a web2 account's purchase.
 const RELAYED_TX = `0x${"ee".repeat(32)}`;
 // `balanceOf(address)`'s selector.
@@ -695,7 +697,8 @@ describe("the NAME buy dialog", () => {
     expect(within(done).getByText("Your purchase was successful! You can find your NAME in the My Items tab.")).toBeInTheDocument();
     expect(within(done).getByRole("button", { name: "My items" })).toBeInTheDocument();
     expect(within(done).getByRole("link", { name: "Assign to avatar" })).toHaveAttribute("href", "/shop/my-items?section=names");
-    expect(within(done).getByRole("link", { name: "View transaction" }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\//);
+    expect(within(done).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/etherscan\.io\/tx\//);
+    expect(within(done).getByRole("link", { name: TX_LINK }).querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
     expect(wallet.sent.map((t) => [t.to, t.fn])).toEqual([
       [MAINNET.mana, "approve"],
       [MAINNET.nameController, "register"],
@@ -745,7 +748,8 @@ describe("the NAME buy dialog", () => {
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     const done = await screen.findByRole("dialog", { name: "Purchase complete!" });
-    expect(within(done).getByRole("link", { name: "View transaction" }).getAttribute("href")).toMatch(/^https:\/\/polygonscan\.com\/tx\//);
+    expect(within(done).getByRole("link", { name: TX_LINK }).getAttribute("href")).toMatch(/^https:\/\/polygonscan\.com\/tx\//);
+    expect(within(done).getByRole("link", { name: TX_LINK }).querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
     expect(wallet.sent[0]).toMatchObject({ to: credit.contract, fn: "useCredits" });
     expect(JSON.parse(client.requests.find((r) => r.url.endsWith("/credit-authorizations"))!.body!)).toMatchObject({ usdPriceCents: 5000, name: "Nacho" });
   });
@@ -767,7 +771,7 @@ describe("the NAME buy dialog", () => {
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
     const done = await screen.findByRole("dialog", { name: outcome });
-    expect(within(done).queryByRole("link", { name: "View transaction" })).toBeNull();
+    expect(within(done).queryByRole("link", { name: /^View transaction/ })).toBeNull();
   });
 
   it("a Credits registration still crossing links its Polygon transaction, though the new balance leaves only MANA able to pay", async () => {
@@ -795,7 +799,7 @@ describe("the NAME buy dialog", () => {
     expect((await rows(dialog))[0]).toBeChecked();
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
-    const link = await within(await screen.findByRole("dialog", { name: "Your NAME is being registered" })).findByRole("link", { name: "View transaction" });
+    const link = await within(await screen.findByRole("dialog", { name: "Your NAME is being registered" })).findByRole("link", { name: TX_LINK });
     // The reload has answered: the header shows the new balance (the figure, then its read text), and the link still
     // names the purchase's network.
     expect(await within(dialog).findByText("My Credits Balance:", { exact: false })).toHaveTextContent(/^My Credits Balance:\s*100100 Credits$/);

@@ -7,7 +7,7 @@ import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { useNavigate } from "react-router";
 
-import { Alert, Button, CartItem, DclLogo, GeneralVerified, InputWebCreatorTools, JumpInCTA, Modal, PaymentOption, ProgressBar, ShopNameCardArt } from "@dcl/one-ui";
+import { Alert, Button, CartItem, DclLogo, GeneralExternalLink, GeneralVerified, InputWebCreatorTools, JumpInCTA, Modal, PaymentOption, ProgressBar, ShopNameCardArt } from "@dcl/one-ui";
 import type { UnityCreditPack } from "@catalyst-api/credits/UnityCreditPack";
 import { isShopApiError } from "@shop/api/client";
 import { type ShopClient } from "@shop/api/shop";
@@ -499,7 +499,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           {/* A wallet's own transaction, on both outcomes; a web2 account, whose purchase is relayed for it, gets no link. */}
           {txHash && wallet.session.kind === "web3" ? (
             <a className={styles.txLink} href={txHref(paidWith === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
-              View transaction
+              View transaction{" "}
+              <GeneralExternalLink size={14} aria-hidden="true" />
+              <span className={styles.txLinkHint}>(opens in a new tab)</span>
             </a>
           ) : null}
         </div>
