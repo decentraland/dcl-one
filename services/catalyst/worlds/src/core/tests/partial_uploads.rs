@@ -147,11 +147,11 @@ async fn reclaim_until_gone(f: &Fixture, ids: &[&str]) -> u64 {
             pending += pending_count(&f.pool, id).await;
         }
         if pending == 0 {
-            break;
+            return removed;
         }
         removed += partial::delete_expired_uploads(&f.state).await.removed;
     }
-    removed
+    panic!("cleanup left an upload of {ids:?} after 50 runs");
 }
 
 async fn world_rows(pool: &PgPool, world: &WorldName) -> i64 {
