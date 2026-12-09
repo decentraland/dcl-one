@@ -41,9 +41,9 @@ use common::{
     runtime_analytics::LoadingEvent,
     sets::SceneSets,
     structs::{
-        server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, PermissionType,
-        PlayerAddress, PlayerTeleported, PreviewCommand, PreviewMode, PrimaryCamera, PrimaryUser,
-        SceneMeta, StartupScene, StartupScenes, ZOrder,
+        server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, Landing,
+        PermissionType, PlayerAddress, PlayerTeleported, PreviewCommand, PreviewMode,
+        PrimaryCamera, PrimaryUser, SceneMeta, StartupScene, StartupScenes, ZOrder,
     },
     util::{AsH160, TaskCompat, TaskExt, UrlLoopbackExt},
 };
@@ -267,6 +267,7 @@ pub fn handle_player_move_requests(
             &mut Transform,
             &mut AvatarDynamicState,
             Option<&ActivePlayerMove>,
+            Option<&mut OutOfWorld>,
         ),
         With<PrimaryUser>,
     >,
@@ -281,7 +282,7 @@ pub fn handle_player_move_requests(
     // within a frame, so a same-frame scene dispatch compares equal (and is treated
     // as stale by the strict `>` acceptance test in apply_movement).
     let now = time.elapsed_secs_f64();
-    let Ok((player_entity, _, _, _)) = player.single() else {
+    let Ok((player_entity, ..)) = player.single() else {
         return;
     };
 
@@ -409,6 +410,7 @@ fn apply_player_move(
             &mut Transform,
             &mut AvatarDynamicState,
             Option<&ActivePlayerMove>,
+            Option<&mut OutOfWorld>,
         ),
         With<PrimaryUser>,
     >,
@@ -421,7 +423,8 @@ fn apply_player_move(
         clippy::unwrap_used,
         reason = "PrimaryUser is a mandatory singleton; a missing player is an engine bug"
     )]
-    let (_, mut player_transform, mut dynamics, maybe_active) = player.single_mut().unwrap();
+    let (_, mut player_transform, mut dynamics, maybe_active, maybe_out_of_world) =
+        player.single_mut().unwrap();
     if let Some(active) = maybe_active {
         cancel_active_move(
             commands,
@@ -484,6 +487,11 @@ fn apply_player_move(
                 });
             } else {
                 player_transform.translation = world_target;
+                if let Some(mut out_of_world) = maybe_out_of_world {
+                    if matches!(out_of_world.landing, Landing::Stay(_)) {
+                        out_of_world.landing = Landing::Stay(world_target);
+                    }
+                }
                 commands.entity(player_entity).try_insert(PlacedByScene);
                 debug!("player teleported to {world_target}");
                 // Instant reposition → announce as a Pulse teleport so peers snap rather than lerp.
@@ -3832,6 +3840,28 @@ mod player_move_tests {
         let primary = app.world().get::<PrimaryCamera>(camera).unwrap();
         assert!((primary.yaw + FRAC_PI_2).abs() < 1e-5, "{}", primary.yaw);
         assert!(primary.pitch.abs() < 1e-5, "{}", primary.pitch);
+    }
+
+    #[test]
+    fn a_move_while_a_reload_holds_the_player_is_where_they_land() {
+        let (mut app, player, _) = app();
+        app.world_mut().entity_mut(player).insert(OutOfWorld {
+            landing: Landing::Stay(Vec3::new(3.0, 5.0, -3.0)),
+        });
+
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::move_player(
+                [8.0, 0.0, 8.0],
+                None,
+                None,
+                None,
+                None,
+            )));
+        app.update();
+
+        let moved_to = app.world().get::<Transform>(player).unwrap().translation;
+        let landing = &app.world().get::<OutOfWorld>(player).unwrap().landing;
+        assert_eq!(landing, &Landing::Stay(moved_to));
     }
 }
 
