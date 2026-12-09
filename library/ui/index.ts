@@ -46,6 +46,18 @@ export * from './components/BarButton/BarButton'
 export * from './components/CardActionButton/CardActionButton'
 export { CreditsCard } from './components/CreditsCard/CreditsCard'
 export type { CreditsCardProps } from './components/CreditsCard/CreditsCard'
+export {
+  FilterSection,
+  FilterSwitchRow,
+  ShopFilters,
+  ShopFiltersSheet
+} from './components/ShopFilters/ShopFilters'
+export type {
+  FilterSectionProps,
+  FilterSwitchRowProps,
+  ShopFiltersProps,
+  ShopFiltersSheetProps
+} from './components/ShopFilters/ShopFilters'
 export * from './components/CommunityCard/CommunityCard'
 export * from './components/CopyFeedback/CopyFeedback'
 export * from './components/EventCard/EventCard'

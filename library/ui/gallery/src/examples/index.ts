@@ -6,10 +6,12 @@ import { creditsCardEntry } from './creditsCard'
 import { feedbackEntries } from './feedback'
 import { formEntries } from './forms'
 import { navigationEntries } from './navigation'
+import { shopFiltersEntry } from './shopFilters'
 
 export const entries: readonly GalleryEntry[] = [
   ...actionEntries,
   ...formEntries,
+  shopFiltersEntry,
   ...navigationEntries,
   ...cardEntries,
   creditsCardEntry,

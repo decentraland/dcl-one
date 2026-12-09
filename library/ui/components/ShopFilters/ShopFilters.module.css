@@ -1,0 +1,136 @@
+@layer dcl.components {
+  /* shop-filters: the sections stack with no gap. */
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    width: 100%;
+    font-family: var(--shop-sans, 'Inter', system-ui, sans-serif);
+  }
+
+  /* filter-section: space/8 above and below. */
+  .section {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    width: 100%;
+    padding: var(--dcl-space-8) 0;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--dcl-space-8);
+    width: 100%;
+    padding: var(--dcl-space-8) var(--dcl-space-12);
+    border: 0;
+    border-radius: var(--dcl-radius-sm);
+    background: transparent;
+    color: var(--dcl-text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .head:hover {
+    background: var(--dcl-bg-hover);
+  }
+  .head:focus-visible {
+    outline: 2px solid var(--dcl-brand-purple);
+    outline-offset: 2px;
+  }
+  .title {
+    color: var(--dcl-text-primary);
+    font-weight: 600;
+    font-size: var(--dcl-font-size-body-sm-strong);
+    line-height: 1.5;
+  }
+  .chevron {
+    flex: none;
+    color: var(--dcl-text-primary);
+  }
+  .summary {
+    margin: 0;
+    padding: 0 var(--dcl-space-12);
+    color: var(--dcl-neutrals-gray);
+    font-weight: 400;
+    font-size: 12px;
+    line-height: normal;
+    text-transform: capitalize;
+  }
+  /* The content's height animates open and closed; its first block starts space/8 under the header, inside the
+     collapse, so a closed section keeps no gap. */
+  .collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 0.22s ease;
+  }
+  .collapse[data-open] {
+    grid-template-rows: 1fr;
+  }
+  .inner {
+    overflow: hidden;
+    min-height: 0;
+  }
+  .inner > :first-child {
+    margin-top: var(--dcl-space-8);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .collapse {
+      transition: none;
+    }
+  }
+
+  /* The filter-section's divider: Transparencies/White 20, space/8 over the next section's own space/8. */
+  .divider {
+    width: 100%;
+    height: 1px;
+    margin: 0;
+    border: 0;
+    background: var(--dcl-transparencies-white-20);
+  }
+  .panel .divider {
+    margin-bottom: var(--dcl-space-8);
+  }
+
+  /* bold/menu-item with a trailing switch, size sm (28x18: a White 10 track, action/primary when on, a 14px Snow
+     knob). */
+  .switchRow {
+    display: flex;
+    box-sizing: border-box;
+    align-items: center;
+    gap: var(--dcl-space-8);
+    width: 100%;
+    height: 36px;
+    padding: 0 var(--dcl-space-12);
+    color: var(--dcl-text-primary);
+    font-size: var(--dcl-font-size-body-sm-strong);
+    font-weight: 600;
+    line-height: 1.5;
+  }
+  .switchRow > svg {
+    flex: none;
+  }
+  .switchLabel {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .switchLabel[data-upper] {
+    text-transform: uppercase;
+  }
+  .switch {
+    --toggle-w: 28px;
+    --toggle-h: 18px;
+    --toggle-pad: 2px;
+    --toggle-off: var(--dcl-transparencies-white-10);
+    --toggle-on: var(--dcl-action-primary);
+    --toggle-knob: var(--dcl-neutrals-snow);
+    --toggle-knob-shadow: none;
+  }
+
+  .sheetAction {
+    width: 100%;
+  }
+}

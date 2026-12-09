@@ -1,7 +1,7 @@
 // from: shop@32377959:app/src/components/Filters/Filters.tsx (+ Filters.styles.ts),
 //       app/src/components/CategoryFilter/CategoryFilter.tsx (+ CategoryFilter.styles.ts)
 
-import { Fragment, useId, useState, type ComponentType, type ReactNode } from 'react'
+import { useId, useState, type ComponentType } from 'react'
 
 import { t } from '../../../shop/discovery/intl'
 import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
@@ -25,47 +25,11 @@ import type { IconProps } from '../../foundations/icons/types'
 import { ShopCategoryGlyph as Icon } from './ShopCategoryGlyph'
 import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import { RadioLabel } from '../../components/RadioLabel/RadioLabel'
-import { Switch } from '../../components/Switch/Switch'
+import { FilterSwitchRow, ShopFilters } from '../../components/ShopFilters/ShopFilters'
 import { EditorSmartOutline } from '../../foundations/icons/editor'
 import { ShopPriceRange } from './ShopPriceRange'
 import { ShopCategoryFilter, ShopRarityFilter, ShopFilterSection } from './ShopCategoryFilter'
 import styles from './ShopCatalogueFilters.module.css'
-
-/** A bold/menu-item with a trailing sm switch (28x18): an on/off filter such as SMART. */
-function SwitchRow({
-  icon,
-  label,
-  upper = false,
-  checked,
-  onChange,
-  testId
-}: {
-  icon?: ReactNode
-  label: string
-  /** Shows the label in capitals, as the design writes SMART; its accessible name keeps the label as given. */
-  upper?: boolean
-  checked: boolean
-  onChange: (v: boolean) => void
-  testId: string
-}) {
-  return (
-    <div className={styles.filter_switchrow}>
-      {icon}
-      <span className={styles.filter_switchlabel} data-upper={upper || undefined}>
-        {label}
-      </span>
-      <Switch
-        appearance="hud"
-        className={styles.filter_switch}
-        label={label}
-        labelHidden
-        checked={checked}
-        onCheckedChange={onChange}
-        data-testid={testId}
-      />
-    </div>
-  )
-}
 
 type Option<T extends string = string> = readonly [value: T, label: string, icon?: ComponentType<IconProps>]
 
@@ -234,20 +198,13 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
       : status === 'not_for_sale'
         ? t('filter.notForSale')
         : ''
-  // The design's shop-filters: each section a filter-section with its divider; the on/off filters close the panel as
-  // menu items with a switch (On Sale and SMART in the design; Deals and the emote attributes here too).
-  const section = (key: string, node: ReactNode) => (
-    <Fragment key={key}>
-      {node}
-      <hr className={styles.filter_divider} />
-    </Fragment>
-  )
+  // The design's shop-filters: each section a filter-section closed by its divider; the on/off filters close the
+  // panel as menu items with a switch (On Sale and SMART in the design; Deals and the emote attributes here too).
   return (
-    <div className={styles.filters} data-layout="shop-filters">
-      {section(
-        'category',
+    <ShopFilters>
         <ShopFilterSection
           variant="filterSection"
+          divider
           title={t('categories.shopAll')}
           open={openCategory}
           onToggle={() => setOpenCategory((o) => !o)}
@@ -266,14 +223,13 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
             linkComponent={props.linkComponent}
           />
         </ShopFilterSection>
-      )}
 
       {props.hidePrice
         ? null
-        : section(
-            'price',
+        : (
             <ShopFilterSection
               variant="filterSection"
+              divider
               title={t('filter.price')}
               open={openPrice}
               onToggle={() => setOpenPrice((o) => !o)}
@@ -330,10 +286,9 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
             </ShopFilterSection>
           )}
 
-      {section(
-        'rarity',
         <ShopFilterSection
           variant="filterSection"
+          divider
           title={t('assets.rarity')}
           open={openRarity}
           onToggle={() => setOpenRarity((o) => !o)}
@@ -342,14 +297,13 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
         >
           <ShopRarityFilter rarities={rarities} onToggle={props.onToggleRarity} />
         </ShopFilterSection>
-      )}
 
       {props.hideStatus
         ? null
-        : section(
-            'status',
+        : (
             <ShopFilterSection
               variant="filterSection"
+              divider
               title={t('filter.status')}
               open={openStatus}
               onToggle={() => setOpenStatus((o) => !o)}
@@ -360,10 +314,10 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
           )}
 
       {props.onBodyShape
-        ? section(
-            'body-shape',
+        ? (
             <ShopFilterSection
               variant="filterSection"
+              divider
               title={t('itemDetail.bodyShape')}
               open={openBodyShape}
               onToggle={() => setOpenBodyShape((o) => !o)}
@@ -379,10 +333,10 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
           )
         : null}
       {props.onListingType
-        ? section(
-            'sale-type',
+        ? (
             <ShopFilterSection
               variant="filterSection"
+              divider
               title={t('filter.saleType')}
               open={openSaleType}
               onToggle={() => setOpenSaleType((o) => !o)}
@@ -398,10 +352,10 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
           )
         : null}
       {props.onEmotePlayMode
-        ? section(
-            'play-mode',
+        ? (
             <ShopFilterSection
               variant="filterSection"
+              divider
               title={t('filter.emotePlayMode')}
               open={openPlayMode}
               onToggle={() => setOpenPlayMode((o) => !o)}
@@ -417,11 +371,10 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
           )
         : null}
 
-      <div className={styles.filter_switches}>
         {props.onDeals ? (
-          <SwitchRow label={t('filter.deals')} checked={!!deals} onChange={props.onDeals} testId="deals-toggle" />
+          <FilterSwitchRow label={t('filter.deals')} checked={!!deals} onChange={props.onDeals} testId="deals-toggle" />
         ) : null}
-        <SwitchRow
+        <FilterSwitchRow
           icon={<EditorSmartOutline size={20} aria-hidden="true" />}
           label={t('filter.smart')}
           upper
@@ -430,7 +383,7 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
           testId="smart-toggle"
         />
         {props.onEmoteSound ? (
-          <SwitchRow
+          <FilterSwitchRow
             label={t('filter.emoteWithSound')}
             checked={!!props.emoteSound}
             onChange={props.onEmoteSound}
@@ -438,14 +391,13 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
           />
         ) : null}
         {props.onEmoteProps ? (
-          <SwitchRow
+          <FilterSwitchRow
             label={t('filter.emoteWithProps')}
             checked={!!props.emoteProps}
             onChange={props.onEmoteProps}
             testId="emote-props"
           />
         ) : null}
-      </div>
-    </div>
+    </ShopFilters>
   )
 }
