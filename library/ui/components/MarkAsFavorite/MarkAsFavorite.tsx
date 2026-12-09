@@ -5,6 +5,8 @@ import styles from './MarkAsFavorite.module.css'
 
 export type MarkAsFavoriteSize = 'xl' | 'lg' | 'md' | 'sm'
 
+export type MarkAsFavoriteViewport = 'desktop' | 'mobile' | 'responsive'
+
 export type MarkAsFavoriteProps = Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
   'children' | 'aria-pressed' | 'aria-label' | 'disabled'
@@ -19,10 +21,16 @@ export type MarkAsFavoriteProps = Omit<
    * `desktop` hugs the heart; `mobile` pads it to a touch target (xl 56, lg 52, md 48px; sm keeps 16px with a 44px
    * invisible hit area) and drops the hover look; `responsive` is mobile below 768px or with a coarse pointer.
    */
-  viewport?: 'desktop' | 'mobile' | 'responsive'
-  /** The item cannot be favorited (Figma `Blocked`): the favorites-blocked glyph, and the button is disabled. */
+  viewport?: MarkAsFavoriteViewport
+  /**
+   * The item cannot be favorited (Figma `Blocked`): the favorites-blocked glyph, `aria-disabled` and no `aria-pressed`.
+   * It stays in the tab order so its label is announced, and a press does nothing.
+   */
   blocked?: boolean
-  /** A request is running: the button is disabled and keeps showing the state it holds. */
+  /**
+   * A request is running: `aria-busy` and `aria-disabled`, a press does nothing, and it keeps the focus and the state it
+   * shows, so a keyboard user hears the new state when the caller updates `selected`.
+   */
   busy?: boolean
 }
 
@@ -37,17 +45,27 @@ export function MarkAsFavorite({
   busy = false,
   className,
   type = 'button',
+  onClick,
   ...rest
 }: MarkAsFavoriteProps) {
   const px = glyphSize[size]
+  const inert = blocked || busy
   return (
     <button
       {...rest}
       type={type}
       className={[styles.root, className].filter(Boolean).join(' ')}
-      aria-pressed={selected}
+      aria-pressed={blocked ? undefined : selected}
       aria-busy={busy || undefined}
-      disabled={blocked || busy}
+      aria-disabled={inert || undefined}
+      onClick={(event) => {
+        // Not native `disabled`: that would drop the focus to the body while a request runs.
+        if (inert) {
+          event.preventDefault()
+          return
+        }
+        onClick?.(event)
+      }}
       data-size={size}
       data-viewport={viewport}
       data-state={blocked ? 'blocked' : selected ? 'selected' : 'default'}

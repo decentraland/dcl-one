@@ -211,7 +211,8 @@ export type { RarityTagProps, RarityTagRarity } from './components/RarityTag/Rar
 export { MarkAsFavorite } from './components/MarkAsFavorite/MarkAsFavorite'
 export type {
   MarkAsFavoriteProps,
-  MarkAsFavoriteSize
+  MarkAsFavoriteSize,
+  MarkAsFavoriteViewport
 } from './components/MarkAsFavorite/MarkAsFavorite'
 export { Tag } from './components/Tag/Tag'
 export type { TagProps, TagTone, TagVariant } from './components/Tag/Tag'

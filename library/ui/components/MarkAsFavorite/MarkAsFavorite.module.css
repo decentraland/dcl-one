@@ -55,13 +55,13 @@
 
   /* Figma Hover: the outline heart takes a 10% white fill, on hover-capable pointers and desktop only. */
   @media (hover: hover) {
-    .root[data-viewport='desktop']:hover:not(:disabled)[data-state='default'] .glyph path {
+    .root[data-viewport='desktop']:hover:not([aria-disabled='true'])[data-state='default'] .glyph path {
       fill: var(--dcl-transparencies-white-10);
     }
   }
 
   @media (hover: hover) and (min-width: 768px) and (pointer: fine) {
-    .root[data-viewport='responsive']:hover:not(:disabled)[data-state='default'] .glyph path {
+    .root[data-viewport='responsive']:hover:not([aria-disabled='true'])[data-state='default'] .glyph path {
       fill: var(--dcl-transparencies-white-10);
     }
   }
@@ -82,12 +82,18 @@
     }
   }
 
-  /* The sm mobile heart keeps its visual size; an invisible 44px hit area surrounds it. */
-  .root[data-viewport='mobile'][data-size='sm']::before {
+  /* The sm mobile heart keeps its visual size; an invisible 44px hit area (`--fav-hit`) surrounds it, above later
+     positioned siblings. */
+  .root[data-viewport='mobile'][data-size='sm'] {
+    --fav-hit: 44px;
+  }
+
+  .root::before {
     position: absolute;
+    z-index: 1;
     inset: 50% auto auto 50%;
-    width: 44px;
-    height: 44px;
+    width: var(--fav-hit, 0);
+    height: var(--fav-hit, 0);
     transform: translate(-50%, -50%);
     content: '';
   }
@@ -106,15 +112,7 @@
 
       &[data-size='sm'] {
         --fav-box: 16px;
-
-        &::before {
-          position: absolute;
-          inset: 50% auto auto 50%;
-          width: 44px;
-          height: 44px;
-          transform: translate(-50%, -50%);
-          content: '';
-        }
+        --fav-hit: 44px;
       }
     }
   }

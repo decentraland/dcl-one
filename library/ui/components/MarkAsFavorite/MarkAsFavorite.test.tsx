@@ -1,5 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import { GeneralFavoritesBlocked } from '../../foundations/icon-additions'
 import { MarkAsFavorite } from './MarkAsFavorite'
 
 describe('MarkAsFavorite', () => {
@@ -31,16 +33,32 @@ describe('MarkAsFavorite', () => {
   })
 
   describe('when a request is running', () => {
-    it('should be disabled, busy and keep the state it holds', () => {
+    it('should be busy, aria-disabled, ignore presses and keep the state it holds', () => {
       const onClick = vi.fn()
       render(<MarkAsFavorite selected busy aria-label="Remove from favorites" onClick={onClick} />)
       const button = screen.getByRole('button', { name: 'Remove from favorites' })
-      expect(button).toBeDisabled()
+      expect(button).not.toHaveAttribute('disabled')
+      expect(button).toHaveAttribute('aria-disabled', 'true')
       expect(button).toHaveAttribute('aria-busy', 'true')
       expect(button).toHaveAttribute('aria-pressed', 'true')
       expect(button).toHaveAttribute('data-state', 'selected')
       fireEvent.click(button)
       expect(onClick).not.toHaveBeenCalled()
+    })
+
+    it('should take presses again and report the new state once the request ends', () => {
+      const onClick = vi.fn()
+      const { rerender } = render(<MarkAsFavorite selected={false} aria-label="Favorite" onClick={onClick} />)
+      const button = screen.getByRole('button', { name: 'Favorite' })
+      button.focus()
+      rerender(<MarkAsFavorite selected={false} busy aria-label="Favorite" onClick={onClick} />)
+      expect(button).toHaveFocus()
+      rerender(<MarkAsFavorite selected aria-label="Favorite" onClick={onClick} />)
+      expect(button).toHaveFocus()
+      expect(button).toHaveAttribute('aria-pressed', 'true')
+      expect(button).not.toHaveAttribute('aria-disabled')
+      fireEvent.click(button)
+      expect(onClick).toHaveBeenCalledTimes(1)
     })
 
     it('should not mark itself busy when idle', () => {
@@ -50,24 +68,39 @@ describe('MarkAsFavorite', () => {
   })
 
   describe('when the item cannot be favorited', () => {
-    it('should be disabled, draw the crossed heart and ignore clicks', () => {
+    it('should stay focusable and aria-disabled, draw the crossed heart and ignore clicks', () => {
       const onClick = vi.fn()
       render(<MarkAsFavorite selected={false} blocked aria-label="Favorites unavailable" onClick={onClick} />)
       const button = screen.getByRole('button', { name: 'Favorites unavailable' })
-      expect(button).toBeDisabled()
+      expect(button).not.toHaveAttribute('disabled')
+      expect(button).toHaveAttribute('aria-disabled', 'true')
       expect(button).toHaveAttribute('data-state', 'blocked')
-      const svgs = button.querySelectorAll('svg')
-      expect(svgs).toHaveLength(1)
-      expect(svgs[0]?.querySelectorAll('path')).toHaveLength(3)
+      expect(button.querySelector('svg')?.outerHTML).toBe(
+        renderToStaticMarkup(<GeneralFavoritesBlocked size={26} focusable="false" />)
+      )
       fireEvent.click(button)
       expect(onClick).not.toHaveBeenCalled()
     })
 
-    it('should show the blocked state even when the item was selected', () => {
+    it('should show the blocked state and report no pressed state even when the item was selected', () => {
       render(<MarkAsFavorite selected blocked aria-label="Favorites unavailable" />)
       const button = screen.getByRole('button')
       expect(button).toHaveAttribute('data-state', 'blocked')
-      expect(button).toHaveAttribute('aria-pressed', 'true')
+      expect(button).not.toHaveAttribute('aria-pressed')
+    })
+  })
+
+  describe('when given a viewport, a class and other button props', () => {
+    it.each(['mobile', 'responsive'] as const)('should mark the %s viewport', (viewport) => {
+      render(<MarkAsFavorite selected={false} viewport={viewport} aria-label="Favorite" />)
+      expect(screen.getByRole('button')).toHaveAttribute('data-viewport', viewport)
+    })
+
+    it('should merge the class and forward the rest', () => {
+      render(<MarkAsFavorite selected={false} aria-label="Favorite" className="extra" id="fav" data-testid="heart" />)
+      const button = screen.getByTestId('heart')
+      expect(button.className.split(' ')).toEqual(expect.arrayContaining(['root', 'extra']))
+      expect(button).toHaveAttribute('id', 'fav')
     })
   })
 

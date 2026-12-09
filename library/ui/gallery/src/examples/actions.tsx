@@ -18,6 +18,7 @@ import {
   HintsButton,
   KeyCap,
   MarkAsFavorite,
+  type MarkAsFavoriteViewport,
   MenusNotifications,
   MenusPlayers,
   MenusSettings,
@@ -37,14 +38,23 @@ import layout from './layout.module.css'
 
 const favoriteSizes = ['xl', 'lg', 'md', 'sm'] as const
 
-function FavoriteToggle({ viewport }: { viewport: 'desktop' | 'mobile' }) {
+// A fake request: the heart is busy for 800ms, then flips.
+function FavoriteToggle({ viewport, label }: { viewport: MarkAsFavoriteViewport; label: string }) {
   const [selected, setSelected] = useState(false)
+  const [busy, setBusy] = useState(false)
   return (
     <MarkAsFavorite
       selected={selected}
+      busy={busy}
       viewport={viewport}
-      aria-label="Favorite Hat"
-      onClick={() => setSelected((value) => !value)}
+      aria-label={label}
+      onClick={() => {
+        setBusy(true)
+        setTimeout(() => {
+          setSelected((value) => !value)
+          setBusy(false)
+        }, 800)
+      }}
     />
   )
 }
@@ -648,12 +658,13 @@ export const actionEntries: GalleryEntry[] = [
       })),
       {
         id: 'interactive',
-        title: 'Interactive: click to toggle (desktop lg, mobile lg) and busy while a request runs',
+        title:
+          'Interactive: click to toggle, busy for 800ms while a fake request runs (desktop, mobile and responsive lg)',
         render: () => (
           <div className={layout.row}>
-            <FavoriteToggle viewport="desktop" />
-            <FavoriteToggle viewport="mobile" />
-            <MarkAsFavorite selected busy aria-label="Favorite Hat" />
+            <FavoriteToggle viewport="desktop" label="Favorite Hat (desktop)" />
+            <FavoriteToggle viewport="mobile" label="Favorite Hat (mobile)" />
+            <FavoriteToggle viewport="responsive" label="Favorite Hat (responsive)" />
           </div>
         )
       }
