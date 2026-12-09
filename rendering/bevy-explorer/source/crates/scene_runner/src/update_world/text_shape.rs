@@ -243,6 +243,9 @@ pub struct RetryTextShape {
     /// Every glyph of that layout has been requested: the next try can stop at the first one
     /// not ready.
     requested: bool,
+    /// A span draws from the Chinese and Japanese face, which had no data at the last try. Holds
+    /// only until the component changes.
+    awaits_cjk: bool,
 }
 
 /// A text shape's layout: what it was laid out from, and the result. Independent of the atlas,
@@ -1294,6 +1297,12 @@ fn auto_fit_point_size(
     Some(fit.clamp(AUTO_MIN_PT, AUTO_MAX_PT))
 }
 
+fn awaits_face(spans: &[TextSpanData], face: Option<AssetId<Font>>, fonts: &Assets<Font>) -> bool {
+    face.is_some_and(|face| {
+        !fonts.contains(face) && spans.iter().any(|(_, font, ..)| font.font.id() == face)
+    })
+}
+
 fn span_iter(
     entity: Entity,
     spans: &[TextSpanData],
@@ -1655,7 +1664,7 @@ fn update_text_shapes(
         (
             Entity,
             &SceneEntity,
-            &TextShape,
+            Ref<TextShape>,
             Option<&TextShapeMesh>,
             Option<&RetryTextShape>,
         ),
@@ -1709,6 +1718,7 @@ fn update_text_shapes(
                     since: frame.0,
                     layout: None,
                     requested: false,
+                    awaits_cjk: false,
                 });
             }
             deferred += 1;
@@ -1720,6 +1730,7 @@ fn update_text_shapes(
                 since: frame.0,
                 layout: None,
                 requested: false,
+                awaits_cjk: false,
             });
         };
 
@@ -1742,6 +1753,16 @@ fn update_text_shapes(
         scene_fonts.face(&family, WeightName::Regular);
         if !scene_fonts.family_ready(&family) {
             retry(&mut commands);
+            continue;
+        }
+
+        // left as it is, the text keeps its `since`: the oldest build first when the face lands
+        if maybe_retry.is_some_and(|retry| retry.awaits_cjk)
+            && !text_shape.is_changed()
+            && scene_fonts
+                .requested_cjk_face()
+                .is_some_and(|cjk| !scene_fonts.assets().contains(cjk))
+        {
             continue;
         }
 
@@ -1862,6 +1883,19 @@ fn update_text_shapes(
                 // building the spans may have requested more faces; wait for them
                 if !scene_fonts.family_ready(&family) {
                     retry(&mut commands);
+                    continue;
+                }
+                if awaits_face(
+                    &spans,
+                    scene_fonts.requested_cjk_face(),
+                    scene_fonts.assets(),
+                ) {
+                    commands.entity(ent).try_insert(RetryTextShape {
+                        since: frame.0,
+                        layout: None,
+                        requested: false,
+                        awaits_cjk: true,
+                    });
                     continue;
                 }
 
@@ -1992,6 +2026,7 @@ fn update_text_shapes(
                     since: frame.0,
                     layout: Some(layout),
                     requested: all_requested,
+                    awaits_cjk: false,
                 });
                 continue;
             }
@@ -2214,6 +2249,7 @@ fn maintain_glyph_atlases(
                             since: frame.0,
                             layout: None,
                             requested: false,
+                            awaits_cjk: false,
                         });
                     }
                 }
@@ -3031,6 +3067,30 @@ mod emoji_span_tests {
             );
             assert!(spans.iter().all(|(.., color)| *color == Color::BLACK));
         }
+    }
+
+    #[test]
+    fn a_text_awaits_a_face_only_while_a_span_draws_from_it_and_it_has_no_data() {
+        let mut fonts = Assets::<Font>::default();
+        let face = fonts.reserve_handle();
+        let other = fonts.reserve_handle();
+        let span = |text: &str, font: &Handle<Font>| -> TextSpanData {
+            let font = TextFont {
+                font: font.clone(),
+                ..Default::default()
+            };
+            (TextSpan::new(text), font, TextColor(Color::BLACK), None)
+        };
+        let with = [span("OK ", &other), span("中文", &face)];
+        let without = [span("OK", &other)];
+
+        assert!(awaits_face(&with, Some(face.id()), &fonts));
+        assert!(!awaits_face(&without, Some(face.id()), &fonts));
+        assert!(!awaits_face(&with, None, &fonts));
+
+        let data = builtin_fonts().iter().next().expect("a built-in face").1;
+        fonts.insert(face.id(), data.clone());
+        assert!(!awaits_face(&with, Some(face.id()), &fonts));
     }
 
     #[test]

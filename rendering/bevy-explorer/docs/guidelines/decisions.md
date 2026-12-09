@@ -2066,7 +2066,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   SC's regular weight, bold and italic text included. The face is one 2.5 MB file at Fontsource
   (jsDelivr), 7,946 characters, pinned to a package version. The first text with such a
   character starts the fetch, and that text is drawn when it ends, like a text waiting for its
-  `fontSrc`; a failed fetch leaves the missing-glyph rectangle. A `TextShape` draws these
+  `fontSrc`; a failed fetch leaves the missing-glyph rectangle. A `TextShape` found waiting
+  for the face takes no build slot again until the face has data or its component changes, so
+  a scene full of such texts does not hold up the other scenes' text. A `TextShape` draws these
   glyphs from an atlas of their own (`CJK_ATLAS` in `update_world/text_shape.rs`), so a text
   with many distinct ideographs fills that atlas and no family's; a glyph that does not fit
   there draws nothing. Kanji take Simplified Chinese forms, Hangul is not covered, and a scene
