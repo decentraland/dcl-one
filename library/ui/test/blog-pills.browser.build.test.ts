@@ -140,6 +140,33 @@ describe('when a category Tag renders', () => {
   })
 })
 
+describe('when the product page draws its tags responsive', () => {
+  const measure = () =>
+    browser.evaluate<{ item: number[]; mobile: number[]; rarity: (number | string)[] }>(`(async()=>{
+      await document.fonts.ready
+      const size = (el) => { const r = el.getBoundingClientRect(); return [r.height, r.width] }
+      const item = document.getElementById('tag-item-responsive')
+      const mobile = document.getElementById('tag-item-mobile')
+      const rarity = document.querySelector('#rarity-responsive > span')
+      const cs = getComputedStyle(rarity)
+      return {
+        item: [item.getBoundingClientRect().height, item.querySelector('svg').getBoundingClientRect().width],
+        mobile: [mobile.getBoundingClientRect().height, mobile.querySelector('svg').getBoundingClientRect().width],
+        rarity: [rarity.getBoundingClientRect().height, cs.borderRadius, cs.fontSize, cs.gap]
+      }
+    })()`)
+
+  it('should draw the desktop item and rarity tags from 768px: 26px, a 16px icon, 14px capitals at radius 8', async () => {
+    await open(1440)
+    expect(await measure()).toEqual({ item: [26, 16], mobile: [24, 14], rarity: [26, '8px', '14px', '8px'] })
+  })
+
+  it('should draw the mobile item and rarity tags below 768px: 24px, a 14px icon, 12px capitals at radius 6', async () => {
+    await open(390)
+    expect(await measure()).toEqual({ item: [24, 14], mobile: [24, 14], rarity: [24, '6px', '12px', '4px'] })
+  })
+})
+
 describe('when colours are forced', () => {
   it('should draw every category pill, label and item tag in the system colours', async () => {
     await open(1440)
