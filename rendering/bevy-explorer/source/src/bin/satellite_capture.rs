@@ -24,11 +24,15 @@ use bevy::{
             CachedPipelineState, Extent3d, PipelineCache, TextureDimension, TextureFormat,
             TextureUsages,
         },
-        view::screenshot::{Screenshot, ScreenshotCaptured},
+        view::{
+            screenshot::{Screenshot, ScreenshotCaptured},
+            RenderLayers,
+        },
         Render, RenderApp, RenderSet,
     },
 };
 use clap::Parser;
+use common::runtime_analytics::AvatarLoadStage;
 use common::{
     sets::{RealmLifecycle, SceneSets, SetupSets},
     structs::{
@@ -36,6 +40,7 @@ use common::{
         SceneDrivenAnimationFeedback, GROUND_RENDERLAYER,
     },
 };
+use dcl_component::SceneEntityId;
 use image::codecs::jpeg::JpegEncoder;
 use ipfs::SceneIpfsLocation;
 use scene_runner::{
@@ -44,7 +49,7 @@ use scene_runner::{
     },
     renderer_context::{RendererSceneContext, FROZEN_BLOCK},
     update_world::gltf_container::{GltfDefinition, GltfHandle, GltfProcessed, GltfReady},
-    LoadSceneEvent,
+    FixedCaptureClock, LoadSceneEvent,
 };
 use serde::Deserialize;
 use webgpu_build::{headless::setup_runtime_entities, offline_app::offline_app_with_comms};
@@ -167,6 +172,7 @@ struct Capture {
     settled: u32,
     reading: bool,
     degraded: bool,
+    avatars_ready: bool,
 }
 
 fn main() -> AppExit {
@@ -199,27 +205,6 @@ fn prepare_output(output: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Scene and rendering systems consume these local resources even without other players.
-/// No multiplayer transport, account service or room connector is installed.
-fn capture_comms(app: &mut App) {
-    app.add_plugins((
-        comms::global_crdt::GlobalCrdtPlugin,
-        comms::scene_topics::SceneTopicsPlugin,
-    ))
-    .add_event::<comms::chat_reaction::ChatReactionEvent>()
-    .add_event::<comms::SetCurrentScene>()
-    .add_event::<common::structs::PreviewCommand>()
-    .add_event::<common::structs::PlayerTeleported>()
-    .add_event::<common::runtime_analytics::RuntimeAnalytics>()
-    .init_resource::<comms::SceneRoomConnection>()
-    .init_resource::<comms::SceneAdmission>()
-    .init_resource::<comms::ServerSceneRooms>()
-    .init_resource::<comms::nearby_mutes::NearbyMutes>()
-    .init_resource::<comms::global_crdt::NearbyPanning>()
-    .init_resource::<comms::profile::CurrentUserProfile>()
-    .init_resource::<common::structs::MicState>();
-}
-
 fn run(args: Args) -> Result<AppExit> {
     let job: Job = serde_json::from_slice(
         &fs::read(&args.job).with_context(|| args.job.display().to_string())?,
@@ -231,12 +216,11 @@ fn run(args: Args) -> Result<AppExit> {
         dcl_deno_ipc::init_runtime_with_interpreter(true)?;
     }
 
-    let mut config = AppConfig::default();
-    let focus = job.focus();
-    config.home_location = Some(IVec2::new(
-        (focus.x / 16.0).floor() as i32,
-        (-focus.z / 16.0).floor() as i32,
-    ));
+    // Both headless primaries start at this same unoccupied pose for every batch.
+    let mut config = AppConfig {
+        home_location: Some(MIN - IVec2::splat(32)),
+        ..default()
+    };
     config.graphics.fps_target = 30;
     config.graphics.vsync = false;
     config.scene_imposter_bake = common::structs::SceneImposterBake::Off;
@@ -266,7 +250,7 @@ fn run(args: Args) -> Result<AppExit> {
         config,
         &job.realm,
         content_root(&job.content_server).to_owned(),
-        capture_comms,
+        comms::LocalSceneCommsPlugin,
     );
     app.world()
         .resource::<ipfs::IpfsResource>()
@@ -325,6 +309,7 @@ fn run(args: Args) -> Result<AppExit> {
         settled: 0,
         reading: false,
         degraded: false,
+        avatars_ready: false,
     })
     .insert_resource(job)
     // The live lifecycle both resolves current pointers and unloads roots outside the player ring.
@@ -341,10 +326,12 @@ fn run(args: Args) -> Result<AppExit> {
 }
 
 fn add_capture_systems(app: &mut App) {
-    app.add_systems(
+    app.add_event::<avatar::AvatarLoadReport>().add_systems(
         Last,
         (
             check_deadline_and_assets,
+            check_scene_avatars,
+            hide_viewer_attachments.run_if(|capture: Res<Capture>| capture.target.is_some()),
             drive_capture.run_if(visuals::capture_landscape_ready),
         )
             .chain(),
@@ -376,6 +363,7 @@ fn setup(
                 SceneHash(scene.entity_id.clone()),
                 SceneLoading::SceneSpawned,
                 PinnedSceneParcels(scene.parcels.clone()),
+                FixedCaptureClock,
             ))
             .id();
         live.scenes.insert(scene.entity_id.clone(), root);
@@ -442,11 +430,93 @@ fn asset_failed(assets: &AssetServer, id: UntypedAssetId) -> bool {
     assets.load_state(id).is_failed() || assets.recursive_dependency_load_state(id).is_failed()
 }
 
+// The scene proxies mirror the primaries. Their descendants can opt out of inherited
+// visibility, so remove the entire attachment tree from the camera's render layers.
+fn hide_viewer_attachments(
+    mut commands: Commands,
+    roots: Query<&RendererSceneContext>,
+    children: Query<&Children>,
+    layers: Query<&RenderLayers>,
+) {
+    for root in &roots {
+        for id in [SceneEntityId::PLAYER, SceneEntityId::CAMERA] {
+            let Some(proxy) = root.bevy_entity(id) else {
+                continue;
+            };
+            for entity in std::iter::once(proxy).chain(children.iter_descendants(proxy)) {
+                if !layers
+                    .get(entity)
+                    .is_ok_and(|mask| *mask == RenderLayers::none())
+                {
+                    commands.entity(entity).try_insert(RenderLayers::none());
+                }
+            }
+        }
+    }
+}
+
+// Selection can wait on collectible URNs before a render child even exists.
+// Terminal body failures emit a report instead of creating a processed child.
+fn check_scene_avatars(
+    mut capture: ResMut<Capture>,
+    mut reports: EventReader<avatar::AvatarLoadReport>,
+    mut failed: Local<Unique<Entity>>,
+    shapes: Query<
+        (
+            Entity,
+            &scene_runner::SceneEntity,
+            Option<&Children>,
+            Has<avatar::RetryRenderAvatar>,
+            Option<&avatar::AvatarLoadFailures>,
+        ),
+        With<avatar::AvatarShape>,
+    >,
+    builds: Query<
+        (
+            Has<avatar::AvatarProcessed>,
+            Option<&avatar::AvatarFailedImages>,
+        ),
+        With<avatar::AvatarDefinition>,
+    >,
+) {
+    for report in reports.read() {
+        if matches!(report.stage, AvatarLoadStage::Failed { .. }) {
+            failed.insert(report.owner);
+        } else {
+            failed.remove(&report.owner);
+        }
+    }
+    capture.avatars_ready = true;
+    for (owner, scene, children, retrying, errors) in &shapes {
+        if matches!(scene.id, SceneEntityId::PLAYER | SceneEntityId::CAMERA) {
+            continue;
+        }
+        if failed.contains(&owner) {
+            capture.degraded = true;
+            continue;
+        }
+        let mut built = false;
+        for child in children.into_iter().flat_map(|children| children.iter()) {
+            if let Ok((processed, images)) = builds.get(child) {
+                built = true;
+                capture.avatars_ready &= processed;
+                capture.degraded |= images.is_some_and(|images| !images.paths.is_empty());
+            }
+        }
+        capture.avatars_ready &= built && !retrying;
+        capture.degraded |=
+            errors.is_some_and(|errors| errors.sorted().iter().any(|files| !files.is_empty()));
+    }
+}
+
 fn drive_capture(
     mut commands: Commands,
     job: Res<Job>,
     mut capture: ResMut<Capture>,
-    camera: Res<PrimaryCameraRes>,
+    (camera, player): (
+        Res<PrimaryCameraRes>,
+        Res<common::structs::PrimaryPlayerRes>,
+    ),
     pipelines: Res<PipelinesReady>,
     mut images: ResMut<Assets<Image>>,
     realm: Res<CurrentRealm>,
@@ -478,8 +548,44 @@ fn drive_capture(
         exit.write(AppExit::Success);
         return;
     }
+    if capture.reading {
+        return;
+    }
+    let mut ready = realm.connected;
+    let mut root_count = 0;
+    for (id, loading, context) in &roots {
+        root_count += 1;
+        if context.is_some_and(|c| *c.hash != id.0) {
+            eprintln!("satellite_capture: scene {} identity mismatch", id.0);
+            exit.write(AppExit::error());
+            return;
+        }
+        if matches!(loading, Some(SceneLoading::Failed)) || context.is_some_and(|c| c.broken()) {
+            capture.degraded = true;
+            if reported.insert(id.0.clone()) {
+                eprintln!(
+                    "satellite_capture: scene {} failed, keeping available geometry",
+                    id.0
+                );
+            }
+            continue;
+        }
+        ready &= context
+            .is_some_and(|c| c.tick_number == SNAPSHOT_TICK && c.blocked.contains(FROZEN_BLOCK));
+    }
+    if !ready || root_count != job.scenes.len() {
+        capture.settled = 0;
+        return;
+    }
     let tile = job.tiles[capture.index];
     if capture.target.is_none() {
+        // The guest ticks are over. Only now may terrain and vegetation follow the
+        // hidden player to the batch while the camera visits individual tiles.
+        if capture.index == 0 {
+            commands
+                .entity(player.0)
+                .insert(Transform::from_translation(job.focus()));
+        }
         let side = TILE_PIXELS;
         let mut image = Image::new_fill(
             Extent3d {
@@ -520,32 +626,7 @@ fn drive_capture(
         capture.target = Some(target);
         return;
     }
-    if capture.reading {
-        return;
-    }
-    let mut ready = realm.connected && pipelines.0.load(Ordering::Acquire);
-    let mut root_count = 0;
-    for (id, loading, context) in &roots {
-        root_count += 1;
-        if context.is_some_and(|c| *c.hash != id.0) {
-            eprintln!("satellite_capture: scene {} identity mismatch", id.0);
-            exit.write(AppExit::error());
-            return;
-        }
-        if matches!(loading, Some(SceneLoading::Failed)) || context.is_some_and(|c| c.broken()) {
-            capture.degraded = true;
-            if reported.insert(id.0.clone()) {
-                eprintln!(
-                    "satellite_capture: scene {} failed, keeping available geometry",
-                    id.0
-                );
-            }
-            continue;
-        }
-        ready &= context
-            .is_some_and(|c| c.tick_number == SNAPSHOT_TICK && c.blocked.contains(FROZEN_BLOCK));
-    }
-    ready &= root_count == job.scenes.len();
+    ready &= capture.avatars_ready && pipelines.0.load(Ordering::Acquire);
     ready &= models.iter().all(|(handle, finished, processed)| {
         // A missing file has no handle. A failed or empty glTF completes processing
         // without an instance. Neither can become a visible model by waiting.
@@ -628,7 +709,7 @@ mod tests {
         app.add_plugins(console::ConsolePlugin {
             add_bevy_console: false,
         });
-        capture_comms(&mut app);
+        app.add_plugins(comms::LocalSceneCommsPlugin);
         assert!(app
             .world()
             .contains_resource::<comms::global_crdt::CrdtContexts>());
@@ -663,6 +744,7 @@ mod tests {
                 settled: 0,
                 reading: false,
                 degraded: false,
+                avatars_ready: false,
             });
         add_capture_systems(&mut app);
         app
@@ -675,6 +757,35 @@ mod tests {
         app.update();
         assert_eq!(app.should_exit(), Some(AppExit::error()));
         assert_eq!(app.world().resource::<Capture>().index, 0);
+    }
+
+    #[test]
+    fn npc_resolution_blocks_capture_until_a_terminal_failure() {
+        let mut app = capture_test_app(Instant::now());
+        let owner = app.world_mut().spawn_empty().id();
+        app.world_mut().entity_mut(owner).insert((
+            scene_runner::SceneEntity {
+                root: owner,
+                scene_id: dcl_types::SceneId(owner),
+                id: SceneEntityId::new(513, 0),
+            },
+            avatar::AvatarShape(default()),
+            avatar::RetryRenderAvatar,
+        ));
+        app.update();
+        assert!(!app.world().resource::<Capture>().avatars_ready);
+        app.world_mut()
+            .entity_mut(owner)
+            .remove::<avatar::RetryRenderAvatar>();
+        app.world_mut().send_event(avatar::AvatarLoadReport::now(
+            owner,
+            AvatarLoadStage::Failed {
+                body_shape: "missing".into(),
+            },
+        ));
+        app.update();
+        let capture = app.world().resource::<Capture>();
+        assert!(capture.avatars_ready && capture.degraded);
     }
 
     #[test]

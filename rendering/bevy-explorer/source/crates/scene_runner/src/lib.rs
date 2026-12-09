@@ -1793,6 +1793,10 @@ mod dispatch_dt_tests {
     }
 }
 
+/// Advance this scene by a fixed interval per dispatch during offline capture.
+#[derive(Component)]
+pub struct FixedCaptureClock;
+
 fn send_scene_updates(
     mut scenes: Query<(
         Entity,
@@ -1800,7 +1804,7 @@ fn send_scene_updates(
         &GlobalTransform,
         Has<SuperUserScene>,
         Option<&mut scene_traffic::SceneTraffic>,
-        Has<initialize_scene::PinnedSceneParcels>,
+        Has<FixedCaptureClock>,
     )>,
     mut updates: ResMut<SceneUpdates>,
     time: Res<Time>,
@@ -2065,7 +2069,7 @@ fn send_scene_updates(
 
     let now = time.elapsed_secs_f64();
     let dt = if capture && context.tick_number > SCENE_FIRST_DISPATCH_TICK {
-        // A pinned capture advances the same distance at each scene update, irrespective of asset I/O.
+        // The guest clock advances independently of asset I/O.
         1.0 / 30.0
     } else {
         dispatch_dt(context.tick_number, context.last_sent, now)

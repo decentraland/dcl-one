@@ -35,6 +35,12 @@ def main_crdt(version):
         crdt += put(entity, 1017, bytes_field(1, bytes_field(4, color)))
     if version == "missing":
         crdt += put(515, 1041, bytes_field(1, b"missing.glb"))
+    if version == "attached":
+        # Large boxes parented to the player and camera must never obscure the map.
+        for parent in (1, 2):
+            entity = 515 + parent
+            crdt += put(entity, 1, struct.pack("<10fI", 0, 0, 3, 0, 0, 0, 1, 30, 30, 1, parent))
+            crdt += put(entity, 1018, bytes.fromhex("0a00"))
     return bytes(crdt)
 
 
@@ -77,7 +83,7 @@ def fixture(port=0, host="127.0.0.1"):
                   "content": content, "metadata": metadata}
         return add(json.dumps(entity).encode())
 
-    entities = {version: scene(version) for version in ("original", "changed", "missing")}
+    entities = {version: scene(version) for version in ("original", "changed", "missing", "attached")}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):

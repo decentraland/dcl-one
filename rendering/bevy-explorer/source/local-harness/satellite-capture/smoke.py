@@ -86,6 +86,10 @@ def main():
     try:
         run(binary, root, job("empty"), "empty")
         original = run(binary, root, job("original"), "original")
+        attached = run(binary, root, job("attached"), "attached")
+        for row in (120, 121):
+            tile = f"128,{row}.jpg"
+            assert (attached / tile).read_bytes() == (original / tile).read_bytes(), "viewer attachment visible"
         repeat = run(binary, root, job("original"), "repeat")
         changed = run(binary, root, job("changed"), "changed")
         pixel_checks(original, repeat, changed)
