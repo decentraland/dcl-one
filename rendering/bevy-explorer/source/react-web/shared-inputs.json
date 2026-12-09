@@ -9837,10 +9837,6 @@
           "kind": "directory"
         },
         {
-          "name": "MarkAsFavorite",
-          "kind": "directory"
-        },
-        {
           "name": "MaskIcon",
           "kind": "directory"
         },
@@ -10026,6 +10022,10 @@
         },
         {
           "name": "Tag",
+          "kind": "directory"
+        },
+        {
+          "name": "TextArrow",
           "kind": "directory"
         },
         {
@@ -11117,27 +11117,6 @@
       ]
     },
     {
-      "path": "library/ui/components/MarkAsFavorite",
-      "entries": [
-        {
-          "name": "MarkAsFavorite.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "MarkAsFavorite.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "MarkAsFavorite.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "MarkAsFavorite.tsx",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
       "path": "library/ui/components/MaskIcon",
       "entries": [
         {
@@ -12148,6 +12127,27 @@
         },
         {
           "name": "Tag.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/TextArrow",
+      "entries": [
+        {
+          "name": "TextArrow.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "TextArrow.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "TextArrow.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "TextArrow.tsx",
           "kind": "regular"
         }
       ]
@@ -19749,11 +19749,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.module.css",
-      "sha256": "8a41ea7e7bcf81e64d5e61d9627d66256adc7cd7acb0246e23fb651ffe9abfe1"
+      "sha256": "d09cff09a42e339eaf68b5bec660add307505249f2d21bf1505de586d1224a01"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "sha256": "01ca46401c60f4b9f1335329d8cd92f37d6facb1a4e2285cf440f44ba16279dd"
+      "sha256": "bbe0449d5292a521671f83025916ada65bb0a8e5629a838a32dbda0fe33987d1"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogBadge.tsx",
@@ -19781,11 +19781,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.module.css",
-      "sha256": "d250f1df978074343853dafce72226b8d9020a8c4d0dba9ccfa75f09c7c6da7f"
+      "sha256": "4f000d2d53e00645588c7ad09d27ef53c5c2b280e7923682ab18bc9edd9d9b36"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "sha256": "1a0b5b8752898b1b5c95f366fd8ece6cd91f8201d52cba1ab4864d1633780b74"
+      "sha256": "29e536779e029416b9d11810efb9f3cf623553a3a5c42af0c627f5983c2a7457"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogPostCard.tsx",
@@ -20497,11 +20497,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "1d5b9ecebc7a01c2b91151b84cf43b24204865dd14aea54012ca6780db1186f1"
+      "sha256": "a1c0df1df7bea111b76f769c77c4e579609229f73db58b3d9008e31dbd782045"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "94c889f7181fb561e5029602bbef423aebd798eb735d94fafed2ddaa73300c54"
+      "sha256": "af382a9690ea7325d518cb0ec5f7d162dc7103f4a6d70c9e578fe2c8b9a19489"
     },
     {
       "path": "library/ui/apps/sites/profile/reveal-tab.ts",
@@ -20517,11 +20517,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "a7f7c7854a7550aa373487e462eaa53cb4a955877e21cbc5a37073388b70a6a2"
+      "sha256": "490edf3beb9a1b029b536498c7942b655468c8d0f701ab721d08fc6f968e70ae"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "badd2baae0bec03cb2214a3fd204536fcd73b9cb8a2485f9060fd8e56ae93583"
+      "sha256": "83981b5b7f45f77a3314eda6d02e403689dda82a6db485db1c25e7c17e9ba722"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -21084,14 +21084,6 @@
       "sha256": "d4a4646eae1eea462ca89c83ba64503a83d3c0d90b51f12fc1630349a736992a"
     },
     {
-      "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "sha256": "1544967677129a27628ca6fa0146144faf63cb935756f99c830a1e38089f8c10"
-    },
-    {
-      "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "sha256": "8320b160ae9f0b7e8bbfada4b4e3001cc3a427da7ee9c8ef3600a98e183498cc"
-    },
-    {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
       "sha256": "914ee80cfd96c49e1e9ab6ea6f599a55b58be8d8328708d8b72982c4c6c6ddd5"
     },
@@ -21512,6 +21504,14 @@
       "sha256": "135715ce043c015f851d27779c040eca187e238a81c25e023fb29012136ab0b4"
     },
     {
+      "path": "library/ui/components/TextArrow/TextArrow.module.css",
+      "sha256": "e7ea1d1dedcc44c96a7d45cb526edec59e57430c8259a993c2943480321cb776"
+    },
+    {
+      "path": "library/ui/components/TextArrow/TextArrow.tsx",
+      "sha256": "43dcbe2b018b7256a578e05c81226e919415608826c1122ea6e4cafcde1bdd4d"
+    },
+    {
       "path": "library/ui/components/TitleBar/TitleBar.module.css",
       "sha256": "d7756ac1c9564ea5a9bb8d70de65e3d0226a2ebe63127ca08879e25df6f4c10e"
     },
@@ -21589,7 +21589,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "0e2639fb377229f6fb1cf799689595d5870c7c7c6a29679bd0a8c01a8b38b9a0"
+      "sha256": "296b69e511bc44768eef0e12986bade13cf9cd6e41ba25253f1ea2bf020bc775"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -21657,7 +21657,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "53f5e37b83cba97c0ac80576ba2dd48a8b644537c25ac153775aa8d3ce94e221"
+      "sha256": "bcacd0dfe81ea68b60350def9afe5ddda3743845e451e906fc8b065add709333"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
@@ -21705,7 +21705,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "9134ef9c3ca869cdca775792bb2784fb35c27b58aeb3198af7d96b96dfee7e81"
+      "sha256": "53244dece1db21cc3c63fbcda1c7137e64d34a45e14f93fc036d80f253bc7c3f"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -68026,17 +68026,17 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -68341,17 +68341,17 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -76696,6 +76696,21 @@
     },
     {
       "from": "library/ui/apps/sites/profile/collectibles.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/collectibles.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/collectibles.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/collectibles.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -79380,51 +79395,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icon-additions.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icon-additions.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icon-additions.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/MaskIcon/MaskIcon.tsx",
       "to": "library/ui/components/MaskIcon/MaskIcon.module.css",
       "kind": "native:runtime"
@@ -81300,6 +81270,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/TitleBar/TitleBar.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -82741,21 +82741,6 @@
     },
     {
       "from": "library/ui/index.ts",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
       "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
       "kind": "native:runtime"
     },
@@ -83502,6 +83487,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -89441,11 +89441,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
       "kind": "type"
     },
@@ -89712,6 +89707,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "type"
     },
     {
