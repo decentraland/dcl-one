@@ -372,7 +372,8 @@ State, in every build:
   `refusedOutfits`. The session is set at launch by `--self-preview-wearables <urn,urn>`,
   `--self-preview-emotes <urn,urn>`, `--self-preview-builder-collections <uuid,uuid>` and
   `--force-open-backpack` (on the web `?selfPreviewWearables=`, `?selfPreviewEmotes=`,
-  `?selfPreviewBuilderCollections=`, `?forceOpenBackpack`); it saves no profile or outfit
+  `?selfPreviewBuilderCollections=`, `?forceOpenBackpack`); a wearable or emote list makes it
+  `active`, and it then saves no profile or outfit
   ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)). The debug panel's
   "Self preview" section shows the same.
 - `/avatar_demo [spawn <n>|clear|cap [n|all]|layout <grid|around>|seed [n]|catalog [urns]|emote <name>|...]` (scene preview

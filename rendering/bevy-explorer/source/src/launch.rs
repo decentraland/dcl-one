@@ -93,8 +93,7 @@ pub fn apply(app: &mut App, launch: &LaunchOptions, config: &AppConfig, boot_ser
     }
 }
 
-/// `launch` for the shared options' client-only effects.
-/// Checks the self-preview lists, latches the session for the deploy paths and inserts it.
+/// Checks the self-preview lists and inserts the session.
 fn start_self_preview(
     app: &mut App,
     collections: Option<&str>,
@@ -107,13 +106,13 @@ fn start_self_preview(
     for warning in warnings {
         warn!("{warning}");
     }
-    common::self_preview::set(self_preview.active());
     app.insert_resource(self_preview);
     if force_open_backpack {
         app.insert_resource(restricted_actions::self_preview::ForceOpenBackpack::default());
     }
 }
 
+/// `launch` for the shared options' client-only effects.
 pub fn apply_client(
     app: &mut App,
     launch: &LaunchOptions,
@@ -323,22 +322,26 @@ mod tests {
         assert_eq!(client, vec![(Service::Catalyst, "https://c.example")]);
     }
 
-    // The only test of this binary that sets the process latch, which only deploys read.
     #[test]
-    fn a_self_preview_launch_latches_the_session_even_with_only_invalid_values() {
+    fn a_self_preview_launch_starts_the_session_even_with_only_invalid_values() {
         let mut app = App::new();
         start_self_preview(&mut app, None, Some("not-an-urn"), None, true);
-        assert!(common::self_preview::active());
         let preview = app.world().resource::<SelfPreview>();
-        assert!(preview.active() && preview.wearables.is_empty());
+        assert!(preview.active && preview.wearables.is_empty());
         assert!(app
             .world()
             .contains_resource::<restricted_actions::self_preview::ForceOpenBackpack>());
 
         let mut app = App::new();
-        start_self_preview(&mut app, None, None, None, false);
-        assert!(!common::self_preview::active());
-        assert!(!app.world().resource::<SelfPreview>().active());
+        start_self_preview(
+            &mut app,
+            Some("0f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6"),
+            None,
+            None,
+            false,
+        );
+        let preview = app.world().resource::<SelfPreview>();
+        assert!(!preview.active, "builder collections alone save as usual");
         assert!(!app
             .world()
             .contains_resource::<restricted_actions::self_preview::ForceOpenBackpack>());

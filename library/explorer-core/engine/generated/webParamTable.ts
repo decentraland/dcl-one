@@ -294,19 +294,19 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "selfPreviewBuilderCollections",
     "kind": "string",
     "delivery": "launch",
-    "doc": "Self preview: comma-separated builder collection ids (UUIDs) whose unpublished items the Backpack lists. Any self-preview option keeps every profile and outfits change of the session local: nothing is deployed, and other players see the last published profile"
+    "doc": "Self preview: comma-separated builder collection ids (UUIDs), checked and reported; their items are not listed yet, and they alone change nothing else in the session"
   },
   {
     "name": "selfPreviewWearables",
     "kind": "string",
     "delivery": "launch",
-    "doc": "Self preview: comma-separated wearable URNs; the Backpack's wearables grid lists only these. Saves nothing, as `selfPreviewBuilderCollections`"
+    "doc": "Self preview: comma-separated wearable URNs; the Backpack's wearables grid lists only these. Keeps every profile and outfits change of the session local: nothing is deployed, and other players see the last published profile"
   },
   {
     "name": "selfPreviewEmotes",
     "kind": "string",
     "delivery": "launch",
-    "doc": "Self preview: comma-separated emote URNs; the Backpack's emotes grid lists the base emotes and these. Saves nothing, as `selfPreviewBuilderCollections`"
+    "doc": "Self preview: comma-separated emote URNs; the Backpack's emotes grid lists the base emotes and these. Saves nothing, as `selfPreviewWearables`"
   },
   {
     "name": "forceOpenBackpack",

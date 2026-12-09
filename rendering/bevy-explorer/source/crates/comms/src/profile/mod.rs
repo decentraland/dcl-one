@@ -55,7 +55,8 @@ pub struct UserProfilePlugin;
 
 impl Plugin for UserProfilePlugin {
     fn build(&self, app: &mut App) {
-        app.add_event::<RuntimeAnalytics>();
+        app.add_event::<RuntimeAnalytics>()
+            .init_resource::<SelfPreview>();
         app.add_systems(
             Update,
             (
@@ -970,7 +971,7 @@ fn drive_profile_deploys(
     wallet: Res<Wallet>,
     ipfas: IpfsAssetServer,
     mut cache: ProfileManager,
-    preview: Option<Res<SelfPreview>>,
+    preview: Res<SelfPreview>,
 ) {
     let mut index = 0;
     while index < deploys.len() {
@@ -1000,7 +1001,7 @@ fn drive_profile_deploys(
     }
 
     // a self-preview session submits nothing, including a login's resave or a first profile
-    if preview.is_some_and(|preview| preview.active()) {
+    if preview.active {
         return;
     }
     let Some(address) = wallet.address() else {
@@ -1902,8 +1903,6 @@ pub(crate) async fn deploy_entity(
     pointer: String,
     metadata: serde_json::Value,
 ) -> Result<(), anyhow::Error> {
-    common::self_preview::refuse_deploy(common::self_preview::active())
-        .map_err(anyhow::Error::msg)?;
     let unix_time = web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
         .unwrap()
@@ -2369,9 +2368,9 @@ fn process_profile(
     mut current: ResMut<CurrentUserProfile>,
     config: Res<AppConfig>,
     wallet: Res<Wallet>,
-    preview: Option<Res<SelfPreview>>,
+    preview: Res<SelfPreview>,
 ) {
-    let local_only = preview.is_some_and(|preview| preview.active());
+    let local_only = preview.active;
     for request in requests.read() {
         let SystemApi::SetAvatar(expected, patch, sender) = request else {
             continue;
@@ -3041,6 +3040,7 @@ mod tests {
                 .insert_resource(AppConfig::default())
                 .insert_resource(deployed(profile))
                 .insert_resource(wallet)
+                .init_resource::<SelfPreview>()
                 .add_systems(Update, process_profile);
             Self(app)
         }
@@ -3270,36 +3270,6 @@ mod tests {
         assert_eq!((peers.version, peers.content.name.as_str()), (5, "before"));
         assert_eq!(current.own_view().unwrap().content.name, "Previewer");
         assert!(current.begin_deploy().is_none());
-    }
-
-    // The only test that sets the process latch: no other test of this crate deploys.
-    #[test]
-    fn a_deploy_is_refused_while_the_process_previews() {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            ipfs::IpfsIoPlugin {
-                preview: false,
-                starting_realm: None,
-                content_server_override: None,
-                num_slots: 1,
-            },
-        ));
-        let ipfs = app.world().resource::<ipfs::IpfsResource>().inner.clone();
-        common::self_preview::set(true);
-        let refused = futures_lite::future::block_on(deploy_entity(
-            ipfs,
-            signed_in(false),
-            "profile",
-            "0x0707070707070707070707070707070707070707".to_owned(),
-            serde_json::json!({}),
-        ));
-        common::self_preview::set(false);
-        assert_eq!(
-            refused.unwrap_err().to_string(),
-            "Nothing is saved while previewing unpublished items."
-        );
     }
 
     #[test]

@@ -36,9 +36,8 @@ export interface OpenOptions {
   /** More arguments for the standalone this session starts, which make it a separate client;
    *  an error on the web. */
   nativeArgs?: string[]
-  /** Launch options of the `Launch` delivery (the web param table), by their web names: entry-url
-   *  params on the web, `--kebab-case` flags natively. `true` is a flag. They make a separate
-   *  client. */
+  /** Launch options by their web names (entry-url params on the web, `--kebab-case` flags
+   *  natively; `true` is a flag), which make a separate client. */
   launch?: Record<string, string | true>
   /** Gives up a boot in progress when aborted: the client is closed, the boot fails with
    *  `BOOT_ABANDONED` and is neither counted as a failed boot nor kept as evidence. On the web it

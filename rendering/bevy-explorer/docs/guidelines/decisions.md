@@ -2002,7 +2002,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   video. Unity's 8 MiB limit on a still NFT image, which applies only with its texture converter
   off, is not applied.
 - **A self-preview session saves nothing.** Every profile deploy is refused while
-  `--self-preview-*` is set, whatever asked for it (the Backpack's close, a scene, the emote
+  `--self-preview-wearables` or `--self-preview-emotes` is set (builder collections alone do not
+  start a session yet), whatever asked for it (the Backpack's close, a scene, the emote
   wheel), and so are outfit saves, also when only `--self-preview-emotes` is set: the session's
   look is local and peers keep seeing the published profile. Unity blocks the Backpack's save.
   A malformed collection id or URN is skipped with a warning, for emotes as for wearables, and the

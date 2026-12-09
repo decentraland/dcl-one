@@ -24,7 +24,8 @@ pub struct DeepLinkPlugin;
 impl Plugin for DeepLinkPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(not(target_arch = "wasm32"))]
-        app.add_console_command::<place::OpenDeepLinkCommand, _>(place::open_deep_link_cmd);
+        app.init_resource::<common::self_preview::SelfPreview>()
+            .add_console_command::<place::OpenDeepLinkCommand, _>(place::open_deep_link_cmd);
         #[cfg(target_arch = "wasm32")]
         let _ = app;
     }
@@ -159,12 +160,11 @@ mod place {
         mut input: ConsoleCommand<OpenDeepLinkCommand>,
         mut commands: Commands,
         mut pending: ResMut<PendingConsoleResponses>,
-        preview: Option<Res<SelfPreview>>,
+        preview: Res<SelfPreview>,
     ) {
         let Some(Ok(command)) = input.take() else {
             return;
         };
-        let preview = preview.map(|p| p.clone()).unwrap_or_default();
         let destination = match destination(&command.url, common::base_domain::get(), &preview) {
             Ok(destination) => destination,
             Err(e) => {

@@ -23,7 +23,7 @@ pub const MAX_OUTFIT_SLOT: u32 = 9;
 /// Slots past this one need a name in `namesForExtraSlots`.
 const MAX_FREE_OUTFIT_SLOT: u32 = 4;
 /// What a save answers in a self-preview session, which publishes nothing.
-pub const PREVIEW_REFUSAL: &str = "Outfits are not saved while previewing unpublished items.";
+const PREVIEW_REFUSAL: &str = "Outfits are not saved while previewing unpublished items.";
 
 /// A deploy in flight, and who waits on its result.
 type PendingOutfitsDeploy = (
@@ -99,9 +99,9 @@ pub fn process_outfits(
     current: Res<CurrentUserProfile>,
     wallet: Res<Wallet>,
     ipfas: IpfsAssetServer,
-    preview: Option<Res<SelfPreview>>,
+    preview: Res<SelfPreview>,
 ) {
-    let previewing = preview.is_some_and(|preview| preview.active());
+    let previewing = preview.active;
     for request in requests.read() {
         if let SystemApi::DeployOutfits(expected, outfits, sender) = request {
             if previewing {

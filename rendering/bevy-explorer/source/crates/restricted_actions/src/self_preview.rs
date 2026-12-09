@@ -17,6 +17,7 @@ pub(crate) struct SelfPreviewPlugin;
 impl Plugin for SelfPreviewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SystemActionStreams>()
+            .init_resource::<SelfPreview>()
             .add_systems(Update, (answer_self_preview, force_open_backpack))
             .add_console_command::<SelfPreviewStateCommand, _>(self_preview_state)
             .add_debug_section(DebugSection {
@@ -59,17 +60,38 @@ pub fn from_launch(
         wearables,
         emotes,
         &|urn| {
-            WearableUrn::new_quiet(urn)
-                .ok()
+            safe_urn(urn)
+                .then(|| WearableUrn::new_quiet(urn).ok())
+                .flatten()
                 .map(|u| u.as_str().to_owned())
         },
-        &|urn| EmoteUrn::new_quiet(urn).ok().map(|u| u.as_str().to_owned()),
+        &|urn| {
+            safe_urn(urn)
+                .then(|| EmoteUrn::new_quiet(urn).ok())
+                .flatten()
+                .map(|u| u.as_str().to_owned())
+        },
     )
+}
+
+/// A `urn:` value whose segments hold only URN-safe characters, so it can reach a catalyst query
+/// as given. The collection parsers take any other value as an id of an unknown source.
+fn safe_urn(value: &str) -> bool {
+    let mut segments = value.split(':');
+    segments
+        .next()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("urn"))
+        && segments.all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        })
 }
 
 fn options(preview: &SelfPreview) -> SelfPreviewOptions {
     SelfPreviewOptions {
-        active: preview.active(),
+        active: preview.active,
         builder_collections: preview.builder_collections.clone(),
         wearables: preview.wearables.clone(),
         emotes: preview.emotes.clone(),
@@ -77,17 +99,16 @@ fn options(preview: &SelfPreview) -> SelfPreviewOptions {
     }
 }
 
-fn answer_self_preview(mut events: EventReader<SystemApi>, preview: Option<Res<SelfPreview>>) {
+fn answer_self_preview(mut events: EventReader<SystemApi>, preview: Res<SelfPreview>) {
     for event in events.read() {
         if let SystemApi::GetSelfPreview(sender) = event {
-            sender.send(preview.as_deref().map(options).unwrap_or_default());
+            sender.send(options(&preview));
         }
     }
 }
 
-/// Whether to send the Backpack edge now: not sent yet, a HUD listening for system actions, and
-/// its focus report showing the world with nothing over it (no loading cover, lobby or welcome
-/// page, no panel, popup or input lock, no menu page). The HUD drops an edge in any other state.
+/// Whether to send the Backpack edge now: not sent yet, a HUD listening, and the world shown with
+/// nothing over it, since the HUD drops an edge in any other state.
 fn opens_now(sent: bool, listening: bool, covered: bool, ui: bool, menu_open: bool) -> bool {
     !sent && listening && !covered && !ui && !menu_open
 }
@@ -129,7 +150,7 @@ struct SelfPreviewStateCommand;
 
 fn self_preview_state(
     mut input: ConsoleCommand<SelfPreviewStateCommand>,
-    preview: Option<Res<SelfPreview>>,
+    preview: Res<SelfPreview>,
     force: Option<Res<ForceOpenBackpack>>,
     profile: Option<Res<CurrentUserProfile>>,
     outfits: Option<Res<OutfitsState>>,
@@ -137,7 +158,7 @@ fn self_preview_state(
     let Some(Ok(_)) = input.take() else {
         return;
     };
-    let options = preview.as_deref().map(options).unwrap_or_default();
+    let options = options(&preview);
     input.reply_ok(
         json!({
             "active": options.active,
@@ -158,13 +179,11 @@ mod tests {
     use super::*;
     use common::rpc::RpcResultSender;
 
-    fn answer(preview: Option<SelfPreview>) -> SelfPreviewOptions {
+    fn answer(preview: SelfPreview) -> SelfPreviewOptions {
         let mut app = App::new();
         app.add_event::<SystemApi>()
+            .insert_resource(preview)
             .add_systems(Update, answer_self_preview);
-        if let Some(preview) = preview {
-            app.insert_resource(preview);
-        }
         let (sender, mut receiver) = RpcResultSender::channel();
         app.world_mut()
             .send_event(SystemApi::GetSelfPreview(sender));
@@ -180,7 +199,7 @@ mod tests {
             Some("urn:decentraland:off-chain:base-emotes:wave,urn:decentraland:nowhere"),
         );
         assert_eq!(warnings.len(), 3);
-        let options = answer(Some(preview));
+        let options = answer(preview);
         assert!(options.active);
         assert_eq!(
             options.wearables,
@@ -203,7 +222,7 @@ mod tests {
     #[test]
     fn a_session_of_invalid_urns_alone_is_answered_active() {
         let (preview, _) = from_launch(None, Some("x,urn:decentraland:nowhere"), None);
-        let options = answer(Some(preview));
+        let options = answer(preview);
         assert!(
             options.active,
             "the session saves nothing, so the HUD must say so"
@@ -213,8 +232,25 @@ mod tests {
     }
 
     #[test]
+    fn a_value_that_is_not_a_safe_urn_is_skipped() {
+        let (preview, warnings) = from_launch(
+            None,
+            Some("urn:decentraland:off-chain:base-avatars:eyebrows_00&x=1,urn:decentraland:matic:collections-v2:0xabc:0#frag"),
+            Some("garbage,urn:decentraland:off-chain:base-emotes:wave"),
+        );
+        assert!(preview.wearables.is_empty());
+        assert_eq!(
+            preview.emotes,
+            ["urn:decentraland:off-chain:base-emotes:wave"]
+        );
+        assert_eq!(preview.skipped.len(), 3);
+        assert_eq!(warnings.len(), 3);
+        assert!(preview.skipped.contains(&"garbage".to_owned()));
+    }
+
+    #[test]
     fn get_self_preview_answers_inactive_outside_a_session() {
-        let options = answer(None);
+        let options = answer(SelfPreview::default());
         assert_eq!(options, SelfPreviewOptions::default());
         assert!(!options.active);
     }

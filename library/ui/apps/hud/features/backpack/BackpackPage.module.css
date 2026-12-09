@@ -845,6 +845,9 @@
   margin: 12px auto 0;
   width: fit-content;
 }
+.inModal .previewNotice {
+  right: 0;
+}
 .outfitRow {
   display: flex;
   justify-content: center;

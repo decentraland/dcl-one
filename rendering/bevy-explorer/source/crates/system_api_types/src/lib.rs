@@ -202,7 +202,8 @@ pub enum SmartWearableSource {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct SelfPreviewOptions {
-    /// The session saves nothing: a launch list named a value, even one left out as invalid.
+    /// The session saves nothing: the wearable or emote list named a value, even one left out
+    /// as invalid. Builder collections alone do not.
     pub active: bool,
     /// Builder collection ids, lowercase UUIDs, in launch order.
     pub builder_collections: Vec<String>,

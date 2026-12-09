@@ -87,7 +87,8 @@ export async function fetchWearablesPage(
   address: string,
   p: CatalogPageParams
 ): Promise<{ items: Wearable[]; total: number; failed: boolean }> {
-  const previewUrns = await previewWearableUrns()
+  // The randomizer asks for collection types and keeps reading the owned and base catalogs.
+  const previewUrns = p.collectionTypes == null ? await previewWearableUrns() : null
   if (previewUrns != null) return await fetchPreviewWearablesPage(previewUrns, p)
   const requestedFor = account
   const baseUrl = await catalystBase()
@@ -153,6 +154,7 @@ async function fetchPreviewWearablesPage(
     if (search !== '' && !name.toLowerCase().includes(search)) return []
     // The lambda's definition lists no files, so a smart wearable can't be told apart here.
     if (p.smartOnly === true) return []
+    if (p.collectiblesOnly === true && (def.rarity ?? 'base') === 'base') return []
     return [
       {
         urn,

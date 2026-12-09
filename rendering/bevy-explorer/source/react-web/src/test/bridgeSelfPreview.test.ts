@@ -63,7 +63,7 @@ describe('self-preview wearables', () => {
     getJson.mockResolvedValueOnce({ wearables: [def('urn:a', 'Red Hat', 'hat'), def('urn:b', 'Blue Hat', 'hat'), def('urn:c', 'Shirt', 'upper_body')] })
     const first = await wearables.fetchWearablesPage('0xme', page)
     expect(getJson).toHaveBeenCalledTimes(1)
-    expect(getJson.mock.calls[0][0]).toContain('/lambdas/collections/wearables?wearableId=urn:c&wearableId=urn:a&wearableId=urn:b')
+    expect(getJson.mock.calls[0][0]).toContain('/lambdas/collections/wearables?wearableId=urn%3Ac&wearableId=urn%3Aa&wearableId=urn%3Ab')
     expect(first.items.map((w) => w.urn)).toEqual(['urn:c', 'urn:a'])
     expect([first.total, first.failed]).toEqual([3, false])
 
@@ -75,6 +75,30 @@ describe('self-preview wearables', () => {
     expect(hats.total).toBe(1)
     // the definitions are cached: no owned catalog read, no second lookup
     expect(getJson).toHaveBeenCalledTimes(1)
+  })
+
+  it('encodes each urn in the lookup query', async () => {
+    const { wearables } = await load({ ...NONE, active: true, wearables: ['urn:a&wearableId=urn:b#x'] })
+    getJson.mockResolvedValueOnce({ wearables: [] })
+    await wearables.fetchWearablesPage('0xme', page)
+    expect(getJson.mock.calls[0][0]).toMatch(/\?wearableId=urn%3Aa%26wearableId%3Durn%3Ab%23x$/)
+  })
+
+  it('leaves out base items when only collectibles are asked for', async () => {
+    const { wearables } = await load({ ...NONE, active: true, wearables: ['urn:a', 'urn:b'] })
+    getJson.mockResolvedValueOnce({ wearables: [def('urn:a', 'Red Hat', 'hat'), { ...def('urn:b', 'Cap', 'hat'), rarity: undefined }] })
+    const result = await wearables.fetchWearablesPage('0xme', { ...page, collectiblesOnly: true })
+    expect(result.items.map((w) => w.urn)).toEqual(['urn:a'])
+  })
+
+  it('keeps the randomizer on the owned and base catalogs', async () => {
+    const { wearables } = await load({ ...NONE, active: true, wearables: ['urn:a'] })
+    getJson.mockResolvedValue({ elements: [], totalAmount: 0 })
+    await wearables.fetchWearablesPage('0xme', { ...page, collectionTypes: ['base-wearable'] })
+    await wearables.fetchWearablesPage('0xme', { ...page, category: 'hat', collectionTypes: ['on-chain', 'third-party'], includeEntities: false })
+    const urls = getJson.mock.calls.map(([url]) => url)
+    expect(urls).toHaveLength(2)
+    expect(urls.every((url) => url.includes('/explorer/0xme/wearables?'))).toBe(true)
   })
 
   it('says the page failed when no urn could be looked up', async () => {

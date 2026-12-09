@@ -219,19 +219,19 @@ pub struct ClientOptions {
     #[arg(long, value_name = "list", help_heading = DEBUG)]
     pub ff: Option<String>,
 
-    /// Self preview: comma-separated builder collection ids (UUIDs) whose unpublished items the
-    /// Backpack lists. Any self-preview option keeps every profile and outfits change of the
-    /// session local: nothing is deployed, and other players see the last published profile
+    /// Self preview: comma-separated builder collection ids (UUIDs), checked and reported; their
+    /// items are not listed yet, and they alone change nothing else in the session
     #[arg(long, value_name = "uuid,uuid", help_heading = DEBUG)]
     pub self_preview_builder_collections: Option<String>,
 
     /// Self preview: comma-separated wearable URNs; the Backpack's wearables grid lists only
-    /// these. Saves nothing, as `selfPreviewBuilderCollections`
+    /// these. Keeps every profile and outfits change of the session local: nothing is deployed,
+    /// and other players see the last published profile
     #[arg(long, value_name = "urn,urn", help_heading = DEBUG)]
     pub self_preview_wearables: Option<String>,
 
     /// Self preview: comma-separated emote URNs; the Backpack's emotes grid lists the base
-    /// emotes and these. Saves nothing, as `selfPreviewBuilderCollections`
+    /// emotes and these. Saves nothing, as `selfPreviewWearables`
     #[arg(long, value_name = "urn,urn", help_heading = DEBUG)]
     pub self_preview_emotes: Option<String>,
 
