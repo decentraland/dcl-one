@@ -296,9 +296,27 @@ class CutoverSelection(unittest.TestCase):
                 self.assertEqual(migrate.cmd_run(args, self.sources), 0)
             by_name = {(step.source, step.name): step for step, _, _ in dry.call_args.args[0]}
             for key, column in migrate.PRESERVED_WORLD_COLUMNS.items():
-                self.assertIn(f"""NOT coalesce(e."{column}" IN ('local.eth'), false)""",
+                self.assertIn(f"""NOT coalesce(lower(btrim(e."{column}")) IN ('local.eth'), false)""",
                               migrate.extract_sql(by_name[key], None, None))
             self.assertEqual(by_name['worlds-content-server', 'quota_block'].preserve_worlds, ())
+
+    def test_later_places_walk_requires_a_preserve_file_after_a_scoped_worlds_checkpoint(self):
+        os.environ[self.sources['places'].database_env] = 'postgres://upstream/test'
+        args = migrate.parser().parse_args(['run', 'places', '--step', 'place', '--dry-run'])
+        with unittest.mock.patch.object(migrate, 'database_url', return_value='postgres://target/test'), \
+                unittest.mock.patch.object(migrate, 'read_checkpoints',
+                                           return_value={('worlds-content-server', 'world@abcd'): None}), \
+                unittest.mock.patch.object(migrate, 'dry_run') as dry, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(migrate.MigrationError, 'scoped Places or Worlds checkpoint'):
+                migrate.cmd_run(args, self.sources)
+            dry.assert_not_called()
+            with tempfile.TemporaryDirectory() as folder:
+                preserve = Path(folder) / 'preserve.json'
+                preserve.write_text('[]')
+                args.worlds_preserve_target_names = preserve
+                self.assertEqual(migrate.cmd_run(args, self.sources), 0)
+            dry.assert_called_once()
 
     def test_when_a_cutover_step_is_explicitly_selected_it_should_include_its_guard_first(self):
         for source, step, guard in [('credits-server', 'ledger', 'cutover_guard'),
@@ -2006,6 +2024,25 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         images = self.sql(tgt, "SELECT id, raw->>'image' FROM explore.place ORDER BY 1;\n").splitlines()
         self.assertEqual(images, [f'copied.dcl.eth\t{base}{cid}', f'pending.dcl.eth\t{base}{unknown}',
                                   f'scene.dcl.eth\t{base}bafkreiexample'])
+
+    def test_preserved_places_world_names_match_mixed_case_upstream_rows(self):
+        db = self.fresh_db('places_world_preservation')
+        extracts = self.tmp / 'places-world-preservation.sql'
+        extracts.write_text("""
+            SELECT id, '0,0' AS base_position, 'Title' AS title, '' AS description,
+                   NULL::text AS creator_address, NULL::text AS content_rating,
+                   '{}'::text[] AS categories, current_timestamp AS deployed_at,
+                   false AS disabled, false AS highlighted, world_name, '{}'::jsonb AS raw,
+                   false AS mod_disabled, NULL::text AS mod_rating, NULL::jsonb AS ranking_overlay
+            FROM (VALUES ('scope.eth', ' Scope.ETH '), ('other.eth', 'Other.eth'),
+                         ('genesis-spot', NULL)) AS source(id, world_name)
+        """)
+        step = next(step for step in migrate.load_source(migrate.SOURCES / 'places').steps
+                    if step.name == 'place')
+        step = dataclasses.replace(step, extract=extracts, preserve_worlds=('scope.eth',))
+        copied = self.sql(db, migrate.extract_sql(step, None, None, flagged=False))
+        self.assertEqual([line.split('\t', 1)[0] for line in copied.splitlines()],
+                         ['genesis-spot', 'other.eth'])
 
     def test_when_an_operator_set_a_highlight_image_a_places_reimport_should_keep_it(self):
         tgt = self.catalyst_db('places_highlight_image')

@@ -805,7 +805,7 @@ def extract_sql(step, walk_since, cursor, flagged=True):
     if step.preserve_worlds:
         column = ident(PRESERVED_WORLD_COLUMNS[step.source, step.name])
         names = ', '.join(literal(name) for name in step.preserve_worlds)
-        conditions.append(f'NOT coalesce(e.{column} IN ({names}), false)')
+        conditions.append(f'NOT coalesce(lower(btrim(e.{column})) IN ({names}), false)')
     if step.community_ids:
         column = ident(SCOPED_COMMUNITY_COLUMNS[step.name])
         communities = ', '.join(literal(community) for community in step.community_ids)
@@ -1542,6 +1542,14 @@ def cmd_run(args, sources):
     if not args.dry_run:
         ensure_checkpoint_table(target_url)
     checkpoints = read_checkpoints(target_url)
+    if args.worlds_preserve_target_names is None and any(
+        (source.name, step.name) in PRESERVED_WORLD_COLUMNS
+        for source in selected if os.environ.get(source.database_env) for step in source.steps
+    ) and any(
+        '@' in step and (source, step.split('@', 1)[0]) in PRESERVED_WORLD_COLUMNS
+        for source, step in checkpoints
+    ):
+        raise MigrationError('target has a scoped Places or Worlds checkpoint; pass --worlds-preserve-target-names')
     log = lambda line: print(line, flush=True)  # noqa: E731
     plans, running = [], set()
     for source in selected:
