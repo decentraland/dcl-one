@@ -1035,7 +1035,7 @@ def project(config, postgres_only=False):
             # Ready once it has reached the database, and not while its renderer cannot start.
             worker['readiness_probe'] = {
                 'http_get': {'host': '127.0.0.1', 'port': config['ingress_port'] + PROFILE_IMAGES_METRICS_OFFSET,
-                             'path': '/health/ready'}, 'period_seconds': 2, 'failure_threshold': 300}
+                             'path': '/health'}, 'period_seconds': 2, 'failure_threshold': 300}
         processes['profile-images'] = worker
     return {'version': '0.5', 'processes': processes}
 
