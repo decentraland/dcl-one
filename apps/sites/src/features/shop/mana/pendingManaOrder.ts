@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
-import { TRANSAK_FOLLOW_MS, isTransakOrderId, type TransakNetwork } from "@shop/checkout/lib/transak";
+import { TRANSAK_FOLLOW_MS, TRANSAK_MAX_BACKOFF_POLLS, isTransakOrderId, type TransakNetwork } from "@shop/checkout/lib/transak";
 
 import type { TransakFollowHint } from "./followTransakOrder";
 
@@ -154,11 +154,22 @@ type ManaFollowerKind = "dialog" | "notice";
 const THIS_TAB = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 /**
- * Whether a lease still binds: it hasn't lapsed, and it doesn't reach further than a hold can. One that does was taken
- * before the clock was set back, and trusting it would keep every notice waiting on a follower that may be gone.
+ * The furthest any follower's lease reaches. A follower holds it for a read and, as it schedules the next one, renews it
+ * for that wait plus a poll (`followTransakOrder`'s `keep`). The longest wait is `TRANSAK_MAX_BACKOFF_POLLS` polls of the
+ * slower poll, the notice's 15 s (the dialog's is 5 s), so no lease is set more than 13 such polls ahead. One more poll
+ * leaves room for a clock set back a little. Leases are set before a read or after it, never stretched across one, so a
+ * read's own length adds nothing.
  */
-function isLiveLease(held: ManaFollower, now: number, holdMs: number): boolean {
-  return held.until > now && held.until <= now + holdMs;
+export const MANA_FOLLOWER_MAX_HOLD_MS = (TRANSAK_MAX_BACKOFF_POLLS + 2) * 15_000;
+
+/**
+ * Whether a lease still binds: it hasn't lapsed, and it doesn't reach further than any follower's can. One that does
+ * was taken before the clock was set back, and trusting it would keep every notice waiting on a follower that may be
+ * gone. The bound is the same for every surface: a notice's short hold must not void a dialog's or a backing-off
+ * notice's longer one.
+ */
+function isLiveLease(held: ManaFollower, now: number): boolean {
+  return held.until > now && held.until <= now + MANA_FOLLOWER_MAX_HOLD_MS;
 }
 
 function parseFollower(raw: string | null): ManaFollower | null {
@@ -193,7 +204,7 @@ export function claimManaFollow(
     const key = manaFollowerKey(account);
     const held = parseFollower(store.getItem(key));
     const own = held !== null && held.tab === tab && held.by === by;
-    if (by === "notice" && held && held.orderId === orderId && !own && isLiveLease(held, now, holdMs)) return false;
+    if (by === "notice" && held && held.orderId === orderId && !own && isLiveLease(held, now)) return false;
     store.setItem(key, JSON.stringify({ orderId, tab, by, until: now + holdMs }));
   } catch {
     return true;

@@ -15,7 +15,7 @@ vi.mock("@/data/lib/auth/shop-client", () => ({
 
 import BuyManaModal, { type BuyManaResume } from "./BuyManaModal";
 import { advance, fakeTimers } from "./buyManaTestkit";
-import { readPendingManaOrder } from "./pendingManaOrder";
+import { claimManaFollow, manaFollowerKey, readPendingManaOrder } from "./pendingManaOrder";
 
 const ACCOUNT = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const WIDGET = "https://global-stg.transak.com/?sessionId=s-1";
@@ -26,8 +26,8 @@ type Answer = { status: number; body: unknown };
 /** The node's order read: Transak's order two envelopes down (`order` in services/catalyst/shop/src/market/transak.rs). */
 const nodeOrder = (order: { id: string } & Record<string, unknown>) => ({ ok: true, data: { meta: { orderId: order.id }, data: order } });
 
-/** A Shop client answering the Transak routes from `answers`, recording what it was sent. */
-function stub(answers: { widget?: Answer; orders?: Answer[] }) {
+/** A Shop client answering the Transak routes from `answers`, recording what it was sent. An order read waits on `gate`. */
+function stub(answers: { widget?: Answer; orders?: Answer[]; gate?: () => Promise<void> }) {
   const sent: { path: string; body: unknown }[] = [];
   const orders = [...(answers.orders ?? [])];
   const client = createShopClient({
@@ -44,6 +44,7 @@ function stub(answers: { widget?: Answer; orders?: Answer[] }) {
             ? (orders.length > 1 ? orders.shift() : orders[0])
             : undefined;
       if (!answer) throw new Error(`Unexpected request: ${path}`);
+      if (path.startsWith("/shop-api/v1/transak/orders/")) await answers.gate?.();
       // Status 0: the request never reached the node.
       if (answer.status === 0) throw new TypeError("Failed to fetch");
       return { status: answer.status, body: JSON.stringify(answer.body) };
@@ -52,10 +53,10 @@ function stub(answers: { widget?: Answer; orders?: Answer[] }) {
   return { client, sent };
 }
 
-const opened = (answers: { orders?: Answer[] } = {}) => stub({ widget: { status: 200, body: { ok: true, data: WIDGET } }, ...answers });
+const opened = (answers: { orders?: Answer[]; gate?: () => Promise<void> } = {}) => stub({ widget: { status: 200, body: { ok: true, data: WIDGET } }, ...answers });
 const reads = (sent: { path: string }[], id: string) => sent.filter((r) => r.path === `/shop-api/v1/transak/orders/${id}`);
 
-function show(props: { network?: "ethereum" | "polygon"; onClose?: () => void; onViewBalance?: () => void; followMs?: number } = {}) {
+function show(props: { network?: "ethereum" | "polygon"; onClose?: () => void; onViewBalance?: () => void; followMs?: number; pollMs?: number } = {}) {
   const queryClient = new QueryClient();
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
   render(
@@ -63,7 +64,7 @@ function show(props: { network?: "ethereum" | "polygon"; onClose?: () => void; o
       <BuyManaModal
         account={ACCOUNT}
         network={props.network ?? "polygon"}
-        pollMs={10}
+        pollMs={props.pollMs ?? 10}
         followMs={props.followMs}
         onClose={props.onClose ?? (() => undefined)}
         onViewBalance={props.onViewBalance}
@@ -317,6 +318,57 @@ describe("BuyManaModal", () => {
       widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-9", status: "PROCESSING" });
       expect(await screen.findByRole("heading", { name: "You're all set!" })).toBeInTheDocument();
       expect(reads(sent, "o-9")).toHaveLength(2);
+    });
+
+    it("acts on an end it read after another window's notice took its lease meanwhile, taking the lease back", async () => {
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const { client, sent } = opened({
+        orders: [{ status: 200, body: nodeOrder({ id: "o-15", status: "COMPLETED", transactionHash: HASH, cryptoAmount: 40 }) }],
+        gate: () => gate,
+      });
+      clients.signed = client;
+      show();
+      await openWidget();
+      widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-15", status: "PROCESSING" });
+      await waitFor(() => expect(reads(sent, "o-15")).toHaveLength(1));
+      // The read outlasted the dialog's lease, and another window's notice took it.
+      localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-15", tab: "another-window", by: "notice", until: Date.now() + 60_000 }));
+      release();
+      expect(await screen.findByRole("heading", { name: "You're all set!" })).toBeInTheDocument();
+      expect(reads(sent, "o-15")).toHaveLength(1);
+      expect(JSON.parse(localStorage.getItem(manaFollowerKey(ACCOUNT)) ?? "null")?.tab).not.toBe("another-window");
+    });
+
+    it("keeps other windows' notices off the order through a long backoff wait", async () => {
+      const failure = { status: 503, body: { error: "Service Unavailable" } };
+      const { client, sent } = opened({ orders: [failure, failure, failure, { status: 200, body: nodeOrder({ id: "o-16", status: "COMPLETED", transactionHash: HASH }) }] });
+      clients.signed = client;
+      show({ pollMs: 1_000 });
+      await openWidget();
+      widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-16", status: "PROCESSING" });
+      await waitFor(() => expect(reads(sent, "o-16")).toHaveLength(1));
+      await advance(2_000);
+      await advance(4_000);
+      expect(reads(sent, "o-16")).toHaveLength(3);
+      // The third failure waits 8 polls, far past a claim's 2: the renewal as it scheduled that wait holds the lease.
+      await advance(4_000);
+      expect(claimManaFollow(ACCOUNT, "o-16", "notice", 1_000, { tab: "another-window" })).toBe(false);
+      await advance(5_000);
+      expect(await screen.findByRole("heading", { name: "You're all set!" })).toBeInTheDocument();
+    });
+
+    it("lets another window's notice take the order over once a read hangs past two polls", async () => {
+      const { client, sent } = opened({ orders: [{ status: 200, body: nodeOrder({ id: "o-17", status: "PROCESSING" }) }], gate: () => new Promise<void>(() => undefined) });
+      clients.signed = client;
+      show({ pollMs: 1_000 });
+      await openWidget();
+      widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-17", status: "PROCESSING" });
+      await waitFor(() => expect(reads(sent, "o-17")).toHaveLength(1));
+      await advance(1_000);
+      expect(claimManaFollow(ACCOUNT, "o-17", "notice", 1_000, { tab: "another-window" })).toBe(false);
+      await advance(1_500);
+      expect(claimManaFollow(ACCOUNT, "o-17", "notice", 1_000, { tab: "another-window" })).toBe(true);
     });
 
     it("stops checking an order still on its way once it has followed it long enough", async () => {

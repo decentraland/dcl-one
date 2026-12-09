@@ -474,17 +474,42 @@ describe("LandManaNotice", () => {
       await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
     });
 
+    it("keeps another window's notice off the order through its own long backoff wait", async () => {
+      const node = transakNode(() => ({ status: 503, body: { error: "Service Unavailable" } }));
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      await advance(2_000);
+      await advance(4_000);
+      expect(node.reads("o-1")).toBe(3);
+      // The third failure waits 8 polls, far past a claim's 2: the renewal as it scheduled that wait holds the lease.
+      await advance(4_000);
+      expect(claimManaFollow(ACCOUNT, "o-1", "notice", 1_000, { tab: "another-window" })).toBe(false);
+    });
+
+    it("lets another window's notice take the order over once a read of its own hangs past two polls", async () => {
+      const node = transakNode(() => new Promise<Answer>(() => undefined));
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      await advance(1_000);
+      expect(claimManaFollow(ACCOUNT, "o-1", "notice", 1_000, { tab: "another-window" })).toBe(false);
+      await advance(1_500);
+      expect(claimManaFollow(ACCOUNT, "o-1", "notice", 1_000, { tab: "another-window" })).toBe(true);
+    });
+
     it("reads nothing while another window holds the order's lease, and takes it over once that lapses", async () => {
       const node = transakNode();
       clients.signed = node.client;
       writePendingManaOrder(ACCOUNT, record());
-      // A lease a notice polling every 100 ms can hold (13 polls), so it binds this one too.
       localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", until: Date.now() + 1_000 }));
-      show(ACCOUNT, { ...PACE, noticePollMs: 100 });
+      show();
       await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
       await advance(500);
       expect(node.reads("o-1")).toBe(0);
-      await advance(700);
+      await advance(600);
       await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
       expect(JSON.parse(localStorage.getItem(manaFollowerKey(ACCOUNT))!).tab).not.toBe("another-window");
     });
@@ -496,7 +521,7 @@ describe("LandManaNotice", () => {
       writePendingManaOrder(ACCOUNT, record());
       show();
       await waitFor(() => expect(node.reads("o-1")).toBe(1));
-      // This read outlasted the lease, and another window's notice took it (a lease its 10 ms polls can hold).
+      // This read outlasted the lease, and another window's notice took it.
       localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", by: "notice", until: Date.now() + 100 }));
       reply(nodeOrder({ id: "o-1", status: "COMPLETED", cryptoAmount: 40, network: "polygon" }));
       await advance(5);
@@ -540,7 +565,7 @@ describe("LandManaNotice", () => {
       clients.signed = node.client;
       writePendingManaOrder(ACCOUNT, record());
       localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", until: Date.now() + 60_000 }));
-      show(ACCOUNT, { ...PACE, noticePollMs: 5_000 });
+      show();
       await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
       await advance(50);
       expect(node.reads("o-1")).toBe(0);

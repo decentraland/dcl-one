@@ -5,7 +5,7 @@
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 
-import { TRANSAK_FOLLOW_MS, TRANSAK_MAX_BACKOFF_POLLS } from "@shop/checkout/lib/transak";
+import { TRANSAK_FOLLOW_MS } from "@shop/checkout/lib/transak";
 
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
@@ -108,7 +108,7 @@ export function useBuyManaPending(
       orderId: order.orderId,
       until: order.startedAt + followMs,
       pollMs,
-      mayRead: () => claimManaFollow(account, order.orderId, "notice", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1)),
+      mayRead: () => claimManaFollow(account, order.orderId, "notice", pollMs * 2),
       keep: (holdMs) => claimManaFollow(account, order.orderId, "notice", holdMs),
       holds: () => holdsManaFollow(account, order.orderId, "notice"),
       hint: () => order.hint,

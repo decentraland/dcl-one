@@ -4,13 +4,16 @@ import "../test-setup";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TRANSAK_FOLLOW_MS } from "@shop/checkout/lib/transak";
+import { TRANSAK_FOLLOW_MS, TRANSAK_MAX_BACKOFF_POLLS } from "@shop/checkout/lib/transak";
+import { ORDER_POLL_MS } from "./BuyManaModal";
+import { PENDING_POLL_MS } from "./useBuyManaPending";
 
 import {
   PENDING_MANA_ORDER_PREFIX,
   claimManaFollow,
   clearPendingManaOrder,
   holdsManaFollow,
+  MANA_FOLLOWER_MAX_HOLD_MS,
   isPendingManaOrderLive,
   manaFollowerKey,
   parsePendingManaOrder,
@@ -128,11 +131,26 @@ describe("the pending MANA order record", () => {
       expect(claim("notice", "a", 2_000)).toBe(false);
     });
 
-    it("treats a lease reaching further than any hold can as lapsed, as after the clock was set back", () => {
-      expect(claim("notice", "a", 10_000)).toBe(true);
-      // a's lease runs to 11 s; with the clock back at 9 s it reaches 2 s ahead, past a 1 s hold.
-      expect(claim("notice", "b", 9_000)).toBe(true);
-      expect(claim("notice", "a", 9_500)).toBe(false);
+    describe("when another tab's lease reaches far ahead", () => {
+      const NOW = 1_000_000;
+      const lease = (by: "dialog" | "notice", until: number) =>
+        localStorage.setItem(manaFollowerKey(LOWER), JSON.stringify({ orderId: "o-1", tab: "a", by, until }));
+
+      it("treats one past the furthest any follower sets as lapsed, as after the clock was set back", () => {
+        lease("notice", NOW + MANA_FOLLOWER_MAX_HOLD_MS + 1);
+        expect(claim("notice", "b", NOW)).toBe(true);
+      });
+
+      it("keeps a notice with a short hold off a renewed lease just inside that bound, a dialog's or a notice's", () => {
+        lease("dialog", NOW + MANA_FOLLOWER_MAX_HOLD_MS);
+        expect(claim("notice", "b", NOW)).toBe(false);
+        lease("notice", NOW + MANA_FOLLOWER_MAX_HOLD_MS);
+        expect(claim("notice", "b", NOW)).toBe(false);
+      });
+
+      it("bounds it past the longest wait a follower renews its lease over, at the slower poll", () => {
+        expect(MANA_FOLLOWER_MAX_HOLD_MS).toBeGreaterThan((TRANSAK_MAX_BACKOFF_POLLS + 1) * Math.max(PENDING_POLL_MS, ORDER_POLL_MS));
+      });
     });
 
     it("tells a surface whether it still holds the lease, without taking it", () => {
