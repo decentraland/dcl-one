@@ -32,6 +32,7 @@ use crate::{
 
 pub struct SceneUtilPlugin;
 mod rapid_reload;
+mod reload_hold;
 pub mod settle;
 
 impl Plugin for SceneUtilPlugin {
@@ -42,7 +43,10 @@ impl Plugin for SceneUtilPlugin {
         app.add_console_command::<ReloadCommand, _>(reload_command);
         app.init_resource::<settle::SceneWaits>();
         app.add_event::<LoadingEvent>();
-        app.add_plugins(rapid_reload::RapidReloadPlugin);
+        app.add_plugins((
+            rapid_reload::RapidReloadPlugin,
+            reload_hold::ReloadHoldPlugin,
+        ));
         app.add_preview_console_command::<ClearStoreCommand, _>(clear_store_command);
         app.add_systems(
             Update,
@@ -219,6 +223,7 @@ struct ReloadCommand {
 fn reload_command(
     mut input: ConsoleCommand<ReloadCommand>,
     mut live_scenes: ResMut<LiveScenes>,
+    mut hold: ResMut<reload_hold::ReloadHold>,
     targets: ParcelReloadTarget,
     mut waits: ResMut<settle::SceneWaits>,
     mut pending: ResMut<PendingConsoleResponses>,
@@ -244,7 +249,7 @@ fn reload_command(
         }
         match hash {
             Some(hash) => {
-                let Some(replaced) = reload_hash(&mut live_scenes, &hash) else {
+                let Some(replaced) = reload_hash(&mut live_scenes, &mut hold, &hash) else {
                     input.reply_failed(format!("{hash} not found"));
                     return;
                 };
@@ -297,8 +302,14 @@ impl ParcelReloadTarget<'_, '_> {
     }
 }
 
-fn reload_hash(scenes: &mut LiveScenes, hash: &str) -> Option<Entity> {
-    scenes.scenes.remove(hash)
+fn reload_hash(
+    scenes: &mut LiveScenes,
+    hold: &mut reload_hold::ReloadHold,
+    hash: &str,
+) -> Option<Entity> {
+    let replaced = scenes.scenes.remove(hash)?;
+    hold.arm(hash);
+    Some(replaced)
 }
 
 #[derive(clap::Parser, ConsoleCommand)]
@@ -374,6 +385,7 @@ fn clear_store_command(
 fn handle_preview_command(
     mut events: EventReader<PreviewCommand>,
     mut live_scenes: ResMut<LiveScenes>,
+    mut hold: ResMut<reload_hold::ReloadHold>,
     scenes: Query<&RendererSceneContext>,
     mut toaster: Toaster,
 ) {
@@ -401,7 +413,7 @@ fn handle_preview_command(
                         continue;
                     }
                 };
-                live_scenes.scenes.remove(hash);
+                reload_hash(&mut live_scenes, &mut hold, hash);
             }
         }
     }
