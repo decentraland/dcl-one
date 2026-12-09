@@ -219,6 +219,7 @@ pub const REFERENCE_SOURCES: &[&str] = &[
     "camera_reel.images.image_hash",
     "camera_reel.images.thumbnail_hash",
     "shop.outfit_thumbnails.blob_cid",
+    "shop.campaign_images.blob_cid",
 ];
 
 /// Columns whose names look like store keys but are not, with the reason.
@@ -547,6 +548,10 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     (
         "shop.outfit_thumbnails.hash",
         "the sha256 wire id of the bytes; the blob is the row's blob_cid",
+    ),
+    (
+        "shop.campaign_images.hash",
+        "the sha256 wire id of a campaign image; the blob is the row's blob_cid",
     ),
     (
         "shop.treasury_pending_refill.swap_tx_hash",

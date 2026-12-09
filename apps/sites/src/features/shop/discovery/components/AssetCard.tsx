@@ -38,7 +38,7 @@ import styles from "./AssetCard.module.css";
 import accessibility from "../../ShopAccessibility.module.css";
 
 export type CardSource =
-  "grid" | "trending" | "deals" | "new_creations" | "suggested" | "related" | "recently_viewed" | "collection" | "creator" | "search";
+  "grid" | "trending" | "deals" | "new_creations" | "suggested" | "related" | "recently_viewed" | "collection" | "creator" | "search" | "campaign";
 
 export type AssetCardProps = {
   item: CatalogItem;
