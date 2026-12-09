@@ -43,7 +43,9 @@ import namesIcon from './assets/names/names-tab.svg'
 import { cartRequestLines, cartUnits, inWorldCart, inWorldCartInputFor, useInWorldCart } from './cartStore'
 import { CATALOGUE_SORTS, categoriesFor, defaultFilters, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
 import { useShopFlag } from './flagsQuery'
-import { homeQueries, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
+import { homeQueries, useActiveCampaign, useCampaignRail, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
+import { campaignArt, campaignContracts, campaignText } from '@shop/model/campaign'
+import { shopClient } from '@shop-host'
 import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
 import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
 import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
@@ -51,7 +53,7 @@ import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } fro
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { LANDS_KEY, landPageCount, useLands, type ShopLand } from './landsQuery'
 import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
-import { Button, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
+import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import styles from './InWorldShop.module.css'
 import { inShell } from '@explorer-core/lib/shell'
@@ -159,6 +161,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const queryClient = useQueryClient()
   const kind: CatalogueKind = section === 'emotes' ? 'emote' : 'wearable'
   const [filters, setFilters] = useState<CatalogueFilters>(() => defaultFilters('wearable'))
+  // the search the lists are read with, as of the last render, for the timers and handlers that run between renders
+  const searchNow = useRef(filters.search)
+  searchNow.current = filters.search
   const [draft, setDraft] = useState('')
   const [page, setPage] = useState(0)
   // A scene's request (openExplorerUi) opens the Shop on its section: the Shop's home, or Names where a
@@ -184,7 +189,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const [cartOpen, setCartOpen] = useState(false)
   // Names: its tab, the NAME typed (letters and digits), whether its field has the focus, and RESALE NAME's page.
   const [nameTab, setNameTab] = useState<ShopNamesTab>('unique')
-  const [resalePage, setResalePage] = useState(0)
+  // RESALE NAME's page belongs to the search it was picked under: a new search, whoever applies it (the debounce, a
+  // section change, Exit search, a campaign), shows the first page, and the same search keeps it across a visit elsewhere.
+  const [resaleAt, setResaleAt] = useState<{ search: string; page: number }>({ search: '', page: 0 })
+  // a new applied search starts the page over for good, so going back to an earlier search starts it over too; set while
+  // rendering, so no frame reads the page of a search no longer applied
+  if (resaleAt.search !== filters.search) setResaleAt({ search: filters.search, page: 0 })
+  const resalePage = resaleAt.search === filters.search ? resaleAt.page : 0
+  const setResalePage = useCallback((page: number) => setResaleAt({ search: searchNow.current, page }), [])
   // The NAME on resale the player picked: its nametag shows over the avatar, and its panel offers BUY RESALE.
   const [resalePicked, setResalePicked] = useState<NameResale | null>(null)
   const resaleScroller = useRef<HTMLDivElement>(null)
@@ -215,7 +227,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // The search box searches the section it is in (searchable): the catalogue's items, RESALE NAME's NAMEs, the LAND on
   // sale. From the All home a typed search goes into the wearables catalogue, and on Names into RESALE NAME (UNIQUE NAME's
   // own field is its search), only if the player has picked no section or NAMEs tab since typing it (`picks`): their
-  // pick wins, even one that comes back to the same section. The debounce's first run (an empty box) goes nowhere.
+  // pick wins, even one that comes back to the same section. A search that has not changed is not applied again and
+  // turns no page back: the debounce's first run (an empty box), and a box typed into and emptied again, leave the
+  // player on the page they went to meanwhile; a non-empty one still leads from the All home or Names as above.
   const sectionNow = useRef(section)
   sectionNow.current = section
   const picks = useRef(0)
@@ -224,10 +238,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const typedIn = sectionNow.current
     const picksThen = picks.current
     const t = setTimeout(() => {
-      setFilters((f) => (f.search === search ? f : { ...f, search }))
-      setPage(0)
-      setResalePage(0)
-      setLandsPage(0)
+      if (search !== searchNow.current) {
+        setFilters((f) => (f.search === search ? f : { ...f, search }))
+        setPage(0)
+        setLandsPage(0)
+      }
       if (search === '' || picks.current !== picksThen || sectionNow.current !== typedIn) return
       if (typedIn === 'all') setSection('wearables')
       if (typedIn === 'names') setNameTab('resale')
@@ -374,13 +389,17 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     queryClient.removeQueries({ queryKey: [...NAME_RESALES_KEY, filters.search, resalePage], exact: true })
     void queryClient.invalidateQueries({ queryKey: NAME_RESALES_KEY, refetchType: 'none' })
     setResalePage(last)
-  }, [resaleTotal, resalePage, filters.search, queryClient])
+  }, [resaleTotal, resalePage, filters.search, queryClient, setResalePage])
   const onHome = shop.open && section === 'all'
   const outfits = useShopOutfits(onHome)
   // Each outfit's items, for its tile's price (wearing it reads the same query).
   const outfitReads = useQueries({ queries: (onHome ? (outfits.data ?? []) : []).map((o) => homeQueries.outfitItems(o)) })
   const trending = useTrending({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
   const newest = useNewest({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
+  // Read while the Shop is open, so the catalogue's campaign chip can name it too.
+  const campaign = useActiveCampaign(shop.open).data ?? null
+  const campaignRail = useCampaignRail(campaign, creatorSales, onHome && flagsKnown)
+  const campaignName = campaign != null ? campaignText(campaign.label, 'en') : ''
   // Escape closes the filters first, as the HUD's other popovers (OptionMenu registers its own).
   useEffect(() => (menu === 'filters' ? registerCancelLayer(() => setMenu(null)) : undefined), [menu])
   const items = grid.data?.items ?? []
@@ -707,8 +726,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     takeOff()
     stopEmote()
     setMenu(null)
-    // The All home's and Names' filters and sort lead into the wearables catalogue, so they keep theirs.
-    setFilters({ ...defaultFilters(isCatalogue(next) ? KIND[next] : 'wearable'), search: draft.trim().toLowerCase() })
+    // The All home's and Names' filters and sort lead into the wearables catalogue, so they keep theirs. A campaign's
+    // scope follows the player between Wearables and Emotes, as its collections can hold both.
+    setFilters((f) => ({
+      ...defaultFilters(isCatalogue(next) ? KIND[next] : 'wearable'),
+      search: draft.trim().toLowerCase(),
+      contracts: isCatalogue(next) && isCatalogue(section) ? f.contracts : []
+    }))
     setPage(0)
     setFavouritesPage(0)
     setLandsPage(0)
@@ -725,6 +749,43 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }
   // As on the web Shop, both rows lead to the catalogue as it opens (its items grid, `/items`): on sale and
   // newest first, New's own order. No status is picked for the player, so a search still widens to all.
+  // The campaign's call to action and its row's View All: the catalogue, scoped to the campaign's collections.
+  const campaignScope = campaign != null ? [...campaignContracts(campaign)].sort() : []
+  const openCampaign = (): void => {
+    if (campaignScope.length === 0) return
+    enterSection('wearables')
+    // The scope opens on its own: a search left in the field would read as filtering it while it does not.
+    setDraft('')
+    setFilters({ ...defaultFilters('wearable'), contracts: campaignScope })
+  }
+  const art = campaign != null ? campaignArt(campaign, 'en') : null
+  const image = (hash: string): string => shopClient().campaigns.imageUrl(hash)
+  const homeCampaign =
+    campaign != null
+      ? {
+          banner:
+            art != null && campaign.banner != null ? (
+              <CampaignBanner
+                variant="inWorld"
+                art={{ desktop: image(art.desktop), inWorld: image(art.inWorld) }}
+                alt={campaignText(campaign.banner.alt, 'en')}
+                ctaSide={campaign.banner.ctaSide}
+                background={campaign.banner.background ?? undefined}
+                // In-world, the call to action opens the campaign's scope: only an `event` target leads there, and with
+                // no collections to scope there is nowhere to lead.
+                cta={
+                  campaign.banner.cta?.target === 'event' && campaignScope.length > 0
+                    ? { label: campaignText(campaign.banner.cta.label, 'en'), onPress: openCampaign }
+                    : undefined
+                }
+              />
+            ) : null,
+          title: campaignName,
+          row: { items: campaignRail.data, pending: campaignRail.data == null && (!flagsKnown || campaignRail.fetchStatus === 'fetching'), error: campaignRail.isError },
+          onViewAll: campaignScope.length > 0 ? openCampaign : undefined,
+          onRetry: () => void campaignRail.refetch()
+        }
+      : undefined
   const viewAll = (): void => {
     enterSection('wearables')
     setFilters({ ...defaultFilters('wearable'), search: draft.trim().toLowerCase() })
@@ -1101,6 +1162,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 <div className={styles.scrollWrap}>
                 <div ref={homeScroller} className={styles.scroller}>
                   <ShopHome
+                    campaign={homeCampaign}
                     outfits={outfits.data}
                     // Loading until a row has items: its first read, and a retry after it failed.
                     trending={{ items: trending.data, pending: trending.data == null && (!flagsKnown || trending.fetchStatus === 'fetching'), error: trending.isError }}
@@ -1220,6 +1282,17 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             ) : (
             <>
             <div className={styles.chips} role="group" aria-label="Categories">
+              {/* First, so a long row of categories never hides the scope the catalogue is in. */}
+              {filters.contracts.length > 0 && (
+                <Chip
+                  variant="dark"
+                  selected
+                  clearOnly
+                  label={campaignName || 'Campaign'}
+                  clearLabel={`Show the whole Shop, not only ${campaignName || 'the campaign'}`}
+                  onClear={() => patch({ contracts: [] })}
+                />
+              )}
               {categories.map((c) => (
                 <Chip
                   key={c.key}

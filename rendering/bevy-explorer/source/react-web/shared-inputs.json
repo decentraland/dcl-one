@@ -7085,6 +7085,10 @@
           "kind": "regular"
         },
         {
+          "name": "holiday",
+          "kind": "directory"
+        },
+        {
           "name": "homeQuery.ts",
           "kind": "regular"
         },
@@ -7484,6 +7488,35 @@
       "entries": [
         {
           "name": "close-thick.svg",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/apps/shop/holiday",
+      "entries": [
+        {
+          "name": "HolidayLights.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "HolidayLights.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "HolidayLights.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Snowfall.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "Snowfall.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Snowfall.tsx",
           "kind": "regular"
         }
       ]
@@ -18645,8 +18678,24 @@
       "sha256": "407a9d731025377227b4c1eb7e3ede820e29464cd2f2b6604b0a1c5f252d01b7"
     },
     {
+      "path": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "sha256": "2ebe643367f078087e6f9f963521cd3bb51c76dd0221fa3018334b30f5ce1962"
+    },
+    {
+      "path": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "sha256": "bc72f5611d210333377bc043c696b6a71ca8f81bd145e9cc05c5bada79b979b7"
+    },
+    {
+      "path": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "sha256": "f0119d7a563b6886d4f334ef7cf2f9da08897b0a3b7617919d903743ca715f4c"
+    },
+    {
+      "path": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "sha256": "e0ff5cfe57596968fd8f5c16948ada924508e96af7217d312a7baafc3439aaf0"
+    },
+    {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "e5a371d4f4ec3fc7caaba0f1c40837d2a8b80c0a5a960e74c57d12d3d225ceb0"
+      "sha256": "464215268733e2765eba8e33310a8fda0a13ae76303711550b752ef5829dcd30"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -18690,7 +18739,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopHome.tsx",
-      "sha256": "d4637e43eb41611c72b4a520ef3722667212146c6a2cf079a2675f6b35bbc75b"
+      "sha256": "28ccc4a556c96bf6a28b639a105db8e3cffc289eb036e2251589d15a1afa1dd9"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.module.css",
@@ -20434,11 +20483,11 @@
     },
     {
       "path": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
-      "sha256": "4853f49b3f3248d8983e8b062a7c6f16d30601330f45d2d0109ad4e52905b742"
+      "sha256": "20e0159cd372a863299d4f8817c370deba179558c2dc32fe28b382c77381cfc9"
     },
     {
       "path": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
-      "sha256": "b4482c812597332ccfb11e6fcfaeaccc369c89159e205c458b84d937d06e4789"
+      "sha256": "3a39899e49439f6aa38e984da860d4e77d20678a5ddebec580f0364edc20ca78"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
@@ -65436,6 +65485,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopBrowseLayout.tsx",
       "kind": "native:runtime"
@@ -66078,6 +66157,36 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopThumbnailImage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
       "kind": "test:runtime"
     },
     {
@@ -77043,6 +77152,21 @@
     {
       "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "to": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87193,6 +87317,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopThumbnailImage.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
       "kind": "type"
     },
     {

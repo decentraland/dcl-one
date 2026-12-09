@@ -1098,7 +1098,7 @@ export const cardEntries: GalleryEntry[] = [
       {
         id: 'in-world-right',
         title: 'In-world banner, call to action on the right',
-        note: "The in-world Shop's 1321 by 228 banner, rounded, its HUD button 258 by 48.",
+        note: "The in-world Shop's 1321 by 228 banner, rounded, its HUD button 258 by 48 with the design's chevron, decorative.",
         render: () => (
           <CampaignBanner
             variant="inWorld"

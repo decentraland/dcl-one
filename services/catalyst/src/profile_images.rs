@@ -18,11 +18,14 @@ use std::sync::Arc;
 use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 
+use crate::content::sync::dao::{self, DaoSource};
+use crate::content::sync::worker::own_urls;
 use crate::social::profile_images::cache::ImageCache;
+use crate::social::profile_images::peers::Peers;
 use crate::social::profile_images::render::{AvatarRenderer, RenderSettings};
 use crate::social::profile_images::worker::{self, Worker, WorkerSettings};
 use crate::social::profile_images::{self, jobs};
-use crate::{config::Config, content, db, storage};
+use crate::{config::Config, content, db, http, storage};
 
 pub async fn run(mut config: Config) -> anyhow::Result<()> {
     config.node.init_tracing();
@@ -94,18 +97,60 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         "profile-images worker started"
     );
     let renderer = AvatarRenderer::new(render, settings.content_public_url.clone());
-    let worker = Arc::new(
-        Worker::new(
-            pool.clone(),
-            storage,
-            cache,
-            Arc::new(renderer),
-            worker_settings,
-        )
-        .with_health(health),
-    );
+    let mut worker = Worker::new(
+        pool.clone(),
+        storage,
+        cache,
+        Arc::new(renderer),
+        worker_settings,
+    )
+    .with_health(health);
+    let mut refresh = None;
+    if settings.origin_url.is_some() {
+        match sync_sources(&config)? {
+            Some(sources) => {
+                let http = content::sync::sync_http_client(&config)
+                    .context("building the sync HTTP client")?;
+                // SYNC_SOURCE, sync's peers when it reads no DAO list or
+                // fails to read it at start.
+                let peers = Peers::new(http.clone(), sources.clone());
+                if let Some(dao) = dao_source(&config)? {
+                    // Sync reads the DAO list's catalysts in place of
+                    // SYNC_SOURCE; the read-through still reads SYNC_SOURCE.
+                    let fixed = if config.content.read_through_enabled {
+                        sources
+                    } else {
+                        Vec::new()
+                    };
+                    with_dao(&peers, &dao, &http, &fixed).await;
+                    refresh = Some((peers.clone(), dao, http, fixed));
+                }
+                tracing::info!(
+                    sources = ?peers.sources(),
+                    "profiles the sync sources hold are left to PROFILE_IMAGES_ORIGIN_URL"
+                );
+                worker = worker.with_peers(peers);
+            }
+            None => tracing::warn!(
+                "PROFILE_IMAGES_ORIGIN_URL is set, but this node takes no profile from SYNC_SOURCE (sync and the read-through are off, or it names no peer): every profile is drawn here"
+            ),
+        }
+    }
+    let worker = Arc::new(worker);
 
     let cancel = CancellationToken::new();
+    if let Some((peers, dao, http, fixed)) = refresh {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    () = tokio::time::sleep(dao::REFRESH) => {}
+                }
+                with_dao(&peers, &dao, &http, &fixed).await;
+            }
+        });
+    }
     let running = tokio::spawn(worker.run(cancel.clone()));
     crate::serve::shutdown_signal().await;
     cancel.cancel();
@@ -114,6 +159,48 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         .context("the profile-images worker panicked")?;
     pool.close().await;
     Ok(())
+}
+
+/// The peers a worker with an origin asks before it draws: `SYNC_SOURCE`, read
+/// as sync and the read-through read it (this node's own URLs refused). `None`
+/// when it names none, or when neither sync nor the read-through is on: then
+/// no profile came from it, and its loopback default names no real peer.
+fn sync_sources(config: &Config) -> anyhow::Result<Option<Vec<String>>> {
+    if !config.node.sync_enabled && !config.content.read_through_enabled {
+        return Ok(None);
+    }
+    match content::sync::parse_sync_sources(&config.content.sync_source, &own_urls(config)) {
+        Ok(sources) => Ok(Some(sources)),
+        Err(content::sync::SyncConfigError::NoSources) => Ok(None),
+        Err(e) => Err(anyhow::anyhow!("SYNC_SOURCE: {e}")),
+    }
+}
+
+/// Sync's DAO catalyst list, resolved as sync resolves it, when sync runs.
+fn dao_source(config: &Config) -> anyhow::Result<Option<DaoSource>> {
+    if !config.node.sync_enabled {
+        return Ok(None);
+    }
+    content::sync::worker::dao_source(config, own_urls(config))
+}
+
+/// Sets the peers to the DAO list's catalysts and `fixed` (the read-through's
+/// `SYNC_SOURCE`, when it runs). A failed read keeps the current ones, as sync
+/// keeps its set.
+async fn with_dao(
+    peers: &Peers,
+    dao: &DaoSource,
+    http: &http::CheckedRedirectClient,
+    fixed: &[String],
+) {
+    match dao.peers(http).await {
+        Ok(listed) => peers.set_sources(listed.into_iter().chain(fixed.iter().cloned()).collect()),
+        Err(e) => tracing::warn!(
+            error = %e,
+            sources = ?peers.sources(),
+            "reading the DAO catalyst list failed: the sync sources asked stay as they were"
+        ),
+    }
 }
 
 /// Queues every active profile that has no job, a page of pointers at a time,
@@ -172,7 +259,35 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
+    use crate::config::Config;
     use crate::social::profile_images::worker::Health;
+
+    #[test]
+    fn the_sync_sources_are_asked_only_on_a_node_that_takes_profiles_from_them() {
+        let sources = |env: &[(&str, &str)]| {
+            let mut env = env.to_vec();
+            env.push(("DATABASE_URL", "postgres:///catalyst"));
+            super::sync_sources(&Config::parse_env_for_tests(env).unwrap()).unwrap()
+        };
+        // SYNC_SOURCE's loopback default, with sync and the read-through off.
+        assert_eq!(sources(&[]), None);
+        assert_eq!(
+            sources(&[("SYNC_SOURCE", "https://peer.example/content")]),
+            None
+        );
+        let peer = Some(vec!["https://peer.example/content".to_string()]);
+        for on in [("SYNC_ENABLED", "true"), ("READ_THROUGH_ENABLED", "true")] {
+            assert_eq!(
+                sources(&[on, ("SYNC_SOURCE", "https://peer.example/content")]),
+                peer,
+                "{on:?}"
+            );
+        }
+        assert_eq!(
+            sources(&[("SYNC_ENABLED", "true"), ("SYNC_SOURCE", "")]),
+            None
+        );
+    }
 
     async fn ask(app: &axum::Router, path: &str) -> (StatusCode, String) {
         let response = app
@@ -237,7 +352,7 @@ mod tests {
         dcl_metrics::gauge!("profile_images_renderers").set(1.0);
         let rendered = recorder.handle().render();
         for line in [
-            "# HELP profile_images_jobs_total Profile image jobs the worker finished, by outcome.",
+            "# HELP profile_images_jobs_total Profile image jobs the worker finished, by outcome",
             "profile_images_renderers 1",
         ] {
             assert!(rendered.contains(line), "missing {line}:\n{rendered}");
