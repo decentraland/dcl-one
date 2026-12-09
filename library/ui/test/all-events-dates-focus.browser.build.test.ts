@@ -117,6 +117,19 @@ describe('All Events date bar in Chrome, where a button loses the focus the mome
     })
   })
 
+  describe('when a screen reader presses the focused arrow that gets disabled', () => {
+    it('should move the focus to the other arrow', async () => {
+      await tabTo(NEXT)
+      await press('Enter')
+      await tabTo(PREVIOUS)
+      // Chrome dispatches a screen reader's press as a click that counts one, with no input device behind it.
+      await browser.evaluate(
+        `document.querySelector('button[aria-label="${PREVIOUS}"]').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1,sourceCapabilities:null}))`
+      )
+      expect(await read()).toMatchObject({ first: 'Day 0Day 0', previous: false, focused: NEXT })
+    })
+  })
+
   describe('when the arrow the keyboard focused is then clicked with the pointer', () => {
     it('should not move the focus to the other arrow', async () => {
       await tabTo(NEXT)

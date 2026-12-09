@@ -13,6 +13,7 @@ import { TabsBar } from '../../../components/TabsBar/TabsBar'
 import { Button } from '../../../components/Button/Button'
 import { ScrollThumb } from '../../../components/ScrollThumb/ScrollThumb'
 import { useArrowFocusHandoff } from '../../../hooks/useArrowFocusHandoff'
+import { pressedWith } from '../../../components/ContextMenu/pressedWith'
 import { Busy } from './Busy'
 import { DayCard, UpcomingCard } from './cards'
 import { MyEvents, type MyEventsProps } from './MyEvents'
@@ -151,7 +152,7 @@ function AllEvents({
   const noteArrowFocus = useArrowFocusHandoff(
     previousArrow,
     nextArrow,
-    `${canGoBack}/${canGoForward}`
+    `${days[0]?.key}/${days.length}/${canGoBack}/${canGoForward}`
   )
   const panel = views ? { role: 'tabpanel', id: panelId } : {}
   return (
@@ -191,8 +192,7 @@ function AllEvents({
               ref={previousArrow}
               disabled={!canGoBack}
               onClick={(event) => {
-                // A click from the keyboard has no pointer presses: `detail` is 0.
-                noteArrowFocus(event.detail === 0)
+                noteArrowFocus(pressedWith(event) === 'keyboard')
                 setDirection('previous')
                 onPrevious()
               }}
@@ -219,7 +219,7 @@ function AllEvents({
               ref={nextArrow}
               disabled={!canGoForward}
               onClick={(event) => {
-                noteArrowFocus(event.detail === 0)
+                noteArrowFocus(pressedWith(event) === 'keyboard')
                 setDirection('next')
                 onNext()
               }}

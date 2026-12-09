@@ -4,9 +4,9 @@ import { useRef, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useArrowFocusHandoff } from '../hooks/useArrowFocusHandoff'
 
-// Three positions: Previous is disabled on the first, Next on the last. `Jump` moves the arrows on without a press
-// of either, the way a host can.
-function Arrows() {
+// Positions 0 to `last` (three by default): Previous is disabled on the first, Next on the last. `Jump` moves the
+// arrows on without a press of either, the way a host can.
+function Arrows({ last = 2 }: { last?: number }) {
   const [position, setPosition] = useState(1)
   const previous = useRef<HTMLButtonElement>(null)
   const next = useRef<HTMLButtonElement>(null)
@@ -25,7 +25,7 @@ function Arrows() {
       </button>
       <button
         ref={next}
-        disabled={position === 2}
+        disabled={position === last}
         onClick={() => {
           note()
           setPosition(position + 1)
@@ -89,6 +89,21 @@ describe('useArrowFocusHandoff', () => {
       const jump = screen.getByRole('textbox', { name: 'Jump' })
       for (const value of ['1', '2']) fireEvent.change(jump, { target: { value } })
       expect(screen.getByTestId('position').textContent).toBe('2')
+      expect(document.body).toHaveFocus()
+    })
+  })
+
+  describe('when a keyboard press moves the arrows on with both still enabled', () => {
+    it('should not hand the focus over when the arrows later reach an end without a press', async () => {
+      const keys = userEvent.setup()
+      render(<Arrows last={3} />)
+      button('Next').focus()
+      await keys.keyboard('{Enter}')
+      expect(screen.getByTestId('position').textContent).toBe('2')
+      expect(button('Next')).toHaveFocus()
+      act(() => button('Next').blur())
+      fireEvent.change(screen.getByRole('textbox', { name: 'Jump' }), { target: { value: '3' } })
+      expect(button('Next').disabled).toBe(true)
       expect(document.body).toHaveFocus()
     })
   })
