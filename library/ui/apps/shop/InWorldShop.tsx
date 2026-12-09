@@ -227,9 +227,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // The search box searches the section it is in (searchable): the catalogue's items, RESALE NAME's NAMEs, the LAND on
   // sale. From the All home a typed search goes into the wearables catalogue, and on Names into RESALE NAME (UNIQUE NAME's
   // own field is its search), only if the player has picked no section or NAMEs tab since typing it (`picks`): their
-  // pick wins, even one that comes back to the same section. A search that has not changed does nothing, not even
-  // turn the pages back: the debounce's first run (an empty box), and a box typed into and emptied again, leave the
-  // player on the page they went to meanwhile.
+  // pick wins, even one that comes back to the same section. A search that has not changed is not applied again and
+  // turns no page back: the debounce's first run (an empty box), and a box typed into and emptied again, leave the
+  // player on the page they went to meanwhile; a non-empty one still leads from the All home or Names as above.
   const sectionNow = useRef(section)
   sectionNow.current = section
   const picks = useRef(0)
@@ -238,10 +238,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const typedIn = sectionNow.current
     const picksThen = picks.current
     const t = setTimeout(() => {
-      if (search === searchNow.current) return
-      setFilters((f) => (f.search === search ? f : { ...f, search }))
-      setPage(0)
-      setLandsPage(0)
+      if (search !== searchNow.current) {
+        setFilters((f) => (f.search === search ? f : { ...f, search }))
+        setPage(0)
+        setLandsPage(0)
+      }
       if (search === '' || picks.current !== picksThen || sectionNow.current !== typedIn) return
       if (typedIn === 'all') setSection('wearables')
       if (typedIn === 'names') setNameTab('resale')
