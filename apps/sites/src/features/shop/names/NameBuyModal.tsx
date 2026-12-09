@@ -89,8 +89,18 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const reader = (chainId: number) => (readerFor ? readerFor(chainId) : rpcReader(chainId));
   const formId = useId();
 
+  // After a Credits purchase the header waits for a balance load that answers after it: `useResource` keeps the old
+  // figure "ready" until its reload effect runs, so its status alone would paint the old balance for a frame. A
+  // reload aborts the load in flight, so only one started after the purchase marks the balance fresh.
+  const [balanceFresh, setBalanceFresh] = useState(true);
   const credits = useResource(
-    wallet.account ? (signal) => client.credits.balance(wallet.account!, { signal }).then((r) => usdCents(Number(r.usd?.balanceCents ?? 0))) : null,
+    wallet.account
+      ? (signal) =>
+          client.credits.balance(wallet.account!, { signal }).then((r) => {
+            if (!signal.aborted) setBalanceFresh(true);
+            return usdCents(Number(r.usd?.balanceCents ?? 0));
+          })
+      : null,
     [wallet.account, client],
   );
   const ethMana = useResource<bigint>(
@@ -126,6 +136,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const [error, setError] = useState<{ text: string; retryUnsafe: boolean; creditsClosed?: boolean } | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [closedCredits, setClosedCredits] = useState(false);
+  // The rail the purchase used, kept from BUY on: the balances reload after it, which can change `rail`, and every
+  // step after Confirm (the price on the error step, the transaction link) is about the purchase that ran.
+  const [paidWith, setPaidWith] = useState<Rail | null>(null);
   const started = useRef(false);
   // The buyer's confirmation (`@shop/model/review`), begun on Buy and ended when the dialog goes.
   const attempts = useReviewAttempts();
@@ -188,6 +201,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   async function buy() {
     if (started.current || !matches || !chosenReady || !wallet.account) return;
     started.current = true;
+    setPaidWith(rail);
     const review = attempts.begin();
     setPhase("completing");
     setError(null);
@@ -234,6 +248,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         });
         setTxHash(out.originTxHash);
         setPhase(out.status === "registered" ? "success" : "pending");
+        setBalanceFresh(false);
         credits.reload();
       }
     } catch (e) {
@@ -280,16 +295,19 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             ? "Something went wrong"
             : "Buy NAME";
 
-  // The header's balance line, read from the balance and hidden while it loads, so a purchase never shows a stale one.
+  // The header's balance line, read from the balance and hidden while it loads (a reload after a purchase included), so
+  // a purchase never shows a stale one.
   const balance =
-    wallet.account && credits.status === "ready" && credits.data != null ? (
+    wallet.account && balanceFresh && credits.status === "ready" && credits.data != null ? (
       <span className={styles.balance}>
         My Credits Balance: <CreditsAmount credits={creditsFloor(credits.data)} size="sm" colour full />
       </span>
     ) : undefined;
 
+  // Confirm prices the rail picked now; the steps after it, the rail the purchase used.
+  const priceRail: Rail = phase === "confirm" || paidWith === null ? rail : paidWith;
   const priceAmount =
-    rail === "mana" && manaQuote !== null ? (
+    priceRail === "mana" && manaQuote !== null ? (
       <ManaAmount wei={manaQuote as ManaWei} network="ethereum" size="lg" />
     ) : priceCredits !== null ? (
       <CreditsAmount credits={priceCredits} size="lg" colour full />
@@ -337,7 +355,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       <Alert key="closed" tone="warning">
         Registering a NAME with Credits is not available right now.{wallet.session.kind === "web3" ? " You can still register it with MANA from your wallet." : ""}
       </Alert>
-    ) : !showRows && !noFunds && creditsState?.kind === "signInRequired" ? (
+    ) : creditsState?.kind === "signInRequired" ? (
       <Alert
         key="signIn"
         tone="info"
@@ -468,7 +486,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             </p>
           )}
           {phase === "pending" && txHash ? (
-            <a className={styles.txLink} href={txHref(rail === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
+            <a className={styles.txLink} href={txHref(paidWith === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
               View transaction
             </a>
           ) : null}

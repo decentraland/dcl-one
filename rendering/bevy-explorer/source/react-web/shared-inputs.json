@@ -19889,7 +19889,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/Notice.tsx",
-      "sha256": "0167905656c843e52927deb607b8735811d2045e564760a8f665baae503785ad"
+      "sha256": "ebadd93a092c41a812307b836c7e34d05f3b33ae6d670516315001c9f4a4ed9d"
     },
     {
       "path": "library/ui/apps/sites/events/PendingEventCard.module.css",

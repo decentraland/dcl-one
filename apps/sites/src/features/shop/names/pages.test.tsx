@@ -45,6 +45,8 @@ type Setup = {
   path?: string;
   /** The Shop client's request signer, in place of the stub's (one that waits, to hold a request while it is signed). */
   sign?: ShopSigner["sign"];
+  /** The registration's waits and the Across poll, in place of the default (filled at once). */
+  timing?: typeof timing;
 };
 
 /** Where the page left the URL. */
@@ -79,7 +81,7 @@ function setup(o: Setup) {
   const view = render(
     <ShopHarness session={o.session} account={BUYER} provider={o.session === "web3" ? wallet : null} path={o.path ?? "/shop/names"} route="/shop/names" host={o.host}>
       <>
-        <NamesHub client={client} offerSource={offerSource} loadBanned={async () => ["banned"]} debounceMs={0} modal={{ readerFor: reader, timing }} />
+        <NamesHub client={client} offerSource={offerSource} loadBanned={async () => ["banned"]} debounceMs={0} modal={{ readerFor: reader, timing: o.timing ?? timing }} />
         <Where />
       </>
     </ShopHarness>,
@@ -616,6 +618,73 @@ describe("the NAME buy dialog", () => {
     expect(await screen.findByRole("dialog", { name: "Purchase complete!" })).toBeInTheDocument();
     expect(wallet.sent[0]).toMatchObject({ to: credit.contract, fn: "useCredits" });
     expect(JSON.parse(client.requests.find((r) => r.url.endsWith("/credit-authorizations"))!.body!)).toMatchObject({ usdPriceCents: 5000, name: "Nacho" });
+  });
+
+  it("a Credits registration still crossing links its Polygon transaction, though the new balance leaves only MANA able to pay", async () => {
+    // The balance answers 1,000 Credits until the purchase is authorized, then 100: below the 500-Credit price, while
+    // Ethereum MANA still covers the NAME, so the rows would now pick MANA.
+    let purchased = false;
+    const balance = (cents: number) => ({ body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: cents, credits: cents / 10 } } });
+    const { extra } = creditRoute();
+    const authorize = extra["POST /shop-api/v1/credit-authorizations"];
+    const crossing = { ...timing, acrossPoll: { ...timing.acrossPoll, fetchImpl: async () => new Response(JSON.stringify({ status: "pending" })) } };
+    setup({
+      session: "web3",
+      chainId: 137,
+      timing: crossing,
+      extra: {
+        ...extra,
+        "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": async () => balance(purchased ? 1_000 : 10_000),
+        "POST /shop-api/v1/credit-authorizations": async () => {
+          purchased = true;
+          return authorize;
+        },
+      },
+    });
+    const dialog = await open();
+    expect((await rows(dialog))[0]).toBeChecked();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    const link = await within(await screen.findByRole("dialog", { name: "Your NAME is being registered" })).findByRole("link", { name: "View transaction" });
+    // The reload has answered: the header shows the new balance (the figure, then its read text), and the link still
+    // names the purchase's network.
+    expect(await within(dialog).findByText("My Credits Balance:", { exact: false })).toHaveTextContent(/^My Credits Balance:\s*100100 Credits$/);
+    expect(link.getAttribute("href")).toMatch(/^https:\/\/polygonscan\.com\/tx\//);
+  });
+
+  it("after a Credits purchase the header never shows the balance from before it, not even for a frame", async () => {
+    let purchased = false;
+    const balance = (cents: number) => ({ body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: cents, credits: cents / 10 } } });
+    const { extra } = creditRoute();
+    const authorize = extra["POST /shop-api/v1/credit-authorizations"];
+    setup({
+      session: "web3",
+      chainId: 137,
+      extra: {
+        ...extra,
+        "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": async () => balance(purchased ? 1_000 : 10_000),
+        "POST /shop-api/v1/credit-authorizations": async () => {
+          purchased = true;
+          return authorize;
+        },
+      },
+    });
+    const dialog = await open();
+    const line = () => [...dialog.querySelectorAll("span")].find((e) => e.textContent?.startsWith("My Credits Balance:"))?.textContent ?? null;
+    await waitFor(() => expect(line()).toMatch(/1,000/));
+    // Every DOM change while the outcome shows, read before React's passive effects (a microtask): the frames painted.
+    const painted: (string | null)[] = [];
+    const observer = new MutationObserver(() => {
+      if (dialog.textContent?.includes("Purchase complete!")) painted.push(line());
+    });
+    observer.observe(dialog, { subtree: true, childList: true, characterData: true });
+    onTestFinished(() => observer.disconnect());
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    await screen.findByRole("dialog", { name: "Purchase complete!" });
+    await waitFor(() => expect(line()).toMatch(/^My Credits Balance:\s*100100 Credits$/));
+    expect(painted.length).toBeGreaterThan(0);
+    expect(painted.filter((text) => text?.includes("1,000"))).toEqual([]);
   });
 
   it("shows NAME credits being closed with the reason, and offers a web3 buyer MANA", async () => {
