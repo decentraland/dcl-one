@@ -3,8 +3,9 @@
 -- and have no default, so no row is rewritten and the table's lock lasts
 -- only as long as migrate does. The Ethereum NFT index fills the rows written
 -- before it, after migrate (`nft_index::fill_land_data_times`); until then
--- each row reads its time from the log, as before. Waits at most 5 s for the
--- table's lock and takes none once its columns are there.
+-- each row reads its time from the log, as before. The run locks the table
+-- up front, in bounded attempts (DATABASE.md, "Schema migrations"), and not
+-- at all once its columns are there.
 ALTER TABLE IF EXISTS shop.land_data
     ADD COLUMN IF NOT EXISTS updated_time bigint,
     ADD COLUMN IF NOT EXISTS updated_time_block bigint;
