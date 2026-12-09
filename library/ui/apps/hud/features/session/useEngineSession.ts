@@ -5085,6 +5085,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setStatus('sign-in-or-guest')
     closeAllPanels()
     setPlayerReady(false)
+    setSceneLoading(null)
+    setRevealing(false)
+    setLoaderActive(true)
+    hasEnteredWorldOnce.current = false
+    prevWorldReady.current = false
     setSubmitted(false) // back to the login screen
     submittedRef.current = false
     setDestinationPicked(false) // re-show the picker on the next jump-in
@@ -5561,32 +5566,35 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     else unattendedLogin()
   }, [engineReady, submitted, autoGuest, unattendedLogin, submitLogin])
 
-  // Render-settle. When the scene flips from loading → loaded (visible true→false), hold the loader
-  // while the engine finishes compiling shaders (`renderBusy`) and presents a rendered frame —
-  // otherwise the world reveals as black models. Capped by MAX_REVEAL_MS so it never hangs.
-  // Mock has no engine to wait for (no renderBusy) → no delay.
+  // Render-settle. Whenever the session transitions into a revealable world state
+  // (`worldReady`: past login/welcome/lobby, not travelling, playerReady, and sceneLoading.visible === false),
+  // hold the loader while the engine finishes compiling shaders (`renderBusy`) and presents a rendered
+  // frame — otherwise the world reveals as black models. Gating on `inWorldFlow` prevents Lobby or
+  // Terms Welcome `WorldHold` (`sceneLoading.visible === false` + `playerReady === true`) from ever
+  // dropping `loaderActive` or marking `hasEnteredWorldOnce` before entering the world. Capped by
+  // MAX_REVEAL_MS so it never hangs. Mock has no engine to wait for (no renderBusy) → no delay.
   // Initial arrival uses a short floor and drops the loader immediately once shaders are idle
   // (collapsing the former MIN_REVEAL_MS + REVEAL_DEBOUNCE_MS serial hold); subsequent mid-session
   // parcel crossings retain MIN_REVEAL_MS + REVEAL_DEBOUNCE_MS so brief gaps don't flash the HUD.
+  const inWorldFlow = submitted && destinationPicked && welcome == null && !welcomePending
+  const worldReady =
+    inWorldFlow && travellingTo == null && sceneLoading?.visible === false && playerReady
   const hasEnteredWorldOnce = useRef(false)
   const [revealing, setRevealing] = useState(false)
-  const prevSceneVisible = useRef<boolean | undefined>(undefined)
+  const prevWorldReady = useRef(false)
   // Computed synchronously on render so `loadingNow` stays true on the commit where
-  // `sceneLoading.visible` flips true→false, preventing `loaderActive` from dropping before
+  // `worldReady` flips false→true, preventing `loaderActive` from dropping before
   // `setRevealing(true)` takes effect on the next render.
-  const justLoadedThisRender =
-    prevSceneVisible.current === true &&
-    sceneLoading?.visible === false &&
-    typeof driverRef.current?.renderBusy === 'function'
+  const justReadyThisRender =
+    !prevWorldReady.current && worldReady && typeof driverRef.current?.renderBusy === 'function'
   useEffect(() => {
-    const visible = sceneLoading?.visible
-    const justLoaded = prevSceneVisible.current === true && visible === false
-    prevSceneVisible.current = visible
-    if (visible === true) {
+    const justBecameReady = !prevWorldReady.current && worldReady
+    prevWorldReady.current = worldReady
+    if (!worldReady) {
       setRevealing(false)
       return
     }
-    if (!justLoaded || typeof driverRef.current?.renderBusy !== 'function') return
+    if (!justBecameReady || typeof driverRef.current?.renderBusy !== 'function') return
     setRevealing(true)
     const initialArrival = !hasEnteredWorldOnce.current
     const minMs = initialArrival ? INITIAL_REVEAL_MIN_MS : MIN_REVEAL_MS
@@ -5605,7 +5613,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     timer = setTimeout(tick, minMs)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sceneLoading?.visible])
+  }, [worldReady])
 
   // Mirror the engine's native loading screen (SDK7 SceneLoadingWindow: `if (!visible) return null`).
   // The engine keeps its loader visible until the player's scene is rendered, and flips it back on
@@ -5613,11 +5621,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // (loading→world) so a brief `visible` gap between scenes doesn't flash the HUD; on the initial
   // arrival we already waited for playerReady + sceneLoading.visible === false + shaders idle, so
   // drop the loader immediately instead of stacking another REVEAL_DEBOUNCE_MS.
-  // No state received yet (sceneLoading == null) counts as loading: the loading stream is the
-  // bridge-scene's domain, and until it's running and reports otherwise the world isn't ready
-  // (on native the engine relay itself sends no loading state at all).
-  const loadingNow =
-    travellingTo != null || sceneLoading?.visible !== false || !playerReady || revealing || justLoadedThisRender
+  // No state received yet (sceneLoading == null) counts as loading: until the engine reports
+  // `visible: false` while in `inWorldFlow`, the world isn't ready.
+  const loadingNow = !worldReady || revealing || justReadyThisRender
   const [loaderActive, setLoaderActive] = useState(true)
   useEffect(() => {
     if (loadingNow) {

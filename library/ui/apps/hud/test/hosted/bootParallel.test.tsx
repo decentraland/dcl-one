@@ -156,4 +156,169 @@ describe('Tier 1 web boot parallelism in useEngineSession', () => {
     })
     expect(h.session().phase).toBe('world')
   })
+
+  it('reveal race: pre-login visible=false + playerReady followed by visible=true never flashes world', async () => {
+    history.replaceState(null, '', '/?position=0,0')
+    const driver = new BootTestDriver()
+    driver.ready = true
+    const h = renderSession(undefined, driver)
+
+    await waitFor(() => expect(h.session().login.engineReady).toBe(true))
+    await waitFor(() => expect(h.session().login.status).not.toBe('loading'))
+
+    // Pre-login snapshot from oow.rs while wallet is unset reports visible=false.
+    act(() => {
+      driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: false, title: '', pendingAssets: null } })
+    })
+    act(() => h.session().login.exploreAsGuest())
+    await waitFor(() => expect(h.session().phase).toBe('entering'))
+
+    vi.useFakeTimers()
+
+    // Even if playerReady arrives 1 frame ahead of sceneLoading visible=true, synchronous
+    // render-settle hold prevents any 1-frame flash of phase='world'.
+    act(() => {
+      driver.emit({ kind: 'event', name: 'playerReady' })
+    })
+    expect(h.session().phase).toBe('entering')
+    act(() => {
+      vi.advanceTimersByTime(20)
+    })
+    expect(h.session().phase).toBe('entering')
+
+    // OutOfWorld activates and keeps loader held until scene actually finishes loading.
+    act(() => {
+      driver.emit({ kind: 'sceneLoading', state: { visible: true, realmConnected: true, title: 'Target', pendingAssets: 3 } })
+    })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(h.session().phase).toBe('entering')
+
+    // Target finishes loading -> settles and reveals cleanly.
+    act(() => {
+      driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: true, title: '', pendingAssets: null } })
+    })
+    expect(h.session().phase).toBe('entering')
+    act(() => {
+      vi.advanceTimersByTime(60)
+    })
+    expect(h.session().phase).toBe('world')
+  })
+
+  it('reveal race: fast scene without visible=true still waits for renderBusy() shaders before revealing', async () => {
+    history.replaceState(null, '', '/?position=0,0')
+    const driver = new BootTestDriver()
+    driver.ready = true
+    driver.busy = true
+    const h = renderSession(undefined, driver)
+
+    await waitFor(() => expect(h.session().login.engineReady).toBe(true))
+    await waitFor(() => expect(h.session().login.status).not.toBe('loading'))
+    act(() => h.session().login.exploreAsGuest())
+    await waitFor(() => expect(h.session().phase).toBe('entering'))
+
+    vi.useFakeTimers()
+    // Scene loads so fast that React only ever observes visible=false (never visible=true).
+    act(() => {
+      driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: true, title: '', pendingAssets: null } })
+      driver.emit({ kind: 'event', name: 'playerReady' })
+    })
+    // Must stay held while shaders compile (renderBusy() === true)!
+    expect(h.session().phase).toBe('entering')
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    expect(h.session().phase).toBe('entering')
+
+    // Once shaders finish, reveals cleanly on next poll tick.
+    driver.busy = false
+    act(() => {
+      vi.advanceTimersByTime(60)
+    })
+    expect(h.session().phase).toBe('world')
+  })
+
+  it('reveal race: Lobby WorldHold (visible=false + playerReady) never poisons reveal or flashes world on pickDestination', async () => {
+    history.replaceState(null, '', '/')
+    const driver = new BootTestDriver()
+    driver.ready = true
+    driver.busy = true
+    const h = renderSession(undefined, driver)
+
+    await waitFor(() => expect(h.session().login.engineReady).toBe(true))
+    await waitFor(() => expect(h.session().login.status).not.toBe('loading'))
+    act(() => h.session().login.exploreAsGuest())
+    await waitFor(() => expect(h.session().phase).toBe('lobby'))
+
+    vi.useFakeTimers()
+    // In Lobby with WorldHold active, oow.rs reports visible=false and playerReady=true.
+    act(() => {
+      driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: false, title: '', pendingAssets: null } })
+      driver.emit({ kind: 'event', name: 'playerReady' })
+    })
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(h.session().phase).toBe('lobby')
+
+    // Pick destination -> must transition to 'entering' (NEVER flash 'world'!).
+    act(() => {
+      h.session().pickDestination({ kind: 'parcel', x: 0, y: 0 })
+    })
+    expect(h.session().phase).toBe('entering')
+
+    // Travel succeeds, OutOfWorld reports visible=true, then visible=false while shaders compile.
+    act(() => {
+      driver.emit({ kind: 'travelResult', travelId: 1, ok: true, realm: 'https://realm-provider.decentraland.org/main' })
+      driver.emit({ kind: 'sceneLoading', state: { visible: true, realmConnected: true, title: 'Genesis', pendingAssets: 1 } })
+    })
+    expect(h.session().phase).toBe('entering')
+
+    act(() => {
+      driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: true, title: '', pendingAssets: null } })
+    })
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(h.session().phase).toBe('entering')
+
+    // Once shaders finish, reveals cleanly with fast initial-arrival floor (NOT poisoned by Lobby!).
+    driver.busy = false
+    act(() => {
+      vi.advanceTimersByTime(60)
+    })
+    expect(h.session().phase).toBe('world')
+  })
+
+  it('reveal race: signOut resets sceneLoading and reveal state cleanly for next login', async () => {
+    history.replaceState(null, '', '/?position=0,0')
+    const driver = new BootTestDriver()
+    driver.ready = true
+    const h = renderSession(undefined, driver)
+
+    await waitFor(() => expect(h.session().login.engineReady).toBe(true))
+    await waitFor(() => expect(h.session().login.status).not.toBe('loading'))
+    act(() => h.session().login.exploreAsGuest())
+    await waitFor(() => expect(h.session().phase).toBe('entering'))
+
+    vi.useFakeTimers()
+    act(() => {
+      driver.emit({ kind: 'sceneLoading', state: { visible: true, realmConnected: true, title: '', pendingAssets: null } })
+      driver.emit({ kind: 'event', name: 'playerReady' })
+      driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: true, title: '', pendingAssets: null } })
+    })
+    act(() => {
+      vi.advanceTimersByTime(60)
+    })
+    expect(h.session().phase).toBe('world')
+
+    // Sign out must clear sceneLoading so next login cannot inherit stale visible=false.
+    act(() => {
+      h.session().logout()
+    })
+    expect(h.session().phase).toBe('login')
+    expect(h.session().sceneLoading).toBeNull()
+    expect(h.session().playerReady).toBe(false)
+  })
 })
