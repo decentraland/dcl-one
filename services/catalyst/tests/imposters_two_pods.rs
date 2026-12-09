@@ -370,6 +370,17 @@ impl Cluster {
         .expect("the tile was published")
     }
 
+    /// Waits until the pod serves a read-through tile from its memory copy.
+    async fn kept_in_memory(&self, pod: &Pod, realm: &str, x: i32, y: i32, crc: u32) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while self.get(pod, realm, x, y, crc).await.1.as_deref() != Some("store") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the fetched tile was kept in memory");
+    }
+
     async fn teardown(self) {
         self.db.teardown().await;
         let _ = std::fs::remove_dir_all(&self.root);
@@ -488,6 +499,9 @@ async fn an_unknown_realm_leaves_no_file_and_no_ledger_row() {
             "{unknown}"
         );
         assert_eq!(body, tile_zip(VALID, 4, 21, 1), "{unknown}");
+        if asked == 0 {
+            cluster.kept_in_memory(&pod, unknown, VALID, 4, 21).await;
+        }
         assert_eq!(
             mock.hits(&format!("{VALID},4.21.zip")),
             1,
