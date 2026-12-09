@@ -73,6 +73,9 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
     setView("map");
   }
   const canScene = useExplorerFits(sceneHref != null) && sceneHref != null;
+  // A window narrowed to a phone's shows the map, and the choice goes with it: widened again, the visitor chooses
+  // Scene View again rather than /play booting by itself.
+  if (!canScene && view === "scene") setView("map");
   const scene = canScene && view === "scene";
   const [zoom, setZoom] = useState(0);
   // A new key draws the map again on the LAND: "back to the LAND" after a drag.

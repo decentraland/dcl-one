@@ -2827,6 +2827,8 @@ pub struct PlayerBounds {
     parcels: Vec<IVec2>,
     set: HashSet<IVec2>,
     walls: Vec<(Vec3, Vec3)>,
+    /// Each parcel's group of parcels joined edge to edge: the walls close each group apart.
+    groups: HashMap<IVec2, usize>,
 }
 
 impl PlayerBounds {
@@ -2843,11 +2845,35 @@ impl PlayerBounds {
     pub fn new(parcels: Vec<IVec2>) -> Self {
         let set: HashSet<IVec2> = parcels.iter().copied().collect();
         let walls = Self::walls_of(&parcels, &set);
+        let mut groups = HashMap::new();
+        for &start in &parcels {
+            if groups.contains_key(&start) {
+                continue;
+            }
+            let group = groups.len();
+            let mut todo = vec![start];
+            groups.insert(start, group);
+            while let Some(p) = todo.pop() {
+                for next in [p + IVec2::X, p - IVec2::X, p + IVec2::Y, p - IVec2::Y] {
+                    if set.contains(&next) && !groups.contains_key(&next) {
+                        groups.insert(next, group);
+                        todo.push(next);
+                    }
+                }
+            }
+        }
         Self {
             parcels,
             set,
             walls,
+            groups,
         }
+    }
+
+    /// Whether the two parcels are of the set and joined through it edge to edge, so the player can walk from one to
+    /// the other: parcels of the set that touch only at a corner, or not at all, are walled apart.
+    pub fn connected(&self, a: IVec2, b: IVec2) -> bool {
+        matches!((self.groups.get(&a), self.groups.get(&b)), (Some(x), Some(y)) if x == y)
     }
 
     /// The parcels, in the order given.
@@ -2871,6 +2897,25 @@ impl PlayerBounds {
             && self.holds(vec3_to_parcel(to))
             && self.walls().iter().all(|(centre, half)| {
                 segment_box_distance(from.xz(), to.xz(), centre.xz(), half.xz()) > radius
+            })
+    }
+
+    /// Whether a body `radius` wide may be carried straight from `from` to `to` with avatar physics off (a timed move):
+    /// it starts on the set, ends clear of every wall, and on the way comes no nearer than `radius` to any wall, or,
+    /// to a wall it already stands against at `from` (the collisions leave a body touching one, a hair inside
+    /// `radius`), no nearer than it starts: a body at a wall may move away from it or along it, never into it. The
+    /// distance to a box along a line only falls and then rises, so a way that is nearest at its start never closes in.
+    pub fn holds_sweep(&self, from: Vec3, to: Vec3, radius: f32) -> bool {
+        use crate::partition::vec3_to_parcel;
+        /// The rounding a distance measured along the way may show against the one at its start.
+        const SAME: f32 = 1e-4;
+        self.holds(vec3_to_parcel(from))
+            && self.holds_path(to, to, radius)
+            && self.walls.iter().all(|(centre, half)| {
+                let along = segment_box_distance(from.xz(), to.xz(), centre.xz(), half.xz());
+                along > radius
+                    || along + SAME
+                        >= segment_box_distance(from.xz(), from.xz(), centre.xz(), half.xz())
             })
     }
 

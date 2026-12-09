@@ -34,6 +34,7 @@ use collectibles::wearables::WearableUrn;
 use common::{
     dynamics::PLAYER_COLLIDER_RADIUS,
     feature_flags::{FeatureFlags, FlagsSource},
+    partition::vec3_to_parcel,
     profile::SerializedProfile,
     rpc::{
         EntityDefinitionResponse, PortableLocation, RPCSendableMessage, ReadFileResponse, RpcCall,
@@ -271,8 +272,9 @@ fn scene_move_target(pending: &PendingPlayerMove, base: IVec2) -> Vec3 {
 
 /// Whether a run held to its parcels (`--bounds`) lets a scene's move or walk from `from` to
 /// `target`, so a scene larger than them cannot move the player off them: a move lands clear of
-/// the walls, a timed one (avatar physics off) stays clear of them all the way, and a walk heads
-/// for a point clear of them.
+/// the walls, a timed one (avatar physics off) never closes in on a wall on the way (it may leave
+/// the one the player stands against), and a walk heads for a point clear of them that the player
+/// can walk to.
 fn bounds_allow(
     bounds: &PlayerBounds,
     pending: &PendingPlayerMove,
@@ -283,9 +285,13 @@ fn bounds_allow(
         PendingPlayerMove::Move { duration: None, .. } => {
             bounds.holds_path(target, target, PLAYER_COLLIDER_RADIUS)
         }
-        PendingPlayerMove::Move { .. } => bounds.holds_path(from, target, PLAYER_COLLIDER_RADIUS),
-        // a target the body cannot stand at (in the wall band) would never be reached
-        PendingPlayerMove::Walk { .. } => bounds.holds_path(target, target, PLAYER_COLLIDER_RADIUS),
+        PendingPlayerMove::Move { .. } => bounds.holds_sweep(from, target, PLAYER_COLLIDER_RADIUS),
+        // a target the body cannot stand at (in the wall band), or in parcels walled apart from the
+        // player's, would never be reached, and the walk would never end
+        PendingPlayerMove::Walk { .. } => {
+            bounds.holds_path(target, target, PLAYER_COLLIDER_RADIUS)
+                && bounds.connected(vec3_to_parcel(from), vec3_to_parcel(target))
+        }
     }
 }
 
@@ -4050,6 +4056,31 @@ mod player_move_tests {
             Some(true)
         );
         assert_eq!(position(&app), Vec3::new(40.0, 0.0, -8.0));
+    }
+
+    #[test]
+    fn a_timed_move_from_against_a_wall_may_go_back_in_and_a_walk_to_parcels_walled_apart_is_refused(
+    ) {
+        let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
+        // against 0,0's west wall, as the collisions leave the body
+        let beside = Vec3::new(
+            PlayerBounds::WALL_HALF_THICKNESS + PLAYER_COLLIDER_RADIUS
+                - common::dynamics::PLAYER_COLLIDER_OVERLAP,
+            0.0,
+            -8.0,
+        );
+        *app.world_mut().get_mut::<Transform>(player).unwrap() =
+            Transform::from_translation(beside);
+        *app.world_mut().get_mut::<GlobalTransform>(player).unwrap() =
+            GlobalTransform::from_translation(beside);
+        // a walk to 2,0, held but walled apart from 0,0, would never get there
+        assert_eq!(scene_walk(&mut app, scene, [40.0, 0.0, 8.0]), Some(false));
+        // over time, back to 0,0's middle: under way, not refused
+        assert_ne!(
+            scene_move(&mut app, scene, [8.0, 0.0, 8.0], Some(1.0)),
+            Some(false)
+        );
+        assert!(app.world().get::<ActivePlayerMove>(player).is_some());
     }
 
     #[test]

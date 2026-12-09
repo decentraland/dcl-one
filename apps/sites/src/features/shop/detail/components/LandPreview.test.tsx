@@ -246,7 +246,7 @@ describe("Scene View", () => {
     expect(requestAdapter).not.toHaveBeenCalled();
   });
 
-  it("goes back to the map when the window narrows to a phone's while the Explorer is shown", async () => {
+  it("goes back to the map when the window narrows to a phone's while the Explorer is shown, and stays there widened again", async () => {
     browserIs(CHROME);
     let narrow = false;
     let changed: (() => void) | undefined;
@@ -267,6 +267,14 @@ describe("Scene View", () => {
     expect(screen.queryByTestId("land-scene")).toBeNull();
     expect(screen.queryByRole("radiogroup", { name: "View" })).toBeNull();
     expect(screen.getByTestId("land-atlas")).toBeInTheDocument();
+
+    // widened again: the map stays until the visitor chooses Scene View again
+    narrow = false;
+    act(() => changed?.());
+    expect(screen.queryByTestId("land-scene")).toBeNull();
+    expect(screen.getByRole("radio", { name: "Map View" })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByRole("radio", { name: "Scene View" }));
+    expect(screen.getByTestId("land-scene")).toBeInTheDocument();
   });
 
   it("opens the map again when the link changes as the account loads, as for another LAND, since the frame would reload anyway", async () => {

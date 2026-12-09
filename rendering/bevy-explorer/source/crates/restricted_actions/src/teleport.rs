@@ -410,6 +410,8 @@ pub(crate) fn handle_out_of_world(
                 None => default_spawn_points(&context.spawn_points),
             };
 
+            // whether a spawn spot was taken: in a bounded run, none of a scene's spawn points may fit
+            let mut took_spawn = false;
             if !spawn_points.is_empty() {
                 while best_distance < 0.75 && count > 0 {
                     let spawn_point = spawn_points.choose(rng).unwrap();
@@ -420,30 +422,43 @@ pub(crate) fn handle_out_of_world(
                             rng.gen_range(aabb.0.y..=aabb.1.y),
                             -rng.gen_range(aabb.0.z..=aabb.1.z),
                         );
+                    count -= 1;
+                    // a run held to its parcels (`--bounds`) takes only a spot inside them, clear
+                    // of their walls: a scene's other spawn points are not its to land on
+                    if bounds.as_deref().is_some_and(|bounds| {
+                        !bounds.holds_path(
+                            position,
+                            position,
+                            PLAYER_COLLIDER_RADIUS + LANDING_ROOM,
+                        )
+                    }) {
+                        continue;
+                    }
                     let distance = other_positions
                         .iter()
                         .fold(0.75, |d, other| f32::min(d, (position - *other).length()));
                     if distance > best_distance {
                         best_distance = distance;
                         best_position = position;
+                        took_spawn = true;
                     }
-
-                    count -= 1;
                 }
             }
 
-            // a run held to its parcels (`--bounds`) lands inside them, clear of their walls: a spawn
-            // point outside them (a scene larger than the bounded LAND), or so near an edge that the
-            // avatar would stand in a wall (and, inside it, walk out through it), gives way to the
-            // middle of the parcel landed on, which is one of them (above); a named spawn point given
-            // way is not reported as used
+            // a run held to its parcels (`--bounds`) lands inside them, clear of their walls: when no
+            // spawn spot fits (they all lie outside them, in a scene larger than the bounded LAND, or
+            // so near an edge that the avatar would stand in a wall and, inside it, walk out through
+            // it), the landing gives way to the middle of the parcel landed on, which is one of them
+            // (above); a named spawn point given way is not reported as used
             let mut named_used = named.is_some();
             if let Some(bounds) = bounds.as_deref() {
-                let fits = bounds.holds_path(
-                    best_position,
-                    best_position,
-                    PLAYER_COLLIDER_RADIUS + LANDING_ROOM,
-                );
+                // the scene's spawn points all lay outside: not the random spot drawn before them
+                let fits = (spawn_points.is_empty() || took_spawn)
+                    && bounds.holds_path(
+                        best_position,
+                        best_position,
+                        PLAYER_COLLIDER_RADIUS + LANDING_ROOM,
+                    );
                 if !fits {
                     let mut inside = parcel_to_vec3(parcel);
                     inside.y = ground_height(maybe_collider_data.as_deref_mut(), inside);
@@ -825,6 +840,30 @@ mod tests {
         world.insert_resource(PlayerBounds::new(bounds.to_vec()));
         world.run_system_once(handle_out_of_world).unwrap();
         world.entity(player).get::<Transform>().unwrap().translation
+    }
+
+    #[test]
+    fn a_bounded_run_lands_on_a_spawn_point_inside_its_parcels_rather_than_another() {
+        // a scene on 0,0 and 1,0 with a default spawn point on each, in a run held to 1,0: the
+        // landing takes 1,0's own spawn point every time, not its middle after picking 0,0's
+        let spawn = spawn_points(serde_json::json!([
+            { "name": "West", "default": true, "position": { "x": 8, "y": 0, "z": 8 } },
+            { "name": "East", "default": true, "position": { "x": 20, "y": 0, "z": 4 } },
+        ]));
+        for _ in 0..16 {
+            let (mut world, player) = landing_on(
+                IVec2::X,
+                &[IVec2::ZERO, IVec2::X],
+                None,
+                Some((None, spawn.clone())),
+            );
+            world.insert_resource(PlayerBounds::new(vec![IVec2::X]));
+            world.run_system_once(handle_out_of_world).unwrap();
+            assert_eq!(
+                world.entity(player).get::<Transform>().unwrap().translation,
+                Vec3::new(20.0, 0.0, -4.0)
+            );
+        }
     }
 
     #[test]

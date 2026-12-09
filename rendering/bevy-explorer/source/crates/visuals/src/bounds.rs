@@ -110,6 +110,45 @@ mod tests {
     }
 
     #[test]
+    fn a_timed_move_may_leave_the_wall_the_player_stands_against_but_not_close_in() {
+        let one = PlayerBounds::new(vec![IVec2::ZERO]);
+        // against parcel 0,0's west wall, as the collisions leave a body: its centre the wall's half
+        // thickness and the radius from the wall's middle at x = 0, less the collider's overlap
+        let beside = at(
+            PlayerBounds::WALL_HALF_THICKNESS + RADIUS - common::dynamics::PLAYER_COLLIDER_OVERLAP,
+            -8.0,
+        );
+        assert!(!one.holds_path(beside, beside, RADIUS));
+        // away from it, to the middle: allowed, though a sweep that counts the start refuses it
+        assert!(one.holds_sweep(beside, at(8.0, -8.0), RADIUS));
+        assert!(!one.holds_path(beside, at(8.0, -8.0), RADIUS));
+        // diagonally away, also allowed
+        assert!(one.holds_sweep(beside, at(10.0, -3.0), RADIUS));
+        // into it, or along it to a spot still against it: refused
+        assert!(!one.holds_sweep(beside, at(0.1, -8.0), RADIUS));
+        assert!(!one.holds_sweep(beside, beside + Vec3::Z * 4.0, RADIUS));
+        // from the middle, a way that ends against a wall, or crosses another, is refused as before
+        assert!(!one.holds_sweep(at(8.0, -8.0), beside, RADIUS));
+        assert!(!one.holds_sweep(at(8.0, -8.0), at(20.0, -8.0), RADIUS));
+        // from beside the west wall straight across into the east one: closes in on the east wall
+        assert!(!one.holds_sweep(beside, at(16.0 - 0.1, -8.0), RADIUS));
+    }
+
+    #[test]
+    fn parcels_walled_apart_are_not_connected() {
+        let apart = PlayerBounds::new(vec![IVec2::ZERO, IVec2::new(2, 0)]);
+        assert!(!apart.connected(IVec2::ZERO, IVec2::new(2, 0)));
+        assert!(apart.connected(IVec2::ZERO, IVec2::ZERO));
+        // a parcel off the set is connected to nothing
+        assert!(!apart.connected(IVec2::X, IVec2::ZERO));
+        // an L joins edge to edge; a corner touch does not
+        let ell = PlayerBounds::new(vec![IVec2::ZERO, IVec2::X, IVec2::ONE]);
+        assert!(ell.connected(IVec2::ZERO, IVec2::ONE));
+        let corners = PlayerBounds::new(vec![IVec2::ZERO, IVec2::ONE]);
+        assert!(!corners.connected(IVec2::ZERO, IVec2::ONE));
+    }
+
+    #[test]
     fn a_move_across_an_estates_inner_corner_is_refused_both_ways() {
         // an L of (0,0), (1,0), (1,1) round the corner at x 16, z -16, with (0,1) left out
         let ell = PlayerBounds::new(vec![IVec2::ZERO, IVec2::X, IVec2::ONE]);
