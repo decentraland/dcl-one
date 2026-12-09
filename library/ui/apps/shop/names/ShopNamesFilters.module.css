@@ -1,7 +1,7 @@
 /* filter-names (291px): the categories and the price as ShopFilterSection's filterSection variant, a 1px White 20
    divider after each, then More filters (the On Sale row with an sm switch, 28x18). In the categories, Wearables and
    Emotes are closed filter-sections that lead to their pages, and the NAMEs row (bold/menu-item, 36px, a 20px icon) is
-   the checked one, on the pressed fill. The price is ShopPriceRange, in MANA. */
+   the checked one, on the pressed fill. The price is PriceRange, in MANA. */
 @layer dcl.components {
   .filters {
     display: flex;
