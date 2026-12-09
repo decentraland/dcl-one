@@ -1,7 +1,7 @@
 import * as BABYLON from '@babylonjs/core';
 
 import type { ToolInstanceSet } from '../../renderer/types';
-import { loadAssetContainer, processGLTFAssetContainer } from './sdkComponents/gltf-container';
+import { loadAssetContainer } from './sdkComponents/gltf-container';
 import type { SceneContext } from './SceneContext';
 
 /**
@@ -48,7 +48,17 @@ export function createToolInstances(context: SceneContext) {
             file,
             scene,
             container => {
-              processGLTFAssetContainer(container);
+              // Kept out of the scene: only the clones below draw. The glTF loader's
+              // `blend` alpha reads from the albedo texture, as an entity's model does.
+              for (const ag of container.animationGroups) ag.stop();
+              for (const material of container.materials) {
+                if (material instanceof BABYLON.PBRMaterial && material.alphaMode === 2) {
+                  if (material.albedoTexture) {
+                    material.albedoTexture.hasAlpha = true;
+                    material.useAlphaFromAlbedoTexture = true;
+                  }
+                }
+              }
               resolve(container);
             },
             undefined,
@@ -119,7 +129,8 @@ export function createToolInstances(context: SceneContext) {
             mesh.visibility > 0 &&
             !mesh.name.toLowerCase().includes('collider');
           if (!drawn) {
-            mesh.setEnabled(false);
+            // A node holding others, such as the glTF's `__root__`, stays on for its children.
+            if (mesh.getChildMeshes(true).length === 0) mesh.setEnabled(false);
             continue;
           }
           mesh.skeleton = null;

@@ -45,7 +45,7 @@ export function createBabylonToolSurface(
 ): RendererToolSurface & { dispose(): void } {
   const scene = context.scene;
   const listeners = new Set<(event: ToolPointerEvent) => void>();
-  const overlays = new Map<string, BABYLON.Mesh[]>();
+  const overlays = new Map<string, BABYLON.LinesMesh[]>();
   const previews = new Map<string, BABYLON.Mesh>();
   const instances = createToolInstances(context);
 
@@ -111,21 +111,19 @@ export function createBabylonToolSurface(
   };
 
   const lineMesh = (id: string, points: BABYLON.Vector3[], color: [number, number, number]) => {
-    const mesh = BABYLON.MeshBuilder.CreateLines(`tool-overlay:${id}`, { points }, scene);
+    const mesh = BABYLON.MeshBuilder.CreateLines(
+      `tool-overlay:${id}`,
+      { points, updatable: true },
+      scene,
+    );
     mesh.color = new BABYLON.Color3(...color);
     mesh.isPickable = false;
     mesh.renderingGroupId = 1;
     return mesh;
   };
 
-  const shapeMesh = (id: string, shape: ToolOverlayShape) => {
-    if (shape.kind === 'polyline') {
-      return lineMesh(
-        id,
-        shape.points.map(p => new BABYLON.Vector3(p.x, p.y, p.z)),
-        shape.color,
-      );
-    }
+  const shapePoints = (shape: ToolOverlayShape) => {
+    if (shape.kind === 'polyline') return shape.points.map(p => new BABYLON.Vector3(p.x, p.y, p.z));
     const points: BABYLON.Vector3[] = [];
     for (let i = 0; i <= RING_SEGMENTS; i++) {
       const angle = (i / RING_SEGMENTS) * Math.PI * 2;
@@ -137,7 +135,32 @@ export function createBabylonToolSurface(
         ),
       );
     }
-    return lineMesh(id, points, shape.color);
+    return points;
+  };
+
+  /**
+   * Draw an overlay's shapes, moving the lines already there when each keeps its number of
+   * points: the brush ring redraws every frame, and a new mesh each time would make the scene
+   * count its meshes again (the metrics panel listens for meshes coming and going).
+   */
+  const drawOverlay = (id: string, shapes: ToolOverlayShape[]) => {
+    const old = overlays.get(id) ?? [];
+    const points = shapes.map(shapePoints);
+    const reuse =
+      old.length === shapes.length &&
+      old.every((mesh, i) => mesh.getTotalVertices() === points[i].length);
+    if (!reuse) {
+      clearOverlay(id);
+      overlays.set(
+        id,
+        shapes.map((shape, i) => lineMesh(id, points[i], shape.color)),
+      );
+      return;
+    }
+    old.forEach((mesh, i) => {
+      BABYLON.MeshBuilder.CreateLines(mesh.name, { points: points[i], instance: mesh });
+      mesh.color.set(...shapes[i].color);
+    });
   };
 
   /** Textures parts share, by URL; they live until the surface goes. */
@@ -266,12 +289,8 @@ export function createBabylonToolSurface(
       return () => keyListeners.delete(cb);
     },
     setOverlay(id, shapes) {
-      clearOverlay(id);
-      if (!shapes || shapes.length === 0) return;
-      overlays.set(
-        id,
-        shapes.map(shape => shapeMesh(id, shape)),
-      );
+      if (!shapes || shapes.length === 0) clearOverlay(id);
+      else drawOverlay(id, shapes);
     },
     setPreviewMesh(id, preview) {
       if (preview) applyPreview(id, preview);
