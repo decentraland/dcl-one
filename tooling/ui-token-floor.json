@@ -37,7 +37,7 @@
   },
   "apps/sites/src/features/create-landing/CreateLanding.module.css": {
     "primitives": 0,
-    "tokens": 198
+    "tokens": 194
   },
   "apps/sites/src/features/creators/CreatorsShell.module.css": {
     "primitives": 0,

@@ -13,6 +13,8 @@ export type TextArrowProps<C extends ElementType = 'a'> = PolymorphicLinkProps<
     size?: 'sm' | 'lg'
     /** `responsive` uses the mobile height below 768px; the mobile link has no hover state. */
     viewport?: 'desktop' | 'mobile' | 'responsive'
+    /** The label is the link's only content. */
+    dangerouslySetInnerHTML?: never
   }
 >
 
@@ -27,13 +29,14 @@ export function TextArrow<C extends ElementType = 'a'>({
   ...rest
 }: TextArrowProps<C>) {
   if (typeof label !== 'string' || !label.trim()) throw new Error('TextArrow requires a non-empty label')
-  if (as === undefined && typeof (rest as { href?: unknown }).href !== 'string')
+  if ((as === undefined || as === 'a') && typeof (rest as { href?: unknown }).href !== 'string')
     throw new Error('TextArrow requires an href, or a link component as `as`')
   const Link: ElementType = as ?? 'a'
   const Chevron = arrow === 'start' ? GeneralLeftArrow : GeneralRightArrow
   return (
     <Link
       {...rest}
+      dangerouslySetInnerHTML={undefined}
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-arrow={arrow}
       data-size={size}

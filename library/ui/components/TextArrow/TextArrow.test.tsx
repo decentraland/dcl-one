@@ -79,14 +79,31 @@ describe('TextArrow', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       expect(() => render(<TextArrow label="See all" />)).toThrow('TextArrow requires an href')
     })
+
+    it('should throw the same when `as` names the plain anchor', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      expect(() => render(<TextArrow as="a" label="See all" />)).toThrow('TextArrow requires an href')
+    })
   })
 
   describe('when its stylesheet is read', () => {
     const css = readFileSync(join(process.cwd(), 'components/TextArrow/TextArrow.module.css'), 'utf8')
     const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
 
-    it('should fade the hover underline in', () => {
-      expect(css).toMatch(/\.label \{[^}]*transition: text-decoration-color 100ms ease-out/)
+    it('should draw the underline transparent at rest and fade it in', () => {
+      expect(css).toMatch(
+        /\.label \{\s*text-decoration: underline;\s*text-decoration-color: transparent;\s*transition: text-decoration-color 100ms ease-out;/
+      )
+    })
+
+    it('should show the underline on hover on desktop and from 768px on a responsive link', () => {
+      expect(css).toMatch(
+        /@media \(hover: hover\) \{\s*\.root\[data-viewport='desktop'\]:hover \.label \{\s*text-decoration-color: currentColor;/
+      )
+      expect(css).toMatch(
+        /@media \(hover: hover\) and \(min-width: 768px\) \{\s*\.root\[data-viewport='responsive'\]:hover \.label \{\s*text-decoration-color: currentColor;/
+      )
+      expect(css).not.toMatch(/data-viewport='mobile'\]:hover/)
     })
 
     it('should turn the fade off under reduced motion', () => {

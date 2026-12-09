@@ -29,6 +29,7 @@
     --text-arrow-height: 44px;
     --text-arrow-chevron: 30px;
     font-size: var(--dcl-font-size-heading-3);
+    letter-spacing: normal;
   }
 
   .root[data-size='sm']:is([data-viewport='mobile'], [data-viewport='responsive']) {
