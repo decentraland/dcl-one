@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{anyhow, ensure, Context, Result};
 use bevy::{
-    asset::{AssetLoadFailedEvent, RenderAssetUsages, VisitAssetDependencies},
+    asset::{AssetLoadFailedEvent, RenderAssetUsages, UntypedAssetId, VisitAssetDependencies},
     core_pipeline::tonemapping::DebandDither,
     platform::collections::HashSet,
     prelude::*,
@@ -43,7 +43,7 @@ use scene_runner::{
         LiveScenes, PinnedSceneParcels, PointerResult, SceneHash, SceneLoading, ScenePointers,
     },
     renderer_context::{RendererSceneContext, FROZEN_BLOCK},
-    update_world::gltf_container::{GltfDefinition, GltfHandle, GltfReady},
+    update_world::gltf_container::{GltfDefinition, GltfHandle, GltfProcessed, GltfReady},
     LoadSceneEvent,
 };
 use serde::Deserialize;
@@ -407,23 +407,19 @@ fn check_deadline_and_assets(
     mut exit: EventWriter<AppExit>,
     containers: Query<&GltfDefinition, Without<GltfReady>>,
 ) {
-    let failure = failed_images
+    // The IPFS asset path contains the owning scene ID. The landscape has its own
+    // readiness gate, so a failed ground texture still prevents publication.
+    for failure in failed_images
         .read()
-        .next()
         .map(AssetLoadFailedEvent::untyped)
-        .or_else(|| {
-            failed_models
-                .read()
-                .next()
-                .map(AssetLoadFailedEvent::untyped)
-        });
-    if let Some(failure) = failure {
+        .chain(failed_models.read().map(AssetLoadFailedEvent::untyped))
+    {
         eprintln!(
             "satellite_capture: asset {} failed: {}",
             failure.path, failure.error
         );
-        exit.write(AppExit::error());
-    } else if capture.last_progress.elapsed() > TILE_STALL_TIMEOUT {
+    }
+    if capture.last_progress.elapsed() > TILE_STALL_TIMEOUT {
         let pending: Vec<_> = containers.iter().take(6).map(GltfDefinition::src).collect();
         eprintln!(
             "satellite_capture: readiness/readback timeout at tile {}, pending models {pending:?}",
@@ -431,6 +427,10 @@ fn check_deadline_and_assets(
         );
         exit.write(AppExit::error());
     }
+}
+
+fn asset_failed(assets: &AssetServer, id: UntypedAssetId) -> bool {
+    assets.load_state(id).is_failed() || assets.recursive_dependency_load_state(id).is_failed()
 }
 
 fn drive_capture(
@@ -446,10 +446,15 @@ fn drive_capture(
         Option<&SceneLoading>,
         Option<&RendererSceneContext>,
     )>,
-    models: Query<(&GltfDefinition, Option<&GltfHandle>, Has<GltfReady>)>,
+    models: Query<
+        (Option<&GltfHandle>, Has<GltfReady>, Option<&GltfProcessed>),
+        With<GltfDefinition>,
+    >,
     assets: Res<AssetServer>,
     materials: Res<Assets<scene_material::SceneMaterial>>,
     mut exit: EventWriter<AppExit>,
+    mut reported: Local<Unique<String>>,
+    mut clock: ResMut<Time<Virtual>>,
 ) {
     if capture.index == job.tiles.len() {
         exit.write(AppExit::Success);
@@ -504,25 +509,38 @@ fn drive_capture(
     let mut root_count = 0;
     for (id, loading, context) in &roots {
         root_count += 1;
-        if matches!(loading, Some(SceneLoading::Failed))
-            || context.is_some_and(|c| c.broken() || *c.hash != id.0)
-        {
-            eprintln!("satellite_capture: scene {} failed", id.0);
+        if context.is_some_and(|c| *c.hash != id.0) {
+            eprintln!("satellite_capture: scene {} identity mismatch", id.0);
             exit.write(AppExit::error());
             return;
+        }
+        if matches!(loading, Some(SceneLoading::Failed)) || context.is_some_and(|c| c.broken()) {
+            if reported.insert(id.0.clone()) {
+                eprintln!(
+                    "satellite_capture: scene {} failed, keeping available geometry",
+                    id.0
+                );
+            }
+            continue;
         }
         ready &= context
             .is_some_and(|c| c.tick_number == SNAPSHOT_TICK && c.blocked.contains(FROZEN_BLOCK));
     }
     ready &= root_count == job.scenes.len();
-    ready &= models.iter().all(|(_, handle, finished)| {
-        finished && handle.is_some_and(|h| assets.is_loaded_with_dependencies(h.id()))
+    ready &= models.iter().all(|(handle, finished, processed)| {
+        // A missing file has no handle. A failed or empty glTF completes processing
+        // without an instance. Neither can become a visible model by waiting.
+        processed.is_some_and(|model| model.instance_id.is_none())
+            || handle.is_none_or(|h| {
+                asset_failed(&assets, h.id().untyped())
+                    || (finished && assets.is_loaded_with_dependencies(h.id()))
+            })
     });
     if ready {
         for (_, material) in materials.iter() {
             material.base.visit_dependencies(&mut |id| {
                 if assets.get_path(id).is_some() {
-                    ready &= assets.is_loaded_with_dependencies(id);
+                    ready &= assets.is_loaded_with_dependencies(id) || asset_failed(&assets, id);
                 }
             });
         }
@@ -531,6 +549,8 @@ fn drive_capture(
         capture.settled = 0;
         return;
     }
+    // Keep animation poses consistent across all cameras in this batch.
+    clock.pause();
     // Allow scene instantiation, render extraction and asynchronous pipeline creation to reach the camera.
     capture.settled += 1;
     if capture.settled < 12 {
@@ -636,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_model_ends_the_batch_before_the_deadline() {
+    fn a_failed_model_does_not_abort_healthy_neighbors() {
         let mut app = capture_test_app(Instant::now());
         app.world_mut().send_event(AssetLoadFailedEvent::<Gltf> {
             id: default(),
@@ -644,7 +664,7 @@ mod tests {
             error: bevy::asset::AssetLoadError::AssetMetaReadError,
         });
         app.update();
-        assert_eq!(app.should_exit(), Some(AppExit::error()));
+        assert_eq!(app.should_exit(), None);
         assert_eq!(app.world().resource::<Capture>().index, 0);
     }
 

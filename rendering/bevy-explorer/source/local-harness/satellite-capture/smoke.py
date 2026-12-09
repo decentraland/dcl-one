@@ -14,7 +14,7 @@ from time import monotonic
 
 from PIL import Image, ImageChops
 
-from satellite_fixture import fixture
+from satellite_fixture import cid, fixture
 
 
 def run(binary, root, job, name, *, missing=False):
@@ -32,12 +32,10 @@ def run(binary, root, job, name, *, missing=False):
     text = log.read_text(encoding="utf-8", errors="replace")
     for marker in ("pulse: configured", "pulse: session created", "nearby mutes:"):
         assert marker not in text, f"{name} started an online service: {marker}"
+    assert result.returncode == 0, log
+    assert sorted(p.name for p in tiles.rglob("*.jpg")) == ["128,120.jpg", "128,121.jpg"]
     if missing:
-        assert result.returncode and not list(tiles.rglob("*.jpg")), log
-        assert "missing.glb" in text, log
-    else:
-        assert result.returncode == 0, log
-        assert sorted(p.name for p in tiles.rglob("*.jpg")) == ["128,120.jpg", "128,121.jpg"]
+        assert "missing.glb" in text and job["scenes"][0]["entityId"] in text, log
     return tiles / "8"
 
 
@@ -90,7 +88,18 @@ def main():
         repeat = run(binary, root, job("original"), "repeat")
         changed = run(binary, root, job("changed"), "changed")
         pixel_checks(original, repeat, changed)
-        run(binary, root, job("missing"), "missing", missing=True)
+        missing = run(binary, root, job("missing"), "missing", missing=True)
+        # A broken model is absent. Both working primitives still reach the map.
+        pixel_checks(original, missing, changed)
+        mixed = job("changed")
+        broken_id = cid(b"withheld neighbor")
+        mixed["scenes"].append({"entityId": broken_id, "parcels": [[9, 1]]})
+        mixed["occupiedParcels"].append([9, 1])
+        healthy = run(binary, root, mixed, "failed-neighbor")
+        assert f"scene {broken_id} failed" in (root / "failed-neighbor.log").read_text(encoding="utf-8")
+        with Image.open(healthy / "128,121.jpg") as tile:
+            red, green, blue = tile.getpixel((100, 50))
+            assert min(red, green) > blue + 25, "failed neighbor hid the yellow cuboid"
     finally:
         server.shutdown()
         thread.join()

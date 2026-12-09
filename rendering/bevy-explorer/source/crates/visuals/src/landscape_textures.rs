@@ -182,6 +182,13 @@ fn tiling_sampler() -> ImageSampler {
     })
 }
 
+pub(crate) fn all_ready(textures: &LandscapeTextures) -> bool {
+    textures
+        .states
+        .iter()
+        .all(|state| *state == TextureState::Ready)
+}
+
 /// "loaded", "loading", or "failed" when any texture failed, for the debug panel.
 pub(crate) fn load_state(textures: &LandscapeTextures) -> &'static str {
     if textures.states.contains(&TextureState::Failed) {
