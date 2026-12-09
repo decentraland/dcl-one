@@ -2630,3 +2630,344 @@ async fn a_reshape_prices_older_rows_as_a_build_while_the_pages_serve() {
     assert_rebuilds(pool).await;
     db.drop().await;
 }
+
+/// The step that puts the guard on the token_right capture function.
+macro_rules! guard_step {
+    () => {
+        "0134_shop_account_listing_token_right_guard"
+    };
+}
+
+/// The contract of the rights rows the token_right capture tests write: a
+/// registry no listing reads, so only the capture is under test.
+const RIGHTS: &str = "0x00000000000000000000000000000000000001a1";
+
+/// What `sql` captures, run alone in a transaction rolled back: each
+/// capture's (kind, key, who), sorted.
+async fn token_right_captures(pool: &PgPool, sql: &str) -> Vec<(String, String, Option<String>)> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(&mut *tx)
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let mut captured: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT kind, key, who FROM shop.account_listing_capture WHERE txid = txid_current()",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    captured.sort();
+    captured
+}
+
+/// Rights rows 1..=4,100 of RIGHTS, every tenth unowned, written before the
+/// build turns capture on; the rows are built and served.
+async fn seed_rights_and_serve(pool: &PgPool) -> i64 {
+    seed(pool).await;
+    exec(
+        pool,
+        &format!(
+            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             SELECT '{RIGHTS}', g, CASE WHEN g % 10 <> 0 THEN '{OTHER}' END, g, 0
+             FROM generate_series(1, 4100) g"
+        ),
+    )
+    .await;
+    let epoch = build(pool).await.unwrap();
+    activate(pool, epoch).await.unwrap();
+    epoch
+}
+
+/// An update of land_authz.token_right that leaves the four columns the
+/// rows read (its key, owner and updated_block) as they were captures
+/// nothing: one of any other column, alone; the four set to their own
+/// values, on an owned row and on an unowned one (whose owner is NULL on
+/// both sides); the fold's upsert rewriting rows with their values; and a
+/// backfill of every row, past the capture bound, which leaves both networks
+/// clean and the rows served.
+#[tokio::test]
+async fn a_token_right_update_that_keeps_the_read_columns_captures_nothing() {
+    let Some(db) = OwnDb::create("account_token_right_guard").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let epoch = seed_rights_and_serve(pool).await;
+    let row = |set: &str, token: u32| {
+        format!(
+            "UPDATE land_authz.token_right SET {set} WHERE token_address = '{RIGHTS}' AND token_id = {token}"
+        )
+    };
+    for set in [
+        "x = 7",
+        "y = 8",
+        "operator = '0x00000000000000000000000000000000000000c3'",
+        "update_operator = '0x00000000000000000000000000000000000000c4'",
+        "updated_log = 5",
+        "minted_block = 3",
+        "minted_log = 1",
+        "estate_size = 2",
+        "token_address = token_address, token_id = token_id, owner = owner, updated_block = updated_block",
+    ] {
+        for token in [1, 10] {
+            assert_eq!(
+                token_right_captures(pool, &row(set, token)).await,
+                [],
+                "{set} on {token}"
+            );
+        }
+    }
+    let fold = format!(
+        "INSERT INTO land_authz.token_right
+             (token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log,
+              minted_block, minted_log)
+         SELECT token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log,
+                minted_block, minted_log
+         FROM land_authz.token_right WHERE token_address = '{RIGHTS}' AND token_id IN (1, 10)
+         ON CONFLICT (token_address, token_id) DO UPDATE SET
+             owner = EXCLUDED.owner, operator = EXCLUDED.operator, update_operator = EXCLUDED.update_operator,
+             x = EXCLUDED.x, y = EXCLUDED.y, updated_block = EXCLUDED.updated_block,
+             updated_log = EXCLUDED.updated_log, minted_block = EXCLUDED.minted_block,
+             minted_log = EXCLUDED.minted_log"
+    );
+    assert_eq!(token_right_captures(pool, &fold).await, []);
+    // A backfill of all 4,100 rows, unowned ones included, in one
+    // transaction: one capture each would be past the bound.
+    exec(
+        pool,
+        &format!(
+            "UPDATE land_authz.token_right SET minted_block = coalesce(minted_block, 0) + 1
+             WHERE token_address = '{RIGHTS}'"
+        ),
+    )
+    .await;
+    assert_eq!(networks(pool).await, net_state((0, 0), (0, 0)));
+    let overflows: i64 = sqlx::query_scalar(
+        "SELECT sum(overflow_captures)::bigint FROM shop.account_listing_network",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(overflows, 0);
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+    drop(conn);
+    db.drop().await;
+}
+
+/// Each of the four columns the rows read, set to a new value, still
+/// captures as before: an owner change captures the key under both owners
+/// (from none, too), an updated_block change under its owner, and a new key
+/// both keys and both identities; an insert and a delete capture their key
+/// and its identity.
+#[tokio::test]
+async fn each_read_column_of_a_token_right_still_captures() {
+    let Some(db) = OwnDb::create("account_token_right_reads").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_rights_and_serve(pool).await;
+    let key = |contract: &str, token: u32| format!("ethereum:{contract}:{token}");
+    let capture = |kind: &str, key: &str, who: Option<&str>| {
+        (kind.to_owned(), key.to_owned(), who.map(str::to_owned))
+    };
+    let row = |set: &str, token: u32| {
+        format!(
+            "UPDATE land_authz.token_right SET {set} WHERE token_address = '{RIGHTS}' AND token_id = {token}"
+        )
+    };
+    let elsewhere = "0x00000000000000000000000000000000000001a2";
+    let (k1, k2, k10) = (key(RIGHTS, 1), key(RIGHTS, 2), key(RIGHTS, 10));
+    for (sql, want) in [
+        (
+            row(&format!("owner = '{SELLER}'"), 1),
+            vec![capture("token", &k1, Some(OTHER)), capture("token", &k1, Some(SELLER))],
+        ),
+        (
+            row(&format!("owner = '{SELLER}'"), 10),
+            vec![capture("token", &k10, None), capture("token", &k10, Some(SELLER))],
+        ),
+        (row("owner = NULL", 1), vec![capture("token", &k1, None), capture("token", &k1, Some(OTHER))]),
+        (row("updated_block = updated_block + 1", 1), vec![capture("token", &k1, Some(OTHER))]),
+        (
+            row("token_id = 9999", 1),
+            vec![
+                capture("identity", &k1, None),
+                capture("identity", &key(RIGHTS, 9999), None),
+                capture("token", &k1, Some(OTHER)),
+                capture("token", &key(RIGHTS, 9999), Some(OTHER)),
+            ],
+        ),
+        (
+            row(&format!("token_address = '{elsewhere}'"), 1),
+            vec![
+                capture("identity", &k1, None),
+                capture("identity", &key(elsewhere, 1), None),
+                capture("token", &k1, Some(OTHER)),
+                capture("token", &key(elsewhere, 1), Some(OTHER)),
+            ],
+        ),
+        (
+            format!(
+                "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+                 VALUES ('{RIGHTS}', 9999, '{SELLER}', 1, 0)"
+            ),
+            vec![
+                capture("identity", &key(RIGHTS, 9999), None),
+                capture("token", &key(RIGHTS, 9999), Some(SELLER)),
+            ],
+        ),
+        (
+            format!("DELETE FROM land_authz.token_right WHERE token_address = '{RIGHTS}' AND token_id = 2"),
+            vec![capture("identity", &k2, None), capture("token", &k2, Some(OTHER))],
+        ),
+    ] {
+        let mut want = want;
+        want.sort();
+        assert_eq!(token_right_captures(pool, &sql).await, want, "{sql}");
+    }
+    db.drop().await;
+}
+
+/// The guard's columns are the columns of land_authz.token_right the rows
+/// read: the schema names the table only as `tr` in
+/// `account_listing_identities` and in its two install rows (the capture and
+/// the truncate guard), and the `tr.` columns read there are exactly the four
+/// the guard compares.
+#[test]
+fn the_token_right_guard_compares_every_column_the_rows_read() {
+    const SCHEMA: &str = include_str!("../../../../../schemas/35_shop_account_listing.sql");
+    let function = |name: &str| {
+        let start = SCHEMA
+            .find(&format!("CREATE FUNCTION {name}("))
+            .unwrap_or_else(|| panic!("the schema creates {name}"));
+        let len = SCHEMA[start..].find("\n$$;").expect("the function ends");
+        (start, &SCHEMA[start..start + len])
+    };
+    let (at, identities) = function("shop.account_listing_identities");
+    let table = "land_authz.token_right";
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    // Each install row names the table as its relation and in its trigger's
+    // DDL; account_listing_identities reads it twice, as `tr`.
+    let (mut rows, mut triggers, mut reads) = (0, 0, 0);
+    for (i, _) in SCHEMA.match_indices(table) {
+        let after = &SCHEMA[i + table.len()..];
+        let as_tr = after
+            .strip_prefix(" tr")
+            .is_some_and(|rest| !rest.starts_with(word));
+        if SCHEMA[..i].ends_with("('") && after.starts_with("', '") {
+            rows += 1;
+        } else if SCHEMA[..i].ends_with(" ON ") && after.starts_with(" FOR EACH ") {
+            triggers += 1;
+        } else if (at..at + identities.len()).contains(&i) && as_tr {
+            reads += 1;
+        } else {
+            panic!(
+                "{table} named outside its install rows and account_listing_identities' `tr`: {}",
+                &SCHEMA[i.saturating_sub(80)..i + table.len()]
+            );
+        }
+    }
+    assert_eq!(
+        (rows, triggers, reads),
+        (2, 2, 2),
+        "a new reference to {table}: check the columns the guard compares"
+    );
+    let read: std::collections::BTreeSet<&str> = identities
+        .match_indices("tr.")
+        .filter(|(i, _)| !identities[..*i].ends_with(word))
+        .map(|(i, _)| {
+            let rest = &identities[i + 3..];
+            &rest[..rest.find(|c: char| !word(c)).unwrap_or(rest.len())]
+        })
+        .collect();
+    assert!(!read.contains(""), "a `tr.*` read takes every column");
+    let (_, capture) = function("shop.account_listing_capture_token_right");
+    let compared = capture
+        .split_once("IF (NEW.")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .map(|(list, _)| format!("NEW.{list}"))
+        .expect("the guard compares NEW's columns");
+    let guard: std::collections::BTreeSet<&str> = compared
+        .split(", ")
+        .map(|c| c.trim_start_matches("NEW."))
+        .collect();
+    assert_eq!(read, guard);
+    assert!(
+        capture.contains(&format!(
+            "IS NOT DISTINCT FROM ({})",
+            compared.replace("NEW.", "OLD.")
+        )),
+        "the guard compares OLD's same columns, NULL as a value"
+    );
+}
+
+/// The guard's step replaces the capture function with exactly the
+/// definition a fresh database is bootstrapped with: its language,
+/// volatility, security, settings and body.
+#[test]
+fn the_token_right_guard_step_carries_the_bootstrap_definition() {
+    const SCHEMA: &str = include_str!("../../../../../schemas/35_shop_account_listing.sql");
+    const STEP: &str = include_str!(concat!(
+        "../../../../../schemas/migrations/",
+        guard_step!(),
+        ".sql"
+    ));
+    let head = "CREATE FUNCTION shop.account_listing_capture_token_right()";
+    let start = SCHEMA.find(head).expect("the bootstrap creates it");
+    let len = SCHEMA[start..].find("\n$$;").expect("it ends") + "\n$$;".len();
+    let definition = &SCHEMA[start + "CREATE FUNCTION ".len()..start + len];
+    assert!(
+        STEP.contains(&format!("CREATE OR REPLACE FUNCTION {definition}\n")),
+        "{} must replace the function with the bootstrap's definition exactly:\n\n{definition}\n",
+        guard_step!()
+    );
+    assert_eq!(STEP.matches("CREATE OR REPLACE FUNCTION").count(), 1);
+    assert!(
+        !STEP.contains("CREATE FUNCTION "),
+        "{} creates nothing",
+        guard_step!()
+    );
+}
+
+/// A database migrated from the capture function without its guard, the
+/// guard's step unrecorded, ends with the definition a fresh one has, as
+/// PostgreSQL prints it whole (language, volatility, security, settings and
+/// body).
+#[tokio::test]
+async fn the_token_right_guard_step_brings_a_migrated_database_to_the_bootstrap() {
+    let Some(db) = OwnDb::create("account_token_right_step").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let definition = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT pg_get_functiondef('shop.account_listing_capture_token_right()'::regprocedure)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let fresh = definition().await;
+    let guard = fresh
+        .find("    -- The rows read only")
+        .expect("the guard's comment");
+    let after = fresh
+        .find("    IF shop.account_listing_overflowed('ethereum')")
+        .expect("the body after the guard");
+    let older = format!("{}{}", &fresh[..guard], &fresh[after..]);
+    exec(pool, &older).await;
+    sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
+        .bind(guard_step!())
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_ne!(definition().await, fresh);
+    let done =
+        crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+    assert_eq!(done.steps, [guard_step!()]);
+    assert_eq!(definition().await, fresh);
+    db.drop().await;
+}

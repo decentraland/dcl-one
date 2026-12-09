@@ -1828,4 +1828,5 @@ const MAIN_STEP_LOCKS: &str = r#"
 0130 shop.campaigns ACCESS EXCLUSIVE
 0130 -
 0133 index ops.blob_handoff_pins_expires_at_idx
+0134 -
 "#;

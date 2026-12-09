@@ -141,6 +141,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0129_content_deleter_queue_any_status",
             "0130_shop_campaign_content",
             "0133_blob_handoff_pins_expiry_index",
+            "0134_shop_account_listing_token_right_guard",
         ])
         .collect()
 }
