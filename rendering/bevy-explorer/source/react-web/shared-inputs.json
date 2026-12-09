@@ -8567,6 +8567,18 @@
           "kind": "regular"
         },
         {
+          "name": "BlogSearchResult.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "BlogSearchResult.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "BlogSearchResult.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "BlogShare.module.css",
           "kind": "regular"
         },
@@ -8588,6 +8600,14 @@
         },
         {
           "name": "NOTICE",
+          "kind": "regular"
+        },
+        {
+          "name": "blogHighlight.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "blogHighlight.ts",
           "kind": "regular"
         },
         {
@@ -9941,10 +9961,6 @@
           "kind": "directory"
         },
         {
-          "name": "ResultsBlogEntry",
-          "kind": "directory"
-        },
-        {
           "name": "ScrollThumb",
           "kind": "directory"
         },
@@ -10014,6 +10030,10 @@
         },
         {
           "name": "Toast",
+          "kind": "directory"
+        },
+        {
+          "name": "ToggleIconTextButton",
           "kind": "directory"
         },
         {
@@ -10250,6 +10270,10 @@
         },
         {
           "name": "Button.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "buttonSize.module.css",
           "kind": "regular"
         }
       ]
@@ -11764,31 +11788,6 @@
       ]
     },
     {
-      "path": "library/ui/components/ResultsBlogEntry",
-      "entries": [
-        {
-          "name": "ResultsBlogEntry.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ResultsBlogEntry.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ResultsBlogEntry.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "ResultsBlogEntry.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "highlight.ts",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
       "path": "library/ui/components/ScrollThumb",
       "entries": [
         {
@@ -12170,6 +12169,27 @@
         },
         {
           "name": "Toast.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ToggleIconTextButton",
+      "entries": [
+        {
+          "name": "ToggleIconTextButton.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ToggleIconTextButton.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ToggleIconTextButton.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ToggleIconTextButton.tsx",
           "kind": "regular"
         }
       ]
@@ -19760,11 +19780,19 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.module.css",
-      "sha256": "5cfe287860df343f3c47704c2d24c17dc49e0a0525840bcd312c6cc7a3692fcd"
+      "sha256": "55ae6efbdf00c736144f986cfa6191bde4a47a30fee439f986ac26d7815a1ef7"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "sha256": "2a339fa514485e55e23a368379d2f692a767ae08beb71bae6854dd876c37da5c"
+      "sha256": "558bc563f4261706d6079d00d88a3c1b2667ba787024395df589491f2e6f894d"
+    },
+    {
+      "path": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "sha256": "b2ea5d732403e368a4e390b3753d864443ffbe8eeb49d14be4518bdae4b587c2"
+    },
+    {
+      "path": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "sha256": "31d358f1816ab607e6cd2d7ef64087d4a50bb89bf76200f5966b20585962b032"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogShare.module.css",
@@ -19787,12 +19815,16 @@
       "sha256": "2ce2d2ae078840eab41eb2e22659c75cd31d782a1558e2c85ec0d6332807b25f"
     },
     {
+      "path": "library/ui/apps/sites/blog/blogHighlight.ts",
+      "sha256": "568e6432fb2edbe2821f728e433256f4e13c0089298807ed1600b8511e53d268"
+    },
+    {
       "path": "library/ui/apps/sites/blog/blogLinks.ts",
       "sha256": "2c907c64e86e450ec030edb7306f543780279e0066129dab7b7946d4d2228a66"
     },
     {
       "path": "library/ui/apps/sites/blog/blogModel.ts",
-      "sha256": "c228bd954cffc745c0d6006fd1bad89515c582380774a4ca05fda4460727ebda"
+      "sha256": "758244fa82d530a41c6cb578e7cced71d8573dfae75930bd14c5b1301ef5f03b"
     },
     {
       "path": "library/ui/apps/sites/blog/index.ts",
@@ -20680,7 +20712,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "e5fe325f8e36ffbebb572af6d22d0dfc91f0c2a67cc3bc10fa9c20271b0af9bc"
+      "sha256": "3545ab62caa4b307fe4fb1bb47b266b3afefe530f61fe2e0337dacd70b65d010"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -20689,6 +20721,10 @@
     {
       "path": "library/ui/components/Button/Button.tsx",
       "sha256": "59dd5a3a5105e124a3a2331502592681163fb876d70837c5f5a46a6aa6bc5b1f"
+    },
+    {
+      "path": "library/ui/components/Button/buttonSize.module.css",
+      "sha256": "769e6e87f892e280c11035be16f63f03586f2a00840d7be93ff7a9b0a760b71f"
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
@@ -21307,18 +21343,6 @@
       "sha256": "635d72b7cfae751c0464cf9aa958dfbd7ea3a8c47adacdbff9613316be0a4c48"
     },
     {
-      "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "sha256": "0d954112a1991f240e20d16f5f27608c6f2184c474f76fcd79830df68ca012b0"
-    },
-    {
-      "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "sha256": "0caa41eaa29131d00e88effb67390898722ab2f470123f5f13b81b2a284f44d8"
-    },
-    {
-      "path": "library/ui/components/ResultsBlogEntry/highlight.ts",
-      "sha256": "52aa82a8cd99de6b0ed40da06352801ce74e02ff878cc093412fafa5e3bb840c"
-    },
-    {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "sha256": "2fc414a05d7006a5f09e46870ab4784496bd9ef21a5dc1b4ba69d4c8a43735b0"
     },
@@ -21473,6 +21497,14 @@
     {
       "path": "library/ui/components/Toast/Toast.tsx",
       "sha256": "2140100ff139026cd3473c84f74b897ec570db07c0ded700d66f491a3fcbfa3e"
+    },
+    {
+      "path": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "sha256": "18fbce28f36d2ebc5bc7365ee6e4ccbd57f2537c9c70549128f8da3a33d911e5"
+    },
+    {
+      "path": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "sha256": "52106a7de1d1c644e2fb086db03c44d3bb223105cdc405f27c09407a1c074352"
     },
     {
       "path": "library/ui/components/Tooltip/ModalPortalContext.ts",
@@ -21640,7 +21672,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "99f11e19a79e5040fe3f71d457f32cf86ef230f31247b5160494242e0714e4e3"
+      "sha256": "1ad13b534f5f0d8812360708c55be81447d2a50610d8fbc49741d67676c5d3dd"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -68456,6 +68488,21 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
       "to": "library/ui/apps/sites/blog/blogModel.ts",
       "kind": "native:runtime"
     },
@@ -68471,32 +68518,62 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
       "kind": "native:runtime"
     },
     {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
       "kind": "production:runtime"
     },
     {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
       "kind": "test:runtime"
     },
     {
@@ -77365,6 +77442,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/Button/Button.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/Button/Button.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/Button/Button.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/components/Button/Button.tsx",
       "to": "library/ui/components/Button/Button.module.css",
       "kind": "native:runtime"
@@ -80635,66 +80727,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/text-styles.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/text-styles.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/text-styles.ts",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "kind": "native:runtime"
@@ -81307,6 +81339,36 @@
     {
       "from": "library/ui/components/Toast/Toast.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
       "kind": "test:runtime"
     },
     {
@@ -83111,21 +83173,6 @@
     },
     {
       "from": "library/ui/index.ts",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
       "kind": "native:runtime"
     },
@@ -83392,6 +83439,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Toast/Toast.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
       "kind": "test:runtime"
     },
     {
@@ -88421,6 +88483,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/blog/BlogShare.tsx",
       "kind": "type"
     },
@@ -88432,6 +88499,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/blog/BlogTabsMenu.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
       "kind": "type"
     },
     {
@@ -89456,16 +89528,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
       "kind": "type"
     },
@@ -89567,6 +89629,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Toast/Toast.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
       "kind": "type"
     },
     {
