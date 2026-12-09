@@ -148,6 +148,10 @@ describe("Scene View", () => {
     const frame = screen.getByTestId("land-scene");
     expect(frame).toHaveAttribute("src", SCENE);
     expect(frame).toHaveAttribute("title", "Corner Lot in Decentraland");
+    // the same origin would hand the frame, and /play's own frame in it, the microphone and the clipboard's
+    // contents unless denied by name; writing to the clipboard (copying a link) stays
+    const allow = frame.getAttribute("allow")!.split(";").map((part) => part.trim());
+    expect(allow).toEqual(expect.arrayContaining(["microphone 'none'", "clipboard-read 'none'", "clipboard-write", "fullscreen"]));
     expect(scene).toHaveAttribute("aria-checked", "true");
     expect(map).toHaveAttribute("aria-checked", "false");
     expect(screen.queryByTestId("land-atlas")).toBeNull();

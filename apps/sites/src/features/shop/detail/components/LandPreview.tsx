@@ -96,12 +96,13 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
       <div className="shop-landpdp__view">
       {scene ? (
         // fewer permissions than /play gives its own frame: with no HUD (hud=0) there is no voice chat to
-        // use the microphone, nor a chat box to paste into
+        // use the microphone, nor a chat box to paste into. Denied by name: a same-origin frame would
+        // otherwise get both by default, and pass them on to /play's own frame
         <iframe
           className="shop-landpdp__map shop-landpdp__scene"
           title={`${name} in Decentraland`}
           src={sceneHref}
-          allow="fullscreen; autoplay; clipboard-write; gamepad"
+          allow="fullscreen; autoplay; clipboard-write; gamepad; microphone 'none'; clipboard-read 'none'"
           data-testid="land-scene"
         />
       ) : tiles ? (

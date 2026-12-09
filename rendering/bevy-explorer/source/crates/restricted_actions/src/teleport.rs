@@ -47,7 +47,9 @@ fn spawn_point_name_too_long() -> String {
 }
 
 /// On the player: the last landing of theirs that looked for a spawn point by name, and whether
-/// its scene had one of that name. The debug panel's Teleport section shows it.
+/// it landed there: false when its scene had none of that name, and when a run held to its parcels
+/// (`--bounds`) gave the spawn point way because the avatar would stand in a wall there. The debug
+/// panel's Teleport section shows it.
 #[derive(Component, Debug, PartialEq)]
 pub(crate) struct LastNamedLanding {
     name: String,
