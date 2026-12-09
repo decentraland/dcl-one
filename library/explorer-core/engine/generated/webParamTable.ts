@@ -279,6 +279,12 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "The landing page's Segment anonymous id, stamped on every analytics event so the warehouse joins this session to the web visit it came from"
   },
   {
+    "name": "referrer",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "Inviter wallet (`0x` + 40 hex digits; anything else is ignored) from the launcher or web URL"
+  },
+  {
     "name": "ff",
     "kind": "string",
     "delivery": "launch",

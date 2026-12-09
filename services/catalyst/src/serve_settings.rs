@@ -168,7 +168,7 @@ pub(super) fn builder_settings(config: &Config) -> anyhow::Result<builder::Setti
     builder::Settings::parse(builder::RawSettings {
         eth_network: Some(config.node.eth_network.clone()),
         writes_enabled: config.create.create_writes_enabled,
-        polygon_rpc_url: config.create.builder_polygon_rpc_url.clone(),
+        polygon_rpc_url: Config::non_empty(&config.economy.rpc_endpoint_polygon),
         admin_addresses: config.create.builder_admin_addresses.clone(),
         admin_token: config.create.catalyrst_builder_admin_token.clone(),
         newsletter_service_url: config.create.newsletter_service_url.clone(),
