@@ -79,13 +79,28 @@
     padding: var(--dcl-space-4) var(--dcl-space-16) var(--dcl-space-4) 18px;
   }
 
-  /* Desktop uses the 135px square in the small design. */
+  /* The design's 135px square. In a narrow card it gives way to the actions row, but stays a square:
+     never narrower than tall, so a cover is never cropped to a portrait. */
   .small .media {
+    flex: 0 1 135px;
     align-self: center;
-    width: 135px;
-    height: 135px;
+    box-sizing: border-box;
+    width: auto;
+    min-width: 0;
+    height: auto;
+    aspect-ratio: 1;
     border-radius: var(--dcl-radius-lg);
     background: var(--dcl-neutrals-gray);
+  }
+
+  /* The actions row sets the text block's narrowest width, so the row never wraps (share stays beside
+     JUMP IN); the title, host and time take what is left and end in an ellipsis. */
+  .small .body {
+    min-width: auto;
+  }
+
+  .small .body > :not(.showOnHover) {
+    contain: inline-size;
   }
 
   .smallTitle {
@@ -154,7 +169,7 @@
   .small .actions {
     position: relative;
     z-index: 1;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: var(--dcl-space-8);
     width: fit-content;
     max-width: 100%;
@@ -448,7 +463,10 @@
   .small .badges {
     /* the design's 10px inset, no spacing token */
     top: 10px;
+    right: 10px;
     left: 10px;
+    /* A cover that gave way keeps the count, under LIVE. */
+    flex-wrap: wrap;
   }
 
   .small .live {
@@ -684,20 +702,23 @@
       display: none;
     }
 
+    /* From a 340px card down to 320px the text insets close from the design's 18px and 16px to 12px,
+       so a phone's card keeps its full-height cover beside JUMP IN and share. */
     .small .body {
       padding-block: var(--dcl-space-12);
-    }
-
-    .small .media {
-      align-self: stretch;
-      /* Reserve a row for three tap targets, their gaps and the text insets. */
-      width: clamp(80px, calc(100% - 190px), 135px);
-      height: auto;
+      padding-inline: clamp(var(--dcl-space-12), 30% - 84px, 18px)
+        clamp(var(--dcl-space-12), 20% - 52px, var(--dcl-space-16));
     }
 
     .small .actions :is(button, a) {
       min-height: 44px;
       min-width: 44px;
+    }
+
+    /* The time tag sits on its line's top, so the line keeps no descender room under it: the open card's
+       text is 133px, the card keeps its 135px and its cover stays a full-height square. */
+    .smallTime {
+      vertical-align: top;
     }
 
     /* Without hover the actions row is always open, so the text block keeps the design's open height,

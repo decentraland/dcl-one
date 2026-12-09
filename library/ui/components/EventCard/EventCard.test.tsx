@@ -685,7 +685,9 @@ describe('EventCard motion', () => {
       expect(blockOf(css, '.action')).toMatch(/width: 44px;\s*height: 44px/)
       expect(blockOf(css, '.day .action')).toMatch(/width: 48px;\s*height: 48px/)
       expect(blockOf(css, '.small .action')).not.toMatch(/width|height/)
-      expect(blockOf(css, '.small .media')).toMatch(/width: 135px;\s*height: 135px/)
+      // At most the design's 135px, and a square however far it gives way.
+      expect(blockOf(css, '.small .media')).toContain('flex: 0 1 135px')
+      expect(blockOf(css, '.small .media')).toContain('aspect-ratio: 1')
       // The folding rows and the yielding cover exist only for a device that hovers.
       expect(blockOf(css, '.small .body')).not.toMatch(/grid-template-rows/)
       const outsideHover = css

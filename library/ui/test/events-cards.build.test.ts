@@ -529,7 +529,7 @@ describe('when Events cards reveal their controls', () => {
             list: Boolean(card.closest('[data-calendar]')),
             live,
             coverFirst: cover.left === box.left && text.left >= cover.right,
-            // The design's 18px from the cover to the title, the small card's leading inset mirrored.
+            // The small card's leading inset mirrored: the design's 18px, closing to 12px in a card under 340px.
             gap: Math.round(card.querySelector('h3').getBoundingClientRect().left - cover.right),
             coverLast: cover.right === box.right && text.right <= cover.left,
             bar: live ? (parseFloat(bar.left) === 0 ? 'start' : parseFloat(bar.left) === box.width - 5 ? 'end' : bar.left) : null
@@ -540,7 +540,9 @@ describe('when Events cards reveal their controls', () => {
         expect(list.length).toBeGreaterThan(1)
         expect(others.length).toBeGreaterThan(1)
         for (const card of list) {
-          expect(card).toMatchObject({ coverFirst: true, coverLast: false, gap: 18 })
+          expect(card).toMatchObject({ coverFirst: true, coverLast: false })
+          expect(card.gap).toBeGreaterThanOrEqual(12)
+          expect(card.gap).toBeLessThanOrEqual(18)
           if (card.live) expect(card.bar).toBe('end')
         }
         for (const card of others) {
@@ -548,6 +550,101 @@ describe('when Events cards reveal their controls', () => {
           if (card.live) expect(card.bar).toBe('start')
         }
         expect(list.some((card) => card.live) && others.some((card) => card.live)).toBe(true)
+      })
+
+      // A small card's layout at a width: the cover's box, and the actions' rows.
+      const smallLayout = (selector: string) =>
+        evaluate<{
+          cover: { width: number; height: number }
+          card: number
+          rows: number[]
+          inside: boolean
+        }>(`(() => {
+          const card = document.querySelector(${JSON.stringify(selector)})
+          const box = card.getBoundingClientRect()
+          const cover = card.querySelector('[class*="_media_"]').getBoundingClientRect()
+          const actions = [...card.querySelectorAll('[class*="showOnHover"] :is(a, button)')].map((el) => el.getBoundingClientRect())
+          return {
+            cover: { width: Math.round(cover.width * 10) / 10, height: Math.round(cover.height * 10) / 10 },
+            card: Math.round(box.height),
+            rows: [...new Set(actions.map((action) => Math.round(action.top)))],
+            inside: actions.every((action) => action.left >= box.left && action.right <= box.right + 0.5)
+          }
+        })()`)
+      // A 390px touch screen, freshly loaded, so each case stands alone.
+      const phone = async () => {
+        await session.send('Emulation.setDeviceMetricsOverride', {
+          width: 390,
+          height: 900,
+          deviceScaleFactor: 1,
+          mobile: true
+        })
+        await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+        await session.navigate(server.resolvedUrls!.local[0]!)
+        await evaluate(
+          `(async () => { for (let i = 0; i < 100 && !document.querySelector('[data-live-small] article'); i++) await new Promise(resolve => setTimeout(resolve, 25)) })()`
+        )
+      }
+      const LONG =
+        'A deliberately very long live event title that must end in an ellipsis beside the cover'
+
+      it.each([288, 300, 320, 340])(
+        'should keep a live card at %ipx with a square or wider cover and share beside JUMP IN',
+        async (width) => {
+          await phone()
+          await evaluate(`(() => {
+            const host = document.querySelector('[data-live-small]')
+            host.style.width = '${width}px'
+            host.querySelector('h3 a').textContent = ${JSON.stringify(LONG)}
+          })()`)
+          const layout = await smallLayout('[data-live-small] article')
+          expect(layout.cover.width).toBeGreaterThanOrEqual(layout.cover.height)
+          expect(layout.cover.height).toBeLessThanOrEqual(layout.card)
+          expect(layout.rows).toHaveLength(1)
+          expect(layout.inside).toBe(true)
+        }
+      )
+
+      it.each([288, 300, 320, 340])(
+        'should keep an upcoming card at %ipx with a square or wider cover and its three actions on one row',
+        async (width) => {
+          await phone()
+          await evaluate(`(() => {
+            const host = document.querySelector('[data-live-small]')
+            host.style.width = ''
+            const card = document.querySelector('${UPCOMING}')
+            card.parentElement.style.width = '${width}px'
+            card.parentElement.style.flex = 'none'
+            card.querySelector('h3 a').textContent = ${JSON.stringify(LONG)}
+          })()`)
+          const layout = await smallLayout(UPCOMING)
+          expect(layout.cover.width).toBeGreaterThanOrEqual(layout.cover.height)
+          expect(layout.rows).toHaveLength(1)
+          expect(layout.inside).toBe(true)
+        }
+      )
+
+      it('should keep every phone list card on a 320px screen square-covered with one row of actions', async () => {
+        await session.send('Emulation.setDeviceMetricsOverride', {
+          width: 320,
+          height: 900,
+          deviceScaleFactor: 1,
+          mobile: true
+        })
+        await session.navigate(server.resolvedUrls!.local[0]!)
+        await evaluate(
+          `(async () => { for (let i = 0; i < 100 && !document.querySelector('[data-calendar] article'); i++) await new Promise(resolve => setTimeout(resolve, 25)) })()`
+        )
+        const count = await evaluate<number>(
+          `document.querySelectorAll('[data-calendar] article').length`
+        )
+        expect(count).toBeGreaterThan(1)
+        for (let index = 1; index <= count; index++) {
+          const layout = await smallLayout(`[data-calendar] li:nth-child(${index}) article`)
+          expect(layout.cover.width).toBeGreaterThanOrEqual(layout.cover.height)
+          expect(layout.rows).toHaveLength(1)
+          expect(layout.inside).toBe(true)
+        }
       })
     })
   })
@@ -840,7 +937,8 @@ describe('when Events cards reveal their controls', () => {
       const buttons = [...card.querySelectorAll('button, a[aria-label]')].map(el => el.getBoundingClientRect())
       const bottom = Math.max(...buttons.map(b => b.bottom))
       return {
-        flush: media.top === r.top && media.right === r.right && media.bottom === r.bottom,
+        // At its edge and never narrower than tall: full height when the card has room, else a smaller square.
+        flush: media.right === r.right && media.width >= media.height - 0.5 && media.height <= r.height,
         centered: Math.abs((heading.top-r.top)-(r.bottom-bottom)) < 2 && heading.top-r.top >= 11,
         inside: buttons.every(b => b.left >= r.left && b.right <= media.left+1 && b.bottom <= r.bottom),
         hiddenHost: !card.querySelector('[class*="smallBy"]').getBoundingClientRect().height,
