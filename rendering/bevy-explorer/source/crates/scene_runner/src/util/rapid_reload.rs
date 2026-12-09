@@ -3,7 +3,7 @@ use bevy_console::ConsoleCommand;
 use common::structs::{CurrentRealm, NoRenderApp, PreviewMode};
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 
-use super::{reload_hash, LiveScenes, ParcelReloadTarget};
+use super::{LiveScenes, ParcelReloadTarget};
 
 const MIN_INTERVAL: f64 = 0.1;
 const MAX_INTERVAL: f64 = 60.0;
@@ -129,7 +129,8 @@ impl Target {
     }
 }
 
-/// Inspect or configure preview-only reload cycling for one ordinary parcel scene.
+/// Inspect or configure preview-only reload cycling for one ordinary parcel scene. A cycle
+/// restarts the scene without holding the player, so each load takes the sliced spawn path.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/rapid_scene_reload")]
 struct RapidReloadCommand {
@@ -212,7 +213,6 @@ fn command(
 
 fn tick(
     mut state: ResMut<RapidReload>,
-    mut commands: Commands,
     mut live: ResMut<LiveScenes>,
     targets: ParcelReloadTarget,
     realm: Res<CurrentRealm>,
@@ -242,7 +242,7 @@ fn tick(
     };
     match step {
         Step::Reload => {
-            if reload_hash(&mut live, &targets, &mut commands, &target.hash).is_some() {
+            if live.scenes.remove(&target.hash).is_some() {
                 state.cycles += 1;
                 state.status = "Waiting for scene to restart";
             } else {
@@ -266,7 +266,92 @@ fn tick(
 
 #[cfg(test)]
 mod tests {
+    use bevy::{ecs::system::RunSystemOnce, platform::collections::HashSet};
+    use common::structs::{OutOfWorld, PrimaryUser};
+    use dcl_types::{SceneId, SceneWake};
+
     use super::*;
+    use crate::{
+        initialize_scene::{PointerResult, ScenePointers},
+        renderer_context::{RendererSceneContext, SceneState},
+        SceneThreadHandle,
+    };
+
+    #[test]
+    fn a_rapid_reload_cycle_restarts_the_scene_and_leaves_the_player_in_the_world() {
+        let mut world = World::new();
+        let mut pointers = ScenePointers::default();
+        pointers.set_realm(IVec2::splat(-1), IVec2::splat(1));
+        pointers.insert(
+            IVec2::ZERO,
+            PointerResult::Exists {
+                hash: "scene".into(),
+                urn: None,
+            },
+        );
+        let mut context = RendererSceneContext::new(
+            SceneId::DUMMY,
+            "scene".into(),
+            String::new(),
+            false,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            HashSet::from_iter([IVec2::ZERO]),
+            vec![],
+            Default::default(),
+            vec![],
+            Entity::PLACEHOLDER,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        context.state = SceneState::Live {
+            handle: SceneThreadHandle {
+                sender: tokio::sync::mpsc::unbounded_channel().0,
+                kill_guard: None,
+                wake: SceneWake::default(),
+            },
+            in_flight: false,
+        };
+        let scene = world.spawn(context).id();
+        let mut live = LiveScenes::default();
+        live.scenes.insert("scene".into(), scene);
+        world.insert_resource(pointers);
+        world.insert_resource(live);
+        world.insert_resource(CurrentRealm {
+            about_url: "realm".into(),
+            connected: true,
+            ..Default::default()
+        });
+        world.insert_resource(PreviewMode {
+            is_preview: true,
+            ..Default::default()
+        });
+        world.init_resource::<Time<Real>>();
+        world.insert_resource(RapidReload {
+            target: Some(Target {
+                next: 0.0,
+                ..target()
+            }),
+            ..Default::default()
+        });
+        let player = world
+            .spawn((
+                PrimaryUser::default(),
+                GlobalTransform::from_xyz(8.0, 0.0, -8.0),
+            ))
+            .id();
+
+        world.run_system_once(tick).unwrap();
+
+        assert_eq!(world.resource::<RapidReload>().cycles, 1);
+        assert!(!world.resource::<LiveScenes>().scenes.contains_key("scene"));
+        assert!(!world.entity(player).contains::<OutOfWorld>());
+    }
+
     fn target() -> Target {
         Target {
             hash: "scene".into(),
