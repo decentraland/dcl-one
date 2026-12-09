@@ -119,13 +119,16 @@ time = lambda row: row[3]
 socket = lambda row: re.search("/sockets_[^/]*$", row[2]) is not None
 group = lambda row: row[4]
 order = lambda shard: sorted(shard, key=lambda row: (time(row) is not None, -(time(row) or 0)))
-SLOTS = 4  # binaries at once on the 4-core Linux runners, which bound the job
+SLOTS = 2  # effective concurrent slots on 4-core runners (each binary runs 4 test threads + shared Postgres)
 def cost(shard):
     slots = [0] * SLOTS
+    work = 0
     for row in order(shard):
         if not socket(row):
-            heapq.heappush(slots, heapq.heappop(slots) + (time(row) or 0))
-    return max(slots) + sum(time(row) or 0 for row in shard if socket(row))
+            duration = time(row) or 0
+            work += duration
+            heapq.heappush(slots, heapq.heappop(slots) + duration)
+    return (max(slots) + sum(time(row) or 0 for row in shard if socket(row)), work)
 missing = sorted({row[0] for row in rows if time(row) is None})
 if missing:
     print("catalyst-test: no recorded time, cut round-robin (refresh tooling/catalyst-test-durations.tsv): "

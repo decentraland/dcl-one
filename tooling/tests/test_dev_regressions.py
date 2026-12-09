@@ -923,10 +923,11 @@ class InventoryTests(unittest.TestCase):
                         for source, kind, path in rows if path.rsplit("/", 1)[1] in seconds)
         shards = [cut_shard(rows, f"{index}/2", table)[1] for index in (1, 2)]
         names = [[path.rsplit("/", 1)[1] for path in shard] for shard in shards]
-        # Greedy longest first: 4 at once, then the socket binaries; one of each group per shard.
+        # Greedy longest first: 2 effective slots (4-core runner running 4-thread binaries against shared Postgres),
+        # then the socket binaries; one of each group per shard.
         # The binary without a time keeps its byte-order place (7th of 11: shard 1 of 2) and runs first.
-        self.assertEqual(names, [["new", "node_1", "b", "c", "d", "sockets_1", "e", "f"],
-                                 ["a", "node_2", "sockets_2"]])
+        self.assertEqual(names, [["new", "node_1", "b", "c", "sockets_1", "f"],
+                                 ["a", "node_2", "d", "sockets_2", "e"]])
         self.assertEqual(sorted(sum(names, [])), sorted(path.rsplit("/", 1)[1] for _, _, path in rows))
 
     def test_sliced_binary_spreads_all_slices_across_shards_and_stays_unsliced_on_single_shard(self):
