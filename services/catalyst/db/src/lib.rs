@@ -1,5 +1,7 @@
 pub mod read_scope;
 pub mod schema_migrate;
+#[cfg(test)]
+mod test_logs;
 
 use parking_lot::Mutex;
 use std::collections::HashMap;

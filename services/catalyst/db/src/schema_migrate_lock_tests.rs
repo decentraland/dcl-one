@@ -3,7 +3,6 @@
 //! on sleeps, before they start the sessions they time.
 
 use super::*;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A database with the full layout and the tables `ul.a`, `ul.b`, `ul.x`
@@ -355,26 +354,6 @@ async fn a_table_absent_at_the_start_stays_out_of_the_set() {
     db.drop().await;
 }
 
-#[derive(Clone, Default)]
-struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Captured {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
-}
-
 /// A failed attempt on an ACCESS EXCLUSIVE table names its readers:
 /// the warning lists the reader's pid, its AccessShareLock and its kind.
 #[tokio::test(flavor = "current_thread")]
@@ -383,14 +362,7 @@ async fn a_failed_attempt_names_the_readers_of_the_table() {
         return;
     };
     let pool = db.pool.clone();
-    let logs = Captured::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
-        .finish();
-    let _capture = tracing::subscriber::set_default(subscriber);
+    let (logs, _capture) = crate::test_logs::capture();
     let (holder, holder_pid) = holding(&pool, "SELECT count(*) FROM ul.a").await;
     let run = spawn_migrate(
         &pool,
@@ -400,13 +372,17 @@ async fn a_failed_attempt_names_the_readers_of_the_table() {
         )]),
     );
     let failed = "the up-front table lock wasn't granted";
-    tokio::time::timeout(Duration::from_secs(30), async {
+    let logged = tokio::time::timeout(Duration::from_secs(30), async {
         while !logs.text().contains(failed) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
-    .await
-    .expect("a failed attempt is logged");
+    .await;
+    if logged.is_err() {
+        // Whether the run had stopped before an attempt, or attempted unseen.
+        let run = tokio::time::timeout(Duration::from_secs(5), run).await;
+        panic!("no failed attempt was logged; the run: {run:?}");
+    }
     holder.commit().await.unwrap();
     run.await.unwrap().unwrap();
     let text = logs.text();
