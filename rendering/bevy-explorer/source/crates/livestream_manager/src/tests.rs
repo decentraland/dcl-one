@@ -1609,7 +1609,7 @@ fn test_audios_on_transmission_kind_change() {
             .contains::<ActiveAudioTransmitter>());
     }
 
-    // From Cast to Off
+    // The Cast loses its only video: its audio stays on
     app.world_mut().entity_mut(video_cast).despawn();
 
     app.update();
@@ -1617,7 +1617,7 @@ fn test_audios_on_transmission_kind_change() {
     app.update();
 
     for cast in &audio_casts {
-        assert!(!app
+        assert!(app
             .world()
             .entity(*cast)
             .contains::<ActiveAudioTransmitter>());
@@ -1629,7 +1629,7 @@ fn test_audios_on_transmission_kind_change() {
             .contains::<ActiveAudioTransmitter>());
     }
 
-    // From Off to Stream
+    // From a Cast with audio only to Stream
     let stream = app.world_mut().spawn(TransmitterKind::Stream).id();
 
     app.update();
@@ -1689,7 +1689,7 @@ fn test_audios_on_transmission_kind_change() {
             .contains::<ActiveAudioTransmitter>());
     }
 
-    // From Stream to Off
+    // The stream ends: the Cast's audio is all that is left, and is heard
     app.world_mut().entity_mut(stream).despawn();
 
     app.update();
@@ -1697,7 +1697,7 @@ fn test_audios_on_transmission_kind_change() {
     app.update();
 
     for cast in &audio_casts {
-        assert!(!app
+        assert!(app
             .world()
             .entity(*cast)
             .contains::<ActiveAudioTransmitter>());
@@ -2065,4 +2065,121 @@ fn a_screen_moving_between_outputs_of_one_track_never_leaves_it_undemanded() {
         app.world().resource::<OtherDemandAtRelease>().0,
         [true, true]
     );
+}
+
+#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+fn a_cast_with_only_audio_is_heard() {
+    let mut app = min_app();
+    app.update();
+
+    let microphone = app.world_mut().spawn(AudioTransmitterKind::Cast).id();
+    app.world_mut().spawn(ActiveReceiver);
+    app.update();
+    app.update();
+    app.update();
+
+    test_states(
+        &mut app,
+        TransmissionKind::Cast,
+        Transmitter::Off,
+        Receiver::On,
+    );
+    assert!(app
+        .world()
+        .entity(microphone)
+        .contains::<ActiveAudioTransmitter>());
+
+    // a microphone published later is heard as well
+    let late = app.world_mut().spawn(AudioTransmitterKind::Cast).id();
+    app.update();
+    assert!(app
+        .world()
+        .entity(late)
+        .contains::<ActiveAudioTransmitter>());
+
+    app.world_mut().despawn(microphone);
+    app.world_mut().despawn(late);
+    app.update();
+    app.update();
+    test_states(
+        &mut app,
+        TransmissionKind::Off,
+        Transmitter::Off,
+        Receiver::On,
+    );
+}
+
+#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+fn cast_audio_outlives_the_last_cast_video() {
+    let mut app = min_app();
+    app.update();
+
+    let microphone = app.world_mut().spawn(AudioTransmitterKind::Cast).id();
+    let screenshare = app.world_mut().spawn(TransmitterKind::Screenshare).id();
+    app.world_mut().spawn(ActiveReceiver);
+    app.update();
+    app.update();
+    app.update();
+    assert!(app
+        .world()
+        .entity(screenshare)
+        .contains::<ActiveTransmitter>());
+    assert!(app
+        .world()
+        .entity(microphone)
+        .contains::<ActiveAudioTransmitter>());
+
+    // the screen share ends; the streamer never had a camera
+    app.world_mut().despawn(screenshare);
+    app.update();
+    app.update();
+    app.update();
+
+    test_states(
+        &mut app,
+        TransmissionKind::Cast,
+        Transmitter::Off,
+        Receiver::On,
+    );
+    assert!(app
+        .world()
+        .entity(microphone)
+        .contains::<ActiveAudioTransmitter>());
+
+    // a video published again is shown
+    let camera = app.world_mut().spawn(TransmitterKind::VideoCast).id();
+    app.update();
+    app.update();
+    assert!(app.world().entity(camera).contains::<ActiveTransmitter>());
+    assert!(app
+        .world()
+        .entity(microphone)
+        .contains::<ActiveAudioTransmitter>());
+}
+
+#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+fn cast_audio_alone_does_not_take_over_a_stream() {
+    let mut app = min_app();
+    app.update();
+
+    let microphone = app.world_mut().spawn(AudioTransmitterKind::Cast).id();
+    app.world_mut().spawn(TransmitterKind::Stream);
+    app.world_mut().spawn(ActiveReceiver);
+    app.update();
+    app.update();
+    app.update();
+
+    test_states(
+        &mut app,
+        TransmissionKind::Stream,
+        Transmitter::On,
+        Receiver::On,
+    );
+    assert!(!app
+        .world()
+        .entity(microphone)
+        .contains::<ActiveAudioTransmitter>());
 }
