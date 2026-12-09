@@ -2905,6 +2905,8 @@ impl PlayerBounds {
     /// to a wall it already stands against at `from` (the collisions leave a body touching one, a hair inside
     /// `radius`), no nearer than it starts: a body at a wall may move away from it or along it, never into it. The
     /// distance to a box along a line only falls and then rises, so a way that is nearest at its start never closes in.
+    /// A way that meets a wall's box, its centre inside it from the start included, is refused whatever its start: at
+    /// an estate's inner corner a centre can start inside one wall's end and cross out of the set through it.
     pub fn holds_sweep(&self, from: Vec3, to: Vec3, radius: f32) -> bool {
         use crate::partition::vec3_to_parcel;
         /// The rounding a distance measured along the way may show against the one at its start.
@@ -2914,8 +2916,9 @@ impl PlayerBounds {
             && self.walls.iter().all(|(centre, half)| {
                 let along = segment_box_distance(from.xz(), to.xz(), centre.xz(), half.xz());
                 along > radius
-                    || along + SAME
-                        >= segment_box_distance(from.xz(), from.xz(), centre.xz(), half.xz())
+                    || (along > SAME
+                        && along + SAME
+                            >= segment_box_distance(from.xz(), from.xz(), centre.xz(), half.xz()))
             })
     }
 

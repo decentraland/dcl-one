@@ -405,10 +405,25 @@ pub(crate) fn handle_out_of_world(
                 }
                 found
             });
-            let spawn_points = match named {
+            let mut spawn_points = match named {
                 Some(named) => vec![named],
                 None => default_spawn_points(&context.spawn_points),
             };
+            // a run held to its parcels (`--bounds`) never draws a fixed spawn point that lies outside them, or
+            // in a wall, so a single one that fits is found however many do not; a spawn area is drawn from
+            // and each spot checked (below)
+            let had_spawn_points = !spawn_points.is_empty();
+            if let Some(bounds) = bounds.as_deref() {
+                spawn_points.retain(|spawn_point| {
+                    let (lo, hi) = spawn_point.position.bounding_box();
+                    lo != hi
+                        || bounds.holds_path(
+                            base_position + Vec3::new(lo.x, lo.y, -lo.z),
+                            base_position + Vec3::new(lo.x, lo.y, -lo.z),
+                            PLAYER_COLLIDER_RADIUS + LANDING_ROOM,
+                        )
+                });
+            }
 
             // whether a spawn spot was taken: in a bounded run, none of a scene's spawn points may fit
             let mut took_spawn = false;
@@ -453,7 +468,7 @@ pub(crate) fn handle_out_of_world(
             let mut named_used = named.is_some();
             if let Some(bounds) = bounds.as_deref() {
                 // the scene's spawn points all lay outside: not the random spot drawn before them
-                let fits = (spawn_points.is_empty() || took_spawn)
+                let fits = (!had_spawn_points || took_spawn)
                     && bounds.holds_path(
                         best_position,
                         best_position,
@@ -851,6 +866,31 @@ mod tests {
             { "name": "East", "default": true, "position": { "x": 20, "y": 0, "z": 4 } },
         ]));
         for _ in 0..16 {
+            let (mut world, player) = landing_on(
+                IVec2::X,
+                &[IVec2::ZERO, IVec2::X],
+                None,
+                Some((None, spawn.clone())),
+            );
+            world.insert_resource(PlayerBounds::new(vec![IVec2::X]));
+            world.run_system_once(handle_out_of_world).unwrap();
+            assert_eq!(
+                world.entity(player).get::<Transform>().unwrap().translation,
+                Vec3::new(20.0, 0.0, -4.0)
+            );
+        }
+    }
+
+    #[test]
+    fn a_bounded_run_finds_the_one_spawn_point_inside_its_parcels_among_many_outside() {
+        // 999 default spawn points on 0,0 and one on 1,0, in a run held to 1,0: drawing among all of them, 100
+        // draws would miss the one that fits about nine times in ten
+        let mut points: Vec<serde_json::Value> = (0..999)
+            .map(|n| serde_json::json!({ "name": format!("West{n}"), "default": true, "position": { "x": 8, "y": 0, "z": 8 } }))
+            .collect();
+        points.push(serde_json::json!({ "name": "East", "default": true, "position": { "x": 20, "y": 0, "z": 4 } }));
+        let spawn = spawn_points(serde_json::Value::Array(points));
+        for _ in 0..4 {
             let (mut world, player) = landing_on(
                 IVec2::X,
                 &[IVec2::ZERO, IVec2::X],

@@ -132,6 +132,10 @@ mod tests {
         assert!(!one.holds_sweep(at(8.0, -8.0), at(20.0, -8.0), RADIUS));
         // from beside the west wall straight across into the east one: closes in on the east wall
         assert!(!one.holds_sweep(beside, at(16.0 - 0.1, -8.0), RADIUS));
+        // at an L's inner corner, a centre that starts inside a wall's end may not cross out through it: from
+        // (16, -16.125), both ends on the L of (0,0), (1,0), (1,1), a straight way to (8, -15) passes through (0,1)
+        let ell = PlayerBounds::new(vec![IVec2::ZERO, IVec2::X, IVec2::ONE]);
+        assert!(!ell.holds_sweep(at(16.0, -16.125), at(8.0, -15.0), RADIUS));
     }
 
     #[test]
