@@ -21230,7 +21230,7 @@
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.module.css",
-      "sha256": "5da6c8ecd2b7e6906488193ccf4ba7d63671fe56345ea35f11bf7d85e1755631"
+      "sha256": "e5455d80a6816b368c828db0686b37b18cbafe799aaf4a718b783b37fe7ee04b"
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.tsx",
