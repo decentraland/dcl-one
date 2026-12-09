@@ -1220,6 +1220,14 @@
           "kind": "regular"
         },
         {
+          "name": "campaign.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "campaign.ts",
+          "kind": "regular"
+        },
+        {
           "name": "cardPrice.ts",
           "kind": "regular"
         },
@@ -1512,6 +1520,14 @@
         },
         {
           "name": "asset.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "campaign.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "campaign.ts",
           "kind": "regular"
         },
         {
@@ -9600,6 +9616,10 @@
           "kind": "directory"
         },
         {
+          "name": "CampaignBanner",
+          "kind": "directory"
+        },
+        {
           "name": "CardActionButton",
           "kind": "directory"
         },
@@ -10129,6 +10149,23 @@
       ]
     },
     {
+      "path": "library/ui/components/CampaignBanner",
+      "entries": [
+        {
+          "name": "CampaignBanner.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CampaignBanner.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "CampaignBanner.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/components/CardActionButton",
       "entries": [
         {
@@ -10525,6 +10562,22 @@
           "kind": "regular"
         },
         {
+          "name": "DropdownEntry.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "DropdownField.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "DropdownPanel.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "DropdownSecondary.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "HudDropdown.direction.test.tsx",
           "kind": "regular"
         },
@@ -10865,10 +10918,6 @@
       "path": "library/ui/components/Modal",
       "entries": [
         {
-          "name": "MessageModal.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "Modal.module.css",
           "kind": "regular"
         },
@@ -10886,14 +10935,6 @@
         },
         {
           "name": "ModalImg.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ModalImgConnection.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ModalPlusCheckbox.figma.ts",
           "kind": "regular"
         },
         {
@@ -11485,10 +11526,6 @@
       "path": "library/ui/components/SearchBar",
       "entries": [
         {
-          "name": "SearchBar.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "SearchBar.module.css",
           "kind": "regular"
         },
@@ -11718,10 +11755,6 @@
       "entries": [
         {
           "name": "TabsBar.composition.navigation.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "TabsBar.figma.ts",
           "kind": "regular"
         },
         {
@@ -12216,14 +12249,6 @@
         },
         {
           "name": "shop-auth-return.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "shop-campaign.test.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "shop-campaign.ts",
           "kind": "regular"
         },
         {
@@ -13987,7 +14012,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "e1390829f11db3a298158e96637e4572ec7885bc80ee92a11fc6cf14a9bcdeb0"
+      "sha256": "ca4b8ec64b9401bd6dc84466a739b2c5a7d362368440b2f1765c9260cb3aaa43"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -18579,11 +18604,11 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.module.css",
-      "sha256": "a6f507a12407959485adf2ce70ce7cf10c112c01dd0c1280c87018f2331267cb"
+      "sha256": "b96f9057861430783b0950141a73d558a5f3211ef65e965e9903f7047cbe41ed"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.tsx",
-      "sha256": "7b5ce1181d86130b041132f6685086bc516d6371d7b7c548e9224a78239796c5"
+      "sha256": "7c2391b7aeec87fe4a1d6f6540b5c26d5c174d1ad23945b14c65905fac8be5e3"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesTabs.tsx",
@@ -20338,6 +20363,14 @@
       "sha256": "59dd5a3a5105e124a3a2331502592681163fb876d70837c5f5a46a6aa6bc5b1f"
     },
     {
+      "path": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
+      "sha256": "4853f49b3f3248d8983e8b062a7c6f16d30601330f45d2d0109ad4e52905b742"
+    },
+    {
+      "path": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "sha256": "b4482c812597332ccfb11e6fcfaeaccc369c89159e205c458b84d937d06e4789"
+    },
+    {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
       "sha256": "6ff3b061d8d4677b9b44749b1846f5f3f73ad3792ec8115132af53b6003b1e39"
     },
@@ -20991,7 +21024,7 @@
     },
     {
       "path": "library/ui/components/TabsBar/TabsBar.module.css",
-      "sha256": "9edc6e0ef9a15be14cd8f785b341372cc29bc0a3a4c7b6b10a26ec8f9c197590"
+      "sha256": "568c3fcd5a3b7faecd56278fd786168c43175ac4c6fb5b3cdc71e3a146b2643c"
     },
     {
       "path": "library/ui/components/TabsBar/TabsBar.module.css.d.ts",
@@ -20999,7 +21032,7 @@
     },
     {
       "path": "library/ui/components/TabsBar/TabsBar.tsx",
-      "sha256": "2c60cf6422dfadfd02ae76fe173dfb70576cf1125d952074e23c67009659dd16"
+      "sha256": "bac0466b2e6187822526fe4e4e3e4fd7bad026c9dd9fac7317329bee84489a5b"
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
@@ -21195,7 +21228,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "3b6a63ab766d679daae7ef94af7320c5ca11c209b77af6501db2c301eebee5f3"
+      "sha256": "38f1d6b67fa666751ba9a0de5c234329a8365a7a630109c7a805fbbda269806c"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -76860,6 +76893,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/CardActionButton/CardActionButton.tsx",
       "to": "library/ui/components/CardActionButton/CardActionButton.module.css",
       "kind": "native:runtime"
@@ -80832,6 +80895,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87712,6 +87790,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "kind": "type"
     },
     {
