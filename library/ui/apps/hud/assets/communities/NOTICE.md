@@ -6,6 +6,5 @@ the licence applies to these files only. Copyright Decentraland. They are unchan
 
 | Files | Source in unity-explorer |
 |---|---|
-| `empty-photos.png` | `Explorer/Assets/Textures/ExplorePanel/EmptyPhotosImg.png`, the picture placeholder of the community form |
 | `verified-outline.png` | `Explorer/Assets/Textures/Passport/VerifiedOutlineIcn.png`, the icon of the NAME gate's Get a NAME button |
 | `get-a-name.png` | `Explorer/Assets/Textures/Common/GetANameImg.png`, the NAME gate's artwork |

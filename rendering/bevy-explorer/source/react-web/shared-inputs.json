@@ -2310,10 +2310,6 @@
           "kind": "regular"
         },
         {
-          "name": "empty-photos.png",
-          "kind": "regular"
-        },
-        {
           "name": "favourite-outline.png",
           "kind": "regular"
         },
@@ -14824,10 +14820,6 @@
       "sha256": "6c1d7ae4d8fdf33951ffe4cae923f029863c7f70095995e1aa51658dfaed4241"
     },
     {
-      "path": "library/ui/apps/hud/assets/communities/empty-photos.png",
-      "sha256": "408a877ee067ec8de6f07a6597691f34bc3511ec883c8776e8c106ffeb80354e"
-    },
-    {
       "path": "library/ui/apps/hud/assets/communities/favourite-outline.png",
       "sha256": "d0c7df4d6b178d19076e1741164ede12f61e8399c2a111891ba94a13a95cc2d9"
     },
@@ -16353,11 +16345,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityCreateModal.module.css",
-      "sha256": "99a456eb2139b8df2816578c92783ad8db86762406539d6fca66d0b5db53e876"
+      "sha256": "6e81ca765dc085f46d5b663c9b7b794b0c81b96d149e201492f5f2a0f3691e50"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
-      "sha256": "42d444837b8358f65d0a8bae3304a280c02046b394d5278e496250b961f2319d"
+      "sha256": "2e0c7ff40bcaacdf015eba8f69078fac63f834e265e5f491ad005dd42681dc68"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.module.css",
@@ -17609,7 +17601,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "41f2e48669695ce36e5504b14bf10b3e512531c82759ad953d694412902a61b5"
+      "sha256": "d82710b3562e63fcfb88cb0510e97431a378cd4240c1fcc3bc785f3ee2095eec"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -17897,7 +17889,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.clicks.test.tsx",
-      "sha256": "a0c6ee81b433cb5b79ab4937d4ff234518e06eefd78cd8c83333893e6033f9dd"
+      "sha256": "954192d1691f7842aa41737b7785e1ea1a359e79236f841c797cad1ff53b9b21"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.invites.test.tsx",
@@ -31877,21 +31869,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
-      "to": "library/ui/apps/hud/assets/communities/empty-photos.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
-      "to": "library/ui/apps/hud/assets/communities/empty-photos.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
-      "to": "library/ui/apps/hud/assets/communities/empty-photos.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
       "to": "library/ui/apps/hud/assets/communities/get-a-name.png",
       "kind": "native:runtime"
     },
@@ -31933,21 +31910,6 @@
     {
       "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
       "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/edit-icn.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/edit-icn.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
-      "to": "library/ui/apps/hud/assets/lobby/edit-icn.png",
       "kind": "test:runtime"
     },
     {
@@ -91443,21 +91405,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/chat/scroll-bottom-solid.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/communities/empty-photos.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/communities/empty-photos.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/communities/empty-photos.png",
       "kind": "test:asset"
     },
     {

@@ -7,13 +7,11 @@
 // failure is a toast with the form left as it was. An edit sends only what changed; only the owner
 // can change the name, membership and discoverability.
 
-import { CharCounter, MaskIcon, Spinner } from '@dcl/one-ui'
+import { Button, CoverUploader, Dropdown, InputExplorerNames, MaskIcon, ScrollThumb, Spinner } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
-import { Select, TextArea, openPopup, showConfirm, showToast } from '../../design'
+import { openPopup, showConfirm, showToast } from '../../design'
 import type { Community, CommunityPlaceOption, CommunityPlaceOptionsMessage } from '@explorer-core/engine/protocol'
 import closeIcon from '../../assets/events/close-icn-thin.png'
-import editIcon from '../../assets/lobby/edit-icn.png'
-import emptyPhotos from '../../assets/communities/empty-photos.png'
 import verifiedIcon from '../../assets/communities/verified-outline.png'
 import getANameArt from '../../assets/communities/get-a-name.png'
 import type { CommunitySave, CreateCommunityInput, UpdateCommunityInput } from '../session/useEngineSession'
@@ -28,8 +26,8 @@ const MEMBERSHIP = [
 ] as const
 
 const VISIBILITY = [
-  { value: 'all', label: 'Discoverable', note: "Listed in 'Browse Communities' section and search results" },
-  { value: 'unlisted', label: 'Unlisted', note: 'Hidden from non-members, invite-only' }
+  { value: 'all', label: 'Publicly Listed' },
+  { value: 'unlisted', label: 'Unlisted' }
 ] as const
 
 const NAMES_URL = siteUrl('/marketplace/names/claim')
@@ -143,7 +141,7 @@ export function CommunityCreateModal({
   const [visibility, setVisibility] = useState(initial.visibility)
   // a newly chosen picture (data URL); the current one shows until then
   const [pfp, setPfp] = useState<string | null>(null)
-  const [focused, setFocused] = useState<'name' | 'description' | null>(null)
+  const scroller = useRef<HTMLDivElement>(null)
   // the linked places (tags): the community's once its places arrive, none on create
   const [places, setPlaces] = useState<CommunityPlaceOption[]>([])
   const initialPlaceIds = useRef<string[]>([])
@@ -157,7 +155,6 @@ export function CommunityCreateModal({
     setPlaces(placeOptions.linked)
     initialPlaceIds.current = placeOptions.linked.map((p) => p.id)
   }, [placeOptions])
-  const fileRef = useRef<HTMLInputElement>(null)
   const isEdit = editing != null
   // as unity-explorer: on edit only the owner may change the name, membership and discoverability
   const ownerFields = !isEdit || editing.role === 'owner'
@@ -190,10 +187,7 @@ export function CommunityCreateModal({
     else saved.current(result.id ?? '')
   }, [result, onClearSave])
 
-  const pickPfp = (e: React.ChangeEvent<HTMLInputElement>): void => {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    if (!file) return
+  const pickPfp = (file: File): void => {
     void readCommunityPicture(file).then((picked) => {
       if ('error' in picked) showToast(picked.error, { tone: 'error' })
       else setPfp(picked.dataUrl)
@@ -303,160 +297,166 @@ export function CommunityCreateModal({
   }
 
   const title = isEdit ? 'Edit Community' : 'Create a Community'
+  // A field's title: the caps style the form gives every field, with a ruby mark on the required ones.
+  const heading = (text: string, required = false): React.JSX.Element => (
+    <span className={styles.caps}>
+      {text}
+      {required && (
+        <span className={styles.req} aria-hidden="true">
+          *
+        </span>
+      )}
+    </span>
+  )
   // Just the card — the popup layer (PopupHost's ModalBackdrop) draws the scrim, DPI-scales it and animates
-  // it in. stopPropagation keeps a click on the card from reaching the scrim.
+  // it in. stopPropagation keeps a click on the card from reaching the scrim. While the content check runs
+  // the fields keep their look but take no input (inert), and the progress row stands in for the actions.
   return (
-    <div className={`${styles.modal} ${styles.form}`} role="dialog" aria-modal="true" aria-label={title} aria-busy={saving} onClick={(e) => e.stopPropagation()}>
-      <h2 className={styles.title}>{title}</h2>
+    <div className={styles.form} role="dialog" aria-modal="true" aria-label={title} aria-busy={saving} onClick={(e) => e.stopPropagation()}>
+      <h2 className={styles.formTitle}>{title}</h2>
 
       {loadingPlaces ? (
         <div className={styles.loading}>
-          <Spinner variant="thin" size={28} />
+          <Spinner variant="light" size={30} />
         </div>
       ) : (
-      <div className={styles.scroll}>
-        <div className={styles.group}>
-          <span className={styles.label}>PROFILE PICTURE</span>
-          <span className={styles.hint}>PNG or JPG | 512x512 px | 500KB max</span>
-          <div className={styles.pfp}>
-            <span className={styles.pfpImg} style={shownPfp ? { backgroundImage: `url(${shownPfp})` } : undefined}>
-              {!shownPfp && <img className={styles.pfpEmpty} src={emptyPhotos} alt="" />}
-            </span>
-            {/* the whole box picks a picture; the plate in its corner shows where */}
-            <button type="button" className={styles.pfpEdit} aria-label="Edit profile picture" disabled={saving} onClick={() => fileRef.current?.click()}>
-              <span className={styles.pfpPlate}>
-                <MaskIcon src={editIcon} size={22} />
-              </span>
-            </button>
-            <input ref={fileRef} type="file" accept="image/png,image/jpeg" hidden onChange={pickPfp} />
-          </div>
-        </div>
+        <>
+          <div ref={scroller} className={styles.scroll} inert={saving}>
+            <div className={styles.fields}>
+              <div className={styles.picture}>
+                {heading('PROFILE PICTURE')}
+                <span className={styles.pictureHint}>PNG or JPG | 512x512 px | 500KB max</span>
+                <CoverUploader
+                  className={styles.uploader}
+                  label="Profile picture"
+                  editLabel="Edit profile picture"
+                  accept="image/png,image/jpeg"
+                  image={shownPfp}
+                  onSelect={pickPfp}
+                />
+              </div>
 
-        <div className={styles.group}>
-          <div className={styles.labelRow}>
-            <label className={styles.label} htmlFor="cc-name">COMMUNITY NAME <span className={styles.req}>*</span></label>
-            {focused === 'name' && <CharCounter current={name.length} max={NAME_MAX} />}
-          </div>
-          <input
-            id="cc-name"
-            className={styles.input}
-            maxLength={NAME_MAX}
-            placeholder="Write here"
-            value={name}
-            disabled={saving || !ownerFields}
-            onChange={(e) => setName(e.target.value)}
-            onFocus={() => setFocused('name')}
-            onBlur={() => setFocused(null)}
-            // eslint-disable-next-line jsx-a11y/no-autofocus
-            autoFocus
-          />
-        </div>
+              <InputExplorerNames
+                label={heading('COMMUNITY NAME', true)}
+                maxLength={NAME_MAX}
+                placeholder="Write here"
+                value={name}
+                required
+                disabled={!ownerFields}
+                onChange={(e) => setName(e.target.value)}
+                // eslint-disable-next-line jsx-a11y/no-autofocus
+                autoFocus
+              />
 
-        <div className={styles.group}>
-          <span className={styles.label}>MEMBERSHIP</span>
-          {/* Our own listbox, not a native <select>: the HUD renders offscreen and CEF paints a
-              native dropdown as a popup surface the engine does not composite, which covers the
-              whole HUD (see DateField). The note rides along in the option's label. */}
-          <Select
-            aria-label="Membership"
-            variant="light"
-            value={privacy}
-            disabled={saving || !ownerFields}
-            options={MEMBERSHIP.map((o) => ({ value: o.value, label: `${o.label}: ${o.note}` }))}
-            onChange={(value) => setPrivacy(value as 'public' | 'private')}
-          />
-        </div>
+              <Dropdown
+                variant="white"
+                label={heading('MEMBERSHIP & PRIVACY')}
+                value={privacy}
+                disabled={!ownerFields}
+                options={MEMBERSHIP.map((o) => ({ value: o.value, label: o.label, detail: o.note }))}
+                onChange={(value) => setPrivacy(value)}
+              />
 
-        <div className={styles.group}>
-          <span className={styles.label}>DISCOVERABILITY</span>
-          <Select
-            aria-label="Discoverability"
-            variant="light"
-            value={visibility}
-            disabled={saving || !ownerFields}
-            options={VISIBILITY.map((o) => ({ value: o.value, label: `${o.label}: ${o.note}` }))}
-            onChange={(value) => setVisibility(value as 'all' | 'unlisted')}
-          />
-        </div>
+              <Dropdown
+                variant="white"
+                label={heading('DISCOVERABILITY')}
+                value={visibility}
+                disabled={!ownerFields}
+                options={VISIBILITY.map((o) => ({ value: o.value, label: o.label }))}
+                onChange={(value) => setVisibility(value)}
+              />
 
-        <div className={styles.group}>
-          <div className={styles.labelRow}>
-            <label className={styles.label} htmlFor="cc-description">DESCRIPTION <span className={styles.req}>*</span></label>
-            {focused === 'description' && <CharCounter current={description.length} max={DESCRIPTION_MAX} />}
-          </div>
-          <span className={`${styles.hint} ${styles.hintMuted}`}>
-            Tell everyone what your Community is about! The first 80 characters of your description will be visible when browsing Communities.
-          </span>
-          <TextArea
-            id="cc-description"
-            variant="light"
-            maxLength={DESCRIPTION_MAX}
-            placeholder="Write here"
-            value={description}
-            disabled={saving}
-            onChange={setDescription}
-            onFocus={() => setFocused('description')}
-            onBlur={() => setFocused(null)}
-          />
-        </div>
-
-        <div className={`${styles.group} ${styles.places}`}>
-          <span className={styles.label}>PLACES</span>
-          <span className={`${styles.hint} ${styles.hintLarge}`}>
-            Community owners and moderators may link Places they own to a Community. <b>Note:</b> Public photos taken at linked Places will
-            appear in your Community&apos;s profile.
-          </span>
-          <Select
-            aria-label="Add a place"
-            variant="light"
-            value=""
-            placeholder={PLACES_DROPDOWN_TITLE}
-            disabled={saving || linkedFailed}
-            options={owned.filter((o) => !places.some((p) => p.id === o.id)).map((o) => ({ value: o.id, label: o.label }))}
-            onChange={addPlace}
-          />
-          {places.length > 0 && (
-            <ul className={styles.placeTags} aria-label="Linked places">
-              {places.map((p) => (
-                <li key={p.id} className={styles.placeTag}>
-                  <span className={styles.placeText}>
-                    <span className={styles.placeName}>{p.label}</span>
-                    {p.ownerName !== '' && <span className={styles.placeOwner}>{p.ownerName}</span>}
+              <InputExplorerNames
+                multiline
+                label={heading('DESCRIPTION', true)}
+                description={
+                  <span className={styles.note}>
+                    Tell everyone what your Community is about! The first 80 characters of your description will be visible when browsing
+                    Communities.
                   </span>
-                  {removable(p) && (
-                    <button
-                      type="button"
-                      className={styles.placeRemove}
-                      aria-label={`Remove ${p.label}`}
-                      disabled={saving || linkedFailed}
-                      onClick={() => removePlace(p.id)}
-                    >
-                      <MaskIcon src={closeIcon} size={10} />
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
+                }
+                maxLength={DESCRIPTION_MAX}
+                placeholder="Write here"
+                value={description}
+                required
+                onChange={(e) => setDescription(e.target.value)}
+              />
+
+              <div className={styles.places}>
+                <Dropdown
+                  variant="white"
+                  label={heading('PLACES')}
+                  description={
+                    <span className={styles.note}>
+                      Community owners and moderators may link Places they own to a Community. <b className={styles.strong}>Note:</b> Public
+                      photos taken at linked Places will appear in your Community&apos;s profile.
+                    </span>
+                  }
+                  value={null}
+                  placeholder={PLACES_DROPDOWN_TITLE}
+                  disabled={linkedFailed}
+                  options={owned.filter((o) => !places.some((p) => p.id === o.id)).map((o) => ({ value: o.id, label: o.label }))}
+                  onChange={addPlace}
+                />
+                {places.length > 0 && (
+                  <ul className={styles.placeTags} aria-label="Linked places">
+                    {places.map((p) => (
+                      <li key={p.id} className={styles.placeTag}>
+                        <span className={styles.placeText}>
+                          <span className={styles.placeName}>{p.label}</span>
+                          {p.ownerName !== '' && <span className={styles.placeOwner}>{p.ownerName}</span>}
+                        </span>
+                        {removable(p) && (
+                          <button
+                            type="button"
+                            className={styles.placeRemove}
+                            aria-label={`Remove ${p.label}`}
+                            disabled={linkedFailed}
+                            onClick={() => removePlace(p.id)}
+                          >
+                            <MaskIcon src={closeIcon} size={10} />
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className={styles.scrollTrack}>
+            <ScrollThumb target={scroller} tone="dark" length={200} />
+          </div>
+        </>
       )}
 
-      {saving && (
-        <div className={styles.checking} role="status">
-          <Spinner variant="thin" size={20} />
-          <span>Running Content Policy check. This may take a moment.</span>
+      {saving ? (
+        <div className={styles.footerRow}>
+          <div className={styles.checking} role="status">
+            <Spinner variant="light" size={20} />
+            <span>Running Content Policy check. This may take a moment.</span>
+          </div>
+        </div>
+      ) : (
+        <div className={`${styles.footerRow} ${styles.formActions}`}>
+          <Button variant="secondaryDark" size="lg" onClick={onClose}>
+            CANCEL
+          </Button>
+          <Button variant="primary" size="lg" disabled={!valid || loadingPlaces} onClick={submit}>
+            {isEdit ? 'SAVE' : 'CREATE'}
+          </Button>
         </div>
       )}
-
-      <div className={styles.actions}>
-        <button type="button" className={styles.ghost} disabled={saving} onClick={onClose}>CANCEL</button>
-        <button type="button" className={styles.primary} disabled={!valid || saving || loadingPlaces} onClick={submit}>{isEdit ? 'SAVE' : 'CREATE'}</button>
-      </div>
 
       <p className={styles.policy}>
         Please ensure Community content follows Decentraland&apos;s{' '}
-        <button type="button" className={styles.link} onClick={() => openLink(CONTENT_POLICY_URL)}>Content Policy.</button>
+        <button type="button" className={styles.policyLink} onClick={() => openLink(CONTENT_POLICY_URL)}>
+          Content Policy
+        </button>{' '}
+        and{' '}
+        <button type="button" className={styles.policyLink} onClick={() => openLink(CODE_OF_ETHICS_URL)}>
+          Code of Ethics.
+        </button>
       </p>
     </div>
   )

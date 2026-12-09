@@ -15,10 +15,6 @@
   color: var(--text);
   background: var(--dcl-brand-purple-dark);
 }
-/* The form keeps one height; its fields scroll inside it. */
-.form {
-  height: min(854px, calc(100dvh / var(--ui-scale) - 48px));
-}
 /* Two soft pink glows, one past the top-right corner and one under the bottom edge. */
 .modal::before,
 .modal::after,
@@ -54,149 +50,11 @@
   line-height: 36px;
   color: var(--dcl-neutrals-white);
 }
-.scroll {
-  flex: 1;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 46px;
-  margin: 0 -100px;
-  padding: 20px 100px 0;
-}
-.group {
-  display: flex;
-  flex-direction: column;
-  gap: 13px;
-}
-.label {
-  font-size: var(--dcl-font-size-label-sm-caps);
-  font-weight: 600;
-  line-height: 17px;
-  color: var(--text);
-}
 .req {
   color: var(--dcl-brand-ruby);
 }
-/* A field's hint, 10px under its label. */
-.hint {
-  margin-top: -3px;
-  font-size: var(--dcl-font-size-body-sm);
-  font-weight: 400;
-  line-height: 19px;
-  color: var(--ink-7);
-}
-.hintLarge {
-  font-size: var(--dcl-font-size-body-md);
-}
-.hintMuted {
-  font-size: var(--dcl-font-size-body-md);
-  color: var(--community-form-snow-50);
-}
-
-/* Profile picture: the picture box, its rim, and the edit plate in its top-right corner. The whole box is
-   the button. */
-.pfp {
-  position: relative;
-  width: 200px;
-  height: 200px;
-  margin-top: 7px;
-  border-radius: var(--dcl-radius-lg);
-  overflow: hidden;
-  background: var(--community-form-white-5);
-}
-.pfp::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: inset 0 0 0 3px var(--community-form-white-5);
-  pointer-events: none;
-}
-.pfpImg {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  background: center/cover no-repeat;
-}
-.pfpEmpty {
-  width: 100px;
-  height: 100px;
-  opacity: 0.3;
-}
-.pfpEdit {
-  position: absolute;
-  inset: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--dcl-radius-lg);
-  cursor: pointer;
-  background: none;
-  color: var(--dcl-neutrals-white);
-}
-.pfpEdit:focus-visible {
-  outline: 2px solid var(--text);
-  outline-offset: -2px;
-}
-.pfpEdit:disabled {
-  cursor: default;
-}
-.pfpPlate {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 46px;
-  height: 46px;
-  border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-60);
-  transition: background-color var(--community-form-fade);
-}
-.pfpEdit:hover:not(:disabled) .pfpPlate {
-  background: var(--white-3);
-}
-.pfpEdit:active:not(:disabled) .pfpPlate {
-  background: var(--black-90);
-}
-
-/* The name field: white, lighter grey while hovered or focused, with a ring around it when focused. */
-.input {
-  box-sizing: border-box;
-  width: 100%;
-  height: 46px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--dcl-radius-md);
-  outline: 3px solid transparent;
-  outline-offset: 4px;
-  background: var(--dcl-neutrals-white);
-  color: var(--dcl-neutrals-shadow);
-  font-family: inherit;
-  font-size: var(--dcl-font-size-body-md);
-  font-weight: 600;
-  transition: background-color var(--community-form-fade);
-}
-.input:hover,
-.input:focus {
-  background: var(--community-form-field-hover);
-}
-.input:focus {
-  outline-color: var(--white-50);
-}
-.input:disabled {
-  background: var(--community-form-field-off);
-  cursor: not-allowed;
-}
-.input::placeholder {
-  color: var(--dcl-neutrals-silver);
-  font-weight: 400;
-}
-
-/* Actions + policy. Both actions are 46px boxes with 12px corners and the same type; the primary is ruby
-   (CREATE, SAVE, RETRY, EDIT COMMUNITY), the other 40 % black (CANCEL). */
+/* The refusal's actions: two 46px boxes with 12px corners and the same type; the primary is ruby (RETRY,
+   EDIT COMMUNITY), the other 40 % black (CANCEL). */
 .actions {
   display: flex;
   gap: 20px;
@@ -246,22 +104,6 @@
 .ghost:disabled {
   cursor: not-allowed;
 }
-.policy {
-  margin: 25px 0 0;
-  font-size: var(--dcl-font-size-body-xs);
-  line-height: 15px;
-  text-align: center;
-  color: var(--community-form-snow-50);
-}
-
-/* A label with its character counter (shown while the field has focus). */
-.labelRow {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 /* An inline link that is a button (opens the site in the browser). */
 .link {
   padding: 0;
@@ -274,15 +116,7 @@
   cursor: pointer;
 }
 
-/* The content check running, and its findings. */
-.checking {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 16px;
-  font-size: var(--fs-sm);
-  color: var(--ink-7);
-}
+/* The content check's findings. */
 .notice {
   margin: 0 0 14px;
   font-size: var(--fs-md);
@@ -402,22 +236,11 @@
   background: var(--cta-flare);
 }
 
-/* The form while its places load. */
-.loading {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  min-height: 240px;
-}
-
-/* Linked places: one 40px row per place, its label left and its owner's name right, then a remove box. */
+/* The places field and the linked places under it: one 40px row per place, its label left and its owner's
+   name right, then a remove box. */
 .places {
-  gap: 10px;
-  padding-bottom: 40px;
-}
-.places .hint {
-  margin-top: 0;
+  display: flex;
+  flex-direction: column;
 }
 .placeTags {
   display: flex;
@@ -492,4 +315,165 @@
 .placeRemove:disabled {
   cursor: default;
   background: var(--white-10);
+}
+
+/* The form, as the design draws it: an 800px panel with 64px padding and two pink glows (past the top-right
+   corner and under the bottom edge), a 600px column of the title, a 600px scrolling field list that fades at
+   its ends, and the actions. The scrollbar sits 8px in from the panel's right edge and the policy line 21px
+   above its bottom, outside the column's flow. */
+.form {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-16);
+  box-sizing: border-box;
+  width: min(800px, calc(100vw / var(--ui-scale) - 48px));
+  max-height: calc(100dvh / var(--ui-scale) - 48px);
+  padding: var(--dcl-space-64);
+  border-radius: var(--dcl-radius-xl);
+  overflow: hidden;
+  color: var(--dcl-text-primary);
+  background:
+    radial-gradient(62% 45% at 92% -12%, color-mix(in srgb, var(--dcl-rarities-mythic) 30%, transparent), transparent),
+    radial-gradient(85% 30% at 50% 112%, color-mix(in srgb, var(--dcl-rarities-mythic) 42%, transparent), transparent),
+    var(--dcl-brand-purple-dark);
+}
+.formTitle {
+  width: 600px;
+  max-width: 100%;
+  margin: 0;
+  font-size: var(--community-form-heading);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--dcl-text-primary);
+}
+.scroll {
+  flex: 0 1 600px;
+  width: 600px;
+  max-width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 1%, #000 4%, #000 96%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 1%, #000 4%, #000 96%, transparent 100%);
+}
+.scroll::-webkit-scrollbar {
+  display: none;
+}
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-48);
+  padding: var(--dcl-space-16) 0 var(--dcl-space-24);
+}
+.scrollTrack {
+  position: absolute;
+  top: 119px;
+  right: var(--dcl-space-8);
+  width: 16px;
+  height: 600px;
+}
+/* A field's title: 14px semibold capitals; a block, so the field's own label line does not set its height. */
+.caps {
+  display: block;
+  font-size: var(--dcl-font-size-label-sm-caps);
+  font-weight: 600;
+  /* 1.25 rounded up to the whole pixel the design lays the title out on */
+  line-height: 18px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--dcl-text-primary);
+}
+.req {
+  color: var(--dcl-brand-ruby);
+}
+/* The description's and the places' notes under their titles. */
+.note {
+  display: block;
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--dcl-text-secondary-on-brand);
+}
+.strong {
+  font-weight: 600;
+}
+.picture {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pictureHint {
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
+  color: var(--dcl-neutrals-silver);
+}
+.uploader {
+  width: 200px;
+  height: 200px;
+}
+/* The places while they load: the field list's place. */
+.loading {
+  display: flex;
+  flex: 0 1 600px;
+  align-items: center;
+  justify-content: center;
+  width: 600px;
+  max-width: 100%;
+  min-height: 0;
+}
+/* The actions, or the content check running in their place, 20px under the field list. */
+.footerRow {
+  width: 600px;
+  max-width: 100%;
+  padding-top: 20px;
+}
+/* Two equal columns: the buttons' own borders would make flex shares unequal. */
+.formActions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+.formActions > * {
+  min-width: 0;
+}
+.checking {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: var(--dcl-space-12) 0;
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-40);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 20px;
+  color: var(--dcl-text-primary);
+}
+.policy {
+  position: absolute;
+  bottom: 21px;
+  left: 50%;
+  width: 600px;
+  max-width: calc(100% - 2 * var(--dcl-space-64));
+  margin: 0;
+  transform: translateX(-50%);
+  font-size: var(--dcl-font-size-body-xs);
+  line-height: 1.5;
+  text-align: center;
+  color: var(--dcl-text-primary);
+}
+.policyLink {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--dcl-brand-ruby);
+  cursor: pointer;
+}
+.policyLink:focus-visible {
+  outline: 2px solid var(--dcl-text-primary);
+  outline-offset: 2px;
 }

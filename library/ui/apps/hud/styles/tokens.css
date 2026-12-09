@@ -540,16 +540,13 @@
   --explore-modal-scrim: rgba(0, 0, 0, 0.85); /* behind the lobby's Map, Places and Events modal */
   --passport-scrim: rgba(0, 0, 0, 0.92); /* the passport's backdrop */
   /* ---- community form ---- the create and edit form and its NAME gate */
-  --community-form-ruby-press: #e41e43; /* CREATE, SAVE, RETRY pressed */
+  --community-form-ruby-press: #e41e43; /* RETRY and EDIT COMMUNITY pressed */
   --community-form-ruby-off: rgba(255, 45, 85, 0.2); /* the same disabled: only the fill fades */
   --community-form-cancel-hover: rgba(0, 0, 0, 0.7);
-  --community-form-field-hover: #f5f5f5; /* the name field hovered or focused */
-  --community-form-field-off: rgba(200, 200, 200, 0.5);
   --community-form-white-1: rgba(255, 255, 255, 0.012); /* a linked place's remove box */
-  --community-form-white-5: rgba(255, 255, 255, 0.05); /* the picture box and its rim */
-  --community-form-snow-50: rgba(252, 252, 252, 0.5); /* the description's hint, the policy line */
   --community-form-flare-hover: rgba(0, 0, 0, 0.047); /* darkens GET A NAME's flare by 4.7 % */
-  --community-form-title: 30px; /* the form's and the gate's titles */
+  --community-form-title: 30px; /* the refusal's and the gate's titles */
+  --community-form-heading: 32px; /* the form's title: the design's heading size, which the shared token raises on wide screens */
   --community-form-fade: 100ms; /* a control's fill changing colour */
 }
 
