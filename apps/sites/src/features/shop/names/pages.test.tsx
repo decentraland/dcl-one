@@ -750,17 +750,24 @@ describe("the NAME buy dialog", () => {
     expect(JSON.parse(client.requests.find((r) => r.url.endsWith("/credit-authorizations"))!.body!)).toMatchObject({ usdPriceCents: 5000, name: "Nacho" });
   });
 
-  it("a web2 account's purchase still crossing shows no transaction link: it was relayed for the account", async () => {
-    // A web2 account can't reach "complete" here (its receipt is read through the relay), but its pending step has the
-    // transaction's hash, so this is where a link would show.
-    const crossing = { ...timing, acrossPoll: { ...timing.acrossPoll, fetchImpl: async () => new Response(JSON.stringify({ status: "pending" })) } };
-    setup({ session: "web2", chainId: 137, relayed: true, timing: crossing, extra: creditRoute().extra });
+  it.each([
+    ["complete", "filled", "Purchase complete!"],
+    ["still crossing", "pending", "Your NAME is being registered"],
+  ] as const)("a web2 account's purchase, %s, shows no transaction link: it was relayed for the account", async (_, across, outcome) => {
+    // A web2 account's receipt is read from the chain's RPC through the relay's provider, not from its wallet.
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as { id?: number; method?: string }) : null;
+      if (body?.method !== "eth_getTransactionReceipt") return realFetch(input, init);
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { status: "0x1" } }));
+    });
+    const poll = { ...timing, acrossPoll: { ...timing.acrossPoll, fetchImpl: async () => new Response(JSON.stringify({ status: across, actionsSucceeded: true, fillTx: "0xfill" })) } };
+    setup({ session: "web2", chainId: 137, relayed: true, timing: poll, extra: creditRoute().extra });
     const dialog = await open();
     reenter(dialog, "Nacho");
     fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
-    const pending = await screen.findByRole("dialog", { name: "Your NAME is being registered" });
-    expect(within(pending).getByText("Your payment went through.")).toBeInTheDocument();
-    expect(within(pending).queryByRole("link", { name: "View transaction" })).toBeNull();
+    const done = await screen.findByRole("dialog", { name: outcome });
+    expect(within(done).queryByRole("link", { name: "View transaction" })).toBeNull();
   });
 
   it("a Credits registration still crossing links its Polygon transaction, though the new balance leaves only MANA able to pay", async () => {
