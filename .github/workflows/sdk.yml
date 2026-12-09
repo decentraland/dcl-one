@@ -52,8 +52,24 @@ jobs:
         with:
           node-version: 24.16.0
       - run: corepack enable
+      - name: Restore the pnpm store
+        id: pnpm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: sdk-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('library/js-sdk-toolchain/pnpm-lock.yaml', 'library/protocol/pnpm-lock.yaml', 'library/hashing/pnpm-lock.yaml') }}
+          restore-keys: |
+            sdk-pnpm-${{ runner.os }}-${{ runner.arch }}-
       - name: Install (builds library/protocol's out-ts and library/hashing first)
+        env:
+          pnpm_config_store_dir: ${{ runner.temp }}/pnpm-store
         run: make install
+      - name: Save the pnpm store from main
+        if: github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
       - name: Lint
         run: make lint
       - name: Package manifests agree
@@ -91,6 +107,7 @@ jobs:
         # only the scene CLI sources.
         run: bash tooling/dev-fmt.sh --check -p dcl-scene-cli
       - name: Restore the Rust dependency cache
+        id: deps
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           RUSTUP_HOME: /dev/null
@@ -99,12 +116,33 @@ jobs:
           shared-key: sdk-clippy-${{ hashFiles('flake.lock') }}
           save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
           cache-on-failure: true
+      - name: Check whether the dependency cache restored an entry
+        id: deps-restored
+        run: |
+          if [ -d services/catalyst/target-clippy/debug/deps ]; then restored=true; else restored=false; fi
+          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+      - name: Set up optional compiler cache
+        id: compiler-cache
+        uses: ./.github/actions/setup-sccache
+        with:
+          enabled: ${{ steps.deps-restored.outputs.restored == 'true' }}
+          cache-version: dcl-sdk-clippy-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Clippy over the scene CLI
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
         run: |
-          nix develop .#ci --command \
-            cargo clippy --manifest-path services/catalyst/Cargo.toml --locked -p dcl-scene-cli --all-targets -- -D warnings
+          if ! nix develop .#ci --command \
+            cargo clippy --manifest-path services/catalyst/Cargo.toml --locked -p dcl-scene-cli --all-targets -- -D warnings; then
+            if [ -n "${RUSTC_WRAPPER:-}" ]; then
+              export RUSTC_WRAPPER=
+              nix develop .#ci --command \
+                cargo clippy --manifest-path services/catalyst/Cargo.toml --locked -p dcl-scene-cli --all-targets -- -D warnings
+            else
+              exit 1
+            fi
+          fi
+          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
       - name: Unused dependencies in the scene CLI
         run: |
           nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-machete
@@ -122,8 +160,24 @@ jobs:
         with:
           node-version: 24.16.0
       - run: corepack enable
+      - name: Restore the pnpm store
+        id: pnpm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: sdk-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('library/js-sdk-toolchain/pnpm-lock.yaml', 'library/protocol/pnpm-lock.yaml', 'library/hashing/pnpm-lock.yaml') }}
+          restore-keys: |
+            sdk-pnpm-${{ runner.os }}-${{ runner.arch }}-
       - name: Install (builds library/protocol's out-ts and library/hashing first)
+        env:
+          pnpm_config_store_dir: ${{ runner.temp }}/pnpm-store
         run: make install
+      - name: Save the pnpm store from main
+        if: github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
       - name: Test the embedded CLI SDK contracts and declarations
         run: node --test ../../apps/dcl-scene-cli/scripts/environment-sdk.test.mjs
       - name: Build

@@ -164,10 +164,33 @@ jobs:
         uses: ./.github/actions/bevy-explorer-scene-runtime
         with:
           place: --native
+      - name: Check whether the dependency cache restored an entry
+        id: deps-restored
+        run: |
+          if [ -d target/release/deps ]; then restored=true; else restored=false; fi
+          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+      - name: Set up optional compiler cache
+        id: compiler-cache
+        uses: ./.github/actions/setup-sccache
+        with:
+          enabled: ${{ steps.deps-restored.outputs.restored == 'true' }}
+          cache-version: dcl-bevy-scenes-${{ steps.image.outputs.release }}-${{ runner.arch }}-v1
       - name: Build the graphical test engine and scene runtime sidecar
         # Cargo unifies the engine and sidecar features here, including dcl_deno/inspect.
         # Desktop and Headless packaging build their sidecars in separate invocations.
-        run: cargo build --release --locked --timings -p decentra-bevy -p dcl_deno_ipc --bin decentra-bevy --bin dcl_deno_ipc
+        env:
+          CARGO_INCREMENTAL: '0'
+          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
+        run: |
+          if ! cargo build --release --locked --timings -p decentra-bevy -p dcl_deno_ipc --bin decentra-bevy --bin dcl_deno_ipc; then
+            if [ -n "${RUSTC_WRAPPER:-}" ]; then
+              export RUSTC_WRAPPER=
+              cargo build --release --locked --timings -p decentra-bevy -p dcl_deno_ipc --bin decentra-bevy --bin dcl_deno_ipc
+            else
+              exit 1
+            fi
+          fi
+          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
       - name: Configure virtual audio for graphical tests

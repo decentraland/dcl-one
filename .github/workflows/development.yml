@@ -261,6 +261,7 @@ jobs:
         # A pull request that changes only the scene CLI sources skips this job; sdk.yml checks those.
         run: bash tooling/dev-fmt.sh --check
       - name: Restore the Rust dependency cache
+        id: deps
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           # Only the Nix rustc enters the key; see the Rust tests job.
@@ -271,21 +272,53 @@ jobs:
           shared-key: dev-clippy-${{ hashFiles('flake.lock') }}
           save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
           cache-on-failure: true
+      - name: Check whether the dependency cache restored an entry
+        id: deps-restored
+        run: |
+          if [ -d services/catalyst/target-clippy/debug/deps ]; then restored=true; else restored=false; fi
+          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+      - name: Set up optional compiler cache
+        id: compiler-cache
+        uses: ./.github/actions/setup-sccache
+        with:
+          enabled: ${{ steps.deps-restored.outputs.restored == 'true' }}
+          cache-version: dcl-dev-clippy-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Clippy over every workspace target
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
         run: |
-          nix develop .#ci --command bash -c \
+          if ! nix develop .#ci --command bash -c \
             '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
-            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings
+            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings; then
+            if [ -n "${RUSTC_WRAPPER:-}" ]; then
+              export RUSTC_WRAPPER=
+              nix develop .#ci --command bash -c \
+                '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
+                bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets -- -D warnings
+            else
+              exit 1
+            fi
+          fi
       - name: Clippy with the TypeScript export types
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy
+          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
         # catalyst/ts turns on every crate's ts feature, which gates the export shapes and their tests.
         run: |
-          nix develop .#ci --command bash -c \
+          if ! nix develop .#ci --command bash -c \
             '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
-            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets --features catalyst/ts -- -D warnings
+            bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets --features catalyst/ts -- -D warnings; then
+            if [ -n "${RUSTC_WRAPPER:-}" ]; then
+              export RUSTC_WRAPPER=
+              nix develop .#ci --command bash -c \
+                '[ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; exec "$@"' \
+                bash cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets --features catalyst/ts -- -D warnings
+            else
+              exit 1
+            fi
+          fi
+          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
       - name: No unused dependencies
         # Reads sources only; services/catalyst covers cast-bot, and its gitignored target dirs are skipped.
         run: |
@@ -374,8 +407,20 @@ jobs:
           key: foundation-dev-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/*/pnpm-lock.yaml', 'apps/bevy-explorer/src/play/pnpm-lock.yaml') }}
           restore-keys: |
             foundation-dev-pnpm-${{ runner.os }}-${{ runner.arch }}-
+      - name: Set up optional compiler cache
+        id: compiler-cache
+        uses: ./.github/actions/setup-sccache
+        with:
+          enabled: ${{ steps.rust-cache.outputs.cache-matched-key != '' }}
+          cache-version: dcl-dev-smoke-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Start the API and web app without upstream data
-        run: nix develop --command bash tooling/dev-smoke.sh
+        env:
+          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
+        run: |
+          status=0
+          nix develop --command bash tooling/dev-smoke.sh || status=$?
+          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
+          exit "$status"
       - name: Measure Rust build directories after smoke
         if: always()
         run: |
@@ -457,7 +502,7 @@ jobs:
           nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
       - name: Check configuration and PostgreSQL lifecycle
         timeout-minutes: 20
-        run: nix develop --command python3 -m unittest discover -s tooling/tests -v
+        run: nix develop --command python3 tooling/run-unittest-parallel.py -s tooling/tests -v
 
   web:
     name: Web tests and contracts (${{ matrix.app }})

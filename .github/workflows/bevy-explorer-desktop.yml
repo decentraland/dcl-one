@@ -202,15 +202,51 @@ jobs:
         uses: ./.github/actions/bevy-explorer-scene-runtime
         with:
           place: --native
+      - name: Check whether the dependency cache restored an entry
+        id: deps-restored
+        shell: bash
+        run: |
+          if [ -d target/release/deps ]; then restored=true; else restored=false; fi
+          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+      - name: Set up optional compiler cache
+        id: compiler-cache
+        uses: ./.github/actions/setup-sccache
+        with:
+          enabled: ${{ steps.deps-restored.outputs.restored == 'true' }}
+          cache-version: dcl-bevy-desktop-${{ matrix.build_name }}-v1
       - name: Cargo build (windows)
         if: runner.os == 'windows'
-        run: cargo build --release --locked --package dcl_deno_ipc --features embed-scene-runtime && cargo build --release --locked
+        env:
+          CARGO_INCREMENTAL: '0'
+          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
+        run: |
+          build() { cargo build --release --locked --package dcl_deno_ipc --features embed-scene-runtime && cargo build --release --locked; }
+          if ! build; then
+            if [ -n "${RUSTC_WRAPPER:-}" ]; then export RUSTC_WRAPPER=; build; else exit 1; fi
+          fi
+          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
       - name: Cargo build (macos)
         if: runner.os == 'macos'
-        run: cargo build --release --locked --package dcl_deno_ipc --features embed-scene-runtime && cargo build --release --locked
+        env:
+          CARGO_INCREMENTAL: '0'
+          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
+        run: |
+          build() { cargo build --release --locked --package dcl_deno_ipc --features embed-scene-runtime && cargo build --release --locked; }
+          if ! build; then
+            if [ -n "${RUSTC_WRAPPER:-}" ]; then export RUSTC_WRAPPER=; build; else exit 1; fi
+          fi
+          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
       - name: Cargo build (linux)
         if: runner.os == 'linux'
-        run: cargo build --release --locked --package dcl_deno_ipc --features embed-scene-runtime && cargo build --release --locked
+        env:
+          CARGO_INCREMENTAL: '0'
+          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
+        run: |
+          build() { cargo build --release --locked --package dcl_deno_ipc --features embed-scene-runtime && cargo build --release --locked; }
+          if ! build; then
+            if [ -n "${RUSTC_WRAPPER:-}" ]; then export RUSTC_WRAPPER=; build; else exit 1; fi
+          fi
+          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
       - name: Record the path dependencies' file times for the cache
         run: python "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
       - name: Package common
