@@ -1,5 +1,6 @@
 import type { CSSProperties, MouseEvent } from 'react'
 import { Button } from '../Button/Button'
+import { GeneralRightArrow } from '../../foundations/icons/general'
 import styles from './CampaignBanner.module.css'
 
 /** The campaign's pictures, already resolved to URLs: `mobile` and `inWorld` fall back to `desktop`. */
@@ -46,13 +47,20 @@ function Cta({ cta, variant, testId }: { cta: CampaignBannerCta; variant: 'web' 
         {cta.label}
       </Button>
     )
+  // The design's chevron after the label, decorative: the label alone names the action.
+  const content = (
+    <>
+      {cta.label}
+      <GeneralRightArrow size={16} aria-hidden="true" focusable="false" />
+    </>
+  )
   return link ? (
     <Button {...link} {...common} appearance="hud" variant="primary" size="dialog" className={styles.hudCta}>
-      {cta.label}
+      {content}
     </Button>
   ) : (
     <Button {...common} appearance="hud" variant="primary" size="dialog" className={styles.hudCta}>
-      {cta.label}
+      {content}
     </Button>
   )
 }
