@@ -58,6 +58,10 @@ the data and its operations.
    records it in `meta.schema_steps`; `services/catalyst/tests/`). A step
    that drops, renames, retypes or deletes is refused: that change is its own
    reviewed release (record the data-safe release procedure and evidence in the task report).
+   `DROP CONSTRAINT IF EXISTS` and `DROP INDEX IF EXISTS` are steps, but
+   never with `CASCADE`: what a cascade drops on other tables (a foreign key
+   that depends on a unique index or key, say) is outside the step's table
+   locks.
    A step may also set or reset a table's autovacuum storage parameters
    (`SET (autovacuum_… = …)`, `RESET (…)`; a SHARE UPDATE EXCLUSIVE lock, no
    row touched) to what the table's `WITH (…)` declares; any other storage
