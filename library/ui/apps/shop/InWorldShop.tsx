@@ -567,6 +567,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // the strict read decides, once per such copy, the confirmed row shown and BUY held until it answers.
   const confirmPriceLatest = useRef<((item: CatalogItem) => void) | null>(null)
   const confirmRun = useRef(0)
+  // Leaving or replacing the selection (another pick, a card, closing the panel, another section) retires any
+  // confirmation on its way: its answer, success or failure, then belongs to no panel.
+  const retireConfirmation = (): void => {
+    confirmRun.current++
+    setPricing(null)
+    setConfirmed(null)
+  }
   const recheck = disagrees ? copy : undefined
   const recheckLatest = useRef(recheck)
   recheckLatest.current = recheck
@@ -603,6 +610,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     }
     setSelected(null)
     setTryingOn(null)
+    // a confirmation on its way belongs to no panel once the Shop closed
+    confirmRun.current++
     setPricing(null)
     setConfirmed(null)
     // an item asked for and not opened yet is not wanted by the next opening
@@ -789,6 +798,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     // The engine's URN in whatever case it came; the outfit's fit is checked against the canonical one.
     const shape: BodyShapeUrn | null = body == null ? null : /basefemale$/i.test(body) ? BASE_FEMALE : BASE_MALE
     setSelected(null)
+    retireConfirmation()
     setTryingOn(`outfit:${outfit.id}`)
     previewing.current = true
     preview([...(body != null ? [body] : []), ...wornUrns(items, defaultWorn(items, shape), shape)])
@@ -880,6 +890,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     // Whatever is picked now, an outfit still loading, or an item asked for and not opened yet, is no longer wanted.
     previewTicket.current++
     setAskedUrn(null)
+    retireConfirmation()
     setSelected(item)
     if (item.category === 'emote') playEmote(item)
     else wearOn(item)
@@ -887,6 +898,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   selectLatest.current = select
   const closePanel = (): void => {
     setSelected(null)
+    retireConfirmation()
     takeOff()
     stopEmote()
   }
@@ -912,12 +924,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     })
   }
   confirmPriceLatest.current = confirmPrice
-  // A suggested item opens at once, as the suggestion has it, and is tried on; a confirmation from an earlier pick of it
-  // no longer counts, so this pick waits for its own.
+  // A suggested item opens at once, as the suggestion has it, and is tried on (select retires any earlier confirmation,
+  // this item's own included); its own confirmation starts after that change of selection.
   const pickSuggestion = (item: CatalogItem): void => {
-    const key = listingKey(item)
     select(item)
-    setConfirmed((now) => (now?.key === key ? null : now))
     confirmPrice(item)
   }
   const enterSection = (next: Section): void => {
@@ -926,6 +936,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     reportedFilters.current = null
     setSection(next)
     setSelected(null)
+    retireConfirmation()
     takeOff()
     stopEmote()
     setMenu(null)

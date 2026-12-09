@@ -1449,6 +1449,47 @@ describe('in-world shop', () => {
     expect(within(panel()).getByText('350')).toBeInTheDocument()
   })
 
+  it('lets a closed suggestion’s late read, success or failure, change nothing on the same item opened from its card', async () => {
+    for (const outcome of ['success', 'failure'] as const) {
+      let release: (() => void) | null = null
+      const base = serve({ listings: [[listingRow()]], suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } } })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+          if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) {
+            await new Promise<void>((done) => (release = done))
+            return outcome === 'success' ? Response.json({ data: [{ ...catalogueRow(), priceCredits: 250 }] }) : new Response('', { status: 503 })
+          }
+          if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [{ ...catalogueRow(), priceCredits: 350 }], total: 1 })
+          return (base as unknown as typeof fetch)(input, init)
+        })
+      )
+      const view = renderShop()
+      await openTab('Wearables')
+      await findCard()
+      await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+      expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+      const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).toBeEnabled())
+      await userEvent.click(option)
+      await waitFor(() => expect(release).not.toBeNull())
+      // Closed while its read is on its way, then opened from its card in the grid, at 350
+      await userEvent.click(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByRole('button', { name: /close/i }))
+      const card = (await findCard()).closest('article') as HTMLElement
+      await userEvent.click(within(card).getByRole('button', { name: 'Golden Armor' }))
+      const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
+      expect(within(panel()).getByText('350')).toBeInTheDocument()
+      await act(async () => release!())
+      // The late answer belongs to no panel: still open, at 350, BUY as the card's
+      expect(within(panel()).getByText('350')).toBeInTheDocument()
+      expect(within(panel()).queryByText('250')).toBeNull()
+      expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled()
+      view.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('closes a suggested item when the read answers without its network’s row', async () => {
     const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })
     for (const byIds of [[], [ethereum]]) {
