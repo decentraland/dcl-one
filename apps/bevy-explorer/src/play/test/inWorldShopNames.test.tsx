@@ -734,6 +734,27 @@ describe('the in-world Shop’s Names', () => {
     expect(resaleReads(f).filter((url) => (url.searchParams.get('search') ?? '') === '' && url.searchParams.get('skip') === '24')).toHaveLength(0)
   })
 
+  it('starts RESALE NAME over when a search applied in the meantime is emptied again', async () => {
+    const page = (prefix: string) => Array.from({ length: 24 }, (_, i) => ({ name: `${prefix}${i}`, priceWei: '1000000000000000000' }))
+    serve({ flags: MARKETPLACE_ON, resales: (skip) => (skip === 0 ? { names: page('First'), total: 48 } : { names: page('Second'), total: 48 }) })
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    await userEvent.click(screen.getByRole('button', { name: '2' }))
+    await screen.findByRole('button', { name: 'Second0.dcl.eth' })
+    // "moj" applied (its results from page 1), then the box emptied and that applied too
+    const box = screen.getByPlaceholderText('Search NAMEs')
+    await userEvent.type(box, 'moj')
+    await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    await userEvent.clear(box)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    // the whole list again, from its first page: not the page 2 it showed before the search
+    expect(screen.getByRole('button', { name: 'First0.dcl.eth' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Second0.dcl.eth' })).toBeNull()
+  })
+
   it('reads an emptied page anew once NAMEs listed later bring it back', async () => {
     // Page 2's one NAME sells, then another is listed: page 2's old answer (none, 24 in all) must not send the
     // player back again.

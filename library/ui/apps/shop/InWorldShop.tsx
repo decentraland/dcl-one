@@ -192,6 +192,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // RESALE NAME's page belongs to the search it was picked under: a new search, whoever applies it (the debounce, a
   // section change, Exit search, a campaign), shows the first page, and the same search keeps it across a visit elsewhere.
   const [resaleAt, setResaleAt] = useState<{ search: string; page: number }>({ search: '', page: 0 })
+  // a new applied search starts the page over for good, so going back to an earlier search starts it over too; set while
+  // rendering, so no frame reads the page of a search no longer applied
+  if (resaleAt.search !== filters.search) setResaleAt({ search: filters.search, page: 0 })
   const resalePage = resaleAt.search === filters.search ? resaleAt.page : 0
   const setResalePage = useCallback((page: number) => setResaleAt({ search: searchNow.current, page }), [])
   // The NAME on resale the player picked: its nametag shows over the avatar, and its panel offers BUY RESALE.
