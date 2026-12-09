@@ -107,6 +107,16 @@
                 );
             },
         },
+        // The protocol's enum beside `request`, which is the generic method call.
+        '~system/SceneStorage': {
+            SceneStorageError: enumOf([
+                ['SSE_UNAVAILABLE', 0],
+                ['SSE_INVALID_REQUEST', 1],
+                ['SSE_RATE_LIMITED', 2],
+                ['SSE_NETWORK', 3],
+                ['UNRECOGNIZED', -1],
+            ]),
+        },
         // The host strips, signs and sends; the response's headers are a `Headers` here, as
         // they are from V8's module.
         '~system/SignedFetch': {

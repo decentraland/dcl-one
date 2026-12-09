@@ -43,5 +43,21 @@ createRoot(document.getElementById('root')!).render(
     <Tag id="tag-lg" variant="category" size="lg" tone="ruby">
       Announcements
     </Tag>
+    {/* The generic label on each surface, and the item tag: their fills are translucent, so forced colours must replace them. */}
+    <Tag id="label-light" variant="label">
+      Wearable
+    </Tag>
+    <Tag id="label-dark" variant="label" container="dark">
+      Emote
+    </Tag>
+    <Tag id="label-secondary" variant="label" emphasis="secondary">
+      Polygon
+    </Tag>
+    <Tag id="label-none" variant="label" container="none">
+      Ethereum
+    </Tag>
+    <Tag id="tag-item" variant="item">
+      Upper body
+    </Tag>
   </main>
 )

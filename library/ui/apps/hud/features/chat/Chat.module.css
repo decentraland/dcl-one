@@ -669,23 +669,15 @@ button.translationMark {
   background-image: url('../../assets/chat/emoji-selected.png');
 }
 
-/* A reaction pill's tooltip: over the panel, its bottom just above the pill. */
+/* The tip of a reaction pill or a translation icon: the HUD panel's 14px type, over the chat. */
 .pillTip {
-  position: absolute;
-  z-index: 3;
-  max-width: 300px;
-  padding: 8px 12px;
+  --tooltip-pad: 8px 12px;
+  --tooltip-radius: var(--r-md);
+  --tooltip-size: var(--type-14);
+  --tooltip-weight: var(--fw-semibold);
+  --tooltip-line-height: 17px;
   box-sizing: border-box;
-  border-radius: var(--r-md);
-  background: var(--panel);
-  box-shadow: var(--shadow-panel);
-  color: var(--text);
-  font-size: var(--type-14);
-  font-weight: var(--fw-semibold);
-  line-height: 17px;
-  overflow-wrap: anywhere;
-  transform: translateY(-100%);
-  pointer-events: none;
+  --z-overlay: calc(var(--z-hud) + 1);
 }
 
 /* The reaction bar, over the panel just above the react button that opened it. */

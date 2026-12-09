@@ -12,8 +12,9 @@
 
 use crate::shared::routing::{get, post};
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
@@ -315,10 +316,26 @@ impl OnboardingState {
 
 /// Under the `/onboarding` prefix: `POST /onboarding/checkpoint`,
 /// `GET /onboarding/pending-nudges`, both behind `ONBOARDING_API_KEY`.
-pub fn routes() -> Router<AppState> {
+pub fn routes(state: AppState) -> Router {
     Router::new()
         .route("/checkpoint", post(post_checkpoint))
         .route("/pending-nudges", get(get_pending_nudges))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_bearer_middleware,
+        ))
+        .with_state(state)
+}
+
+async fn require_bearer_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if let Err(resp) = require_onboarding_bearer(&state, req.headers()) {
+        return *resp;
+    }
+    next.run(req).await
 }
 
 /// The body of `POST /onboarding/checkpoint`, also what the Segment webhooks
@@ -417,15 +434,7 @@ fn validate_checkpoint(body: &CheckpointRequest) -> Result<(), String> {
     Ok(())
 }
 
-async fn post_checkpoint(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if let Err(resp) = require_onboarding_bearer(&state, &headers) {
-        return *resp;
-    }
-
+async fn post_checkpoint(State(state): State<AppState>, body: Bytes) -> Response {
     let req: CheckpointRequest = match serde_json::from_slice(&body) {
         Ok(req) => req,
         Err(e) => return bad_request(&e.to_string()),
@@ -450,13 +459,8 @@ struct PendingNudgesQuery {
 
 async fn get_pending_nudges(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Query(query): Query<PendingNudgesQuery>,
 ) -> Response {
-    if let Err(resp) = require_onboarding_bearer(&state, &headers) {
-        return *resp;
-    }
-
     let sequence = query.sequence.unwrap_or(1);
     if !(1..=3).contains(&sequence) {
         return bad_request("sequence must be 1, 2, or 3");
@@ -1038,7 +1042,7 @@ mod route_tests {
     }
 
     fn mount(state: AppState) -> Router {
-        Router::new().nest("/onboarding", routes().with_state(state))
+        Router::new().nest("/onboarding", routes(state))
     }
 
     async fn app(key: Option<&str>) -> Router {
@@ -1132,6 +1136,36 @@ mod route_tests {
                 .0,
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    #[tokio::test]
+    async fn bearer_gate_runs_before_query_and_body_parsing() {
+        let app = app(Some("test-onboarding-key")).await;
+        for bearer in [None, Some("wrong")] {
+            let (status, body) = send(
+                &app,
+                "GET",
+                "/onboarding/pending-nudges?sequence=invalid",
+                bearer,
+                "",
+            )
+            .await;
+            assert_eq!(
+                (status, body),
+                (
+                    StatusCode::UNAUTHORIZED,
+                    serde_json::json!({ "error": "Unauthorized" })
+                )
+            );
+            let (status, body) = send(&app, "POST", "/onboarding/checkpoint", bearer, "{").await;
+            assert_eq!(
+                (status, body),
+                (
+                    StatusCode::UNAUTHORIZED,
+                    serde_json::json!({ "error": "Unauthorized" })
+                )
+            );
+        }
     }
 
     /// Validation answers before the store is reached: these hold with no

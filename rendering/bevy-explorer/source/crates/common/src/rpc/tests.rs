@@ -194,73 +194,6 @@ fn dropping_the_receiver_early_still_notifies_the_engine() {
     assert_eq!(bridge.route_to_engine(), 0);
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-enum LegacySignRequest {
-    SignRequest {
-        method: String,
-        uri: String,
-        response: RpcResultSender<Result<Vec<(String, String)>, String>>,
-    },
-}
-
-#[test]
-fn bodyless_sign_request_preserves_legacy_wire() {
-    let bridge = Bridge::new();
-    let _guard = bridge.rt.enter();
-    let (response, _rx) = RpcResultSender::channel();
-    let legacy = LegacySignRequest::SignRequest {
-        method: "POST".into(),
-        uri: "https://example.org/".into(),
-        response: response.clone(),
-    };
-    let bytes = rmp_encode(&legacy).unwrap();
-    let same_call = RpcCall::SignRequest(SignRequest {
-        method: "POST".into(),
-        uri: "https://example.org/".into(),
-        response,
-        body_hash: None,
-    });
-    assert_eq!(rmp_encode(&same_call).unwrap(), bytes);
-    let current: RpcCall = rmp_serde::from_slice(&bytes).unwrap();
-    let RpcCall::SignRequest(SignRequest { body_hash, .. }) = current else {
-        panic!("wrong variant")
-    };
-    assert_eq!(body_hash, None);
-    let (response, _rx) = RpcResultSender::channel();
-    let current = RpcCall::SignRequest(SignRequest {
-        method: "POST".into(),
-        uri: "https://example.org/".into(),
-        response,
-        body_hash: None,
-    });
-    let bytes = rmp_encode(&current).unwrap();
-    let decoded: LegacySignRequest = rmp_serde::from_slice(&bytes).unwrap();
-    let LegacySignRequest::SignRequest { method, uri, .. } = decoded;
-    assert_eq!(
-        (method.as_str(), uri.as_str()),
-        ("POST", "https://example.org/")
-    );
-}
-
-#[test]
-fn legacy_signer_can_ignore_the_named_body_hash() {
-    let bridge = Bridge::new();
-    let _guard = bridge.rt.enter();
-    let (response, _rx) = RpcResultSender::channel();
-    let bodyful = RpcCall::SignRequest(SignRequest {
-        method: "POST".into(),
-        uri: "https://example.org/".into(),
-        response,
-        body_hash: Some("a".repeat(64)),
-    });
-    let bytes = rmp_encode(&bodyful).unwrap();
-    let wire: serde_json::Value = rmp_serde::from_slice(&bytes).unwrap();
-    let fields = wire["SignRequest"].as_object().unwrap();
-    assert_eq!(fields.len(), 4);
-    assert_eq!(fields["body_hash"], "a".repeat(64));
-    assert!(rmp_serde::from_slice::<LegacySignRequest>(&bytes).is_ok());
-}
-
 #[test]
 fn sign_request_body_hash_crosses_messagepack_bridge() {
     let mut bridge = Bridge::new();
@@ -272,28 +205,31 @@ fn sign_request_body_hash_crosses_messagepack_bridge() {
             method: "POST".into(),
             uri: "https://example.org/Path".into(),
             body_hash: body_hash.map(str::to_owned),
+            body: None,
+            content_type: None,
+            takes_performed: false,
             response,
         });
         let bytes = rmp_encode(&call).unwrap();
-        let decoded: RpcCall = rmp_serde::from_slice(&bytes).unwrap();
-        match decoded {
-            RpcCall::SignRequest(SignRequest {
-                method,
-                uri,
-                body_hash: decoded_hash,
-                response,
-            }) => {
-                assert_eq!(method, "POST");
-                assert_eq!(uri, "https://example.org/Path");
-                assert_eq!(decoded_hash.as_deref(), body_hash);
-                response.send(Ok(vec![("x-identity-metadata".into(), "MixedCase".into())]));
-            }
-            _ => panic!("wrong RPC variant"),
-        }
+        let RpcCall::SignRequest(request) = rmp_serde::from_slice(&bytes).unwrap() else {
+            panic!("wrong RPC variant");
+        };
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.uri, "https://example.org/Path");
+        assert_eq!(request.body_hash.as_deref(), body_hash);
+        assert_eq!((request.body, request.content_type), (None, None));
+        assert!(!request.takes_performed);
+        request.response.send(Ok(SignReply::Headers(vec![(
+            "x-identity-metadata".into(),
+            "MixedCase".into(),
+        )])));
         bridge.settle();
         bridge.route_to_scene();
         bridge.settle();
-        assert_eq!(rx.try_recv().unwrap().unwrap()[0].1, "MixedCase");
+        let Ok(SignReply::Headers(headers)) = rx.try_recv().unwrap() else {
+            panic!("headers");
+        };
+        assert_eq!(headers[0].1, "MixedCase");
     }
 }
 
@@ -412,5 +348,74 @@ fn grant_credits_answer_crosses_messagepack_bridge() {
         bridge.route_to_scene();
         bridge.settle();
         assert_eq!(rx.try_recv().unwrap(), answer);
+    }
+}
+
+// the storage answer and the signed fetch reply cross the bridge as the engine sent them
+#[test]
+fn scene_storage_and_signed_fetch_cross_messagepack_bridge() {
+    let mut bridge = Bridge::new();
+    let _guard = bridge.rt.enter();
+    for answer in [
+        SceneStorageAnswer::answered(200, b"{\"a\":1}".to_vec(), Some("application/json".into())),
+        SceneStorageAnswer::refused(SceneStorageError::RateLimited),
+    ] {
+        let (response, mut rx) = RpcResultSender::channel();
+        let call = RpcCall::SceneStorage(SceneStorageRequest {
+            method: "PUT".into(),
+            path: "/values/a%2Fb".into(),
+            query: Some("x=1".into()),
+            body: Some(b"{}".to_vec()),
+            content_type: Some("application/json".into()),
+            response,
+        });
+        let bytes = rmp_encode(&call).unwrap();
+        let RpcCall::SceneStorage(request) = rmp_serde::from_slice(&bytes).unwrap() else {
+            panic!("wrong RPC variant");
+        };
+        assert_eq!(
+            (request.path.as_str(), request.query.as_deref()),
+            ("/values/a%2Fb", Some("x=1"))
+        );
+        request.response.send(answer.clone());
+        bridge.settle();
+        bridge.route_to_scene();
+        bridge.settle();
+        assert_eq!(rx.try_recv().unwrap(), answer);
+    }
+
+    for reply in [
+        Ok(SignReply::Headers(vec![("a".into(), "b".into())])),
+        Ok(SignReply::Performed(SceneStorageAnswer::answered(
+            404,
+            Vec::new(),
+            None,
+        ))),
+        Err("refused".to_owned()),
+    ] {
+        let (response, mut rx) = RpcResultSender::channel();
+        let call = RpcCall::SignRequest(SignRequest {
+            method: "PUT".into(),
+            uri: "https://example.org/values".into(),
+            body_hash: Some("a".repeat(64)),
+            body: Some("{}".into()),
+            content_type: Some("application/json".into()),
+            takes_performed: true,
+            response,
+        });
+        let bytes = rmp_encode(&call).unwrap();
+        let RpcCall::SignRequest(request) = rmp_serde::from_slice(&bytes).unwrap() else {
+            panic!("wrong RPC variant");
+        };
+        assert_eq!(
+            (request.body.as_deref(), request.content_type.as_deref()),
+            (Some("{}"), Some("application/json"))
+        );
+        assert!(request.takes_performed);
+        request.response.send(reply.clone());
+        bridge.settle();
+        bridge.route_to_scene();
+        bridge.settle();
+        assert_eq!(rx.try_recv().unwrap(), reply);
     }
 }

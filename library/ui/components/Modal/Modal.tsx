@@ -270,6 +270,9 @@ export function Modal({
     .filter(Boolean)
     .join(' ')
 
+  // A subtitle React would render as nothing (a boolean from `cond && …`, or an empty string) leaves the bar as it is
+  // without one; 0 is a real line (a zero balance).
+  const hasSubtitle = subtitle != null && typeof subtitle !== 'boolean' && subtitle !== ''
   return (
     <dialog
       {...rest}
@@ -348,7 +351,7 @@ export function Modal({
       <ModalPortalContext.Provider value={modal}>
         {titled ? (
           <div className={styles.titleBar}>
-            {subtitle != null ? (
+            {hasSubtitle ? (
               <div className={styles.titleGroup}>
                 {heading}
                 <div className={styles.subtitle}>{subtitle}</div>

@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { GeneralCopy, MenusShare } from '../../../foundations/icons'
 import { WhatsOn, type WhatsOnProps } from './WhatsOn'
 
 const page = (image: string) =>
@@ -79,6 +80,12 @@ describe('when the live event has a start and public attendees', () => {
     expect(html).toContain('dateTime="2026-11-27T10:00:00.000Z">Started 5 min ago')
     expect(html).toContain('src="/profile-images/entities/face.png"')
     expect(html).toContain('aria-label="Copy event link: Party"')
+  })
+
+  it('should draw the copy mark on the copy-link action, not the share mark', () => {
+    const html = renderToStaticMarkup(<WhatsOn {...props} />)
+    expect(html).toContain(renderToStaticMarkup(<GeneralCopy size={24} aria-hidden="true" />))
+    expect(html).not.toContain(renderToStaticMarkup(<MenusShare size={24} aria-hidden="true" />))
   })
 
   describe('and the consumer has not supplied activity labels', () => {

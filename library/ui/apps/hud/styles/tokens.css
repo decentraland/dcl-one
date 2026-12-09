@@ -360,8 +360,6 @@
   --lobby-status-away: var(--dcl-brand-melon); /* design assigned the brand melon to the away status */
   --lobby-friend-hover: var(--dcl-neutrals-charcoal);
   --lobby-menu-border: rgb(34, 33, 36);
-  --lobby-menu-separator: rgb(42, 41, 44);
-  --lobby-menu-pressed: var(--dcl-neutrals-onix-dark-1);
   --lobby-remove-hover: rgb(43, 42, 46);
   --lobby-drop-valid: var(--dcl-system-green);
   --lobby-drop-valid-edge: rgba(52, 206, 119, 0.5);

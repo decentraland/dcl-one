@@ -47,6 +47,7 @@ pub mod player;
 pub mod profile;
 pub mod request_policy;
 pub mod scene_credits;
+pub mod scene_storage;
 pub mod socket_policy;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod socket_transport;

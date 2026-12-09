@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { KebabMenu } from './KebabMenu'
 
 describe('KebabMenu', () => {
@@ -80,5 +82,154 @@ describe('KebabMenu', () => {
     expect(view.container.querySelector('svg')).toHaveAttribute('width', '18')
     view.rerender(<KebabMenu label="Options" size="sm" items={() => []} />)
     expect(view.container.querySelector('svg')).toHaveAttribute('width', '16')
+  })
+
+  it('opens from the keyboard on its first row with Down and its last with Up', () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'First' }, { label: 'Off', disabled: true }, { label: 'Last' }]} />)
+    const button = screen.getByRole('button', { name: 'Options' })
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    expect(screen.getByRole('menu', { name: 'Options' })).toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'First' }))
+    fireEvent.click(button)
+    fireEvent.keyDown(button, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Last' }))
+  })
+
+  it('without a host cancel, closes on Escape with the focus back on its button, and on Tab', () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} />)
+    const button = screen.getByRole('button', { name: 'Options' })
+    const outer = vi.fn()
+    document.addEventListener('keydown', outer)
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'A' }), { key: 'Escape' })
+    document.removeEventListener('keydown', outer)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(button)
+    expect(outer).not.toHaveBeenCalled()
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'A' }), { key: 'Tab' })
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it("with a host cancel, leaves Escape and Tab to the host", () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} whileOpen={() => () => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'A' }), { key: 'Escape' })
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'A' }), { key: 'Tab' })
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+  })
+
+  it('draws the caller trigger with the props that open and name the menu', () => {
+    render(
+      <KebabMenu
+        label="Share"
+        items={() => [{ label: 'Copy link' }]}
+        trigger={(props, open) => (
+          <button type="button" {...props} data-open={open}>
+            Share
+          </button>
+        )}
+      />
+    )
+    const button = screen.getByRole('button', { name: 'Share' })
+    expect(button).toHaveAttribute('aria-haspopup', 'menu')
+    expect(button.querySelector('svg')).toBeNull()
+    fireEvent.click(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(button).toHaveAttribute('data-open', 'true')
+    expect(screen.getByRole('menuitem', { name: 'Copy link' })).toBeInTheDocument()
+  })
+
+  it('moves the focus to its first row on a pointer press without a host cancel, and leaves it on the button with one', () => {
+    const view = render(<KebabMenu label="Options" items={() => [{ label: 'Off', disabled: true }, { label: 'First' }]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }), { detail: 1 })
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'First' }))
+    view.unmount()
+    render(<KebabMenu label="Hosted" items={() => [{ label: 'First' }]} whileOpen={() => () => undefined} />)
+    const hosted = screen.getByRole('button', { name: 'Hosted' })
+    hosted.focus()
+    fireEvent.click(hosted, { detail: 1 })
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    expect(document.activeElement).toBe(hosted)
+  })
+
+  it('scrolls the row it focuses into view only in a page menu, not in a host menu', () => {
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    try {
+      const view = render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} />)
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Options' }), { key: 'ArrowDown' })
+      expect(focus).toHaveBeenLastCalledWith({ preventScroll: false })
+      view.unmount()
+      render(<KebabMenu label="Hosted" items={() => [{ label: 'A' }]} whileOpen={() => () => undefined} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Hosted' }))
+      expect(focus).toHaveBeenLastCalledWith({ preventScroll: true })
+    } finally {
+      focus.mockRestore()
+    }
+  })
+
+  it('without a host cancel and with no enabled row, closes on Escape and Tab from its button', () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'Off', disabled: true }]} />)
+    const button = screen.getByRole('button', { name: 'Options' })
+    button.focus()
+    fireEvent.click(button, { detail: 1 })
+    expect(document.activeElement).toBe(button)
+    fireEvent.keyDown(button, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(button, { detail: 1 })
+    fireEvent.keyDown(button, { key: 'Tab' })
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('without a host cancel, stops Shift+Tab from its menu on its button', () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} />)
+    const button = screen.getByRole('button', { name: 'Options' })
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    const moved = fireEvent.keyDown(screen.getByRole('menuitem', { name: 'A' }), { key: 'Tab', shiftKey: true })
+    expect(moved).toBe(false)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(button)
+  })
+
+  it('with a host cancel, leaves the arrow keys on its closed button to the host', () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} whileOpen={() => () => undefined} />)
+    const outer = vi.fn()
+    document.addEventListener('keydown', outer)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Options' }), { key: 'ArrowDown' })
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Options' }), { key: 'ArrowUp' })
+    document.removeEventListener('keydown', outer)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(outer).toHaveBeenCalledTimes(2)
+    expect(outer.mock.calls.every(([event]) => !(event as KeyboardEvent).defaultPrevented)).toBe(true)
+  })
+
+  it("moves the menu right by what it would cross of the viewport's left edge, and not at all with room", () => {
+    let left = -40
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => ({ left, width: 200 }) as DOMRect)
+    try {
+      const view = render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} />)
+      const button = screen.getByRole('button', { name: 'Options' })
+      fireEvent.click(button)
+      const surface = () => screen.getByRole('menu').parentElement as HTMLElement
+      expect(surface().style.getPropertyValue('--menu-shift')).toBe('56px')
+      fireEvent.click(button)
+      left = 120
+      fireEvent.click(button)
+      expect(surface().style.getPropertyValue('--menu-shift')).toBe('0px')
+      view.unmount()
+    } finally {
+      rect.mockRestore()
+    }
+  })
+
+  it('dims a disabled row and gives it no hover', () => {
+    const css = readFileSync(join(process.cwd(), 'components/ContextMenu/ContextMenu.module.css'), 'utf8')
+    const rule = /\.item:disabled,\s*\.item\[aria-disabled='true'\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(rule).toMatch(/opacity:\s*0\.4/)
+    expect(rule).toMatch(/cursor:\s*not-allowed/)
+    expect(rule).toMatch(/background:\s*none/)
+    expect(css.indexOf(rule)).toBeGreaterThan(css.indexOf('.item:hover'))
   })
 })

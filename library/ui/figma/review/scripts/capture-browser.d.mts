@@ -19,7 +19,8 @@ type CaptureSession = {
 
 /** A command was in flight in a document that an observed navigation of the top frame replaced. */
 export declare class NavigationInterrupted extends Error {}
-export declare function findBrowser(candidates: (string | undefined)[]): Promise<string>
+export declare function browserCandidates(): (string | undefined)[]
+export declare function findBrowser(candidates?: (string | undefined)[]): Promise<string>
 export declare function openSession(
   executable: string,
   options?: { signal?: AbortSignal; startTimeoutMs?: number }

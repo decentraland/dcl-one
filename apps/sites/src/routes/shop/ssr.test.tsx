@@ -5,10 +5,12 @@ import { renderToString } from "react-dom/server";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 
+import { CAMPAIGN_KEYS } from "@shop/discovery/campaign";
 import { SHOP_ROUTES } from "@shop/route-pages";
 
 import { defaultShopSeo, type ShopPageData } from "@/data/lib/shop/pages";
 import { loadShopPage, serverShopClient } from "@/data/lib/shop/pages.server";
+import { campaignFixture } from "@/features/shop/discovery/fixtures";
 
 import { useMyStoreAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { REMOTE_FLAG, remoteFlagVariant, useRemoteFlag } from "@dcl/one-ui/apps/shop/remote-flags";
@@ -114,6 +116,28 @@ describe("server-read answers reach the first paint", () => {
 
     const unprimed = render(pattern, url, mod.default, { ...data, queries: [] });
     expect(unprimed).not.toContain("Pirate Hat");
+  });
+});
+
+describe("the chrome's campaign tab during server rendering", () => {
+  const OVERVIEW = "/shop/overview";
+  const ITEM = "/shop/item/:contractAddress/:itemId";
+  const TAB = 'data-accent="campaign"';
+  const overview = (): ShopPageData => ({ page: "overview", seo: defaultShopSeo("overview"), queries: [[CAMPAIGN_KEYS.active, campaignFixture(), Date.now()]] });
+
+  it("draws the document's own campaign tab", () => {
+    const html = render(OVERVIEW, OVERVIEW, byPattern.get(OVERVIEW)!.mod.default, overview());
+    expect(html).toContain(TAB);
+    expect(html).toContain("JollyDays");
+  });
+
+  it("never draws the previous document's campaign in a document without one, with or without loader data", () => {
+    const item = byPattern.get(ITEM)!.mod.default;
+    const bare: ShopPageData = { page: "itemDetail", seo: defaultShopSeo("itemDetail"), queries: [] };
+    expect(render(OVERVIEW, OVERVIEW, byPattern.get(OVERVIEW)!.mod.default, overview())).toContain(TAB);
+    expect(render(ITEM, urlOf(ITEM), item, bare)).not.toContain(TAB);
+    expect(render(OVERVIEW, OVERVIEW, byPattern.get(OVERVIEW)!.mod.default, overview())).toContain(TAB);
+    expect(render(ITEM, urlOf(ITEM), item, null)).not.toContain(TAB);
   });
 });
 

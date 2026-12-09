@@ -29,6 +29,25 @@ class Upstream(BaseHTTPRequestHandler):
     def do_GET(self):
         # Model replica-local Engine.IO sessions across separate HTTP connections.
         target = urlsplit(self.path)
+        if target.path in ("/missing-document", "/v1/missing-document", "/content/missing-document",
+                           "/missing-resource", "/errors/404.html"):
+            product = self.server.product
+            status, mime, body = 404, "text/plain", b"Not found"
+            if product == "sites" and target.path == "/errors/404.html":
+                status, mime, body = 200, "text/html", b"<h1>Page not found</h1>"
+            elif product == "apis" and target.path == "/missing-resource":
+                mime, body = "application/json", b'{"error":"resource missing"}'
+            elif product == "apis" and self.headers.get("X-Dcl-Site-Error-Document") == "1":
+                mime, body = "text/html", b"<h1>Page not found</h1>"
+            self.send_response(status)
+            if product == "apis" and target.path != "/missing-resource":
+                self.send_header("Vary", "X-Dcl-Site-Error-Document, Sec-Fetch-Mode, Sec-Fetch-Dest")
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return
         if target.path == "/auth-api/socket.io/":
             query = parse_qs(target.query)
             sid = socket.gethostname()
@@ -84,7 +103,7 @@ class Upstream(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    do_POST = do_PUT = do_GET
+    do_HEAD = do_POST = do_PUT = do_GET
 
 
 def serve():
@@ -281,6 +300,22 @@ def client(args):
      rate_untrusted, rate_admitted, scene_storage, rate_scene_storage, rate_scene_storage_total) = args.targets
     for host in args.targets:
         wait_ready(host)
+
+    navigation = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+    status, body, headers = request(public, "/missing-document?from=sites", headers=navigation, include_headers=True)
+    assert (status, body) == (404, b"<h1>Page not found</h1>"), (status, body)
+    assert "Sec-Fetch-Dest" in headers["vary"][0], headers
+    assert request(public, "/missing-document", headers=navigation, method="HEAD") == (404, b"")
+    assert request(public, "/missing-resource", headers=navigation) == (404, b'{"error":"resource missing"}')
+    for path, host, method, headers in [
+        ("/missing-document", "example.test", "GET", {}),
+        ("/missing-document", "example.test", "GET", {"X-Dcl-Site-Error-Document": "1"}),
+        ("/missing-document", "example.test", "POST", navigation),
+        ("/v1/missing-document", "example.test", "GET", navigation),
+        ("/content/missing-document", "example.test", "GET", navigation),
+        ("/missing-document", "peer.example.test", "GET", navigation),
+    ]:
+        assert request(public, path, vhost=host, method=method, headers=headers) == (404, b"Not found"), path
 
     # nginx's internal flag alone is insufficient after a host-alias rewrite.
     forged_accel = {"X-Accel-Redirect": "/__protected_storage/0a/blob"}

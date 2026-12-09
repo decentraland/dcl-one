@@ -115,6 +115,16 @@ export default function BuyManaModal({
   useEffect(() => {
     onCloseRef.current = onClose;
   });
+  // Whether this dialog is still on screen. Both entries unmount it when it closes, so a read that returns after that
+  // belongs to a dialog that is gone, and must not close or change a dialog opened since. Set in the setup too, not only
+  // by the initial value, so a development double mount (mount, unmount, mount) leaves it true.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const open = async () => {
     orderRef.current = null;
@@ -165,6 +175,8 @@ export default function BuyManaModal({
       } catch {
         awaiting = false;
       }
+      // Closed while the read ran: the answer is for a dialog that is gone (its onClose would close a newer one).
+      if (!alive.current) return;
       if (awaiting) noPurchase();
       else follow(order);
     };

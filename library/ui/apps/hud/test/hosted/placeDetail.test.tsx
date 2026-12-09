@@ -85,6 +85,13 @@ describe('place detail', () => {
     expect(detail.queryByText('POI')).toBeNull()
   })
 
+  it('lists the categories in the configured order, not the order the API returns them in', () => {
+    show(fakeSession(), { ...PLAZA, categories: ['shop', 'music', 'game', 'social'] })
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    const section = detail.getByRole('heading', { name: 'CATEGORIES' }).parentElement as HTMLElement
+    expect(within(section).getAllByRole('listitem').map((chip) => chip.textContent)).toEqual(['SOCIAL', 'GAME', 'MUSIC', 'SHOP'])
+  })
+
   it('takes the signed read of the votes, and puts a refused like back', async () => {
     const session = fakeSession()
     vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', user_like: false, user_dislike: true, user_favorite: false })

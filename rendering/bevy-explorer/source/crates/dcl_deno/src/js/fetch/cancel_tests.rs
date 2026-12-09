@@ -87,10 +87,14 @@ async fn all_forty_fetch_and_signed_fetch_calls_complete() {
     let Some(RpcCall::SignRequest(request)) = calls.into_iter().next() else {
         panic!("signedFetch should request a signature");
     };
+    assert!(!request.takes_performed);
     tokio::task::spawn_blocking(move || {
         request
             .response
-            .send(Ok(vec![("X-Test".into(), "signed".into())]))
+            .send(Ok(common::rpc::SignReply::Headers(vec![(
+                "X-Test".into(),
+                "signed".into(),
+            )])))
     })
     .await
     .unwrap();

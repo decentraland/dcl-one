@@ -282,6 +282,11 @@ describe('when a scene dialog is in the page on a narrow screen', () => {
     await setViewport(480)
     try {
       await browser.session.navigate(browser.origin + '?page&kind=kebab')
+      // Clear of the viewport's left edge, where the menu would be moved right of its trigger.
+      await browser.evaluate(`(async () => {
+        for (let i = 0; i < 60 && !document.querySelector('[aria-label="Open overlay"]'); i++) await new Promise(requestAnimationFrame);
+        document.querySelector('[aria-label="Open overlay"]').style.marginLeft = '240px';
+      })()`)
       await clickControl('Open overlay')
       const result = await browser.evaluate<{ scrollbar: number; offset: number }>(`(() => {
         const trigger = document.querySelector('[aria-label="Open overlay"]').getBoundingClientRect();
@@ -290,6 +295,25 @@ describe('when a scene dialog is in the page on a narrow screen', () => {
       })()`)
       expect(result.scrollbar).toBeGreaterThan(0)
       expect(result.offset).toBeCloseTo(0, 0)
+    } finally {
+      await setViewport(1440)
+    }
+  })
+
+  it("should keep a kebab menu that would cross the viewport's left edge 16px inside it", async () => {
+    await setViewport(480)
+    try {
+      await browser.session.navigate(browser.origin + '?page&kind=kebab')
+      await clickControl('Open overlay')
+      const result = await browser.evaluate<{ trigger: number; menu: number }>(`(async () => {
+        for (let i = 0; i < 60 && !document.querySelector('[role=menu]'); i++) await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        const trigger = document.querySelector('[aria-label="Open overlay"]').getBoundingClientRect();
+        const menu = document.querySelector('[role=menu]').getBoundingClientRect();
+        return { trigger: trigger.right - menu.width, menu: menu.left };
+      })()`)
+      expect(result.trigger).toBeLessThan(16)
+      expect(result.menu).toBeCloseTo(16, 0)
     } finally {
       await setViewport(1440)
     }

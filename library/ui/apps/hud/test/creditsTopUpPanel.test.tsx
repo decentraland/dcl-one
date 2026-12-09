@@ -22,20 +22,23 @@ describe('the Buy Credits panel', () => {
   it('lists each pack with its Credits and its price on the button that buys it, marks the recommended one, and shows the balance', () => {
     show({ step: 'packs', packs: [SMALL, BIG], balance: 12 })
     const dialog = within(screen.getByRole('dialog', { name: 'Choose your Credits Pack' }))
-    expect(dialog.getByText('My credits balance:').textContent).toBe('My credits balance:12')
+    expect(dialog.getByRole('heading', { name: 'Choose your Credits Pack' })).toBeInTheDocument()
+    expect(dialog.getByText('My Credits Balance:').textContent).toBe('My Credits Balance:12')
     const packs = dialog.getAllByRole('listitem')
     expect(packs.map((p) => p.textContent)).toEqual(['40CREDITS$5.99', 'Recommended100CREDITS$10'])
     expect(within(packs[1]!).getByRole('button', { name: 'Buy 100 Credits for $10' }).textContent).toBe('$10')
-    // The catalogue's own picture wins; its pack art is the last image of the card (the first is the Credits mark).
+    // The catalogue's own picture wins; its pack art is the card's image (the Credits mark is an icon).
     expect([...packs[1]!.querySelectorAll('img')].at(-1)?.getAttribute('src')).toBe('https://img.test/pack10.webp')
   })
 
   it.each([
     [[40, 100], ['stack3', 'chest']],
-    [[40, 100, 260], ['stack2', 'stack3', 'chest']]
+    [[40, 100, 260], ['stack1', 'stack3', 'chest']],
+    // the design's four packs (Figma credits-pack-image): the glowing coins, the pair, the pile and the chest
+    [[40, 100, 260, 540], ['coins', 'stack1', 'stack3', 'chest']]
   ])('gives the largest of %j packs the chest, and the others the pictures before it', (sizes, art) => {
     show({ step: 'packs', packs: sizes.map((credits, i) => ({ id: `p${i}`, usd: i + 1, credits })), balance: 0 })
-    const drawn = screen.getAllByRole('listitem').map((li) => [...li.querySelectorAll('img')].at(-1)?.getAttribute('src')?.match(/pack-(stack\d|chest)/)?.[1])
+    const drawn = screen.getAllByRole('listitem').map((li) => [...li.querySelectorAll('img')].at(-1)?.getAttribute('src')?.match(/pack-(stack\d|chest|coins)/)?.[1])
     expect(drawn).toEqual(art)
   })
 
@@ -49,12 +52,21 @@ describe('the Buy Credits panel', () => {
     ]
     show({ step: 'packs', packs, balance: 0 })
     const art = screen.getAllByRole('listitem').map((li) => [...li.querySelectorAll('img')].at(-1)?.getAttribute('src') ?? '')
-    expect(art.map((src) => src.match(/pack-(stack\d|chest)/)?.[1])).toEqual(['stack3', 'stack1', 'chest', 'stack2', 'chest'])
+    expect(art.map((src) => src.match(/pack-(stack\d|chest|coins)/)?.[1])).toEqual(['stack3', 'coins', 'chest', 'stack1', 'chest'])
+  })
+
+  it('closes the packs from the close-button at its corner, in the wide Explorer modal', () => {
+    const handlers = show({ step: 'packs', packs: [SMALL, BIG], balance: 0 })
+    const dialog = screen.getByRole('dialog', { name: 'Choose your Credits Pack' })
+    expect(dialog).toHaveAttribute('data-size', 'wide')
+    act(() => within(dialog).getByRole('button', { name: 'Close' }).click())
+    expect(handlers.onClose).toHaveBeenCalledTimes(1)
+    expect(handlers.onBuy).not.toHaveBeenCalled()
   })
 
   it('leaves the balance out when it could not be read', () => {
     show({ step: 'packs', packs: [SMALL], balance: null })
-    expect(screen.queryByText('My credits balance:')).toBeNull()
+    expect(screen.queryByText('My Credits Balance:')).toBeNull()
   })
 
   it('BUY names its pack, and answers only once the packs have been up a moment', () => {
@@ -114,7 +126,7 @@ describe('the Buy Credits panel', () => {
     const status = screen.getByRole('status')
     expect(status.textContent).toContain("You're stocked up!")
     expect(status.textContent).toContain('+40 Credits')
-    expect(status.textContent).toContain('My credits balance:52')
+    expect(status.textContent).toContain('My Credits Balance:52')
     act(() => screen.getByRole('button', { name: 'DONE' }).click())
     expect(handlers.onClose).toHaveBeenCalledTimes(1)
   })

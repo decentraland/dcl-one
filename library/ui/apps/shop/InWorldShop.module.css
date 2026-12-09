@@ -285,10 +285,13 @@
   margin: -8px 0 0 -12px;
   /* The columns and their gaps fill what is left beside the thumb's gutter. */
   padding: 12px 13px 20px 12px;
+  /* A home rail's arrows sit over its cards' edges: the scroller clips what stands past them, and the thumb is there. */
+  --paged-rail-arrow-outset: 0px;
 }
 /* The design system's 203px cards, never stretched, as many as fit: six at the design's 1920 width, the
    row's spare width spread between them. The columns keep their width when the item panel opens, so no
-   card resizes: only fewer fit. */
+   card resizes: only fewer fit. Once the row's width is measured (cardColumns.ts), the spread gap is set from the
+   left edge instead, and kept while the panel is open, so the columns it leaves stay where they were. */
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, 203px);

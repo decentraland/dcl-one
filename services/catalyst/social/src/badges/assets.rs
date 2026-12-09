@@ -1,9 +1,11 @@
 //! The badge art served at `/badges/assets/{path}` from `BADGES_ASSETS_DIR`,
 //! upstream's CDN layout (`<badge>[/<tier slot>]/{2d,3d}/<file>.png`) mirrored
 //! there by the operator or uploaded through the admin `PUT` of the same
-//! path, for a node whose `BADGES_PUBLIC_ASSET_BASE_URL` is
-//! `<node>/badges/assets`. With the default base (upstream's CDN) nothing
-//! links here. No art is embedded.
+//! path. While the directory is set and `BADGES_PUBLIC_ASSET_BASE_URL` is
+//! not, the catalog links its art here, at `PUBLIC_URL/badges/assets`; an
+//! explicit base wins and must serve the same paths. Without the directory
+//! the art links to upstream's CDN and nothing links here. No art is
+//! embedded.
 
 use std::path::{Path, PathBuf};
 

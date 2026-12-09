@@ -3,11 +3,12 @@
 // Its steps: loading, the packs (or that they couldn't be read), the payment page being asked for, waiting for the
 // payment, a payment not seen in the watch's time, the Credits granted, and failed (RETRY where it can help).
 
-import { Button, Spinner, Tag } from '@dcl/one-ui'
+import { Button, ShopCredits, Spinner, Tag } from '@dcl/one-ui'
 import { Modal, ModalActions, ModalTitle, useArmed } from '../../design'
+import { ShopModal } from '../../../shop/ui/ShopModal'
 import coin from '../../assets/sidebar-shop/credits.svg?no-inline'
+import packCoins from '../../assets/credits/pack-coins.webp'
 import packStack1 from '../../assets/credits/pack-stack1.webp'
-import packStack2 from '../../assets/credits/pack-stack2.webp'
 import packStack3 from '../../assets/credits/pack-stack3.webp'
 import packChest from '../../assets/credits/pack-chest.webp'
 import { wholeCredits } from './useCredits'
@@ -15,11 +16,8 @@ import { packPrice, type CreditsTopUpHandlers, type CreditsTopUpView, type TopUp
 import styles from './CreditsTopUpPanel.module.css'
 
 const TITLE = 'Choose your Credits Pack'
-/** The packs' pictures, smallest pack first, growing with the pack as the web Shop's Buy Credits page draws them. */
-const PACK_ART = [packStack1, packStack2, packStack3, packChest]
-/** A pack card's width and the space between cards (Figma credits-card, size md). */
-const CARD = 176
-const GAP = 16
+/** The packs' pictures, smallest pack first (Figma credits-pack-image: 40, 100, 260 and 540). */
+const PACK_ART = [packCoins, packStack1, packStack3, packChest]
 
 /**
  * Each pack's picture: the catalogue's own, else the one for its place among the packs by size, counted from the largest,
@@ -32,11 +30,11 @@ function packArt(packs: readonly TopUpPack[]): Map<string, string> {
   return new Map(packs.map((p) => [p.id, p.artUrl ?? PACK_ART[Math.min(bySize.indexOf(p) + shift, PACK_ART.length - 1)]!]))
 }
 
-function Balance({ credits }: { credits: number | null }): React.JSX.Element | null {
+function Balance({ credits, className = styles.balance }: { credits: number | null; className?: string }): React.JSX.Element | null {
   if (credits == null) return null
   return (
-    <p className={styles.balance}>
-      My credits balance:
+    <p className={className}>
+      My Credits Balance:
       <img className={styles.coin} src={coin} alt="" draggable={false} />
       <span className={styles.balanceValue}>{wholeCredits(credits)}</span>
     </p>
@@ -60,7 +58,7 @@ function Pack({ pack, art, onBuy }: { pack: TopUpPack; art: string; onBuy?: (pac
       )}
       <span className={styles.amount}>
         <span className={styles.credits}>
-          <img className={styles.coin} src={coin} alt="" draggable={false} />
+          <ShopCredits className={styles.mark} size={20} aria-hidden="true" focusable="false" />
           {wholeCredits(pack.credits)}
         </span>
         <span className={styles.unit}>CREDITS</span>
@@ -95,18 +93,21 @@ export function CreditsTopUpPanel({ view, handlers }: { view: CreditsTopUpView; 
         </Modal>
       )
     case 'packs': {
+      // Figma "Choose your Credits Pack · DCL-ONE": the wide Explorer modal, its title and the balance centred over the
+      // packs, and the close-button at its corner.
       const art = packArt(view.packs)
-      const across = Math.min(4, view.packs.length)
       return (
-        <Modal ariaLabel={TITLE} className={styles.packsModal} width={across * CARD + (across - 1) * GAP}>
-          <ModalTitle title={TITLE} onClose={handlers.onClose} />
-          <Balance credits={view.balance} />
+        <ShopModal label={TITLE} size="wide" onClose={handlers.onClose}>
+          <div className={styles.header}>
+            <h2 className={styles.heading}>{TITLE}</h2>
+            <Balance credits={view.balance} className={styles.headerBalance} />
+          </div>
           <ul className={styles.packs}>
             {view.packs.map((pack) => (
               <Pack key={pack.id} pack={pack} art={art.get(pack.id)!} onBuy={handlers.onBuy} />
             ))}
           </ul>
-        </Modal>
+        </ShopModal>
       )
     }
     case 'packsFailed':

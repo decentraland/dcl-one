@@ -73,6 +73,8 @@ export interface CatalogueFilters {
   /** Creator sales only: needs the creator-sales rollout. */
   deals: boolean
   smart: boolean
+  /** A campaign's collections, sorted, that scope the catalogue; empty for the whole of it. */
+  contracts: string[]
 }
 
 export const defaultFilters = (kind: CatalogueKind): CatalogueFilters => ({
@@ -85,7 +87,8 @@ export const defaultFilters = (kind: CatalogueKind): CatalogueFilters => ({
   maxCredits: null,
   status: null,
   deals: false,
-  smart: false
+  smart: false,
+  contracts: []
 })
 
 /** A search keeps the server's relevance order unless another sort was picked. */
@@ -120,6 +123,7 @@ export const shopQueries = {
         const sortBy = serverSort(filters)
         const smart = filters.kind === 'wearable' && filters.smart ? true : undefined
         const paging = { first: SHOP_PAGE_SIZE, skip: page * SHOP_PAGE_SIZE }
+        const contractAddresses = filters.contracts.length > 0 ? filters.contracts : undefined
         if (readsListings(filters, creatorSales))
           return fetchShopItems(
             {
@@ -134,6 +138,7 @@ export const shopQueries = {
               discounted: creatorSales && filters.deals ? true : undefined,
               minPriceCredits: filters.minCredits ?? undefined,
               maxPriceCredits: filters.maxCredits ?? undefined,
+              contractAddresses,
               ...paging
             },
             shopReads(signal)
@@ -152,6 +157,7 @@ export const shopQueries = {
             isOnSale: status === 'not_for_sale' ? false : undefined,
             minPriceCredits: priced ? (filters.minCredits ?? undefined) : undefined,
             maxPriceCredits: priced ? (filters.maxCredits ?? undefined) : undefined,
+            contractAddresses,
             ...paging
           },
           shopReads(signal)

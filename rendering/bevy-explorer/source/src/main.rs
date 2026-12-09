@@ -406,13 +406,17 @@ fn decentraland_app_arguments() -> Result<DecentralandArguments, UserError> {
     };
 
     if let Some(link) = &args.client.deep_link {
-        platform::deeplink::parse_place_link(link)
-            .map_err(|e| e.to_string())
-            .and_then(|place| apply_place_link(&mut args.launch, place))
-            .map_err(|e| {
-                error!("{link}: {e}");
-                UserError(USAGE_ERROR)
-            })?;
+        let place = platform::deeplink::parse_place_link(link).map_err(|e| {
+            error!("{link}: {e}");
+            UserError(USAGE_ERROR)
+        })?;
+        if args.client.referrer.is_none() {
+            args.client.referrer = place.referrer.clone();
+        }
+        apply_place_link(&mut args.launch, place).map_err(|e| {
+            error!("{link}: {e}");
+            UserError(USAGE_ERROR)
+        })?;
     }
 
     webgpu_build::launch::latch(&args.launch, None).map_err(|e| {

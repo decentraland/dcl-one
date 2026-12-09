@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { Chat } from '../../features/chat/Chat'
 import { EmojiPicker } from '../../features/chat/EmojiPicker'
 import { EMOJI_GROUPS } from '../../features/chat/emojiData'
+import { UiSoundRoot } from '../../features/sound/UiSoundRoot'
 import type { ChatState } from '../../features/session/useEngineSession'
 import { fakeSession } from '../harness'
 
@@ -28,7 +29,14 @@ describe('chat chrome clicks', () => {
   })
 
   it('typing, the emoji panel, a picked emoji and the buttons each sound', async () => {
-    const { chat } = renderActiveChat({ playSound: vi.fn() })
+    // the buttons sound through the HUD's root, as they do in the HUD
+    const chat = chatState({ playSound: vi.fn() })
+    const { container } = render(
+      <UiSoundRoot play={chat.playSound}>
+        <Chat chat={chat} />
+      </UiSoundRoot>
+    )
+    fireEvent.mouseEnter(container.firstElementChild?.firstElementChild as Element)
     const played = (): string[] => vi.mocked(chat.playSound).mock.calls.map((c) => c[0])
     await userEvent.type(screen.getByRole('textbox'), 'hi')
     expect(played()).toEqual(['chatInput', 'chatInput'])

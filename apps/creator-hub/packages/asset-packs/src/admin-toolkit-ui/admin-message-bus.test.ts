@@ -4,7 +4,7 @@ import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 import type { Entity, PBVideoPlayer } from '@dcl/ecs';
 import { createComponents, getComponents } from '../definitions';
 import { getExplorerComponents } from '../components';
-import { initAdminMessageBus } from './admin-message-bus';
+import { initAdminMessageBus, readDefaultVideoSources } from './admin-message-bus';
 import { createVideoPlayerControls } from './VideoControl/utils';
 
 const comms = vi.hoisted(() => ({
@@ -22,11 +22,21 @@ vi.mock('~system/CommunicationsController', () => ({ send: comms.send }));
 vi.mock('./fetch-utils', () => ({ isPreview: () => false }));
 vi.mock('./VideoControl/index', () => ({ DEFAULT_VOLUME: 1 }));
 
-function setup(playing = true, options: { position?: number; secondScreen?: boolean } = {}) {
+function setup(
+  playing = true,
+  options: {
+    position?: number;
+    secondScreen?: boolean;
+    // '' = a screen with no default URL.
+    defaultURL?: string;
+    // Runs after the panel read the default URLs and before the bus starts: the admin list loads.
+    beforeBus?: (write: (src: string) => void) => void;
+  } = {},
+) {
   const engine = Engine();
   createComponents(engine);
   const { VideoPlayer } = getExplorerComponents(engine);
-  const { AdminTools } = getComponents(engine);
+  const { AdminTools, VideoScreen } = getComponents(engine);
   const screen = engine.addEntity();
   VideoPlayer.create(screen, {
     src: 'video.mp4',
@@ -34,8 +44,14 @@ function setup(playing = true, options: { position?: number; secondScreen?: bool
     volume: 0.5,
     position: options.position ?? 0,
   });
+  // A screen from the editor has its deploy-time URL in `VideoScreen.defaultURL` too.
+  const defaultURL = options.defaultURL ?? 'video.mp4';
+  if (defaultURL) VideoScreen.create(screen, { ...VideoScreen.schema.create(), defaultURL });
   const other = options.secondScreen ? engine.addEntity() : undefined;
-  if (other !== undefined) VideoPlayer.create(other, { src: 'other.mp4', playing: true });
+  if (other !== undefined) {
+    VideoPlayer.create(other, { src: 'other.mp4', playing: true });
+    VideoScreen.create(other, { ...VideoScreen.schema.create(), defaultURL: 'other.mp4' });
+  }
   const admin = engine.addEntity();
   const config = AdminTools.schema.create();
   config.videoControl.isEnabled = true;
@@ -45,7 +61,16 @@ function setup(playing = true, options: { position?: number; secondScreen?: bool
     config.videoControl.videoPlayers.push({ entity: other, customName: 'Other screen' });
   }
   AdminTools.create(admin, config);
-  const bus = initAdminMessageBus(engine, [{ address: 'admin' } as never], admin);
+  const defaults = readDefaultVideoSources(engine);
+  options.beforeBus?.(src => (VideoPlayer.getMutable(screen).src = src));
+  const bus = initAdminMessageBus(
+    engine,
+    [{ address: 'admin' } as never],
+    admin,
+    undefined,
+    undefined,
+    defaults,
+  );
   const controls = createVideoPlayerControls(screen, engine);
   // Read component updates through a real SDK transport: identical serialized requests are dropped.
   const sent: Partial<PBVideoPlayer>[] = [];
@@ -280,5 +305,57 @@ describe('Toolkit Restart with the published SDK', () => {
     await p.tick(0.2);
     expect(p.VideoPlayer.get(other)).toMatchObject({ playing: true, position: 0 });
     expect(p.VideoPlayer.get(p.screen)).toMatchObject({ playing: true, position: 0 });
+  });
+
+  for (const defaultURL of ['default.mp4', ''] as const) {
+    it(`keeps the default URL "${defaultURL}", not a write to the screen before the bus starts`, async () => {
+      const p = setup(true, { defaultURL, beforeBus: write => write('visitor.mp4') });
+      // The URL field of the panel reads `bus.src()`.
+      expect(p.bus.src(p.screen)).toBe(defaultURL);
+      expect(p.VideoPlayer.get(p.screen).src).toBe(defaultURL);
+      // An admin's action without a URL, then a player who joins: the reply has the bus value.
+      p.controls.setVolumeExact(0.7);
+      p.controls.restart();
+      await p.tick();
+      comms.send.mockClear();
+      comms.handlers.get('admin:request-state')!({}, 'viewer');
+      const response = JSON.parse(comms.send.mock.calls[0][0].message);
+      expect(response.message).toBe('admin:sync-state');
+      expect(response.payload.video).toMatchObject([{ entity: p.screen, src: defaultURL }]);
+      expect(p.bus.src(p.screen)).toBe(defaultURL);
+    });
+  }
+
+  it('ignores unknown wire source values in SET_VIDEO and SYNC_STATE payloads', () => {
+    const p = setup();
+    const setVideo = comms.handlers.get('admin:set-video')!;
+    setVideo(
+      { entity: p.screen, src: 'livekit-video://current-stream', playing: true, source: 'bogus' },
+      'admin',
+    );
+    // Unknown source is discarded so `source()` falls back to inspecting the screen URL (`live`).
+    expect(p.bus.source(p.screen)).toBe('live');
+    setVideo(
+      { entity: p.screen, src: 'https://example.com/v.m3u8', playing: true, source: 'evil-tab' },
+      'admin',
+    );
+    expect(p.bus.source(p.screen)).toBe('video-url');
+
+    const syncState = comms.handlers.get('admin:sync-state')!;
+    syncState(
+      {
+        video: [
+          {
+            entity: p.screen,
+            src: 'livekit-video://current-stream',
+            playing: true,
+            source: 'unknown-source',
+          },
+        ],
+        announcement: null,
+      },
+      'admin',
+    );
+    expect(p.bus.source(p.screen)).toBe('live');
   });
 });

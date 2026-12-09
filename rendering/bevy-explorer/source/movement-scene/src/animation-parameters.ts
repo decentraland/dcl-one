@@ -32,7 +32,7 @@ export const SLIDE_FADE = 1 / SLIDE_BLEND_RATE;
 // below SLIDE_OUT. A contact with the face that comes and goes each tick moves the blend by 0.12 a tick at 60 fps,
 // across SLIDE_LEADS (character-animator.ts) and back: between the two the clip stays, so such a contact keeps one clip
 // instead of a new cross-fade each tick.
-const SLIDE_IN = 0.6;
+export const SLIDE_IN = 0.6;
 const SLIDE_OUT = 0.4;
 // Horizontal speed (m/s) above which a move the engine makes itself jogs, and above which it runs.
 export const ENGINE_JOG_SPEED = 4;

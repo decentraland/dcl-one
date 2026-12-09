@@ -118,9 +118,15 @@ Pulse also accepts the `PULSE_SERVER` environment variable. Configure a private 
 `--ethereum-rpc wss://example.org/rpc` as appropriate for that deployment. Storage and Credits
 are the headless server's alone, so only the headless binary takes their flags. Storage
 delegates authorize an origin, so select the intended storage origin explicitly with
-`--storage https://storage.example.org`. A server that pays scene Credits signs its Credits
+`--storage https://storage.example.org`. A server sends its scenes' storage requests there
+itself, since scenes reach storage only through the engine. It takes HTTPS, or an in-cluster
+service over HTTP in the form `http://<name>.<namespace>.svc.cluster.local[:port]`; with any
+other storage value the server runs and answers its scenes' storage requests as unavailable
+([scene storage](security.md#scene-storage)). A server that pays scene Credits signs its Credits
 requests the same way: set `--credits https://credits.example.org` when it is not the base
-domain's, over HTTPS only. The authentication page and public Reels links
+domain's, over HTTPS only. Storage and Credits hostnames must resolve to public addresses, as a
+scene's own requests must; an in-cluster storage service may resolve to private addresses
+instead. The authentication page and public Reels links
 also keep their configured destinations, set with `--auth-page https://example.org/auth`
 and `--reels https://example.org/reels` when needed.
 
@@ -651,23 +657,29 @@ State, in every build:
   shows or hides that layer, or switches the impostors, in preview mode only. The debug panel's
   "Landscape" section binds it.
 - `/scene_logs [count] [--since seq] [--severity trace|debug|info|warn|error] [--client]
-  [--panel]`: the active scene's log lines (the debug panel's parcel with `--panel`), oldest
-  first, from the scene's own ring of its last 1000 lines. Every line, of any scene and of the
-  client, takes its `seq` from one counter. The first line is a header `latestSeq=N dropped=N
-  source=scene` (`scene+client` with `--client`, ` omitted=N` when `count` left older lines out):
+  [--panel | --all-scenes]`: the active scene's log lines (the debug panel's parcel with `--panel`,
+  or every loaded scene labelled as `[scene:<label>]` with `--all-scenes`, which conflicts with
+  `--panel`), oldest first, from each scene's ring of its last 1000 lines. Every line, of any scene
+  and of the client, takes its `seq` from one counter. The first line is a header `latestSeq=N
+  dropped=N source=scene` (`scene+client` with `--client`, ` omitted=N` when `count` or the
+  `--all-scenes` exact 512 KiB rendered byte budget left older lines out):
   `latestSeq` is the newest seq given out, to pass as the next read's `--since` (only lines after
   it), and `dropped` counts the lines after the cursor that were evicted before this read (exact
   without `--since`; with it, the most it can be). A `/reload` starts the scene's ring again: the
   new scene's lines take later seqs, so the cursor still selects only them, but the lines the old
   scene wrote after the cursor are gone and `dropped` does not count them. `count` keeps the
   newest lines (20, or all with `--since`). `--client` adds the engine's own warnings and errors
-  from a ring of the last 1000 (never its info lines; a line is cut at 4096 bytes and a credential
-  in it is replaced). On the web a client line logged while the ring is being read or written is
+  from a ring of the last 1000 (and with `--all-scenes`, its info lines from a separate ring of
+  the last 1000). Every returned line (scene or client) is cut at 4096 bytes, scrubbed of
+  credentials on read, and has control/line-separator/bidi characters escaped; scene labels are
+  truncated to 64 bytes with brackets and control characters escaped. On the web a client line
+  logged while its ring is being read or written is
   not kept, and a read whose cursor it follows counts it in `dropped`. Every line reads
-  `<seq> [<time>] [scene] <severity> <text>` or `<seq> [<time>] [client:<target>] <severity>
-  <text>`, whatever the flags. A scene line's time is the scene's own clock, in seconds since it
-  started; a client line's is the engine's, in seconds since launch: the two clocks differ, and
-  the seq gives the order across them. A text's further lines are indented four spaces.
+  `<seq> [<time>] [scene] <severity> <text>`, `<seq> [<time>] [scene:<label>] <severity> <text>`
+  or `<seq> [<time>] [client:<target>] <severity> <text>`. A scene line's time is the scene's own
+  clock, in seconds since it started; a client line's is the engine's, in seconds since launch: the
+  two clocks differ, and the seq gives the order across them. A text's further lines are indented
+  four spaces.
   `--severity` is the least severity shown. A scene's lines are `info` (its `console.log`) or
   `error` (what it writes with `console.error` or throws, and what the engine reports about it),
   so `--severity error` reads every failure of the scene; the client's lines are `warn` or

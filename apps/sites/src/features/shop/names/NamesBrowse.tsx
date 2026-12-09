@@ -29,6 +29,7 @@ import { useResource } from "../land/useResource";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchNameResales, NAME_SORT_LABEL, nameOf, parsePriceBound, nameResaleQueryFromSearch, nameResaleQueryToSearch, NAMES_PAGE_SIZE, type NameResaleQuery } from "@shop/names/api";
 import NameCard from "./NameCard";
+import gridPager from "../discovery/components/GridPager.module.css";
 import "../discovery/components/browselayout.css";
 import "./names.css";
 
@@ -135,7 +136,8 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
                   if (query.search) update({ search: "" });
                 }}
                 appearance="semiTransparent"
-                leading={<GeneralSearch size={30} />}
+                viewport="responsive"
+                leading={<GeneralSearch />}
               />
             </form>
           }
@@ -183,7 +185,7 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
                 />
               ))}
             </div>
-            <Pager variant="catalogue" page={query.page - 1} count={pages} label="NAMEs pages" onChange={(page) => update({ page: page + 1 })} />
+            <Pager variant="catalogue" className={gridPager.pager} page={query.page - 1} count={pages} label="NAMEs pages" onChange={(page) => update({ page: page + 1 })} />
           </>
         ) : null}
       </BrowseLayout>

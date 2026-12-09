@@ -133,6 +133,7 @@ async fn retry_uses_live_priorities_after_another_download_completes_in_backoff(
                         headers_timeout: LIMIT,
                         idle_timeout: LIMIT,
                         max_attempts: 4,
+                        max_body: None,
                     },
                     None,
                     |delay| {
@@ -238,6 +239,7 @@ async fn a_503_without_retry_after_is_retried_after_a_growing_wait() {
                         headers_timeout: LIMIT,
                         idle_timeout: LIMIT,
                         max_attempts: 4,
+                        max_body: None,
                     },
                     None,
                     move |delay| {
@@ -284,6 +286,7 @@ async fn a_broken_body_or_connection_is_asked_for_again_after_a_growing_wait() {
                         headers_timeout: LIMIT,
                         idle_timeout: LIMIT,
                         max_attempts: 4,
+                        max_body: None,
                     },
                     None,
                     move |delay| {
@@ -1142,4 +1145,55 @@ async fn a_name_the_hash_check_cannot_verify_is_read_and_not_cached() {
     })
     .await
     .expect("an unverifiable download did not finish");
+}
+
+#[tokio::test]
+async fn a_prefix_reads_only_the_first_bytes_of_a_host_that_sends_the_whole_body() {
+    let server = Server::start().await;
+    let remote = server.url("media");
+    let io = ipfs();
+    let fetch = tokio::spawn(async move { io.fetch_prefix(&remote, 4, None).await });
+
+    let (socket, _) = server.0.accept().await.unwrap();
+    let mut request = BufReader::new(socket);
+    let mut line = String::new();
+    let mut range = None;
+    loop {
+        line.clear();
+        assert!(request.read_line(&mut line).await.unwrap() > 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("range") {
+                range = Some(value.trim().to_owned());
+            }
+        }
+    }
+    // the range is asked for and ignored: the whole body follows
+    let body = [7u8; 64];
+    let mut socket = request.into_inner();
+    socket
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let _ = socket.write_all(&body).await;
+
+    let prefix = timeout(LIMIT, fetch).await.unwrap().unwrap().unwrap();
+    assert_eq!(range.as_deref(), Some("bytes=0-3"));
+    assert_eq!(prefix, vec![7u8; 4]);
+}
+
+#[test]
+fn a_prefix_load_keeps_its_length_in_its_asset_path() {
+    let path = IpfsPath::new_from_url("https://example.org/a.gif", "nftmedia")
+        .with_keyvalue(IpfsKey::Prefix, "32".to_owned());
+    let parsed = IpfsPath::new_from_path(&PathBuf::from(&path))
+        .unwrap()
+        .unwrap();
+    assert_eq!(parsed.prefix_len(), Some(32));
+    assert_eq!(
+        IpfsPath::new_from_url("https://example.org/a.gif", "image").prefix_len(),
+        None
+    );
 }

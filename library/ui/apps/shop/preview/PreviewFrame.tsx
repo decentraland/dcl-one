@@ -28,6 +28,12 @@ export type PreviewFrameOptions = {
   disableFadeEffect?: boolean;
   /** The camera's distance, as a percentage of the framed view (Babylon). */
   zoom?: number;
+  /** Keeps the camera where `offsetY` and `zoomScale` put it instead of fitting it to each outfit (Babylon). */
+  disableAutoCenter?: boolean;
+  /** Moves the model up (positive) or down, in scene units (Babylon). */
+  offsetY?: number;
+  /** Scales the framed view about its centre: under 1 draws the model smaller (Babylon). */
+  zoomScale?: number;
   wheelZoom?: number;
   wheelStart?: number;
   unity?: boolean;

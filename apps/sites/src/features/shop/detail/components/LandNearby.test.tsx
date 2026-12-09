@@ -34,6 +34,10 @@ function layout(viewport: number) {
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(CARD);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(viewport);
   vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(10 * CARD + 9 * GAP);
+  // The rail reads the fractional widths: the viewport's and a card's.
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return { width: /viewport/.test(this.className) ? viewport : CARD } as DOMRect;
+  });
 }
 
 const scrollTo = HTMLElement.prototype.scrollTo;

@@ -214,6 +214,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "freshness.retry": "Try again",
 
   "event.loading": "Loading the event…",
+  "event.loadError": "The event could not be loaded.",
   "event.unavailable": "The event's collections could not be loaded.",
 
   "itemDetail.genderMale": "Male",

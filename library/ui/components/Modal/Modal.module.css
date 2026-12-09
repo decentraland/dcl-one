@@ -298,7 +298,7 @@
     gap: var(--dcl-space-16);
     align-items: center;
     box-sizing: border-box;
-    min-height: 64px;
+    min-height: var(--dcl-space-64);
     padding: var(--dcl-space-12) var(--dcl-space-16);
     border-bottom: 2px solid var(--dcl-transparencies-white-10);
   }

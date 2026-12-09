@@ -3,6 +3,7 @@ import {
   BackpackUpperBody,
   BlogBanner,
   BlogCard,
+  CampaignBanner,
   Button,
   CardActionButton,
   CommunityCard,
@@ -1053,6 +1054,72 @@ export const cardEntries: GalleryEntry[] = [
         id: 'minimal',
         title: 'Without cover or summary',
         render: () => <BlogBanner title="Short banner" href="#post" actionLabel="Read" />
+      }
+    ]
+  },
+  {
+    name: 'CampaignBanner',
+    group: 'Cards',
+    summary:
+      "A Shop campaign's banner: its art, lettering included, with the call to action on one side.",
+    components: ['CampaignBanner'],
+    examples: [
+      {
+        id: 'web-right',
+        title: 'Web hero, call to action on the right',
+        note: 'The Shop overview: 1920 by 300, a square below 768px with the action at the bottom, the art painted eagerly at its final size.',
+        render: () => (
+          <CampaignBanner
+            art={{ desktop: covers.plaza, mobile: covers.place }}
+            alt="Genesis Plaza week"
+            cta={{ label: 'Explore collection', href: '#event' }}
+          />
+        )
+      },
+      {
+        id: 'web-left',
+        title: 'Web hero, call to action on the left',
+        render: () => (
+          <CampaignBanner
+            art={{ desktop: covers.gallery }}
+            alt="Watch party"
+            ctaSide="left"
+            background="#1a0b2e"
+            cta={{ label: 'Explore collection', href: '#event' }}
+          />
+        )
+      },
+      {
+        id: 'web-none',
+        title: 'Web hero without a call to action',
+        note: "The campaign's own page, where the action would lead back to itself.",
+        render: () => <CampaignBanner art={{ desktop: covers.plaza }} alt="Genesis Plaza week" />
+      },
+      {
+        id: 'in-world-right',
+        title: 'In-world banner, call to action on the right',
+        note: "The in-world Shop's 1321 by 228 banner, rounded, its HUD button 258 by 48 with the design's chevron, decorative.",
+        render: () => (
+          <CampaignBanner
+            variant="inWorld"
+            art={{ desktop: covers.plaza }}
+            alt="Genesis Plaza week"
+            cta={{ label: 'Explore collection', onPress: () => {} }}
+          />
+        )
+      },
+      {
+        id: 'in-world-left',
+        title: 'In-world banner, call to action on the left',
+        render: () => (
+          <CampaignBanner
+            variant="inWorld"
+            art={{ desktop: covers.gallery }}
+            alt="Watch party"
+            ctaSide="left"
+            cta={{ label: 'Explore collection', onPress: () => {} }}
+          />
+        )
       }
     ]
   }

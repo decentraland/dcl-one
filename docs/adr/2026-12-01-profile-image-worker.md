@@ -137,9 +137,11 @@ event bus and no separate service for social events.
   - after a renderer that could not start, a worker claims nothing for a minute;
   - every worker needs the node's blob store directory. How several worker pods share it
     is not settled here.
-- The worker answers health checks on its metrics listener, as the message router does:
-  `/health/live` while the process is up, `/health/ready` only once its loop has reached the
-  database and not after a renderer that could not start, until one starts again. The
+- The worker answers one health check on its metrics listener, `/health`
+  ([readiness](2026-11-24-serve-readiness.md#one-health-endpoint-per-process)): 200 only once
+  its loop has reached the database and not after a renderer that could not start, until one
+  starts again. `/health/ready` gives the same answer and `/health/live` answers while the
+  process is up, until the deployments that probe those paths move to `/health`. The
   listener may bind another address than loopback, so a cluster can probe and scrape it.
 - A picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` now applies to
   copies of the origin's pictures only. `PROFILE_IMAGES_CACHE_MAX_BYTES` still bounds both

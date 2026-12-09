@@ -521,7 +521,7 @@
   @media (forced-colors: none) {
     .routeItem[data-accent='campaign'] .routeLink > span {
       color: transparent;
-      background-image: var(--dcl-gradient-rainbow);
+      background-image: var(--tabs-campaign-gradient, var(--dcl-gradient-rainbow));
       background-size: 200% 100%;
       background-clip: text;
     }

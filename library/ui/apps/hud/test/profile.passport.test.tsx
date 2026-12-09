@@ -497,6 +497,12 @@ describe('passport photos', () => {
     expect(screen.queryByRole('button', { name: 'Photo options' })).toBeNull()
   })
 
+  it("the passport's photos offer no Select, on your own passport too", async () => {
+    await openPhotos(true)
+    expect(screen.queryByRole('button', { name: 'SELECT' })).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /^Select photo/ })).toBeNull()
+  })
+
   it('the photo viewer opens outside the passport panel', async () => {
     await openPhotos(false)
     await userEvent.click(screen.getAllByRole('button', { name: 'Open photo' })[0])

@@ -662,7 +662,12 @@ class PlayImportTests(unittest.TestCase):
                    json.dumps({'/docs/media/fixture.png': {'bytes': 7}}))
         responses = {f'http://sites:5212/play/{name}': (self.build / name).read_bytes()
                      for name in (*meta['files'], contract.MANIFEST)}
+        error_page = b'<!doctype html><title>Page not found</title>'
+        missing = 'http://api:5210/image-smoke-missing-page'
+        document = {'status': 404, 'headers': {'content-type': 'text/html; charset=utf-8'},
+                    'sha256': contract.digest(error_page)}
         responses.update({
+            'http://sites:5212/errors/404.html': error_page,
             'http://sites:5212/avatar-preview/': (self.build / 'avatar-preview/index.html').read_bytes(),
             f'http://sites:5212/assets/avatar-preview/{module}': (self.build / 'avatar-preview/assets' / module).read_bytes(),
             'http://api:5210/health': b'{}',
@@ -689,6 +694,9 @@ class PlayImportTests(unittest.TestCase):
                                                  'Env': ['CAST_BOT_BIN=/nix/store/fixture-cast-bot/bin/cast-bot']}}])
             elif args[0] == 'run' and '--entrypoint' in args:
                 requested.append(args[args.index('--entrypoint') + 1])
+            elif args[0] == 'exec' and args[2] == 'node' and args[-1] == missing:
+                requested.append(missing)
+                stdout = json.dumps(document)
             elif args[0] == 'exec' and args[2] == 'node':
                 url, mode = args[-2:]
                 requested.append(url)
@@ -716,6 +724,14 @@ class PlayImportTests(unittest.TestCase):
                     patch('sys.stdout', output):
                 smoke.main()
             return output
+        for override, message in [
+            ({'status': 200}, 'retain HTTP 404'),
+            ({'headers': {'content-type': 'text/plain'}}, 'HTML error document'),
+            ({'headers': {'content-type': 'text/html', 'x-accel-redirect': '/elsewhere'}}, 'ordinary HTTP response'),
+            ({'sha256': contract.digest(b'different')}, 'identical error documents'),
+        ]:
+            with self.subTest(override=override), patch.dict(document, override), self.assertRaisesRegex(AssertionError, message):
+                run()
         # The gallery must answer, keep its noindex page and serve its assets and HUD canvas.
         gallery = {url: responses[url] for url in responses if '/ui-gallery/' in url}
         for url, broken, message in (
@@ -748,7 +764,7 @@ class PlayImportTests(unittest.TestCase):
         headers.clear()
         requested.clear()
         output = run()
-        for url in gallery:
+        for url in [*gallery, missing, 'http://sites:5212/errors/404.html']:
             self.assertIn(url, requested)
         self.assertIn('/nix/store/fixture-cast-bot/bin/cast-bot', requested)
         self.assertIn('http://sites:5212/play/bridge/about', requested)

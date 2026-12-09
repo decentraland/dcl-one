@@ -311,6 +311,8 @@ pub struct EstateRow {
     pub owner: Option<String>,
     /// Its latest data document's name.
     pub name: Option<String>,
+    /// Its latest data document's description.
+    pub description: Option<String>,
     pub updated_at: Option<i64>,
 }
 
@@ -321,6 +323,7 @@ struct EstateRead {
     owner: Option<String>,
     updated_at: Option<i64>,
     name: Option<String>,
+    description: Option<String>,
 }
 
 /// What [`read_land`] read.
@@ -686,11 +689,48 @@ fn wei_order(a: &str, b: &str) -> std::cmp::Ordering {
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
+/// Non-empty estate descriptions keyed by estate id.
+pub fn estate_descriptions(land: &LandSnapshot) -> HashMap<String, String> {
+    land.estates
+        .iter()
+        .filter_map(|(id, row)| {
+            non_empty(row.description.as_ref()).map(|description| (id.clone(), description))
+        })
+        .collect()
+}
+
 /// The grid's JSON body, `{ok, data}` with the tiles in key order, so an
 /// unchanged grid serializes to the same bytes.
 pub fn canonical_body(tiles: &HashMap<String, Tile>) -> Vec<u8> {
-    let sorted: BTreeMap<&String, &Tile> = tiles.iter().collect();
-    serde_json::to_vec(&serde_json::json!({ "ok": true, "data": sorted })).expect("tiles serialize")
+    canonical_body_with_estates(tiles, &HashMap::new())
+}
+
+/// Like [`canonical_body`], carrying non-empty estate descriptions in
+/// `estateDescriptions` (omitted when empty) so `explore_api.map_grid`
+/// persists them across replicas and restarts. Descriptions share the stored
+/// body and digest with the tiles (accepted tradeoff: rare on-chain estate
+/// description edits bump the grid revision, and mixed old/new binaries during
+/// a rolling deploy may briefly alternate revisions until all pods match).
+pub fn canonical_body_with_estates(
+    tiles: &HashMap<String, Tile>,
+    estate_descriptions: &HashMap<String, String>,
+) -> Vec<u8> {
+    #[derive(serde::Serialize)]
+    struct CanonicalGrid<'a> {
+        ok: bool,
+        data: BTreeMap<&'a String, &'a Tile>,
+        #[serde(
+            rename = "estateDescriptions",
+            skip_serializing_if = "BTreeMap::is_empty"
+        )]
+        estate_descriptions: BTreeMap<&'a String, &'a String>,
+    }
+    let doc = CanonicalGrid {
+        ok: true,
+        data: tiles.iter().collect(),
+        estate_descriptions: estate_descriptions.iter().collect(),
+    };
+    serde_json::to_vec(&doc).expect("tiles serialize")
 }
 
 /// Every LAND token of registry `$1` with coordinates, its estate and the
@@ -704,13 +744,13 @@ LEFT JOIN land_authz.authz_event pe ON pe.block_number = p.updated_block AND pe.
 WHERE p.token_address = $1 AND p.x IS NOT NULL AND p.y IS NOT NULL";
 
 /// Every estate of registry `$1` holding a LAND, with the time of its last
-/// rights event and the name of its newest document at or before block `$2`.
+/// rights event and the name and description of its newest document at or before block `$2`.
 const ESTATES_SQL: &str = "\
-SELECT e.token_id::text AS token_id, e.owner, NULLIF(ee.block_time, 0) AS updated_at, d.name
+SELECT e.token_id::text AS token_id, e.owner, NULLIF(ee.block_time, 0) AS updated_at, d.name, d.description
 FROM land_authz.token_right e
 LEFT JOIN land_authz.authz_event ee ON ee.block_number = e.updated_block AND ee.log_index = e.updated_log
 LEFT JOIN LATERAL (
-    SELECT dd.name FROM land_authz.estate_data_event dd
+    SELECT dd.name, dd.description FROM land_authz.estate_data_event dd
     WHERE dd.token_address = e.token_address AND dd.estate_id = e.token_id AND dd.block_number <= $2
     ORDER BY dd.block_number DESC, dd.log_index DESC LIMIT 1
 ) d ON true
@@ -770,6 +810,7 @@ impl EstateRead {
             EstateRow {
                 owner: self.owner,
                 name: self.name,
+                description: self.description,
                 updated_at: self.updated_at,
             },
         )
@@ -995,6 +1036,7 @@ mod tests {
                 EstateRow {
                     owner: Some("0xbbb".into()),
                     name: Some("Seven".into()),
+                    description: None,
                     updated_at: Some(1_700_000_050),
                 },
             )]
@@ -1319,6 +1361,7 @@ mod tests {
                 EstateRow {
                     owner: Some("0x9a6e".into()),
                     name: Some("Roads".into()),
+                    description: None,
                     updated_at: None,
                 },
             )]
@@ -1419,5 +1462,43 @@ mod tests {
             patched.data,
             vec![name(ESTATE, "2", "Two, renamed"), name(LAND, "1", "One")]
         );
+    }
+
+    #[test]
+    fn estate_descriptions_keeps_only_non_empty_values() {
+        let mut land = LandSnapshot::default();
+        land.estates.insert(
+            "1".into(),
+            EstateRow {
+                owner: None,
+                name: Some("Named".into()),
+                description: Some("Hello world".into()),
+                updated_at: None,
+            },
+        );
+        land.estates.insert(
+            "2".into(),
+            EstateRow {
+                owner: None,
+                name: Some("Empty".into()),
+                description: Some(String::new()),
+                updated_at: None,
+            },
+        );
+        land.estates.insert(
+            "3".into(),
+            EstateRow {
+                owner: None,
+                name: Some("Null".into()),
+                description: None,
+                updated_at: None,
+            },
+        );
+        assert_eq!(
+            estate_descriptions(&land),
+            HashMap::from([("1".to_string(), "Hello world".to_string())])
+        );
+        land.estates.remove("1");
+        assert!(estate_descriptions(&land).is_empty());
     }
 }

@@ -7,6 +7,7 @@
 // (the 503 unavailable envelope) and `loading` (never answers).
 
 import { createElement, useState, type ReactNode } from "react";
+import type { Campaign } from "@catalyst-api/market/Campaign";
 import { MemoryRouter, Route, Routes } from "react-router";
 
 import type { AuthIdentity } from "@web-core/auth/identity";
@@ -255,6 +256,7 @@ export function defaultAnswers(): Record<string, (url: URL) => unknown> {
       return { data: rows, total: rows.length };
     },
     "/v3/catalog/shop": () => ({ data: [PRIMARY_WEARABLE], total: 1 }),
+    "/v1/campaigns/active": () => ({ ok: true, data: null }),
     "/v3/catalog/items": (url) => {
       const onSale = url.searchParams.get("isOnSale");
       const rows = [PRIMARY_WEARABLE, STORE_EMOTE, L1_MINT].map((r) => catalogRow(r, onSale !== "false"));
@@ -364,4 +366,36 @@ export function ShopHarness({ children, path = "*", entry = "/", session = "sign
   const withOffers = createElement(ShopServicesProvider, { value: { offerSource: offers }, children: routes });
   const withWallet = createElement(ShopWalletProvider, { host: walletHost, cart: store, children: withOffers });
   return createElement(MemoryRouter, { initialEntries: [entry] }, withWallet);
+}
+
+const ART = "a".repeat(64);
+const ART_ES = "b".repeat(64);
+
+/** An active campaign as shop-api answers it: one collection, one single item, art in English and Spanish. */
+export function campaignFixture(overrides: Partial<Campaign> = {}): Campaign {
+  return {
+    id: "jollydays-2026",
+    name: "JollyDays 2026",
+    label: { en: "JollyDays", es: "Días Felices" },
+    tabName: "JollyDays",
+    theme: "holidays",
+    mainTag: "jollydays",
+    tags: ["jollydays"],
+    startsAt: null,
+    endsAt: null,
+    enabled: true,
+    active: true,
+    banner: {
+      images: { en: { desktop: ART, mobile: ART_ES }, es: { desktop: ART_ES } },
+      alt: { en: "JollyDays: get your backpack ready", es: "JollyDays: ¡prepara tu mochila!" },
+      cta: { label: { en: "Explore collection", es: "Explora la colección" }, target: "event" },
+      ctaSide: "right",
+      background: null,
+    },
+    accent: { from: "#ff3355", to: "#33ff99" },
+    collections: [{ tag: "jollydays", network: "matic", contractAddress: COLLECTION }],
+    items: [{ network: "matic", contractAddress: COLLECTION, itemId: ITEM_ID }],
+    updatedAt: 1,
+    ...overrides,
+  };
 }

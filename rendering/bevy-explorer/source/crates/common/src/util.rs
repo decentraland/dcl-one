@@ -156,6 +156,14 @@ impl<T: Clone + std::fmt::Debug> RingBuffer<T> {
             self.log_source.subscribe(),
         )
     }
+
+    pub fn missed(&self) -> usize {
+        self.missed
+    }
+
+    pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, T> {
+        self.log_back.iter()
+    }
 }
 
 pub type RingBufferReceiver<T> = tokio::sync::broadcast::Receiver<T>;

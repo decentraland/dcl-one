@@ -445,6 +445,11 @@ pub enum IpfsKey {
     /// resolves, downloads and caches as without it; only the asset path differs, so the part
     /// loads with its own settings beside the whole file's asset.
     Part,
+    /// How many of a file's first bytes the load takes, in decimal, when it needs no more: an NFT
+    /// telling its media from the bytes it starts with. A cached whole file answers it; otherwise
+    /// only those bytes are fetched, asked for as a range, and never cached or shared with a
+    /// download of the whole file.
+    Prefix,
 }
 
 /// The [`IpfsKey::Variant`] of an image loaded with `settings`: its wrap along u and v, its
@@ -544,6 +549,7 @@ impl AsRef<Path> for IpfsKey {
             IpfsKey::BaseUrl => Path::new("&baseUrl"),
             IpfsKey::Variant => Path::new("&variant"),
             IpfsKey::Part => Path::new("&part"),
+            IpfsKey::Prefix => Path::new("&prefix"),
         }
     }
 }
@@ -556,6 +562,7 @@ impl TryFrom<&str> for IpfsKey {
             "&baseUrl" => Ok(Self::BaseUrl),
             "&variant" => Ok(Self::Variant),
             "&part" => Ok(Self::Part),
+            "&prefix" => Ok(Self::Prefix),
             other => anyhow::bail!("unrecognised ipfs key `{other}`"),
         }
     }
@@ -792,6 +799,14 @@ impl IpfsPath {
 
     pub fn get(&self, key: &IpfsKey) -> Option<&str> {
         self.key_values.get(key).map(Deref::deref)
+    }
+
+    /// The number of first bytes an [`IpfsKey::Prefix`] load takes.
+    pub fn prefix_len(&self) -> Option<usize> {
+        self.get(&IpfsKey::Prefix)?
+            .parse()
+            .ok()
+            .filter(|len| *len > 0)
     }
 
     /// An image a colliders-part glTF references: answered with [`COLLIDER_TEXTURE_PNG`], never

@@ -62,7 +62,12 @@ export default function NamesHub(props: NamesHubProps) {
         {section === "resale" ? (
           <NamesBrowse client={props.client} />
         ) : (
-          <NamesPage avatar={auth.signedIn ? auth.bodyUrl : undefined} {...props} modal={{ ...props.modal, iapMode }} />
+          <NamesPage
+            avatar={auth.signedIn ? auth.bodyUrl : undefined}
+            account={auth.signedIn && auth.account ? auth.account : undefined}
+            {...props}
+            modal={{ ...props.modal, iapMode }}
+          />
         )}
       </div>
     </div>
