@@ -140,6 +140,14 @@ across workers:
   balance showed a few frames with no curve and no grading.
 - `rgb_to_hsv` gives a grey hue 0. Stock bevy divides by a chroma of 0, and the NaN reaches the
   image wherever a GPU's `min`/`max` keep it.
+- The lit PBR shader can't give NaN from a two-component normal map (BC5, the texture variants'
+  normal maps) whose texel has x² + y² over 1, nor from the Schlick fresnel when `VdotH` rounds
+  past 1 (upstream #26473; the other sites it guards are not in 0.16). Depth of field and bloom
+  spread such a pixel into a block.
+- The vertex shader leaves a tangent with a zero direction unnormalized whatever its sign.
+  Stock bevy skips only an all-zero tangent, but mikktspace writes `(0, 0, 0, 1)` for a vertex
+  whose triangles give it no direction, and normalizing it made every triangle at that vertex
+  NaN.
 
 ## glTF and images
 

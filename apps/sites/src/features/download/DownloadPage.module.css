@@ -151,41 +151,9 @@
   gap: var(--dcl-space-16);
 }
 
-/* The download and Epic buttons. They are
-   @dcl/one-ui Button xl (download: primary), as on the landing; the page sets the reference's box and text (the
-   Button's xl is 56px, 16px/700, line-height 1.25, letter-spacing 0.5px with a 1px border), its width and the
-   Epic CTA's white fill, which no Button variant has. The Button's own styles are layered, so these win. */
-.download,
-.epic {
-  --button-height: 64px; /* reference 64px */
-  --button-gap: var(--dcl-space-16);
-  width: 304px;
-  border: 0;
-  font-size: 19.89px; /* reference 19.89px, no token */
-  font-weight: 600;
-  line-height: 1.5;
-  letter-spacing: 0.61px;
-}
-
+/* The download and Epic CTAs (ButtonDownload xl: a 56px face in its 4px frame, 64px in all, as the reference). */
 .download {
-  --button-color: var(--dcl-neutrals-snow); /* reference #FCFCFC */
-}
-
-.download img {
-  filter: brightness(0) invert(1);
-}
-
-.epic {
-  --button-gap: var(--dcl-space-24);
-  border: 3px solid var(--dcl-neutrals-white);
-  background-color: var(--dcl-neutrals-white);
-  color: #242129;
-}
-
-.epic img {
-  width: 40px;
-  height: 40px;
-  filter: brightness(0);
+  width: 304px;
 }
 
 .alternatives {
