@@ -21018,11 +21018,11 @@
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
-      "sha256": "4bf5d37bdad38ac57d1c8515f8a984f2e1607012c5eee87cd79bf0c9ed720705"
+      "sha256": "3cfeded007764de0405bb30031fd19b67fd50d50a76cd3550d6dc0f58751c55d"
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
-      "sha256": "54c4226ad921ae49787f841fa6ca10f36fb9b6b3a71b06e72166d14fc1cad037"
+      "sha256": "952f3f049cab763047deb1fd65206b4f90f97cab6f169eaf8403354e2a5f601f"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
