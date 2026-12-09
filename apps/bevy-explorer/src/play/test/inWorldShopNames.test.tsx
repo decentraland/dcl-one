@@ -120,6 +120,12 @@ function renderShop(over: Partial<InWorldShopProps> = {}) {
   return { props, client, rerender: (next: Partial<InWorldShopProps>) => view.rerender(tree(next)) }
 }
 
+/** The resale feed's reads, in order. */
+const resaleReads = (f: ReturnType<typeof vi.fn>): URL[] =>
+  f.mock.calls
+    .map(([input]) => new URL(input instanceof Request ? input.url : String(input), location.href))
+    .filter((url) => url.pathname.endsWith('/shop-api/v1/nfts'))
+
 async function openNames(): Promise<HTMLInputElement> {
   await userEvent.click(screen.getByRole('tab', { name: 'Names' }))
   return screen.getByRole('textbox', { name: 'Your NAME' })
@@ -700,9 +706,32 @@ describe('the in-world Shop’s Names', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'Names' }))
     // the search's results from their first page
     await screen.findByRole('button', { name: 'First0.dcl.eth' })
-    const reads = f.mock.calls.map(([input]) => new URL(String(input), 'http://shop.test')).filter((url) => url.searchParams.get('search') === 'moj')
+    const reads = resaleReads(f).filter((url) => url.searchParams.get('search') === 'moj')
     expect(reads.length).toBeGreaterThan(0)
     expect(reads.every((url) => (url.searchParams.get('skip') ?? '0') === '0')).toBe(true)
+  })
+
+  it('opens RESALE NAME at its first page once Exit search drops the search its page was picked under', async () => {
+    const page = (prefix: string) => Array.from({ length: 24 }, (_, i) => ({ name: `${prefix}${i}`, priceWei: '1000000000000000000' }))
+    const f = serve({ flags: MARKETPLACE_ON, resales: (skip) => (skip === 0 ? { names: page('First'), total: 48 } : { names: page('Second'), total: 48 }) })
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    // "moj" searched on RESALE NAME, then its page 2
+    await userEvent.type(screen.getByPlaceholderText('Search NAMEs'), 'moj')
+    await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    await userEvent.click(await screen.findByRole('button', { name: '2' }))
+    await screen.findByRole('button', { name: 'Second0.dcl.eth' })
+    // to Wearables, where Exit search drops the search at once
+    await userEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Exit search' }))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    await userEvent.click(screen.getByRole('tab', { name: 'Names' }))
+    // the whole list from its first page (its answer is still cached from the start), and no unfiltered page 2 read
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    expect(screen.queryByRole('button', { name: 'Second0.dcl.eth' })).toBeNull()
+    expect(resaleReads(f).filter((url) => (url.searchParams.get('search') ?? '') === '' && url.searchParams.get('skip') === '24')).toHaveLength(0)
   })
 
   it('reads an emptied page anew once NAMEs listed later bring it back', async () => {
