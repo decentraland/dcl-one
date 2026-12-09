@@ -17033,7 +17033,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/rewards/RewardPopup.tsx",
-      "sha256": "1fb79e62626cd7b75816a5c8e834c09f416a50bc0fc3878cd63aea2ffcf92d8d"
+      "sha256": "41e1555ef8d44830c7abed16ee7b55d6e2e7528218c78107b4eabf15c3466685"
     },
     {
       "path": "library/ui/apps/hud/features/session/PlatformBanDialog.tsx",
@@ -18801,7 +18801,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.tsx",
-      "sha256": "f4bb05f9e3ef100c9f645d41ca6fb00e71219834941a8545475b7b4768edd884"
+      "sha256": "c6d761b37b275fb9de53d24a5d4f400dc44416d9a3ad48b98939e7c3c9e307d2"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameArt.module.css",
@@ -20841,19 +20841,19 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "1da7b2053f9297e8e8e4e7b23572b16931a67e2a627f857f221a7a3f3c0b9d33"
+      "sha256": "1e659f39b9b669c224a99dfaeb35875550a3ca6d46412743fe3ed34809e8aee5"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "7329a16343097298920f57b167e94a22921aa8ab7088c6dbc74c884afdcffd36"
+      "sha256": "5e3f6b989fe3a7401b39b896e5700d92a150e223be2d3b96a6589b6aa71857a3"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
-      "sha256": "f03406ec396f2a28c8e0530d24200694f9cd834ca56aa7a015b80d37117e5b6b"
+      "sha256": "53883218df6f5237e0822fc0449fde1412822fa38bfcd40a932cbf5d26aa2abd"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.tsx",
-      "sha256": "05aaf0b4c0a578bc1739de3b38ad09db9fa9cc6adf4b1fc1744758dcb6156641"
+      "sha256": "5d736227e0889c326c89b4ec3cf06f1e50ee4fc4d2ab7d60d4149a4c052510db"
     },
     {
       "path": "library/ui/components/NavArrow/NavArrow.module.css",
@@ -21249,7 +21249,7 @@
     },
     {
       "path": "library/ui/components/Tooltip/ModalPortalContext.ts",
-      "sha256": "ee49561d9fa6d892f4375e334e96b01cc9d15f6bcf4eae2dc7f4f3f7143c6a5a"
+      "sha256": "f5f4da021ad1f04499217e9172c6feca9def6683f850aa2266302e472dc7ffd6"
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.module.css",
@@ -21413,7 +21413,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "941677ff6f3a89074ce27daf58c5bb49c303d0e96f2e0b995dbb4ef1333f632b"
+      "sha256": "195ffcfe01da67644af7f2dfa6800b8c25e2fbdbd8680c97bb9d0641631641e8"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -78983,6 +78983,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ModalCard/ModalCard.tsx",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/NavArrow/NavArrow.tsx",
       "to": "library/ui/components/NavArrow/NavArrow.module.css",
       "kind": "native:runtime"
@@ -82625,6 +82640,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Toast/Toast.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "kind": "test:runtime"
     },
     {
