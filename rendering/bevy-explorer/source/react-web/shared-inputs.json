@@ -7085,6 +7085,10 @@
           "kind": "regular"
         },
         {
+          "name": "holiday",
+          "kind": "directory"
+        },
+        {
           "name": "homeQuery.ts",
           "kind": "regular"
         },
@@ -7484,6 +7488,35 @@
       "entries": [
         {
           "name": "close-thick.svg",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/apps/shop/holiday",
+      "entries": [
+        {
+          "name": "HolidayLights.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "HolidayLights.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "HolidayLights.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Snowfall.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "Snowfall.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Snowfall.tsx",
           "kind": "regular"
         }
       ]
@@ -9624,6 +9657,14 @@
           "kind": "directory"
         },
         {
+          "name": "ButtonDownload",
+          "kind": "directory"
+        },
+        {
+          "name": "ButtonFrame",
+          "kind": "directory"
+        },
+        {
           "name": "CampaignBanner",
           "kind": "directory"
         },
@@ -9681,6 +9722,10 @@
         },
         {
           "name": "CreditsCard",
+          "kind": "directory"
+        },
+        {
+          "name": "CtaButton",
           "kind": "directory"
         },
         {
@@ -9932,10 +9977,6 @@
           "kind": "directory"
         },
         {
-          "name": "TextArrow",
-          "kind": "directory"
-        },
-        {
           "name": "TitleBar",
           "kind": "directory"
         },
@@ -10160,6 +10201,36 @@
         },
         {
           "name": "Button.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ButtonDownload",
+      "entries": [
+        {
+          "name": "ButtonDownload.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonDownload.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonDownload.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonDownload.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ButtonFrame",
+      "entries": [
+        {
+          "name": "ButtonFrame.module.css",
           "kind": "regular"
         }
       ]
@@ -10507,6 +10578,15 @@
         },
         {
           "name": "CreditsCard.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/CtaButton",
+      "entries": [
+        {
+          "name": "CtaButton.module.css",
           "kind": "regular"
         }
       ]
@@ -11857,27 +11937,6 @@
         },
         {
           "name": "Tag.tsx",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/components/TextArrow",
-      "entries": [
-        {
-          "name": "TextArrow.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "TextArrow.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "TextArrow.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "TextArrow.tsx",
           "kind": "regular"
         }
       ]
@@ -13706,7 +13765,7 @@
     },
     {
       "path": "library/explorer-core/lib/analytics.ts",
-      "sha256": "849063bc31a9f33c4a403d48c28bd3b597546d2adb0d60208c94721bfecef9f4"
+      "sha256": "6647b85a412743dd557fc6e199b8522ba7c92d973100ef50f67d19069609240f"
     },
     {
       "path": "library/explorer-core/lib/bugReport.ts",
@@ -13754,7 +13813,7 @@
     },
     {
       "path": "library/explorer-core/lib/hudAutomation.ts",
-      "sha256": "9f8a1dd04691cc1dc39ecf4238c8a23125d449c29bb10e57c68c0d4d1808ed9b"
+      "sha256": "1f0f3c9ae9d617e3d47aa5396adc18eb8ddcc9dbc69ad59534dbb22fa8e3429c"
     },
     {
       "path": "library/explorer-core/lib/hudLogRing.ts",
@@ -13874,7 +13933,7 @@
     },
     {
       "path": "library/explorer-core/test/analytics.test.ts",
-      "sha256": "af766b61c1dcf70daef8b96543a4c26ca4969c5b3a3b757a3fd1706c41b1ec63"
+      "sha256": "6b122a73033669e763dd2bee5fc34f1b7f1d1f361d32fa199ab9ca2ce900a3ed"
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",
@@ -13966,7 +14025,7 @@
     },
     {
       "path": "library/explorer-core/test/hudAutomation.test.ts",
-      "sha256": "773c348181ec1a049f827e805ebb4a82cc016dc1b00a3cef9af73fbaab65a637"
+      "sha256": "53db5148642a685e03dbc6f537e61e991630e3ed837e830f8d42ce325d4981c5"
     },
     {
       "path": "library/explorer-core/test/hudLogRing.test.ts",
@@ -14066,7 +14125,7 @@
     },
     {
       "path": "library/shop/checkout/lib/transak.ts",
-      "sha256": "739d882be70559d7386e89dc12c04a1f32b21f5ca865d43bbd8980eada38ed9c"
+      "sha256": "fb35b8213866b3f4e636a0fe3acf5e00e532b798515842fa3a598e0f64370fb1"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -15886,7 +15945,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "82365d2a4141a078bd15656731f704dd20f29d549e96aa7cccbc816c72a8f34c"
+      "sha256": "db780295f7587dd1d27100b622906bb6408b4bad9e461dd2c901a4817b24a2d6"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -18182,7 +18241,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "sha256": "5c15645a83cd35f559925669aeb0f1b0869ff24f8f9eea79b7b15124d0795f30"
+      "sha256": "1fdbd481ef59156a3c20e043cb65f528160e347c6ac9e36a5474c82a7fbee03f"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyStatus.module.css",
@@ -18645,8 +18704,24 @@
       "sha256": "407a9d731025377227b4c1eb7e3ede820e29464cd2f2b6604b0a1c5f252d01b7"
     },
     {
+      "path": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "sha256": "2ebe643367f078087e6f9f963521cd3bb51c76dd0221fa3018334b30f5ce1962"
+    },
+    {
+      "path": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "sha256": "bc72f5611d210333377bc043c696b6a71ca8f81bd145e9cc05c5bada79b979b7"
+    },
+    {
+      "path": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "sha256": "f0119d7a563b6886d4f334ef7cf2f9da08897b0a3b7617919d903743ca715f4c"
+    },
+    {
+      "path": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "sha256": "e0ff5cfe57596968fd8f5c16948ada924508e96af7217d312a7baafc3439aaf0"
+    },
+    {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "e5a371d4f4ec3fc7caaba0f1c40837d2a8b80c0a5a960e74c57d12d3d225ceb0"
+      "sha256": "464215268733e2765eba8e33310a8fda0a13ae76303711550b752ef5829dcd30"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -19438,11 +19513,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.module.css",
-      "sha256": "d09cff09a42e339eaf68b5bec660add307505249f2d21bf1505de586d1224a01"
+      "sha256": "8a41ea7e7bcf81e64d5e61d9627d66256adc7cd7acb0246e23fb651ffe9abfe1"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "sha256": "bbe0449d5292a521671f83025916ada65bb0a8e5629a838a32dbda0fe33987d1"
+      "sha256": "01ca46401c60f4b9f1335329d8cd92f37d6facb1a4e2285cf440f44ba16279dd"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogBadge.tsx",
@@ -19470,11 +19545,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.module.css",
-      "sha256": "4f000d2d53e00645588c7ad09d27ef53c5c2b280e7923682ab18bc9edd9d9b36"
+      "sha256": "d250f1df978074343853dafce72226b8d9020a8c4d0dba9ccfa75f09c7c6da7f"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "sha256": "29e536779e029416b9d11810efb9f3cf623553a3a5c42af0c627f5983c2a7457"
+      "sha256": "1a0b5b8752898b1b5c95f366fd8ece6cd91f8201d52cba1ab4864d1633780b74"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogPostCard.tsx",
@@ -19922,7 +19997,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.module.css",
-      "sha256": "d182d4909432c4e54d645b00c13a8edda65dd0518efd2032680da53824ade48d"
+      "sha256": "4b7f2c7381bca3b48fc26f81928302e7fdca1f7d6b40a69fe0f97d6b3a1fa274"
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.tsx",
@@ -20186,11 +20261,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "a1c0df1df7bea111b76f769c77c4e579609229f73db58b3d9008e31dbd782045"
+      "sha256": "1d5b9ecebc7a01c2b91151b84cf43b24204865dd14aea54012ca6780db1186f1"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "af382a9690ea7325d518cb0ec5f7d162dc7103f4a6d70c9e578fe2c8b9a19489"
+      "sha256": "94c889f7181fb561e5029602bbef423aebd798eb735d94fafed2ddaa73300c54"
     },
     {
       "path": "library/ui/apps/sites/profile/reveal-tab.ts",
@@ -20425,6 +20500,18 @@
       "sha256": "59dd5a3a5105e124a3a2331502592681163fb876d70837c5f5a46a6aa6bc5b1f"
     },
     {
+      "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "sha256": "732179de3e29474e9f5542bf13ebc02f7cf83264f1fe1618dd6fd7d63fae279c"
+    },
+    {
+      "path": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "sha256": "4e6518b7ec0d1c141cbc0ef2f2e78df4587140efae24630e9076db0a7c8bb224"
+    },
+    {
+      "path": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "sha256": "7ce53b9ea5181158e77cced021b7a24f76985b42b00b18264ff4dae037dc9021"
+    },
+    {
       "path": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
       "sha256": "20e0159cd372a863299d4f8817c370deba179558c2dc32fe28b382c77381cfc9"
     },
@@ -20573,6 +20660,10 @@
       "sha256": "bccce846d403f890c4ead6265dad9fe85a53e54124b2e4cc0a83e71a6e4a5535"
     },
     {
+      "path": "library/ui/components/CtaButton/CtaButton.module.css",
+      "sha256": "82befe7ccc042bfed382a5ab8f601d83244eb9c6f9fe138531ff2a26f9cb61da"
+    },
+    {
       "path": "library/ui/components/DateField/DateField.module.css",
       "sha256": "a29ae9079a132c16a2392d5fb475c9079622e71ea757d850bc3f2ee422585773"
     },
@@ -20710,11 +20801,11 @@
     },
     {
       "path": "library/ui/components/JumpInCTA/JumpInCTA.module.css",
-      "sha256": "be34bb94d120621def9789318f4d9e68776132676835932531bdb8f58355de95"
+      "sha256": "0fb37e522be18d6d1a15752631206137fedbceec127320ac0bd4a97482f4a60e"
     },
     {
       "path": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
-      "sha256": "2bd2412a9b981213019edf80fc96e985ec1bc7c095b03ab59fa39bc48102ef6c"
+      "sha256": "c7fb4db79e6454056c5a6b8d273c6373b3abfde328afe2ecfe69c725f449e7be"
     },
     {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
@@ -20994,11 +21085,11 @@
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
-      "sha256": "4bf5d37bdad38ac57d1c8515f8a984f2e1607012c5eee87cd79bf0c9ed720705"
+      "sha256": "133a60d52f5d75d1285f121ddd4147721924842ebdf82bbeae725c06e4576f54"
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
-      "sha256": "54c4226ad921ae49787f841fa6ca10f36fb9b6b3a71b06e72166d14fc1cad037"
+      "sha256": "952f3f049cab763047deb1fd65206b4f90f97cab6f169eaf8403354e2a5f601f"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
@@ -21010,7 +21101,7 @@
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
-      "sha256": "7eb86f2b8a3cbce6674b26adcee6696f4b2937e832c93a93dc86bbe8a5fa0801"
+      "sha256": "6c4ec53c893e12bad1b27759d9f90075760b3ba2a092c15a23b977490be280a5"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.tsx",
@@ -21106,19 +21197,11 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "0de64fde78457f0387ad51bbc4475074e411f479ee8fd1dfa7fbf112fc7ac197"
+      "sha256": "72ba48440a2a8ed09f265b5cdff60d336136f4925fc53921cf3763bb6869cb56"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
       "sha256": "135715ce043c015f851d27779c040eca187e238a81c25e023fb29012136ab0b4"
-    },
-    {
-      "path": "library/ui/components/TextArrow/TextArrow.module.css",
-      "sha256": "5da6c8ecd2b7e6906488193ccf4ba7d63671fe56345ea35f11bf7d85e1755631"
-    },
-    {
-      "path": "library/ui/components/TextArrow/TextArrow.tsx",
-      "sha256": "43dcbe2b018b7256a578e05c81226e919415608826c1122ea6e4cafcde1bdd4d"
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.module.css",
@@ -21306,7 +21389,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "dbbe9c7a93e2555de3d4b42d4f16091156f0fcd808644e3e11188ac5f9003f3f"
+      "sha256": "028745475af27e334ed7a24ad74cb51e9ecb051866dedddf2e49ca55e7884d5f"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -65436,6 +65519,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopBrowseLayout.tsx",
       "kind": "native:runtime"
@@ -66078,6 +66191,36 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopThumbnailImage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
       "kind": "test:runtime"
     },
     {
@@ -67477,17 +67620,17 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -67792,17 +67935,17 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -76192,21 +76335,6 @@
     },
     {
       "from": "library/ui/apps/sites/profile/collectibles.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/collectibles.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/collectibles.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/collectibles.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -76982,6 +77110,96 @@
     },
     {
       "from": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
       "to": "library/ui/link.helpers.ts",
       "kind": "test:runtime"
     },
@@ -77826,6 +78044,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/CtaButton/CtaButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CtaButton/CtaButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CtaButton/CtaButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/components/DateField/DateField.tsx",
       "to": "library/ui/components/DateField/DateField.module.css",
       "kind": "native:runtime"
@@ -78532,18 +78765,33 @@
     },
     {
       "from": "library/ui/components/JumpInCTA/JumpInCTA.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
       "kind": "native:composes"
     },
     {
       "from": "library/ui/components/JumpInCTA/JumpInCTA.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
       "kind": "production:composes"
     },
     {
       "from": "library/ui/components/JumpInCTA/JumpInCTA.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
       "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "test:runtime"
     },
     {
       "from": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
@@ -80211,36 +80459,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/TitleBar/TitleBar.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -81052,6 +81270,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "kind": "native:runtime"
     },
@@ -82293,21 +82526,6 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Tag/Tag.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87212,6 +87430,16 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/index.ts",
       "kind": "type"
     },
@@ -87977,6 +88205,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "kind": "type"
     },
@@ -88438,11 +88671,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Tag/Tag.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "type"
     },
     {

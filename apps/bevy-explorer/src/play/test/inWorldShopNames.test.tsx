@@ -120,6 +120,30 @@ function renderShop(over: Partial<InWorldShopProps> = {}) {
   return { props, client, rerender: (next: Partial<InWorldShopProps>) => view.rerender(tree(next)) }
 }
 
+/** 24 NAMEs on resale, named `<prefix>0` to `<prefix>23`. */
+const resaleNames = (prefix: string): { name: string; priceWei: string }[] =>
+  Array.from({ length: 24 }, (_, i) => ({ name: `${prefix}${i}`, priceWei: '1000000000000000000' }))
+/** Two pages of NAMEs on resale, 48 in all, whatever the search: First0… on page 1, Second0… on page 2. */
+const serveTwoResalePages = (): ReturnType<typeof vi.fn> =>
+  serve({ flags: MARKETPLACE_ON, resales: (skip) => (skip === 0 ? { names: resaleNames('First'), total: 48 } : { names: resaleNames('Second'), total: 48 }) })
+/** Past the search box's debounce (350ms). */
+const pastDebounce = (): Promise<void> => act(() => new Promise<void>((resolve) => setTimeout(resolve, 500)))
+/** RESALE NAME open on its page 2. */
+async function onResalePage2(): Promise<void> {
+  renderShop()
+  await openNames()
+  await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+  await screen.findByRole('button', { name: 'First0.dcl.eth' })
+  await userEvent.click(screen.getByRole('button', { name: '2' }))
+  await screen.findByRole('button', { name: 'Second0.dcl.eth' })
+}
+
+/** The resale feed's reads, in order. */
+const resaleReads = (f: ReturnType<typeof vi.fn>): URL[] =>
+  f.mock.calls
+    .map(([input]) => new URL(input instanceof Request ? input.url : String(input), location.href))
+    .filter((url) => url.pathname.endsWith('/shop-api/v1/nfts'))
+
 async function openNames(): Promise<HTMLInputElement> {
   await userEvent.click(screen.getByRole('tab', { name: 'Names' }))
   return screen.getByRole('textbox', { name: 'Your NAME' })
@@ -662,6 +686,89 @@ describe('the in-world Shop’s Names', () => {
     expect(screen.getByRole('button', { name: 'Mojito.dcl.eth' })).toBeInTheDocument()
     watch.disconnect()
     expect(seen.some((text) => text.includes('No NAMEs on resale right now'))).toBe(false)
+  })
+
+  it('keeps the resale page the player went to when the search box is typed into and emptied again', async () => {
+    serveTwoResalePages()
+    await onResalePage2()
+    // a letter typed and taken back at once, well within the debounce: the search the list is read with has not changed
+    const box = screen.getByPlaceholderText('Search NAMEs')
+    fireEvent.change(box, { target: { value: 'x' } })
+    fireEvent.change(box, { target: { value: '' } })
+    await pastDebounce()
+    expect(screen.getByRole('button', { name: 'Second0.dcl.eth' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'First0.dcl.eth' })).toBeNull()
+  })
+
+  it('opens a new search on RESALE NAME at its first page, even when a section change applied it', async () => {
+    const f = serveTwoResalePages()
+    await onResalePage2()
+    // "moj" typed and Wearables picked at once, before the debounce: the section change applies the search
+    fireEvent.change(screen.getByPlaceholderText('Search NAMEs'), { target: { value: 'moj' } })
+    fireEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
+    await pastDebounce()
+    // back to Names, which reopens on RESALE NAME: the search's results from their first page
+    await userEvent.click(screen.getByRole('tab', { name: 'Names' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    const reads = resaleReads(f).filter((url) => url.searchParams.get('search') === 'moj')
+    expect(reads.length).toBeGreaterThan(0)
+    expect(reads.every((url) => (url.searchParams.get('skip') ?? '0') === '0')).toBe(true)
+  })
+
+  it('opens RESALE NAME at its first page once Exit search drops the search its page was picked under', async () => {
+    const f = serveTwoResalePages()
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    // "moj" searched on RESALE NAME, then its page 2
+    fireEvent.change(screen.getByPlaceholderText('Search NAMEs'), { target: { value: 'moj' } })
+    await pastDebounce()
+    await userEvent.click(await screen.findByRole('button', { name: '2' }))
+    await screen.findByRole('button', { name: 'Second0.dcl.eth' })
+    // to Wearables, where Exit search drops the search at once
+    await userEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Exit search' }))
+    await pastDebounce()
+    await userEvent.click(screen.getByRole('tab', { name: 'Names' }))
+    // the whole list from its first page (its answer is still cached from the start), and no unfiltered page 2 read
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    expect(screen.queryByRole('button', { name: 'Second0.dcl.eth' })).toBeNull()
+    expect(resaleReads(f).filter((url) => (url.searchParams.get('search') ?? '') === '' && url.searchParams.get('skip') === '24')).toHaveLength(0)
+  })
+
+  it('starts RESALE NAME over when a search applied in the meantime is emptied again', async () => {
+    serveTwoResalePages()
+    await onResalePage2()
+    // "moj" applied (its results from page 1), then the box emptied and that applied too
+    const box = screen.getByPlaceholderText('Search NAMEs')
+    fireEvent.change(box, { target: { value: 'moj' } })
+    await pastDebounce()
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    fireEvent.change(box, { target: { value: '' } })
+    await pastDebounce()
+    // the whole list again, from its first page: not the page 2 it showed before the search
+    expect(screen.getByRole('button', { name: 'First0.dcl.eth' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Second0.dcl.eth' })).toBeNull()
+  })
+
+  it('still leads to RESALE NAME when the box settles on the search already applied', async () => {
+    serveTwoResalePages()
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    // "moj" applied on RESALE NAME, then UNIQUE NAME picked: the box still reads "moj"
+    const box = screen.getByPlaceholderText('Search NAMEs')
+    fireEvent.change(box, { target: { value: 'moj' } })
+    await pastDebounce()
+    await userEvent.click(screen.getByRole('button', { name: 'Unique name' }))
+    // a letter typed and taken back: the box settles on "moj", and the search leads to RESALE NAME as a typed one does
+    const again = screen.getByPlaceholderText('Search NAMEs')
+    fireEvent.change(again, { target: { value: 'mojo' } })
+    fireEvent.change(again, { target: { value: 'moj' } })
+    await pastDebounce()
+    expect(screen.getByRole('button', { name: 'Resale name' })).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('reads an emptied page anew once NAMEs listed later bring it back', async () => {

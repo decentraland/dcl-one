@@ -1,5 +1,29 @@
 # Measured query workloads
 
+## Explore mirror starts and derived-row reads (2026-12-08)
+
+A start no longer repeats a catalogue mirror's pass that completed within its interval, and the reads of the rows derived from this node's scenes have indexes (DATABASE.md, "Place catalogue mirror starts and derived-row reads").
+
+**Before,** on the development deployment, 2026-12-08:
+
+- Every deploy ran a full places, worlds and events pass. The places mirror's upsert gained about 263 calls at each deploy, at about 44 ms and 6,655 buffers a call. Deploys landed 23 to 41 minutes apart, so the deploy passes also stood in for the hourly one.
+- `explore.place` had 26,244 rows in 16,732 pages, after 34.9M updates of which 1 was HOT.
+- The derive's `PRUNE` (about 12 calls an hour) and the mirrors' `RECLAIM_LOCAL` (at every places and worlds pass) read 16,732 buffers a call by sequential scan. So did `PRUNE_RETURNING` and `RETIRE_DERIVED`, in 24 to 29 ms each; the POI sync's `REMOVE` read 15,242 (plans of their read-only forms, 14:53Z).
+
+**After,** in tests:
+
+- `a_start_within_the_interval_of_a_complete_pass_reads_and_writes_nothing`: the job's first run after a complete pass reads no upstream page, leaves every row version and the pass marker as they were, and announces the rest of the hour.
+- `a_deferred_mirror_passes_once_the_rest_of_its_interval_ran_out`: with 3 s of a 60 s interval left, the next pass runs 3 s later, not 60.
+- The local plans are in DATABASE.md: 1 to 6 buffers where the development deployment's shape read 5,249.
+
+**Series.** A deferred run counts as a successful pass. `dcl_job_runs_total{worker, outcome="success"}` gains one for it, and `dcl_job_duration_seconds{worker}` gets a near-zero sample (one statement). The mirrors' duration histogram therefore mixes passes with deferred runs: read pass durations from the `place catalogue mirrored from upstream` line (and its worlds and events counterparts), and count deferrals from the `mirror pass deferred` info line, which carries `mirror` and `wait_s`. A deferred run also sets `dcl_job_last_success_timestamp_seconds{worker}` to its time: for a mirror that gauge says the job ran, not that the copy is fresh. The copy's freshness is `/api/status`'s `mirrors[].lag`, from `last_complete_pass_at`.
+
+**To measure after the deploy:**
+
+- the places mirror's upsert in `pg_stat_statements`: about 263 calls per hour of wall time, from the hourly pass alone, with no step at a deploy. Read it per hour, not per deploy, or the hourly pass looks like a regression;
+- `PRUNE` and `RECLAIM_LOCAL`: under 50 buffers a call;
+- one `mirror pass deferred` line per mirror after each deploy that lands within the interval.
+
 ## Shared failures of cached reads (2026-12-07)
 
 The market read routes memoize some reads (`cache::TtlMap`): one request runs the read and the requests that arrive meanwhile wait for it. When that read failed, each waiter used to run it again, one after another, so under a stalled table request k answered at about k × the 10 s statement bound. Now the waiters of a failed read take its failure (DATABASE.md, "Read request statement bound").
@@ -657,7 +681,7 @@ about 11:20Z, three shapes: the lookup, a binary search, and a hash join of the 
 
 - `width_bucket` is still linear. `bytea[]` elements have variable length, so PostgreSQL walks the array element by
   element to each midpoint, and so do the subscripts.
-- The joined shape is flat. Below the fence it cost 25–35 ms more than the lookup with no signer.
+- The joined shape is flat. Below the fence it cost 36 ms more than the lookup with no signer (170 ms against 134 ms).
 
 The shipped joined shape joins the rows that pass the fence, above it. It was measured at 14:19Z under both plan
 cache modes: the runtime's prepared statements may turn generic after five executions, and a generic plan estimates an
@@ -1496,6 +1520,8 @@ A synthetic PostgreSQL 17.6 fixture on a laptop held 1.05M `land_authz.authz_eve
 | 5,000 transfers, 90% of them sales | 500 | 94 ms | 17 to 30 ms |
 
 On the heavy wallet each side read its 2,500 rows through its index (a bitmap scan and a sort at that size) and made one `sale_asset_pkey` probe per row. The readiness probe (`EXISTS` over the due set) took 0.05 ms.
+
+On dcl.dev on 2026-12-09 (PostgreSQL 18.6), the log held 498,180 rows. 310,314 of them were transfers, none of them due. That `EXISTS` read the whole log: a sequential scan of 16,925 buffers, 120 to 277 ms warm, and 1.04 s and 1.59 s in the slow log. The planner expected 189,979 matching rows: the share of transfers (0.622) times the chance of a NULL sender or hash, each 0.378 and taken as independent (0.613), which is 0.381 of the log. Every NULL sender and hash belonged to another kind. With `ORDER BY block_number LIMIT 1` inside the `EXISTS`, the plan was the same scan. The ordered read on its own walked `authz_event_transfer_unrepaired_idx`: 6 buffers, 0.03 ms. The repair's next-row read (`min(block_number)`) took the same index, also 6 buffers. Its unfilled-row check runs only inside a repair. On the densest 50,000-block window it walked the primary key: 34,161 buffers, 17 ms.
 
 The repair, with every transfer due: the next due row took 4.1 ms; one 50,000-block window's `UPDATE` of 1,111 rows took 20 ms; the check for an unfilled row took 0.4 ms. The fixture's history is about 322 windows. Each costs two header reads and at least one `eth_getLogs`. At the defaults (`LAND_AUTHZ_INDEX_REQUESTS_PER_PASS` 50, which counts the repair's header reads, a pass every 120 s), an idle pass leaves room for about 15 windows. The repair then takes about 22 passes, some 45 minutes, unless the endpoint narrows the ranges. That estimate is not a measurement against a real endpoint. Other agents' builds were running during these measurements.
 

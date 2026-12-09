@@ -16,7 +16,13 @@ SELECTION = "--workspace --exclude dcl-scene-cli --exclude dcl-scene-authoring -
 BROAD = "tooling/catalyst-test.sh " + SELECTION
 VENDOR = "cargo test --locked --manifest-path library/vendor/rusty_enet/Cargo.toml --lib"
 VENDOR_CHECK = "cargo check --locked --manifest-path library/vendor/rusty_enet/Cargo.toml --all-features --all-targets"
-BEVY = "cargo test --all --profile ci-test --locked -- --test-threads=1"
+BEVY = 'cargo test --all "${runtime_features[@]}" --profile ci-test --locked -- --test-threads=1'
+BEVY_RUNTIME_FEATURES = (
+    "          runtime_features=()\n"
+    '          if [ "$RUNNER_OS" = Linux ]; then\n'
+    "            runtime_features=(--features dcl_deno_ipc/embed-scene-runtime)\n"
+    "          fi\n"
+)
 EXTERNAL_COMMAND = "python3 tooling/dev-regressions.py --archipelago-external"
 RUNTIME = 'make -C "$FOUNDATION_DEV_ROOT" catalyst-test || broad=$?'
 SEQUENCE = [
@@ -494,8 +500,17 @@ def validate_bevy_workflow(workflow):
     step = steps[0]
     require(not re.search(r"^        if:", step, re.M), "native Bevy runtime step must not be conditional")
     require("        run: |\n" in step, "native Bevy runtime step must run its script")
+    require("          DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '1'\n" in step,
+            "native Bevy must run the Linux required-sandbox fixtures")
     command = "          " + BEVY + "\n"
     require(workflow.count(command) == 1 and step.endswith(command), "native Bevy runtime invocation moved/changed; retain the unfiltered lane")
+    # The array adds the embedded runtime on Linux. Freeze its setup and uses so it cannot
+    # select a subset of the workspace or make the compile and test runs use different features.
+    before, found, after = step.partition(BEVY_RUNTIME_FEATURES)
+    feature_use = 'cargo test --all "${runtime_features[@]}" --profile ci-test --locked'
+    require(found and "runtime_features" not in before
+            and after.count("runtime_features") == after.count(feature_use) == 3,
+            "native Bevy must build and run the entire workspace with the embedded runtime on Linux")
     require("        working-directory: rendering/bevy-explorer/source\n" in job, "native Bevy workspace default changed")
 
 
