@@ -22,7 +22,8 @@
 //!
 //! A derived place is matched to the mirrored row whose id is the UUIDv5 of
 //! its deployment's entity id (the id of a place that deployment created, as
-//! both catalogues derive it), then to the row on its base parcel (an enabled row
+//! both catalogues derive it; a disabled one only where no enabled row is
+//! left on the derived base parcel), then to the row on its base parcel (an enabled row
 //! first, then the newest deployment, then the smallest id), then to a row
 //! that shares a parcel (an enabled row first, then the most shared parcels,
 //! then as on a base parcel), one to one; each kind of match is reported
@@ -174,7 +175,7 @@ const FIELDS: [Field; 13] = [
 const NOT_COMPARED: [(&str, &str); 5] = [
     (
         "id",
-        "the derive pass decides a place's id when it writes the row and the id is not evaluated here: a derived id in only_derived is the base parcel id derive() computes, which the pass may replace; a mirrored row whose id is the UUIDv5 of a derived place's entity id (the id of the place that deployment created) is matched on it, in matched_by_id",
+        "the derive pass decides a place's id when it writes the row and the id is not evaluated here: a derived id in only_derived is the base parcel id derive() computes, which the pass may replace; a mirrored row whose id is the UUIDv5 of a derived place's entity id (the id of the place that deployment created) is matched on it, in matched_by_id, unless it is disabled and an enabled row is left on the derived base parcel",
     ),
     (
         "likes, dislikes, favorites, like_rate, like_score, user_visits",
@@ -395,13 +396,18 @@ async fn compare(conn: &mut PgConnection, samples: usize) -> Result<Report> {
     let mut taken = vec![false; mirrored.len()];
 
     // A mirrored row that carries the id of the place a derived deployment
-    // starts is that place, wherever its parcels are.
+    // starts is that place, wherever its parcels are. A disabled one is not
+    // where an enabled row is left on the derived base parcel: the legacy
+    // service lists that row there (a scene that replaced this one was
+    // undeployed), and the base parcel step pairs the two. The disabled rows
+    // wait until every enabled one is taken, so the order does not decide.
     let by_id: HashMap<&str, usize> = mirrored
         .iter()
         .enumerate()
         .map(|(i, row)| (row.id.as_str(), i))
         .collect();
     let mut id_pairs = Vec::new();
+    let mut on_disabled = Vec::new();
     let mut left = Vec::new();
     for (d, place) in derived.iter().enumerate() {
         match by_id.get(
@@ -409,13 +415,31 @@ async fn compare(conn: &mut PgConnection, samples: usize) -> Result<Report> {
                 .to_string()
                 .as_str(),
         ) {
-            Some(&m) if !taken[m] => {
+            Some(&m) if mirrored[m].disabled => on_disabled.push((d, m)),
+            Some(&m) => {
                 taken[m] = true;
                 id_pairs.push((d, m));
             }
-            _ => left.push(d),
+            None => left.push(d),
         }
     }
+    let enabled_bases: HashSet<&str> = mirrored
+        .iter()
+        .zip(&taken)
+        .filter(|(row, taken)| !row.disabled && !**taken)
+        .map(|(row, _)| row.base_position.as_str())
+        .collect();
+    for (d, m) in on_disabled {
+        if enabled_bases.contains(derived[d].place.base_position.as_str()) {
+            left.push(d);
+        } else {
+            taken[m] = true;
+            id_pairs.push((d, m));
+        }
+    }
+    // in base parcel order again, as `derived` is
+    left.sort_unstable();
+    id_pairs.sort_unstable();
 
     // The base parcel names at most one derived place; of several mirrored
     // rows on one, the listed one is the enabled, newest.
@@ -1510,6 +1534,79 @@ mod tests {
         assert_eq!(by_id["fields"]["base_position"]["differing"], 1);
         assert_eq!(by_id["fields"]["title"]["differing"], 0);
         assert_eq!(report["only_mirrored"][0]["id"], "decoy-100,100");
+    }
+
+    #[tokio::test]
+    async fn a_disabled_row_with_the_created_id_yields_to_the_enabled_row_on_the_base_parcel() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let id = |entity: &str| crate::places::deployment_place_id(entity).to_string();
+        let disabled = |entity: &str, base: &str| {
+            let mut row = upstream(&id(entity), &[base], "Old");
+            row["disabled"] = json!(true);
+            row
+        };
+        for (entity, base) in [
+            ("bafyreturned", "130,130"),
+            ("bafyalone", "140,140"),
+            ("bafyfirst", "150,150"),
+            ("bafysecond", "151,150"),
+        ] {
+            scene(&pool, entity, &[base], &metadata(&[base], "Scene")).await;
+        }
+        mirror_rows(
+            &pool,
+            &[
+                // E's place, disabled when F replaced it, and the place the
+                // legacy service lists there since F was undeployed
+                disabled("bafyreturned", "130,130"),
+                upstream("listed-130,130", &["130,130"], "Scene"),
+                // no enabled row on the base parcel: the id decides
+                disabled("bafyalone", "140,141"),
+                // the enabled row on the base parcel is another place's, by
+                // its id, whichever derived place comes first
+                disabled("bafyfirst", "150,150"),
+                upstream(&id("bafysecond"), &["150,150"], "Scene"),
+            ],
+        )
+        .await;
+        let report = serde_json::to_value(run(&pool, 5).await.unwrap()).unwrap();
+        let totals = &report["totals"];
+        assert_eq!(
+            (
+                &totals["matched_by_id"],
+                &totals["matched"],
+                &totals["only_derived"],
+                &totals["only_mirrored"]
+            ),
+            (&json!(3), &json!(1), &json!(0), &json!(1))
+        );
+        let by_id: Vec<(&str, &str)> = report["matched_by_id"]["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["entity_id"].as_str().unwrap(),
+                    s["mirrored_base_position"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            by_id,
+            [
+                ("bafyalone", "140,141"),
+                ("bafyfirst", "150,150"),
+                ("bafysecond", "150,150")
+            ]
+        );
+        assert_eq!(
+            report["only_mirrored"],
+            json!([{
+                "base_position": "130,130", "id": id("bafyreturned"), "title": "Old", "disabled": true,
+            }])
+        );
     }
 
     #[tokio::test]
