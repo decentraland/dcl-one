@@ -1,6 +1,7 @@
 //! The collection and item reads: a collection's body and items, the
 //! committee's listings, an address's listings, the public search of
-//! published collections and the curation committee.
+//! published collections, the curation committee and a collection's
+//! preview grant.
 
 use axum::Json;
 use axum::extract::{OriginalUri, Path, RawQuery, State};
@@ -54,6 +55,29 @@ pub async fn get_collection_items(
             .collection_items(&read, &q, Some(&listing))
             .await?,
     )))
+}
+
+/// `GET /v1/collections/:idOrContractAddress/preview-grant`: a preview grant
+/// of the collection's files for the signer ([`access::preview_grant`]),
+/// 503 after the signature on a node without `BUILDER_PREVIEW_GRANT_SECRET`.
+pub async fn get_preview_grant(
+    State(state): State<SharedState>,
+    Signed(signer): Signed,
+    Path(id): Path<String>,
+) -> Result<Json<ApiData<Value>>, ApiError> {
+    let Some(secret) = &state.settings.preview_grant_secret else {
+        return Err(ApiError::service_unavailable(
+            "Preview grants are not configured on this node",
+        ));
+    };
+    let read = access::preview_grant(&state, &signer, &id).await?;
+    let (grant, expires) =
+        crate::preview_grant::mint(secret, read.id(), signer.as_str(), state.now());
+    Ok(Json(ApiData::ok(json!({
+        "grant": grant,
+        "collectionId": read.id(),
+        "expiresAt": crate::http::iso(&expires),
+    }))))
 }
 
 /// Whether a listing's `status` filter and MOST_RELEVANT sort read the

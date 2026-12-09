@@ -3,7 +3,8 @@
 //! serve, every slot of the two environment files is a value the host can
 //! generate once and keep: the LiveKit API key pair (serve, the SFU and Pulse
 //! share it), the Pulse room-authority key, the world-storage encryption key,
-//! the authoritative scene-host wallet with its address, the admin bearers.
+//! the authoritative scene-host wallet with its address, the admin bearers,
+//! the builder's preview grant key.
 //! `init` fills the slots the serve file lacks and leaves every present line
 //! as it is (rotation: delete the line, run it again, restart the units); the
 //! pulse file is derived from serve's values on every run, so the pair never
@@ -28,7 +29,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use crate::worlds::scene_state::delegation::Wallet;
 
 /// The serve file's slots, in the order a fresh file lists them.
-pub const SERVE_SLOTS: [&str; 11] = [
+pub const SERVE_SLOTS: [&str; 12] = [
     "LIVEKIT_API_KEY",
     "LIVEKIT_API_SECRET",
     "PULSE_ROOM_AUTHORITY_KEY",
@@ -40,6 +41,7 @@ pub const SERVE_SLOTS: [&str; 11] = [
     "CATALYRST_CONTENT_ADMIN_TOKEN",
     "COMMS_GATEKEEPER_AUTH_TOKEN",
     "MODERATOR_TOKEN",
+    "BUILDER_PREVIEW_GRANT_SECRET",
 ];
 /// The bearer abgen's queue and admin routes check (`catalyst-abgen-secrets`
 /// copies this one line into abgen's credential), minted while abgen runs.
@@ -205,6 +207,7 @@ pub fn init(
         "CATALYRST_CONTENT_ADMIN_TOKEN",
         "COMMS_GATEKEEPER_AUTH_TOKEN",
         "MODERATOR_TOKEN",
+        "BUILDER_PREVIEW_GRANT_SECRET",
     ] {
         if serve.get(token).is_none() {
             mint(&mut serve, token, random_hex::<32>()?);
@@ -348,6 +351,7 @@ mod tests {
             "CATALYRST_CONTENT_ADMIN_TOKEN",
             "COMMS_GATEKEEPER_AUTH_TOKEN",
             "MODERATOR_TOKEN",
+            "BUILDER_PREVIEW_GRANT_SECRET",
             ABGEN_SLOT,
         ] {
             assert_eq!(
@@ -474,6 +478,37 @@ mod tests {
                 .unwrap(),
             after.get("LIVEKIT_API_SECRET").unwrap()
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // unix only: Windows cannot fsync a directory, which `write_private` does last.
+    #[cfg(unix)]
+    #[test]
+    fn a_host_without_the_preview_grant_key_gains_it_alone() {
+        let dir = scratch();
+        let serve = dir.join("catalyst.env");
+        init(&serve, None, false).unwrap();
+        let before = EnvFile::read(&serve).unwrap();
+        let kept: Vec<String> = before
+            .lines
+            .iter()
+            .filter(|l| !l.starts_with("BUILDER_PREVIEW_GRANT_SECRET="))
+            .cloned()
+            .collect();
+        fs::set_permissions(&serve, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&serve, format!("{}\n", kept.join("\n"))).unwrap();
+
+        let out = init(&serve, None, false).unwrap();
+        assert_eq!(out.generated, vec!["BUILDER_PREVIEW_GRANT_SECRET"]);
+        let after = EnvFile::read(&serve).unwrap();
+        let key = after.get("BUILDER_PREVIEW_GRANT_SECRET").unwrap();
+        assert!(key.len() >= crate::config::Config::MIN_OPERATOR_SECRET_BYTES);
+        for slot in SERVE_SLOTS
+            .into_iter()
+            .filter(|s| *s != "BUILDER_PREVIEW_GRANT_SECRET")
+        {
+            assert_eq!(after.get(slot), before.get(slot), "{slot}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

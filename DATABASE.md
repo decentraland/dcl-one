@@ -3015,10 +3015,34 @@ many drafts: for a private file that wallet already holds the bytes, and the
 cost grows linearly with its own names (about 100 ms at 100,000). Per-signer
 limits on saves bound it.
 
+Preview grants (`GET` and `HEAD /v1/storage/preview/{grant}/contents/{hash}`,
+[ADR](docs/adr/2026-12-08-builder-preview-read-grants.md)) add one read-only
+statement before `FILE_READ`, which then runs for the grant's signer:
+`GRANTED_FILE` in `access.rs`, whether an item of the granted collection names
+the hash, `EXISTS` on `builder.item_contents` by `hash` (an index led by
+`hash`) joined to `builder.items` by primary key and filtered on
+`collection_id`, or `EXISTS` on `builder.items` by `video`
+(`items_video_idx`) and `collection_id`. It is planned per call
+(`persistent(false)`), so the planner starts from whichever side is smaller:
+the items naming the hash (`item_contents_hash_idx`) or the granted
+collection's items (`items_collection_created_idx`, then
+`item_contents_pkey`). Measured on PostgreSQL 18 with 220,000 items and one
+hash named by 100,000 items outside the granted collection: 0.2 ms for a
+50-item collection, 63 to 108 ms for a 20,000-item one, and under 0.1 ms for
+a hash few items name. A cached generic plan always took the hash side, 80 to
+120 ms for the 50-item collection, and `auto` mode chose it after five
+executions. A grant that doesn't verify reaches no SQL. The node stores
+no grant, so no table, index or release is added.
+
 Invariants:
 
-- The answer depends on the hash and the verified signer only. A hash that
-  isn't a canonical CID never reaches SQL or the store.
+- The answer depends on the hash and the verified signer only, or on the
+  hash, the grant's signer and its collection. A hash that isn't a canonical
+  CID never reaches SQL or the store.
+- `GRANTED_FILE` writes nothing and takes no lock. It and `FILE_READ` run in
+  separate snapshots and each can only narrow the answer, so a save between
+  them yields an answer that was right at one of the two instants, or a
+  refusal.
 - A stale copy never grants. The copy never deletes a collection row, so a
   row of any age proves a collection on chain; the decision takes no
   `DecisionView` and no committee read, and a stale copy only leaves a

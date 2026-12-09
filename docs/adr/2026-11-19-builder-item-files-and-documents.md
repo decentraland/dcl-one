@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-19
+- Amended by: [Preview read grants](2026-12-08-builder-preview-read-grants.md) (a grant reads a collection's files for its signer without a signature)
 
 ## Context
 
@@ -179,7 +180,9 @@ The builder answers items as `github.com/decentraland/builder-server` at
   file its signer holds an upload record for, and a file that an item the
   signer owns, or a third-party item whose collection the signer manages,
   names in a name that counts. On-chain roles, the committee and other
-  wallets read what an unsigned request reads.
+  wallets read what an unsigned request reads. A preview grant reads, at its
+  own route, what its signer could read with a signature, within one
+  collection ([preview read grants](2026-12-08-builder-preview-read-grants.md)).
   `access::read_file` (`services/catalyst/builder/src/access.rs`) decides;
   the table `tests/item_files.rs` holds it.
 - **A public list of names opens nothing more.** `GET
@@ -225,7 +228,7 @@ The builder answers items as `github.com/decentraland/builder-server` at
   a while longer.
 - A client that shows a draft's file signs that request, so a browser
   fetches the bytes with the signature headers and shows them through an
-  object URL.
+  object URL, or presents a preview grant.
 - A database the release hasn't run on keeps `jsonb` documents and one
   upload record per hash until the release
   `schemas/releases/builder-item-documents-and-uploaders.sql` runs

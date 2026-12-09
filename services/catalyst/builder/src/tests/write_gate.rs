@@ -79,6 +79,26 @@ async fn with_writes_off_every_write_is_refused_on_both_mounts_and_reads_answer(
     assert_eq!((status, body.as_str()), (StatusCode::OK, "pong"));
     let (status, _, _) = send(&app, "GET", "/v1/storage/contents/not-a-hash").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "a read is not gated");
+    for mount in ["", "/builder-api"] {
+        for (method, path) in [
+            (
+                "GET",
+                format!("{mount}/v1/storage/preview/v1.e30.AAAA/contents/not-a-hash"),
+            ),
+            (
+                "HEAD",
+                format!("{mount}/v1/storage/preview/v1.e30.AAAA/contents/not-a-hash"),
+            ),
+            ("GET", format!("{mount}/v1/collections/{ID}/preview-grant")),
+        ] {
+            let (status, _, body) = send(&app, method, &path).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "{method} {path} is a read, not gated: {body}"
+            );
+        }
+    }
 }
 
 /// The gate answers before routing, so the refusals above would also pass

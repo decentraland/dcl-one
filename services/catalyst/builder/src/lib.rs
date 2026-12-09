@@ -17,9 +17,9 @@
 //! its contract ([`collections::deployment`]); the ONE blob store
 //! (`storage`) for uploaded item files, by hash (an item's video streams
 //! there, [`items::video`]), which it serves itself (who may read a file is
-//! [`access::read_file`]); signed fetch through `src/auth` and the shared
-//! verifier the explore and social routes use (`shared::signed_fetch`,
-//! [`auth`]); the shop's Polygon collections
+//! [`access::read_file`], also for a [`preview_grant`]); signed fetch
+//! through `src/auth` and the shared verifier the explore and social routes
+//! use (`shared::signed_fetch`, [`auth`]); the shop's Polygon collections
 //! catalogue, read by shared SQL, for a collection's published
 //! and approved state ([`chain_state`]: 503 while the copy can't tell), the
 //! chain facts a collection's body and listings merge ([`collections`]) and
@@ -76,6 +76,7 @@ pub mod limits;
 pub mod network;
 pub mod newsletter;
 pub mod onchain;
+pub mod preview_grant;
 pub mod publication;
 pub mod publication_chain;
 pub mod publication_fee;
@@ -215,6 +216,9 @@ pub struct RawSettings {
     /// validator signs its calls with; unset, no validation is requested
     /// and the validator routes refuse.
     pub validator_secret: Option<String>,
+    /// `BUILDER_PREVIEW_GRANT_SECRET`: the key preview grants are signed
+    /// with, the same on every replica; unset, no grant is issued.
+    pub preview_grant_secret: Option<String>,
     /// `CORS_ORIGIN`: the origins that may read the answers ([`cors`]).
     pub cors_origin: Option<String>,
     /// `CORS_METHOD`: the methods a preflight allows ([`cors`]).
@@ -250,6 +254,8 @@ pub struct Settings {
     pub builder_server_url: String,
     /// The wearable validator's secret; none turns validation off.
     pub validator_secret: Option<validator::Secret>,
+    /// The preview grants' key ([`preview_grant`]); none issues no grant.
+    pub preview_grant_secret: Option<preview_grant::Secret>,
     /// Who may read the answers from another origin.
     pub cors: cors::Cors,
     /// The node's bound of unpublished upload bytes, if not the default.
@@ -275,6 +281,7 @@ impl std::fmt::Debug for Settings {
             .field("forum", &self.forum)
             .field("builder_server_url", &self.builder_server_url)
             .field("validator_secret", &self.validator_secret)
+            .field("preview_grant_secret", &self.preview_grant_secret)
             .field("cors", &self.cors)
             .field("unpublished_max_bytes", &self.unpublished_max_bytes)
             .field("unpublished_max_files", &self.unpublished_max_files)
@@ -286,7 +293,8 @@ impl std::fmt::Debug for Settings {
 /// The most video uploads `BUILDER_VIDEO_UPLOADS_MAX` may set: 64 GB of spool.
 pub const MAX_VIDEO_UPLOADS_SETTING: usize = 256;
 
-/// The shortest admin token or validator secret startup accepts.
+/// The shortest admin token, validator secret or preview grant secret
+/// startup accepts.
 pub const MIN_SECRET_BYTES: usize = 32;
 
 /// The settings of one integration, all set or none; one set without the
@@ -446,9 +454,11 @@ impl Settings {
         let cors = cors::Cors::parse(raw.cors_origin.as_deref(), raw.cors_method.as_deref())?;
         let validator_secret = non_empty(&raw.validator_secret);
         let admin_token = non_empty(&raw.admin_token);
+        let preview_grant_secret = non_empty(&raw.preview_grant_secret);
         for (name, secret) in [
             ("WEARABLE_VALIDATOR_CALLBACK_SECRET", &validator_secret),
             ("CATALYRST_BUILDER_ADMIN_TOKEN", &admin_token),
+            ("BUILDER_PREVIEW_GRANT_SECRET", &preview_grant_secret),
         ] {
             if secret.as_ref().is_some_and(|s| s.len() < MIN_SECRET_BYTES) {
                 bail!("{name} must be at least {MIN_SECRET_BYTES} bytes");
@@ -474,6 +484,7 @@ impl Settings {
             forum,
             builder_server_url: builder_server_url.unwrap_or_default(),
             validator_secret: validator_secret.map(validator::Secret::from),
+            preview_grant_secret: preview_grant_secret.map(preview_grant::Secret::from),
             writes_enabled: raw.writes_enabled,
             polygon_rpc_url,
             admin_addresses: Self::admin_addresses_from(&raw.admin_addresses)?,
@@ -651,7 +662,7 @@ impl State {
     /// What `serve` logs at startup.
     pub fn sources_label(&self) -> String {
         format!(
-            "polygon_chain={} polygon_rpc={} admins={} newsletter={} warehouse={} slack={} forum={} validator={}",
+            "polygon_chain={} polygon_rpc={} admins={} newsletter={} warehouse={} slack={} forum={} validator={} preview_grants={}",
             self.settings.network.chain_id,
             self.settings.polygon_rpc_url.is_some(),
             self.settings.admin_addresses.len(),
@@ -660,6 +671,7 @@ impl State {
             self.settings.slack.is_some(),
             self.settings.forum.is_some(),
             self.settings.validator_secret.is_some(),
+            self.settings.preview_grant_secret.is_some(),
         )
     }
 }
@@ -703,6 +715,10 @@ fn api_routes() -> Router<SharedState> {
         .route(
             "/v1/collections/{id}/items",
             get(handlers::collections::get_collection_items),
+        )
+        .route(
+            "/v1/collections/{id}/preview-grant",
+            get(handlers::collections::get_preview_grant),
         )
         .route(
             "/v1/collections/{id}",
@@ -840,6 +856,11 @@ fn api_routes() -> Router<SharedState> {
             get(handlers::storage::get_storage_content_exists),
         )
         .route(
+            "/v1/storage/preview/{grant}/contents/{hash}",
+            get(handlers::storage::get_granted_content)
+                .head(handlers::storage::get_granted_content),
+        )
+        .route(
             "/v1/newsletter",
             post(handlers::newsletter::post_newsletter),
         )
@@ -854,6 +875,9 @@ fn finish(routes: Router<SharedState>, state: SharedState) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             limits::per_source,
+        ))
+        .layer(axum::middleware::from_fn(
+            handlers::storage::granted_headers,
         ))
         .with_state(state);
     writes::guard(router, writes_enabled).layer(cors)
@@ -1052,7 +1076,7 @@ mod router_tests {
     }
 
     #[test]
-    fn a_short_admin_token_or_validator_secret_stops_startup_without_showing_it() {
+    fn a_short_admin_token_validator_or_preview_grant_secret_stops_startup_without_showing_it() {
         let short = "sk-example-31-bytes-long-secret";
         let long = "sk-example-32-bytes-long-secret!";
         assert_eq!((short.len(), long.len()), (31, 32));
@@ -1069,6 +1093,10 @@ mod router_tests {
                     validator_secret: Some(v.into()),
                     ..RawSettings::default()
                 }
+            }),
+            ("BUILDER_PREVIEW_GRANT_SECRET", |v: &str| RawSettings {
+                preview_grant_secret: Some(v.into()),
+                ..RawSettings::default()
             }),
         ] {
             let err = Settings::parse(raw(short)).unwrap_err().to_string();
@@ -1095,6 +1123,7 @@ mod router_tests {
             forum_category: Some("7".into()),
             builder_server_url: Some("https://builder-api.example".into()),
             validator_secret: Some("sk-example-validator-0123456789abcdef".into()),
+            preview_grant_secret: Some("sk-example-preview-0123456789abcdef".into()),
             ..RawSettings::default()
         })
         .unwrap();
@@ -1107,6 +1136,7 @@ mod router_tests {
             "xoxb-example-slack",
             "sk-example-forum",
             "sk-example-validator",
+            "sk-example-preview",
         ] {
             assert!(!printed.contains(secret), "{secret} in {printed}");
         }

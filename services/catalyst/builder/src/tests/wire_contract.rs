@@ -24,6 +24,7 @@ const SIGNED: &[(&str, &str, &str)] = &[
         r#"{"collection":{"id":"{id}","name":"Hats"}}"#,
     ),
     ("GET", "/v1/collections/{id}/items", ""),
+    ("GET", "/v1/collections/{id}/preview-grant", ""),
     ("GET", "/v1/items/{id}", ""),
     (
         "PUT",
@@ -257,5 +258,40 @@ async fn the_collection_listing_answers_privately_only_when_signed() {
             (StatusCode::SERVICE_UNAVAILABLE, Some("private, no-store")),
             "{mount} signed listing, with no committee source to decide it"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_granted_file_read_that_does_not_verify_answers_a_private_401_whatever_the_hash() {
+    let app = app(state_with_settings(crate::Settings {
+        preview_grant_secret: Some("example-secret-0123456789abcdef0123456789abcdef".into()),
+        ..crate::Settings::default()
+    })
+    .await);
+    let invalid =
+        json!({ "ok": false, "data": { "message": "Invalid grant" }, "error": "Unauthenticated" });
+    for mount in ["", "/builder-api"] {
+        for hash in [
+            "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+            "not-a-hash",
+        ] {
+            let path = format!("{mount}/v1/storage/preview/v1.e30.AAAA/contents/{hash}");
+            let (status, cache, body) = send(&app, "GET", &path, "").await;
+            assert_eq!(
+                (status, cache.as_deref(), &body),
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Some("private, no-store"),
+                    &invalid
+                ),
+                "{path}"
+            );
+            let (status, cache, _) = send(&app, "HEAD", &path, "").await;
+            assert_eq!(
+                (status, cache.as_deref()),
+                (StatusCode::UNAUTHORIZED, Some("private, no-store")),
+                "HEAD {path}"
+            );
+        }
     }
 }

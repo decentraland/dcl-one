@@ -117,6 +117,11 @@ pub struct CreateConfig {
     )]
     pub wearable_validator_callback_secret: Option<String>,
 
+    /// The key preview grants of unpublished item files are signed with (at
+    /// least 32 bytes, the same on every replica); unset, no grant is issued.
+    #[arg(long, env = "BUILDER_PREVIEW_GRANT_SECRET", hide_env_values = true)]
+    pub builder_preview_grant_secret: Option<String>,
+
     /// Bearer of the moderator routes; unset refuses them.
     #[arg(
         long,

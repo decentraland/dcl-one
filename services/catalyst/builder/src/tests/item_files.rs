@@ -3,7 +3,9 @@
 //! caller kind against every file state, then the same table with the copy
 //! stale, with no complete pass and with the committee source down. A
 //! refusal answers exactly what a hash nobody uploaded answers, headers and
-//! body.
+//! body. The preview grant route (`/v1/storage/preview/:grant/contents/:hash`)
+//! answers each signer's grant as that signer's signed read, within the
+//! granted collection.
 
 #![allow(
     clippy::cast_possible_wrap,
@@ -20,8 +22,8 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, address, fresh_pass, index_without_subgraphs, request, signed, temp_storage,
-    unique,
+    FakeCommittee, address, call, fresh_pass, index_without_subgraphs, request, signed,
+    temp_storage, unique,
 };
 use crate::storage::Storage;
 
@@ -29,6 +31,7 @@ const MOUNTS: [&str; 2] = ["", "/builder-api"];
 const PROVIDER_ID: &str = "urn:decentraland:matic:collections-thirdparty:files";
 const PUBLIC_CACHE: &str = "public,max-age=31536000,immutable";
 const PRIVATE_CACHE: &str = "private, no-store";
+const GRANT_SECRET: &str = "example-secret-0123456789abcdef0123456789abcdef";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Caller {
@@ -506,6 +509,14 @@ struct Files {
 }
 
 async fn files(committee: &FakeCommittee) -> Option<Files> {
+    files_with(committee, Some(GRANT_SECRET), |_| {}).await
+}
+
+async fn files_with(
+    committee: &FakeCommittee,
+    grant_secret: Option<&str>,
+    tune: impl FnOnce(&mut crate::State),
+) -> Option<Files> {
     let pool = super::support::own_pool(8).await?;
     sqlx::query(
         "INSERT INTO builder.virtual_third_parties (id, managers, raw_metadata) VALUES ($1, $2, 'tp:1:Files:')",
@@ -517,23 +528,24 @@ async fn files(committee: &FakeCommittee) -> Option<Files> {
     .unwrap();
     let store = temp_storage().await;
     let denylist = Arc::<crate::content::Denylist>::default();
-    let state = Arc::new(
-        crate::State::new(
-            pool.clone(),
-            store.clone(),
-            denylist.clone(),
-            dcl_http::Outbound::for_tests(),
-            dcl_http::Outbound::for_tests(),
-            Some(index_without_subgraphs().await),
-            None,
-            std::sync::Arc::default(),
-            crate::Settings {
-                writes_enabled: true,
-                ..crate::Settings::default()
-            },
-        )
-        .unwrap(),
-    );
+    let mut state = crate::State::new(
+        pool.clone(),
+        store.clone(),
+        denylist.clone(),
+        dcl_http::Outbound::for_tests(),
+        dcl_http::Outbound::for_tests(),
+        Some(index_without_subgraphs().await),
+        None,
+        std::sync::Arc::default(),
+        crate::Settings {
+            writes_enabled: true,
+            preview_grant_secret: grant_secret.map(crate::preview_grant::Secret::from),
+            ..crate::Settings::default()
+        },
+    )
+    .unwrap();
+    tune(&mut state);
+    let state = Arc::new(state);
     let app = committee.published(&pool, super::support::mounted(&state));
     Some(Files {
         pool,
@@ -1457,4 +1469,659 @@ async fn item_file_authority_is_live_and_sql_failure_is_not_a_cacheable_miss() {
             }
         }
     }
+}
+
+/// A preview grant of `collection` to `caller`, minted at `now`.
+fn grant_at(caller: Caller, collection: Uuid, now: chrono::DateTime<chrono::Utc>) -> String {
+    let secret = crate::preview_grant::Secret::from(GRANT_SECRET);
+    crate::preview_grant::mint(&secret, collection, &caller.address(), now).0
+}
+
+fn grant(caller: Caller, collection: Uuid) -> String {
+    grant_at(caller, collection, chrono::Utc::now())
+}
+
+fn granted(mount: &str, grant: &str, hash: &str) -> String {
+    format!("{mount}/v1/storage/preview/{grant}/contents/{hash}")
+}
+
+/// The collection an item of which names `hash`; none for an unnamed file.
+async fn collection_of(pool: &PgPool, hash: &str) -> Option<Uuid> {
+    sqlx::query_scalar(
+        "SELECT i.collection_id FROM builder.items i \
+         WHERE i.collection_id IS NOT NULL AND (i.video = $1 \
+           OR EXISTS (SELECT 1 FROM builder.item_contents ic WHERE ic.item_id = i.id AND ic.hash = $1))",
+    )
+    .bind(hash)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+fn granted_headers(got: &Answer) -> (&str, &str) {
+    (
+        got.header(header::CACHE_CONTROL),
+        got.header(header::REFERRER_POLICY),
+    )
+}
+
+const GRANTED_HEADERS: (&str, &str) = (PRIVATE_CACHE, "no-referrer");
+
+#[tokio::test]
+async fn a_grant_reads_exactly_what_its_signer_reads_inside_its_collection() {
+    let committee = FakeCommittee::with(&[&Committee.address()]);
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let mut failures = Vec::new();
+    for state in FILES {
+        let (hash, bytes) = file(&f.pool, &f.store, state).await;
+        let Some(c) = collection_of(&f.pool, &hash).await else {
+            continue;
+        };
+        let absent = dcl_auth::hash_bytes_v1(&unique("never-uploaded"));
+        for caller in CALLERS.into_iter().filter(|c| *c != Anonymous) {
+            let token = grant(caller, c);
+            let elsewhere = grant(caller, collection(&f.pool, caller, false, None).await);
+            for mount in MOUNTS {
+                for method in ["GET", "HEAD"] {
+                    let cell = format!("{method} {state:?} as {caller:?} under {mount:?}");
+                    let got = send(
+                        &f.app,
+                        Anonymous,
+                        method,
+                        &granted(mount, &token, &hash),
+                        &[],
+                    )
+                    .await;
+                    let refusal = send(
+                        &f.app,
+                        Anonymous,
+                        method,
+                        &granted(mount, &token, &absent),
+                        &[],
+                    )
+                    .await;
+                    let outside = send(
+                        &f.app,
+                        Anonymous,
+                        method,
+                        &granted(mount, &elsewhere, &hash),
+                        &[],
+                    )
+                    .await;
+                    if outside.shape() != refusal.shape() {
+                        failures.push(format!("{cell}: another collection's grant opened it"));
+                    }
+                    if granted_headers(&got) != GRANTED_HEADERS {
+                        failures.push(format!("{cell}: headers {:?}", granted_headers(&got)));
+                    }
+                    if !state.readable(caller) {
+                        if got.shape() != refusal.shape() || got.status != StatusCode::NOT_FOUND {
+                            failures.push(format!("{cell}: refused as {:?}", got.status));
+                        }
+                        continue;
+                    }
+                    let body = if method == "GET" {
+                        bytes.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    if (got.status, &got.body) != (StatusCode::OK, &body) {
+                        failures.push(format!("{cell}: answered {}", got.status));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} failing cells:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[tokio::test]
+async fn a_curator_gets_no_grant_for_an_unsubmitted_collection_and_its_owner_does() {
+    let committee = FakeCommittee::with(&[&Committee.address()]);
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let (draft, bytes) = file(&f.pool, &f.store, Draft).await;
+    let c = collection_of(&f.pool, &draft).await.unwrap();
+    for mount in MOUNTS {
+        let path = format!("{mount}/v1/collections/{c}/preview-grant");
+        let listing = format!("{mount}/v1/collections/{c}/items");
+        let (status, body) = call(&f.app, Committee.key(), "GET", &path, None).await;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (403, Some("Unauthorized")),
+            "{body}"
+        );
+        assert_eq!(
+            call(&f.app, Committee.key(), "GET", &listing, None).await.0,
+            200,
+            "the committee still lists the draft"
+        );
+        assert_eq!(
+            call(&f.app, Stranger.key(), "GET", &path, None).await.0,
+            403
+        );
+        let (status, body) = call(&f.app, Owner.key(), "GET", &path, None).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["data"]["collectionId"], c.to_string());
+        let token = body["data"]["grant"].as_str().unwrap();
+        let expires =
+            chrono::DateTime::parse_from_rfc3339(body["data"]["expiresAt"].as_str().unwrap())
+                .unwrap();
+        let ttl = expires.with_timezone(&chrono::Utc) - chrono::Utc::now();
+        assert!(
+            ttl > chrono::TimeDelta::minutes(9) && ttl <= chrono::TimeDelta::minutes(10),
+            "{ttl}"
+        );
+        let got = send(
+            &f.app,
+            Anonymous,
+            "GET",
+            &granted(mount, token, &draft),
+            &[],
+        )
+        .await;
+        assert_eq!((got.status, got.body), (StatusCode::OK, bytes.clone()));
+    }
+    let (on_chain, _) = file(&f.pool, &f.store, OnChain).await;
+    let submitted = collection_of(&f.pool, &on_chain).await.unwrap();
+    let (status, body) = call(
+        &f.app,
+        Committee.key(),
+        "GET",
+        &format!("/v1/collections/{submitted}/preview-grant"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "a curator previews a collection under review");
+    let token = body["data"]["grant"].as_str().unwrap();
+    let got = send(
+        &f.app,
+        Anonymous,
+        "GET",
+        &granted("", token, &on_chain),
+        &[],
+    )
+    .await;
+    assert_eq!(got.status, StatusCode::OK);
+}
+
+async fn granted_status(f: &Files, token: &str, hash: &str) -> StatusCode {
+    send(&f.app, Anonymous, "GET", &granted("", token, hash), &[])
+        .await
+        .status
+}
+
+#[tokio::test]
+async fn a_grant_stops_reading_when_its_signer_loses_the_role_or_the_item_drops_the_file() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+
+    let bytes = unique("named by a co-writer");
+    let draft = dcl_auth::hash_bytes_v1(&bytes);
+    f.store.store(&draft, bytes.clone().into()).await.unwrap();
+    let c = collection(&f.pool, Owner, false, None).await;
+    item(&f.pool, Owner, Some(c), false, false, &draft, Manager).await;
+    record(&f.pool, &draft, bytes.len(), Manager).await;
+    let token = grant(Owner, c);
+    assert_eq!(granted_status(&f, &token, &draft).await, StatusCode::OK);
+    sqlx::query("UPDATE builder.collections SET eth_address = $2 WHERE id = $1")
+        .bind(c)
+        .bind(Stranger.address())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        granted_status(&f, &token, &draft).await,
+        StatusCode::NOT_FOUND,
+        "the collection changed owner"
+    );
+
+    let (draft, _) = file(&f.pool, &f.store, Draft).await;
+    let c = collection_of(&f.pool, &draft).await.unwrap();
+    let token = grant(Uploader, c);
+    assert_eq!(granted_status(&f, &token, &draft).await, StatusCode::OK);
+    sqlx::query(
+        "DELETE FROM builder.item_contents ic USING builder.items i \
+         WHERE ic.item_id = i.id AND i.collection_id = $1",
+    )
+    .bind(c)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        granted_status(&f, &token, &draft).await,
+        StatusCode::NOT_FOUND,
+        "no item of the collection names the file any more"
+    );
+
+    let (third_party, _) = file(&f.pool, &f.store, ThirdParty).await;
+    let c = collection_of(&f.pool, &third_party).await.unwrap();
+    let token = grant(Provider, c);
+    assert_eq!(
+        granted_status(&f, &token, &third_party).await,
+        StatusCode::OK
+    );
+    sqlx::query("UPDATE builder.virtual_third_parties SET managers = '{}' WHERE id = $1")
+        .bind(PROVIDER_ID)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        granted_status(&f, &token, &third_party).await,
+        StatusCode::NOT_FOUND,
+        "the provider no longer lists its manager"
+    );
+
+    let (draft, _) = file(&f.pool, &f.store, Draft).await;
+    let c = collection_of(&f.pool, &draft).await.unwrap();
+    let token = grant(Owner, c);
+    assert_eq!(granted_status(&f, &token, &draft).await, StatusCode::OK);
+    f.denylist.operator_insert(&draft);
+    assert_eq!(
+        granted_status(&f, &token, &draft).await,
+        StatusCode::NOT_FOUND,
+        "withheld"
+    );
+}
+
+#[tokio::test]
+async fn an_expired_forged_or_unconfigured_grant_is_401_whatever_the_hash() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let (draft, _) = file(&f.pool, &f.store, Draft).await;
+    let (public, _) = file(&f.pool, &f.store, Minted).await;
+    let absent = dcl_auth::hash_bytes_v1(&unique("absent"));
+    let c = collection_of(&f.pool, &draft).await.unwrap();
+    let expired = grant_at(
+        Owner,
+        c,
+        chrono::Utc::now() - chrono::TimeDelta::minutes(11),
+    );
+    let other =
+        crate::preview_grant::Secret::from("example-secret-fedcba9876543210fedcba9876543210");
+    let forged = crate::preview_grant::mint(&other, c, &Owner.address(), chrono::Utc::now()).0;
+    let valid = grant(Owner, c);
+    let (head, tag) = valid.rsplit_once('.').unwrap();
+    let tampered = format!("{head}.{}", tag.chars().rev().collect::<String>());
+    for (token, message) in [
+        (expired.as_str(), "Expired grant"),
+        (forged.as_str(), "Invalid grant"),
+        (tampered.as_str(), "Invalid grant"),
+        ("v1.e30.AAAA", "Invalid grant"),
+        ("not-a-grant", "Invalid grant"),
+    ] {
+        let mut answers = Vec::new();
+        for mount in MOUNTS {
+            for method in ["GET", "HEAD"] {
+                for hash in [&draft, &public, &absent] {
+                    let got =
+                        send(&f.app, Anonymous, method, &granted(mount, token, hash), &[]).await;
+                    assert_eq!(got.status, StatusCode::UNAUTHORIZED, "{token} {hash}");
+                    assert_eq!(granted_headers(&got), GRANTED_HEADERS);
+                    if method == "GET" {
+                        let body: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
+                        assert_eq!(body["data"]["message"], message, "{token}");
+                    }
+                    answers.push((method, got.shape()));
+                }
+            }
+        }
+        for (method, shape) in &answers {
+            assert!(
+                answers
+                    .iter()
+                    .filter(|(m, _)| m == method)
+                    .all(|(_, s)| s == shape),
+                "{token}: the answer depends on the hash or the mount"
+            );
+        }
+    }
+
+    let Some(unset) = files_with(&committee, None, |_| {}).await else {
+        return;
+    };
+    let (draft, _) = file(&unset.pool, &unset.store, Draft).await;
+    let c = collection_of(&unset.pool, &draft).await.unwrap();
+    let got = send(
+        &unset.app,
+        Anonymous,
+        "GET",
+        &granted("", &grant(Owner, c), &draft),
+        &[],
+    )
+    .await;
+    assert_eq!(got.status, StatusCode::UNAUTHORIZED);
+    for mount in MOUNTS {
+        let path = format!("{mount}/v1/collections/{c}/preview-grant");
+        let (status, body) = call(&unset.app, Owner.key(), "GET", &path, None).await;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (503, Some("Preview grants are not configured on this node")),
+            "{body}"
+        );
+        assert_eq!(call(&unset.app, None, "GET", &path, None).await.0, 401);
+    }
+}
+
+#[tokio::test]
+async fn a_granted_answer_is_never_publicly_cacheable_and_sends_no_referrer() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let (draft, bytes) = file(&f.pool, &f.store, Draft).await;
+    let (minted, _) = file(&f.pool, &f.store, Minted).await;
+    let c = collection_of(&f.pool, &draft).await.unwrap();
+    let published = collection_of(&f.pool, &minted).await.unwrap();
+    let token = grant(Owner, c);
+    let past = format!("bytes={}-", bytes.len());
+    for (label, method, path, headers, status) in [
+        (
+            "whole",
+            "GET",
+            granted("", &token, &draft),
+            vec![],
+            StatusCode::OK,
+        ),
+        (
+            "head",
+            "HEAD",
+            granted("", &token, &draft),
+            vec![],
+            StatusCode::OK,
+        ),
+        (
+            "range",
+            "GET",
+            granted("", &token, &draft),
+            vec![("range", "bytes=0-1")],
+            StatusCode::PARTIAL_CONTENT,
+        ),
+        (
+            "unsatisfiable",
+            "GET",
+            granted("", &token, &draft),
+            vec![("range", past.as_str())],
+            StatusCode::RANGE_NOT_SATISFIABLE,
+        ),
+        (
+            "published",
+            "GET",
+            granted("", &grant(Owner, published), &minted),
+            vec![],
+            StatusCode::OK,
+        ),
+        (
+            "outside its collection",
+            "GET",
+            granted("", &token, &minted),
+            vec![],
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "invalid",
+            "GET",
+            granted("", "v1.x.y", &draft),
+            vec![],
+            StatusCode::UNAUTHORIZED,
+        ),
+    ] {
+        let got = send(&f.app, Anonymous, method, &path, &headers).await;
+        assert_eq!(got.status, status, "{label}");
+        assert_eq!(granted_headers(&got), GRANTED_HEADERS, "{label}");
+        if status.is_success() {
+            assert_eq!(got.header(header::CONTENT_SECURITY_POLICY), "sandbox");
+            assert_eq!(got.header(header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+        }
+    }
+    let public = send(
+        &f.app,
+        Anonymous,
+        "GET",
+        &format!("/v1/storage/contents/{minted}"),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        granted_headers(&public),
+        (PUBLIC_CACHE, ""),
+        "the public route is unchanged"
+    );
+}
+
+#[tokio::test]
+async fn a_granted_read_ignores_signature_headers() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let (draft, bytes) = file(&f.pool, &f.store, Draft).await;
+    let c = collection_of(&f.pool, &draft).await.unwrap();
+    let token = grant(Owner, c);
+    let as_stranger = send(&f.app, Stranger, "GET", &granted("", &token, &draft), &[]).await;
+    assert_eq!(
+        (as_stranger.status, as_stranger.body),
+        (StatusCode::OK, bytes)
+    );
+    let stranger_grant = grant(Stranger, c);
+    let as_owner = send(
+        &f.app,
+        Owner,
+        "GET",
+        &granted("", &stranger_grant, &draft),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        as_owner.status,
+        StatusCode::NOT_FOUND,
+        "the owner's signature opens nothing a stranger's grant can't"
+    );
+}
+
+#[tokio::test]
+async fn a_granted_read_spends_the_signers_read_budget() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files_with(&committee, Some(GRANT_SECRET), |state| {
+        state.limits.wallet_reads = crate::limits::budget(2, std::time::Duration::from_secs(60));
+    })
+    .await
+    else {
+        return;
+    };
+    let (draft, _) = file(&f.pool, &f.store, Draft).await;
+    let c = collection_of(&f.pool, &draft).await.unwrap();
+    let token = grant(Owner, c);
+    for _ in 0..2 {
+        assert_eq!(granted_status(&f, &token, &draft).await, StatusCode::OK);
+    }
+    let got = send(&f.app, Anonymous, "GET", &granted("", &token, &draft), &[]).await;
+    assert_eq!(got.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(!got.header(header::RETRY_AFTER).is_empty());
+    assert_eq!(granted_headers(&got), GRANTED_HEADERS);
+    assert_eq!(
+        granted_status(&f, &grant(Uploader, c), &draft).await,
+        StatusCode::OK,
+        "another signer's budget is its own"
+    );
+}
+
+#[tokio::test]
+async fn a_granted_path_that_is_not_a_canonical_hash_or_a_withheld_file_is_an_absent_one() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let (draft, _) = file(&f.pool, &f.store, Draft).await;
+    let c = collection_of(&f.pool, &draft).await.unwrap();
+    let token = grant(Owner, c);
+    let absent = send(
+        &f.app,
+        Anonymous,
+        "GET",
+        &granted("", &token, &dcl_auth::hash_bytes_v1(b"nobody")),
+        &[],
+    )
+    .await;
+    assert_eq!(absent.status, StatusCode::NOT_FOUND);
+    for raw in [
+        "..%2F..%2Fetc%2Fpasswd",
+        "%2E%2E",
+        "A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2",
+        "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52z%00",
+    ] {
+        let got = send(&f.app, Anonymous, "GET", &granted("", &token, raw), &[]).await;
+        assert_eq!(got.shape(), absent.shape(), "{raw}");
+    }
+    f.denylist.operator_insert(&draft);
+    let withheld = send(&f.app, Anonymous, "GET", &granted("", &token, &draft), &[]).await;
+    assert_eq!(withheld.shape(), absent.shape());
+}
+
+#[tokio::test]
+async fn the_granted_scope_check_reads_by_index() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files(&committee).await else {
+        return;
+    };
+    let c = collection(&f.pool, Owner, false, None).await;
+    sqlx::query(
+        "WITH held AS (INSERT INTO builder.items (id, collection_id, eth_address, name, type, video, video_named_by) \
+           SELECT gen_random_uuid(), $1, $2, 'Held', 'wearable', md5(n::text), $2 FROM generate_series(1, 2000) n \
+           RETURNING id, video) \
+         INSERT INTO builder.item_contents (item_id, file, hash, named_by) SELECT id, 'model.glb', video, $2 FROM held",
+    )
+    .bind(c)
+    .bind(Owner.address())
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("ANALYZE builder.items, builder.item_contents")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let mut conn = f.pool.acquire().await.unwrap();
+    let hash: String = sqlx::query_scalar("SELECT md5('7')")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    for mode in ["force_custom_plan", "force_generic_plan"] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET plan_cache_mode = {mode}")))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (FORMAT JSON) {}",
+            crate::access::GRANTED_FILE
+        )))
+        .bind(&hash)
+        .bind(c)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        let text = plan.to_string();
+        assert!(!text.contains("\"Seq Scan\""), "{mode}: {text}");
+        assert!(
+            text.contains("\"Index Name\":\"item_contents_hash"),
+            "{mode}: {text}"
+        );
+        assert!(text.contains("items_video_idx"), "{mode}: {text}");
+    }
+    sqlx::raw_sql("RESET plan_cache_mode")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_rejected_path_or_a_spent_source_budget_still_answers_privately() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files_with(&committee, Some(GRANT_SECRET), |state| {
+        state.limits.source_reads = crate::limits::budget(1, std::time::Duration::from_secs(60));
+    })
+    .await
+    else {
+        return;
+    };
+    let source = [("x-real-ip", "203.0.113.9")];
+    for mount in MOUNTS {
+        let got = send(
+            &f.app,
+            Anonymous,
+            "GET",
+            &format!("{mount}/v1/storage/preview/%FF/contents/%FF"),
+            &[],
+        )
+        .await;
+        assert_eq!(got.status, StatusCode::BAD_REQUEST, "{mount}");
+        assert_eq!(granted_headers(&got), GRANTED_HEADERS, "{mount}");
+    }
+    let path = granted("", "v1.e30.AAAA", &dcl_auth::hash_bytes_v1(b"nobody"));
+    assert_eq!(
+        send(&f.app, Anonymous, "GET", &path, &source).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let got = send(&f.app, Anonymous, "GET", &path, &source).await;
+    assert_eq!(got.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(granted_headers(&got), GRANTED_HEADERS);
+    let public = send(
+        &f.app,
+        Anonymous,
+        "GET",
+        "/v1/storage/contents/not-a-hash",
+        &[("x-real-ip", "203.0.113.10")],
+    )
+    .await;
+    assert_eq!(
+        granted_headers(&public),
+        ("no-store", ""),
+        "the public route keeps its own headers"
+    );
+}
+
+#[tokio::test]
+async fn a_grant_that_does_not_verify_spends_no_wallet_budget() {
+    let committee = FakeCommittee::down();
+    let Some(f) = files_with(&committee, Some(GRANT_SECRET), |state| {
+        state.limits.wallet_reads = crate::limits::budget(1, std::time::Duration::from_secs(60));
+    })
+    .await
+    else {
+        return;
+    };
+    let (draft, _) = file(&f.pool, &f.store, Draft).await;
+    let c = collection_of(&f.pool, &draft).await.unwrap();
+    let expired = grant_at(
+        Owner,
+        c,
+        chrono::Utc::now() - chrono::TimeDelta::minutes(11),
+    );
+    let valid = grant(Owner, c);
+    let (head, tag) = valid.rsplit_once('.').unwrap();
+    let tampered = format!("{head}.{}", tag.chars().rev().collect::<String>());
+    for token in [&expired, &tampered] {
+        for _ in 0..3 {
+            assert_eq!(
+                granted_status(&f, token, &draft).await,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+    }
+    assert_eq!(granted_status(&f, &valid, &draft).await, StatusCode::OK);
+    assert_eq!(
+        granted_status(&f, &valid, &draft).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }

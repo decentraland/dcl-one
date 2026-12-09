@@ -154,6 +154,8 @@ the curation queue from that copy and the collections index's curations.
   `CORS_ORIGIN` is the Decentraland front-ends and `http://localhost:<port>`.
   The gateway adds no `Access-Control-Allow-Origin` of its own under
   `/builder-api/`.
+  The preview grant routes keep these origins: if `/play` is served from an
+  origin other than the builder's and `CORS_ORIGIN` is set, list it there.
 - The node's clock is synchronized: a signature is accepted at most 60
   seconds old or ahead.
 
@@ -170,6 +172,17 @@ the curation queue from that copy and the collections index's curations.
   the automated review on (`builder-auto-curation`) and the review flow
   (`builder-auto-curation-review-flow`); both also need
   `WEARABLE_VALIDATOR_CALLBACK_SECRET`.
+- A preview grant lets a client read a collection's unpublished files
+  without signing each request
+  ([ADR](../../../docs/adr/2026-12-08-builder-preview-read-grants.md)). A
+  signed `GET /v1/collections/{id}/preview-grant` answers
+  `{"ok":true,"data":{"grant","collectionId","expiresAt"}}`, a grant that
+  lives 10 minutes, and `GET`/`HEAD
+  /v1/storage/preview/{grant}/contents/{hash}` serves what the grant's signer
+  could read with a signature, within that collection. Every replica needs
+  the same `BUILDER_PREVIEW_GRANT_SECRET`; rotating it ends every grant. The
+  grant sits in the URL, so a reverse proxy's access log holds it until it
+  expires.
 
 ## Uploads, drafts and request budgets
 
@@ -270,6 +283,7 @@ step, or a bound of the review, validator or outside-service areas).
 | The node's unpublished upload bytes, `BUILDER_UNPUBLISHED_MAX_BYTES` unset | 1,000,000,000,000 bytes | `limits::NODE_BYTES` |
 | The node's unpublished upload files, `BUILDER_UNPUBLISHED_MAX_FILES` unset | 10,000,000 | `limits::NODE_FILES` |
 | How long a count of the unpublished uploads is kept | 1 minute | `limits::UNPUBLISHED_KEPT` |
+| How long a preview grant reads after it is minted | 10 minutes | `preview_grant::GRANT_TTL` |
 | Bytes an upload source sends a day | 20 GiB | `limits::SOURCE_UPLOAD_MIB` |
 | Files an upload source sends a day | 100,000 | `limits::SOURCE_UPLOAD_FILES` |
 | Files a wallet uploads a day | 50,000 | `limits::WALLET_UPLOAD_FILES` |
@@ -375,6 +389,7 @@ refuses to start.
 | Service | Settings | Without them |
 | --- | --- | --- |
 | Wearable validator | `WEARABLE_VALIDATOR_CALLBACK_SECRET` (at least 32 bytes) | No validation is requested; the validator routes refuse |
+| Preview grants | `BUILDER_PREVIEW_GRANT_SECRET` (at least 32 bytes, the same on every replica; `catalyst secrets init` mints one into the serve file on a self-contained host) | No grant is issued (the mint answers 503); unpublished files need a signed read |
 | Curators' Slack | `SLACK_CURATION_CHANNEL`, with `SLACK_BOT_TOKEN` (shared with social), `CREATORS_URL` (else `BUILDER_URL`) | No notice is posted |
 | Curators' forum | `FORUM_URL`, `FORUM_API_KEY`, `FORUM_API_USERNAME`, `FORUM_CATEGORY`, `BUILDER_SERVER_URL` | Forum posts and replies answer 503 |
 | Terms of service warehouse | `WAREHOUSE_URL`, `WAREHOUSE_TOKEN`, `WAREHOUSE_CONTEXT_PREFIX` | Acceptances are stored and forwarded later |
