@@ -10,8 +10,9 @@
 //! whichever replica serves them (one leased collector over shared sources),
 //! and are the only figure a row answers ([`fill_user_counts`]): the
 //! `user_count` the catalogue mirrors from the old places service is never
-//! shown or ordered on, and without a fresh snapshot every row answers 0. A failed read keeps the last good
-//! counts until their snapshot passes the bound, and is retried after
+//! shown or ordered on, and without a fresh snapshot every row answers 0. A
+//! failed read keeps the last good counts until their snapshot passes the
+//! bound, and is retried after
 //! [`FAILURE_TTL`]; each read's outcome is counted
 //! (`dcl_places_live_counts_reads_total`) and a stale, missing or failing
 //! snapshot is logged once per change. Connected wallets come from the comms
