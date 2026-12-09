@@ -2,11 +2,13 @@ import {
   Button,
   BarButton,
   CardActionButton,
+  CardActionLink,
   Chip,
   CloseButton,
   CopyFeedback,
   FriendCTA,
   GeneralAdd,
+  GeneralAddToCalendar,
   GeneralBell,
   GeneralCopy,
   GeneralEdit,
@@ -19,6 +21,7 @@ import {
   MenusSettings,
   MenusShare,
   GeneralStar,
+  ButtonDownload,
   JumpInCTA,
   JumpInIcon,
   ProfilePic,
@@ -507,8 +510,8 @@ export const actionEntries: GalleryEntry[] = [
   {
     name: 'CardActionButton',
     group: 'Actions',
-    summary: 'The round icon action on a card.',
-    components: ['CardActionButton'],
+    summary: 'The icon action on a card, as a button or a link, with the toggle appearance.',
+    components: ['CardActionButton', 'CardActionLink'],
     examples: [
       {
         id: 'states',
@@ -519,6 +522,80 @@ export const actionEntries: GalleryEntry[] = [
             <CardActionButton aria-label="Share" icon={<MenusShare size={24} />} />
             <CardActionButton aria-label="Like" disabled />
             <CardActionButton aria-label="Share" size="sm" icon={<MenusShare size={24} />} />
+          </div>
+        )
+      },
+      {
+        id: 'toggle-sizes',
+        title: 'Toggle appearance: xl, lg, md and sm',
+        render: () => (
+          <div className={layout.row}>
+            {(['xl', 'lg', 'md', 'sm'] as const).map((size) => (
+              <CardActionButton
+                key={size}
+                appearance="toggle"
+                size={size}
+                aria-label={`Like ${size}`}
+              />
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'toggle-states',
+        title:
+          'Toggle appearance: off, on, disabled, without container, mobile and a calendar link',
+        render: () => (
+          <div className={layout.row}>
+            <CardActionButton appearance="toggle" aria-label="Like" aria-pressed={false} />
+            <CardActionButton appearance="toggle" aria-label="Like" aria-pressed />
+            <CardActionButton appearance="toggle" aria-label="Like" disabled />
+            <CardActionButton
+              appearance="toggle"
+              container={false}
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionButton
+              appearance="toggle"
+              viewport="mobile"
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionLink
+              appearance="toggle"
+              href="https://calendar.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Add to calendar"
+              icon={<GeneralAddToCalendar size={24} aria-hidden="true" />}
+            />
+          </div>
+        )
+      },
+      {
+        id: 'toggle-event-card',
+        title: "Toggle appearance: the event card's sm actions with a 24px glyph (iconSize)",
+        render: () => (
+          <div className={layout.row}>
+            <CardActionButton appearance="toggle" size="sm" iconSize={24} aria-label="Like" />
+            <CardActionButton
+              appearance="toggle"
+              size="sm"
+              iconSize={24}
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionLink
+              appearance="toggle"
+              size="sm"
+              iconSize={24}
+              href="https://calendar.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Add to calendar"
+              icon={<GeneralAddToCalendar size={24} aria-hidden="true" />}
+            />
           </div>
         )
       }
@@ -552,6 +629,61 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="filled" />
             <CloseButton variant="plain" />
             <CloseButton variant="thick" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'ButtonDownload',
+    group: 'Actions',
+    summary: 'The download call to action: an installer per platform, or the Epic Games store.',
+    components: ['ButtonDownload'],
+    examples: [
+      {
+        id: 'primary',
+        title: 'Primary, one per platform',
+        render: () => (
+          <div className={layout.row}>
+            <ButtonDownload platform="apple" />
+            <ButtonDownload platform="windows" />
+            <ButtonDownload platform="google-play" />
+          </div>
+        )
+      },
+      {
+        id: 'secondary',
+        title: 'Secondary (Epic Games)',
+        render: () => (
+          <div className={layout.row}>
+            <ButtonDownload variant="secondary" />
+          </div>
+        )
+      },
+      {
+        id: 'sizes',
+        title: 'Sizes (taller below 768px)',
+        render: () => (
+          <div className={layout.row}>
+            {sizes.map((size) => (
+              <ButtonDownload key={size} size={size} platform="apple" />
+            ))}
+            {sizes.map((size) => (
+              <ButtonDownload key={`s-${size}`} size={size} variant="secondary" />
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'states',
+        title: 'Link, disabled and loading',
+        render: () => (
+          <div className={layout.row}>
+            <ButtonDownload href="#download" platform="windows" />
+            <ButtonDownload disabled platform="windows" />
+            <ButtonDownload loading platform="windows" />
+            <ButtonDownload disabled variant="secondary" />
+            <ButtonDownload loading variant="secondary" />
           </div>
         )
       }

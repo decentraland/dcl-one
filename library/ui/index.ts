@@ -44,9 +44,12 @@ export * from './components/AnimatedBackground/AnimatedBackground'
 export { FRAGMENT_SHADER, VERTEX_SHADER } from './components/AnimatedBackground/shaders'
 export * from './components/BarButton/BarButton'
 export * from './components/CardActionButton/CardActionButton'
+export { CreditsCard } from './components/CreditsCard/CreditsCard'
+export type { CreditsCardProps } from './components/CreditsCard/CreditsCard'
 export * from './components/CommunityCard/CommunityCard'
 export * from './components/CopyFeedback/CopyFeedback'
 export * from './components/EventCard/EventCard'
+export * from './components/ButtonDownload/ButtonDownload'
 export * from './components/JumpInCTA/JumpInCTA'
 export * from './components/NavCreditsBalance/NavCreditsBalance'
 export * from './components/NavMenuItem/NavMenuItem'
@@ -54,6 +57,7 @@ export * from './components/NavMenuTab/NavMenuTab'
 export * from './components/NavNotificationsButton/NavNotificationsButton'
 export * from './components/NavProfileButton/NavProfileButton'
 export * from './components/BlogBanner/BlogBanner'
+export * from './components/CampaignBanner/CampaignBanner'
 export * from './components/BlogCard/BlogCard'
 export * from './components/PlaceCard/PlaceCard'
 export { Photo, type PhotoProps } from './components/Photo/Photo'
@@ -68,6 +72,10 @@ export { textClasses } from './text-styles'
 export { Checkbox } from './components/Checkbox/Checkbox'
 export type { CheckboxProps, CheckboxSize, CheckboxVariant } from './components/Checkbox/Checkbox'
 
+export { QuantityButton } from './components/QuantityButton/QuantityButton'
+export type { QuantityButtonProps } from './components/QuantityButton/QuantityButton'
+export { QuantityStepper } from './components/QuantityStepper/QuantityStepper'
+export type { QuantityStepperProps } from './components/QuantityStepper/QuantityStepper'
 export { Radio } from './components/Radio/Radio'
 export type { RadioProps, RadioSize, RadioVariant } from './components/Radio/Radio'
 export { RadioLabel } from './components/RadioLabel/RadioLabel'
@@ -95,6 +103,17 @@ export type {
 
 export { Step, StepConnector, StepIndicator, Stepper } from './components/Stepper/Stepper'
 export type { StepProps, StepState, StepperProps } from './components/Stepper/Stepper'
+export {
+  SegmentedSwitchIcon,
+  SegmentedSwitchText
+} from './components/SegmentedSwitch/SegmentedSwitch'
+export type {
+  SegmentedSwitchIconOption,
+  SegmentedSwitchIconProps,
+  SegmentedSwitchSize,
+  SegmentedSwitchTextOption,
+  SegmentedSwitchTextProps
+} from './components/SegmentedSwitch/SegmentedSwitch'
 export { Switch } from './components/Switch/Switch'
 export type { SwitchProps } from './components/Switch/Switch'
 
@@ -137,7 +156,7 @@ export type {
   SubmenuProps
 } from './components/ContextMenu/ContextMenu'
 export { KebabMenu } from './components/ContextMenu/KebabMenu'
-export type { KebabMenuProps } from './components/ContextMenu/KebabMenu'
+export type { KebabMenuProps, MenuTriggerProps } from './components/ContextMenu/KebabMenu'
 export { pressedWith } from './components/ContextMenu/pressedWith'
 export type { PressedWith } from './components/ContextMenu/pressedWith'
 export { CountBadge } from './components/CountBadge/CountBadge'
@@ -187,6 +206,8 @@ export { SubmitField } from './components/SubmitField/SubmitField'
 export type { SubmitFieldProps } from './components/SubmitField/SubmitField'
 export { SwapLabel } from './components/SwapLabel/SwapLabel'
 export type { SwapLabelProps } from './components/SwapLabel/SwapLabel'
+export { RarityTag } from './components/RarityTag/RarityTag'
+export type { RarityTagProps, RarityTagRarity } from './components/RarityTag/RarityTag'
 export { Tag } from './components/Tag/Tag'
 export type { TagProps, TagTone, TagVariant } from './components/Tag/Tag'
 
@@ -197,6 +218,7 @@ export type {
   FriendCTAStatus
 } from './components/FriendCTA/FriendCTA'
 
+export { FriendEntry, type FriendEntryProps } from './components/FriendEntry/FriendEntry'
 export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
 export type { EventEntryProps } from './components/EventEntry/EventEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'

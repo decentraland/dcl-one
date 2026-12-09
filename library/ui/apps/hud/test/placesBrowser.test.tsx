@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import * as auth from '@explorer-core/features/auth/sso'
 import { PlacesBrowser } from '../features/places/PlacesBrowser'
 import { clearPlacesCache, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
+import { isEditableTarget } from '../lib/bindingLabels'
 
 const place = (id: string, title: string, extra: Partial<DiscoverPlace> = {}): DiscoverPlace => ({
   id,
@@ -72,6 +73,18 @@ describe('when a Places section tab is chosen', () => {
     expect(recent).not.toHaveFocus()
     expect(recent).toHaveAttribute('aria-selected', 'true')
     expect(tabs.getByRole('tab', { name: 'Favorites' })).toHaveAttribute('aria-selected', 'false')
+  })
+})
+
+describe('when the Places browser shows its category chips', () => {
+  beforeEach(servePlaces)
+
+  it('should list them in the product order, with All first and Shop last', () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+
+    const chips = within(screen.getByRole('group', { name: 'Categories' })).getAllByRole('button')
+
+    expect(chips.map((chip) => chip.textContent)).toEqual(['all', 'social', 'game', 'music', 'art', 'fashion', 'sports', 'education', 'business', 'shop'])
   })
 })
 
@@ -269,5 +282,85 @@ describe('places browser', () => {
     expect(await within(results).findByText('No results', undefined, { timeout: 2000 })).toBeInTheDocument()
     expect(within(results).getByText('Nothing matched your search.')).toBeInTheDocument()
     expect(within(results).queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  describe('when the player uses the search field', () => {
+    let fetchMock: ReturnType<typeof vi.fn>
+    const searched = (term: string): unknown[] => fetchMock.mock.calls.filter(([url]) => String(url).includes(`search=${term}`))
+
+    beforeEach(() => {
+      fetchMock = vi.fn((url: string) => {
+        const data = url.includes('search=plaza') ? [other] : [busy]
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, total: data.length, data })))
+      })
+      vi.stubGlobal('fetch', fetchMock)
+    })
+
+    it('should be the search box named Search places, a text field that keeps typed keys from the game', () => {
+      render(<PlacesBrowser onPick={vi.fn()} />)
+      const field = screen.getByRole('searchbox', { name: 'Search places' })
+      expect(field).toHaveAttribute('placeholder', 'Search')
+      expect(isEditableTarget(field)).toBe(true)
+    })
+
+    it('should focus the field from a pointer click anywhere on its box', async () => {
+      render(<PlacesBrowser onPick={vi.fn()} />)
+      const field = screen.getByRole('searchbox', { name: 'Search places' })
+      await userEvent.click(field.parentElement!)
+      expect(field).toHaveFocus()
+    })
+
+    it('should run the search on Enter without waiting out the debounce', async () => {
+      render(<PlacesBrowser onPick={vi.fn()} />)
+      const field = screen.getByRole('searchbox', { name: 'Search places' })
+      fireEvent.change(field, { target: { value: 'plaza' } })
+      expect(searched('plaza')).toEqual([])
+      fireEvent.keyDown(field, { key: 'Enter' })
+      await waitFor(() => expect(searched('plaza')).toHaveLength(1), { timeout: 150 })
+    })
+
+    it('should empty the query on Escape, as the native search field did, and bring the places back', async () => {
+      render(<PlacesBrowser onPick={vi.fn()} />)
+      const field = screen.getByRole('searchbox', { name: 'Search places' })
+      await userEvent.type(field, 'plaza{Enter}')
+      expect(await screen.findByRole('button', { name: /Other Scene/ })).toBeInTheDocument()
+      await userEvent.keyboard('{Escape}')
+      expect(field).toHaveValue('')
+      expect(await screen.findByRole('button', { name: /Busy Club/ }, { timeout: 2000 })).toBeInTheDocument()
+    })
+
+    it('should leave Enter and Escape of an IME composition to the composition: no early search, no emptied query', () => {
+      render(<PlacesBrowser onPick={vi.fn()} />)
+      const field = screen.getByRole('searchbox', { name: 'Search places' })
+      fireEvent.change(field, { target: { value: 'plaza' } })
+      fireEvent.keyDown(field, { key: 'Enter', code: 'Enter', isComposing: true })
+      fireEvent.keyDown(field, { key: 'Escape', code: 'Escape', keyCode: 229 })
+      expect(field).toHaveValue('plaza')
+      expect(searched('plaza')).toEqual([])
+    })
+
+    it('should empty the field from its clear button, bring the places back and give the keys back to the game', async () => {
+      render(<PlacesBrowser onPick={vi.fn()} />)
+      const field = screen.getByRole('searchbox', { name: 'Search places' })
+      expect(screen.queryByRole('button', { name: 'Clear search' })).toBeNull()
+      await userEvent.type(field, 'plaza{Enter}')
+      expect(await screen.findByRole('button', { name: /Other Scene/ })).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+      expect(field).toHaveValue('')
+      expect(await screen.findByRole('button', { name: /Busy Club/ }, { timeout: 2000 })).toBeInTheDocument()
+      expect(isEditableTarget(document.activeElement)).toBe(false)
+    })
+
+    it('should not search for a query of spaces only', async () => {
+      render(<PlacesBrowser onPick={vi.fn()} />)
+      const results = screen.getByRole('region', { name: 'Places results' })
+      await within(results).findByRole('button', { name: /Busy Club/ })
+      const before = fetchMock.mock.calls.length
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search places' }), { target: { value: '   ' } })
+      fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Search places' }), { key: 'Enter' })
+      expect(results).toHaveAttribute('aria-busy', 'false')
+      expect(fetchMock.mock.calls.slice(before).filter(([url]) => String(url).includes('search='))).toEqual([])
+      expect(within(results).getByRole('button', { name: /Busy Club/ })).toBeInTheDocument()
+    })
   })
 })
