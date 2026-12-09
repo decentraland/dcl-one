@@ -386,13 +386,6 @@ async fn finish(tx: Transaction<'static, Postgres>, report: Result<Report>) -> R
     Ok(report)
 }
 
-/// The id of the Genesis place a deployment creates, in either catalogue:
-/// UUIDv5 (URL namespace) of the entity id, as written
-/// (`docs/adr/2026-12-02-place-ids-from-the-creating-deployment.md`).
-fn created_place_id(entity_id: &str) -> String {
-    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, entity_id.as_bytes()).to_string()
-}
-
 async fn compare(conn: &mut PgConnection, samples: usize) -> Result<Report> {
     let mut totals = Totals::default();
     let derived = derived_places(conn, &mut totals).await?;
@@ -411,7 +404,11 @@ async fn compare(conn: &mut PgConnection, samples: usize) -> Result<Report> {
     let mut id_pairs = Vec::new();
     let mut left = Vec::new();
     for (d, place) in derived.iter().enumerate() {
-        match by_id.get(created_place_id(&place.entity_id).as_str()) {
+        match by_id.get(
+            super::deployment_place_id(&place.entity_id)
+                .to_string()
+                .as_str(),
+        ) {
             Some(&m) if !taken[m] => {
                 taken[m] = true;
                 id_pairs.push((d, m));
@@ -1482,7 +1479,7 @@ mod tests {
         .await;
         // the legacy service's row for that place, on another base parcel,
         // and an unrelated row on the derived place's base parcel
-        let started = created_place_id("bafystarted");
+        let started = crate::places::deployment_place_id("bafystarted").to_string();
         mirror_rows(
             &pool,
             &[
