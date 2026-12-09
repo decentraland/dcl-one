@@ -530,51 +530,22 @@
   right: 0;
   height: 46px;
 }
+/* Placement and size only: the shared Button (navigate, navigateExit) and JumpInCTA draw the looks. */
 .primaryButton {
   position: absolute;
   top: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
   width: 210px;
   height: 46px;
-  padding: 0;
-  border: none;
-  border-radius: var(--r-md);
-  font-family: inherit;
   font-size: var(--type-16);
+  font-weight: var(--fw-semibold); /* unity's map panel: Inter SemiBold 16 */
+}
+.navigation {
+  left: 0;
+  font-weight: var(--fw-bold);
   text-transform: uppercase;
-  cursor: pointer;
-  transition: background-color var(--dur-tap) linear;
-}
-.startNavigation {
-  left: 0;
-  background: var(--map-nav-tint);
-  color: var(--brand);
-  font-weight: var(--fw-bold);
-}
-.startNavigation:hover {
-  background: var(--map-nav-hover);
-}
-.startNavigation:active {
-  background: var(--map-nav-press);
-}
-.exitNavigation {
-  left: 0;
-  border: 2px solid var(--map-live);
-  background: var(--white);
-  color: var(--map-live);
-  font-weight: var(--fw-bold);
 }
 .jumpIn {
   left: 220px;
-  background: var(--brand);
-  color: var(--text);
-  font-weight: var(--fw-semibold);
-}
-.jumpIn:active {
-  background: var(--map-jump-press);
 }
 .actions {
   position: absolute;
@@ -956,6 +927,17 @@
   width: 353px;
 }
 .remindLarge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-md);
+  font-family: inherit;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color var(--dur-tap) linear;
   background: var(--white);
   color: var(--map-ink);
   font-weight: var(--fw-semibold);
@@ -1000,7 +982,7 @@
   text-transform: uppercase;
 }
 .action:focus-visible,
-.primaryButton:focus-visible,
+.remindLarge:focus-visible,
 .tab:focus-visible,
 .remind:focus-visible,
 .eventShare:focus-visible,
@@ -1015,7 +997,7 @@
 @media (prefers-reduced-motion: reduce) {
   .slide,
   .result,
-  .primaryButton,
+  .remindLarge,
   .action,
   .eventRow {
     transition: none;
