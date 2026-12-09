@@ -2,15 +2,20 @@
 // controls (full screen; on the map, zoom and back to the LAND), its coordinates with a copy button, and Jump In.
 // Scene View loads only when chosen, and only where the web Explorer runs: Chromium on a desktop wider than a phone,
 // with a usable GPU.
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { Button, CopyFeedback, GeneralCopy, GeneralExpand, GeneralMapPin, GeneralNavigation, GeneralScenes, GeneralZoomIn, GeneralZoomOut, JumpInCTA, Tabs, TabsBar, Tag } from "@dcl/one-ui";
+import { Button, CopyFeedback, GeneralCopy, GeneralExpand, GeneralMapPin, GeneralNavigation, GeneralScenes, GeneralZoomIn, GeneralZoomOut, JumpInCTA, SegmentedSwitchIcon, Tag } from "@dcl/one-ui";
 import { probeGpu } from "@explorer-core/lib/gpu";
 import { hasBypassCookie, isChromiumBased, isMobile } from "@explorer-core/lib/isMobile";
 import type { Tiles } from "@shop/land/tiles";
 import LandAtlas from "./LandAtlas";
 
 const ZOOMS = [1, 1.5, 2.25, 3.4] as const;
+/** Figma land-preview's switch: segmented-switch-icon, md, with icons and labels. */
+const VIEWS = [
+  { value: "map", label: "Map View", icon: <GeneralMapPin /> },
+  { value: "scene", label: "Scene View", icon: <GeneralScenes /> },
+] as const;
 /** A phone, the map only: narrow (landpdp.css's phone layout), or a touch screen as low as a phone turned sideways. */
 const PHONE = "(max-width: 600px), (max-height: 600px) and (pointer: coarse)";
 
@@ -60,7 +65,6 @@ function useExplorerFits(wanted: boolean): boolean {
 
 export default function LandPreview({ tiles, parcels, estateId, chainId, name, coordinates, jumpInHref, sceneHref = null, dissolved = false }: LandPreviewProps) {
   const frame = useRef<HTMLDivElement | null>(null);
-  const ids = useId();
   const [view, setView] = useState<"map" | "scene">("map");
   // Another LAND (or another way in) opens on its map: the visitor chooses Scene View for each.
   const [viewOf, setViewOf] = useState(sceneHref);
@@ -89,10 +93,7 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
 
   return (
     <div ref={frame} className="shop-landpdp__preview" data-testid="land-preview" data-view={scene ? "scene" : "map"}>
-      <div
-        className="shop-landpdp__view"
-        {...(canScene ? { role: "tabpanel", id: `${ids}-panel`, "aria-labelledby": `${ids}-${scene ? "scene" : "map"}` } : {})}
-      >
+      <div className="shop-landpdp__view">
       {scene ? (
         <iframe
           className="shop-landpdp__map shop-landpdp__scene"
@@ -113,10 +114,8 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
         </div>
       ) : null}
       {canScene ? (
-        <TabsBar label="View" variant="segment" className="shop-landpdp__views">
-          <Tabs variant="segment" id={`${ids}-map`} aria-controls={`${ids}-panel`} label="Map View" icon={<GeneralMapPin size={16} />} selected={!scene} onClick={() => setView("map")} />
-          <Tabs variant="segment" id={`${ids}-scene`} aria-controls={`${ids}-panel`} label="Scene View" icon={<GeneralScenes size={16} />} selected={scene} onClick={() => setView("scene")} />
-        </TabsBar>
+        // shown only where the preview is wider than a phone, so the desktop height whatever the viewport
+        <SegmentedSwitchIcon className="shop-landpdp__views" aria-label="View" size="md" device="desktop" display="both" options={VIEWS} value={scene ? "scene" : "map"} onChange={setView} />
       ) : null}
       <div className="shop-landpdp__controls" role="group" aria-label={scene ? "Scene controls" : "Map controls"}>
         {canFullScreen ? (

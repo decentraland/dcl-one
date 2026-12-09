@@ -139,21 +139,17 @@ describe("Scene View", () => {
     screenIs(false);
     await renderWith(SCENE);
     expect(screen.queryByTestId("land-scene")).toBeNull();
-    expect(await screen.findByRole("tablist", { name: "View" })).toBeInTheDocument();
-    const map = screen.getByRole("tab", { name: "Map View" });
-    const scene = screen.getByRole("tab", { name: "Scene View" });
-    expect(map).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", map.id);
-    expect(map).toHaveAttribute("aria-controls", screen.getByRole("tabpanel").id);
+    expect(await screen.findByRole("radiogroup", { name: "View" })).toBeInTheDocument();
+    const map = screen.getByRole("radio", { name: "Map View" });
+    const scene = screen.getByRole("radio", { name: "Scene View" });
+    expect(map).toHaveAttribute("aria-checked", "true");
 
     fireEvent.click(scene);
     const frame = screen.getByTestId("land-scene");
     expect(frame).toHaveAttribute("src", SCENE);
     expect(frame).toHaveAttribute("title", "Corner Lot in Decentraland");
-    expect(scene).toHaveAttribute("aria-selected", "true");
-    expect(map).toHaveAttribute("aria-selected", "false");
-    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", scene.id);
-    expect(screen.getByRole("tabpanel")).toContainElement(frame);
+    expect(scene).toHaveAttribute("aria-checked", "true");
+    expect(map).toHaveAttribute("aria-checked", "false");
     expect(screen.queryByTestId("land-atlas")).toBeNull();
     // the Explorer has its own camera: no map zoom or way back, the coordinates and Jump In stay
     expect(screen.queryByRole("button", { name: "Zoom in" })).toBeNull();
@@ -161,7 +157,7 @@ describe("Scene View", () => {
     expect(screen.getByTestId("land-coordinates")).toHaveTextContent("12, -4");
     expect(screen.getByTestId("land-jump-in")).toBeInTheDocument();
 
-    // the arrows move between the two, as in any tab list
+    // the arrows move between the two and choose, as in any radio group
     fireEvent.keyDown(scene, { key: "ArrowLeft" });
     expect(map).toHaveFocus();
     expect(screen.queryByTestId("land-scene")).toBeNull();
@@ -176,15 +172,15 @@ describe("Scene View", () => {
   it("opens another LAND on its map", async () => {
     screenIs(false);
     const { rerender } = await renderWith(SCENE);
-    fireEvent.click(await screen.findByRole("tab", { name: "Scene View" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Scene View" }));
     expect(screen.getByTestId("land-scene")).toBeInTheDocument();
 
     const other = "/play/?hud=0&position=40%2C2&bounds=40%2C2&guest=1";
     await act(async () => rerender(preview(other)));
     expect(screen.queryByTestId("land-scene")).toBeNull();
-    expect(screen.getByRole("tab", { name: "Map View" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("radio", { name: "Map View" })).toHaveAttribute("aria-checked", "true");
     // the same LAND drawn again keeps the visitor's choice
-    fireEvent.click(screen.getByRole("tab", { name: "Scene View" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Scene View" }));
     await act(async () => rerender(preview(other)));
     expect(screen.getByTestId("land-scene")).toHaveAttribute("src", other);
   });
@@ -193,13 +189,12 @@ describe("Scene View", () => {
     for (const phone of ["narrow", "low touch"] as const) {
       screenIs(phone);
       await renderWith(SCENE);
-      expect(screen.queryByRole("tablist", { name: "View" }), phone).toBeNull();
-      expect(screen.queryByRole("tabpanel"), phone).toBeNull();
+      expect(screen.queryByRole("radiogroup", { name: "View" }), phone).toBeNull();
       document.body.innerHTML = "";
     }
     screenIs(false);
     await renderWith(null);
-    expect(screen.queryByRole("tablist", { name: "View" })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "View" })).toBeNull();
   });
 
   it("keeps a browser the web Explorer does not run in on the map, however wide", async () => {
@@ -214,7 +209,7 @@ describe("Scene View", () => {
       screenIs(false);
       browserIs(userAgent, touchPoints);
       await renderWith(SCENE);
-      expect(screen.queryByRole("tablist", { name: "View" }), name).toBeNull();
+      expect(screen.queryByRole("radiogroup", { name: "View" }), name).toBeNull();
       document.body.innerHTML = "";
       vi.restoreAllMocks();
     }
@@ -227,12 +222,12 @@ describe("Scene View", () => {
       await renderWith(SCENE);
       if (gpu === "no adapter") await waitFor(() => expect(requestAdapter).toHaveBeenCalled());
       await act(async () => {});
-      expect(screen.queryByRole("tablist", { name: "View" }), gpu).toBeNull();
+      expect(screen.queryByRole("radiogroup", { name: "View" }), gpu).toBeNull();
       document.body.innerHTML = "";
     }
     // and with an adapter, the same browser gets the switch
     screenIs(false);
     await renderWith(SCENE);
-    expect(await screen.findByRole("tablist", { name: "View" })).toBeInTheDocument();
+    expect(await screen.findByRole("radiogroup", { name: "View" })).toBeInTheDocument();
   });
 });
