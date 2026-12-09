@@ -217,6 +217,11 @@
   padding: 4px;
   margin: -4px;
 }
+.categories {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
 .results {
   display: flex;
   flex: none;

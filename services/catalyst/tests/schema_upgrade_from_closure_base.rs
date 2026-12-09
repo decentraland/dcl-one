@@ -142,6 +142,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0130_shop_campaign_content",
             "0131_onboarding_checkpoints_retired",
             "0134_shop_account_listing_token_right_guard",
+            "0135_shop_land_data_time",
         ])
         .collect()
 }
