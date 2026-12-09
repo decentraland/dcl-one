@@ -260,6 +260,11 @@ describe('SegmentedSwitch indicator', () => {
       expect(blockOf('  .option')).toContain('transition: color 200ms ease-out')
     })
 
+    it('should keep the columns equal, which the pill is computed from, by never shrinking below the content', () => {
+      expect(blockOf('  .root')).toContain('grid-auto-columns: 1fr')
+      expect(blockOf('  .root')).toContain('min-width: max-content')
+    })
+
     it('should not paint the selected option itself, so the pill is the only background that moves', () => {
       expect(blockOf("  .option[aria-checked='true']")).not.toContain('background')
     })

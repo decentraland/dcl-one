@@ -18,6 +18,9 @@
     --ss-line: 1.5;
     display: inline-grid;
     grid-auto-columns: 1fr;
+    /* Never narrower than its content: squeezed, 1fr columns would size to their labels and the pill would not
+       cover its option. */
+    min-width: max-content;
     grid-auto-flow: column;
     gap: var(--ss-pad);
     box-sizing: border-box;
