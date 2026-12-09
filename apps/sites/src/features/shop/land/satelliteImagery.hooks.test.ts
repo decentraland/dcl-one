@@ -21,7 +21,8 @@ const after = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
 
 beforeEach(() => {
   vi.useFakeTimers();
-  client = new QueryClient();
+  // as the Shop's clients are made (market/components/kit.tsx): no refetch on focus unless a query asks for it
+  client = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } });
 });
 afterEach(() => {
   focusManager.setFocused(undefined);

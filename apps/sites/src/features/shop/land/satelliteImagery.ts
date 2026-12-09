@@ -145,6 +145,9 @@ export function useSatelliteManifest(): { manifest: SatelliteManifest; base: str
     queryKey: manifestKey(base),
     queryFn: ({ signal }) => readSatelliteManifest(base, signal),
     staleTime: MANIFEST_POLL_MS,
+    // the poll skips a page in the background, so its next focus reads a manifest gone stale meanwhile: on here,
+    // as the Shop's query clients turn it off by default
+    refetchOnWindowFocus: true,
     // a poll that finds the same sections keeps the manifest it had, so no shot or map imagery is planned again
     structuralSharing: (was, now) => (sameManifest(was as SatelliteManifest | null | undefined, now as SatelliteManifest | null) ? was : now),
     // a failed first read is tried again soon (TanStack's growing delay), not after the next poll

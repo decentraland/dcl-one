@@ -82,6 +82,14 @@ describe('ShopLandAerial', () => {
     expect(layer().dataset.active).toBe('true')
   })
 
+  it('arms nothing for a finger going down, which a scroll would cancel', () => {
+    const { card, tiles } = renderInCard()
+    fireEvent.pointerEnter(card, { pointerType: 'touch' })
+    expect(tiles()).toHaveLength(0)
+    fireEvent.pointerEnter(card, { pointerType: 'mouse' })
+    expect(tiles()).toHaveLength(2)
+  })
+
   it('follows keyboard focus on the card too', async () => {
     const { card, layer, loadAll, getByText } = renderInCard()
     act(() => getByText('LAND').focus())

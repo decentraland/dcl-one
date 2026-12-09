@@ -173,17 +173,22 @@ export function ShopLandAerial({
       setArmed(true)
       setActive(true)
     }
+    // a finger going down fires pointerenter too, and a scroll then cancels it: a touch arms nothing, or a
+    // phone scrolling a rail would download shots it never shows (a tap that focuses the card still arms it)
+    const enter = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch') on()
+    }
     const off = () => setActive(engaged())
     // focus moves out of the card after focusout: look once it has landed
     const blur = () => queueMicrotask(off)
-    card.addEventListener('pointerenter', on)
+    card.addEventListener('pointerenter', enter)
     card.addEventListener('pointerleave', off)
     card.addEventListener('focusin', on)
     card.addEventListener('focusout', blur)
     // the shot can arrive while the card is already hovered or focused
     if (engaged()) on()
     return () => {
-      card.removeEventListener('pointerenter', on)
+      card.removeEventListener('pointerenter', enter)
       card.removeEventListener('pointerleave', off)
       card.removeEventListener('focusin', on)
       card.removeEventListener('focusout', blur)
