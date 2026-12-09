@@ -2125,9 +2125,11 @@ mod tests {
 
     #[test]
     fn presentation_bot_cannot_deliver_other_topics_or_use_another_transport() {
-        use crate::scene_rooms::test_support::spawn_client_room;
+        use crate::scene_rooms::test_support::{spawn_client_room, spawn_server_room};
         let (mut app, context) = presence_app();
         let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
+        let (server_room, _) = spawn_server_room(&mut app, "bafyscene", context);
+        let (other_server_room, _) = spawn_server_room(&mut app, "bafyother", context);
         let socket = spawn_transport(&mut app, context);
         let (mut bus_rx, mut topics_rx) = subscribe_scene(&mut app, "bafyscene");
         for (transport, identity, scene, frame) in [
@@ -2150,6 +2152,12 @@ mod tests {
                 presentation_state_frame(),
             ),
             (
+                other_server_room,
+                "presentation-bot:session",
+                "bafyscene",
+                presentation_state_frame(),
+            ),
+            (
                 socket,
                 "presentation-bot:session",
                 "bafyscene",
@@ -2160,6 +2168,12 @@ mod tests {
                 "presentation-bot:session",
                 "bafyscene",
                 vec![3, 1, 0, b't', b'x'],
+            ),
+            (
+                server_room,
+                "presentation-bot:session",
+                "bafyscene",
+                b"\x03\x0d\x00presentation2{}".to_vec(),
             ),
             (
                 room,
@@ -2179,13 +2193,31 @@ mod tests {
         app.update();
         assert!(topics_rx.try_recv().is_err());
         assert!(bus_rx.try_recv().is_err());
+        queue_presenter_message(
+            &app,
+            context,
+            server_room,
+            "presentation-bot:session",
+            "bafyscene",
+            presentation_state_frame(),
+        );
+        app.update();
+        assert_eq!(
+            topics_rx.try_recv().unwrap(),
+            (
+                "presentation-bot:session".to_owned(),
+                presentation_state_frame()[1..].to_vec(),
+            )
+        );
+        // Only socket rooms carry `ConnectionHealth`. This case stands for a LiveKit transport
+        // that would carry one: the gate then reads it, and a lost connection delivers nothing.
         app.world_mut()
-            .entity_mut(room)
+            .entity_mut(server_room)
             .insert(crate::room_connection::ConnectionHealth::default());
         queue_presenter_message(
             &app,
             context,
-            room,
+            server_room,
             "presentation-bot:session",
             "bafyscene",
             presentation_state_frame(),
@@ -2196,13 +2228,16 @@ mod tests {
             "a disconnected presenter cannot deliver queued state"
         );
         app.world_mut()
-            .entity_mut(room)
+            .entity_mut(server_room)
             .remove::<crate::room_connection::ConnectionHealth>();
-        app.world_mut().get_mut::<Transport>(room).unwrap().context = Entity::PLACEHOLDER;
+        app.world_mut()
+            .get_mut::<Transport>(server_room)
+            .unwrap()
+            .context = Entity::PLACEHOLDER;
         queue_presenter_message(
             &app,
             context,
-            room,
+            server_room,
             "presentation-bot:session",
             "bafyscene",
             presentation_state_frame(),
@@ -2212,15 +2247,18 @@ mod tests {
             topics_rx.try_recv().is_err(),
             "a presenter cannot enter another context"
         );
-        app.world_mut().get_mut::<Transport>(room).unwrap().context = context;
         app.world_mut()
-            .get_mut::<Transport>(room)
+            .get_mut::<Transport>(server_room)
+            .unwrap()
+            .context = context;
+        app.world_mut()
+            .get_mut::<Transport>(server_room)
             .unwrap()
             .transport_type = TransportType::WebsocketRoom;
         queue_presenter_message(
             &app,
             context,
-            room,
+            server_room,
             "presentation-bot:session",
             "bafyscene",
             presentation_state_frame(),

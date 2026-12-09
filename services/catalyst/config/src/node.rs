@@ -62,7 +62,7 @@ pub struct NodeConfig {
     pub index_metrics_bind: String,
 
     /// The standalone profile-images process's listener: `/metrics` and its
-    /// health checks (`/health`, `/health/live`, `/health/ready`). Loopback by
+    /// health check, `/health` (also `/health/live`, `/health/ready`). Loopback by
     /// default; it also accepts another address, for a cluster that probes or
     /// scrapes the worker from outside its pod and restricts access to it.
     #[arg(
@@ -111,11 +111,6 @@ pub struct NodeConfig {
     /// is this node's own `<PUBLIC_URL>/satellite`.
     #[arg(long, env = "MAP_SATELLITE_BASE_URL", default_value = "")]
     pub map_satellite_base_url: String,
-
-    /// The bearer of `/onboarding/{checkpoint,pending-nudges}` (or
-    /// ONBOARDING_API_KEY_FILE); unset, both answer 401.
-    #[arg(long, env = "ONBOARDING_API_KEY", hide_env_values = true)]
-    pub onboarding_api_key: Option<String>,
 
     /// Magic application audience for account deletion.
     #[arg(long, env = "MAGIC_CLIENT_ID")]

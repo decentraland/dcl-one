@@ -68,6 +68,7 @@ export {
 export { ShopFittingRoom } from './ShopFittingRoom'
 
 export { ShopLandCard } from './ShopPropertyCards'
+export type { ShopLandAerialShot } from './ShopLandAerial'
 export { ShopNameCard } from './ui/ShopNameCard'
 export { ShopNamesTabs, type ShopNamesSection, type ShopNamesTabsProps } from './names/ShopNamesTabs'
 export {
@@ -114,3 +115,5 @@ export {
 } from './ShopPaymentMethodStep'
 // The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
 export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
+export { HolidayLights } from './holiday/HolidayLights'
+export { Snowfall, type SnowDepth } from './holiday/Snowfall'

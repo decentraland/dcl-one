@@ -222,9 +222,60 @@ describe("the sign-in page", () => {
       "Coinbase",
       "WalletConnect",
     ]);
-    // Without the extension MetaMask cannot be used, and the tooltip says why.
-    expect((within(grid).getByRole("button", { name: "MetaMask" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(within(grid).getByText(/install the MetaMask Browser Extension/)).toBeTruthy();
+    // Without the extension MetaMask cannot be used.
+    expect(within(grid).getByRole("button", { name: "MetaMask" }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  describe("when the browser has no MetaMask and a keyboard reaches its option", () => {
+    it("should describe the option with the install tip while it has focus and close the tip on Escape", async () => {
+      const user = userEvent.setup();
+      page();
+      await user.click(screen.getByRole("button", { name: "More Options" }));
+      const metamask = screen.getByRole("button", { name: "MetaMask" });
+      // The closed tip is not in the page, so a screen reader does not read it with the option.
+      expect(screen.queryByText(/install the MetaMask Browser Extension/)).toBeNull();
+
+      while (document.activeElement !== metamask && document.activeElement !== document.body) await user.tab();
+      expect(document.activeElement).toBe(metamask);
+      const description = () =>
+        (metamask.getAttribute("aria-describedby") ?? "")
+          .split(" ")
+          .map((id) => document.getElementById(id)?.textContent ?? "")
+          .join(" ");
+      expect(description()).toMatch(/install the MetaMask Browser Extension/);
+
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(description()).not.toMatch(/install the MetaMask Browser Extension/);
+    });
+
+    it("should not describe an available option with its own name", async () => {
+      const user = userEvent.setup();
+      page();
+      await user.click(screen.getByRole("button", { name: "More Options" }));
+      const discord = screen.getByRole("button", { name: "Discord" });
+      while (document.activeElement !== discord && document.activeElement !== document.body) await user.tab();
+      expect(document.activeElement).toBe(discord);
+      expect(screen.getByRole("tooltip").textContent).toBe("Discord");
+      expect(discord.hasAttribute("aria-describedby")).toBe(false);
+    });
+
+    it("should open the install tip when the pointer rests on the option", async () => {
+      const user = userEvent.setup();
+      page();
+      await user.click(screen.getByRole("button", { name: "More Options" }));
+      await user.hover(screen.getByRole("button", { name: "MetaMask" }));
+      expect(screen.getByRole("tooltip").textContent).toMatch(/install the MetaMask Browser Extension/);
+    });
+
+    it("should not start a connection when the option is pressed", async () => {
+      const user = userEvent.setup();
+      page();
+      await user.click(screen.getByRole("button", { name: "More Options" }));
+      act(() => screen.getByRole("button", { name: "MetaMask" }).focus());
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
   });
 
   it("offers MetaMask beside Google once the browser carries it", () => {

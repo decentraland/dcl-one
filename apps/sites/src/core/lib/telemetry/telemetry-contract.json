@@ -2696,6 +2696,15 @@
       "loose": false,
       "props": {}
     },
+    "cast_token_unreachable": {
+      "loose": false,
+      "props": {
+        "reason": {
+          "kind": "string",
+          "optional": false
+        }
+      }
+    },
     "cast_token_valid": {
       "loose": false,
       "props": {
@@ -2738,7 +2747,13 @@
       "loose": false,
       "props": {
         "reason": {
-          "kind": "string",
+          "kind": "enum-string",
+          "values": [
+            "duplicate",
+            "ended",
+            "network",
+            "removed"
+          ],
           "optional": false
         }
       }

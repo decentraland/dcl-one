@@ -72,9 +72,17 @@ are external. Explorer images: pipeline.
 - Profile pictures are drawn by `catalyst profile-images`, a process beside `serve`
   ([decision](../../docs/adr/2026-12-01-profile-image-worker.md)). The APIs image does not carry its
   renderer, the Explorer's `avatar_render`; the profile-images image does (`.#image-profile-images`,
-  `infra/containers/profile-images.nix`, AMD64 and ARM64): the same `catalyst`, the renderer and its
+  `infra/containers/profile-images.nix`, which Nix builds on AMD64 and ARM64): the same `catalyst`, the renderer and its
   scene sidecar built by `infra/packages/avatar-render.nix`, and Mesa's software Vulkan driver, lavapipe,
-  so it needs no GPU. Run it from the same commit as the APIs image. It sets
+  so it needs no GPU. Run it from the same commit as the APIs image. `profile-images-images.yml` builds
+  it for linux/arm64 alone and publishes it to `QUAY_PROFILE_IMAGES_REPOSITORY`. On `main` it runs for
+  every commit that changes its `catalyst`, its renderer's Nix inputs or the image. A push replaces a run
+  still pending, as in the other image workflows, so a commit can end with no build: pair the image with
+  an APIs commit by the newest build at or before it only after checking that no later commit's run was
+  cancelled or failed. A change to the Explorer's own files alone (its Rust source, vendored crates and
+  scene runtime) or to build tooling alone reaches the image with the next such commit: the pairing is
+  about the `catalyst`, and the renderer may trail its commit. Its smoke test runs `profile-images --help`
+  and draws a base avatar in the image with a read-only root and two CPUs, up to three attempts. Pull requests build it when its packaging changes. It sets
   `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
   and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
   mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its entrypoint is `tini`, which runs
@@ -85,10 +93,12 @@ are external. Explorer images: pipeline.
   `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
   host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
   `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
-  `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`), answers `/metrics` and its health checks: `/health`
-  and `/health/live` while the process is up, and `/health/ready` with 200 once the worker has reached
-  the database and 503 with the reason before that, while the database is unreachable and after a
-  renderer that could not start. A probe or a scraper outside the pod cannot reach a loopback address:
+  `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`), answers `/metrics` and its health check, `/health`:
+  200 once the worker has reached the database and 503 with the reason before that, while the database
+  is unreachable and after a renderer that could not start. Probe `/health` for readiness. It is not a
+  restart signal: a worker that cannot reach the database answers 503, and restarting it does not mend
+  the database. `/health/ready` gives the same answer and `/health/live` answers 200 while the process
+  is up, for probes already set on those paths. A probe or a scraper outside the pod cannot reach a loopback address:
   set the bind to the pod's (`0.0.0.0:5009`), as for Pulse and the message router, and restrict access
   to that port. Set
   `PROFILE_IMAGES_RENDER_ENABLED=true` on `serve` only where such a worker runs: `serve` then queues a
@@ -108,6 +118,12 @@ are external. Explorer images: pipeline.
   worker was seen for seven days. `tooling/profile-images-smoke.py` runs `serve` and this image that way,
   on one PostgreSQL and one blob volume, and draws two real profiles through `serve`'s route: one queued by
   its deployment, one by its reader (the ARM run of `profile-images-benchmark.yml`).
+  With `PROFILE_IMAGES_ORIGIN_URL` set (the mirror posture's), the worker draws only the profiles deployed
+  on its node: it asks the peers sync takes profiles from for each entity first and leaves the ones they hold to
+  the origin, so it needs to reach those peers too, and to see sync's settings as `serve` sees them:
+  `SYNC_ENABLED` and `READ_THROUGH_ENABLED` (with both off it asks no peer), `SYNC_SOURCE`, `SYNC_FROM_DAO`
+  with `ETH_RPC_URL` and `ETH_NETWORK` (the DAO catalyst list), and `PUBLIC_URL` and `CONTENT_URL` (on a
+  node in that list, without them it would ask itself and draw nothing).
   On a host without a GPU set `PROFILE_IMAGES_RENDER_BATCH=1`: measured under software Vulkan, one avatar to
   a run draws a backlog 2.4 to 3.6 times faster than the default runs of eight.
   On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so

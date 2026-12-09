@@ -523,7 +523,8 @@ def copy_all(source, store, keys, workers, window=None, copy=copy_one):
 # `<badge>[/<tier slot>]/{2d,3d}/<texture>.png`, relative to upstream's CDN_HOST, and the node
 # serves `BADGES_ASSETS_DIR/<same path>`. Each file is written through a staging file and a rename.
 
-# Upstream's production CDN_HOST, the node's default asset base.
+# Upstream's production CDN_HOST: where the art is copied from, and the node's asset base while it has no
+# BADGES_ASSETS_DIR.
 BADGE_ART_BASE = 'https://assets-cdn.decentraland.org/'
 ART_PATH = re.compile(r'[a-z0-9_-]+(/[a-z0-9_-]+)*/(2d|3d)/[a-z0-9_-]+\.png')
 PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
