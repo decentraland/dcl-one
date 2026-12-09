@@ -274,15 +274,21 @@ mod player_update_tests {
         let mut app = App::new();
         app.add_systems(Update, flush_player_updates);
         let (sender, mut receiver) = mpsc::channel(1);
-        let room = app.world_mut().spawn(PlayerUpdates::default()).id();
-        let mut updates = app.world_mut().get_mut::<PlayerUpdates>(room).unwrap();
-        updates.send(sender.clone(), left(room, 0));
-        updates.send(sender.clone(), left(room, 1));
-        assert_eq!(received(&mut receiver), [(room, 0)]);
+        let gone = app.world_mut().spawn(PlayerUpdates::default()).id();
+        let kept = app.world_mut().spawn(PlayerUpdates::default()).id();
+        for (room, n) in [(gone, 0), (gone, 1), (kept, 0)] {
+            let mut updates = app.world_mut().get_mut::<PlayerUpdates>(room).unwrap();
+            updates.send(sender.clone(), left(room, n));
+        }
+        assert_eq!(received(&mut receiver), [(gone, 0)]);
 
-        app.world_mut().despawn(room);
-        app.update();
-        assert_eq!(received(&mut receiver), []);
+        app.world_mut().despawn(gone);
+        let mut rest = Vec::new();
+        for _ in 0..2 {
+            app.update();
+            rest.extend(received(&mut receiver));
+        }
+        assert_eq!(rest, [(kept, 0)]);
     }
 }
 
