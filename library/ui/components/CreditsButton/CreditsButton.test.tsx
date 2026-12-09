@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { CreditsButton } from './CreditsButton'
@@ -74,5 +76,14 @@ describe('CreditsButton', () => {
         expect(onClick).not.toHaveBeenCalled()
       }
     )
+  })
+
+  describe('the loading spinner', () => {
+    it('draws its moving arc white at 100%, over the Spinner rule it overrides', () => {
+      const css = readFileSync(join(__dirname, 'CreditsButton.module.css'), 'utf8')
+      const start = css.indexOf('.root .spinner {')
+      expect(start).toBeGreaterThanOrEqual(0)
+      expect(css.slice(start, css.indexOf('}', start))).toContain('border-top-color: var(--dcl-neutrals-white);')
+    })
   })
 })

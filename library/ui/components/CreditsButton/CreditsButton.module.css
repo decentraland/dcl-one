@@ -13,6 +13,7 @@
     );
     --frame-ring: var(--credits-gradient);
     --frame-radius: var(--dcl-radius-md);
+    /* White on the gradient: named exception `creditsbutton-gradient-contrast` in docs/ui-standards.md. */
     color: var(--dcl-neutrals-white);
 
     &:hover:not(:disabled, [data-disabled], [data-loading]) .face,
@@ -50,9 +51,11 @@
     opacity: 0;
   }
 
-  .spinner {
+  /* The spinner's arc is white at 100%, not the Spinner's Primary, which the gradient face would hide. */
+  .root .spinner {
     position: absolute;
     inset: 0;
     margin: auto;
+    border-top-color: var(--dcl-neutrals-white);
   }
 }
