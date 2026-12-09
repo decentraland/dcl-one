@@ -18,9 +18,8 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import SearchDropdown from "../search/SearchDropdown";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
-import { useShopQuery } from "@dcl/one-ui";
 import { t } from "@shop/discovery/intl";
-import { localized, shopCampaignQuery, toContentfulLocale } from "@web-core/shop-campaign";
+import { campaignLabel, useActiveCampaign, useCampaignLocale } from "@/features/shop/discovery/campaign";
 import { MarketFooter } from "./MarketChrome";
 import { useMarketplace, useMyStoreAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { ShopHeldCredits } from "./ShopCreditsChip";
@@ -74,12 +73,15 @@ export function sectionFor(pathname: string, signedIn = true): ShopSection | und
 export function shopTabs({
   iap,
   eventLabel,
+  eventAccent,
   set = "shop",
   marketplace = false,
   myStore = false,
 }: {
   iap: boolean;
   eventLabel: string | null;
+  /** The campaign's own two colours for its tab's gradient. */
+  eventAccent?: readonly [string, string];
   set?: ShopNavSet;
   marketplace?: boolean;
   /** The store dashboard: signed in, with its rollout on. */
@@ -89,7 +91,8 @@ export function shopTabs({
   const tabs: ShopNavTab[] = [];
   if (set === "shop" || !iap) tabs.push({ id: "overview", label: t("nav.overview"), href: `${SHOP_BASE}/overview` });
   const label = eventLabel?.trim();
-  if (label && (set === "shop" || !iap)) tabs.push({ id: "event", label, accent: "campaign", href: `${SHOP_BASE}/event` });
+  if (label && (set === "shop" || !iap))
+    tabs.push({ id: "event", label, accent: "campaign", ...(eventAccent ? { accentColors: eventAccent } : {}), href: `${SHOP_BASE}/event` });
   tabs.push({ id: "collectibles", label: t("nav.collectibles"), href: `${SHOP_BASE}/items` });
   if (set === "marketplace") {
     if (!iap) {
@@ -174,8 +177,9 @@ export default function ShopChromeHost({ children, topbar, footer }: { children?
   const { pathname } = useLocation();
   const wallet = useShopWallet();
   const iap = isIapMode();
-  const { data: campaign } = useShopQuery(...shopCampaignQuery);
-  const eventLabel = campaign?.mainTag ? (localized(campaign.tabName, toContentfulLocale("en"))?.trim() || campaign.name?.trim() || null) : null;
+  const { data: campaign } = useActiveCampaign();
+  const eventLabel = campaignLabel(campaign, useCampaignLocale());
+  const eventAccent = useMemo(() => (campaign?.accent ? ([campaign.accent.from, campaign.accent.to] as const) : undefined), [campaign?.accent]);
   // The Marketplace's tabs (LAND, ...) only for a visitor who has it (market/access.tsx): anyone else stays on the
   // Shop's, and its pages send them to the overview anyway.
   const marketplace = useMarketplace();
@@ -184,7 +188,7 @@ export default function ShopChromeHost({ children, topbar, footer }: { children?
   // The store dashboard's way in is its tab, as the design's tabs bar draws it: signed in, behind its rollout.
   const storeAccess = useMyStoreAccess(wallet.account, wallet.resolving);
   const myStore = signedIn && storeAccess === "on";
-  const tabs = useMemo(() => shopTabs({ iap, eventLabel, set, marketplace, myStore }), [iap, eventLabel, set, marketplace, myStore]);
+  const tabs = useMemo(() => shopTabs({ iap, eventLabel, eventAccent, set, marketplace, myStore }), [iap, eventLabel, eventAccent, set, marketplace, myStore]);
 
   return (
     <ShopChrome
