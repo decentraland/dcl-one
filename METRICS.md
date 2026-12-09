@@ -557,6 +557,19 @@ The owner is the seller with the most open legacy orders (1,409).
 
 Without triggers, the same writers commit in under 1 ms, and the concurrent inserts take 11–13 ms at the median.
 
+**Same-value LAND rights updates (2026-12-08).** An update of `land_authz.token_right` that leaves `token_address`, `token_id`, `owner` and `updated_block` as they were now captures nothing. Before, it captured every row it touched, so a backfill of another column overflowed past 4,096 rows. The method:
+- One transaction ran `UPDATE land_authz.token_right SET estate_size = estate_size` over 99,000 rights, every tenth unowned, with capture on.
+- It ran on a local PostgreSQL 17.6 with 128 MB shared buffers. The table was vacuumed before each run, and each transaction was rolled back.
+- Each body ran seven times, interleaved, after a warm-up round.
+
+| Capture function | Its trigger time, median (min–max) | Per row | Captures |
+| --- | ---: | ---: | ---: |
+| before | 160 ms (111–187) | 1.6 µs | 4,096, then an overflow that turns Ethereum dirty at commit |
+| with the guard | 93 ms (82–111) | 0.9 µs | none |
+
+- Before, the function wrote one capture per row up to the bound. Past it, each row returned at the overflow check.
+- The statement times overlap and do not separate the two: 1.0–1.9 s with no listing trigger, 1.2–2.0 s with the guard and 1.0–2.1 s before. The table's other triggers fire in all three, and other test runs shared the database.
+
 **The pass after each write.** On Polygon, the pass walks 70,000 keys in 71 pages of at most 1,024 keys and 256 collections each.
 
 | Pass after | Pass | Page statement p50 / p95 / max | Page commit p50 / p95 / max | Trade insert p50 / p95 / max | Exact reader p95 (1,409 / 1,100 orders) |
@@ -1520,6 +1533,8 @@ A synthetic PostgreSQL 17.6 fixture on a laptop held 1.05M `land_authz.authz_eve
 | 5,000 transfers, 90% of them sales | 500 | 94 ms | 17 to 30 ms |
 
 On the heavy wallet each side read its 2,500 rows through its index (a bitmap scan and a sort at that size) and made one `sale_asset_pkey` probe per row. The readiness probe (`EXISTS` over the due set) took 0.05 ms.
+
+On dcl.dev on 2026-12-09 (PostgreSQL 18.6), the log held 498,180 rows. 310,314 of them were transfers, none of them due. That `EXISTS` read the whole log: a sequential scan of 16,925 buffers, 120 to 277 ms warm, and 1.04 s and 1.59 s in the slow log. The planner expected 189,979 matching rows: the share of transfers (0.622) times the chance of a NULL sender or hash, each 0.378 and taken as independent (0.613), which is 0.381 of the log. Every NULL sender and hash belonged to another kind. With `ORDER BY block_number LIMIT 1` inside the `EXISTS`, the plan was the same scan. The ordered read on its own walked `authz_event_transfer_unrepaired_idx`: 6 buffers, 0.03 ms. The repair's next-row read (`min(block_number)`) took the same index, also 6 buffers. Its unfilled-row check runs only inside a repair. On the densest 50,000-block window it walked the primary key: 34,161 buffers, 17 ms.
 
 The repair, with every transfer due: the next due row took 4.1 ms; one 50,000-block window's `UPDATE` of 1,111 rows took 20 ms; the check for an unfilled row took 0.4 ms. The fixture's history is about 322 windows. Each costs two header reads and at least one `eth_getLogs`. At the defaults (`LAND_AUTHZ_INDEX_REQUESTS_PER_PASS` 50, which counts the repair's header reads, a pass every 120 s), an idle pass leaves room for about 15 windows. The repair then takes about 22 passes, some 45 minutes, unless the endpoint narrows the ranges. That estimate is not a measurement against a real endpoint. Other agents' builds were running during these measurements.
 
