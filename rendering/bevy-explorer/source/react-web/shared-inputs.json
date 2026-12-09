@@ -18861,15 +18861,15 @@
     },
     {
       "path": "library/ui/apps/shop/holiday/HolidayLights.tsx",
-      "sha256": "bc72f5611d210333377bc043c696b6a71ca8f81bd145e9cc05c5bada79b979b7"
+      "sha256": "777cb4f8edcf28c1de6d16badcb1762112b1f2c5f2b26117173c2324945231b6"
     },
     {
       "path": "library/ui/apps/shop/holiday/Snowfall.module.css",
-      "sha256": "f0119d7a563b6886d4f334ef7cf2f9da08897b0a3b7617919d903743ca715f4c"
+      "sha256": "c9c29e914a4777a6d879a884d2571991df2e58d1373a49af9fe5ffa7003140cc"
     },
     {
       "path": "library/ui/apps/shop/holiday/Snowfall.tsx",
-      "sha256": "e0ff5cfe57596968fd8f5c16948ada924508e96af7217d312a7baafc3439aaf0"
+      "sha256": "8b662c76da5573e74b3457572ca2600d55c7e09f6dfe2b23a750c7cc59019f83"
     },
     {
       "path": "library/ui/apps/shop/index.ts",
@@ -20421,11 +20421,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "806355630d8dc1e2e983b41ad9de00b6c64e98a21e77fbc55ee90203dead2ff5"
+      "sha256": "a7f7c7854a7550aa373487e462eaa53cb4a955877e21cbc5a37073388b70a6a2"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "9e117e570c76ffcdd3905abc97e078360cdd5cda74fbb385d039546321f1e94a"
+      "sha256": "badd2baae0bec03cb2214a3fd204536fcd73b9cb8a2485f9060fd8e56ae93583"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -21093,7 +21093,7 @@
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.tsx",
-      "sha256": "aa0675f71c4a97cd2927905561f23129e9b95df87642233c571c44605b2a0e1c"
+      "sha256": "655a1b6a628f5cf752b67eb3b0ef3a2332263252844503d5a68de31230f9f6c9"
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
@@ -65823,6 +65823,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopBrowseLayout.tsx",
       "kind": "native:runtime"
@@ -76729,17 +76744,17 @@
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
       "kind": "test:runtime"
     },
     {
