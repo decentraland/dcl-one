@@ -731,6 +731,25 @@ describe('community create modal', () => {
     expect(session.communities.loadPlaceOptions).not.toHaveBeenCalled()
   })
 
+  it("opens the Worlds guide from the NAME gate's World link, and closes on CANCEL", async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    render(
+      <SessionProvider value={{ ...fakeSession() }}>
+        <PopupHost />
+      </SessionProvider>
+    )
+    act(() => {
+      openCommunityCreateModal(false, vi.fn())
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'World' }))
+    const url = new URL(String(open.mock.calls[0]![0]))
+    expect(url.pathname).toBe('/blog/about-decentraland/decentraland-worlds-your-own-virtual-space')
+    expect(url.searchParams.get('utm_campaign')).toBe('communities')
+    await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
+    expect(screen.queryByRole('dialog', { name: 'Get a NAME' })).toBeNull()
+    open.mockRestore()
+  })
+
   it('reads the places as it opens, and waits for them before it can be filled', () => {
     const { communities, setPlaces } = renderCreate(null)
     expect(communities.loadPlaceOptions).toHaveBeenCalledWith(undefined)

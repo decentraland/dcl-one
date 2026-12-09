@@ -15,9 +15,11 @@ import closeIcon from '../../assets/events/close-icn-thin.png'
 import editIcon from '../../assets/lobby/edit-icn.png'
 import emptyPhotos from '../../assets/communities/empty-photos.png'
 import verifiedIcon from '../../assets/communities/verified-outline.png'
+import getANameArt from '../../assets/communities/get-a-name.png'
 import type { CommunitySave, CreateCommunityInput, UpdateCommunityInput } from '../session/useEngineSession'
 import { useSession } from '../session/SessionContext'
 import { siteUrl } from '@hud-host'
+import { withUtm } from '@explorer-core/lib/utm'
 import styles from './CommunityCreateModal.module.css'
 
 const MEMBERSHIP = [
@@ -31,6 +33,8 @@ const VISIBILITY = [
 ] as const
 
 const NAMES_URL = siteUrl('/marketplace/names/claim')
+/** What the NAME gate's "World" links to: the blog's guide to Worlds. */
+const worldsUrl = (): string => `${withUtm(siteUrl('/blog/about-decentraland/decentraland-worlds-your-own-virtual-space'))}&utm_campaign=communities`
 const CONTENT_POLICY_URL = siteUrl('/content')
 const CODE_OF_ETHICS_URL = siteUrl('/ethics')
 
@@ -237,12 +241,18 @@ export function CommunityCreateModal({
   if (!isEdit && !canCreate) {
     return (
       <div className={styles.gate} onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Get a NAME">
+        <img className={styles.gateArt} src={getANameArt} alt="" />
         <h2 className={styles.gateTitle}>Get a NAME to Unlock Community Creation</h2>
         <p className={styles.gateBody}>
-          NAMEs are unique Decentraland usernames that come with a World, and unlock community creation.
+          NAMEs are unique Decentraland usernames that come with a{' '}
+          <button type="button" className={styles.link} onClick={() => openLink(worldsUrl())}>World</button>, the ability to create
+          Communities, and 100 Voting Power in the DAO.
+          <br />
+          <br />
+          Get your own for the full Decentraland experience!
         </p>
         <div className={styles.gateBtns}>
-          <button type="button" className={styles.gateCancel} onClick={onClose}>Maybe later</button>
+          <button type="button" className={styles.gateCancel} onClick={onClose}>CANCEL</button>
           <button type="button" className={styles.gateGetName} onClick={() => openLink(NAMES_URL)}>
             <MaskIcon src={verifiedIcon} size={14} />
             GET A NAME

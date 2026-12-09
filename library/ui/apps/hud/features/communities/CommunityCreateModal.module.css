@@ -301,12 +301,14 @@
   color: var(--text);
 }
 
-/* NAME gate: title, text and two actions in a column with 70px insets. */
+/* NAME gate: title, text and two actions in a column with 70px insets, and the artwork on the right,
+   running 43px past the edge and cut off there by the rounded panel. */
 .gate {
   position: relative;
   isolation: isolate;
   box-sizing: border-box;
-  width: min(568px, calc(100vw / var(--ui-scale) - 48px));
+  width: min(960px, calc(100vw / var(--ui-scale) - 48px));
+  height: 460px;
   padding: 73px 70px 71px;
   border-radius: var(--dcl-radius-xl);
   overflow: hidden;
@@ -328,7 +330,17 @@
   transform: translateX(-50%);
   opacity: var(--connection-modal-glow-bottom);
 }
+.gateArt {
+  position: absolute;
+  top: 0;
+  right: -43px;
+  width: 450px;
+  height: 461px;
+  object-fit: contain;
+  pointer-events: none;
+}
 .gateTitle {
+  position: relative;
   max-width: 417px;
   min-height: 72px;
   margin: 0 0 40px;
@@ -338,8 +350,9 @@
   color: var(--text);
 }
 .gateBody {
+  position: relative;
   max-width: 427px;
-  min-height: 95px;
+  height: 95px;
   margin: 0 0 63px;
   font-size: var(--dcl-font-size-body-md);
   font-weight: 400;
@@ -347,6 +360,7 @@
   color: var(--text);
 }
 .gateBtns {
+  position: relative;
   display: flex;
   gap: 18px;
 }
