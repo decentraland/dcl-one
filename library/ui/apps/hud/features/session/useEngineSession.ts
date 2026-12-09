@@ -1481,8 +1481,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Engine boots (autostart) while the login screen is up; this flips true once it can take commands.
   const [engineReady, setEngineReady] = useState(false)
   // The bridge scene has answered the page (or was reported unreachable): Verifying's clock waits
-  // for it, since the welcome answer comes from that scene and a busy cold boot can start it well
-  // after the sign-in is submitted.
+  // for it, since the welcome answer comes from that scene when the engine does not answer first,
+  // and a busy cold boot can start it well after the sign-in is submitted.
   const [bridgeAnswered, setBridgeAnswered] = useState(false)
   const [avatarLoaded, setAvatarLoaded] = useState(false)
   // Real WASM-download/boot progress surfaced from the engine (0–100) + the active step id,
@@ -5355,8 +5355,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const exploreAsGuest = useCallback(() => {
     clickButton('PLAY_GUEST', 'ACCOUNT_HOME')
     trackPreAuth('login_requested')
-    // before the engine is ready the click is kept, and runs once it is (the effect below)
+    // before the engine is ready the click is kept, and runs once it is (the effect below); the
+    // guest wallet is made meanwhile
     if (!engineReady && driverRef.current != null) {
+      driverRef.current.preparePersistentGuest?.()
       setQueuedGuest(true)
       return
     }
@@ -5620,9 +5622,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // Verifying your account: signed in to the lobby's held world, waiting for the sign-in and the
   // account's welcome answer (and an existing account's terms, answered for it). It gives up after
   // VERIFY_TIMEOUT_MS, back to the first screen with Connection Error, the stored sign-in kept. The
-  // welcome answer is the bridge scene's, so the clock starts once that scene has answered the page
-  // (or is reported unreachable): on a cold, busy boot it can start long after the sign-in. A bridge
-  // that does neither still gives up after VERIFY_BRIDGE_WAIT_MS.
+  // welcome answer is the engine's own before the bridge scene is up, else that scene's, so the
+  // clock starts once the scene has answered the page (or is reported unreachable): on a cold, busy
+  // boot it can start long after the sign-in. A bridge that does neither still gives up after
+  // VERIFY_BRIDGE_WAIT_MS.
   const verifying = phase === 'welcome' && welcome == null
   useEffect(() => {
     if (!verifying) return

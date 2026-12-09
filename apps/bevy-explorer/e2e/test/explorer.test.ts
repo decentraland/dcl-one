@@ -398,6 +398,8 @@ describe('Explorer', () => {
     assert.deepEqual(fake.lines, ['/login_identity eyJlcGhlbWVyYWxJZGVudGl0eSI6MX0= --guest --name tester --look 3'])
     assert.equal(records[0]!.line, '/login_identity <redacted> --guest --name tester --look 3')
     assert.equal(records[0]!.reply, 'logged in with identity')
+    await explorer.loginIdentity('eyJlcGhlbWVyYWxJZGVudGl0eSI6MX0=', { guest: true, newAccount: true })
+    assert.equal(fake.lines[1], '/login_identity eyJlcGhlbWVyYWxJZGVudGl0eSI6MX0= --guest --new-account')
   })
 
   test('redactLine leaves other lines alone, and words that are no identity', () => {

@@ -21,6 +21,8 @@ const CREATE_GUEST_TIMEOUT_MS = 30_000
 export class EngineDriver implements LoginDriver {
   private readonly ch: BridgeChannel
   private readonly listeners = new Set<(msg: SceneToPage) => void>()
+  private pendingGuest: Promise<GuestLogin> | null = null
+  private disposed = false
 
   constructor(protected readonly rpc: EngineRpc) {
     this.ch = new BridgeChannel(
@@ -48,13 +50,29 @@ export class EngineDriver implements LoginDriver {
     await this.rpc.command('/login_guest')
   }
 
+  private createGuest(): Promise<GuestLogin> {
+    return trackGuestWalletCreation(() => shellRequest<GuestLogin>('createGuest', undefined, CREATE_GUEST_TIMEOUT_MS))
+  }
+
+  preparePersistentGuest(): void {
+    if (!inShell || this.pendingGuest != null) return
+    const p = this.createGuest()
+    this.pendingGuest = p
+    // a failed one is not kept, so the login asks again; the login reports its own failure
+    p.catch(() => {
+      if (this.pendingGuest === p) this.pendingGuest = null
+    })
+  }
+
   // The shell creates the guest account and keeps it, key included, like a sign-in; the engine
   // gets the public identity and signs through the shell. Outside the shell (a credentialless
   // embed) there is nowhere to keep it, so the guest is a throwaway one.
   async loginPersistentGuest(pick?: NewAccountPick): Promise<string | void> {
     if (!inShell) return this.loginGuest()
-    const login = await trackGuestWalletCreation(() => shellRequest<GuestLogin>('createGuest', undefined, CREATE_GUEST_TIMEOUT_MS))
-    await this.loginWithIdentity(login.identity, false, true, pick)
+    const guestPromise = this.pendingGuest ?? this.createGuest()
+    this.pendingGuest = null
+    const login = await guestPromise
+    await this.loginWithIdentity(login.identity, false, true, pick, login.wallet === 'new')
     return rootAddress(login.identity)
   }
 
@@ -80,15 +98,18 @@ export class EngineDriver implements LoginDriver {
   }
 
   async logout(forget?: boolean): Promise<void> {
+    // a guest prepared for a click that never signed in is not the next click's
+    this.pendingGuest = null
     await this.rpc.command(forget === true ? '/logout --forget' : '/logout')
   }
 
   // The engine fetches the profile from the catalyst it boots with, the one the auth site deploys a
   // new account's to and the page asks before signing in (useStoredProfile).
-  async loginWithIdentity(identity: AuthIdentity, defaultOnError?: boolean, guest?: boolean, pick?: NewAccountPick): Promise<void> {
+  async loginWithIdentity(identity: AuthIdentity, defaultOnError?: boolean, guest?: boolean, pick?: NewAccountPick, newAccount?: boolean): Promise<void> {
     const flag =
       (defaultOnError === true ? ' --default-on-error' : '') +
       (guest === true ? ' --guest' : '') +
+      (newAccount === true ? ' --new-account' : '') +
       newAccountFlags(pick)
     await this.rpc.command(`/login_identity ${encodeIdentity(identity)}${flag}`)
   }
@@ -106,6 +127,19 @@ export class EngineDriver implements LoginDriver {
   }
 
   send(msg: PageToScene): void {
+    // While the bridge scene is still booting the engine answers getWelcome itself
+    // (SystemApi::GetWelcome); only a failed read goes to the bridge, not a listener that threw.
+    if (msg.kind === 'getWelcome' && !this.ch.isReady() && this.rpc.hasGetWelcome()) {
+      this.rpc.getWelcome().then(
+        (state) => {
+          if (!this.disposed) this.emit({ kind: 'welcome', ...state, ask: msg.ask })
+        },
+        () => {
+          if (!this.disposed) this.ch.send(msg)
+        }
+      )
+      return
+    }
     this.ch.send(msg)
   }
 
@@ -123,6 +157,8 @@ export class EngineDriver implements LoginDriver {
   }
 
   dispose(): void {
+    this.disposed = true
+    this.pendingGuest = null
     this.ch.close()
     this.listeners.clear()
   }

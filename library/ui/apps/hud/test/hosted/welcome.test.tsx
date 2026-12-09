@@ -87,6 +87,9 @@ describe('welcome page', () => {
       launch(): void {
         this.calls.push('launch')
       }
+      preparePersistentGuest(): void {
+        this.calls.push('preparePersistentGuest')
+      }
     }
     const driver = new BootingDriver()
     driver.welcome = null
@@ -95,7 +98,8 @@ describe('welcome page', () => {
     expect(h.session().login.engineReady).toBe(false)
     act(() => h.session().login.exploreAsGuest())
     expect(h.session().login.acceptQueued).toBe(true)
-    expect(driver.calls.filter((c) => /login|launch/i.test(c) && c !== 'getPreviousLogin')).toEqual([])
+    // the guest wallet is asked for at the click; the sign-in waits for the engine
+    expect(driver.calls.filter((c) => /login|launch|prepare/i.test(c) && c !== 'getPreviousLogin')).toEqual(['preparePersistentGuest'])
     driver.ready = true
     await waitFor(() => expect(h.session().login.acceptQueued).toBe(false))
     await waitFor(() => expect(driver.calls).toContain('loginGuest'))

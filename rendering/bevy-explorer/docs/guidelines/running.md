@@ -794,6 +794,10 @@ The HUD and input:
   `picking` or `world`) once the sign-in has landed and the page is done, or fails with its error.
   The command is `library/explorer-core/lib/hudAutomation.ts` (`LOGIN_COMMANDS`, `provideHudLogin`); the
   session provides the sign-in in `library/ui/apps/hud/features/session/useEngineSession.ts`.
+- `/login_identity <identity> --new-account` says the wallet was just created, as the HUD's guest
+  sign-in does for a new guest wallet. While the world is held the engine then skips the profile
+  read and the default look fetch, and only the welcome page's save deploys the profile; for an
+  account that has a profile, that save overwrites it. With no hold the flag is ignored.
 - `/hud_logout` (web, under a test runner as `/hud_login` is): sign out through the HUD's own
   flow, the engine included, back to the HUD's start page, where `/hud_login` takes a sign-in
   again; a `/hud_login` still waiting for its answer fails with `signed out`. The engine's

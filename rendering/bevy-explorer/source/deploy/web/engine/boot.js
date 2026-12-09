@@ -51,7 +51,10 @@
 //     __onEngineCrash(message, source) — OPTIONAL host callback; the watchdog calls it instead of
 //       rendering any overlay (React owns the error UI). The watchdog also posts the engine's
 //       Explorer Error itself (engine_crash_event): the engine can no longer.
-//     window.engine / engine_console_command — the console RPC (built by engine.js post-launch)
+//     window.engine / engine_console_command — the console RPC (built by engine.js post-launch);
+//       the `bevy-console-ready` event on window says it is set
+//     __bevyGetWelcome() — the signed-in account's welcome state { terms, newProfile }, read from
+//       the engine before the bridge scene is up; set with engine_console_command
 //     __bevyStartServer(options) — starts a headless scene server for a local preview beside the
 //       client (engine.js startServer): for the host that opened the preview. `options` are
 //       engine_run launch options naming the preview realm; resolves once it is started, rejects
