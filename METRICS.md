@@ -21,7 +21,7 @@ A start no longer repeats a catalogue mirror's pass that completed within its in
 **After the deploy,** on the development deployment, 2026-12-09 (up at 11:42Z):
 
 - Both indexes were valid and ready by 11:42Z. They were built concurrently after the migrate transaction.
-- The deploy ran no pass. Each mirror logged one `mirror pass deferred` line: places with `wait_s` 2,230, events 2,166 and worlds 2,172. `explore.place` took 3 updates instead of a 26k-row rewrite. Each mirror's next pass started at the time its line named, between 12:18:30 and 12:19:33.
+- The deploy ran no pass. Each mirror logged one `mirror pass deferred` line: places with `wait_s` 2,230, events 2,166 and worlds 2,172. `explore.place` took 3 updates instead of a 26k-row rewrite. Each mirror's next pass started within a second of the time its line named, between 12:18:30 and 12:19:33.
 - In `pg_stat_statements` from 11:43Z to 12:30Z, a window with one places pass:
   - the upsert ran 263 calls, at 6,840 buffers and 50 ms a call;
   - `PRUNE` ran 9 calls at 6.3 buffers a call;
