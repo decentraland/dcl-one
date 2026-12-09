@@ -788,6 +788,8 @@ fn a_mirror_refuses_user_writes_without_a_score_api() {
             "a placeholder URL",
             "DATA_WRITES_ENABLED off",
             "whole data-plane write switch",
+            "among others",
+            "DATA_WRITES_ENABLED in `catalyst serve --help`",
         ] {
             assert!(err.contains(part), "{blank:?} lacks {part:?}: {err}");
         }
