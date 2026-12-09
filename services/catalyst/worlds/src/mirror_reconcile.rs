@@ -304,6 +304,7 @@ async fn upstream_about(
     client: &crate::http::Outbound,
     source: &str,
     name: &str,
+    require_public: bool,
 ) -> Result<Option<Value>> {
     let url = world_url(source, name, "about")?;
     let response = client
@@ -312,11 +313,112 @@ async fn upstream_about(
         .await
         .with_context(|| format!("GET {url}"))?;
     if !response.status().is_success() {
+        let status = response.status();
+        if require_public && !matches!(status.as_u16(), 401 | 403 | 404 | 410 | 451) {
+            bail!("GET {url} answered {status}");
+        }
         return Ok(None);
     }
     let about = serde_json::from_slice(&read_body_capped(response, MAX_ABOUT_BYTES).await?)
         .with_context(|| format!("parsing {url}"))?;
     Ok(Some(about))
+}
+
+enum PublicWorld {
+    Open(Value),
+    Excluded(&'static str),
+    Unavailable,
+}
+
+async fn check_public_world(
+    client: &crate::http::Outbound,
+    source: &str,
+    name: &str,
+) -> PublicWorld {
+    let check = async {
+        if !matches!(
+            upstream_access(client, source, name).await?,
+            AccessSetting::Unrestricted
+        ) {
+            return Ok(PublicWorld::Excluded("upstream world access is restricted"));
+        }
+        // The source can report unrestricted permissions for an absent or blocked name.
+        let Some(about) = upstream_about(client, source, name, true).await? else {
+            return Ok(PublicWorld::Excluded(
+                "upstream /about has no public scenes",
+            ));
+        };
+        let urns = about["configurations"]["scenesUrn"]
+            .as_array()
+            .context("upstream /about returned no scenesUrn array")?;
+        if urns.is_empty() {
+            return Ok(PublicWorld::Excluded("upstream world has no scenes"));
+        }
+        if !scene_refs(&about)
+            .iter()
+            .any(|(cid, base)| is_canonical_cid(cid) && !base.is_empty())
+        {
+            bail!("upstream /about returned no valid scene reference");
+        }
+        Ok(PublicWorld::Open(about))
+    };
+    match check.await {
+        Ok(world) => world,
+        Err(error) => {
+            let error: anyhow::Error = error;
+            tracing::debug!(world = %name, error = %error, "could not confirm public World");
+            PublicWorld::Unavailable
+        }
+    }
+}
+
+async fn skip_public_world(
+    pool: &PgPool,
+    name: &str,
+    owners: Option<&Policy>,
+    fence: Option<&crate::jobs::Fence>,
+    eligibility: PublicWorld,
+) -> Result<Outcome> {
+    let PublicWorld::Excluded(why) = eligibility else {
+        return Ok(Outcome::NothingUpstream(
+            "upstream public world status could not be verified",
+        ));
+    };
+    let world = WorldName::parse(name)?;
+    let holder = name_holder(pool, owners, &world).await;
+    let mut tx = pool.begin().await?;
+    // The local publisher takes this row first. Retire only scenes written by a mirror.
+    let mirrored: Option<bool> = sqlx::query_scalar(
+        "SELECT mirror_source IS NOT NULL FROM worlds.worlds WHERE name = $1 FOR UPDATE",
+    )
+    .bind(world.key())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if mirrored != Some(true) {
+        return Ok(Outcome::NothingUpstream(why));
+    }
+    let retired = sqlx::query(
+        "DELETE FROM worlds.world_scenes WHERE world_name = $1 AND mirror_source IS NOT NULL",
+    )
+    .bind(world.key())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if retired > 0 {
+        scene_identity::retire_orphans(&mut tx, &[world.key().to_owned()]).await?;
+        replace_mirrored_access(
+            &mut tx,
+            &world,
+            &AccessSetting::SharedSecret {
+                secret_hash: NO_SECRET_MATCHES.to_owned(),
+            },
+            holder.as_ref(),
+        )
+        .await?;
+    }
+    check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(Outcome::RetiredNonPublic { why, retired })
 }
 
 #[allow(
@@ -351,25 +453,10 @@ pub(super) async fn mirror_world(
     }
 
     let public_about = if settings.public_only {
-        if !matches!(
-            upstream_access(client, source, name).await?,
-            AccessSetting::Unrestricted
-        ) {
-            return Ok(Outcome::NothingUpstream(
-                "upstream world access is restricted",
-            ));
+        match check_public_world(client, source, name).await {
+            PublicWorld::Open(about) => Some(about),
+            eligibility => return skip_public_world(pool, name, owners, fence, eligibility).await,
         }
-        // The source can report unrestricted permissions for an absent or blocked name.
-        // Check /about before any scene files or settings thumbnail are fetched.
-        let Some(about) = upstream_about(client, source, name).await? else {
-            return Ok(Outcome::NothingUpstream(
-                "upstream /about did not answer 2xx",
-            ));
-        };
-        if scene_refs(&about).is_empty() {
-            return Ok(Outcome::NothingUpstream("upstream world has no scenes"));
-        }
-        Some(about)
     } else {
         None
     };
@@ -422,6 +509,12 @@ pub(super) async fn mirror_world(
             let world_settings = upstream_settings(client, pool, storage, source, name).await;
             let world = WorldName::parse(name)?;
             let holder = name_holder(pool, owners, &world).await;
+            if settings.public_only {
+                let eligibility = check_public_world(client, source, name).await;
+                if !matches!(&eligibility, PublicWorld::Open(_)) {
+                    return skip_public_world(pool, name, owners, fence, eligibility).await;
+                }
+            }
             let mut tx = pool.begin().await.context("begin tx")?;
             let thumbnail = world_settings
                 .as_ref()
@@ -445,7 +538,7 @@ pub(super) async fn mirror_world(
     let access_checked = public_about.is_some();
     let Some(about) = (match public_about {
         Some(about) => Some(about),
-        None => upstream_about(client, source, name).await?,
+        None => upstream_about(client, source, name, false).await?,
     }) else {
         return Ok(Outcome::NothingUpstream(
             "upstream /about did not answer 2xx",
@@ -637,6 +730,12 @@ pub(super) async fn mirror_world(
 
     let world = WorldName::parse(name)?;
     let holder = name_holder(pool, owners, &world).await;
+    if access_checked {
+        let eligibility = check_public_world(client, source, name).await;
+        if !matches!(&eligibility, PublicWorld::Open(_)) {
+            return skip_public_world(pool, name, owners, fence, eligibility).await;
+        }
+    }
     let mut tx = pool.begin().await.context("begin tx")?;
     // The pass fetched without the store lock, so an unlink batch may have removed a blob it
     // found stored. Under the lock's shared side, held until the rows commit, every named blob

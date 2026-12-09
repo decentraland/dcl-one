@@ -72,6 +72,7 @@ struct Upstream {
     worlds: BTreeMap<String, Vec<Scene>>,
     blobs: HashMap<String, Vec<u8>>,
     content_calls: HashSet<String>,
+    restrict_on_content: Option<(String, String)>,
     about_calls: BTreeMap<String, usize>,
     blocked_about: HashSet<String>,
     /// Scene base URL override per world (the loop-guard check).
@@ -356,6 +357,17 @@ async fn fake_contents(
 ) -> axum::response::Response {
     let mut st = s.lock();
     st.content_calls.insert(hash.clone());
+    if st
+        .restrict_on_content
+        .as_ref()
+        .is_some_and(|(cid, _)| cid == &hash)
+    {
+        let (_, world) = st.restrict_on_content.take().unwrap();
+        st.permissions.insert(
+            world,
+            json!({"permissions": {"access": {"type": "shared-secret"}}}),
+        );
+    }
     match st.blobs.get(&hash) {
         Some(bytes) => (StatusCode::OK, bytes.clone()).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -1883,7 +1895,7 @@ async fn a_public_only_mirror_requires_readable_about_and_unrestricted_access() 
             summary.scenes.skipped,
             summary.scenes.failed
         ),
-        (1, 2, 1)
+        (1, 3, 0)
     );
     assert_eq!(node.scene_rows(public).await[0].0, public_id);
     for world in [restricted, blocked, unknown_access, outside_batch] {
@@ -1902,6 +1914,15 @@ async fn a_public_only_mirror_requires_readable_about_and_unrestricted_access() 
             assert!(!st.content_calls.contains(&hash_bytes_v1(world.as_bytes())));
         }
         st.content_calls.clear();
+        st.permissions_status = Some(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let summary = node.pass(&ctx).await;
+    assert_eq!((summary.scenes.skipped, summary.scenes.failed), (4, 0));
+    assert_eq!(node.scene_rows(public).await[0].0, public_id);
+    {
+        let mut st = fake.state.lock();
+        assert!(st.content_calls.is_empty());
+        st.permissions_status = None;
         st.permissions.insert(
             public.to_string(),
             json!({"permissions": {"access": {"type": "shared-secret"}}}),
@@ -1911,9 +1932,39 @@ async fn a_public_only_mirror_requires_readable_about_and_unrestricted_access() 
             .insert(public.to_string(), json!({"thumbnail_hash": thumbnail}));
     }
     let summary = node.pass(&ctx).await;
-    assert_eq!((summary.scenes.unchanged, summary.scenes.skipped), (0, 3));
-    assert_eq!(node.scene_rows(public).await[0].0, public_id);
+    assert_eq!(
+        (summary.scenes.skipped, summary.scenes.retired_scenes),
+        (4, 1)
+    );
+    assert!(node.scene_rows(public).await.is_empty());
     assert!(fake.state.lock().content_calls.is_empty());
+    let (_, permissions) = node.get(&format!("/world/{public}/permissions")).await;
+    assert_eq!(
+        permissions["permissions"]["access"]["type"],
+        "shared-secret"
+    );
+
+    fake.state.lock().permissions.remove(public);
+    assert_eq!(node.pass(&ctx).await.scenes.synced, 1);
+    fake.state.lock().blocked_about.insert(public.to_string());
+    assert_eq!(node.pass(&ctx).await.scenes.retired_scenes, 1);
+    assert!(node.scene_rows(public).await.is_empty());
+
+    {
+        let mut st = fake.state.lock();
+        st.blocked_about.remove(public);
+        let next = add_scene(
+            &mut st,
+            public,
+            "Redeploy",
+            "1,1",
+            &[("new.bin", b"new file")],
+        );
+        st.restrict_on_content = Some((next, public.to_string()));
+    }
+    let summary = node.pass(&ctx).await;
+    assert_eq!((summary.scenes.synced, summary.scenes.skipped), (0, 4));
+    assert!(node.scene_rows(public).await.is_empty());
 }
 
 /// The source's access setting (`GET /world/{name}/permissions`, `permissions.access`) is

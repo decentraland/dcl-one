@@ -179,7 +179,11 @@ pub(super) async fn catalogue_pass(
 
 /// The scope of a pass: listed worlds within both name filters, optionally
 /// only the first `limit` in name order (a bounded, restart-stable run).
-pub(super) async fn due_total(pool: &PgPool, settings: &MirrorSettings) -> Result<i64> {
+pub(super) async fn due_total(
+    pool: &PgPool,
+    settings: &MirrorSettings,
+    cursor: &str,
+) -> Result<i64> {
     let n: i64 = sqlx::query_scalar(
         r#"SELECT count(*) FROM (
              SELECT world_name FROM worlds.remote_worlds
@@ -187,11 +191,12 @@ pub(super) async fn due_total(pool: &PgPool, settings: &MirrorSettings) -> Resul
                AND (cardinality($1::text[]) = 0 OR world_name = ANY($1))
                AND (cardinality($2::text[]) = 0 OR world_name = ANY($2))
              ORDER BY world_name
-             LIMIT $3) s"#,
+             LIMIT $3) s WHERE world_name > $4"#,
     )
     .bind(&settings.names)
     .bind(&settings.scheduled_names)
     .bind(settings.limit.map_or(i64::MAX, len_i64))
+    .bind(cursor)
     .fetch_one(pool)
     .await?;
     Ok(n)
