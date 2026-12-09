@@ -482,6 +482,18 @@ jobs:
             debug_imposters::tests::debug_imposter_colors_render -- --ignored --exact --test-threads=1 \
             | tee "$RUNNER_TEMP/explorer-imposter-shader-test.log"
           grep -Fx 'test debug_imposters::tests::debug_imposter_colors_render ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
+      - name: Test scene material emission
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          set -o pipefail
+          cargo test -p scene_material --lib --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
+            > target/cargo-messages/scene-material.jsonl
+          cargo test -p scene_material --lib --profile ci-test --locked \
+            test::blended_emission_takes_the_alpha_once -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
+          grep -Fx 'test test::blended_emission_takes_the_alpha_once ... ok' "$RUNNER_TEMP/explorer-scene-material-shader-test.log"
       - name: Test particle shader pipelines
         if: runner.os == 'Linux'
         env:
