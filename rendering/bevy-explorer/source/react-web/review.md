@@ -614,7 +614,10 @@ back as `analyticsSession`). Expectations:
   none)}: the GA4 export's `user_pseudo_id` / `ga_session_id` on the Segment session, taken at the
   conversion (`shell/googleTag.ts` `onInWorld`, `listenForGoogleTag` over `lib/shell.ts`
   `onShellMessage`).
-- Tests: `library/explorer-core/test/analytics.test.ts` (stamping, the handoff, the rejected send, `Google Tag Linked`),
+- The page marks events restored from its saved queue with `restored: true`, including after a
+  sign-in redirect that keeps the engine session. Those events omit the dcl.dev deployment label.
+- Tests: `library/explorer-core/test/analytics.test.ts` (stamping, the handoff, restored events,
+  the rejected send, `Google Tag Linked`),
   `library/explorer-core/test/analytics.boot.test.ts` (the boot events, `Install Attribution`),
   `library/ui/apps/hud/test/hosted/analytics.session.test.tsx` (the sequences above), `engineDriver.test.ts` (the session
   id at launch), `entryParams.test.ts` (campaign params).

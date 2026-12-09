@@ -392,7 +392,7 @@ async fn validate_password(
         return Ok(());
     }
     if status == reqwest::StatusCode::FORBIDDEN {
-        return Err("Incorrect password".to_owned());
+        return Err("Incorrect password. Please try again.".to_owned());
     }
     let body = response.text().await.unwrap_or_default();
     Err(serde_json::from_str::<ErrorBody>(&body)
