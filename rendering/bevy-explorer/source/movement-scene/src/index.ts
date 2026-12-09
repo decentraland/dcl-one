@@ -18,6 +18,7 @@ import { AvatarSounds, SOUND_FILES } from './sounds';
 import {
   BurstEmitters, DUST, FootDust, LocomotionVfx, RING, soundsThenEffects, StepsAhead,
 } from './locomotion-vfx';
+import { initLumpRollToggle } from './lump-roll-toggle';
 
 // Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
 // engine keeps each loaded file while that AssetLoad exists, so for the scene's lifetime: otherwise the first use of a
@@ -44,6 +45,7 @@ export function main() {
   dust.init(engine.PlayerEntity);
   ring.init(engine.PlayerEntity);
   footDust.init();
+  initLumpRollToggle();
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
