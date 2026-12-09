@@ -340,6 +340,112 @@ describe("carousel pointer lifecycle", () => {
     });
   });
 
+  describe("when the screen is narrower than 991px", () => {
+    // NavArrow, the pill's arrow, has an appearance and no Button variant; the desktop hover arrows are Buttons.
+    const isNavArrow = (button: HTMLElement) =>
+      button.hasAttribute("data-appearance") && !button.hasAttribute("data-variant");
+    const pillArrow = (name: string) => {
+      const arrows = screen.getAllByRole("button", { name });
+      expect(arrows).toHaveLength(1);
+      expect(isNavArrow(arrows[0]!)).toBe(true);
+      return arrows[0] as HTMLButtonElement;
+    };
+    const slideHref = (name: string) =>
+      screen.getByRole("group", { name }).querySelector("a")?.getAttribute("href");
+
+    beforeEach(() => {
+      wide = false;
+    });
+
+    function renderThree() {
+      return render(
+        <>
+          <h2 id="rituals">Rituals</h2>
+          <Carousel
+            labelledBy="rituals"
+            items={["one", "two", "three"]}
+            getKey={(s) => s}
+            labels={labels}
+            renderSlide={(s) => <a href={`/${s}`}>{s}</a>}
+          />
+        </>,
+      );
+    }
+
+    it("should move to the next slide with the pill's next arrow", () => {
+      renderThree();
+      fireEvent.click(pillArrow("Next"));
+      expect(slideHref("2 of 3")).toBe("/two");
+      expect(
+        screen.getByRole("button", { name: "Slide 2" }).getAttribute("aria-current"),
+      ).toBe("true");
+    });
+
+    it("should keep the previous arrow on at the first slide and wrap to the last", () => {
+      renderThree();
+      const previous = pillArrow("Previous");
+      expect(previous.disabled).toBe(false);
+      fireEvent.click(previous);
+      expect(slideHref("3 of 3")).toBe("/three");
+    });
+
+    it("should show the slide of a pressed dot", () => {
+      renderCarousel();
+      fireEvent.click(screen.getByRole("button", { name: "Slide 2" }));
+      expect(slideHref("2 of 2")).toBe("/two");
+    });
+
+    it("should page Catch the Vibe's clips with the pill", () => {
+      clips = [...clips, { ...clips[0]!, id: "b", creator: { name: "B" } }];
+      renderVibe();
+      fireEvent.click(pillArrow("Next"));
+      expect(screen.getByRole("group", { name: "2 of 2" })).toBeTruthy();
+    });
+
+    it("should draw no pill for a single slide", () => {
+      render(
+        <Carousel
+          labelledBy="rituals"
+          items={["one"]}
+          getKey={(s) => s}
+          labels={labels}
+          renderSlide={(s) => <a href={`/${s}`}>{s}</a>}
+        />,
+      );
+      expect(screen.queryByRole("button", { name: "Previous" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Slide 1" })).toBeNull();
+    });
+
+    it("should go back to the hover arrows when the screen widens", () => {
+      renderCarousel();
+      wide = true;
+      act(() => mediaListeners.get("(min-width: 991px)")?.());
+      const previous = screen.getAllByRole("button", { name: "Previous" });
+      expect(previous).toHaveLength(1);
+      expect(isNavArrow(previous[0]!)).toBe(false);
+    });
+
+    it("should hand the keyboard focus to the same control when the screen widens", () => {
+      renderThree();
+      pillArrow("Next").focus();
+      wide = true;
+      act(() => mediaListeners.get("(min-width: 991px)")?.());
+      const next = screen.getByRole("button", { name: "Next" });
+      expect(isNavArrow(next)).toBe(false);
+      expect(document.activeElement).toBe(next);
+    });
+
+    it("should hand the focus from a dot to the current dot of the pill when the screen narrows", () => {
+      wide = true;
+      renderThree();
+      screen.getByRole("button", { name: "Slide 1" }).focus();
+      wide = false;
+      act(() => mediaListeners.get("(min-width: 991px)")?.());
+      expect(pillArrow("Next")).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Slide 1" }));
+    });
+  });
+
   describe("when the carousel has a single slide", () => {
     it("should render no page dots", () => {
       render(

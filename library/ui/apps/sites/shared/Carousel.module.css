@@ -104,6 +104,12 @@
   padding-top: var(--dcl-space-24);
 }
 
+/* Figma's pagination-carrousel pill, centred under the slide. */
+.controls {
+  display: flex;
+  justify-content: center;
+}
+
 /* Source's sm breakpoint: neighbours fade and shrink, masked at their outer edge; the current slide
    lifts. */
 @media (min-width: 600px) {
