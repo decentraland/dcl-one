@@ -23,7 +23,9 @@ server does not start either, since it starts when a player joins.
 
 Every `serve` already checks all LiveKit rooms in the background. When a listed room answers
 `503` or not at all within the 2 s per-room limit, the check notes it and keeps reading the other
-rooms; any other error ends the check at once, as before. After the check, the gatekeeper calls
+rooms; any other error ends the check at once, as before. Such a check still fails: it reports
+`unanswered` if any room answered `503` and `deadline` otherwise, and either way keeps online
+the players it read in the rooms that answered. After the check, the gatekeeper calls
 `CreateRoom` with each noted room's name. LiveKit then moves the room to a working server. The
 next check gets an answer, and players are admitted again.
 
@@ -67,6 +69,8 @@ Against LiveKit 1.13.10 and Redis, run locally:
   `comms_presence_recovery_passes_total{result="unanswered"}`, where it used to count as
   `source`; alerts on failed passes should include both.
 - Limits: at most 64 rooms per check, 3 at a time, within 20 s; later checks handle the rest.
+  Only rooms answering `503` reach 64 in one check: a room that does not answer takes the 2 s
+  limit, so a check notes about 30 of those. A repair still running when the 20 s end counts as `failed`.
   Only a `503` or a timeout leads to a repair, so rate limiting, auth or malformed answers cost
   nothing extra. If LiveKit lists rooms but answers `503` for all of them, each `serve` makes up
   to 64 extra calls per check, which fail harmlessly.

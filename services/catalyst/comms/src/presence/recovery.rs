@@ -326,7 +326,10 @@ impl Presence {
                 Err(error @ (RecoveryFailure::Unanswered | RecoveryFailure::Deadline))
                     if background =>
                 {
-                    unanswered.get_or_insert(error);
+                    // A 503 names the pass over a timeout, whichever read ended first.
+                    if unanswered.is_none() || matches!(error, RecoveryFailure::Unanswered) {
+                        unanswered = Some(error);
+                    }
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -401,9 +404,9 @@ impl Presence {
         let result = self.recover_complete_attempt(state).await;
         let partial = self.partial.lock().take();
         // A read that failed for any reason but LiveKit itself still saw these sessions
-        // live: confirm them, ending nothing it did not reach.
+        // live in the rooms that answered: confirm them, ending nothing it did not reach.
         if let Err(error) = &result
-            && !matches!(error, RecoveryFailure::Source | RecoveryFailure::Unanswered)
+            && !matches!(error, RecoveryFailure::Source)
             && let (Some(topology), Some((started, seen))) = (self.topology.get(), partial)
         {
             topology.observe_world(
@@ -707,7 +710,7 @@ impl Presence {
                 let unanswered = std::mem::take(&mut *presence.unanswered.lock());
                 tokio::select! {
                     _ = ctx.cancel.cancelled() => return Ok(()),
-                    _ = tokio::time::timeout(SCAN, state.rehome_rooms(unanswered)) => {},
+                    () = state.rehome_rooms(unanswered, SCAN) => {},
                 }
                 ctx.pass_done();
                 // Coalesced hints never cause a tight loop. A pending hint can

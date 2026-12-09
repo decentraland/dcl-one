@@ -51,6 +51,8 @@ struct Source {
     /// Rooms whose `CreateRoom` fails, and rooms it answers with a new SID.
     create_fails: Mutex<Vec<String>>,
     create_renews: Mutex<Vec<String>>,
+    /// Rooms whose `CreateRoom` never answers.
+    create_hangs: Mutex<Vec<String>>,
     /// A status every roster read answers with.
     roster_error: Mutex<Option<axum::http::StatusCode>>,
     created: Mutex<Vec<String>>,
@@ -70,6 +72,9 @@ async fn fixture() -> (Arc<CommsState>, Arc<Source>, tokio::task::JoinHandle<()>
             if source.fail.load(Ordering::SeqCst) { return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(); }
             if uri.path().ends_with("CreateRoom") {
                 let name = body["name"].as_str().unwrap().to_owned();
+                if source.create_hangs.lock().contains(&name) {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                }
                 if source.create_fails.lock().contains(&name) {
                     return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
@@ -1316,12 +1321,15 @@ fn rehoming_counts_each_rooms_result() {
                 sid: sid.into(),
             };
             state
-                .rehome_rooms(vec![
-                    room("world-foo.dcl.eth", "RM_1"),
-                    room("world-bar.dcl.eth", "RM_2"),
-                    room("scene:main:EmptyScene", "RM_3"),
-                    room("scene:main:GenesisScene", "RM_gone"),
-                ])
+                .rehome_rooms(
+                    vec![
+                        room("world-foo.dcl.eth", "RM_1"),
+                        room("world-bar.dcl.eth", "RM_2"),
+                        room("scene:main:EmptyScene", "RM_3"),
+                        room("scene:main:GenesisScene", "RM_gone"),
+                    ],
+                    Duration::from_secs(20),
+                )
                 .await;
             server.abort();
         })
@@ -1335,6 +1343,84 @@ fn rehoming_counts_each_rooms_result() {
             "{result}: {rendered}"
         );
     }
+}
+
+#[test]
+fn rehoming_counts_the_rooms_its_limit_cut_off_as_failed() {
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let metrics = recorder.handle();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    dcl_metrics::with_local_recorder(&recorder, || {
+        runtime.block_on(async {
+            let (state, source, server) = fixture().await;
+            for (room, sid) in [("world-bar.dcl.eth", "RM_2"), ("world-baz.dcl.eth", "RM_3")] {
+                source.rooms.lock().push((room.into(), sid.into(), vec![]));
+            }
+            *source.create_hangs.lock() =
+                vec!["world-bar.dcl.eth".into(), "world-baz.dcl.eth".into()];
+            let room = |name: &str, sid: &str| crate::shared::livekit::OccupancyRoom {
+                name: name.into(),
+                sid: sid.into(),
+            };
+            state
+                .rehome_rooms(
+                    vec![
+                        room("world-foo.dcl.eth", "RM_1"),
+                        room("world-bar.dcl.eth", "RM_2"),
+                        room("world-baz.dcl.eth", "RM_3"),
+                    ],
+                    Duration::from_secs(2),
+                )
+                .await;
+            server.abort();
+        })
+    });
+    let rendered = metrics.render();
+    for (result, rooms) in [("ok", 1), ("failed", 2)] {
+        assert!(
+            rendered.contains(&format!(
+                "comms_presence_rehomed_rooms_total{{result=\"{result}\"}} {rooms}"
+            )),
+            "{result}: {rendered}"
+        );
+    }
+}
+
+/// A 503 names the pass even when timeouts end first, and the pass still confirms the players
+/// of the rooms that answered.
+#[tokio::test]
+async fn a_pass_with_timeouts_and_a_503_reports_the_503_and_confirms_what_it_read() {
+    let (state, source, server) = fixture().await;
+    let hung = [
+        "scene:main:EmptyScene",
+        "scene:main:GenesisScene",
+        "scene:main:MissingScene",
+    ];
+    for room in hung {
+        source
+            .rooms
+            .lock()
+            .push((room.into(), format!("RM_{room}"), vec![]));
+    }
+    source.rooms.lock().push((
+        "world-bar.dcl.eth".into(),
+        "RM_bar".into(),
+        vec![(WORLD_WALLET.into(), "PA_bar".into())],
+    ));
+    // The three hung rooms are read first, so their timeouts end before the 503 is asked for.
+    *source.orphans.lock() = hung.map(String::from).to_vec();
+    *source.refusing.lock() = vec!["world-foo.dcl.eth".into()];
+    let topology = Arc::new(crate::topology::Topology::default());
+    state.presence.attach_topology(topology.clone());
+    assert!(matches!(
+        state.presence.recover_complete(&state).await,
+        Err(RecoveryFailure::Unanswered)
+    ));
+    assert!(topology.snapshot().is_online(WORLD_WALLET));
+    server.abort();
 }
 
 #[tokio::test]

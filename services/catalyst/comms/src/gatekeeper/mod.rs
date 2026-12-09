@@ -937,14 +937,33 @@ impl CommsState {
     /// Moves rooms LiveKit lists but no node answers for onto a live node. A LiveKit node killed
     /// before its rooms close leaves them in the shared store, and only a join or `CreateRoom`
     /// re-homes one; a join never comes while admission waits on the room's roster. A name-only
-    /// `CreateRoom` keeps a live room's SID, metadata and timeouts.
-    pub(crate) async fn rehome_rooms(&self, rooms: Vec<livekit::OccupancyRoom>) {
-        use futures::StreamExt;
+    /// `CreateRoom` keeps a live room's SID, metadata and timeouts. Rooms still unsettled after
+    /// `limit` count as failed.
+    pub(crate) async fn rehome_rooms(&self, rooms: Vec<livekit::OccupancyRoom>, limit: Duration) {
+        let total = rooms.len();
+        let settled = std::sync::atomic::AtomicUsize::new(0);
         let count_many = |result: &'static str, rooms: usize| {
+            settled.fetch_add(rooms, std::sync::atomic::Ordering::Relaxed);
             crate::metrics::declarations::PRESENCE_REHOMED_ROOMS
                 .handle([result])
                 .increment(rooms as u64);
         };
+        if tokio::time::timeout(limit, self.rehome_listed(rooms, &count_many))
+            .await
+            .is_err()
+        {
+            let rooms = total - settled.load(std::sync::atomic::Ordering::Relaxed);
+            tracing::warn!(rooms, "re-homing LiveKit rooms ran out of time");
+            count_many("failed", rooms);
+        }
+    }
+
+    async fn rehome_listed(
+        &self,
+        rooms: Vec<livekit::OccupancyRoom>,
+        count_many: &impl Fn(&'static str, usize),
+    ) {
+        use futures::StreamExt;
         let count = |result| count_many(result, 1);
         if rooms.is_empty() {
             return;
