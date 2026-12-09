@@ -68,6 +68,10 @@ pub enum Event {
         scene: Option<String>,
         error: String,
     },
+    RpcReplyPressure {
+        threshold: u64,
+        open_reply_channels: u64,
+    },
     /// Informational (`scene-added`, `scene-status`, `stdin-closed`, ...).
     Other {
         kind: String,
@@ -103,6 +107,10 @@ impl Event {
             "error" => Event::Error {
                 scene: scene(),
                 error: sanitize(text("error").as_deref().unwrap_or("unknown")),
+            },
+            "rpc-reply-pressure" => Event::RpcReplyPressure {
+                threshold: object.get("threshold")?.as_u64()?,
+                open_reply_channels: object.get("openReplyChannels")?.as_u64()?,
             },
             other => Event::Other {
                 kind: sanitize(other),

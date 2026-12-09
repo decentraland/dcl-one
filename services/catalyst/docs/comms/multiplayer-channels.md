@@ -238,6 +238,16 @@ stats as `@scene-stats`. These additions follow the storage delegation commands.
 engine's guest session address, which signs its Pulse auth chain. It is emitted before the engine
 reads its first command.
 
+**Engine RPC reply pressure.** The native engine reports a host connection's open IPC reply
+channels at 61,440 and 65,536, once per threshold per engine process. Headless writes the
+numeric counts to stderr and, in orchestrated mode, emits
+`{"type":"rpc-reply-pressure","threshold":61440,"openReplyChannels":61440}` on the control
+channel. The supervisor accepts each known threshold once after `starting` per engine run and
+increments `scene_supervisor_rpc_reply_pressure_reports_total{threshold="61440"}` or the
+`65536` series on its `/metrics` endpoint. The observation describes the connection as a
+whole, including any system-scene channels, and carries no scene identity. The supervisor
+keeps it in operational metrics and logs, outside the creator-facing scene telemetry export.
+
 **`add-scene`, new optional fields.**
 
 ```json

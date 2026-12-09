@@ -816,6 +816,8 @@ impl DecentralandApp {
 
         // Analytics plugins
         app.add_plugins(MetricsPlugin);
+        #[cfg(not(target_arch = "wasm32"))]
+        app.add_systems(Update, report_scene_host_rpc_reply_pressure);
 
         if decentraland_app_config.arguments.test_scenes.is_some() {
             app.add_plugins(AutomaticTestingPlugin);
@@ -1227,6 +1229,22 @@ fn mark_wayland_window(
                 );
             }
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn report_scene_host_rpc_reply_pressure(
+    config: Res<SegmentConfig>,
+    mut metrics: ResMut<analytics::segment_system::SegmentMetricsEvents>,
+) {
+    for (threshold, open_reply_channels) in dcl_deno_ipc::take_rpc_reply_pressure() {
+        metrics.add_event(
+            analytics::data_definition::SegmentEvent::SceneHostRpcReplyPressure {
+                threshold,
+                open_reply_channels,
+            },
+            config.common(),
+        );
     }
 }
 
