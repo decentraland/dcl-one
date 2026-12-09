@@ -1,5 +1,6 @@
 import { globSync } from 'fs'
 import path from 'path'
+import i18next from 'i18next'
 import type { Entity, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs/dist-cjs'
 import { Composite, Engine, EntityMappingMode } from '@dcl/ecs/dist-cjs'
 import type { EditorComponentsTypes } from '@dcl/inspector'
@@ -7,6 +8,7 @@ import { EditorComponentNames, dumpEngineToCrdtCommands } from '@dcl/inspector'
 
 import type { CliComponents } from '../components'
 import { printError, printWarning } from './beautiful-logs'
+import { CliError } from './error'
 
 type CompositeComponents = Pick<CliComponents, 'logger' | 'fs'>
 type ScriptComponent = LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Script']>
@@ -17,10 +19,13 @@ export type Script = ScriptItem & {
 
 const COMPOSITE_FILE_MAX_BYTES = 16 * 1024 * 1024 // 16 MB — sanity cap on hand-authored composites; rejects DoS-shaped inputs without bothering legitimate ones.
 /**
- * The watcher rebuilds as soon as a composite changes. The editor's data layer replaces the file
- * in one rename, but an older data layer or another program can write it in place, so a read can
- * catch it half-written. Such a read fails to parse; wait this long and read it once more before
- * reporting the composite as broken.
+ * The watcher rebuilds as soon as a composite changes, and a read can catch the file half-written.
+ * The `sdk-commands` data layer (`writeFileAtomically`), which the editor uses under the Bevy
+ * preview, replaces the file in one rename. Under the Babylon preview, where every scene on an SDK
+ * older than 7.24 opens, Creator Hub saves through its renderer's storage RPC
+ * (`renderer/src/modules/rpc/storage.ts`), which writes the file in place with the preload's
+ * `fs.writeFile`; any other program can write it in place too. Such a read fails to parse: wait
+ * this long and read it once more before reporting the composite as broken.
  */
 const PARTIAL_READ_RETRY_MS = 100
 
@@ -47,9 +52,19 @@ async function readComposite(
   }
 }
 
+/**
+ * Reads every composite of the scene and writes main.crdt from them.
+ *
+ * When a composite fails to read or instance, `watch` decides what happens. A watching build
+ * (`start`, `build --watch`) keeps the last good main.crdt, so an edit caught mid-save does not
+ * empty the running scene, and reports `withErrors`. A one-shot build (`build`, `deploy`,
+ * `start --no-watch`) fails, so it never ships a main.crdt that misses a composite or predates the
+ * latest edits.
+ */
 export async function getAllComposites(
   components: CompositeComponents,
-  workingDirectory: string
+  workingDirectory: string,
+  { watch }: { watch: boolean }
 ): Promise<{
   watchFiles: string[]
   compositeLines: string[]
@@ -57,7 +72,7 @@ export async function getAllComposites(
   withErrors: boolean
   maxCompositeEntity: number
 }> {
-  let withErrors = false
+  const failed = new Set<string>()
   const composites: Record<string, Composite.Definition> = {}
   // Discover every composite so build-time recursion (`instanceComposite` →
   // `getCompositeOrNull(childCompositePath)`) can resolve nested references
@@ -77,7 +92,7 @@ export async function getAllComposites(
         `Composite '${file}' can't be read. Please check if is a valid JSON and composite formated.`,
         err
       )
-      withErrors = true
+      failed.add(file)
     }
   }
 
@@ -122,7 +137,7 @@ export async function getAllComposites(
       }
     } catch (err: any) {
       printError(components.logger, `Composite '${compositeSource}' can't be instanced.`, err)
-      withErrors = true
+      failed.add(compositeSource)
     }
   }
 
@@ -140,7 +155,14 @@ export async function getAllComposites(
   }
 
   // generate CRDT binary. The scene loads its editor entities from main.crdt, so a dump that is
-  // missing a composite would remove them from the scene: keep the last good main.crdt instead.
+  // missing a composite would remove them from the scene: never write one.
+  const withErrors = failed.size > 0
+  if (withErrors && !watch) {
+    throw new CliError(
+      'BUNDLE_COMPOSITE_FAILED',
+      i18next.t('errors.bundle.composite_failed', { composites: [...failed].join(', ') })
+    )
+  }
   if (withErrors) {
     printWarning(components.logger, 'main.crdt was not updated because a composite failed to build.')
   } else {

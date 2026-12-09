@@ -64,6 +64,7 @@
       "tsconfig_required": "This scene does not have the required file {{tsconfig}}",
       "no_input_files": "There are no input files to build: {{entrypointSource}}",
       "rebuild_failed": "Could not rebuild bundle: {{error}}",
+      "composite_failed": "Could not build the scene's composites ({{composites}}), so main.crdt was not written. Fix them and build again.",
       "type_checker_failed": "Typechecker exited with code {{code}}."
     },
     "code_to_composite": {

@@ -41,6 +41,6 @@ export async function generateCompositeFiles(
   await fs.writeFile(crdtFilePath, crdtData)
 
   const workingDirectory = path.dirname(compositeFilePath)
-  const fsAdapter: FileSystemInterface = createFileSystemInterfaceFromFsComponent({ fs }, workingDirectory)
+  const fsAdapter: FileSystemInterface = createFileSystemInterfaceFromFsComponent(components, workingDirectory)
   await generateEntityNamesType(_engine, entityNamesFilePath, 'EntityNames', fsAdapter)
 }

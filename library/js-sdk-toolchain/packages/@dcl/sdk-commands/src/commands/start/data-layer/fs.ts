@@ -1,6 +1,7 @@
 import type { FileSystemInterface } from '@dcl/inspector'
 import path from 'path'
 import type { CliComponents } from '../../../components'
+import { printWarning } from '../../../logic/beautiful-logs'
 
 /**
  * Convert paths to posix stlye
@@ -24,7 +25,7 @@ let tempFileCounter = 0
  * notifier and the bundle watcher all skip it.
  */
 export async function writeFileAtomically(
-  fs: CliComponents['fs'],
+  { fs, logger }: Pick<CliComponents, 'fs' | 'logger'>,
   filePath: string,
   content: Uint8Array
 ): Promise<void> {
@@ -32,8 +33,9 @@ export async function writeFileAtomically(
     path.dirname(filePath),
     `.${path.basename(filePath)}.${process.pid}.${tempFileCounter++}.tmp`
   )
-  await fs.writeFile(tempPath, content)
   try {
+    // Inside the try, so a write that fails partway (disk full, I/O error) leaves no temporary file.
+    await fs.writeFile(tempPath, content)
     for (let attempt = 1; ; attempt++) {
       try {
         await fs.rename(tempPath, filePath)
@@ -47,12 +49,17 @@ export async function writeFileAtomically(
     // The target stayed locked: write it in place rather than lose the save.
     await fs.writeFile(filePath, content)
   } finally {
-    await fs.rm(tempPath, { force: true }).catch(() => {})
+    // Another program (an antivirus scanner on Windows) can hold the new file open for a moment.
+    await fs
+      .rm(tempPath, { force: true })
+      .catch((err: any) =>
+        printWarning(logger, `Could not remove the temporary file ${tempPath}: ${err?.message ?? err}`)
+      )
   }
 }
 
 export function createFileSystemInterfaceFromFsComponent(
-  { fs }: Pick<CliComponents, 'fs'>,
+  { fs, logger }: Pick<CliComponents, 'fs' | 'logger'>,
   projectWorkingDirectory: string = process.cwd()
 ): FileSystemInterface {
   return {
@@ -79,7 +86,7 @@ export function createFileSystemInterfaceFromFsComponent(
       if (!(await fs.directoryExists(folder))) {
         await fs.mkdir(folder, { recursive: true })
       }
-      await writeFileAtomically(fs, resolvedPath, content as Uint8Array)
+      await writeFileAtomically({ fs, logger }, resolvedPath, content as Uint8Array)
     },
     async rm(filePath: string) {
       const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(projectWorkingDirectory, filePath)
