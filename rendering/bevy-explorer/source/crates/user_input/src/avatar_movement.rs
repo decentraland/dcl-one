@@ -47,10 +47,16 @@ use scene_runner::{
     ContainingScene, SceneEntity, SceneUpdates,
 };
 
+#[cfg(all(target_arch = "wasm32", not(test)))]
+#[path = "avatar_movement_flat_trial.rs"]
+mod flat_trial;
+
 pub struct AvatarMovementPlugin;
 
 impl Plugin for AvatarMovementPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        flat_trial::register(app);
         app.add_crdt_lww_component::<PbAvatarMovement, AvatarMovement>(
             SceneComponentId::AVATAR_MOVEMENT,
             ComponentPosition::EntityOnly,
@@ -689,6 +695,8 @@ pub(crate) fn apply_movement(
     movement_control: Res<EngineMovementControl>,
     central: Res<CentralCollisions>,
     penetration_bounds: Res<PenetrationBounds>,
+    frame: Res<bevy::diagnostic::FrameCount>,
+    #[cfg(all(target_arch = "wasm32", not(test)))] mut flat_trial: flat_trial::TrialInputs,
 ) {
     let Ok((player, mut transform, mut dynamic_state, movement, mut ground)) = player.single_mut()
     else {
@@ -705,6 +713,29 @@ pub(crate) fn apply_movement(
     // Orientation was already set this frame by `apply_rotation` (pipeline step 1);
     // here we only apply velocity. The same suppression gate still governs velocity.
     let suppress = movement_suppressed(&movement_control, movement);
+
+    #[cfg(all(target_arch = "wasm32", not(test)))]
+    let requested = flat_trial.requested(flat_trial::TrialStep {
+        movement,
+        frame_time: time_res.delta_secs(),
+        now: time_res.elapsed_secs_f64(),
+        requested,
+        position: transform.translation,
+        ground_height: dynamic_state.ground_height,
+        suppressed: suppress,
+        pushed: info
+            .0
+            .external_velocity
+            .as_ref()
+            .is_some_and(|velocity| velocity.world_vec_to_vec3() != Vec3::ZERO),
+    });
+
+    common::latency_probe::mark(
+        "Requested",
+        frame.0,
+        0,
+        [requested.x, requested.y, -requested.z],
+    );
 
     if suppress || requested == Vec3::ZERO {
         // Whoever holds the physics suppression moves the avatar and reports its velocity.
@@ -724,6 +755,16 @@ pub(crate) fn apply_movement(
                 .or(Some(Vector3::world_vec_from_vec3(&Vec3::ZERO))),
             external_velocity: info.0.external_velocity,
         };
+        common::latency_probe::mark(
+            "Pose",
+            frame.0,
+            0,
+            [
+                transform.translation.x,
+                transform.translation.y,
+                -transform.translation.z,
+            ],
+        );
         return;
     };
 
@@ -809,6 +850,18 @@ pub(crate) fn apply_movement(
     let velocity = velocity.as_vec3();
 
     transform.translation = position.with_y(position.y.max(0.0));
+    common::latency_probe::mark(
+        "Applied",
+        frame.0,
+        0,
+        [
+            transform.translation.x,
+            transform.translation.y,
+            -transform.translation.z,
+        ],
+    );
+    #[cfg(all(target_arch = "wasm32", not(test)))]
+    flat_trial.position_after(transform.translation);
 
     // for now we hack in the old dynamic state values for animations
     dynamic_state.velocity = velocity;

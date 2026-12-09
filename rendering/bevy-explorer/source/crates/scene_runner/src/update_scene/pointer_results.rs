@@ -1799,6 +1799,9 @@ fn send_action_events(
     let mut events_and_consumers = Vec::default(); // (event type, button, option<consuming scene>)
 
     for down in input_mgr.iter_scene_just_down().map(IaToDcl::to_dcl) {
+        if down == InputAction::IaForward {
+            common::latency_probe::mark("ConsumedDown", frame.0, 0, [0.0; 3]);
+        }
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1880,6 +1883,9 @@ fn send_action_events(
     // resolved independently from the press so a PetUp-only entity doesn't
     // outbid a PetDown-only proximity candidate for the press itself.
     for up in input_mgr.iter_scene_just_up().map(IaToDcl::to_dcl) {
+        if up == InputAction::IaForward {
+            common::latency_probe::mark("ConsumedUp", frame.0, 0, [0.0; 3]);
+        }
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,

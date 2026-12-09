@@ -2064,6 +2064,14 @@ fn send_scene_updates(
     if let Some(mut traffic) = traffic {
         traffic.record_sent(&crdt);
     }
+    if updates.priority_scenes.get("movement_controller") == Some(&ent) {
+        common::latency_probe::mark(
+            "SceneSend",
+            engine_info.frame.0,
+            context.tick_number,
+            [0.0; 3],
+        );
+    }
     if let Err(e) = sender.send(RendererResponse::Ok(crdt, census, dt)) {
         error!(
             "failed to send updates to scene {ent:?} [{:?}]: {e:?}",
@@ -2189,6 +2197,14 @@ fn receive_scene_updates(
                             // can't un-break it; still fall through to free the job slot
                             debug!("[{scene_id:?}] discarding update for broken scene");
                         } else {
+                            if updates.priority_scenes.get("movement_controller") == Some(&root) {
+                                common::latency_probe::mark(
+                                    "SceneReply",
+                                    frame.0,
+                                    context.tick_number,
+                                    [0.0; 3],
+                                );
+                            }
                             context.tick_number = context.tick_number.wrapping_add(1);
                             if context
                                 .refreeze_at_tick
