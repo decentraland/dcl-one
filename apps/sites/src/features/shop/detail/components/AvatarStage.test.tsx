@@ -127,6 +127,37 @@ describe("failures", () => {
   });
 });
 
+describe("a stage hidden until it has drawn", () => {
+  const hidden = () => frame()!.hasAttribute("data-concealed");
+  const bare = () => render(<AvatarStage options={OUTFIT} hiddenUntilDrawn />);
+
+  test("keeps the preview invisible, with nothing over it, until it has drawn", () => {
+    primeRemoteFlags({ "dapps-unity-wearable-preview": false });
+    const { container } = bare();
+    expect(container.children).toHaveLength(1);
+    expect(hidden()).toBe(true);
+    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    expect(hidden()).toBe(false);
+  });
+
+  test("hides it again when Unity gives way to Babylon, until Babylon has drawn", () => {
+    bare();
+    expect(params().get("unity")).toBe("true");
+    expect(hidden()).toBe(true);
+    fromPreview({ type: "error", payload: { message: "unity failed" } });
+    expect(params().has("unity")).toBe(false);
+    expect(hidden()).toBe(true);
+    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    expect(hidden()).toBe(false);
+  });
+
+  test("a stage with a cover shows the preview at once, under the cover", () => {
+    stage();
+    expect(hidden()).toBe(false);
+    expect(cover()).not.toBeNull();
+  });
+});
+
 describe("coming back to options seen before", () => {
   test("drawn, then away to options that failed: back again it is covered until the new iframe draws", () => {
     primeRemoteFlags({ "dapps-unity-wearable-preview": false });

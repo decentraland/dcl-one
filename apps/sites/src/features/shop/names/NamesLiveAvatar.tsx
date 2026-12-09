@@ -2,8 +2,9 @@
 // box, with the hero's fixed camera so it stands where the snapshot does. Babylon only: Unity frames the avatar larger
 // (the crop would cut its head off) and costs ~18 MB on a first visit. It starts after the page's load event (or 10 s,
 // if it hasn't fired) and an idle callback, so it doesn't compete with the page's own loading, and not at all without
-// WebGL, with Data Saver on or on a 2G/3G connection: there the snapshot stays. Until the preview has drawn, and if it
-// fails, the snapshot is what shows.
+// WebGL, with Data Saver on or on a 2G/3G connection: those visits get the snapshot as soon as the page runs. The others
+// see an empty box until the preview has drawn, and the avatar fades in then: the still picture never shows first only
+// to be swapped for the live one. If the preview fails, the snapshot takes its place.
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AvatarStage } from "@dcl/one-ui/apps/shop/preview";
@@ -26,8 +27,9 @@ const NAMES_HERO_CAMERA = { disableAutoCenter: true, offsetY: 0.95, zoomScale: 0
 const SLOW_CONNECTIONS = new Set(["slow-2g", "2g", "3g"]);
 
 /**
- * Whether this visit keeps the snapshot: no WebGL, Data Saver on, or a slow connection. Read once, when the preview
- * would start. Browsers without `navigator.connection` (Safari, Firefox) are judged by WebGL alone.
+ * Whether this visit keeps the snapshot: no WebGL, Data Saver on, or a slow connection. Read once, on mount, so those
+ * visits don't wait for the preview's start to get their picture. Browsers without `navigator.connection` (Safari,
+ * Firefox) are judged by WebGL alone.
  */
 export function keepsSnapshot(): boolean {
   if (pickRenderer().reason === "no-webgl") return true;
@@ -37,9 +39,16 @@ export function keepsSnapshot(): boolean {
 }
 
 export default function NamesLiveAvatar({ account, snapshot }: { account: string; snapshot: ReactNode }) {
-  // Nothing until the page has loaded and gone idle: the server's HTML and the first render draw the snapshot alone.
+  // The server's HTML and the first render draw an empty box: the snapshot right after for a visit that keeps it, the
+  // preview only once the page has loaded and gone idle.
   const [device, setDevice] = useState<"lite" | "none" | null>(null);
-  useEffect(() => afterLoadIdle(() => setDevice(keepsSnapshot() ? "none" : "lite")), []);
+  useEffect(() => {
+    if (keepsSnapshot()) {
+      setDevice("none");
+      return;
+    }
+    return afterLoadIdle(() => setDevice("lite"));
+  }, []);
   const options = useMemo(
     () => ({
       urns: [],
@@ -51,5 +60,5 @@ export default function NamesLiveAvatar({ account, snapshot }: { account: string
     }),
     [account],
   );
-  return <AvatarStage device={device} unityFlag={false} bevyFlag={false} options={options} cover={snapshot} unavailable={snapshot} />;
+  return <AvatarStage device={device} unityFlag={false} bevyFlag={false} options={options} unavailable={snapshot} hiddenUntilDrawn />;
 }

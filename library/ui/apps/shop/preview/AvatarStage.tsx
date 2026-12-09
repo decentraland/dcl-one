@@ -24,6 +24,11 @@ export type AvatarStageProps = {
   cover?: ReactNode
   /** In the preview's place when it cannot draw: no WebGL, or Babylon failed. The cover when absent. */
   unavailable?: ReactNode
+  /**
+   * The preview stays invisible until it has drawn what it was last sent, then fades in: for a stage with no cover,
+   * which would otherwise show the preview's own loading.
+   */
+  hiddenUntilDrawn?: boolean
 }
 
 export function AvatarStage({
@@ -33,7 +38,8 @@ export function AvatarStage({
   options,
   unityMode = 'builder',
   cover = null,
-  unavailable
+  unavailable,
+  hiddenUntilDrawn = false
 }: AvatarStageProps) {
   const full = device === 'full'
   // A renderer failing sends the stage to the next one for the rest of its life.
@@ -71,6 +77,7 @@ export function AvatarStage({
           key={frame}
           options={{ ...options, ...rendererOptions(renderer, unityMode) }}
           loadTimeoutMs={renderer === 'babylon' ? undefined : UNITY_LOAD_TIMEOUT_MS}
+          concealed={hiddenUntilDrawn && !ready}
           onLoad={() => answer({ drawn: true })}
           // A fresh iframe has drawn nothing yet, even for the same items (Unity booting again).
           onReplaced={() => setVisit((v) => (v.scene === scene ? { ...v, drawn: false } : v))}
