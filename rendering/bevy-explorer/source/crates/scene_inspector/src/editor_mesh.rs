@@ -76,7 +76,7 @@ impl Plugin for EditorMeshPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<EditorMeshes>();
         app.add_preview_console_command::<EditorMeshCommand, _>(editor_mesh_cmd);
-        app.add_systems(Update, forget_despawned);
+        app.add_observer(forget_despawned);
     }
 }
 
@@ -101,6 +101,10 @@ struct Held {
 
 #[derive(Resource, Default)]
 struct EditorMeshes(HashMap<String, Held>);
+
+/// The root of an editor mesh, which its entry is forgotten with.
+#[derive(Component)]
+struct EditorMeshRoot;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshPart {
@@ -527,6 +531,7 @@ fn spawn_mesh(
     let root = commands
         .spawn((
             Name::new("editor mesh"),
+            EditorMeshRoot,
             transform,
             Visibility::default(),
             Pickable::IGNORE,
@@ -583,12 +588,12 @@ fn repeating_texture() -> GltfImageSettings {
     }
 }
 
-/// A mesh whose scene went (and took it along) is forgotten.
-fn forget_despawned(mut held: ResMut<EditorMeshes>, alive: Query<()>) {
-    if held.0.is_empty() {
-        return;
-    }
-    held.0.retain(|_, mesh| alive.contains(mesh.root));
+/// A mesh whose scene went (and took it along) is forgotten. Only a despawn says so: a root the
+/// command spawned this frame is not in the world until its commands apply, and forgetting it
+/// then left a mesh that no remove or clear could reach.
+fn forget_despawned(trigger: Trigger<OnRemove, EditorMeshRoot>, mut held: ResMut<EditorMeshes>) {
+    let root = trigger.target();
+    held.0.retain(|_, mesh| mesh.root != root);
 }
 
 #[cfg(test)]
@@ -623,6 +628,43 @@ mod tests {
             b.extend(i.to_le_bytes());
         }
         b
+    }
+
+    fn held(root: Entity) -> Held {
+        Held {
+            root,
+            vertices: 0,
+            meshes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_mesh_is_forgotten_only_once_its_root_is_despawned() {
+        let mut app = App::new();
+        app.init_resource::<EditorMeshes>();
+        app.add_observer(forget_despawned);
+        let world = app.world_mut();
+        let scene = world.spawn_empty().id();
+        let old = world.spawn((EditorMeshRoot, ChildOf(scene))).id();
+        let new = world.spawn((EditorMeshRoot, ChildOf(scene))).id();
+        let other = world.spawn((EditorMeshRoot, ChildOf(scene))).id();
+        // a root reserved by a command that has not applied yet
+        let pending = world.entities().reserve_entity();
+        let mut meshes = world.resource_mut::<EditorMeshes>();
+        meshes.0.insert("a".into(), held(new));
+        meshes.0.insert("b".into(), held(other));
+        meshes.0.insert("c".into(), held(pending));
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.resource::<EditorMeshes>().0.len(), 3);
+
+        // "a" was put again: its old root going leaves the new one held
+        world.entity_mut(old).despawn();
+        assert!(world.resource::<EditorMeshes>().0.contains_key("a"));
+
+        world.entity_mut(scene).despawn();
+        let meshes = &world.resource::<EditorMeshes>().0;
+        assert_eq!(meshes.keys().collect::<Vec<_>>(), vec!["c"]);
     }
 
     #[test]
