@@ -104,3 +104,12 @@
   padding-left: var(--dcl-space-16);
   border-left: 1px solid var(--dcl-border-strong);
 }
+/* Below the NavBar's 768px the balances show only in the menu drawer, where they wrap onto a second line rather than
+   push the drawer sideways on the narrowest phones. The bar never wraps them. */
+@media (max-width: 767px) {
+  .balances,
+  .mana {
+    flex-wrap: wrap;
+    row-gap: var(--dcl-space-8);
+  }
+}

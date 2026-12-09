@@ -7,41 +7,71 @@ beforeAll(page.open, 120_000);
 afterAll(page.close);
 
 const MENU = "header nav button[aria-haspopup=dialog]";
+const BALANCES = ["credits", "ethereum", "polygon"];
+
+type Box = { left: number; right: number; width: number; height: number } | null;
 
 async function at(width: number) {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
   await page.load();
-  await page.until(`document.querySelector('[data-testid=balances]')`);
-  return page.evaluate<{ scrollWidth: number; menuRight: number; barBalances: boolean }>(`(() => {
-    const menu = document.querySelector(${JSON.stringify(MENU)});
-    const balances = document.querySelector("[data-testid=balances]");
-    return {
-      scrollWidth: document.documentElement.scrollWidth,
-      menuRight: menu.getBoundingClientRect().right,
-      barBalances: balances.getClientRects().length > 0,
-    };
-  })()`);
+  await page.until("document.querySelector('[data-testid=balances]')");
+  await page.evaluate("document.fonts.ready.then(() => true)");
 }
 
+/** The visible box of each element `selector` matches, or null when it draws nothing. */
+function boxes(selector: string) {
+  return page.evaluate<Box[]>(`[...document.querySelectorAll(${JSON.stringify(selector)})].map((el) => {
+    const r = el.getBoundingClientRect();
+    return el.getClientRects().length && r.width > 0 && r.height > 0 && getComputedStyle(el).visibility === "visible"
+      ? { left: r.left, right: r.right, width: r.width, height: r.height }
+      : null;
+  })`);
+}
+
+const scrollWidth = () => page.evaluate<number>("document.documentElement.scrollWidth");
+
 describe.each([320, 360, 390, 430])("the signed-in Sites top bar at %ipx", (width) => {
-  it("fits the viewport, menu button included", async () => {
-    const bar = await at(width);
-    expect(bar.scrollWidth).toBe(width);
-    expect(bar.menuRight).toBeLessThanOrEqual(width);
+  it("does not scroll sideways and draws the whole menu button inside the viewport", async () => {
+    await at(width);
+    expect(await scrollWidth()).toBe(width);
+    const [menu] = await boxes(MENU);
+    expect(menu).not.toBeNull();
+    expect(menu!.left).toBeGreaterThanOrEqual(0);
+    expect(menu!.right).toBeLessThanOrEqual(width);
   }, 30_000);
 
-  it("lists the balances in the menu drawer instead of the bar", async () => {
-    expect((await at(width)).barBalances).toBe(false);
-    await page.evaluate(`document.querySelector(${JSON.stringify(MENU)}).click()`);
-    await page.until(`document.querySelector("[role=dialog] [data-testid=balances]")`);
-    expect(await page.evaluate<number>("document.documentElement.scrollWidth")).toBe(width);
+  it("leaves the balances out of the bar and lists all three, inside the drawer, once the menu opens", async () => {
+    await at(width);
+    expect((await boxes("header nav [data-balance]")).every((box) => box === null)).toBe(true);
+    await page.press(await page.center(MENU));
+    await page.until("document.querySelector('[role=dialog] [data-testid=balances]')");
+    await page.evaluate("Promise.all(document.getAnimations().map((a) => a.finished))");
+    const shown = await Promise.all(BALANCES.map((balance) => boxes(`[role=dialog] [data-balance=${balance}]`)));
+    for (const [box] of shown) {
+      expect(box).not.toBeNull();
+      expect(box!.left).toBeGreaterThanOrEqual(0);
+      expect(box!.right).toBeLessThanOrEqual(width);
+    }
+    // The drawer scrolls on its own: an overflow inside it would not show in the document's width.
+    const drawer = await page.evaluate<{ scrollWidth: number; clientWidth: number }>(`(() => {
+      let el = document.querySelector("[role=dialog] [data-testid=balances]");
+      while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
+      return { scrollWidth: el.scrollWidth, clientWidth: el.clientWidth };
+    })()`);
+    expect(drawer.scrollWidth).toBe(drawer.clientWidth);
+    expect(await scrollWidth()).toBe(width);
   }, 30_000);
 });
 
-describe.each([768, 1440])("the signed-in Sites top bar at %ipx", (width) => {
-  it("shows the balances in the bar and fits the viewport", async () => {
-    const bar = await at(width);
-    expect(bar.barBalances).toBe(true);
-    expect(bar.scrollWidth).toBe(width);
+describe.each([768, 1024, 1440])("the signed-in Sites top bar at %ipx", (width) => {
+  it("shows all three balances in the bar on one line without scrolling sideways", async () => {
+    await at(width);
+    const shown = await Promise.all(BALANCES.map((balance) => boxes(`header nav [data-balance=${balance}]`)));
+    expect(shown.map(([box]) => box !== null)).toEqual([true, true, true]);
+    const tops = await page.evaluate<number[]>(
+      `[...document.querySelectorAll("header nav [data-balance]")].map((el) => Math.round(el.getBoundingClientRect().top))`,
+    );
+    expect(new Set(tops).size).toBe(1);
+    expect(await scrollWidth()).toBe(width);
   }, 30_000);
 });
