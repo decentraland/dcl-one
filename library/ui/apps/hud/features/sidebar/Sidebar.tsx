@@ -1,9 +1,10 @@
 // The HUD's navigation column: loose 42px circles down the left edge, as unity-explorer's sidebar.
 // The top group holds the "..." handle, Me, Backpack, Map, Discover, Shop, System, the
-// notifications bell and, where this build offers the scene editor, Create; the bottom group holds the world tools (scene permissions, portable
-// experiences), Volume, Emotes, Friends, Camera, Nearby Voice and Chat. Me, Discover, System, Volume
-// and Camera each open a panel beside the column, one at a time; Map shows and hides the minimap
-// (whose footer holds the skybox time), and Backpack and Shop open their pages.
+// notifications bell and, where this build offers the scene editor, Create; the bottom group holds
+// the world tools (scene permissions, portable experiences), Volume, Emotes, Friends, Camera, Nearby
+// Voice and Chat. Me, Discover, System, Volume and Camera each open a panel beside the column, one
+// at a time; Map shows and hides the minimap (whose footer holds the skybox time), and Backpack,
+// Shop and Create open their pages.
 
 import { MaskIcon, MenuList, MenuPanel, MenuRow, Panel, Switch } from '@dcl/one-ui'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
@@ -25,7 +26,7 @@ import { useAutoHide } from './useAutoHide'
 import { useRailPopover } from './useRailPopover'
 import { hudInsetRef } from '../../lib/hudInset'
 import styles from './Sidebar.module.css'
-import { boltArt, createArt, createOnArt } from './railIcons'
+import { boltArt, createArt } from './railIcons'
 import { MePanel } from './panels/MePanel'
 import { inviteLink } from './inviteLink'
 import { MapPanel } from './panels/MapPanel'
@@ -178,6 +179,11 @@ export function Sidebar({
     setPanel(null)
     session.shop.toggle()
   }
+  // The Create page opens over everything too.
+  const openCreate = (): void => {
+    setPanel(null)
+    session.create.toggle()
+  }
   // The minimap gives its place to a panel that opens over it, and to the notifications.
   const mapVisible = mapShown && !(panel != null && OVER_MAP.has(panel.id)) && !session.notifications.open
   const toggleMap = (): void => {
@@ -301,11 +307,9 @@ export function Sidebar({
           {EDITOR_BUILD && create && (
             <IconButton
               icon="create"
-              art={glyph(session.create.open ? createOnArt : createArt)}
+              art={glyph(createArt)}
               label="Create"
-              active={session.create.open}
-              quiet={session.create.open}
-              onClick={session.create.toggle}
+              onClick={openCreate}
             />
           )}
         </div>

@@ -13077,7 +13077,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
-      "sha256": "3d9333c0961f4d4750158733e6b2a37492c0f2d45489b4eb04443ef2925d5509"
+      "sha256": "8d660724263a3525a1a9fdaae797e4cfaaae5ac38dac811beeccf9dc979569a6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
@@ -17101,7 +17101,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "a59968bd281bcf6b02354d9d3a8e1d830b9cd42643548deb35999c3f20536c25"
+      "sha256": "689b65563b37366a9279c9a4ce76995ec9a07cb2d6fa0cc79f2ab4f66410e057"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -17141,7 +17141,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/railIcons.ts",
-      "sha256": "71a1ba11b78d1ea6e80c46f47a63ac90bf1f4ee0ef15f750c240c247e479290f"
+      "sha256": "59c31c62666c3c0833c398a395e3c1e39df1328c8aa81984ae38f40497c22db7"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/useAutoHide.ts",

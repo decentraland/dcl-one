@@ -174,7 +174,6 @@ describe('editor host', () => {
     expect(navigate).toHaveBeenCalledWith('create')
   })
 
-
   it('loads nothing until the Create page opens; mounts the home in its body, and keeps the engine to preview realms', async () => {
     const synced = vi.fn()
     w.set_url_params = synced

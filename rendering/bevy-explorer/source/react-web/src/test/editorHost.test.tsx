@@ -175,7 +175,6 @@ describe('editor host', () => {
     expect(navigate).toHaveBeenCalledWith('create')
   })
 
-
   it('loads nothing until the Create page opens; mounts the home in its body, and keeps the engine to preview realms', async () => {
     expectConsoleOutput('error', [['[create] the editor home failed', new Error('the editor package failed to load')]])
     const synced = vi.fn()

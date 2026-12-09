@@ -1,6 +1,6 @@
 // The navigation glyphs the design and the shared icon set both lack, drawn here as 32x32 SVGs
 // and handed to IconButton as `art` (data URIs): the portable-experiences bolt, and Create (the
-// System row's cube and plus, drawn in the rail's outline style, its top face filled while open).
+// System row's cube and plus, drawn in the rail's outline style).
 
 const svg = (body: string): string =>
   `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">${body}</svg>`)}`
@@ -15,13 +15,8 @@ const CUBE = 'M14 8.6 23 13.6v10l-9 5-9-5v-10Z'
 const CUBE_EDGES = 'M5 13.6 14 18.6l9-5M14 18.6v10'
 const PLUS = 'M25.6 2.8v7.4M21.9 6.5h7.4'
 
-const createGlyph = (open: boolean): string =>
-  svg(
-    (open ? `<path d="M14 8.6 23 13.6 14 18.6 5 13.6Z" fill="#FF7439"/>` : '') +
-      `<path d="${CUBE}" stroke="${INK}" stroke-width="1.8" stroke-linejoin="round"/>` +
-      `<path d="${CUBE_EDGES}" stroke="${INK}" stroke-width="1.8" stroke-linejoin="round"/>` +
-      `<path d="${PLUS}" stroke="${INK}" stroke-width="1.8" stroke-linecap="round"/>`
-  )
-
-export const createArt = createGlyph(false)
-export const createOnArt = createGlyph(true)
+export const createArt = svg(
+  `<path d="${CUBE}" stroke="${INK}" stroke-width="2" stroke-linejoin="round"/>` +
+    `<path d="${CUBE_EDGES}" stroke="${INK}" stroke-width="2" stroke-linejoin="round"/>` +
+    `<path d="${PLUS}" stroke="${INK}" stroke-width="2" stroke-linecap="round"/>`
+)
