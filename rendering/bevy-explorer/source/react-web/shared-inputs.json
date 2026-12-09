@@ -13077,7 +13077,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
-      "sha256": "60a08e159e35d58ebc1db87a165006b54845c66cda0cb85667c9bf8dfcec8561"
+      "sha256": "3d9333c0961f4d4750158733e6b2a37492c0f2d45489b4eb04443ef2925d5509"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
@@ -17101,7 +17101,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "5e1214df0d428cbb61a41e5070174785fbb7ca979a3a2d5aa8af4a3f09247593"
+      "sha256": "a59968bd281bcf6b02354d9d3a8e1d830b9cd42643548deb35999c3f20536c25"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -17137,11 +17137,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "sha256": "8ab4bd5761cdd34e033d69fa5f6fa58a6b12568d5bbea128a45f16a4b32114cc"
+      "sha256": "774a586d6dc677da4e55651799b5338dbc60fd0c32a1093250f190f233f9727e"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/railIcons.ts",
-      "sha256": "14b6c93ec187476d7392570b9d92d654261c55c0275eed254e5a8918616ac4e8"
+      "sha256": "71a1ba11b78d1ea6e80c46f47a63ac90bf1f4ee0ef15f750c240c247e479290f"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/useAutoHide.ts",
@@ -18013,7 +18013,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/systemPanel.test.tsx",
-      "sha256": "0eb88901c247cabc269f8c1f3dfaafd9f335578d74db0c29a3ff8a1519de1243"
+      "sha256": "23a7ddd4ba64d7e6a3af8f52340d36adab34388af72d3b8e32191471dc1e249b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
@@ -49046,21 +49046,6 @@
     {
       "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
       "to": "library/ui/apps/hud/assets/sidebar-rail/system-support.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
       "kind": "test:runtime"
     },
     {
