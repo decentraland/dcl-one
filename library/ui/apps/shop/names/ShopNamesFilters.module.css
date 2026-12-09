@@ -11,11 +11,12 @@
     font-family: 'Inter', sans-serif;
   }
 
+  /* More filters: the On Sale row right under the last divider's space/8. */
   .section {
     display: flex;
     flex-direction: column;
     gap: var(--dcl-space-8);
-    padding: var(--dcl-space-8) 0;
+    padding: 0 0 var(--dcl-space-8);
   }
 
   .collapsed {
@@ -111,10 +112,11 @@
     outline-offset: -2px;
   }
 
+  /* Each divider ends its section: space/8 under it, then the next section's own space/8. */
   .divider {
     width: 100%;
     height: 1px;
-    margin: 0;
+    margin: 0 0 var(--dcl-space-8);
     border: 0;
     background: var(--dcl-transparencies-white-20);
   }
@@ -143,11 +145,6 @@
 
 
 
-
-  /* The range is in Ethereum MANA: its mark in Decentraland's red, as the cards' prices draw it. */
-  .mana {
-    color: var(--dcl-brand-ruby);
-  }
 
   /* switch, size sm: a 28x18 track of White 10 (action/primary when on) and a 14px Snow knob. */
   .switch {

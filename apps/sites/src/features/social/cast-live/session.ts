@@ -29,6 +29,11 @@ export type CastSession = {
   startAudio: () => Promise<void>;
   /** True once the room is gone: the server closed it, removed us, or reconnection gave up. */
   disconnected: () => boolean;
+  /** True when the room ended this participant on purpose (see `joinCast`): joining again with
+   * the same link would fail or be undone. */
+  removed: () => boolean;
+  /** True while the room is getting its connection back: nothing published arrives meanwhile. */
+  reconnecting: () => boolean;
   disconnect: () => Promise<void>;
 };
 
@@ -65,15 +70,28 @@ function watchedEvents(RoomEvent: typeof RoomEventEnum): RoomEventEnum[] {
   ];
 }
 
-/** Wraps a connected room. Exported for tests, which pass a stand-in room. */
-export function sessionOf(room: Room, RoomEvent: typeof RoomEventEnum): CastSession {
+/** Wraps a connected room. `removals` are the disconnect reasons that mean the room ended this
+ * participant on purpose. Exported for tests, which pass a stand-in room. */
+export function sessionOf(
+  room: Room,
+  RoomEvent: typeof RoomEventEnum,
+  removals: ReadonlySet<unknown> = new Set(),
+): CastSession {
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach((l) => l());
   let closed = false;
+  let removed = false;
+  let reconnecting = false;
   for (const ev of watchedEvents(RoomEvent)) room.on(ev, notify);
-  // The flag is set before anyone is told, so a listener reads `disconnected() === true`.
-  room.on(RoomEvent.Disconnected, () => {
+  // The flags are set before anyone is told, so a listener reads `disconnected() === true`.
+  room.on(RoomEvent.Disconnected, (reason?: unknown) => {
     closed = true;
+    reconnecting = false;
+    removed = removals.has(reason);
+    notify();
+  });
+  room.on(RoomEvent.ConnectionStateChanged, (state: string) => {
+    reconnecting = state === "reconnecting" || state === "signalReconnecting";
     notify();
   });
 
@@ -130,6 +148,8 @@ export function sessionOf(room: Room, RoomEvent: typeof RoomEventEnum): CastSess
       notify();
     },
     disconnected: () => closed,
+    removed: () => removed,
+    reconnecting: () => reconnecting,
     disconnect: async () => {
       if (!closed) await room.disconnect();
       closed = true;
@@ -145,9 +165,15 @@ export async function joinCast(
   credentials: CastCredentials,
   opts: { publish?: Publish; signal?: AbortSignal } = {},
 ): Promise<CastSession> {
-  const { Room, RoomEvent } = await import("livekit-client");
+  const { Room, RoomEvent, DisconnectReason } = await import("livekit-client");
   const room: Room = new Room({ adaptiveStream: true, dynacast: true });
-  const session = sessionOf(room, RoomEvent);
+  // The Cast was closed or its link replaced, or this identity joined from elsewhere.
+  const removals = new Set<unknown>([
+    DisconnectReason.PARTICIPANT_REMOVED,
+    DisconnectReason.ROOM_DELETED,
+    DisconnectReason.DUPLICATE_IDENTITY,
+  ]);
+  const session = sessionOf(room, RoomEvent, removals);
   await room.connect(credentials.url, credentials.token);
   if (opts.signal?.aborted) {
     await session.disconnect();

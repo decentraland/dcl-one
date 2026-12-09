@@ -59,6 +59,11 @@ CREATE TABLE shop.account_listing_state (
     -- An operator's rollback: the job does not serve the rows again until an
     -- operator activates an epoch.
     held boolean NOT NULL DEFAULT false,
+    -- The shape of the built epoch's token rows: written by the transaction
+    -- that finishes a build, and by a reshape's finish once no row of an
+    -- older shape remains (account_listing_reshape_finish). A reader of a
+    -- newer shape reads live meanwhile.
+    rows_version integer,
     CHECK (NOT built OR capturing),
     CHECK (NOT serving OR built)
 );
@@ -110,7 +115,7 @@ CREATE TABLE shop.account_listing_network (
 INSERT INTO shop.account_listing_network (network) VALUES ('ethereum'), ('matic');
 
 -- The token keys a run still owes: scope `build` for a build, the network's
--- name for a pass. Filled once per run (account_listing_enumerate), consumed
+-- name for a pass, `reshape` for a reshape. Filled once per run (account_listing_enumerate), consumed
 -- in key order by its pages.
 CREATE TABLE shop.account_listing_todo (
     scope text COLLATE "C" NOT NULL,
@@ -173,6 +178,11 @@ CREATE TABLE shop.account_listing_token (
     -- contract (an address's bytes order as its hex).
     kind_code smallint GENERATED ALWAYS AS (CASE kind WHEN 'collection' THEN 0 WHEN 'land' THEN 1 ELSE 2 END) STORED,
     contract_key bytea GENERATED ALWAYS AS (shop.account_listing_address(contract)) STORED,
+    -- The price and creation time (seconds, as shop.nft_order's) of the
+    -- order `legacy_expires_ms` is the expiry of
+    -- (account_listing_token_legacy_order): rows_version 1.
+    legacy_price numeric(78,0),
+    legacy_created_at bigint,
     PRIMARY KEY (seller, network, contract, token_id, kind)
 );
 -- The page walk and the total walk: the seller's owned rows in page order,
@@ -854,6 +864,27 @@ BEGIN
 END
 $$;
 
+-- The legacy order's price and creation time, from the order the refresh
+-- read for `legacy_expires_ms`: the same row of shop.nft_order on the same
+-- snapshot (STABLE), so a row is priced exactly when it has a legacy order.
+-- Only the refresh writes `legacy_expires_ms`, and it sets it on every row it
+-- writes, so every refreshed row is priced; rows older than the trigger are
+-- priced by the reshape pass (`account_listing::ensure`).
+CREATE FUNCTION shop.account_listing_token_legacy_order() RETURNS trigger LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    SELECT o.price, o.created_at INTO NEW.legacy_price, NEW.legacy_created_at
+    FROM shop.nft_order o
+    WHERE NEW.legacy_expires_ms IS NOT NULL
+      AND (o.network, o.contract_address, o.token_id) = (NEW.network, NEW.contract, NEW.token_id)
+      AND o.status = 'open' AND o.expires_at = NEW.legacy_expires_ms
+      AND shop.account_listing_address(o.seller) = NEW.seller;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER account_listing_token_legacy_order
+BEFORE INSERT OR UPDATE OF legacy_expires_ms ON shop.account_listing_token
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_token_legacy_order();
+
 -- Raise the bounds of the rows the trades' offers sit on (never lowers).
 CREATE FUNCTION shop.account_listing_raise(p_trades uuid[]) RETURNS void LANGUAGE sql AS $$
     UPDATE shop.account_listing_token t SET
@@ -1463,6 +1494,69 @@ BEGIN
     WHERE n.network = p_net AND n.pass = p_pass AND n.dirty = p_dirty
       AND EXISTS (SELECT FROM shop.account_listing_state s WHERE s.singleton AND s.capturing)
       AND NOT EXISTS (SELECT FROM shop.account_listing_todo t WHERE t.scope = p_net);
+    RETURN FOUND;
+END
+$$;
+
+-- The reshape: the build job's run over the rows of an older shape (a legacy
+-- order without its price: written before account_listing_token_legacy_order
+-- existed), in pages under the writers' identities like a pass, after a
+-- settle. Its finish records the built epoch's `rows_version`. The token row
+-- trigger prices every row written since, so the set only shrinks.
+
+-- Refuse a superseded reshape (another build start since, or capture
+-- stopped). The state row stays share-locked until commit: a build start
+-- waits for this page.
+CREATE FUNCTION shop.account_listing_reshape_current(p_epoch bigint) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM FROM shop.account_listing_state
+    WHERE singleton AND epoch = p_epoch AND built AND capturing FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'superseded Account listing reshape' USING ERRCODE = '40001';
+    END IF;
+END
+$$;
+
+-- A reshape's list, after its settle: the token keys of every row of an
+-- older shape. Returns the keys.
+CREATE FUNCTION shop.account_listing_reshape_enumerate(p_epoch bigint) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE
+    n bigint;
+BEGIN
+    PERFORM shop.account_listing_reshape_current(p_epoch);
+    DELETE FROM shop.account_listing_todo t WHERE t.scope = 'reshape';
+    INSERT INTO shop.account_listing_todo (scope, key)
+    SELECT DISTINCT 'reshape', shop.account_listing_key(t.network, t.contract, t.token_id)
+    FROM shop.account_listing_token t WHERE t.legacy_expires_ms IS NOT NULL AND t.legacy_price IS NULL;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END
+$$;
+
+-- One reshape page. Returns the keys it took: 0 once the list is empty.
+CREATE FUNCTION shop.account_listing_reshape_page(p_epoch bigint, p_n integer)
+RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+    keys text[];
+BEGIN
+    PERFORM shop.account_listing_reshape_current(p_epoch);
+    keys := shop.account_listing_take_todo('reshape', p_n);
+    PERFORM shop.account_listing_capture_page(keys);
+    RETURN coalesce(cardinality(keys), 0);
+END
+$$;
+
+-- Finish a reshape: record `p_version` for the built epoch, only while it is
+-- still the built one, its list is empty and no row of an older shape is left
+-- on this statement's snapshot. Otherwise the next reshape starts over.
+CREATE FUNCTION shop.account_listing_reshape_finish(p_epoch bigint, p_version integer)
+RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE shop.account_listing_state SET rows_version = p_version
+    WHERE singleton AND epoch = p_epoch AND built AND capturing
+      AND NOT EXISTS (SELECT FROM shop.account_listing_todo t WHERE t.scope = 'reshape')
+      AND NOT EXISTS (SELECT FROM shop.account_listing_token t
+                      WHERE t.legacy_expires_ms IS NOT NULL AND t.legacy_price IS NULL);
     RETURN FOUND;
 END
 $$;
