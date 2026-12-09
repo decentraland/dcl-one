@@ -357,11 +357,16 @@ export type ShopDiscountBadgeProps = {
   /** `sm` (18px, a card's) or `lg` (32px, an item panel's). */
   size?: 'sm' | 'lg'
   className?: string
+  testId?: string
 }
 
-export function ShopDiscountBadge({ label, size = 'sm', className }: ShopDiscountBadgeProps) {
+export function ShopDiscountBadge({ label, size = 'sm', className, testId }: ShopDiscountBadgeProps) {
   return (
-    <span className={className ? `${styles.discountBadge} ${className}` : styles.discountBadge} data-size={size}>
+    <span
+      className={className ? `${styles.discountBadge} ${className}` : styles.discountBadge}
+      data-size={size}
+      data-testid={testId}
+    >
       <span className={styles.discountFlame} aria-hidden="true">
         🔥
       </span>

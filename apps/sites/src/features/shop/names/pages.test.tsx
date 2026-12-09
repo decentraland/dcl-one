@@ -1249,6 +1249,48 @@ describe("NAMEs being resold", () => {
     });
   });
 
+  describe("when every NAME on resale fills more than a page", () => {
+    const NACHO = nameResult("Nacho", { price: (5n * MANA).toString(), tokenId: "1" });
+    const showMany = async (handle: (url: URL) => { status?: number; body: unknown } | Promise<{ status?: number; body: unknown }>) => {
+      const client = stubClient({ "GET /shop-api/v1/nfts": (_req, url) => handle(url) });
+      render(
+        <ShopHarness session="web3" path="/shop/names?section=resale" route="/shop/names">
+          <NamesHub client={client} />
+        </ShopHarness>,
+      );
+      await screen.findByRole("link", { name: "Nacho.dcl.eth, 5 MANA" });
+      expect(screen.getByRole("navigation", { name: "NAMEs pages" })).toBeInTheDocument();
+      return userEvent.setup();
+    };
+
+    it("draws no pager while a new search loads, since that search's count can be smaller", async () => {
+      const held: ((a: { body: unknown }) => void)[] = [];
+      const user = await showMany((url) =>
+        url.searchParams.get("search") ? new Promise((resolve) => held.push(resolve)) : { body: { data: [NACHO], total: 30 } },
+      );
+      await user.type(screen.getByRole("textbox", { name: "Search NAMEs" }), "0123{Enter}");
+      await waitFor(() => expect(screen.getAllByTestId("skeleton-card")).toHaveLength(1));
+      expect(screen.queryByRole("navigation", { name: "NAMEs pages" })).toBeNull();
+      await waitFor(() => expect(held.length).toBeGreaterThan(0));
+      await act(async () => held.shift()!({ body: { data: [nameResult("0123", { price: (7n * MANA).toString(), tokenId: "3" })], total: 1 } }));
+      expect(await screen.findByRole("link", { name: "0123.dcl.eth, 7 MANA" })).toBeInTheDocument();
+    });
+
+    it("draws no pager under the error when the search whose NAMEs are kept fails to load again", async () => {
+      let everyName = 0;
+      const user = await showMany((url) => {
+        if (url.searchParams.get("search")) return new Promise(() => undefined);
+        everyName += 1;
+        return everyName === 1 ? { body: { data: [NACHO], total: 30 } } : { status: 500, body: { error: "Internal Server Error" } };
+      });
+      await user.type(screen.getByRole("textbox", { name: "Search NAMEs" }), "0123{Enter}");
+      // Back to every NAME before "0123" answers: its NAMEs are still the kept ones, and reading them again fails.
+      await user.click(await screen.findByRole("button", { name: "Remove “0123” filter" }));
+      expect(await screen.findByText("The NAMEs on resale could not be loaded.")).toBeInTheDocument();
+      expect(screen.queryByRole("navigation", { name: "NAMEs pages" })).toBeNull();
+    });
+  });
+
   it("keeps the pager, and the focus on the page pressed, while the next page loads", async () => {
     const PAGE_TWO = nameResult("Zeta", { price: (8n * MANA).toString(), tokenId: "9" });
     const held: ((a: { body: unknown }) => void)[] = [];

@@ -9,7 +9,7 @@ import { MaskIcon } from '../../../components/MaskIcon/MaskIcon'
 import type { ShopCardLinkProps } from '../../../components/ShopCard/ShopCard'
 import { Switch } from '../../../components/Switch/Switch'
 import { ShopFilterSection } from '../ShopCategoryFilter'
-import { ShopPriceRange } from '../ShopPriceRange'
+import { PriceRange as SharedPriceRange } from '../../../components/PriceRange/PriceRange'
 import chevronIcon from '../assets/names/web/filter-down-chevron.svg'
 import wearablesIcon from '../assets/names/web/filter-wearables.svg'
 import emotesIcon from '../assets/names/web/filter-emotes.svg'
@@ -200,7 +200,7 @@ function PriceRange({
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) apply()
       }}
     >
-      <ShopPriceRange
+      <SharedPriceRange
         min={{
           label: 'Min',
           'aria-label': 'Minimum price in MANA',
@@ -217,7 +217,7 @@ function PriceRange({
         to="to"
         inputType="text"
         inputMode="decimal"
-        invalid={!!problem}
+        error={problem ?? undefined}
         slider={{
           low: namePricePosition(low),
           high: namePricePosition(high),
@@ -240,11 +240,6 @@ function PriceRange({
       />
       {/* Enter submits the form; the button stays out of sight and out of the tab order. */}
       <button type="submit" hidden />
-      {problem ? (
-        <p className={styles.problem} role="alert">
-          {problem}
-        </p>
-      ) : null}
     </form>
   )
 }
