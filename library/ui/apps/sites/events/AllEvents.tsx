@@ -1,4 +1,12 @@
-import { useId, useRef, type CSSProperties, type MouseEvent, type Ref } from 'react'
+import {
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type ReactNode,
+  type Ref
+} from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import { Tabs } from '../../../components/Tabs/Tabs'
 import { TabsBar } from '../../../components/TabsBar/TabsBar'
@@ -26,6 +34,9 @@ type AllEventsDay = {
 
 type AllEventsTab = 'all' | 'my'
 
+/** Which way the last arrow paged, so the new days slide in from that side. */
+type PageDirection = 'previous' | 'next'
+
 type AllEventsProps = {
   sectionRef?: Ref<HTMLElement>
   /** The section's id, so the page can scroll to it. */
@@ -49,6 +60,8 @@ type AllEventsProps = {
   mine?: MyEventsProps
   status?: 'ready' | 'loading' | 'unavailable'
   onRetry?: () => void
+  /** Filters beside the title or the views, such as the date range the host owns. */
+  controls?: ReactNode
 }
 
 const VIEWS = [
@@ -124,11 +137,13 @@ function AllEvents({
   status = 'ready',
   onRetry,
   id,
-  sectionRef
+  sectionRef,
+  controls
 }: AllEventsProps) {
   const { text } = useEventsCopy()
   const titleId = useId()
   const panelId = useId()
+  const [direction, setDirection] = useState<PageDirection>()
   const list = days.flatMap((day) => day.cards)
   // An arrow is disabled at its end of the days; if it had the keyboard focus, the focus moves to the other one.
   const previousArrow = useRef<HTMLButtonElement>(null)
@@ -147,13 +162,16 @@ function AllEvents({
       aria-labelledby={views ? undefined : titleId}
       aria-label={views ? text('All Events') : undefined}
     >
-      {views ? (
-        <Views {...views} panelId={panelId} />
-      ) : (
-        <h2 id={titleId} className={styles.title}>
-          {text('All Events')}
-        </h2>
-      )}
+      <div className={styles.header}>
+        {views ? (
+          <Views {...views} panelId={panelId} />
+        ) : (
+          <h2 id={titleId} className={styles.title}>
+            {text('All Events')}
+          </h2>
+        )}
+        {controls ? <div className={styles.controls}>{controls}</div> : null}
+      </div>
       {views?.active === 'my' && mine ? (
         <div {...panel} aria-label={text('My Events')}>
           <MyEvents {...mine} />
@@ -175,12 +193,13 @@ function AllEvents({
               onClick={(event) => {
                 // A click from the keyboard has no pointer presses: `detail` is 0.
                 noteArrowFocus(event.detail === 0)
+                setDirection('previous')
                 onPrevious()
               }}
             >
               <GeneralLeftArrow className={styles.dateIcon} size={20} aria-hidden="true" />
             </Button>
-            <ol className={styles.dateLabels}>
+            <ol className={styles.dateLabels} data-direction={direction}>
               {days.map((day) => (
                 <li
                   key={day.key}
@@ -201,6 +220,7 @@ function AllEvents({
               disabled={!canGoForward}
               onClick={(event) => {
                 noteArrowFocus(event.detail === 0)
+                setDirection('next')
                 onNext()
               }}
             >
@@ -224,6 +244,7 @@ function AllEvents({
             list.length ? (
               <ul
                 className={styles.list}
+                data-direction={direction}
                 aria-label={
                   days[0] ? text('Events for {day}', { day: days[0].fullLabel }) : undefined
                 }
@@ -238,7 +259,11 @@ function AllEvents({
               <p className={styles.message}>{text('No events this day.')}</p>
             )
           ) : (
-            <div className={styles.columns} style={{ '--columns': days.length } as CSSProperties}>
+            <div
+              className={styles.columns}
+              data-direction={direction}
+              style={{ '--columns': days.length } as CSSProperties}
+            >
               {days.map((day) => (
                 <DayColumn key={day.key} day={day} />
               ))}
