@@ -41,7 +41,9 @@ describe("the Shop overview", () => {
   it("loading: the rails hold skeleton cards", async () => {
     overview("loading");
     await settle();
-    expect(screen.getByTestId("hero-title")).toHaveTextContent("A New Way to Shop");
+    // Until the campaign answers, the hero holds its box empty: neither the Shop's hero nor a campaign's is drawn yet.
+    expect(screen.getByTestId("hero-pending")).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByTestId("hero-title")).toBeNull();
     expect(within(screen.getByRole("region", { name: "New Creations" })).getAllByTestId("skeleton-card").length).toBeGreaterThan(0);
     expect(within(screen.getByTestId("trending-rail")).getAllByTestId("skeleton-card").length).toBeGreaterThan(0);
   });

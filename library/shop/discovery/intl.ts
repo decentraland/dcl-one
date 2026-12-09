@@ -214,6 +214,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "freshness.retry": "Try again",
 
   "event.loading": "Loading the event…",
+  "event.loadError": "The event could not be loaded.",
   "event.unavailable": "The event's collections could not be loaded.",
 
   "itemDetail.genderMale": "Male",
@@ -305,6 +306,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "itemDetail.switchAccount": "Switch account",
   "itemDetail.preview": "Preview",
   "itemDetail.previewLoading": "Loading preview",
+  "itemDetail.preview3dLoading": "Loading 3D preview…",
   "itemDetail.previewUnavailable": "Preview unavailable for this item",
   "itemDetail.previewHint": "Drag to rotate · shown on a base avatar",
   "itemDetail.showPreview": "Show 3D preview",

@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+import "../test-setup";
+
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { TRANSAK_FOLLOW_MS } from "@shop/checkout/lib/transak";
+
+import {
+  PENDING_MANA_ORDER_PREFIX,
+  clearPendingManaOrder,
+  isPendingManaOrderLive,
+  parsePendingManaOrder,
+  pendingManaOrderKey,
+  readPendingManaOrder,
+  usePendingManaOrder,
+  writePendingManaOrder,
+  type PendingManaOrder,
+} from "./pendingManaOrder";
+
+const CHECKSUMMED = "0x4E9c4a2502FDF71e93ed8eD6ca9DDBd891d6F295";
+const LOWER = CHECKSUMMED.toLowerCase();
+
+const record = (over: Partial<PendingManaOrder> = {}): PendingManaOrder => ({
+  orderId: "o-1",
+  network: "ethereum",
+  startedAt: Date.now() - 1_000,
+  hint: null,
+  ...over,
+});
+
+afterEach(() => {
+  localStorage.clear();
+});
+
+describe("the pending MANA order record", () => {
+  it("round-trips, keyed by the wallet in lowercase, so either entry's spelling of the address reads it", () => {
+    writePendingManaOrder(CHECKSUMMED, record({ hint: "failed" }));
+    expect(localStorage.getItem(`${PENDING_MANA_ORDER_PREFIX}${LOWER}`)).not.toBeNull();
+    expect(readPendingManaOrder(LOWER)).toEqual(record({ hint: "failed", startedAt: readPendingManaOrder(LOWER)!.startedAt }));
+    expect(readPendingManaOrder(CHECKSUMMED)?.hint).toBe("failed");
+  });
+
+  it("reads nothing that isn't a well-formed record", () => {
+    const now = Date.now();
+    const raw = (value: Record<string, unknown>) => JSON.stringify({ v: 1, orderId: "o-1", network: "polygon", startedAt: now - 1, hint: null, ...value });
+    expect(parsePendingManaOrder(raw({}), now)).not.toBeNull();
+    for (const hint of ["failed", "cancelled", "closed"]) expect(parsePendingManaOrder(raw({ hint }), now)?.hint).toBe(hint);
+    for (const bad of [
+      raw({ v: 2 }),
+      raw({ orderId: "not an id!" }),
+      raw({ orderId: 7 }),
+      raw({ network: "base" }),
+      raw({ startedAt: "yesterday" }),
+      raw({ startedAt: Number.NaN }),
+      raw({ startedAt: now + 60_000 }),
+      raw({ hint: "maybe" }),
+      raw({ hint: undefined }),
+      "{not json",
+      "null",
+      "",
+    ]) {
+      expect(parsePendingManaOrder(bad, now)).toBeNull();
+    }
+  });
+
+  it("knows when a record's follow window has passed", () => {
+    const now = Date.now();
+    expect(isPendingManaOrderLive(record({ startedAt: now - TRANSAK_FOLLOW_MS + 1 }), now)).toBe(true);
+    expect(isPendingManaOrderLive(record({ startedAt: now - TRANSAK_FOLLOW_MS }), now)).toBe(false);
+  });
+
+  it("removes a record only while it is still the named order's", () => {
+    writePendingManaOrder(LOWER, record({ orderId: "o-2" }));
+    clearPendingManaOrder(LOWER, "o-1");
+    expect(readPendingManaOrder(LOWER)?.orderId).toBe("o-2");
+    clearPendingManaOrder(CHECKSUMMED, "o-2");
+    expect(readPendingManaOrder(LOWER)).toBeNull();
+  });
+
+  it("sweeps other wallets' records whose window passed when it writes, and keeps their live ones", () => {
+    const now = Date.now();
+    localStorage.setItem(pendingManaOrderKey("0xaaa"), JSON.stringify({ v: 1, ...record({ startedAt: now - TRANSAK_FOLLOW_MS - 1 }) }));
+    localStorage.setItem(pendingManaOrderKey("0xbbb"), JSON.stringify({ v: 1, ...record() }));
+    localStorage.setItem(pendingManaOrderKey("0xccc"), "{broken");
+    localStorage.setItem("unrelated", "kept");
+    writePendingManaOrder(LOWER, record());
+    expect(localStorage.getItem(pendingManaOrderKey("0xaaa"))).toBeNull();
+    expect(localStorage.getItem(pendingManaOrderKey("0xbbb"))).not.toBeNull();
+    expect(localStorage.getItem(pendingManaOrderKey("0xccc"))).toBeNull();
+    expect(localStorage.getItem("unrelated")).toBe("kept");
+  });
+
+  it("keeps working, holding nothing, when the browser refuses storage", () => {
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+    expect(() => writePendingManaOrder(LOWER, record())).not.toThrow();
+    expect(readPendingManaOrder(LOWER)).toBeNull();
+    refuse.mockRestore();
+  });
+
+  describe("as a hook", () => {
+    function Shown({ account }: { account: string }) {
+      const order = usePendingManaOrder(account);
+      return <p>{order ? `${order.orderId} ${order.hint ?? "no hint"}` : "none"}</p>;
+    }
+
+    it("shows a write and a removal made in this tab, with no storage event", () => {
+      render(<Shown account={CHECKSUMMED} />);
+      expect(screen.getByText("none")).toBeInTheDocument();
+      act(() => writePendingManaOrder(LOWER, record({ hint: "cancelled" })));
+      expect(screen.getByText("o-1 cancelled")).toBeInTheDocument();
+      act(() => clearPendingManaOrder(LOWER));
+      expect(screen.getByText("none")).toBeInTheDocument();
+    });
+
+    it("shows another tab's change through its storage event", () => {
+      render(<Shown account={LOWER} />);
+      act(() => {
+        localStorage.setItem(pendingManaOrderKey(LOWER), JSON.stringify({ v: 1, ...record({ orderId: "o-9" }) }));
+        window.dispatchEvent(new StorageEvent("storage", { key: pendingManaOrderKey(LOWER) }));
+      });
+      expect(screen.getByText("o-9 no hint")).toBeInTheDocument();
+    });
+
+    it("removes a stored value that isn't a record, and shows none", () => {
+      localStorage.setItem(pendingManaOrderKey(LOWER), JSON.stringify({ v: 1, orderId: "o-1", network: "base", startedAt: 1, hint: null }));
+      render(<Shown account={LOWER} />);
+      expect(screen.getByText("none")).toBeInTheDocument();
+      expect(localStorage.getItem(pendingManaOrderKey(LOWER))).toBeNull();
+    });
+  });
+});
