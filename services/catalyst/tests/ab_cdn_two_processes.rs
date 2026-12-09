@@ -237,7 +237,8 @@ fn serve_command(
     (cmd, home, port)
 }
 
-/// A serve process admitting its loopback stand-ins, once healthy.
+/// A serve process admitting its loopback stand-ins, once healthy. Another process may bind the
+/// picked port first: startup then tries a fresh one, at most 5 times.
 async fn start(
     db: &OwnedDatabase,
     root: &Path,
@@ -246,40 +247,50 @@ async fn start(
     upstream: &Cdn,
     results: &Cdn,
 ) -> Node {
-    let (mut cmd, home, port) = serve_command(db, root, name, mount, upstream, results);
-    cmd.env(catalyst::explore::api::LOOPBACK_UPSTREAMS_ENV, "true");
-    let mut child = cmd.spawn().unwrap();
-    let url = format!("http://127.0.0.1:{port}");
-    let log = home.join("serve.log");
-    // Another process may take the picked port first: only this one's listening line counts.
-    let listening = format!("127.0.0.1:{port}");
-    let probe = client();
-    tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "serve {name} exited during startup: {}",
-                tail(&log)
-            );
-            let own = std::fs::read(&log)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .is_ok_and(|text| text.contains("catalyst listening") && text.contains(&listening));
-            if own
-                && let Ok(resp) = probe.get(format!("{url}/health")).send().await
-                && resp.status() == StatusCode::OK
-            {
-                return;
+    for _ in 0..5 {
+        let (mut cmd, home, port) = serve_command(db, root, name, mount, upstream, results);
+        cmd.env(catalyst::explore::api::LOOPBACK_UPSTREAMS_ENV, "true");
+        let mut child = cmd.spawn().unwrap();
+        let url = format!("http://127.0.0.1:{port}");
+        let log = home.join("serve.log");
+        // Only this process's listening line counts, not another server on the port.
+        let listening = format!("127.0.0.1:{port}");
+        let probe = client();
+        let healthy = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                if child.try_wait().unwrap().is_some() {
+                    let tail = tail(&log);
+                    assert!(
+                        tail.contains("Address already in use"),
+                        "serve {name} exited during startup: {tail}"
+                    );
+                    return false;
+                }
+                let own = std::fs::read(&log)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .is_ok_and(|text| {
+                        text.contains("catalyst listening") && text.contains(&listening)
+                    });
+                if own
+                    && let Ok(resp) = probe.get(format!("{url}/health")).send().await
+                    && resp.status() == StatusCode::OK
+                {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+        })
+        .await
+        .expect("serve did not become healthy");
+        if healthy {
+            return Node {
+                _child: child,
+                url,
+                log,
+            };
         }
-    })
-    .await
-    .expect("serve did not become healthy");
-    Node {
-        _child: child,
-        url,
-        log,
     }
+    panic!("serve {name} lost the port race 5 times");
 }
 
 /// Two serve processes over one database and one mount.
