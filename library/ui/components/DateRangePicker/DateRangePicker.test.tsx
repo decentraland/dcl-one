@@ -368,13 +368,13 @@ describe('formatDateRange', () => {
   })
 
   describe('when the range is one day', () => {
-    it('should name the day once, in UTC whatever the local zone', () => {
+    it('should name the day once', () => {
       expect(formatDateRange({ start: '2026-12-11', end: '2026-12-11' }, 'en')).toBe('Dec 11, 2026')
     })
   })
 
   describe('when the range spans years', () => {
-    it('should keep only plain spaces', () => {
+    it('should write plain spaces around the separator', () => {
       expect(formatDateRange({ start: '2026-12-30', end: '2027-01-02' }, 'en')).toBe('Dec 30, 2026 – Jan 2, 2027')
     })
   })
