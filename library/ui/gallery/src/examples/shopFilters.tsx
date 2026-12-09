@@ -18,7 +18,13 @@ const STATUSES = [
 ] as const
 const TYPES = ['Wearables', 'Emotes'] as const
 
-function FiltersExample({ allClosed = false }: { allClosed?: boolean }) {
+function FiltersExample({
+  allClosed = false,
+  fill = false
+}: {
+  allClosed?: boolean
+  fill?: boolean
+}) {
   const name = useId()
   const [open, setOpen] = useState({ type: !allClosed, status: !allClosed })
   const [status, setStatus] = useState<string>('on_sale')
@@ -27,7 +33,7 @@ function FiltersExample({ allClosed = false }: { allClosed?: boolean }) {
   const [smart, setSmart] = useState(false)
   const statusLabel = STATUSES.find(([value]) => value === status)?.[1] ?? ''
   return (
-    <div style={{ width: 291 }}>
+    <div style={{ width: fill ? '100%' : 291 }}>
       <ShopFilters>
         <FilterSection
           title="Type"
@@ -90,7 +96,7 @@ function SheetExample() {
           actionLabel="Show items"
           onClose={() => setOpen(false)}
         >
-          <FiltersExample />
+          <FiltersExample fill />
         </ShopFiltersSheet>
       ) : null}
     </>
