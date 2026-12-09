@@ -179,11 +179,21 @@ test("until the engine sends the sky's time, a read changes nothing: no midnight
   sky.answer!(clock(12 * HOUR))
   await settle()
   assert.deepEqual(sky.tints, [skyTint(12 * HOUR)])
-  // a scene that holds the sky at midnight
-  sky.tint.update(3 * TINT_POLL)
-  sky.answer!({ seconds: 0, locked: true, speed: 12, followsClock: false })
-  await settle()
-  assert.deepEqual(sky.tints, [skyTint(12 * HOUR), skyTint(0)])
+})
+
+test("a midnight the engine sent is tinted, by any one thing that tells it from the scene's own time", async () => {
+  const sent: [string, WorldTime][] = [
+    ['`/time 0 0 --force`: the stopped clock sets the sky', { seconds: 0, locked: false, speed: 0, followsClock: true }],
+    ['a scene holds the sky at midnight, the clock stopped', { seconds: 0, locked: true, speed: 0, followsClock: false }],
+    ['a scene that does not hold the sky sets midnight, the clock running', { seconds: 0, locked: false, speed: 12, followsClock: false }],
+  ]
+  for (const [what, time] of sent) {
+    const sky = new Reads()
+    sky.tint.update(0)
+    sky.answer!(time)
+    await settle()
+    assert.deepEqual(sky.tints, [skyTint(0)], what)
+  }
 })
 
 test('a read or a tint that fails is logged, leaves the tint, and is tried again at the next read', async () => {
