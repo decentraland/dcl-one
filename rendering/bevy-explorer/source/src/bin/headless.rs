@@ -11,7 +11,10 @@ use webgpu_build::headless::{scene_stats_sample, EmittedSceneStats};
 
 use bevy::tasks::IoTaskPool;
 use bevy::{app::ScheduleRunnerPlugin, log::LogPlugin, prelude::*};
-use clap::Parser;
+use clap::{
+    builder::{PossibleValuesParser, TypedValueParser},
+    Parser,
+};
 use common::{
     structs::{
         AppConfig, AppError, IVec2Arg, PreviewMode, SceneLoadDistance, StartupScene, StartupScenes,
@@ -25,7 +28,7 @@ use comms::{
     },
     AdapterManager, ServerSceneRooms,
 };
-use dcl_deno_ipc::init_runtime;
+use dcl_deno_ipc::{init_runtime_with, SandboxMode, SandboxRefused, EXIT_CONFIG};
 use dcl_types::SceneLogMessage;
 use ipfs::{map_realm_name, IpfsAssetServer};
 use restricted_actions::process_startup_scenes;
@@ -113,6 +116,10 @@ struct Args {
     #[arg(long, value_name = "seed", help_heading = HEADLESS)]
     wallet_seed: Option<u64>,
 
+    /// Scene host confinement on Linux. Defaults to off.
+    #[arg(long, value_parser = sandbox_mode_parser(), value_name = "mode", help_heading = HEADLESS)]
+    scene_host_sandbox: Option<SandboxMode>,
+
     /// Pulse realm to announce verbatim; `--server-mode` only, and optional there: absent, the
     /// engine derives the same key from a locally hosted scene's entity id once it loads, this
     /// just announces it sooner. Orchestrated servers host several realms at once and take one
@@ -131,15 +138,20 @@ struct Args {
     location: IVec2,
 }
 
-/// The launcher's "permanently unavailable here" status (EX_CONFIG). A refused argument is not
-/// worth retrying, and callers fall back to another server implementation on it — the npm
-/// launcher already answers its own argument checks with this
-/// (deploy/headless/launcher/bin/cli.js) and forwards whatever the engine returns.
-const EXIT_UNAVAILABLE: i32 = 78;
+fn sandbox_mode_parser() -> impl TypedValueParser<Value = SandboxMode> {
+    PossibleValuesParser::new(SandboxMode::ALL.map(SandboxMode::as_str))
+        .try_map(|value| value.parse::<SandboxMode>())
+}
+
+impl Args {
+    fn scene_host_sandbox(&self) -> SandboxMode {
+        self.scene_host_sandbox.unwrap_or(SandboxMode::Off)
+    }
+}
 
 fn usage_error(message: impl std::fmt::Display) -> ! {
     eprintln!("{message}");
-    std::process::exit(EXIT_UNAVAILABLE);
+    std::process::exit(EXIT_CONFIG);
 }
 
 fn parse_args() -> Args {
@@ -147,7 +159,7 @@ fn parse_args() -> Args {
         Ok(args) => args,
         Err(e) => {
             let _ = e.print();
-            std::process::exit(if e.use_stderr() { EXIT_UNAVAILABLE } else { 0 });
+            std::process::exit(if e.use_stderr() { EXIT_CONFIG } else { 0 });
         }
     };
     // latch first: everything below that composes a backend host reads it
@@ -391,7 +403,15 @@ fn main() -> AppExit {
     // Headless is always a server: a lost JS sidecar must restart the whole engine (the
     // desktop client and the scene_runner tests leave this false).
     dcl_deno_ipc::EXIT_ON_SIDECAR_LOSS.store(true, std::sync::atomic::Ordering::SeqCst);
-    init_runtime().unwrap();
+    let sandbox = args.scene_host_sandbox();
+    let sandbox_status = match init_runtime_with(sandbox) {
+        Ok(status) => status,
+        Err(error) if error.is::<SandboxRefused>() => usage_error(format!("{error:#}")),
+        Err(error) => {
+            eprintln!("failed to start the scene host: {error:#}");
+            return AppExit::error();
+        }
+    };
 
     println!(
         "[headless] realm={} location={} preview={} server_mode={} tick_hz={}",
@@ -449,7 +469,8 @@ fn main() -> AppExit {
         wallet.is_guest(),
         "orchestrated engine must run with a guest wallet"
     );
-    let starting = webgpu_build::headless::starting_event(&args.realm, &wallet);
+    let mut starting = webgpu_build::headless::starting_event(&args.realm, &wallet);
+    starting["sceneHostSandbox"] = serde_json::json!({"mode": sandbox.as_str()});
 
     webgpu_build::headless::assemble(
         &mut app,
@@ -546,6 +567,12 @@ fn main() -> AppExit {
             app.insert_resource(comms::pulse::grant::PulseListenerGrants::required());
         }
         ctl_emit(&starting);
+        if sandbox != SandboxMode::Off {
+            let mut event = serde_json::json!(sandbox_status);
+            event["type"] = "scene-host-sandbox".into();
+            event["mode"] = sandbox.as_str().into();
+            ctl_emit(&event);
+        }
     } else if args.server_mode {
         // before the scene loads: the lifecycle spawns the SceneHash, loading starts next frame
         app.add_systems(
@@ -1462,5 +1489,52 @@ fn emit_failed_scene_status(
             error!("[headless] scene {hash} failed to load");
             ctl_emit(&serde_json::json!({"type": "scene-broken", "scene": hash}));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_host_sandbox_cli_accepts_and_advertises_the_same_modes() {
+        use clap::CommandFactory;
+
+        let mut command = Args::command();
+        let modes: Vec<_> = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "scene_host_sandbox")
+            .unwrap()
+            .get_possible_values()
+            .iter()
+            .map(|value| value.get_name().to_owned())
+            .collect();
+        assert_eq!(modes, ["off", "on", "require"]);
+        assert!(command
+            .render_help()
+            .to_string()
+            .contains("[possible values: off, on, require]"));
+
+        for (value, mode) in [
+            ("off", SandboxMode::Off),
+            ("on", SandboxMode::On),
+            ("require", SandboxMode::Require),
+        ] {
+            let args = Args::try_parse_from(["headless", "--scene-host-sandbox", value]).unwrap();
+            assert_eq!(args.scene_host_sandbox(), mode);
+        }
+        let error = Args::try_parse_from(["headless", "--scene-host-sandbox", "REQUIRE"])
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn scene_host_sandbox_cli_defaults_to_off_in_both_launch_modes() {
+        let standalone = Args::try_parse_from(["headless"]).unwrap();
+        assert_eq!(standalone.scene_host_sandbox(), SandboxMode::Off);
+
+        let orchestrated = Args::try_parse_from(["headless", "--orchestrated"]).unwrap();
+        assert_eq!(orchestrated.scene_host_sandbox(), SandboxMode::Off);
     }
 }
