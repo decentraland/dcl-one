@@ -335,7 +335,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
 
   const cartItem = (
     <CartItem
-      className={styles.cartItem}
       art={<ShopNameCardArt name={name} size="regular" />}
       title={`${name}.dcl.eth`}
       creator={{ name: "Decentraland NAMEs", avatar: <DclLogo size={20} /> }}
