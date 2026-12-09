@@ -7,7 +7,7 @@
 // it, and its description on hover. The sidebar's Invites & Requests opens the user's invites, the
 // join requests their communities received and their own requests.
 
-import { Button, CommunityCard, CountBadge, EmptyState, Spinner, SwapLabel, Tooltip } from '@dcl/one-ui'
+import { Button, CommunityCard, CountBadge, EmptyState, MaskIcon, Spinner, SwapLabel, Tooltip } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, Chip, People, Search, SearchField } from '../../design'
 import { nameColor } from '@explorer-core/lib/identity'
@@ -26,9 +26,27 @@ import styles from './CommunitiesPage.module.css'
 import { LoadMore } from './LoadMore'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { Mark } from '../../design/Glyphs'
+import { useRetriedPicture } from '../../design/Avatar'
+import { nativeProfileImage } from '@hud-host'
+import addIcon from '../../assets/events/add-icn.png'
+import arrowLeftIcon from '../../assets/events/arrow-left.png'
+import arrowRightIcon from '../../assets/events/arrow-right.png'
 
 /** The wait after the last keystroke before searching, so typing sends one read. */
 export const SEARCH_DELAY_MS = 1000
+
+/** A community's picture in a rounded square (its initial on its colour while it has none), as the
+ *  sidebar's My Communities rows and a Requests Received group show it. */
+function CommunityThumb({ community, className }: { community: Pick<Community, 'id' | 'name' | 'thumbnail'>; className: string }): React.JSX.Element {
+  const src = nativeProfileImage(community.thumbnail || undefined)
+  const picture = useRetriedPicture(src)
+  const shown = src != null && !picture.failed
+  return (
+    <span className={`${styles.thumb} ${className}`} style={shown ? undefined : { background: nameColor(community.id) }} aria-hidden="true">
+      {shown ? <img src={src} alt="" onLoad={picture.onLoad} onError={picture.onError} /> : community.name.charAt(0).toUpperCase()}
+    </span>
+  )
+}
 
 function isMember(role: string): boolean {
   return role === 'owner' || role === 'moderator' || role === 'member'
@@ -132,9 +150,11 @@ function RequestsGroup({
   return (
     <div className={styles.requestsGroup}>
       <button type="button" className={styles.requestsGroupHead} onClick={onOpen}>
-        <Avatar src={group.community.thumbnail} name={group.community.name} color={nameColor(group.community.id)} size={36} />
-        <span className={styles.requestsGroupName}>{group.community.name}</span>
-        <span className={styles.requestsGroupCount}>{`${n} Request${n > 1 ? 's' : ''} Received`}</span>
+        <CommunityThumb community={group.community} className={styles.requestsGroupThumb} />
+        <span className={styles.requestsGroupTexts}>
+          <span className={styles.requestsGroupName}>{group.community.name}</span>
+          <span className={styles.requestsGroupCount}>{`${n} Request${n > 1 ? 's' : ''} Received`}</span>
+        </span>
       </button>
       <div className={styles.requestsGrid}>
         {group.requests.map((m) => (
@@ -342,26 +362,40 @@ export function CommunitiesPage({
           <button
             type="button"
             className={styles.createBtn}
+            aria-label="+ CREATE A COMMUNITY"
             onClick={() => openCommunityCreateModal(!!p && p.hasClaimedName && !p.isGuest, (id) => id !== '' && setOpenId(id))}
           >
-            + CREATE A COMMUNITY
+            <MaskIcon src={addIcon} size={12} />
+            CREATE A COMMUNITY
           </button>
-          <button
-            type="button"
-            className={`${styles.sideSection} ${styles.invitesBtn}`}
-            aria-pressed={showingInvites}
-            aria-label={pendingCount > 0 ? `Invites & Requests, ${pendingCount} pending` : 'Invites & Requests'}
-            onClick={openInvites}
-          >
-            <span className={styles.invitesLabel}>Invites &amp; Requests</span>
-            <CountBadge count={pendingCount} />
-            <span className={styles.invitesChevron} aria-hidden="true">›</span>
-          </button>
+          <div className={styles.invitesSlot}>
+            <button
+              type="button"
+              className={styles.invitesBtn}
+              aria-pressed={showingInvites}
+              aria-label={pendingCount > 0 ? `Invites & Requests, ${pendingCount} pending` : 'Invites & Requests'}
+              onClick={openInvites}
+            >
+              <span className={styles.invitesLabel}>Invites &amp; Requests</span>
+              <CountBadge count={pendingCount} />
+              <MaskIcon className={styles.chevron} src={arrowRightIcon} size={12} />
+            </button>
+          </div>
           <div className={styles.myHead}>
             <span className={styles.sideHead}>My Communities</span>
             {mine.length > 0 && (
-              <button type="button" className={styles.viewAll} onClick={() => setTab(showingMine ? 'browse' : 'mine')}>
-                {showingMine ? '‹ BACK' : 'VIEW ALL ›'}
+              <button type="button" className={styles.viewAll} aria-label={showingMine ? '‹ BACK' : 'VIEW ALL ›'} onClick={() => setTab(showingMine ? 'browse' : 'mine')}>
+                {showingMine ? (
+                  <>
+                    <MaskIcon className={styles.chevron} src={arrowLeftIcon} size={12} />
+                    <span className={styles.viewAllLabel}>BACK</span>
+                  </>
+                ) : (
+                  <>
+                    <span className={styles.viewAllLabel}>VIEW ALL</span>
+                    <MaskIcon className={styles.chevron} src={arrowRightIcon} size={12} />
+                  </>
+                )}
               </button>
             )}
           </div>
@@ -370,7 +404,7 @@ export function CommunitiesPage({
           ) : (
             mine.map((c) => (
               <div key={c.id} className={styles.sideRow} onClick={() => viewCommunity(c.id)} role="button" tabIndex={0}>
-                <Avatar src={c.thumbnail} name={c.name} color={nameColor(c.id)} size={36} />
+                <CommunityThumb community={c} className={styles.sideThumb} />
                 <span className={styles.sideName} title={c.name}>{c.name}</span>
               </div>
             ))
@@ -381,7 +415,7 @@ export function CommunitiesPage({
           {showingInvites ? (
             <>
               <div className={styles.browseHead}>
-                <button type="button" className={styles.back} aria-label="Back to Browse Communities" onClick={() => setTab('browse')}>‹</button>
+                <button type="button" className={styles.back} aria-label="Back to Browse Communities" onClick={() => setTab('browse')}><MaskIcon src={arrowLeftIcon} size={18} /></button>
                 <span>Invites &amp; Requests</span>
               </div>
               <InvitesAndRequests
@@ -399,7 +433,7 @@ export function CommunitiesPage({
           <>
           <div className={styles.browseHead}>
             {searching && (
-              <button type="button" className={styles.back} aria-label="Back to Browse Communities" onClick={clearSearch}>‹</button>
+              <button type="button" className={styles.back} aria-label="Back to Browse Communities" onClick={clearSearch}><MaskIcon src={arrowLeftIcon} size={18} /></button>
             )}
             <span>{title}</span>
             {count !== '' && <span className={styles.count}>{count}</span>}
