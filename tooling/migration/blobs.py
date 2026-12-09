@@ -553,7 +553,8 @@ def copy_all(source, store, keys, workers, window=None, copy=copy_one):
 # no link beneath it is followed, each file goes through a unique synced staging sibling renamed
 # over the target, and the directory sync must succeed before the file counts as copied.
 
-# Upstream's production CDN_HOST, the node's default asset base.
+# Upstream's production CDN_HOST: where the art is copied from, and the node's asset base while it has no
+# BADGES_ASSETS_DIR.
 BADGE_ART_BASE = 'https://assets-cdn.decentraland.org/'
 ART_PATH = re.compile(r'[a-z0-9_-]+(/[a-z0-9_-]+)*/(2d|3d)/[a-z0-9_-]+\.png')
 PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
