@@ -241,6 +241,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // A suggested item whose running sale is still being read (its listingKey): its panel shows, but BUY and ADD TO CART
   // wait for the price they would charge.
   const [pricing, setPricing] = useState<string | null>(null)
+  // When that read replaced the selection (its listingKey and the time): a copy a list read before it has no say over the
+  // panel's price; one a list reads after it does.
+  const [confirmed, setConfirmed] = useState<{ key: string; at: number } | null>(null)
   // The emote playing on the avatar (its listingKey), which STOP EMOTE stops.
   const [playing, setPlaying] = useState<string | null>(null)
   const [cartOpen, setCartOpen] = useState(false)
@@ -516,7 +519,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [toast])
   // The panel shows the selected item as the listings now read it (its stock after a purchase), and its
   // own copy only while no listing holds it.
-  const shown = selected == null ? null : ([...items, ...(trending.data ?? []), ...(newest.data ?? []), ...favourites.items].find((i) => sameListing(i, selected)) ?? selected)
+  const pinnedAt = selected != null && confirmed?.key === listingKey(selected) ? confirmed.at : -1
+  const copies: { list: readonly CatalogItem[] | undefined; at: number }[] = [
+    { list: items, at: grid.dataUpdatedAt },
+    { list: trending.data, at: trending.dataUpdatedAt },
+    { list: newest.data, at: newest.dataUpdatedAt },
+    { list: favourites.items, at: favourites.dataUpdatedAt }
+  ]
+  const shown = selected == null ? null : (copies.flatMap(({ list, at }) => (at > pinnedAt ? (list ?? []) : [])).find((i) => sameListing(i, selected)) ?? selected)
 
   // Only a preview this page made is undone: the Backpack shares the preview avatar.
   const previewing = useRef(false)
@@ -547,6 +557,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setSelected(null)
     setTryingOn(null)
     setPricing(null)
+    setConfirmed(null)
     setMenu(null)
     setCartOpen(false)
     setToast(0)
@@ -807,8 +818,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     void suggestedItemWithSale(queryClient, item).then((read) => {
       setPricing((now) => (now === key ? null : now))
       const still = selectedNow.current != null && sameListing(selectedNow.current, item)
-      if (read != null) setSelected((now) => (now != null && sameListing(now, item) ? read : now))
-      else if (still) {
+      if (read != null) {
+        setSelected((now) => (now != null && sameListing(now, item) ? read : now))
+        if (still) setConfirmed({ key, at: Date.now() })
+      } else if (still) {
         closePanel()
         showToast("This item's price couldn't be loaded. Try again in a moment.", { tone: 'error' })
       }

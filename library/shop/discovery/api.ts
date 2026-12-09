@@ -331,10 +331,11 @@ export async function fetchCatalogByIdsWithSales(ids: string[], opts: Opts): Pro
 
 /**
  * Every catalogue row for these ids, each network's own (`fetchCatalogRowsByIds`), with its creator's running sale: for
- * a caller that has to keep an item on its network, as the in-world Shop's search suggestions do.
+ * a caller that has to keep an item on its network and then sells at the price it read, as the in-world Shop's search
+ * suggestions do. Strict: a sale that had to be read and couldn't be fails the read, rather than leave the list price.
  */
 export async function fetchCatalogRowsByIdsWithSales(ids: string[], opts: Opts): Promise<CatalogItem[]> {
-  return withRunningSales(await fetchCatalogRowsByIds(ids, opts), {}, opts);
+  return withRunningSales(await fetchCatalogRowsByIds(ids, opts), {}, opts, true);
 }
 
 export type CatalogItemsFilters = {
@@ -369,9 +370,10 @@ export type CatalogItemsFilters = {
  * sale. A row naming no trade (a classic MANA listing) carries no coupon here and keeps its price.
  *
  * Skipped with creator sales off, since the mapping strips every sale anyway, and asked again once the read is back, so
- * a switch turned off meanwhile still wins. Silent on failure: an overlay that cannot resolve leaves the page as it was.
+ * a switch turned off meanwhile still wins. Silent on failure: an overlay that cannot resolve leaves the page as it was,
+ * unless `strict`, where the failure is thrown (a caller that sells at the price it read).
  */
-async function withRunningSales(items: CatalogItem[], scope: { creator?: string; contractAddress?: string }, opts: Opts): Promise<CatalogItem[]> {
+async function withRunningSales(items: CatalogItem[], scope: { creator?: string; contractAddress?: string }, opts: Opts, strict = false): Promise<CatalogItem[]> {
   const keyed = items.filter((i) => i.itemId != null && i.tradeId != null);
   if (keyed.length === 0 || !opts.creatorSales()) return items;
   try {
@@ -396,7 +398,9 @@ async function withRunningSales(items: CatalogItem[], scope: { creator?: string;
         ...(sale.saleEndsAt != null ? { saleEndsAt: sale.saleEndsAt * 1000 } : {}),
       };
     });
-  } catch {
+  } catch (error) {
+    // `strict`: a caller about to sell at the price shown can't take the list price for a sale it couldn't read.
+    if (strict) throw error;
     return items;
   }
 }

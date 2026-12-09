@@ -36,8 +36,8 @@ export function useCollectionCovers(contracts: readonly string[]): (CatalogItem 
   })
 }
 
-/** A suggested item with its running sale: the row of the read on the suggestion's own network; the suggestion as it came
- *  when the read has no such row (nothing on sale to apply), and null when the read fails. */
+/** A suggested item with its running sale: the row of the read on the suggestion's own network. Null when its price
+ *  can't be confirmed: the read failed (its sale's read included), or answered without that network's row. */
 export async function suggestedItemWithSale(queryClient: QueryClient, item: CatalogItem): Promise<CatalogItem | null> {
   try {
     const rows = await queryClient.fetchQuery({
@@ -45,7 +45,7 @@ export async function suggestedItemWithSale(queryClient: QueryClient, item: Cata
       queryFn: ({ signal }) => fetchCatalogRowsByIdsWithSales([item.id], shopReads(signal)),
       staleTime: 30_000
     })
-    return rows.find((row) => sameListing(row, item)) ?? item
+    return rows.find((row) => sameListing(row, item)) ?? null
   } catch {
     return null
   }

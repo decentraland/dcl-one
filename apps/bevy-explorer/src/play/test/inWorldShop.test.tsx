@@ -1255,6 +1255,87 @@ describe('in-world shop', () => {
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
   })
 
+  it('shows the confirmed price over a copy the grid listed before it', async () => {
+    let release: (() => void) | null = null
+    const base = serve({
+      listings: [[listingRow()]],
+      catalogue: [[catalogueRow()]],
+      byIds: [{ ...catalogueRow(), priceCredits: 250 }],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) await new Promise<void>((done) => (release = done))
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    // The grid lists the item at 500 before the pick
+    expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).toBeEnabled())
+    await userEvent.click(option)
+    await waitFor(() => expect(release).not.toBeNull())
+    await act(async () => release!())
+    const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
+    await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(panel()).getByText('250')).toBeInTheDocument()
+    expect(within(panel()).queryByText('500')).toBeNull()
+  })
+
+  it('closes a suggested item when the read answers without its network’s row', async () => {
+    const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })
+    for (const byIds of [[], [ethereum]]) {
+      serve({
+        listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+        catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+        byIds,
+        suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+      })
+      const view = renderShop()
+      await openTab('Wearables')
+      await findCard('Other Item')
+      await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+      const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).toBeEnabled())
+      await userEvent.click(option)
+      await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
+      view.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('closes a suggested item when its running sale has to be read and can’t be', async () => {
+    const base = serve({
+      flags: { 'dapps-shop-creator-sales': true },
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+      byIds: [catalogueRow({ tradeId: 'trade-1' })],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      if (url.pathname.endsWith('/v3/catalog/unified') && url.searchParams.has('items')) return new Response('', { status: 503 })
+      return (base as unknown as typeof fetch)(input, init)
+    })
+    vi.stubGlobal('fetch', f)
+    renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).toBeEnabled())
+    await userEvent.click(option)
+    // The sale was asked for, failed, and the panel closed rather than sell at the list price
+    await waitFor(() => expect(calls(f, '/v3/catalog/unified').some((u) => u.searchParams.has('items'))).toBe(true))
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
+  })
+
   it('keeps the other network’s twin card on TRY ON while the suggested item is on, and tries its own item on', async () => {
     const ETH_URN = 'urn:decentraland:ethereum:collections-v1:golden_armor_eth:golden_armor'
     const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1, urn: ETH_URN })
