@@ -78,15 +78,14 @@ impl GatewayError {
     }
 }
 
-/// A failed island occupant read, with the provider's error for logs.
+/// A failed island occupant read. Both sources display only a status or failure class, which is
+/// safe to log.
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct OccupantError(pub String);
-
-impl From<GatewayError> for OccupantError {
-    fn from(error: GatewayError) -> Self {
-        Self(error.to_string())
-    }
+pub enum OccupantError {
+    #[error(transparent)]
+    Livekit(#[from] crate::gatekeeper::livekit::RoomServiceError),
+    #[error(transparent)]
+    Gateway(#[from] GatewayError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

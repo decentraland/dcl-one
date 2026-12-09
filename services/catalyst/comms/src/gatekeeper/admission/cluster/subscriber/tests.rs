@@ -64,8 +64,8 @@ struct FakeGateway {
     held_sessions: Mutex<HashMap<String, String>>,
     holds_error: AtomicBool,
     holds_calls: AtomicUsize,
-    /// The provider error every island occupant read fails with while set.
-    occupant_error: Mutex<Option<String>>,
+    /// The LiveKit status every island occupant read fails with while set.
+    occupant_error: Mutex<Option<u16>>,
     mint_parked: AtomicBool,
     mint_pause: Mutex<Option<Arc<Notify>>>,
     mint_entered: Notify,
@@ -201,8 +201,8 @@ impl ClusterGateway for FakeGateway {
         room: &str,
         wallet: &str,
     ) -> Result<IslandOccupant, OccupantError> {
-        if let Some(error) = self.occupant_error.lock().clone() {
-            return Err(OccupantError(error));
+        if let Some(status) = *self.occupant_error.lock() {
+            return Err(crate::gatekeeper::livekit::RoomServiceError::Status(status).into());
         }
         let held = self.holds_participant(room, wallet).await?;
         if let Some(session) = self.held_sessions.lock().get(room) {
@@ -843,7 +843,7 @@ impl AssignmentFence for OccupantReports {
 /// A failed occupant read names the provider's error in its warning and lets the authority slow
 /// the wallet's maintenance; a completed one lets it return to its usual pace.
 #[tokio::test(flavor = "current_thread")]
-async fn a_failed_fenced_occupant_read_logs_its_error_and_is_reported() {
+async fn fenced_occupant_reads_report_each_outcome_and_log_a_failure() {
     let (logs, _guard) = LogBuffer::capture(tracing::Level::WARN);
     let authority = Arc::new(OccupantReports {
         inner: FakeAssignmentFence {
@@ -857,7 +857,7 @@ async fn a_failed_fenced_occupant_read_logs_its_error_and_is_reported() {
     });
     let h = harness_with_fence(config(), Some(authority.clone()));
     h.snapshot(WALLET, "current", SESSION_A);
-    *h.gateway.occupant_error.lock() = Some("livekit returned status 503".into());
+    *h.gateway.occupant_error.lock() = Some(503);
     h.connect(WALLET, SESSION_A).await;
     assert!(h.gateway.minted().is_empty());
     assert_eq!(*authority.reports.lock(), vec![false]);
@@ -1869,7 +1869,7 @@ async fn a_failed_legacy_occupant_read_logs_its_error() {
     let (logs, _guard) = LogBuffer::capture(tracing::Level::WARN);
     let h = harness();
     h.feed(WALLET, &change("c1", SESSION_A)).await;
-    *h.gateway.occupant_error.lock() = Some("livekit returned status 503".into());
+    *h.gateway.occupant_error.lock() = Some(503);
     h.connect(WALLET, SESSION_A).await;
     assert_eq!(h.delivered().len(), 1);
     let logged = logs.text();

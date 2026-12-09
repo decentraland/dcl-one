@@ -573,30 +573,14 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
     }));
     feed.enable_control_positions("test-realm").unwrap();
     let bus = Arc::new(BrokerBus::new(Some(broker.url()), "catalyst-comms"));
-    use axum::{Json, Router, http::StatusCode, routing::post};
-    let media = Router::new()
-        // Every asked room is hosted: listed, with no participant.
-        .route(
-            "/twirp/livekit.RoomService/ListRooms",
-            post(|Json(body): Json<serde_json::Value>| async move {
-                Json(serde_json::json!({"rooms":body["names"].as_array().into_iter().flatten().map(|name| serde_json::json!({"name":name,"sid":"RM_1"})).collect::<Vec<_>>()}))
-            }),
-        )
-        .route(
-            "/twirp/livekit.RoomService/GetParticipant",
-            post(|| async {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(
-                        serde_json::json!({"code":"not_found","msg":"participant does not exist"}),
-                    ),
-                )
-            }),
-        )
-        .route(
-            "/twirp/livekit.RoomService/RemoveParticipant",
-            post(|| async { Json(serde_json::json!({})) }),
-        );
+    use axum::{Json, routing::post};
+    let rooms =
+        std::sync::Arc::new(catalyst::shared::livekit::test_support::FakeLivekit::default());
+    rooms.host_every_room();
+    let media = rooms.router().route(
+        "/twirp/livekit.RoomService/RemoveParticipant",
+        post(|| async { Json(serde_json::json!({})) }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let media_url = format!("http://{}", listener.local_addr().unwrap());
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await.unwrap() });

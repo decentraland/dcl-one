@@ -148,7 +148,7 @@ pub async fn island_occupant(
     let participant = service
         .listed_participant(room, wallet)
         .await
-        .map_err(|error| OccupantError(error.to_string()))?;
+        .map_err(OccupantError::Livekit)?;
     let Some(participant) = participant else {
         return Ok(IslandOccupant::Absent);
     };
@@ -413,71 +413,14 @@ mod tests {
         }
     }
 
-    /// LiveKit with psrpc participant reads: `ListRooms` lists `listed` (`None`: it fails), and
-    /// `GetParticipant` answers `hosted` rooms, any other 503 `unavailable`.
-    async fn livekit(
-        listed: Option<&'static str>,
-        hosted: bool,
-    ) -> (
-        String,
-        std::sync::Arc<parking_lot::Mutex<Vec<&'static str>>>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        use axum::{Json, http::StatusCode, routing::post};
-        let calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let (rooms, reads) = (calls.clone(), calls.clone());
-        let app = axum::Router::new()
-            .route(
-                "/twirp/livekit.RoomService/ListRooms",
-                post(move |Json(body): Json<serde_json::Value>| {
-                    rooms.lock().push("ListRooms");
-                    async move {
-                        match listed {
-                            Some(room) => (
-                                StatusCode::OK,
-                                Json(if body["names"][0] == room {
-                                    serde_json::json!({"rooms":[{"name":room,"sid":"RM_1"}]})
-                                } else {
-                                    serde_json::json!({"rooms":[]})
-                                }),
-                            ),
-                            None => (
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                Json(serde_json::json!({"code":"internal"})),
-                            ),
-                        }
-                    }
-                }),
-            )
-            .route(
-                "/twirp/livekit.RoomService/GetParticipant",
-                post(move || {
-                    reads.lock().push("GetParticipant");
-                    async move {
-                        if hosted {
-                            (
-                                StatusCode::NOT_FOUND,
-                                Json(serde_json::json!({"code":"not_found","msg":"participant does not exist"})),
-                            )
-                        } else {
-                            (
-                                StatusCode::SERVICE_UNAVAILABLE,
-                                Json(serde_json::json!({"code":"unavailable","msg":"no response from servers"})),
-                            )
-                        }
-                    }
-                }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        (url, calls, server)
-    }
+    use crate::shared::livekit::test_support::FakeLivekit;
 
     #[tokio::test]
     async fn an_unlisted_island_room_is_absent_without_a_participant_read() {
         let http = reqwest::Client::new();
-        let (url, calls, server) = livekit(Some("island-other"), false).await;
+        let livekit = std::sync::Arc::new(FakeLivekit::default());
+        livekit.host("island-other", Vec::new());
+        let (url, server) = livekit.serve().await;
         let service = RoomServiceClient::new(&http, &url, "key", "secret");
         assert_eq!(
             island_occupant(&service, "island-c1", WALLET)
@@ -485,14 +428,16 @@ mod tests {
                 .unwrap(),
             IslandOccupant::Absent
         );
-        assert_eq!(*calls.lock(), vec!["ListRooms"]);
+        assert_eq!(livekit.methods(), vec!["ListRooms"]);
         server.abort();
     }
 
     #[tokio::test]
     async fn a_listed_island_room_is_read_and_its_failures_carry_the_livekit_error() {
         let http = reqwest::Client::new();
-        let (url, calls, server) = livekit(Some("island-c1"), true).await;
+        let hosted = std::sync::Arc::new(FakeLivekit::default());
+        hosted.host("island-c1", Vec::new());
+        let (url, server) = hosted.serve().await;
         let service = RoomServiceClient::new(&http, &url, "key", "secret");
         assert_eq!(
             island_occupant(&service, "island-c1", WALLET)
@@ -500,26 +445,23 @@ mod tests {
                 .unwrap(),
             IslandOccupant::Absent
         );
-        assert_eq!(*calls.lock(), vec!["ListRooms", "GetParticipant"]);
+        assert_eq!(hosted.methods(), vec!["ListRooms", "GetParticipant"]);
         server.abort();
-        for (listed, reads, error) in [
-            (None, 0, "livekit returned status 500"),
-            (Some("island-c1"), 1, "livekit returned status 503"),
+        let down = std::sync::Arc::new(FakeLivekit::default());
+        *down.list_reply.lock() = Some((500, r#"{"code":"internal"}"#.into()));
+        let leftover = std::sync::Arc::new(FakeLivekit::default());
+        leftover.list("island-c1", 1);
+        for (livekit, reads, error) in [
+            (down, 0, "livekit returned status 500"),
+            (leftover, 1, "livekit returned status 503"),
         ] {
-            let (url, calls, server) = livekit(listed, false).await;
+            let (url, server) = livekit.serve().await;
             let service = RoomServiceClient::new(&http, &url, "key", "secret");
             let failed = island_occupant(&service, "island-c1", WALLET)
                 .await
                 .unwrap_err();
             assert_eq!(failed.to_string(), error);
-            assert_eq!(
-                calls
-                    .lock()
-                    .iter()
-                    .filter(|c| **c == "GetParticipant")
-                    .count(),
-                reads
-            );
+            assert_eq!(livekit.rooms_asked("GetParticipant").len(), reads);
             server.abort();
         }
     }

@@ -4542,122 +4542,67 @@ async fn participant_resolution_preserves_raw_lookup_misses_and_route_statuses()
     );
 }
 
-/// LiveKit lists a room while anyone is in it, and with psrpc participant reads a room no node
-/// hosts answers `ListParticipants` 503 only after the psrpc timeout: the live rosters read one
-/// shared `ListRooms` and only the rooms it counts someone in.
+/// A room no node hosts answers `ListParticipants` 503 only after the psrpc timeout, and LiveKit
+/// lists every occupied room: the live rosters share one `ListRooms` and read only listed rooms,
+/// whatever count the listing reports.
 #[tokio::test]
-async fn live_rosters_read_only_the_rooms_listrooms_counts_someone_in() {
-    let calls = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
-    let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (listing, reading, fail) = (calls.clone(), calls.clone(), failing.clone());
-    let fixture = axum::Router::new()
-        .route(
-            "/twirp/livekit.RoomService/ListRooms",
-            axum::routing::post(move || {
-                listing.lock().push("ListRooms".into());
-                let failed = fail.load(std::sync::atomic::Ordering::Relaxed);
-                async move {
-                    if failed {
-                        return (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(serde_json::json!({"code":"internal"})),
-                        );
-                    }
-                    (
-                        StatusCode::OK,
-                        Json(serde_json::json!({"rooms":[
-                            {"name":"world-busy.eth","sid":"RM_1","num_participants":1},
-                            {"name":"world-idle.eth","sid":"RM_2","num_participants":0}
-                        ]})),
-                    )
-                }
-            }),
-        )
-        .route(
-            "/twirp/livekit.RoomService/ListParticipants",
-            axum::routing::post(move |Json(body): Json<serde_json::Value>| {
-                let room = body["room"].as_str().unwrap_or_default().to_owned();
-                reading.lock().push(room.clone());
-                async move {
-                    if room == "world-busy.eth" {
-                        return (
-                            StatusCode::OK,
-                            Json(serde_json::json!({"participants":[
-                                {"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sid":"PA_1"}
-                            ]})),
-                        );
-                    }
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(serde_json::json!({"code":"unavailable","msg":"no response from servers"})),
-                    )
-                }
-            }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+async fn live_rosters_read_only_listed_rooms_and_are_unknown_without_a_listing() {
+    use crate::shared::livekit::test_support::FakeLivekit;
+    let wallet =
+        serde_json::json!({"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sid":"PA_1"});
+    let livekit = Arc::new(FakeLivekit::default());
+    livekit.host("world-busy.eth", vec![wallet.clone()]);
+    // Joined before the stored count followed.
+    livekit.host("world-joined.eth", vec![wallet]);
+    livekit.list("world-joined.eth", 0);
+    let (api_url, server) = livekit.serve().await;
     let mut state = comms_state(lazy_pool(), Settings::for_tests());
     state.livekit.configured = true;
     state.livekit.api_url = api_url;
     let state = Arc::new(state);
-    let (busy, idle, absent) = tokio::join!(
+    let (busy, joined, absent) = tokio::join!(
         state.live_participants(true, "busy.eth"),
-        state.live_participants(true, "idle.eth"),
+        state.live_participants(true, "joined.eth"),
         state.live_participants(true, "absent.eth"),
     );
-    assert_eq!(
-        busy,
-        Some(vec![
-            "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()
-        ])
-    );
-    assert_eq!(idle, Some(Vec::new()));
+    let expected = Some(vec![
+        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+    ]);
+    assert_eq!(busy, expected);
+    assert_eq!(joined, expected);
     assert_eq!(absent, Some(Vec::new()));
-    assert_eq!(*calls.lock(), vec!["ListRooms", "world-busy.eth"]);
-    // A failed listing reads every room empty, without a participant read.
-    calls.lock().clear();
-    failing.store(true, std::sync::atomic::Ordering::Relaxed);
-    tokio::time::sleep(super::admission::handlers::OCCUPIED_ROOMS_TTL).await;
-    assert_eq!(
-        state.live_participants(true, "busy.eth").await,
-        Some(Vec::new())
-    );
-    assert_eq!(*calls.lock(), vec!["ListRooms"]);
+    assert_eq!(livekit.rooms_asked("ListRooms").len(), 1);
+    let mut read = livekit.rooms_asked("ListParticipants");
+    read.sort();
+    assert_eq!(read, vec!["world-busy.eth", "world-joined.eth"]);
+    // A failed listing is unknown, without a participant read.
+    *livekit.list_reply.lock() = Some((500, r#"{"code":"internal"}"#.into()));
+    tokio::time::sleep(super::admission::handlers::LISTED_ROOMS_TTL).await;
+    assert_eq!(state.live_participants(true, "busy.eth").await, None);
+    assert_eq!(livekit.rooms_asked("ListRooms").len(), 2);
+    assert_eq!(livekit.rooms_asked("ListParticipants").len(), 2);
     server.abort();
 }
 
 #[tokio::test]
 async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure() {
-    let observed = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
-    let capture = observed.clone();
-    let fixture = axum::Router::new().route(
-        "/twirp/livekit.RoomService/ListRooms",
-        axum::routing::post(|| async {
-            Json(serde_json::json!({"rooms":[
-                {"name":"scene:main:SignedScene","sid":"RM_1","num_participants":2},
-                {"name":"world-foo.eth","sid":"RM_2","num_participants":2}
-            ]}))
-        }),
-    );
-    let fixture = fixture.route(
-        "/twirp/livekit.RoomService/ListParticipants",
-        axum::routing::post(move |Json(body): Json<serde_json::Value>| {
-            let capture = capture.clone();
-            async move {
-                capture
-                    .lock()
-                    .push(body["room"].as_str().unwrap().to_string());
-                Json(serde_json::json!({"participants":[
-                    {"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-                    {"identity":"authoritative-server"}, {"identity":"not-a-wallet"}
-                ]}))
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let livekit = Arc::new(crate::shared::livekit::test_support::FakeLivekit::default());
+    for room in [
+        "w1:7:foo.ethSignedScene",
+        "scene:LocalPreview:SignedScene",
+        "world-foo.eth",
+        "scene:main:SignedScene",
+    ] {
+        livekit.host(
+            room,
+            vec![
+                serde_json::json!({"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
+                serde_json::json!({"identity":"authoritative-server"}),
+                serde_json::json!({"identity":"not-a-wallet"}),
+            ],
+        );
+    }
+    let (api_url, server) = livekit.serve().await;
     let mut state = comms_state(lazy_pool(), Settings::for_tests());
     state.livekit.configured = true;
     state.livekit.api_url = api_url;
@@ -4725,7 +4670,7 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         Some(expected)
     );
     assert_eq!(
-        *observed.lock(),
+        livekit.rooms_asked("ListParticipants"),
         vec![
             "w1:7:foo.ethSignedScene",
             "scene:LocalPreview:SignedScene",

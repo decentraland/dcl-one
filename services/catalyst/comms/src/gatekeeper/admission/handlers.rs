@@ -427,7 +427,8 @@ impl CommsState {
     /// `/scene-participants` (a Genesis scene by its pointer in realm `main`,
     /// a world by its room), `None` without LiveKit or when no scene stands at
     /// the pointer (the old route's 400/404, which the places client read as
-    /// unknown). Rooms not in [`Self::occupied_rooms`] are empty without a call.
+    /// unknown, as while `ListRooms` fails). A room [`Self::listed_rooms`] does not list is
+    /// empty without a call.
     pub async fn live_participants(&self, world: bool, key: &str) -> Option<Vec<String>> {
         if !self.livekit.configured {
             return None;
@@ -442,25 +443,14 @@ impl CommsState {
         )
         .await
         .ok()?;
-        let occupied = self
-            .occupied_rooms()
-            .await
-            .is_some_and(|rooms| rooms.contains(&room));
-        if !occupied {
+        if !self.listed_rooms().await?.contains(&room) {
             return Some(Vec::new());
         }
-        let identities = match self.room_service().list_participants(&room).await {
+        let answer = self.room_service().list_participants(&room).await;
+        crate::gatekeeper::livekit::warn_if_unanswered(&room, &answer);
+        let identities: Vec<String> = match answer {
             Ok(participants) => participants.into_iter().map(|p| p.identity).collect(),
             Err(error) => {
-                if matches!(
-                    error,
-                    crate::gatekeeper::livekit::RoomServiceError::Status(503)
-                ) {
-                    tracing::warn!(
-                        %room,
-                        "LiveKit lists the room but no node answered its participant read"
-                    );
-                }
                 tracing::debug!(%error, %room, "ListParticipants failed; answering an empty roster");
                 Vec::new()
             }
@@ -468,20 +458,14 @@ impl CommsState {
         Some(wallet_addresses(&identities))
     }
 
-    /// Rooms `ListRooms` counts someone in, shared for [`OCCUPIED_ROOMS_TTL`]; `None` on failure.
-    async fn occupied_rooms(&self) -> Option<std::sync::Arc<std::collections::HashSet<String>>> {
-        self.occupied_rooms
+    /// Every room `ListRooms` lists, shared for [`LISTED_ROOMS_TTL`]; `None` on failure.
+    async fn listed_rooms(&self) -> Option<std::sync::Arc<std::collections::HashSet<String>>> {
+        self.listed_rooms
             .get_or_fetch_shared((), || async {
-                let counts = self.room_service().room_counts().await.map_err(|error| {
-                    tracing::debug!(%error, "ListRooms failed; live rosters read empty");
+                let rooms = self.room_service().list_rooms().await.map_err(|error| {
+                    tracing::debug!(%error, "ListRooms failed; live rosters are unknown");
                 })?;
-                Ok::<_, ()>(std::sync::Arc::new(
-                    counts
-                        .into_iter()
-                        .filter(|(_, count)| *count > 0)
-                        .map(|(room, _)| room)
-                        .collect(),
-                ))
+                Ok::<_, ()>(std::sync::Arc::new(rooms.into_iter().collect()))
             })
             .await
             .ok()
@@ -489,7 +473,7 @@ impl CommsState {
 }
 
 /// How long one `ListRooms` answers the destinations feed's live rosters.
-pub(crate) const OCCUPIED_ROOMS_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+pub(crate) const LISTED_ROOMS_TTL: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[cfg(test)]
 mod tests {

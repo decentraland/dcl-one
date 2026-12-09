@@ -551,8 +551,8 @@ crate::shared::send_sync_once! {
         /// The dapps flags document whose `platform_user_moderators` variant
         /// lists the moderator wallets; `serve` attaches it once.
         platform_moderator_flags: std::sync::OnceLock<Arc<crate::shared::feature_flags::Snapshot>>,
-        /// The occupied rooms the destinations feed's live rosters read (`live_participants`).
-        occupied_rooms: crate::shared::cache::TtlMap<(), Arc<std::collections::HashSet<String>>>,
+        /// The listed rooms the destinations feed's live rosters read (`live_participants`).
+        listed_rooms: crate::shared::cache::TtlMap<(), Arc<std::collections::HashSet<String>>>,
     }
 }
 
@@ -608,8 +608,8 @@ impl CommsState {
             assignments: None,
             island_feed: Mutex::new(Weak::new()),
             platform_moderator_flags: std::sync::OnceLock::new(),
-            occupied_rooms: crate::shared::cache::TtlMap::bounded(
-                admission::handlers::OCCUPIED_ROOMS_TTL,
+            listed_rooms: crate::shared::cache::TtlMap::bounded(
+                admission::handlers::LISTED_ROOMS_TTL,
                 1,
             ),
         }

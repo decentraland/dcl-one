@@ -9,7 +9,8 @@
 //! [`Participants`], attached once comms is up (`main`), cached 30 s (15 s
 //! for an unknown answer), at most 16 lookups in flight; without comms the
 //! answer is `null` ("unknown"), never an empty room. Comms reads the
-//! participants only of rooms one shared `ListRooms` counts someone in.
+//! participants only of rooms one shared `ListRooms` lists, whatever count it
+//! reports; while that listing fails the answer is unknown.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
