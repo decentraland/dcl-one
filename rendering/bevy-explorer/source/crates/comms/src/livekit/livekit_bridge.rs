@@ -66,10 +66,7 @@ impl AudioTrackKiraBridge {
                             tokio::select! {
                                 permit = sender.reserve() => match permit {
                                     Ok(permit) => break permit,
-                                    Err(_) => {
-                                        error!("Failed to send audio frame.");
-                                        break 'outer;
-                                    }
+                                    Err(_) => break 'outer,
                                 },
                                 _ = liveness.tick() => {
                                     if rtc_track.state() != RtcTrackState::Live {
