@@ -1,6 +1,6 @@
-// The Shop's All home: the published outfits in a carousel (picking one dresses the avatar in it), then
-// the Trending and New rows, each with a way to the full catalogue. What it shows comes in as props; the
-// page reads it (homeQuery) and draws each row's card.
+// The Shop's All home: a running campaign's banner and row, the published outfits in a carousel
+// (picking one dresses the avatar in it), then the Trending and New rows, each with a way to the full
+// catalogue. What it shows comes in as props; the page reads it (homeQuery) and draws each row's card.
 
 import { ChevronRight, Rail } from '@hud/design'
 import { pressedWith, type PressedWith } from './pressedWith'
@@ -30,6 +30,16 @@ export interface ShopHomeOutfitOffer {
   onBuy?: (input: PressedWith) => void
 }
 
+/** A running campaign on the home: its banner, then a row of its items titled with its name. */
+export interface ShopHomeCampaign<T> {
+  banner: React.ReactNode
+  title: string
+  row: ShopHomeRow<T>
+  /** Absent when there is nothing more to open than the row (a campaign of single items only). */
+  onViewAll?: () => void
+  onRetry: () => void
+}
+
 /** A row's items, that they are still coming, or that they couldn't be read. */
 export interface ShopHomeRow<T> {
   items: readonly T[] | undefined
@@ -38,6 +48,7 @@ export interface ShopHomeRow<T> {
 }
 
 export function ShopHome<T extends { id: string }, O extends ShopHomeOutfit>({
+  campaign,
   outfits,
   trending,
   newest,
@@ -47,6 +58,8 @@ export function ShopHome<T extends { id: string }, O extends ShopHomeOutfit>({
   onViewAll,
   onRetry
 }: {
+  /** Above everything while a campaign runs; absent otherwise. */
+  campaign?: ShopHomeCampaign<T>
   outfits: readonly O[] | undefined
   trending: ShopHomeRow<T>
   newest: ShopHomeRow<T>
@@ -61,13 +74,34 @@ export function ShopHome<T extends { id: string }, O extends ShopHomeOutfit>({
 }): React.JSX.Element {
   const shows = (row: ShopHomeRow<T>): boolean =>
     row.pending || row.error === true || (row.items?.length ?? 0) > 0
-  if ((outfits == null || outfits.length === 0) && !shows(trending) && !shows(newest)) {
+  // A campaign counts only when it draws something: its banner, or a row that is coming or has items.
+  const showsCampaign = campaign != null && (campaign.banner != null || shows(campaign.row))
+  if (
+    !showsCampaign &&
+    (outfits == null || outfits.length === 0) &&
+    !shows(trending) &&
+    !shows(newest)
+  ) {
     return (
       <EmptyState variant="inline" title="Nothing on sale right now" subtitle="Check back soon." />
     )
   }
   return (
     <div className={styles.home}>
+      {campaign != null && (
+        <>
+          {campaign.banner}
+          {shows(campaign.row) && (
+            <HomeRow
+              title={campaign.title}
+              row={campaign.row}
+              renderCard={renderCard}
+              onViewAll={campaign.onViewAll}
+              onRetry={campaign.onRetry}
+            />
+          )}
+        </>
+      )}
       {outfits != null && outfits.length > 0 && (
         <section className={styles.row} aria-labelledby="shop-home-outfits">
           {/* The design's section header, as the rows have it; no View all, since the Shop has no page of every outfit. */}
@@ -171,7 +205,7 @@ function HomeRow<T extends { id: string }>({
   title: string
   row: ShopHomeRow<T>
   renderCard: (item: T) => React.ReactNode
-  onViewAll: () => void
+  onViewAll?: () => void
   onRetry: () => void
 }): React.JSX.Element | null {
   if (row.error === true && !row.pending && (row.items == null || row.items.length === 0)) {
@@ -195,10 +229,12 @@ function HomeRow<T extends { id: string }>({
     <section className={styles.row} aria-label={title}>
       <header className={styles.rowHead}>
         <h2 className={styles.rowTitle}>{title}</h2>
-        <button type="button" className={styles.viewAll} onClick={onViewAll}>
-          View all
-          <ChevronRight size={16} />
-        </button>
+        {onViewAll != null && (
+          <button type="button" className={styles.viewAll} onClick={onViewAll}>
+            View all
+            <ChevronRight size={16} />
+          </button>
+        )}
       </header>
       {row.pending ? (
         <div className={styles.skeletons} aria-busy="true">

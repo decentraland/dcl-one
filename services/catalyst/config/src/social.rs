@@ -916,6 +916,7 @@ pub struct SocialConfig {
     pub profile_images_cache_max_bytes: u64,
 
     /// Upstream profile-images service, the explicit last resort; must be a public http(s) host.
+    /// With it set, the `profile-images` worker draws only the profiles no SYNC_SOURCE peer holds.
     #[arg(long, env = "PROFILE_IMAGES_ORIGIN_URL", default_value = "")]
     pub profile_images_origin_url: String,
 
