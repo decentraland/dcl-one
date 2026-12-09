@@ -14154,7 +14154,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "ca4b8ec64b9401bd6dc84466a739b2c5a7d362368440b2f1765c9260cb3aaa43"
+      "sha256": "b674c0aa3d31928a16ab340ec17b939cdc869210607f9fbf1256a844218c738d"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -18294,7 +18294,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "21d0f2679881409efe4a82989bfba55dc3cb6644d3994149952c1b54efe7199d"
+      "sha256": "55739c511729825ee41004bc5e1a5f8ecc4734d4c800bb7e868f3396a2734bbc"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
@@ -18746,11 +18746,11 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesFilters.module.css",
-      "sha256": "9137ff3c4b3ef97435020b7d98f213d50d5a1e862af56e097281b09c7659eb12"
+      "sha256": "b92a7bc2115e5f9117c2410958aa4c3c663ec45456f84c119fb611bb95d96e8f"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "sha256": "ad2bcd9977424cd604f3b4d5492d36d957012b2d410d37217688acabaa6f5602"
+      "sha256": "8cfded929e2e71f7e3623d9437fd796f23d8a1489735e2a3f214f34323d9ff25"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.module.css",
@@ -20794,7 +20794,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.tsx",
-      "sha256": "172db8d31a36bb46fe21be4446f24b4fcd9176fae0d683e8386d2ccf5b5af0d3"
+      "sha256": "355b46707dc2b3b3a8a0d7ef314a92c855a48dd05dae3808e579c30847d48018"
     },
     {
       "path": "library/ui/components/InputField/InputFieldWebControls.tsx",
@@ -21002,11 +21002,11 @@
     },
     {
       "path": "library/ui/components/PriceRange/PriceRange.module.css",
-      "sha256": "a51f4bf6a12b2b4d00c5870c5904f90fcdaaa535b2dd5569d569ea1ed9b06f63"
+      "sha256": "7aa0d72274f3e560a679071be7ee71dee99835f73e957e50403a9a47e0831899"
     },
     {
       "path": "library/ui/components/PriceRange/PriceRange.tsx",
-      "sha256": "999ff14830a874fc3931a47f3f87787f5e798bf70be6c3f8febcfd7cfd0ee414"
+      "sha256": "e8d89cd76ddb307a7bb5ec3d01605a42c2fc23114636d0fa88cc04fab05a2d74"
     },
     {
       "path": "library/ui/components/ProfilePic/ConnectionStatus.module.css",
@@ -79623,6 +79623,21 @@
       "from": "library/ui/components/PriceRange/PriceRange.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/InputField/InputField.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/InputField/InputField.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PriceRange/PriceRange.tsx",
+      "to": "library/ui/components/InputField/InputField.tsx",
+      "kind": "test:runtime"
     },
     {
       "from": "library/ui/components/PriceRange/PriceRange.tsx",

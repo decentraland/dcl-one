@@ -1351,6 +1351,11 @@ function PriceRangeExample() {
   const lo = Number(min)
   const hi = Number(max)
   const refused = min !== '' && max !== '' && (Number.isNaN(lo) || Number.isNaN(hi) || lo > hi)
+  const problem = !refused
+    ? undefined
+    : Number.isNaN(lo) || Number.isNaN(hi)
+      ? 'Enter an amount, such as 10.'
+      : 'The minimum is above the maximum.'
   const end = (amount: number) => (
     <>
       <ShopCredits size={16} aria-hidden="true" />
@@ -1398,7 +1403,7 @@ function PriceRangeExample() {
             onChange: type('high', setMax)
           }}
           to="to"
-          invalid={refused}
+          error={problem}
           slider={slider}
           ends={[end(0), end(1000)]}
         />
@@ -1416,7 +1421,7 @@ function PriceRangeExample() {
             onChange: () => {}
           }}
           to="to"
-          invalid
+          error="The minimum is above the maximum."
           slider={{
             ...slider,
             low: 200,

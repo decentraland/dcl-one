@@ -217,7 +217,7 @@ function PriceRange({
         to="to"
         inputType="text"
         inputMode="decimal"
-        invalid={!!problem}
+        error={problem ?? undefined}
         slider={{
           low: namePricePosition(low),
           high: namePricePosition(high),
@@ -240,11 +240,6 @@ function PriceRange({
       />
       {/* Enter submits the form; the button stays out of sight and out of the tab order. */}
       <button type="submit" hidden />
-      {problem ? (
-        <p className={styles.problem} role="alert">
-          {problem}
-        </p>
-      ) : null}
     </form>
   )
 }

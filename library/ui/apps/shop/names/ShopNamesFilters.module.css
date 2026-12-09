@@ -133,12 +133,6 @@
 
 
 
-  .problem {
-    margin: var(--dcl-space-4) 0 0;
-    color: var(--dcl-feedback-error);
-    font-size: var(--dcl-font-size-body-xs);
-    line-height: 1.5;
-  }
 
 
 

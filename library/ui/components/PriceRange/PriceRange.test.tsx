@@ -73,6 +73,36 @@ describe('PriceRange', () => {
     it('should not mark the fields invalid while the bounds are accepted', () => {
       renderRange()
       expect(screen.getByRole('spinbutton', { name: 'Min price' })).not.toHaveAttribute('aria-invalid')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('when the caller says why it refuses the bounds', () => {
+    const why = 'The minimum is above the maximum.'
+
+    it('should show that message alone under the fields, as an alert, with no counter', () => {
+      renderRange({ min: field('Min', '90'), max: field('Max', '10'), error: why })
+      expect(screen.getByRole('alert')).toHaveTextContent(new RegExp(`^${why}$`))
+    })
+
+    it('should mark both fields invalid and described by the message', () => {
+      renderRange({ min: field('Min', '90'), max: field('Max', '10'), error: why })
+      for (const name of ['Min price', 'Max price']) {
+        const input = screen.getByRole('spinbutton', { name })
+        expect(input).toHaveAttribute('aria-invalid', 'true')
+        expect(input).toHaveAccessibleDescription(why)
+      }
+    })
+
+    it('should draw nothing, and mark nothing invalid, for a blank message', () => {
+      renderRange({ error: '  ' })
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.getByRole('spinbutton', { name: 'Max price' })).not.toHaveAttribute('aria-invalid')
+    })
+
+    it('should draw no message over a slider without fields', () => {
+      renderRange({ max: undefined, error: why })
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
   })
 

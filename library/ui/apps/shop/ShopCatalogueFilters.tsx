@@ -293,6 +293,7 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                   onChange: props.onPriceMax
                 }}
                 to={t('assets.priceTo')}
+                error={min != null && max != null && min > max ? t('assets.priceInverted') : undefined}
                 slider={{
                   low: priceToSliderPos(sliderMin),
                   high: priceToSliderPos(sliderMax),

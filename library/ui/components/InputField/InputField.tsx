@@ -110,6 +110,10 @@ export function InputField({
   const messageIds = fieldMessageIds(inputId, { description, error, counter, hint })
   const { descriptionId, errorId, counterId, hintId } = messageIds
   const suffixId = suffix?.trim() ? `${inputId}-suffix` : undefined
+  // A field the caller marks invalid without a message of its own (a pair refused together, whose message sits
+  // under both) still draws the invalid border, as the shared select and textarea do.
+  const ariaInvalid = nativeInput['aria-invalid']
+  const invalid = !!errorId || Boolean(ariaInvalid && ariaInvalid !== 'false')
   const ids =
     [describedBy, descriptionId, errorId, suffixId, counterId, hintId].filter(Boolean).join(' ') ||
     undefined
@@ -130,7 +134,7 @@ export function InputField({
       <div className={styles.fieldRow}>
         <div
           className={surface === 'web' ? `${styles.field} ${styles.webField}` : styles.field}
-          data-invalid={!!errorId || undefined}
+          data-invalid={invalid || undefined}
         >
           {hasRenderableContent(leadingIcon) ? (
             <span className={styles.icon} aria-hidden="true">
