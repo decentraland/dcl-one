@@ -202,17 +202,34 @@ describe('PagedRail in Chrome, where a button loses the focus the moment it is h
       expect(browser.session.runtimeErrors).toEqual([])
     })
 
-    it('should hand the focus over again once the keyboard brings it back into the rail', async () => {
+    it('should hand the focus over again on a key press that follows the pointer press', async () => {
       await tabTo('three', 'Next')
       await click('three', 'Next')
       await onPage('three', 'Page 2')
-      await tabTo('three', 'Next')
+      // Enter, with no pointer behind it, counts as a key press again.
       await press('Enter')
       await onPage('three', 'Page 3')
       expect(await read('three')).toMatchObject({
         next: false,
         focused: 'Previous',
         focusVisible: true
+      })
+    })
+  })
+
+  describe('when the keyboard focuses an arrow again after a pointer press', () => {
+    it('should move the focus to Previous when a resize then makes the shown page the last', async () => {
+      await click('three', 'Next')
+      await onPage('three', 'Page 2')
+      // One Tab brings keyboard focus into the rail; Chrome keeps `:focus-visible` on the arrow focused next.
+      await press('Tab')
+      await browser.evaluate(`document.querySelector('#three button[aria-label=Next]').focus()`)
+      await resize(540)
+      await until('three', `root.querySelector('button[aria-label=Next]')?.hidden===true`)
+      expect(await read('three')).toMatchObject({
+        page: 'Page 2',
+        next: false,
+        focused: 'Previous'
       })
     })
   })
