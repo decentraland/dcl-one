@@ -971,7 +971,7 @@ async fn cleanup_waits_for_a_sync_hold_and_tolerates_a_missing_blob() {
     assert!(!storage.exist(&scene.id).await.unwrap());
 }
 
-/// Waits until a session queues for the exclusive side of the store lock.
+/// Waits until a session tries for the exclusive side of the store lock.
 async fn wait_for_exclusive_store_lock(pool: &PgPool) {
     for _ in 0..200 {
         if !store_lock_waiters(pool, "ExclusiveLock").await.is_empty() {
@@ -979,7 +979,7 @@ async fn wait_for_exclusive_store_lock(pool: &PgPool) {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("cleanup never queued on the store lock");
+    panic!("cleanup never tried for the store lock");
 }
 
 /// Cleanup waits for a deploy holding the store lock's shared side and reads
@@ -1353,7 +1353,7 @@ async fn a_busy_store_lock_ends_the_cleanup_run() {
             cleaned
         },
         async {
-            // Each attempt is a transaction of its own queued on the exclusive side.
+            // Each attempt is a transaction of its own trying for the exclusive side.
             let mut seen = std::collections::HashSet::new();
             while !done.load(Ordering::SeqCst) {
                 seen.extend(store_lock_waiters(&pool, "ExclusiveLock").await);

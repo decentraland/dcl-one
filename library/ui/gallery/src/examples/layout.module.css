@@ -6,6 +6,11 @@
   gap: var(--dcl-space-16);
 }
 
+.priceRanges {
+  display: grid;
+  gap: var(--dcl-space-24);
+}
+
 .stack {
   display: flex;
   flex-direction: column;

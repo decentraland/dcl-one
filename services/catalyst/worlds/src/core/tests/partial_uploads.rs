@@ -746,6 +746,33 @@ async fn the_cleanup_keeps_files_something_else_names() {
     assert!(!f.storage.exist(&u.entity_id).await.unwrap());
 }
 
+/// A private Builder item file names its own copy in the item-files tree, so it keeps no
+/// content-tree copy of the same bytes: the cleanup resolves references in the tree it unlinks.
+#[tokio::test]
+async fn the_cleanup_ignores_a_private_item_file_naming_the_same_bytes() {
+    let Some(f) = fixture().await else { return };
+    let (world, owner) = owned(&f).await;
+    let u = upload(&world, 2);
+    expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 202).await;
+    sqlx::query(
+        "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($1, 1, $2)",
+    )
+    .bind(&u.files[0].0)
+    .bind("0x0000000000000000000000000000000000000001")
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let _cleanup = CLEANUP.lock().await;
+    age_upload(&f, &u, std::time::Duration::from_secs(2 * 3600)).await;
+
+    partial::delete_expired_uploads(&f.state).await;
+    assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
+    assert!(
+        !f.storage.exist(&u.files[0].0).await.unwrap(),
+        "an item-files row kept the content copy"
+    );
+}
+
 #[tokio::test]
 async fn the_collector_keeps_a_pending_uploads_files() {
     let Some(f) = fixture().await else { return };
@@ -1493,6 +1520,20 @@ async fn backend_pid(conn: &mut sqlx::PgConnection) -> i32 {
 }
 
 /// Waits until `n` backends running a statement that contains `fragment` wait on `blocker`; their ids.
+/// Waits until a cleanup tries for the exclusive store lock, which it never queues for.
+async fn trying_exclusive(pool: &PgPool) {
+    for _ in 0..200 {
+        if !catalyst_storage::gc::exclusive_store_lock_tries(pool)
+            .await
+            .is_empty()
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("no cleanup tried for the exclusive store lock");
+}
+
 async fn blocked_by(pool: &PgPool, blocker: i32, fragment: &str, n: usize) -> Vec<i32> {
     waiting_on(pool, blocker, &[fragment], false, n).await
 }
@@ -2152,10 +2193,10 @@ async fn an_upload_expiring_while_it_completes_is_reclaimed_by_a_concurrent_clea
         .unwrap();
     let holder = backend_pid(&mut held).await;
     let racer = async {
-        let publish = blocked_by(&f.pool, holder, "SELECT owner FROM worlds.worlds", 1).await;
+        blocked_by(&f.pool, holder, "SELECT owner FROM worlds.worlds", 1).await;
         age_upload(&f, &u, std::time::Duration::from_secs(2 * 3600)).await;
         let (report, ()) = tokio::join!(partial::delete_expired_uploads(&f.state), async {
-            blocked_by(&f.pool, publish[0], "pg_advisory_xact_lock($1)", 1).await;
+            trying_exclusive(&f.pool).await;
             held.commit().await.unwrap();
         });
         report
@@ -2188,15 +2229,16 @@ async fn the_cleanup_keeps_a_file_a_row_names_once_its_run_began() {
     catalyst_storage::gc::lock_store_shared(&mut held)
         .await
         .unwrap();
-    let holder = backend_pid(&mut held).await;
     let (report, ()) = tokio::join!(partial::delete_expired_uploads(&f.state), async {
-        blocked_by(&f.pool, holder, "pg_advisory_xact_lock($1)", 1).await;
+        trying_exclusive(&f.pool).await;
+        // A content-tree reference: only those keep this tree's copy.
         sqlx::query(
-            "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($1, $2, $3)",
+            "INSERT INTO content.snapshots (hash, init_timestamp, end_timestamp, replaced_hashes, \
+             number_of_entities, generation_time) \
+             VALUES ($1, 'epoch', 'epoch'::timestamp + make_interval(secs => $2), '{}', 0, now())",
         )
         .bind(&u.files[0].0)
-        .bind(u.files[0].1.len() as i64)
-        .bind(format!("0x{}", "a".repeat(40)))
+        .bind(rand_secs())
         .execute(&f.pool)
         .await
         .unwrap();
@@ -2209,11 +2251,17 @@ async fn the_cleanup_keeps_a_file_a_row_names_once_its_run_began() {
         "the upload row committed while the cleanup waited names it"
     );
     assert!(!f.storage.exist(&u.entity_id).await.unwrap());
-    sqlx::query("DELETE FROM builder.uploaded_contents WHERE hash = $1")
+    sqlx::query("DELETE FROM content.snapshots WHERE hash = $1")
         .bind(&u.files[0].0)
         .execute(&f.pool)
         .await
         .unwrap();
+}
+
+/// Seconds that give a test's snapshot row a period no other test's shares.
+fn rand_secs() -> f64 {
+    let b = uuid::Uuid::new_v4().into_bytes();
+    f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
 #[tokio::test]
