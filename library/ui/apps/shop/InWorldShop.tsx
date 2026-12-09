@@ -53,7 +53,7 @@ import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './f
 import { DEFAULT_LANDS_FILTERS, LANDS_KEY, landPageCount, useLands, type LandsFilters, type ShopLand } from './landsQuery'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
 import { InWorldSearch } from './InWorldSearch'
-import { listingKey, sameListing } from './listingKey'
+import { listingKey, sameListing, samePrice } from './listingKey'
 import { suggestedItemWithSale } from './searchSuggestions'
 import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
 import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
@@ -265,9 +265,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // A suggested item whose running sale is still being read (its listingKey): its panel shows, but BUY and ADD TO CART
   // wait for the price they would charge.
   const [pricing, setPricing] = useState<string | null>(null)
-  // When that read replaced the selection (its listingKey and the time): a copy a list read before it has no say over the
-  // panel's price; one a list reads after it does.
-  const [confirmed, setConfirmed] = useState<{ key: string; at: number } | null>(null)
+  // A suggested item's confirmed row: the price it is sold at, from a fresh strict read (searchSuggestions), and when that
+  // read answered. Its panel shows this row, or a list's later copy that charges the same; a later copy that charges
+  // otherwise is confirmed again (below) before BUY and ADD TO CART come back.
+  const [confirmed, setConfirmed] = useState<{ key: string; item: CatalogItem; at: number } | null>(null)
   // The emote playing on the avatar (its listingKey), which STOP EMOTE stops.
   const [playing, setPlaying] = useState<string | null>(null)
   const [cartOpen, setCartOpen] = useState(false)
@@ -551,14 +552,27 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [toast])
   // The panel shows the selected item as the listings now read it (its stock after a purchase), and its
   // own copy only while no listing holds it.
-  const pinnedAt = selected != null && confirmed?.key === listingKey(selected) ? confirmed.at : -1
+  const pin = selected != null && confirmed?.key === listingKey(selected) ? confirmed : null
   const copies: { list: readonly CatalogItem[] | undefined; at: number }[] = [
     { list: items, at: grid.dataUpdatedAt },
     { list: trending.data, at: trending.dataUpdatedAt },
     { list: newest.data, at: newest.dataUpdatedAt },
     { list: favourites.items, at: favourites.dataUpdatedAt }
   ]
-  const shown = selected == null ? null : (copies.flatMap(({ list, at }) => (at > pinnedAt ? (list ?? []) : [])).find((i) => sameListing(i, selected)) ?? selected)
+  // A list's copy of the selected item; for a confirmed one, only a copy read after its confirmation.
+  const copy = selected == null ? undefined : copies.flatMap(({ list, at }) => (pin == null || at > pin.at ? (list ?? []) : [])).find((i) => sameListing(i, selected))
+  const disagrees = pin != null && copy != null && !samePrice(copy, pin.item)
+  const shown = selected == null ? null : pin == null ? (copy ?? selected) : copy != null && !disagrees ? copy : pin.item
+  // A later copy that charges otherwise than the confirmed row (a correct new price, or a browse read that lost the sale):
+  // the strict read decides, once per such copy, the confirmed row shown and BUY held until it answers.
+  const confirmPriceLatest = useRef<((item: CatalogItem) => void) | null>(null)
+  const recheck = disagrees ? copy : undefined
+  const recheckLatest = useRef(recheck)
+  recheckLatest.current = recheck
+  const recheckKey = recheck == null || pin == null ? null : `${pin.key}@${pin.at}:${recheck.priceCredits}:${recheck.compareAtCredits ?? ''}:${recheck.manaWei ?? ''}:${recheck.tradeId ?? ''}`
+  useEffect(() => {
+    if (recheckKey != null && recheckLatest.current != null) confirmPriceLatest.current?.(recheckLatest.current)
+  }, [recheckKey])
 
   // Only a preview this page made is undone: the Backpack shares the preview avatar.
   const previewing = useRef(false)
@@ -875,24 +889,32 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     takeOff()
     stopEmote()
   }
-  // A suggested item opens at once, as the suggestion has it, and is tried on; its BUY and ADD TO CART wait for its running
-  // sale, which then replaces it while it is still the one selected (not after another pick, nor once the Shop has closed
-  // and cleared the panel). A read that fails closes its panel, rather than offer a price it couldn't confirm.
-  const pickSuggestion = (item: CatalogItem): void => {
+  // Confirms a suggested item's price by a fresh strict read: BUY and ADD TO CART wait for it. Its answer becomes the
+  // confirmed row while the item is still the one selected (not after another pick, nor once the Shop has closed and
+  // cleared the panel); a read that fails closes the panel, rather than offer a price it couldn't confirm.
+  const confirmPrice = (item: CatalogItem): void => {
     const key = listingKey(item)
-    select(item)
     setPricing(key)
     void suggestedItemWithSale(queryClient, item).then((read) => {
       setPricing((now) => (now === key ? null : now))
-      const still = selectedNow.current != null && sameListing(selectedNow.current, item)
+      if (selectedNow.current == null || !sameListing(selectedNow.current, item)) return
       if (read != null) {
-        setSelected((now) => (now != null && sameListing(now, item) ? read : now))
-        if (still) setConfirmed({ key, at: Date.now() })
-      } else if (still) {
+        setConfirmed({ key, item: read.item, at: read.at })
+        setSelected((now) => (now != null && sameListing(now, item) ? read.item : now))
+      } else {
         closePanel()
         showToast("This item's price couldn't be loaded. Try again in a moment.", { tone: 'error' })
       }
     })
+  }
+  confirmPriceLatest.current = confirmPrice
+  // A suggested item opens at once, as the suggestion has it, and is tried on; a confirmation from an earlier pick of it
+  // no longer counts, so this pick waits for its own.
+  const pickSuggestion = (item: CatalogItem): void => {
+    const key = listingKey(item)
+    select(item)
+    setConfirmed((now) => (now?.key === key ? null : now))
+    confirmPrice(item)
   }
   const enterSection = (next: Section): void => {
     // the player chose where to go: an item asked for and not opened yet is no longer wanted

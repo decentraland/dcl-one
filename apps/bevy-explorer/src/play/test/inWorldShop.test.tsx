@@ -1289,6 +1289,87 @@ describe('in-world shop', () => {
     expect(within(panel()).queryByText('500')).toBeNull()
   })
 
+  it('confirms again a later grid copy that charges otherwise, and a new pick waits for a fresh confirmation', async () => {
+    let gridPrice = 500
+    let readPrice = 250
+    let reads = 0
+    const base = serve({ listings: [[listingRow()]], suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) {
+          reads++
+          return Response.json({ data: [{ ...catalogueRow(), priceCredits: readPrice }] })
+        }
+        if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [{ ...catalogueRow(), priceCredits: gridPrice }], total: 1 })
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    const { client } = renderShop()
+    await openTab('Wearables')
+    await findCard()
+    const field = screen.getByPlaceholderText('Search')
+    await userEvent.type(field, 'gold')
+    expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+    const pick = async (): Promise<void> => {
+      const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).toBeEnabled())
+      await userEvent.click(option)
+    }
+    const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
+    await pick()
+    await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(panel()).getByText('250')).toBeInTheDocument()
+    expect(reads).toBe(1)
+    // The price really changes: the grid reads 350 later, which the strict read then confirms
+    gridPrice = 350
+    readPrice = 350
+    await act(async () => client.invalidateQueries({ queryKey: ['shop', 'catalogue'] }))
+    await waitFor(() => expect(reads).toBe(2))
+    await waitFor(() => expect(within(panel()).getByText('350')).toBeInTheDocument())
+    expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled()
+    // Closed and picked again: a fresh read, never the earlier confirmation
+    await userEvent.click(within(panel()).getByRole('button', { name: /close/i }))
+    await userEvent.click(field)
+    await pick()
+    await waitFor(() => expect(reads).toBe(3))
+    await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(panel()).getByText('350')).toBeInTheDocument()
+  })
+
+  it('confirms again, and closes, when a browse refresh loses the sale and the strict read can’t read it either', async () => {
+    let saleDown = false
+    const sale = { ...listingRow(), tradeId: 'trade-1', priceCredits: 250, compareAtCredits: 500 }
+    const row = { ...catalogueRow(), tradeId: 'trade-1', priceCredits: 500 }
+    const base = serve({ flags: { 'dapps-shop-creator-sales': true }, listings: [[listingRow()]], suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } } })
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      if (url.pathname.endsWith('/v3/catalog/unified') && url.searchParams.has('items')) return saleDown ? new Response('', { status: 503 }) : Response.json({ data: [sale], total: 1 })
+      if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) return Response.json({ data: [row] })
+      if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [row], total: 1 })
+      return (base as unknown as typeof fetch)(input, init)
+    })
+    vi.stubGlobal('fetch', f)
+    const { client } = renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).toBeEnabled())
+    await userEvent.click(option)
+    await waitFor(() => expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByText('250')).toBeInTheDocument()
+    // The sale read goes down: the grid falls back to the list price, and the strict read can't confirm any
+    saleDown = true
+    const strictReads = (): number => calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('id')).length
+    const before = strictReads()
+    await act(async () => client.invalidateQueries({ queryKey: ['shop', 'catalogue'] }))
+    await waitFor(() => expect(strictReads()).toBeGreaterThan(before))
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
+  })
+
   it('closes a suggested item when the read answers without its network’s row', async () => {
     const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })
     for (const byIds of [[], [ethereum]]) {

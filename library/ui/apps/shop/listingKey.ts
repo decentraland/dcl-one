@@ -11,3 +11,10 @@ export const listingKey = (item: Listing): string => `${catalogNetwork(item) ?? 
 
 /** Whether two rows are the same item: the same id on the same network. */
 export const sameListing = (a: Listing, b: Listing): boolean => listingKey(a) === listingKey(b)
+
+/** Whether two rows of one item charge the same: its credits, its compare-at (a sale's), its MANA and the trade it buys. */
+export const samePrice = (a: CatalogItem, b: CatalogItem): boolean =>
+  a.priceCredits === b.priceCredits &&
+  (a.compareAtCredits ?? null) === (b.compareAtCredits ?? null) &&
+  (a.manaWei ?? null) === (b.manaWei ?? null) &&
+  (a.tradeId ?? null) === (b.tradeId ?? null)

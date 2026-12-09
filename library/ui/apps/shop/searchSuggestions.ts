@@ -36,16 +36,21 @@ export function useCollectionCovers(contracts: readonly string[]): (CatalogItem 
   })
 }
 
-/** A suggested item with its running sale: the row of the read on the suggestion's own network. Null when its price
- *  can't be confirmed: the read failed (its sale's read included), or answered without that network's row. */
-export async function suggestedItemWithSale(queryClient: QueryClient, item: CatalogItem): Promise<CatalogItem | null> {
+/**
+ * A suggested item's price, confirmed: the row of a fresh read (never an earlier answer kept in the cache) on the
+ * suggestion's own network, with its running sale, and when that read's answer came. Null when the price can't be
+ * confirmed: the read failed (its sale's read included), or answered without that network's row.
+ */
+export async function suggestedItemWithSale(queryClient: QueryClient, item: CatalogItem): Promise<{ item: CatalogItem; at: number } | null> {
+  const queryKey = ['shop', 'suggested-item', item.id] as const
   try {
     const rows = await queryClient.fetchQuery({
-      queryKey: ['shop', 'suggested-item', item.id] as const,
+      queryKey,
       queryFn: ({ signal }) => fetchCatalogRowsByIdsWithSales([item.id], shopReads(signal)),
-      staleTime: 30_000
+      staleTime: 0
     })
-    return rows.find((row) => sameListing(row, item)) ?? null
+    const row = rows.find((r) => sameListing(r, item))
+    return row == null ? null : { item: row, at: queryClient.getQueryState(queryKey)?.dataUpdatedAt ?? Date.now() }
   } catch {
     return null
   }
