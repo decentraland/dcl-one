@@ -443,6 +443,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
       - uses: ./.github/actions/install-nix
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
@@ -457,7 +459,9 @@ jobs:
           nix-store --add-root .cache/nix-roots/input -r $(nix flake archive --json | jq -r '.inputs | .. | .path? // empty') > /dev/null
       - name: Check configuration and PostgreSQL lifecycle
         timeout-minutes: 20
-        run: nix develop --command python3 -m unittest discover -s tooling/tests -v
+        env:
+          CI_FULL_TESTS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full-tests') }}
+        run: nix develop --command python3 tooling/tooling-test-select.py run -- python3 -m unittest discover -s tooling/tests -v
 
   web:
     name: Web tests and contracts (${{ matrix.app }})

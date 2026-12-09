@@ -204,7 +204,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         # They need only the dev shell, so smoke does not wait for them and they skip its caches.
         found = jobs()
         smoke, tooling = found['smoke'], found['tooling']
-        suite = 'nix develop --command python3 -m unittest discover -s tooling/tests -v\n'
+        suite = 'nix develop --command python3 tooling/tooling-test-select.py run -- python3 -m unittest discover -s tooling/tests -v\n'
         self.assertEqual(sum(body.count('unittest discover -s tooling/tests -v') for body in found.values()), 1)
         self.assertIn(suite, tooling)
         self.assertIn('    name: Tooling tests\n', tooling)
