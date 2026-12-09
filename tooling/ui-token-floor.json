@@ -405,7 +405,7 @@
   },
   "apps/sites/src/features/download/DownloadPage.module.css": {
     "primitives": 0,
-    "tokens": 20
+    "tokens": 17
   },
   "apps/sites/src/features/download/OtherBuilds.module.css": {
     "primitives": 0,

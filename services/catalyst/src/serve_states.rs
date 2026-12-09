@@ -646,7 +646,6 @@ pub(super) fn social_states(
     comms: comms::gatekeeper::SharedState,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     explore: &explore::SharedState,
-    onboarding: Arc<explore::api::onboarding::OnboardingState>,
     analytics: Option<social::analytics::Analytics>,
     referral: Arc<communities::referral::Referral>,
 ) -> anyhow::Result<social::States> {
@@ -858,7 +857,6 @@ pub(super) fn social_states(
                 u64::from(config.social.client_events_retention_days.max(1)) * 24 * 3600,
             ),
         },
-        onboarding,
     ));
 
     let media = Arc::new(
@@ -1031,7 +1029,6 @@ mod social_configuration_tests {
         settings.events_asset_base_url = "https://node.example.org/events".into();
         settings.jump_in_site_url = config.explore.jump_in_site_url.clone();
         let explore = Arc::new(explore::ExploreState::new(pool.clone(), settings, None));
-        let onboarding = Arc::new(explore::api::onboarding::OnboardingState::new(pool.clone()));
         social_states(
             config,
             pool,
@@ -1042,7 +1039,6 @@ mod social_configuration_tests {
             comms,
             None,
             &explore,
-            onboarding,
             None,
             Arc::new(communities::referral::Referral::new(
                 pool.clone(),
