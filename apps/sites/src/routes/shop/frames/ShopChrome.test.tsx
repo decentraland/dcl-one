@@ -23,6 +23,8 @@ import { itemAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { LAND_NETWORKS } from "@shop/land/contracts";
+import { CAMPAIGN_KEYS } from "@shop/discovery/campaign";
+import { peekShopQuery } from "@shop/discovery/queryCache";
 import { campaignFixture, catalogClient, catalogTransport, ShopHarness, type SessionKind } from "@/features/shop/discovery/fixtures";
 import ChromeNavBridge from "@/features/components/chrome/ChromeNavBridge";
 import ShopChrome, { navSetFor, sectionFor, shopTabs } from "./ShopChrome";
@@ -297,7 +299,12 @@ describe("the holiday campaign's decorations", () => {
     expect(screen.queryByTestId("snowfall-back")).toBeNull();
     cleanup();
     await chrome("/shop/items", "signedOut", catalogClient("ok", {}));
+    // Nothing on screen tells "no campaign" from "not read yet": wait for the answer itself, then for the chrome to
+    // have drawn it.
+    await waitFor(() => expect(peekShopQuery(CAMPAIGN_KEYS.active)).toBeNull());
+    await act(async () => {});
     expect(screen.queryByTestId("holiday-lights")).toBeNull();
+    expect(screen.queryByTestId("snowfall-back")).toBeNull();
   });
 
   it("keeps the store dashboard plain", async () => {

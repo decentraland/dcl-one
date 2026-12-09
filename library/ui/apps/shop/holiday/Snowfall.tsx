@@ -25,7 +25,8 @@ type Layer = {
 }
 
 const LAYERS: Record<SnowDepth, Layer> = {
-  back: { density: 90, max: 220, radius: [1, 3], speed: [22, 58], opacity: [0.45, 0.95], sway: [6, 22], softness: 0.35, maxDpr: 2 },
+  // At 1.5x: flakes of 1 to 3px look the same as at 2x, and a 2560px screen's sheet holds half the pixels to clear.
+  back: { density: 90, max: 220, radius: [1, 3], speed: [22, 58], opacity: [0.45, 0.95], sway: [6, 22], softness: 0.35, maxDpr: 1.5 },
   // At 1x: its few flakes are all haze, so a sharper canvas would look the same and cost four times the memory.
   front: { density: 9, max: 18, radius: [6, 13], speed: [45, 85], opacity: [0.18, 0.4], sway: [10, 30], softness: 1, maxDpr: 1 }
 }
@@ -115,6 +116,10 @@ export function Snowfall({ depth }: { depth: SnowDepth }) {
       height = window.innerHeight
       canvas.width = Math.round(width * dpr)
       canvas.height = Math.round(height * dpr)
+      // The sheet is shown at the size its pixels were made for. CSS's `100vh` is a phone's viewport with its toolbars
+      // hidden, taller than `innerHeight` while they show, and would stretch every flake into an oval.
+      canvas.style.width = `${width}px`
+      canvas.style.height = `${height}px`
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       const count = Math.min(layer.max, Math.round((width * height * layer.density) / 1_000_000))
       // Kept across resizes so rotating a phone does not restart the fall; only the count is corrected.

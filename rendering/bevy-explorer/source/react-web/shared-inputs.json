@@ -18613,19 +18613,19 @@
     },
     {
       "path": "library/ui/apps/shop/holiday/HolidayLights.module.css",
-      "sha256": "42f53837d6214a4628d636de6880fdf5bafb74b7f9c024839783b40bddebe2ca"
+      "sha256": "2ebe643367f078087e6f9f963521cd3bb51c76dd0221fa3018334b30f5ce1962"
     },
     {
       "path": "library/ui/apps/shop/holiday/HolidayLights.tsx",
-      "sha256": "471a66881afae88aec0a129289597ca3598c7e3186383978f48fba30bd2624e3"
+      "sha256": "bc72f5611d210333377bc043c696b6a71ca8f81bd145e9cc05c5bada79b979b7"
     },
     {
       "path": "library/ui/apps/shop/holiday/Snowfall.module.css",
-      "sha256": "0466432cd49256ae194649dc33fdb31da1fc4ebf5817c3221f1f400e75b1fdec"
+      "sha256": "f0119d7a563b6886d4f334ef7cf2f9da08897b0a3b7617919d903743ca715f4c"
     },
     {
       "path": "library/ui/apps/shop/holiday/Snowfall.tsx",
-      "sha256": "b233e528078f5919536b1d86dc279af14dc0814a5e0a7099ea8bdb40f67b92a4"
+      "sha256": "e0ff5cfe57596968fd8f5c16948ada924508e96af7217d312a7baafc3439aaf0"
     },
     {
       "path": "library/ui/apps/shop/index.ts",

@@ -16,11 +16,13 @@ describe('when the HolidayLights hang under a bar', () => {
     expect(string.querySelector('svg')).toHaveAttribute('width', '1440')
   })
 
-  it('should twinkle in three groups, no two neighbours in the same one', () => {
+  it('should twinkle in three groups, each its own svg layer, no two neighbours in the same one', () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360)
     render(<HolidayLights />)
     const groups = screen.getAllByTestId('holiday-twinkle')
     expect(groups).toHaveLength(3)
+    // A fading SVG child is repainted, glow and all, on every frame; a whole <svg> is a box the compositor can fade.
+    groups.forEach((g) => expect(g.tagName).toBe('svg'))
     const groupOf = new Map<Element, number>()
     groups.forEach((g, i) => g.querySelectorAll('[data-testid="holiday-bulb"]').forEach((b) => groupOf.set(b, i)))
     const byX = [...groupOf.keys()].sort((a, b) => parseFloat(a.getAttribute('transform')!.slice(10)) - parseFloat(b.getAttribute('transform')!.slice(10)))

@@ -20,8 +20,9 @@ const COLORS = ['#ff3b4f', '#ffc83d', '#36d97a', '#3cb8ff'] as const
 type Bulb = { x: number; y: number; color: string; tilt: number }
 
 /**
- * The string twinkles in groups, each on its own period and phase, so the compositor holds one layer per group
- * rather than one per bulb. Neighbours always sit in different groups, so the string never pulses as one.
+ * The string twinkles in groups, each on its own period and phase and drawn as its own `<svg>`, so the compositor
+ * fades one layer per group rather than repainting every bulb's glow each frame (an opacity animation on an SVG child
+ * is not composited). Neighbours always sit in different groups, so the string never pulses as one.
  */
 const TWINKLE = [
   { seconds: 2.6, delay: 0 },
@@ -38,8 +39,10 @@ const twinkleGroup = (i: number) => (i + Math.floor(i / BULB_AT.length)) % TWINK
 /** A point on one span's quadratic sag: hooked at both ends, lowest at the middle. */
 const sagAt = (t: number): number => 4 * SAG_PX * t * (1 - t)
 
-function planBulbs(width: number): { wire: string; bulbs: Bulb[] } {
-  const spans = Math.max(1, Math.ceil(width / SPAN_PX))
+/** How many spans run a bar `width` wide, edge to edge; none until the width is known. */
+const spansFor = (width: number): number => (width > 0 ? Math.ceil(width / SPAN_PX) : 0)
+
+function planBulbs(spans: number): { wire: string; bulbs: Bulb[] } {
   let wire = 'M0 0'
   const bulbs: Bulb[] = []
   for (let s = 0; s < spans; s++) {
@@ -65,33 +68,47 @@ function planBulbs(width: number): { wire: string; bulbs: Bulb[] } {
  */
 export function HolidayLights() {
   const ref = useRef<HTMLDivElement>(null)
-  const [width, setWidth] = useState(0)
+  // Only the count changes the plan, so a resize that keeps the same number of spans does not render again.
+  const [spans, setSpans] = useState(0)
 
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    setWidth(el.clientWidth)
+    setSpans(spansFor(el.clientWidth))
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.round(entry!.contentRect.width)))
+    const observer = new ResizeObserver(([entry]) => setSpans(spansFor(Math.round(entry!.contentRect.width))))
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
 
-  // Only the count changes the plan, so a resize that keeps the same number of spans keeps the string as it is.
-  const spans = Math.max(1, Math.ceil(width / SPAN_PX))
-  const { wire, bulbs } = useMemo(() => planBulbs(spans * SPAN_PX), [spans])
+  const { wire, bulbs } = useMemo(() => planBulbs(spans), [spans])
+  const sheet = {
+    width: spans * SPAN_PX,
+    height: HOLIDAY_LIGHTS_HEIGHT_PX,
+    viewBox: `0 -2 ${spans * SPAN_PX} ${HOLIDAY_LIGHTS_HEIGHT_PX}`
+  }
 
   return (
-    <div ref={ref} className={styles.string} aria-hidden="true" data-testid="holiday-lights" data-holiday-lights="">
-      {width ? (
-        <svg width={spans * SPAN_PX} height={HOLIDAY_LIGHTS_HEIGHT_PX} viewBox={`0 -2 ${spans * SPAN_PX} ${HOLIDAY_LIGHTS_HEIGHT_PX}`}>
-          <path className={styles.wire} d={wire} />
-          {bulbs.map((b, i) => (
-            <rect key={i} className={styles.socket} x={-3} y={-1} width={6} height={6} rx={1.5} transform={placeAt(b)} />
-          ))}
+    <div
+      ref={ref}
+      className={styles.string}
+      style={{ '--holiday-lights-h': `${HOLIDAY_LIGHTS_HEIGHT_PX}px` } as CSSProperties}
+      aria-hidden="true"
+      data-testid="holiday-lights"
+      data-holiday-lights=""
+    >
+      {spans > 0 ? (
+        <>
+          <svg {...sheet}>
+            <path className={styles.wire} d={wire} />
+            {bulbs.map((b, i) => (
+              <rect key={i} className={styles.socket} x={-3} y={-1} width={6} height={6} rx={1.5} transform={placeAt(b)} />
+            ))}
+          </svg>
           {TWINKLE.map((group, g) => (
-            <g
+            <svg
               key={g}
+              {...sheet}
               className={styles.twinkle}
               data-testid="holiday-twinkle"
               style={{ '--twinkle-s': `${group.seconds}s`, '--twinkle-delay': `${group.delay}s` } as CSSProperties}
@@ -104,9 +121,9 @@ export function HolidayLights() {
                   </g>
                 ) : null
               )}
-            </g>
+            </svg>
           ))}
-        </svg>
+        </>
       ) : null}
     </div>
   )
