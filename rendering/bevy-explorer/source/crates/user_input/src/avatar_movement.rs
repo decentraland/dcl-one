@@ -689,6 +689,7 @@ pub(crate) fn apply_movement(
     movement_control: Res<EngineMovementControl>,
     central: Res<CentralCollisions>,
     penetration_bounds: Res<PenetrationBounds>,
+    frame: Res<bevy::diagnostic::FrameCount>,
 ) {
     let Ok((player, mut transform, mut dynamic_state, movement, mut ground)) = player.single_mut()
     else {
@@ -724,6 +725,16 @@ pub(crate) fn apply_movement(
                 .or(Some(Vector3::world_vec_from_vec3(&Vec3::ZERO))),
             external_velocity: info.0.external_velocity,
         };
+        common::latency_probe::mark(
+            "Pose",
+            frame.0,
+            0,
+            [
+                transform.translation.x,
+                transform.translation.y,
+                -transform.translation.z,
+            ],
+        );
         return;
     };
 
@@ -809,6 +820,16 @@ pub(crate) fn apply_movement(
     let velocity = velocity.as_vec3();
 
     transform.translation = position.with_y(position.y.max(0.0));
+    common::latency_probe::mark(
+        "Applied",
+        frame.0,
+        0,
+        [
+            transform.translation.x,
+            transform.translation.y,
+            -transform.translation.z,
+        ],
+    );
 
     // for now we hack in the old dynamic state values for animations
     dynamic_state.velocity = velocity;
