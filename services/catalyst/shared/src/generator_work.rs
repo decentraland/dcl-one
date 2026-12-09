@@ -1509,15 +1509,30 @@ mod output_tests {
 
 #[cfg(all(test, unix))]
 mod env_tests {
+    const NODE_SECRET: &str = "DCL_TEST_NODE_SECRET_CONFINED";
+
     /// A confined generator sees the caller's variables and the inherited ones, and none of
-    /// the node's others: cargo's own variables and the test database URL stand in for its
-    /// secrets.
+    /// the node's others: a variable this test gives its own process and the test database
+    /// URL stand in for its secrets.
     #[tokio::test]
     async fn a_confined_generator_gets_only_the_inherited_and_the_callers_variables() {
-        assert!(
-            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
-            "cargo sets it"
-        );
+        const NAME: &str = "generator_work::env_tests::a_confined_generator_gets_only_the_inherited_and_the_callers_variables";
+        assert!(!super::inherited(NODE_SECRET));
+        if std::env::var_os(NODE_SECRET).is_none() {
+            // Run again in a process whose environment holds the secret, never mutating this one.
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact", "--test-threads=1"])
+                .env(NODE_SECRET, "secret")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("test result: ok. 1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
         let mut cmd = tokio::process::Command::new("/usr/bin/env");
         cmd.env("JOB_SETTING", "kept")
             .env("DATABASE_URL", "postgres://example");
@@ -1536,7 +1551,7 @@ mod env_tests {
                 "{name} reached the child"
             );
         }
-        assert!(!names.contains(&"CARGO_MANIFEST_DIR"));
+        assert!(!names.contains(&NODE_SECRET), "{names:?}");
         assert!(!names.contains(&"CATALYST_TEST_DATABASE_URL"));
         assert!(!names.contains(&"DATABASE_URL"));
     }

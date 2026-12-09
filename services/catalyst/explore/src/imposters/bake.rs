@@ -2245,14 +2245,32 @@ mod tests {
     }
 
     /// An unconfined bake gets the kept variables and the job's own, none of the node's
-    /// others: cargo's variables and the test database URL stand in for its secrets.
+    /// others: a variable this test gives its own process and the test database URL stand in
+    /// for its secrets.
     #[cfg(unix)]
     #[tokio::test]
     async fn an_unconfined_bake_gets_none_of_the_nodes_secrets() {
-        assert!(
-            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
-            "cargo sets it"
-        );
+        const NAME: &str =
+            "imposters::bake::tests::an_unconfined_bake_gets_none_of_the_nodes_secrets";
+        const NODE_SECRET: &str = "DCL_TEST_NODE_SECRET_BAKE";
+        assert!(!crate::shared::generator_work::unconfined_inherited(
+            NODE_SECRET
+        ));
+        if std::env::var_os(NODE_SECRET).is_none() {
+            // Run again in a process whose environment holds the secret, never mutating this one.
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact", "--test-threads=1"])
+                .env(NODE_SECRET, "secret")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("test result: ok. 1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
         let dir = tempdir("bake-env");
         let store = store(&dir);
         let seen = dir.0.join("env.txt");
@@ -2282,7 +2300,7 @@ mod tests {
             );
         }
         assert!(names.contains(&"XDG_CACHE_HOME"), "{names:?}");
-        assert!(!names.contains(&"CARGO_MANIFEST_DIR"));
+        assert!(!names.contains(&NODE_SECRET), "{names:?}");
         assert!(!names.contains(&"CATALYST_TEST_DATABASE_URL"));
         assert!(!names.contains(&"DATABASE_URL"));
     }
