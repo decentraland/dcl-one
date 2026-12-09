@@ -1,4 +1,5 @@
 import type { AnchorHTMLAttributes, ButtonHTMLAttributes, MouseEvent, ReactNode } from 'react'
+import cta from '../CtaButton/CtaButton.module.css'
 import styles from './JumpInCTA.module.css'
 
 type OwnProps = {
@@ -76,7 +77,7 @@ export function JumpInCTA(props: JumpInCTAProps) {
   const content = (
     <>
       <span>{label}</span>
-      {loading ? <span className={styles.spinner} aria-hidden="true" /> : (icon ?? <JumpInIcon />)}
+      {loading ? <span className={cta.spinner} aria-hidden="true" /> : (icon ?? <JumpInIcon />)}
     </>
   )
 
