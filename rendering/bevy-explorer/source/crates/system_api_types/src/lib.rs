@@ -196,6 +196,24 @@ pub enum SmartWearableSource {
     Preview,
 }
 
+/// The session's self-preview lists, checked at launch; inactive and empty outside a
+/// self-preview session.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SelfPreviewOptions {
+    /// The session saves nothing: a launch list named a value, even one left out as invalid.
+    pub active: bool,
+    /// Builder collection ids, lowercase UUIDs, in launch order.
+    pub builder_collections: Vec<String>,
+    /// Wearable item URNs that parse as wearables.
+    pub wearables: Vec<String>,
+    /// Emote item URNs that parse as emotes.
+    pub emotes: Vec<String>,
+    /// Launch values left out as invalid or over the cap.
+    pub skipped: Vec<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, ts_rs::TS)]
 #[ts(export)]
 pub struct HomeScene {

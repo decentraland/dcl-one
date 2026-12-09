@@ -74,6 +74,7 @@ const ANSWERED_LATER: &[&str] = &[
     "op_console_command",
     "op_live_scene_info",
     "op_get_home_scene",
+    "op_get_self_preview",
     "op_get_service_urls",
     "op_get_welcome",
     "op_accept_terms",
@@ -275,6 +276,7 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
         }
         "op_live_scene_info" => answered(system_api::op_live_scene_info(state).await),
         "op_get_home_scene" => answered(system_api::op_get_home_scene(state).await),
+        "op_get_self_preview" => answered(system_api::op_get_self_preview(state).await),
         "op_get_service_urls" => answered(system_api::op_get_service_urls(state).await),
         "op_get_welcome" => answered(system_api::op_get_welcome(state).await),
         "op_accept_terms" => answered(system_api::op_accept_terms(state).await),

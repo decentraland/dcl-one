@@ -1,0 +1,91 @@
+# ADR: Explorer self-preview sessions
+
+- Status: Proposed
+- Date: 2026-12-09
+
+## Context
+
+Creators and QA need to see wearables and emotes on their own avatar before they own them: items
+published on Ethereum or Polygon that the account does not hold, and, later, items still in the
+builder. The Unity client accepts `--self-preview-wearables`, `--self-preview-emotes`,
+`--self-preview-builder-collections` and `--force-open-backpack` for this, and links that open the
+Explorer for a review pass carry the same names. Outside such a session the Explorer's Backpack
+lists only owned items, and every look change is deployed as the account's profile.
+
+## Decision
+
+The Explorer takes four launch options, read once at start and fixed for the session:
+
+| Flag | Web param | Deep link key | Value |
+| --- | --- | --- | --- |
+| `--self-preview-builder-collections` | `selfPreviewBuilderCollections` | `self-preview-builder-collections` | builder collection UUIDs, comma separated |
+| `--self-preview-wearables` | `selfPreviewWearables` | `self-preview-wearables` | wearable URNs, comma separated |
+| `--self-preview-emotes` | `selfPreviewEmotes` | `self-preview-emotes` | emote URNs, comma separated |
+| `--force-open-backpack` | `forceOpenBackpack` | `force-open-backpack=true` | flag |
+
+- A session that names any value in any list is a **self-preview session**, even when every value
+  is invalid. Each list keeps at most 50 entries; a malformed UUID or URN is skipped with a warning
+  and counted (`skipped`). The lists are checked once, at launch.
+- In URN mode the Backpack's wearables grid and emotes list show the named items, resolved from
+  the catalyst, instead of the account's owned items. The grid's category and search filter them;
+  smart-only shows none. Base emotes stay listed.
+- **Nothing is published.** Every profile deploy is refused at the engine's single deploy path
+  (`deploy_entity`), whatever the caller, while the session is active; outfits are refused at
+  their save with "Outfits are not saved while previewing unpublished items.", which the
+  Backpack shows through its outfit error. A look change applies locally (`apply_local_edit`): the
+  own avatar and the scene's own `getUserData` show it, and the version grows.
+- **Peers see the published profile.** For a signed-in account or a guest, comms keeps
+  announcing the profile it held when the session's first edit was made; a realm read during the
+  session replaces that profile and keeps the local look. Signing in with another account ends the
+  local view.
+- An account that has never published a profile stays unpublished: its first deploy is refused
+  like any other, and comms announces no profile for it during the session.
+- Emotes are not filtered: playing a preview emote sends its URN to peers like any emote, and a
+  peer that can resolve the URN plays it.
+- The HUD says so twice: a sticky, dismissible toast on landing, and a notice under the Backpack
+  while it is open ("You are previewing unpublished items. Changes to your avatar and profile are
+  not saved.").
+- `forceOpenBackpack` opens the Backpack once, on the first frame the world is shown with no menu
+  open and a HUD listening for system actions.
+- A running client receives no place link: on desktop the OS starts a new client for one. The
+  test command `/open_deep_link` applies a link to the running client; it refuses one that names
+  other lists than the running ones ("fixed when the client starts"), routes one naming the same
+  lists, and ignores `force-open-backpack`.
+- The engine answers the session to scenes with SystemApi rights through
+  `BevyExplorerApi.getSelfPreview()` (`SelfPreviewOptions`); `/self_preview_state` and the debug
+  panel's "Self preview" section report it.
+
+Builder collections are parsed and reported but their items are not listed. Listing them (draft
+URNs, the builder server's files and their caching, access renewal) is next work.
+
+## Feasibility and platform coverage
+
+The outcome is "equip an item the account does not own and see it on the own avatar, with nothing
+saved". The URN slice needs no new capability: the catalyst already serves any published item's
+definition, the avatar renderer resolves any URN, and the deploy, outfits and profile paths are one
+code path on every platform.
+
+| Environment | Delivery | Covered by |
+| --- | --- | --- |
+| Web `/play` (Sites host) | entry-url params (launch table, no gate: the options only narrow what the session saves) | `library/explorer-core` webParams tests; the HUD tests |
+| Web explorer (react-web host) | entry-url params | the bridge tests (`bridgeSelfPreview.test.ts`); e2e `self-preview` |
+| Native desktop | flags and the `decentraland://` link | `cargo test` (deeplink, main, deep_link, profile, outfits); e2e `self-preview` with `DCL_E2E_TRANSPORT=native` |
+| Headless scene server | not accepted | it has no profile or HUD |
+
+A session that fails to resolve an item shows fewer items; it never saves.
+
+## Alternatives
+
+- **Block only the Backpack's commit.** Scenes, the emote wheel and outfits deploy through other
+  callers; a single refusal at the deploy path covers them all.
+- **Let peers see the previewed look.** It would publish an unowned or unpublished item's look to
+  every client, which is the deploy this session exists to avoid.
+- **Accept the lists from a runtime link.** The session's guarantees are set at start; other
+  lists mid-session would mix owned and preview state in one Backpack.
+
+## Consequences
+
+- A tester sees their own look change while others keep seeing the published profile.
+- Outfit saves fail while previewing, through the existing outfit error.
+- Scenes that read the own profile see the local look; those that read it through the catalyst see
+  the published one.

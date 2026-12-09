@@ -21,6 +21,8 @@ export const GRID_TIMEOUT_MS = 90_000
 /** The wearables grid, which says it is loading (`aria-busy`) while its newest query is in flight
  *  or the search box waits out its debounce: its cards are the current page once it is ready. */
 export const CATALOG: Selector = { name: 'Catalog', role: 'region' }
+/** A self-preview session's notice that nothing is saved, which stays while the Backpack is open. */
+export const PREVIEW_NOTICE: Selector = { name: 'Preview session', role: 'status' }
 /** The Saved Outfits slots, loading until the saved outfits arrive: before, each slot is a skeleton. */
 export const SAVED_OUTFITS: Selector = { name: 'Saved outfits', role: 'region' }
 /** An equip taking effect in the HUD. */

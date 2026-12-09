@@ -58,6 +58,7 @@ import { registerItemPurchase } from './domains/itemPurchase'
 import { registerShopRequest } from './domains/shopRequest'
 import { registerPlatformBan } from './domains/platformBan'
 import { registerSceneBan } from './domains/sceneBan'
+import { registerSelfPreview } from './domains/selfPreview'
 import { registerEditor } from './domains/editor'
 
 export function main(): void {
@@ -83,6 +84,7 @@ export function main(): void {
     registerEmotes(ctx)
     registerWearables(ctx)
     registerCatalog(ctx)
+    registerSelfPreview(ctx)
     registerGifting(ctx)
     registerOutfits(ctx)
     registerRandomizer(ctx)

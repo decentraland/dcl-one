@@ -1,0 +1,166 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Ctx } from '../../bridge-scene/src/bridge'
+import type { SelfPreviewOptions } from '@explorer-core/engine/generated'
+import type { PageToScene, SceneToPage } from '@explorer-core/engine/protocol'
+
+const getJson = vi.fn<(url: string) => Promise<unknown>>()
+vi.mock('../../bridge-scene/src/http', () => ({
+  catalystBase: async () => 'https://catalyst.example',
+  getJson: (url: string) => getJson(url)
+}))
+const api = vi.hoisted(() => ({ BevyApi: {} as { getSelfPreview?: () => Promise<SelfPreviewOptions> } }))
+vi.mock('../../bridge-scene/src/bevy-api', () => api)
+vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
+vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => null, editLook: () => {} }))
+vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {} } }))
+vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => ({ userId: '0xme', emotes: [] }) }))
+vi.mock('~system/RestrictedActions', () => ({ triggerEmote: async () => {} }))
+
+const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: [], emotes: [], skipped: [] }
+const def = (id: string, name: string, category: string) => ({ id, name, rarity: 'epic', data: { category } })
+const page = { page: 0, pageSize: 2 }
+
+// Each test loads the domains afresh for the session memo; transforming them once here keeps that
+// cost out of the first test's budget.
+await Promise.all([
+  import('../../bridge-scene/src/domains/wearables'),
+  import('../../bridge-scene/src/domains/emotes'),
+  import('../../bridge-scene/src/domains/selfPreview')
+])
+
+async function load(options: SelfPreviewOptions | undefined) {
+  vi.resetModules()
+  if (options == null) delete api.BevyApi.getSelfPreview
+  else api.BevyApi.getSelfPreview = async () => options
+  return {
+    wearables: await import('../../bridge-scene/src/domains/wearables'),
+    emotes: await import('../../bridge-scene/src/domains/emotes'),
+    selfPreview: await import('../../bridge-scene/src/domains/selfPreview')
+  }
+}
+
+function ctxFor(register: (ctx: Ctx) => void): { sent: SceneToPage[]; ask: (kind: PageToScene['kind']) => Promise<void> } {
+  const sent: SceneToPage[] = []
+  const handlers = new Map<string, Array<(message: PageToScene) => unknown>>()
+  register({
+    send: (message) => { sent.push(message) },
+    on: (kind, handler) => { handlers.set(kind, [...(handlers.get(kind) ?? []), handler as (message: PageToScene) => unknown]) },
+    push: () => {}
+  })
+  return {
+    sent,
+    ask: async (kind) => { await Promise.all((handlers.get(kind) ?? []).map(async (h) => await h({ kind } as PageToScene))) }
+  }
+}
+
+describe('self-preview wearables', () => {
+  beforeEach(() => {
+    getJson.mockReset()
+  })
+
+  it('lists only the launch urns, in launch order, filtered and paged here', async () => {
+    const { wearables } = await load({ ...NONE, active: true, wearables: ['urn:c', 'urn:a', 'urn:b'] })
+    getJson.mockResolvedValueOnce({ wearables: [def('urn:a', 'Red Hat', 'hat'), def('urn:b', 'Blue Hat', 'hat'), def('urn:c', 'Shirt', 'upper_body')] })
+    const first = await wearables.fetchWearablesPage('0xme', page)
+    expect(getJson).toHaveBeenCalledTimes(1)
+    expect(getJson.mock.calls[0][0]).toContain('/lambdas/collections/wearables?wearableId=urn:c&wearableId=urn:a&wearableId=urn:b')
+    expect(first.items.map((w) => w.urn)).toEqual(['urn:c', 'urn:a'])
+    expect([first.total, first.failed]).toEqual([3, false])
+
+    const second = await wearables.fetchWearablesPage('0xme', { ...page, page: 1 })
+    expect(second.items.map((w) => w.urn)).toEqual(['urn:b'])
+
+    const hats = await wearables.fetchWearablesPage('0xme', { ...page, category: 'hat', search: 'blue' })
+    expect(hats.items.map((w) => w.name)).toEqual(['Blue Hat'])
+    expect(hats.total).toBe(1)
+    // the definitions are cached: no owned catalog read, no second lookup
+    expect(getJson).toHaveBeenCalledTimes(1)
+  })
+
+  it('says the page failed when no urn could be looked up', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { wearables } = await load({ ...NONE, active: true, wearables: ['urn:a'] })
+    getJson.mockRejectedValueOnce(new Error('lambdas down'))
+    const result = await wearables.fetchWearablesPage('0xme', page)
+    expect(result).toEqual({ items: [], total: 0, failed: true })
+  })
+
+  it('reads the owned catalog outside a self-preview session', async () => {
+    for (const options of [NONE, undefined]) {
+      getJson.mockReset()
+      const { wearables } = await load(options)
+      getJson.mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+      await wearables.fetchWearablesPage('0xme', page)
+      expect(getJson.mock.calls[0][0]).toContain('/explorer/0xme/wearables?')
+    }
+  })
+})
+
+describe('self-preview emotes', () => {
+  beforeEach(() => {
+    getJson.mockReset()
+  })
+
+  it('lists the base emotes and the launch urns, with no owned catalog read', async () => {
+    const { emotes } = await load({ ...NONE, active: true, emotes: ['urn:emote:x'] })
+    getJson.mockResolvedValueOnce({ emotes: [{ id: 'urn:emote:x', name: 'Dance', rarity: 'rare' }] })
+    const { sent, ask } = ctxFor(emotes.registerEmotes)
+    await ask('getEmotes')
+    expect(getJson.mock.calls.map(([url]) => url).some((url) => url.includes('/explorer/'))).toBe(false)
+    const message = sent.find((m) => m.kind === 'emotes')
+    expect(message?.kind === 'emotes' && message.emotes.at(-1)).toMatchObject({ urn: 'urn:emote:x', name: 'Dance', rarity: 'rare' })
+    expect(message?.kind === 'emotes' && message.emotes.slice(0, -1).every((e) => e.rarity === 'base')).toBe(true)
+  })
+
+  it('reads the owned catalog outside a self-preview session', async () => {
+    const { emotes } = await load(NONE)
+    getJson.mockResolvedValueOnce({ elements: [], totalAmount: 0 })
+    const { ask } = ctxFor(emotes.registerEmotes)
+    await ask('getEmotes')
+    expect(getJson.mock.calls[0][0]).toContain('/explorer/0xme/emotes?')
+  })
+})
+
+describe('self-preview session message', () => {
+  it('tells the page on hello and on request whether the session is active', async () => {
+    const { selfPreview } = await load({ ...NONE, active: true, emotes: ['urn:emote:x'] })
+    const { sent, ask } = ctxFor(selfPreview.registerSelfPreview)
+    await ask('hello')
+    await ask('getSelfPreview')
+    expect(sent).toEqual([
+      { kind: 'selfPreview', active: true, failures: [] },
+      { kind: 'selfPreview', active: true, failures: [] }
+    ])
+  })
+
+  it("forwards the engine's word when every launch value was invalid", async () => {
+    const { selfPreview } = await load({ ...NONE, active: true, skipped: ['x', 'urn:decentraland:nowhere'] })
+    const { sent, ask } = ctxFor(selfPreview.registerSelfPreview)
+    await ask('hello')
+    expect(sent).toEqual([{ kind: 'selfPreview', active: true, failures: [] }])
+  })
+
+  it('asks again after a failed read instead of keeping the session inactive', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { selfPreview } = await load(NONE)
+    let calls = 0
+    api.BevyApi.getSelfPreview = async () => {
+      calls += 1
+      if (calls === 1) throw new Error('engine busy')
+      return { ...NONE, active: true }
+    }
+    const { sent, ask } = ctxFor(selfPreview.registerSelfPreview)
+    await ask('hello')
+    expect(sent).toEqual([])
+    await ask('getSelfPreview')
+    expect(sent).toEqual([{ kind: 'selfPreview', active: true, failures: [] }])
+    expect(calls).toBe(2)
+  })
+
+  it('is inactive on an engine without the call', async () => {
+    const { selfPreview } = await load(undefined)
+    const { sent, ask } = ctxFor(selfPreview.registerSelfPreview)
+    await ask('hello')
+    expect(sent).toEqual([{ kind: 'selfPreview', active: false, failures: [] }])
+  })
+})

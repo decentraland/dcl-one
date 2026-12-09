@@ -836,6 +836,15 @@
   margin: 12px 0 0;
   color: var(--error-text);
 }
+/* Under the card, centred over the grid: the detail column's 380px is left out. */
+.previewNotice {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 380px;
+  margin: 12px auto 0;
+  width: fit-content;
+}
 .outfitRow {
   display: flex;
   justify-content: center;

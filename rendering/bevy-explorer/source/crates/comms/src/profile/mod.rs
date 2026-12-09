@@ -36,7 +36,7 @@ use common::{
     structs::{AppConfig, PlayerAddress, PrimaryUser},
     util::{TaskCompat, TaskExt},
 };
-use common::{rpc::RpcCall, util::AsH160};
+use common::{rpc::RpcCall, self_preview::SelfPreview, util::AsH160};
 use dcl_component::{
     proto_components::{
         kernel::comms::rfc4, sdk::components::PbPlayerIdentityData, Color3DclToBevy,
@@ -970,6 +970,7 @@ fn drive_profile_deploys(
     wallet: Res<Wallet>,
     ipfas: IpfsAssetServer,
     mut cache: ProfileManager,
+    preview: Option<Res<SelfPreview>>,
 ) {
     let mut index = 0;
     while index < deploys.len() {
@@ -998,6 +999,10 @@ fn drive_profile_deploys(
         }
     }
 
+    // a self-preview session submits nothing, including a login's resave or a first profile
+    if preview.is_some_and(|preview| preview.active()) {
+        return;
+    }
     let Some(address) = wallet.address() else {
         return;
     };
@@ -1067,6 +1072,8 @@ pub struct CurrentUserProfile {
     /// and a peer that read it skips any other profile announced under the same number, so the
     /// next edit never reuses it.
     pub(crate) last_versions: HashMap<Address, u32>,
+    /// Profile edits a self-preview session kept local, for the debug panel.
+    pub local_edits: u32,
 }
 
 /// The base, active submission and edits waiting for the next payload, in arrival order.
@@ -1077,6 +1084,8 @@ pub(crate) struct ProfileSaves {
     base_published: bool,
     active: Option<u32>,
     queued: Vec<ProfileEdit>,
+    /// `profile` holds self-preview edits over `base`, which stays the published profile.
+    local_only: bool,
 }
 
 type AvatarReply = RpcResultSender<SetAvatarResult>;
@@ -1276,10 +1285,10 @@ impl CurrentUserProfile {
         }) {
             return;
         }
-        if self.saves.active.is_some() || !self.saves.queued.is_empty() {
+        if self.saves.local_only || self.saves.active.is_some() || !self.saves.queued.is_empty() {
             self.saves.base = Some(profile);
             self.saves.base_published = true;
-            if self.saves.active.is_none() {
+            if self.saves.active.is_none() && !self.saves.local_only {
                 self.rebase_queued();
             }
             return;
@@ -1288,6 +1297,27 @@ impl CurrentUserProfile {
         self.profile = Some(profile);
         self.is_deployed = true;
         self.deploy_held = false;
+    }
+
+    /// What the local player sees of their own profile: the self-preview edits when there are
+    /// any, else what peers see.
+    pub fn own_view(&self) -> Option<&UserProfile> {
+        if self.saves.local_only {
+            self.profile.as_ref()
+        } else {
+            self.peer_profile()
+        }
+    }
+
+    /// Applies a self-preview edit to the shown profile only. `begin_edits` pins the published
+    /// profile as the base, which peers keep reading.
+    fn apply_local_edit(&mut self, patch: &SetAvatarData) -> u32 {
+        self.begin_edits();
+        self.saves.local_only = true;
+        apply_avatar_patch(self.profile.as_mut().unwrap(), patch);
+        self.bump_version();
+        self.local_edits += 1;
+        self.profile.as_ref().unwrap().version
     }
 
     /// Peers and profile readers see the latest published version. A throwaway guest's
@@ -1872,6 +1902,8 @@ pub(crate) async fn deploy_entity(
     pointer: String,
     metadata: serde_json::Value,
 ) -> Result<(), anyhow::Error> {
+    common::self_preview::refuse_deploy(common::self_preview::active())
+        .map_err(anyhow::Error::msg)?;
     let unix_time = web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
         .unwrap()
@@ -2337,7 +2369,9 @@ fn process_profile(
     mut current: ResMut<CurrentUserProfile>,
     config: Res<AppConfig>,
     wallet: Res<Wallet>,
+    preview: Option<Res<SelfPreview>>,
 ) {
+    let local_only = preview.is_some_and(|preview| preview.active());
     for request in requests.read() {
         let SystemApi::SetAvatar(expected, patch, sender) = request else {
             continue;
@@ -2356,6 +2390,12 @@ fn process_profile(
         }
         if current.deploy_held && config.terms_accepted() {
             current.deploy_held = false;
+        }
+        // a guest's edits reach peers without a deploy, so a preview pins them too
+        if local_only {
+            let version = current.apply_local_edit(patch);
+            sender.send(Ok(version));
+            continue;
         }
         let deploys = !wallet.is_guest();
         if deploys {
@@ -2544,6 +2584,7 @@ mod deploy_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
 
     #[test]
     fn profile_analytics_reports_only_the_current_wallet_in_both_tiers() {
@@ -3175,6 +3216,150 @@ mod tests {
         assert_eq!(
             guest.current().peer_profile().unwrap().content.name,
             "local"
+        );
+    }
+
+    fn previewing() -> SelfPreview {
+        SelfPreview {
+            active: true,
+            wearables: vec!["urn:decentraland:off-chain:base-avatars:eyebrows_00".to_owned()],
+            ..Default::default()
+        }
+    }
+
+    fn preview_saves() -> Saves {
+        let mut saves = Saves::new();
+        saves.0.insert_resource(previewing());
+        saves
+    }
+
+    #[test]
+    fn a_preview_edit_applies_locally_and_peers_keep_the_published_profile() {
+        let mut saves = preview_saves();
+        let mut look = saves.edit(patch("", "body:b"));
+        saves.0.update();
+        assert_eq!(look.poll_once().unwrap().unwrap().unwrap(), 6);
+        let mut rename = saves.edit(patch("Previewer", ""));
+        saves.0.update();
+        assert_eq!(rename.poll_once().unwrap().unwrap().unwrap(), 7);
+
+        let mut current = saves.current();
+        assert!(current.saves.queued.is_empty());
+        assert!(current.begin_deploy().is_none());
+        let published = current.peer_profile().unwrap();
+        assert_eq!(
+            (published.version, published.content.name.as_str()),
+            (5, "before")
+        );
+        let own = current.own_view().unwrap();
+        assert_eq!((own.version, own.content.name.as_str()), (7, "Previewer"));
+        assert_eq!(own.content.avatar.body_shape.as_deref(), Some("body:b"));
+        assert_eq!(current.local_edits, 2);
+    }
+
+    #[test]
+    fn a_guest_preview_edit_stays_local_and_peers_keep_the_shown_profile() {
+        let mut saves = Saves::with_wallet(signed_in(true));
+        saves.0.insert_resource(previewing());
+        let mut look = saves.edit(patch("Previewer", "body:b"));
+        saves.0.update();
+        assert_eq!(look.poll_once().unwrap().unwrap().unwrap(), 6);
+        let mut current = saves.current();
+        assert!(current.saves.queued.is_empty());
+        let peers = current.peer_profile().unwrap();
+        assert_eq!((peers.version, peers.content.name.as_str()), (5, "before"));
+        assert_eq!(current.own_view().unwrap().content.name, "Previewer");
+        assert!(current.begin_deploy().is_none());
+    }
+
+    // The only test that sets the process latch: no other test of this crate deploys.
+    #[test]
+    fn a_deploy_is_refused_while_the_process_previews() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            ipfs::IpfsIoPlugin {
+                preview: false,
+                starting_realm: None,
+                content_server_override: None,
+                num_slots: 1,
+            },
+        ));
+        let ipfs = app.world().resource::<ipfs::IpfsResource>().inner.clone();
+        common::self_preview::set(true);
+        let refused = futures_lite::future::block_on(deploy_entity(
+            ipfs,
+            signed_in(false),
+            "profile",
+            "0x0707070707070707070707070707070707070707".to_owned(),
+            serde_json::json!({}),
+        ));
+        common::self_preview::set(false);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "Nothing is saved while previewing unpublished items."
+        );
+    }
+
+    #[test]
+    fn a_realm_read_in_a_preview_updates_the_base_and_keeps_the_local_look() {
+        let mut saves = preview_saves();
+        let _reply = saves.edit(patch("", "body:b"));
+        saves.0.update();
+        saves.current().adopt_server_profile(own(9, "server"));
+        let current = saves.current();
+        assert_eq!(current.peer_profile().unwrap().version, 9);
+        assert_eq!(current.peer_profile().unwrap().content.name, "server");
+        let own = current.own_view().unwrap();
+        assert_eq!(own.content.avatar.body_shape.as_deref(), Some("body:b"));
+        assert_eq!(own.content.name, "before");
+    }
+
+    #[test]
+    fn an_account_switch_ends_the_local_view() {
+        let mut saves = preview_saves();
+        let _reply = saves.edit(patch("Previewer", ""));
+        saves.0.update();
+        saves.current().reset_saves();
+        let mut other = own(2, "other");
+        other.content.eth_address = format!("{:#x}", Address::repeat_byte(9));
+        saves.current().profile = Some(other.clone());
+        let current = saves.current();
+        assert_eq!(current.own_view(), Some(&other));
+        assert_eq!(current.peer_profile(), Some(&other));
+    }
+
+    /// A login resave or a first profile leaves a profile waiting to submit: in a preview session
+    /// the deploy driver leaves it there.
+    #[test]
+    fn a_preview_session_submits_no_waiting_profile() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            ipfs::IpfsIoPlugin {
+                preview: false,
+                starting_realm: None,
+                content_server_override: None,
+                num_slots: 1,
+            },
+        ))
+        .init_resource::<ProfileCache>()
+        .insert_resource(signed_in(false))
+        .insert_resource(previewing())
+        .insert_resource(deployed(own(5, "login")));
+        app.world_mut()
+            .resource_mut::<CurrentUserProfile>()
+            .queue_guest_resave();
+        app.world_mut()
+            .run_system_once(drive_profile_deploys)
+            .unwrap();
+        let mut current = app.world_mut().resource_mut::<CurrentUserProfile>();
+        assert!(current.saves.active.is_none());
+        assert!(
+            current.begin_deploy().is_some(),
+            "only the session kept it from submitting"
         );
     }
 

@@ -275,6 +275,17 @@ module.exports.getHomeScene = async function() {
     return await Deno.core.ops.op_get_home_scene()
 }
 
+// {
+//   builderCollections: string[], // builder collection ids, lowercase UUIDs
+//   wearables: string[], // wearable item urns
+//   emotes: string[], // emote item urns
+//   skipped: string[], // launch values left out
+// }
+// All empty outside a self-preview session.
+module.exports.getSelfPreview = async function() {
+    return await Deno.core.ops.op_get_self_preview()
+}
+
 // { 
 //   realm: string, // about_url (e.g. `realm-provider.decentraland.org/main`)
 //   parcel: Vector2,

@@ -28,5 +28,7 @@ export const MOCK_SWITCHES = [
   'mockshop',
   // the Gallery's camera reel: every fifth delete refused, and its size
   'mockreel',
-  'mockphotos'
+  'mockphotos',
+  // a self-preview session (`on`), and one with a builder collection it could not load (`failed`)
+  'mockSelfPreview'
 ] as const

@@ -2001,6 +2001,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Unity shows the frame empty when its `HEAD` request fails or names neither an image nor a
   video. Unity's 8 MiB limit on a still NFT image, which applies only with its texture converter
   off, is not applied.
+- **A self-preview session saves nothing.** Every profile deploy is refused while
+  `--self-preview-*` is set, whatever asked for it (the Backpack's close, a scene, the emote
+  wheel), and so are outfit saves, also when only `--self-preview-emotes` is set: the session's
+  look is local and peers keep seeing the published profile. Unity blocks the Backpack's save.
+  A malformed collection id or URN is skipped with a warning, for emotes as for wearables, and the
+  HUD says the session saves nothing ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)).
+- **Self-preview wearables are listed once.** A wearable named by `--self-preview-wearables` is
+  one entry, whatever body shapes it fits, and the grid's category and search filter the preview
+  list as they filter owned items.
 
 ## Deliberate choices that look like mistakes
 

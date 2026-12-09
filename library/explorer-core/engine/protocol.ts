@@ -250,6 +250,7 @@ export type PageToScene =
   | PassportPreviewDragRequest
   | PassportPreviewEmoteRequest
   | GetOutfitsRequest
+  | GetSelfPreviewRequest
   | SaveOutfitRequest
   | DeleteOutfitRequest
   | EquipOutfitRequest
@@ -1298,6 +1299,24 @@ export interface PlatformBanCheckedMessage {
 export interface SceneBanMessage {
   kind: 'sceneBan'
   ban: SceneBanNotice
+}
+
+/** A builder collection the self-preview session could not load, and why. */
+export interface SelfPreviewFailure {
+  collectionId: string
+  reason: 'no-access' | 'not-found' | 'unavailable'
+}
+
+/** The self-preview session (scene → page), on `hello` and on `getSelfPreview`. While `active`,
+ *  nothing the player changes in their profile, look or outfits is saved. */
+export interface SelfPreviewMessage {
+  kind: 'selfPreview'
+  active: boolean
+  failures: SelfPreviewFailure[]
+}
+
+export interface GetSelfPreviewRequest {
+  kind: 'getSelfPreview'
 }
 
 /** The engine no longer needs the password prompt answered (its realm change is over). */
@@ -3023,6 +3042,7 @@ export type SceneToPage =
   | PlatformBanMessage
   | PlatformBanCheckedMessage
   | SceneBanMessage
+  | SelfPreviewMessage
   | EditorSceneResultMessage
   | PortablesMessage
   | MapPinsMessage

@@ -18,9 +18,9 @@ use system_bridge::{
     ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
     MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
     PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
-    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult, ShopRefusal,
-    ShopRequest, TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage,
-    WelcomeState, WorldAccessEvent, WorldAccessVerdict,
+    SatelliteView, SceneBanNotice, SceneLoadingUi, SelfPreviewOptions, SetAvatarData,
+    SetAvatarResult, ShopRefusal, ShopRequest, TextureOptimizationStatus, VoiceChatAction,
+    VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
 };
 
 // list of op declarations
@@ -51,6 +51,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_console_command(),
             op_live_scene_info(),
             op_get_home_scene(),
+            op_get_self_preview(),
             op_set_home_scene(),
             op_clear_home_scene(),
             op_set_lobby_stage(),
@@ -347,6 +348,15 @@ pub async fn op_live_scene_info(
 #[op2]
 pub async fn op_get_home_scene(state: Rc<RefCell<OpState>>) -> Result<JsPlain<HomeScene>, OpError> {
     Ok(JsPlain(dcl_js::system_api::op_get_home_scene(state).await?))
+}
+
+#[op2]
+pub async fn op_get_self_preview(
+    state: Rc<RefCell<OpState>>,
+) -> Result<JsPlain<SelfPreviewOptions>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_get_self_preview(state).await?,
+    ))
 }
 
 #[op2]

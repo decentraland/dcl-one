@@ -36,6 +36,10 @@ export interface OpenOptions {
   /** More arguments for the standalone this session starts, which make it a separate client;
    *  an error on the web. */
   nativeArgs?: string[]
+  /** Launch options of the `Launch` delivery (the web param table), by their web names: entry-url
+   *  params on the web, `--kebab-case` flags natively. `true` is a flag. They make a separate
+   *  client. */
+  launch?: Record<string, string | true>
   /** Gives up a boot in progress when aborted: the client is closed, the boot fails with
    *  `BOOT_ABANDONED` and is neither counted as a failed boot nor kept as evidence. On the web it
    *  acts from the moment the browser is up; natively, once the console answers. */
@@ -63,7 +67,7 @@ function message(error: unknown): string {
 
 function key(target: Target, options: OpenOptions): string {
   const size = options.windowSize ?? target.windowSize
-  return [options.realm ?? target.realm, options.position ?? target.position, size.join('x'), options.signIn ?? 'account', ...(options.nativeArgs ?? [])].join('|')
+  return [options.realm ?? target.realm, options.position ?? target.position, size.join('x'), options.signIn ?? 'account', ...(options.nativeArgs ?? []), ...launchArgs(options.launch)].join('|')
 }
 
 /** The client for these options, booted on first use. The harness closes every session once the
@@ -156,6 +160,24 @@ export const WORLD_HUD = { name: 'Sidebar settings', role: 'button' } as const
 /** How long the HUD's world is waited for once the engine is in the world. */
 export const HUD_TIMEOUT_MS = 60_000
 
+/** The Backpack's heading: what a session launched with `forceOpenBackpack` shows on landing,
+ *  where the rail is hidden under the page. */
+export const BACKPACK_HUD = { name: 'Backpack', role: 'heading' } as const
+
+/** Launch options as the standalone's flags: `selfPreviewWearables` is `--self-preview-wearables`. */
+export function launchArgs(launch: Record<string, string | true> = {}): string[] {
+  return Object.entries(launch).flatMap(([name, value]) => {
+    const flag = `--${name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`
+    return value === true ? [flag] : [flag, value]
+  })
+}
+
+/** Launch options as entry-url params, which the web host reads as the native flags. */
+export function withLaunchParams(url: URL, launch: Record<string, string | true> = {}): URL {
+  for (const [name, value] of Object.entries(launch)) url.searchParams.set(name, value === true ? 'true' : value)
+  return url
+}
+
 /** How long a boot may take, the sum of its waits: the web transport's `ready` (300 s), the
  *  sign-in command (120 s), the world (`WORLD_TIMEOUT_MS`) and the HUD's (`HUD_TIMEOUT_MS`). A
  *  scenario's own budget starts after it. */
@@ -168,7 +190,7 @@ async function boot(options: OpenOptions, target: Target): Promise<Session> {
   let console_: Console
   let url: string | undefined
   if (target.transport === 'native') {
-    console_ = await nativeConsole(target, realm, position, options.nativeArgs)
+    console_ = await nativeConsole(target, realm, position, [...(options.nativeArgs ?? []), ...launchArgs(options.launch)])
   } else {
     if (options.nativeArgs?.length) throw new Error('nativeArgs need DCL_E2E_TRANSPORT=native: the web client takes no service override')
     const base = target.webUrl ?? (await serveApp(target)).url
@@ -180,7 +202,7 @@ async function boot(options: OpenOptions, target: Target): Promise<Session> {
     // with no session, holding the world; `/hud_login` then signs in through the HUD and goes to
     // the realm and the parcel from the lobby, as a link's destination would.
     page.searchParams.set('baseDomain', target.baseDomain)
-    url = page.toString()
+    url = withLaunchParams(page, options.launch).toString()
     console_ = await WebConsole.launch({
       url,
       chrome: target.chrome,
@@ -202,7 +224,7 @@ async function boot(options: OpenOptions, target: Target): Promise<Session> {
       await arrive(explorer, realm, position)
       // the engine is in the world before the HUD has put up its own (the rail, and the chat,
       // which opens with its input focused): a key sent sooner can land in that input
-      await explorer.hud.wait(WORLD_HUD, { timeoutMs: HUD_TIMEOUT_MS })
+      await explorer.hud.wait(options.launch?.forceOpenBackpack === true ? BACKPACK_HUD : WORLD_HUD, { timeoutMs: HUD_TIMEOUT_MS })
     }
   } catch (error) {
     if (signal?.aborted) {

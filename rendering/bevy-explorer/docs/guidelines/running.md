@@ -366,6 +366,15 @@ State, in every build:
   `preview`. Rendered URNs are normalised (lowercase, default wearables included); selected ones
   are as written. The HUD uses `/avatar_state --panel` for a single local-player report.
   It shows the completed model while a replacement loads and explains missing readings.
+- `/self_preview_state`: the self-preview session as JSON: `active`, the counts of
+  `builderCollections`, `wearables`, `emotes` and `skipped` (malformed values left out),
+  `forceOpenBackpack` as `[asked, sent]`, `localEdits` (look changes applied locally) and
+  `refusedOutfits`. The session is set at launch by `--self-preview-wearables <urn,urn>`,
+  `--self-preview-emotes <urn,urn>`, `--self-preview-builder-collections <uuid,uuid>` and
+  `--force-open-backpack` (on the web `?selfPreviewWearables=`, `?selfPreviewEmotes=`,
+  `?selfPreviewBuilderCollections=`, `?forceOpenBackpack`); it saves no profile or outfit
+  ([ADR](../../../../docs/adr/2026-12-09-explorer-self-preview.md)). The debug panel's
+  "Self preview" section shows the same.
 - `/avatar_demo [spawn <n>|clear|cap [n|all]|layout <grid|around>|seed [n]|catalog [urns]|emote <name>|...]` (scene preview
   only): local demo avatars with random base wearables, up to 1024. `catalog <urn,urn,...>`
   adds wearable URNs to a catalog the random looks (`spawn`, `randomize`) draw from instead;

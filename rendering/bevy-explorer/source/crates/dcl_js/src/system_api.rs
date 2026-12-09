@@ -22,10 +22,11 @@ use system_bridge::{
     ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
     MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
     PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
-    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult,
-    SetItemPurchaseState, SetPermanentPermission, SetShopRequestRefused, SetSinglePermission,
-    ShopRefusal, ShopRequest, SystemApi, TextureOptimizationStatus, VoiceChatAction,
-    VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
+    SatelliteView, SceneBanNotice, SceneLoadingUi, SelfPreviewOptions, SetAvatarData,
+    SetAvatarResult, SetItemPurchaseState, SetPermanentPermission, SetShopRequestRefused,
+    SetSinglePermission, ShopRefusal, ShopRequest, SystemApi, TextureOptimizationStatus,
+    VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent,
+    WorldAccessVerdict,
 };
 use tokio::sync::Notify;
 
@@ -402,6 +403,20 @@ pub async fn op_get_home_scene(state: Rc<RefCell<impl State>>) -> Result<HomeSce
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
         .send(SystemApi::GetHomeScene(sx))
+        .unwrap();
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
+pub async fn op_get_self_preview(
+    state: Rc<RefCell<impl State>>,
+) -> Result<SelfPreviewOptions, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetSelfPreview(sx))
         .unwrap();
 
     rx.await.map_err(|e| anyhow::anyhow!(e))

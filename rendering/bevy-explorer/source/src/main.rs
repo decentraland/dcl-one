@@ -418,15 +418,12 @@ fn decentraland_app_arguments() -> Result<DecentralandArguments, UserError> {
         }
     };
 
-    if let Some(link) = &args.client.deep_link {
-        let place = platform::deeplink::parse_place_link(link).map_err(|e| {
+    if let Some(link) = args.client.deep_link.clone() {
+        let place = platform::deeplink::parse_place_link(&link).map_err(|e| {
             error!("{link}: {e}");
             UserError(USAGE_ERROR)
         })?;
-        if args.client.referrer.is_none() {
-            args.client.referrer = place.referrer.clone();
-        }
-        apply_place_link(&mut args.launch, place).map_err(|e| {
+        apply_place_link(&mut args.launch, &mut args.client, place).map_err(|e| {
             error!("{link}: {e}");
             UserError(USAGE_ERROR)
         })?;
@@ -462,8 +459,23 @@ fn decentraland_app_arguments() -> Result<DecentralandArguments, UserError> {
 /// for the session's base domain.
 fn apply_place_link(
     launch: &mut system_api_types::launch_options::LaunchOptions,
+    client: &mut system_api_types::launch_options::ClientOptions,
     place: platform::deeplink::PlaceLink,
 ) -> Result<(), String> {
+    client.referrer = client.referrer.take().or(place.referrer);
+    client.self_preview_builder_collections = client
+        .self_preview_builder_collections
+        .take()
+        .or(place.self_preview_builder_collections);
+    client.self_preview_wearables = client
+        .self_preview_wearables
+        .take()
+        .or(place.self_preview_wearables);
+    client.self_preview_emotes = client
+        .self_preview_emotes
+        .take()
+        .or(place.self_preview_emotes);
+    client.force_open_backpack |= place.force_open_backpack;
     launch.realm = launch.realm.take().or(place.realm);
     launch.position = launch.position.take().or(place.position);
     launch.base_domain = launch.base_domain.take().or(place.base_domain);
@@ -729,6 +741,7 @@ mod tests {
         let mut launch = LaunchOptions::default();
         apply_place_link(
             &mut launch,
+            &mut Default::default(),
             link("decentraland://open?position=1,2&gateway=https://gateway.decentraland.org"),
         )
         .unwrap();
@@ -743,12 +756,18 @@ mod tests {
             // an org session never moves onto zone's gateway by link
             "decentraland://open?gateway=https://gateway.decentraland.zone",
         ] {
-            let refused = apply_place_link(&mut LaunchOptions::default(), link(raw)).unwrap_err();
+            let refused = apply_place_link(
+                &mut LaunchOptions::default(),
+                &mut Default::default(),
+                link(raw),
+            )
+            .unwrap_err();
             assert!(refused.contains("--gateway"), "{raw}: {refused}");
         }
         let mut zone = LaunchOptions::default();
         apply_place_link(
             &mut zone,
+            &mut Default::default(),
             link("decentraland://open?dclenv=zone&gateway=https://gateway.decentraland.zone"),
         )
         .unwrap();
@@ -763,11 +782,32 @@ mod tests {
             ..Default::default()
         };
         let foreign = link("decentraland://open?gateway=https://other.example.test");
-        apply_place_link(&mut flagged, foreign).unwrap();
+        apply_place_link(&mut flagged, &mut Default::default(), foreign).unwrap();
         assert_eq!(
             flagged.gateway.as_deref(),
             Some("https://gateway.example.test")
         );
+    }
+
+    #[test]
+    fn a_links_self_preview_keys_fill_only_absent_flags() {
+        use system_api_types::launch_options::{ClientOptions, LaunchOptions};
+        let link = || {
+            platform::deeplink::parse_place_link(
+                "decentraland://open?self-preview-wearables=urn:link&self-preview-emotes=urn:e\
+                 &force-open-backpack=true",
+            )
+            .unwrap()
+        };
+        let mut flagged = ClientOptions {
+            self_preview_wearables: Some("urn:flag".to_owned()),
+            ..Default::default()
+        };
+        apply_place_link(&mut LaunchOptions::default(), &mut flagged, link()).unwrap();
+        assert_eq!(flagged.self_preview_wearables.as_deref(), Some("urn:flag"));
+        assert_eq!(flagged.self_preview_emotes.as_deref(), Some("urn:e"));
+        assert_eq!(flagged.self_preview_builder_collections, None);
+        assert!(flagged.force_open_backpack);
     }
 
     #[test]
