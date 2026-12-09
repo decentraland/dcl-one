@@ -6176,6 +6176,10 @@
           "kind": "regular"
         },
         {
+          "name": "chatReactionTip.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "chatReactions.clicks.test.tsx",
           "kind": "regular"
         },
@@ -9314,14 +9318,6 @@
       "path": "library/ui/apps/sites/profile",
       "entries": [
         {
-          "name": "EmptyMessage.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "EmptyMessage.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "PhotoViewer.module.css",
           "kind": "regular"
         },
@@ -9431,6 +9427,10 @@
         },
         {
           "name": "collectibles.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "profileEmpty.test.tsx",
           "kind": "regular"
         },
         {
@@ -10606,6 +10606,10 @@
     {
       "path": "library/ui/components/EmptyState",
       "entries": [
+        {
+          "name": "EmptyState.figma.ts",
+          "kind": "regular"
+        },
         {
           "name": "EmptyState.module.css",
           "kind": "regular"
@@ -15848,11 +15852,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.module.css",
-      "sha256": "7a81805c97d6f69972fbf21949a9798b168f66c39b35070ce0e11535df040184"
+      "sha256": "19e1c17d63d835916d9283e3ee377d65d1863f54ab76af1db479daad5cd1425b"
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "sha256": "afbd787528f2fa29810863a41d6bbfbe1f49b966fb2d6628f56ad94c3e95fbf9"
+      "sha256": "ebbc6812a5b27238dc1e1efbd4bd0e3054092386ad443889da8fae94390f736f"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ChatIcons.tsx",
@@ -17493,6 +17497,10 @@
     {
       "path": "library/ui/apps/hud/test/hosted/chatReactionLane.test.tsx",
       "sha256": "6aefb7e650f47ec79028a82ff9d7013dc0eb214800f6e005e008a26babc16639"
+    },
+    {
+      "path": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "sha256": "9b17e998ba76399f9440b07dc8de93013894a9d90c761a1a91ba94ac6895db04"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatReactions.clicks.test.tsx",
@@ -19900,7 +19908,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "6635f0c9f226e35e07b09c51ae09dcd5faef69609033b803f67d0ab1191bfb6b"
+      "sha256": "5adba7887d23d897857e39209bb8ce765a17303cdcd9fc2228b12a6d55a3a236"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -20027,14 +20035,6 @@
       "sha256": "0ad22d084bf8ec2820b7f184a3f1a5a2dcf959a9346b79d06dffd8a3acca73c0"
     },
     {
-      "path": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "sha256": "6dcdb42923c34e78c16c4795c1ce6eaf417623484bf9c959f398eacb5b0446d9"
-    },
-    {
-      "path": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "sha256": "1e8dd961935080a03b7b62023217d54e3c84236fef69bbb938135dc941c53b85"
-    },
-    {
       "path": "library/ui/apps/sites/profile/PhotoViewer.module.css",
       "sha256": "5d4c36c09a84ca7d57474ae4abd778cc3716b6f6b21ad21941be72eb9dc4a4b0"
     },
@@ -20064,7 +20064,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
-      "sha256": "313d8d835a08a971b644465da7680f46892a42d50d2ea106a69400268b6725c4"
+      "sha256": "b1181ea72a5e17bfb2e65d683d3e888ea14126ed9b3aa84fbc9abf6bc75a28db"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileError.tsx",
@@ -20116,11 +20116,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
-      "sha256": "8dc9de1dad39820ab9e508aef214abc183df18e2943797f20e9b2e19839878dd"
+      "sha256": "dfcd585109e5910c95edcf9aa1f1f09a7748d4d4eb818a6173965fca37567ec6"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
-      "sha256": "e89947cdd73975565a4770bc71148712566196dd93b3226e8e50824c88fed731"
+      "sha256": "173b6e3e07f02f4edb1a0754548a9663660049ef47e0991db78e79e6db1b81a7"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileReferrals.module.css",
@@ -20132,11 +20132,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "823fde7218ec30972bf3d32ecfb88536f72521450cc037373207c8a6c337ad95"
+      "sha256": "1d5b9ecebc7a01c2b91151b84cf43b24204865dd14aea54012ca6780db1186f1"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "7c0ccb035b4b77c19ce9fed187f5395b2b6cf571384d48c63a51e8744bafc150"
+      "sha256": "94c889f7181fb561e5029602bbef423aebd798eb735d94fafed2ddaa73300c54"
     },
     {
       "path": "library/ui/apps/sites/profile/reveal-tab.ts",
@@ -20148,7 +20148,7 @@
     },
     {
       "path": "library/ui/apps/sites/reels/ReelsPage.tsx",
-      "sha256": "b11c4d0a6cbb6d49d91eb7cceced3cc6ed7a7bf591d67088a9099a96e71e3e5c"
+      "sha256": "42fb143a91747e20e0062c3f88d9276a380c31f86db5ff1f28972b6f3bee8de3"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
@@ -21076,11 +21076,11 @@
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.module.css",
-      "sha256": "6577d17468496f0796ed4e15d52c62dfedea61b5b3d108bb2e09fbc4f63e89d7"
+      "sha256": "7f9d70272300fd70686ddca460e3fd7de968a00a9ae1bf77b5912bba6855fdd4"
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.tsx",
-      "sha256": "5670c4d724e759e47ac4f73d8f60d29ae9f9a3ee34e64e7ce9e9b15529625b12"
+      "sha256": "147f0f85beea0602bbdb90be26289480e6bdf991898b51f47b5778bb5655f126"
     },
     {
       "path": "library/ui/components/VoiceBars/VoiceBars.module.css",
@@ -54086,6 +54086,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/features/chat/Chat.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/features/chat/Chat.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/features/chat/Chat.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/hosted/chatReactions.clicks.test.tsx",
       "to": "library/explorer-core/features/chat/reactions.ts",
       "kind": "native:runtime"
@@ -73722,21 +73752,6 @@
     },
     {
       "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/profile/PhotoViewer.tsx",
       "kind": "native:runtime"
     },
@@ -75161,36 +75176,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/sites/profile/PhotoViewer.module.css",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "kind": "native:composes"
@@ -75384,21 +75369,6 @@
       "from": "library/ui/apps/sites/profile/ProfileCommunities.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
@@ -75822,21 +75792,6 @@
     },
     {
       "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
       "to": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
       "kind": "native:runtime"
     },
@@ -76209,21 +76164,6 @@
       "from": "library/ui/apps/sites/reels/ReelsPage.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/reels/ReelsPage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/reels/ReelsPage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/reels/ReelsPage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/reels/ReelsPage.tsx",
@@ -86107,6 +86047,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/chatReactions.clicks.test.tsx",
       "kind": "type"
     },
@@ -87643,11 +87588,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/press/PressKit.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
       "kind": "type"
     },
     {

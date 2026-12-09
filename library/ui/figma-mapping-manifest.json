@@ -13464,6 +13464,37 @@
       ]
     },
     {
+      "setId": "17663:106265",
+      "name": "empty-state",
+      "page": "",
+      "kind": "component",
+      "properties": {
+        "description#17663:2": {
+          "type": "TEXT",
+          "default": "Tap the heart on any item to save it here and find it later."
+        },
+        "icon#17663:0": {
+          "type": "INSTANCE_SWAP",
+          "default": "8727:4651"
+        },
+        "show-button#17663:3": {
+          "type": "BOOLEAN",
+          "default": true
+        },
+        "title#17663:1": {
+          "type": "TEXT",
+          "default": "Nothing saved yet"
+        }
+      },
+      "variants": [
+        {
+          "id": "17663:106265",
+          "name": "empty-state",
+          "props": {}
+        }
+      ]
+    },
+    {
       "setId": "18084:304486",
       "name": "quantity-stepper",
       "page": "",
