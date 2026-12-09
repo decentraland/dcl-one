@@ -11,7 +11,10 @@ import { CharCounter, MaskIcon, Spinner } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
 import { Select, TextArea, openPopup, showConfirm, showToast } from '../../design'
 import type { Community, CommunityPlaceOption, CommunityPlaceOptionsMessage } from '@explorer-core/engine/protocol'
-import closeIcon from '../../assets/backpack/icon-close.webp'
+import closeIcon from '../../assets/events/close-icn-thin.png'
+import editIcon from '../../assets/lobby/edit-icn.png'
+import emptyPhotos from '../../assets/communities/empty-photos.png'
+import verifiedIcon from '../../assets/communities/verified-outline.png'
 import type { CommunitySave, CreateCommunityInput, UpdateCommunityInput } from '../session/useEngineSession'
 import { useSession } from '../session/SessionContext'
 import { siteUrl } from '@hud-host'
@@ -52,30 +55,6 @@ function placeIdsOf(places: CommunityPlaceOption[]): string[] {
 const sameIds = (a: string[], b: string[]): boolean => a.length === b.length && a.every((id) => b.includes(id))
 
 export type { CreateCommunityInput }
-
-function LockArt(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 48 48" width="48" height="48" aria-hidden="true">
-      <path d="M14 20v-4a10 10 0 0 1 20 0v4M10 20h28v18H10z" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
-function ImageIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true">
-      <rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="8.5" cy="9.5" r="1.8" fill="currentColor" />
-      <path d="M5 18l4.5-5 3.5 4 2.5-2.5L21 17" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
-function PencilIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-      <path d="M14.06 6.19l3.75 3.75M3 17.25V21h3.75L17.81 9.94a1.5 1.5 0 0 0 0-2.12l-1.63-1.63a1.5 1.5 0 0 0-2.12 0L3 17.25z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
 
 const openLink = (url: string): void => {
   window.open(url, '_blank', 'noopener')
@@ -258,14 +237,16 @@ export function CommunityCreateModal({
   if (!isEdit && !canCreate) {
     return (
       <div className={styles.gate} onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Get a NAME">
-        <div className={styles.gateArt}><LockArt /></div>
         <h2 className={styles.gateTitle}>Get a NAME to Unlock Community Creation</h2>
         <p className={styles.gateBody}>
           NAMEs are unique Decentraland usernames that come with a World, and unlock community creation.
         </p>
         <div className={styles.gateBtns}>
-          <button type="button" className={styles.primary} onClick={() => openLink(NAMES_URL)}>Get a NAME</button>
-          <button type="button" className={styles.ghost} onClick={onClose}>Maybe later</button>
+          <button type="button" className={styles.gateCancel} onClick={onClose}>Maybe later</button>
+          <button type="button" className={styles.gateGetName} onClick={() => openLink(NAMES_URL)}>
+            <MaskIcon src={verifiedIcon} size={14} />
+            GET A NAME
+          </button>
         </div>
       </div>
     )
@@ -297,13 +278,13 @@ export function CommunityCreateModal({
         <div className={styles.actions}>
           {moderation.unavailable ? (
             <>
-              <button type="button" className={`${styles.ghost} ${styles.cancel}`} onClick={onClearSave}>CANCEL</button>
-              <button type="button" className={`${styles.primary} ${styles.create}`} onClick={submit}>RETRY</button>
+              <button type="button" className={styles.ghost} onClick={onClearSave}>CANCEL</button>
+              <button type="button" className={styles.primary} onClick={submit}>RETRY</button>
             </>
           ) : (
             <>
-              <button type="button" className={`${styles.ghost} ${styles.cancel}`} onClick={onClose}>CANCEL</button>
-              <button type="button" className={`${styles.primary} ${styles.create}`} onClick={onClearSave}>EDIT COMMUNITY</button>
+              <button type="button" className={styles.ghost} onClick={onClose}>CANCEL</button>
+              <button type="button" className={styles.primary} onClick={onClearSave}>EDIT COMMUNITY</button>
             </>
           )}
         </div>
@@ -315,7 +296,7 @@ export function CommunityCreateModal({
   // Just the card — the popup layer (PopupHost's ModalBackdrop) draws the scrim, DPI-scales it and animates
   // it in. stopPropagation keeps a click on the card from reaching the scrim.
   return (
-    <div className={styles.modal} role="dialog" aria-modal="true" aria-label={title} aria-busy={saving} onClick={(e) => e.stopPropagation()}>
+    <div className={`${styles.modal} ${styles.form}`} role="dialog" aria-modal="true" aria-label={title} aria-busy={saving} onClick={(e) => e.stopPropagation()}>
       <h2 className={styles.title}>{title}</h2>
 
       {loadingPlaces ? (
@@ -329,10 +310,13 @@ export function CommunityCreateModal({
           <span className={styles.hint}>PNG or JPG | 512x512 px | 500KB max</span>
           <div className={styles.pfp}>
             <span className={styles.pfpImg} style={shownPfp ? { backgroundImage: `url(${shownPfp})` } : undefined}>
-              {!shownPfp && <ImageIcon />}
+              {!shownPfp && <img className={styles.pfpEmpty} src={emptyPhotos} alt="" />}
             </span>
+            {/* the whole box picks a picture; the plate in its corner shows where */}
             <button type="button" className={styles.pfpEdit} aria-label="Edit profile picture" disabled={saving} onClick={() => fileRef.current?.click()}>
-              <PencilIcon />
+              <span className={styles.pfpPlate}>
+                <MaskIcon src={editIcon} size={22} />
+              </span>
             </button>
             <input ref={fileRef} type="file" accept="image/png,image/jpeg" hidden onChange={pickPfp} />
           </div>
@@ -390,7 +374,7 @@ export function CommunityCreateModal({
             <label className={styles.label} htmlFor="cc-description">DESCRIPTION <span className={styles.req}>*</span></label>
             {focused === 'description' && <CharCounter current={description.length} max={DESCRIPTION_MAX} />}
           </div>
-          <span className={styles.hint}>
+          <span className={`${styles.hint} ${styles.hintMuted}`}>
             Tell everyone what your Community is about! The first 80 characters of your description will be visible when browsing Communities.
           </span>
           <TextArea
@@ -406,9 +390,9 @@ export function CommunityCreateModal({
           />
         </div>
 
-        <div className={styles.group}>
+        <div className={`${styles.group} ${styles.places}`}>
           <span className={styles.label}>PLACES</span>
-          <span className={styles.hint}>
+          <span className={`${styles.hint} ${styles.hintLarge}`}>
             Community owners and moderators may link Places they own to a Community. <b>Note:</b> Public photos taken at linked Places will
             appear in your Community&apos;s profile.
           </span>
@@ -456,8 +440,8 @@ export function CommunityCreateModal({
       )}
 
       <div className={styles.actions}>
-        <button type="button" className={`${styles.ghost} ${styles.cancel}`} disabled={saving} onClick={onClose}>CANCEL</button>
-        <button type="button" className={`${styles.primary} ${styles.create}`} disabled={!valid || saving || loadingPlaces} onClick={submit}>{isEdit ? 'SAVE' : 'CREATE'}</button>
+        <button type="button" className={styles.ghost} disabled={saving} onClick={onClose}>CANCEL</button>
+        <button type="button" className={styles.primary} disabled={!valid || saving || loadingPlaces} onClick={submit}>{isEdit ? 'SAVE' : 'CREATE'}</button>
       </div>
 
       <p className={styles.policy}>

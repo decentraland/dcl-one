@@ -1,165 +1,260 @@
-/* Create-a-Community modal — faithfully matches dcl-react-ui's CommunityCreate. Just the card: the
-   popup layer (PopupHost's ModalBackdrop) draws the scrim, DPI-scales it and animates it in. */
+/* The Create a Community and Edit Community form, its content-check refusals and its NAME gate. Just the
+   card: the popup layer (PopupHost's ModalBackdrop) draws the scrim, DPI-scales it and animates it in, so
+   every size here is on the 1080 reference canvas. */
 .modal {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
-  /* shares of the canvas, which the popup layer scales: not of the window */
-  width: clamp(440px, calc(38vw / var(--ui-scale)), 760px);
-  max-height: min(820px, calc(100dvh / var(--ui-scale) - 48px));
-  padding: 34px 40px 26px;
-  border-radius: var(--r-panel);
+  box-sizing: border-box;
+  width: min(800px, calc(100vw / var(--ui-scale) - 48px));
+  max-height: calc(100dvh / var(--ui-scale) - 48px);
+  padding: 60px 100px 28px;
+  border-radius: var(--dcl-radius-xl);
   overflow: hidden;
-  color: #fff;
-  background: var(--modal-bg);
-  box-shadow: var(--shadow-modal);
+  color: var(--text);
+  background: var(--dcl-brand-purple-dark);
+}
+/* The form keeps one height; its fields scroll inside it. */
+.form {
+  height: min(854px, calc(100dvh / var(--ui-scale) - 48px));
+}
+/* Two soft pink glows, one past the top-right corner and one under the bottom edge. */
+.modal::before,
+.modal::after,
+.gate::before,
+.gate::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--connection-modal-glow);
+  -webkit-mask-image: var(--glow-mask);
+  mask-image: var(--glow-mask);
+}
+.modal::before {
+  top: -186px;
+  right: -284px;
+  width: 424px;
+  height: 318px;
+  opacity: var(--connection-modal-glow-top);
+}
+.modal::after {
+  bottom: -170px;
+  left: 50%;
+  width: 658px;
+  height: 256px;
+  transform: translateX(-50%);
+  opacity: var(--connection-modal-glow-bottom);
 }
 .title {
-  margin: 0 0 24px;
-  font-size: 24px;
-  font-weight: 800;
-  color: var(--text);
+  margin: 0 0 9px;
+  font-size: var(--community-form-title);
+  font-weight: 600;
+  line-height: 36px;
+  color: var(--dcl-neutrals-white);
 }
 .scroll {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 26px;
-  margin: 0 -40px;
-  padding: 0 40px;
+  gap: 46px;
+  margin: 0 -100px;
+  padding: 20px 100px 0;
 }
 .group {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 13px;
 }
 .label {
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  color: var(--ink-7);
+  font-size: var(--dcl-font-size-label-sm-caps);
+  font-weight: 600;
+  line-height: 17px;
+  color: var(--text);
 }
 .req {
-  color: var(--brand);
+  color: var(--dcl-brand-ruby);
 }
+/* A field's hint, 10px under its label. */
 .hint {
-  margin-top: -4px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: rgba(252, 252, 252, 0.5);
+  margin-top: -3px;
+  font-size: var(--dcl-font-size-body-sm);
+  font-weight: 400;
+  line-height: 19px;
+  color: var(--ink-7);
+}
+.hintLarge {
+  font-size: var(--dcl-font-size-body-md);
+}
+.hintMuted {
+  font-size: var(--dcl-font-size-body-md);
+  color: var(--community-form-snow-50);
 }
 
-/* Profile picture. */
+/* Profile picture: the picture box, its rim, and the edit plate in its top-right corner. The whole box is
+   the button. */
 .pfp {
   position: relative;
-  width: 80px;
-  height: 80px;
-  margin-top: 4px;
+  width: 200px;
+  height: 200px;
+  margin-top: 7px;
+  border-radius: var(--dcl-radius-lg);
+  overflow: hidden;
+  background: var(--community-form-white-5);
+}
+.pfp::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 3px var(--community-form-white-5);
+  pointer-events: none;
 }
 .pfpImg {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 80px;
-  height: 80px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.08) center/cover no-repeat;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: rgba(255, 255, 255, 0.4);
+  width: 100%;
+  height: 100%;
+  background: center/cover no-repeat;
+}
+.pfpEmpty {
+  width: 100px;
+  height: 100px;
+  opacity: 0.3;
 }
 .pfpEdit {
   position: absolute;
-  top: -6px;
-  right: -6px;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dcl-radius-lg);
+  cursor: pointer;
+  background: none;
+  color: var(--dcl-neutrals-white);
+}
+.pfpEdit:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+.pfpEdit:disabled {
+  cursor: default;
+}
+.pfpPlate {
+  position: absolute;
+  top: 10px;
+  right: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
-  background: #2a0a45;
-  border: 2px solid rgba(255, 255, 255, 0.35);
-  color: #fff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  width: 46px;
+  height: 46px;
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-60);
+  transition: background-color var(--community-form-fade);
 }
-.pfpEdit:hover {
-  background: #3a1158;
+.pfpEdit:hover:not(:disabled) .pfpPlate {
+  background: var(--white-3);
+}
+.pfpEdit:active:not(:disabled) .pfpPlate {
+  background: var(--black-90);
 }
 
-/* White name input. */
+/* The name field: white, lighter grey while hovered or focused, with a ring around it when focused. */
 .input {
-  width: 100%;
   box-sizing: border-box;
-  background: #fff;
-  border: 1px solid transparent;
-  border-radius: var(--r-control);
-  color: #1a1a1a;
+  width: 100%;
+  height: 46px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--dcl-radius-md);
+  outline: 3px solid transparent;
+  outline-offset: 4px;
+  background: var(--dcl-neutrals-white);
+  color: var(--dcl-neutrals-shadow);
   font-family: inherit;
-  font-size: 14px;
-  padding: 12px 14px;
-  outline: none;
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 600;
+  transition: background-color var(--community-form-fade);
+}
+.input:hover,
+.input:focus {
+  background: var(--community-form-field-hover);
 }
 .input:focus {
-  border-color: var(--brand);
+  outline-color: var(--white-50);
+}
+.input:disabled {
+  background: var(--community-form-field-off);
+  cursor: not-allowed;
 }
 .input::placeholder {
-  color: rgba(0, 0, 0, 0.35);
+  color: var(--dcl-neutrals-silver);
+  font-weight: 400;
 }
 
-/* Actions + policy. */
+/* Actions + policy. Both actions are 46px boxes with 12px corners and the same type; the primary is ruby
+   (CREATE, SAVE, RETRY, EDIT COMMUNITY), the other 40 % black (CANCEL). */
 .actions {
   display: flex;
-  gap: 12px;
-  margin-top: 20px;
+  gap: 20px;
+  margin-top: 36px;
+}
+.primary,
+.ghost {
+  flex: 1;
+  height: 46px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--dcl-radius-md);
+  cursor: pointer;
+  color: var(--dcl-neutrals-white);
+  font-family: inherit;
+  font-size: var(--dcl-font-size-button-md);
+  font-weight: 600;
+  transition: background-color var(--community-form-fade);
+}
+.primary:focus-visible,
+.ghost:focus-visible,
+.gateCancel:focus-visible,
+.gateGetName:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 .primary {
-  background: var(--brand);
-  color: #fff;
-  border: none;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  padding: 13px 28px;
-  border-radius: var(--r-pill);
+  background: var(--dcl-brand-ruby);
 }
-.primary:hover {
-  background: var(--brand-hover);
+.primary:hover:not(:disabled) {
+  background: var(--brand-strong);
+}
+.primary:active:not(:disabled) {
+  background: var(--community-form-ruby-press);
 }
 .primary:disabled {
-  opacity: 0.4;
+  background: var(--community-form-ruby-off);
   cursor: not-allowed;
 }
 .ghost {
-  background: transparent;
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  padding: 13px 28px;
-  border-radius: var(--r-pill);
+  background: var(--black-40);
 }
-.ghost:hover {
-  background: rgba(255, 255, 255, 0.1);
+.ghost:hover:not(:disabled),
+.ghost:active:not(:disabled) {
+  background: var(--community-form-cancel-hover);
 }
-.cancel,
-.create {
-  flex: 1;
+.ghost:disabled {
+  cursor: not-allowed;
 }
 .policy {
-  margin: 16px 0 0;
-  font-size: 12px;
-  line-height: 1.4;
+  margin: 25px 0 0;
+  font-size: var(--dcl-font-size-body-xs);
+  line-height: 15px;
   text-align: center;
-  color: rgba(252, 252, 252, 0.62);
+  color: var(--community-form-snow-50);
 }
 
-/* A label with its character counter (shown while the field has focus, as in unity-explorer). */
+/* A label with its character counter (shown while the field has focus). */
 .labelRow {
   display: flex;
   align-items: baseline;
@@ -206,80 +301,153 @@
   color: var(--text);
 }
 
-/* NAME gate. */
+/* NAME gate: title, text and two actions in a column with 70px insets. */
 .gate {
-  width: min(440px, 100%);
-  border-radius: var(--r-panel);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: var(--modal-bg);
-  box-shadow: var(--shadow-modal);
-  padding: 32px 28px;
-  text-align: center;
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  width: min(568px, calc(100vw / var(--ui-scale) - 48px));
+  padding: 73px 70px 71px;
+  border-radius: var(--dcl-radius-xl);
+  overflow: hidden;
+  background: var(--dcl-brand-purple-dark);
+  text-align: left;
 }
-.gateArt {
-  color: var(--brand);
-  display: flex;
-  justify-content: center;
-  margin-bottom: 16px;
+.gate::before {
+  top: -162px;
+  right: 34px;
+  width: 424px;
+  height: 318px;
+  opacity: var(--connection-modal-glow-top);
+}
+.gate::after {
+  bottom: -145px;
+  left: calc(50% - 195px);
+  width: 750px;
+  height: 250px;
+  transform: translateX(-50%);
+  opacity: var(--connection-modal-glow-bottom);
 }
 .gateTitle {
-  margin: 0 0 12px;
-  font-size: 20px;
-  font-weight: 800;
+  max-width: 417px;
+  min-height: 72px;
+  margin: 0 0 40px;
+  font-size: var(--community-form-title);
+  font-weight: 600;
+  line-height: 36px;
   color: var(--text);
 }
 .gateBody {
-  margin: 0 0 22px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ink-6);
+  max-width: 427px;
+  min-height: 95px;
+  margin: 0 0 63px;
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--text);
 }
 .gateBtns {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  gap: 18px;
+}
+.gateCancel,
+.gateGetName {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 205px;
+  height: 46px;
+  padding: 0 10px;
+  border: 0;
+  cursor: pointer;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--dcl-font-size-button-md);
+  font-weight: 600;
+  transition: background-color var(--community-form-fade);
+}
+.gateCancel {
+  border-radius: var(--dcl-radius-md);
+  background: var(--black-40);
+}
+.gateCancel:hover {
+  background: var(--dcl-transparencies-black-60);
+}
+.gateCancel:active {
+  background: var(--black-90);
+}
+.gateGetName {
+  border-radius: var(--r-control);
+  background: var(--cta-flare);
+}
+.gateGetName:hover {
+  background: linear-gradient(var(--community-form-flare-hover), var(--community-form-flare-hover)), var(--cta-flare);
+}
+.gateGetName:active {
+  background: var(--cta-flare);
 }
 
-/* The form while its places load (unity-explorer's loading panel). */
+/* The form while its places load. */
 .loading {
   display: flex;
+  flex: 1;
   align-items: center;
   justify-content: center;
   min-height: 240px;
 }
 
-/* Linked places: one tag per place, its label over its owner's name, and a remove box. */
+/* Linked places: one 40px row per place, its label left and its owner's name right, then a remove box. */
+.places {
+  gap: 10px;
+  padding-bottom: 40px;
+}
+.places .hint {
+  margin-top: 0;
+}
 .placeTags {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 4px 0 0;
+  gap: 10px;
+  margin: 10px 0 0;
   padding: 0;
   list-style: none;
 }
 .placeTag {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border-radius: var(--r-md);
-  background: var(--white-10);
+  gap: 22px;
+  height: 40px;
+  padding: 0 8px 0 16px;
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-20);
 }
 .placeText {
   display: flex;
-  flex-direction: column;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
 }
 .placeName {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--fs-sm);
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 600;
   color: var(--text);
 }
 .placeOwner {
-  font-size: var(--fs-xs);
+  flex: 0 1 auto;
+  max-width: 241px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: var(--dcl-font-size-body-sm);
+  font-weight: 400;
   color: var(--ink-7);
 }
 .placeRemove {
@@ -289,14 +457,25 @@
   justify-content: center;
   width: 24px;
   height: 24px;
+  margin-left: auto;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--dcl-radius-xs);
   cursor: pointer;
   color: var(--text);
-  background: var(--white-10);
+  background: var(--community-form-white-1);
+}
+.placeRemove:hover:not(:disabled) {
+  background: var(--white-3);
+}
+.placeRemove:active:not(:disabled) {
+  background: var(--black-40);
+}
+.placeRemove:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 .placeRemove:disabled {
   cursor: default;
-  opacity: 0.5;
+  background: var(--white-10);
 }
