@@ -21101,7 +21101,7 @@
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
-      "sha256": "7eb86f2b8a3cbce6674b26adcee6696f4b2937e832c93a93dc86bbe8a5fa0801"
+      "sha256": "6c4ec53c893e12bad1b27759d9f90075760b3ba2a092c15a23b977490be280a5"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.tsx",
