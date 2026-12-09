@@ -139,6 +139,38 @@ test('a one-shot keeps its own transition and ends the stop', () => {
   assert.equal(next(stop, clip('jump-loop'), 4), 0.1)
 })
 
+test('an idle the animation returns to before the 0.25 s mark ends its transition there', () => {
+  const stop = standing(10)
+  stop.update(clip(LOCOMOTION.idle), frozen, DT)
+  for (let n = 1; n < 6; n++) next(stop, clip(LOCOMOTION.walk), n)
+  // the walk released at 0.1 s: the emote still leaves, into the idle
+  assert.ok(near(next(stop, idleClip(), 6), EMOTE_STOP_SECONDS - 6 * DT))
+  assert.ok(near(next(stop, idleClip(), 7), EMOTE_STOP_SECONDS - 7 * DT))
+})
+
+test('a walk again before the 0.25 s mark gets what is left of it, not a new 0.25 s', () => {
+  const stop = standing(10)
+  stop.update(clip(LOCOMOTION.idle), frozen, DT)
+  for (let n = 1; n < 3; n++) next(stop, clip(LOCOMOTION.walk), n)
+  for (let n = 3; n < 6; n++) next(stop, idleClip(), n)
+  // the idle clip plays on, so no emote: the walk ends its transition at the same mark
+  assert.ok(near(next(stop, clip(LOCOMOTION.walk), 6), EMOTE_STOP_SECONDS - 6 * DT))
+})
+
+test('a new emote after the 0.25 s mark takes the next turn to non-idle out over the full 0.25 s', () => {
+  const stop = standing(10)
+  stop.update(clip(LOCOMOTION.idle), frozen, DT)
+  for (let n = 1; n < 20; n++) next(stop, clip(LOCOMOTION.walk), n)
+  for (let n = 20; n < 40; n++) assert.equal(next(stop, idleClip(), n), 0.1, `tick ${n} is past the stop`)
+  // the next emote freezes the idle clip's report for two ticks
+  const again = playing(40)
+  for (let n = 0; n < 2; n++) stop.update(idleClip(), again, DT)
+  const flip = clip(LOCOMOTION.walk)
+  stop.update(flip, again, DT)
+  assert.equal(flip.transitionSeconds, EMOTE_STOP_SECONDS)
+  assert.ok(near(next(stop, clip(LOCOMOTION.walk), 41), EMOTE_STOP_SECONDS - DT))
+})
+
 test('an emote plays when the report stays frozen for two ticks of a clip that should advance', () => {
   const flipAfter = (reports: { playbackTime: number; loop?: boolean; speed?: number }[]) => {
     const stop = new EmoteStop()
