@@ -87,7 +87,8 @@ subdomain, including the `cdn.decentraland.org` PR previews, `decentraland.zone`
 `dev`). The desktop workflow sets `BEVY_ANALYTICS_DEV=1` for a build of any ref but `main` or a tag,
 so a QA build pointed at `decentraland.org` is `dev`. Setting the variable builds nothing by itself:
 the key ships with the next web build on `main` and the next desktop `workflow_dispatch`. It is part
-of the compiled engine's cache key, so that build recompiles the WASM.
+of the compiled engine's cache key, so that build recompiles the WASM. Eligible hosted `dcl.dev`
+events carry `deployment=dcl_dev` and retain `environment=dev`.
 
 ## Actions and outputs
 
@@ -201,6 +202,24 @@ newer main run that changed that component and succeeded or was re-run (an earli
 have published); a newer first attempt still waiting or failed does not. Any failed consumer build
 also fails the coordinated run and prevents automatic publication; graphical acceptance is still a
 separate verdict. The standalone manual build/release entrypoints remain available.
+
+### Scene-node preflight
+
+Before enabling required confinement for managed multiplayer, create and run a Kubernetes Job
+on the tainted scene node pool. Pin the Linux ARM64 candidate by its immutable image digest and
+use the same node selector, tolerations and container security profile as the production scene
+pods. Run the candidate's bundled `dcl_deno_ipc --sandbox-self-test --require`. Require exit 0
+and a report with `holds: true`, `ubuntuCaBundleReadable: true`, seccomp and `noNewPrivs` enabled,
+and Landlock enforced. A supported kernel needs Landlock filesystem ABI 3 or later and Landlock
+enabled in its LSM list.
+
+Start the same candidate with `--orchestrated --scene-host-sandbox require`. Wait for the
+`scene-host-sandbox` report, a scene tick and successful certificate verification on scene HTTPS
+and secure WebSocket requests. Record the digest, node image and kernel, runtime security
+profile, self-test report and scene results in the [scene node rollout issue](https://github.com/decentraland/dcl-one/issues/2781).
+Once the preflight passes, add `--scene-host-sandbox require` to the managed scene pod's
+`engine_args` in [pods.rs](../../services/catalyst/multiplayer/src/pods.rs). Repeat the preflight
+when the image digest, kernel, node image or runtime profile changes.
 
 For timing queries, image jobs now appear under `Bevy Explorer / CI` as `APIs + Sites / build (...)`;
 non-Linux package jobs use `Headless packages / build (...)`. Linux package compilation is the

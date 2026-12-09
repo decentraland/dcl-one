@@ -381,7 +381,10 @@ fn main() -> AppExit {
         .filter(|r| !r.is_empty())
         .unwrap_or_else(|| root.clone());
 
-    init_runtime().unwrap();
+    if let Err(error) = init_runtime() {
+        eprintln!("avatar_render: failed to start the scene runtime: {error:#}");
+        return AppExit::from_code(EXIT_FAILED);
+    }
 
     let base_config: AppConfig = serialized_app_config();
     let final_config = AppConfig {
