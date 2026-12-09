@@ -8,7 +8,8 @@
 //! wallets come from the comms module's LiveKit rooms through
 //! [`Participants`], attached once comms is up (`main`), cached 30 s (15 s
 //! for an unknown answer), at most 16 lookups in flight; without comms the
-//! answer is `null` ("unknown"), never an empty room.
+//! answer is `null` ("unknown"), never an empty room. Comms reads the
+//! participants only of rooms one shared `ListRooms` counts someone in.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
