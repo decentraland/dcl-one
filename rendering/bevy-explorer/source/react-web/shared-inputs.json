@@ -553,6 +553,10 @@
           "kind": "regular"
         },
         {
+          "name": "satellitePyramid.ts",
+          "kind": "regular"
+        },
+        {
           "name": "satelliteTiles.ts",
           "kind": "regular"
         },
@@ -6821,6 +6825,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopLandAerial.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopLandAerial.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopLandAerial.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopLandFilters.module.css",
           "kind": "regular"
         },
@@ -7921,10 +7937,6 @@
           "kind": "regular"
         },
         {
-          "name": "download-on-the-app-store.svg",
-          "kind": "regular"
-        },
-        {
           "name": "download-steps",
           "kind": "directory"
         },
@@ -7934,10 +7946,6 @@
         },
         {
           "name": "ellipse_gradient.webp",
-          "kind": "regular"
-        },
-        {
-          "name": "epic_icon.svg",
           "kind": "regular"
         },
         {
@@ -7958,10 +7966,6 @@
         },
         {
           "name": "genesis-plaza.webp",
-          "kind": "regular"
-        },
-        {
-          "name": "google_play_cta.svg",
           "kind": "regular"
         },
         {
@@ -9797,10 +9801,6 @@
           "kind": "directory"
         },
         {
-          "name": "MarkAsFavorite",
-          "kind": "directory"
-        },
-        {
           "name": "MaskIcon",
           "kind": "directory"
         },
@@ -10981,27 +10981,6 @@
       ]
     },
     {
-      "path": "library/ui/components/MarkAsFavorite",
-      "entries": [
-        {
-          "name": "MarkAsFavorite.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "MarkAsFavorite.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "MarkAsFavorite.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "MarkAsFavorite.tsx",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
       "path": "library/ui/components/MaskIcon",
       "entries": [
         {
@@ -11379,6 +11358,18 @@
         },
         {
           "name": "InteractiveParcelMap.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "MapImagery.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "MapImagery.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "MapImagery.tsx",
           "kind": "regular"
         },
         {
@@ -13102,7 +13093,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
-      "sha256": "60a08e159e35d58ebc1db87a165006b54845c66cda0cb85667c9bf8dfcec8561"
+      "sha256": "8d660724263a3525a1a9fdaae797e4cfaaae5ac38dac811beeccf9dc979569a6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
@@ -13650,7 +13641,7 @@
     },
     {
       "path": "library/explorer-core/features/map/atlas.ts",
-      "sha256": "fa439f1c10238724689b94c54ceb484b5845e73c3e7d40af260bfc5ad23cb7ee"
+      "sha256": "dd63664bd172ae1df7a6a5bd69e80785612aff6466e7ed7f9af7872b02d3953c"
     },
     {
       "path": "library/explorer-core/features/map/cityParcels.ts",
@@ -13711,6 +13702,10 @@
     {
       "path": "library/explorer-core/features/map/parcelsCenter.ts",
       "sha256": "63a071cf77f4f124c423c12d31a4dce4580c7bb09a44822c0ed467a6e880850f"
+    },
+    {
+      "path": "library/explorer-core/features/map/satellitePyramid.ts",
+      "sha256": "6366be587809aed96442070de2f2e729c52a9b72b210c31ad63b9c6aa7c2ea69"
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
@@ -13962,7 +13957,7 @@
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",
-      "sha256": "29d7ec2be2ffce38cd9cb47c2d39625f24fdbd534cea0f90c66ac53fd90cddfa"
+      "sha256": "541ef257032b67271b854828675506116141086f96a89d4dd1cf99d2d20b6dfe"
     },
     {
       "path": "library/explorer-core/test/avatarEquip.test.ts",
@@ -14150,7 +14145,7 @@
     },
     {
       "path": "library/shop/checkout/lib/transak.ts",
-      "sha256": "739d882be70559d7386e89dc12c04a1f32b21f5ca865d43bbd8980eada38ed9c"
+      "sha256": "fb35b8213866b3f4e636a0fe3acf5e00e532b798515842fa3a598e0f64370fb1"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -16154,11 +16149,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.module.css",
-      "sha256": "24876caaeb94be0cc95036b64db5f47a1dfb3ec51d4f189e6bca6dd01a7ea0c9"
+      "sha256": "31764072de8b562eeef8a9ab6a24bdaa7c90e8d7545423566e0c90ec9be51320"
     },
     {
       "path": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "sha256": "7694121e519089b54b3d4a4e07e440171c43d655800e3ac484d65b4468a793cf"
+      "sha256": "190f022c59217c1eebb65f4e25afabdc1a832f7be07df0b938f4e9c9057abc8b"
     },
     {
       "path": "library/ui/apps/hud/features/credits/topUpTypes.ts",
@@ -17126,7 +17121,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "5e1214df0d428cbb61a41e5070174785fbb7ca979a3a2d5aa8af4a3f09247593"
+      "sha256": "689b65563b37366a9279c9a4ce76995ec9a07cb2d6fa0cc79f2ab4f66410e057"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -17162,11 +17157,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "sha256": "8ab4bd5761cdd34e033d69fa5f6fa58a6b12568d5bbea128a45f16a4b32114cc"
+      "sha256": "774a586d6dc677da4e55651799b5338dbc60fd0c32a1093250f190f233f9727e"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/railIcons.ts",
-      "sha256": "14b6c93ec187476d7392570b9d92d654261c55c0275eed254e5a8918616ac4e8"
+      "sha256": "59c31c62666c3c0833c398a395e3c1e39df1328c8aa81984ae38f40497c22db7"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/useAutoHide.ts",
@@ -17470,7 +17465,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/creditsTopUpPanel.test.tsx",
-      "sha256": "d20bb31780f2715ea60234a0c4f79a467527673fd775614d2b4623b305e8c18c"
+      "sha256": "fbfa1ecc6ce31801215527656bf6d435f3e745c58a60de72a4fa2872cef0576e"
     },
     {
       "path": "library/ui/apps/hud/test/design.ported.test.tsx",
@@ -18038,7 +18033,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/systemPanel.test.tsx",
-      "sha256": "0eb88901c247cabc269f8c1f3dfaafd9f335578d74db0c29a3ff8a1519de1243"
+      "sha256": "23a7ddd4ba64d7e6a3af8f52340d36adab34388af72d3b8e32191471dc1e249b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
@@ -18266,7 +18261,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "sha256": "5c15645a83cd35f559925669aeb0f1b0869ff24f8f9eea79b7b15124d0795f30"
+      "sha256": "1fdbd481ef59156a3c20e043cb65f528160e347c6ac9e36a5474c82a7fbee03f"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyStatus.module.css",
@@ -18417,6 +18412,14 @@
       "sha256": "bd369dcd3deb9ebbd259d7280c7c85554319882826ab4469c6f11b2461dee308"
     },
     {
+      "path": "library/ui/apps/shop/ShopLandAerial.module.css",
+      "sha256": "93fa674004dcdd74fa684ebf1597f2181e0491d0f625ef9ffc5daa6b407ce2e3"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "sha256": "324f5ffddd38ace5c78d0d60e4004b837f1f77dab118d70926fd3d46af66f977"
+    },
+    {
       "path": "library/ui/apps/shop/ShopLandFilters.module.css",
       "sha256": "1d91266a788464730041c45fe8513cef23ed06de91fef1d93d00b713ce1f146a"
     },
@@ -18534,11 +18537,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
-      "sha256": "de5b373b7d04c2528937f05c22f2945ad5719040c570ea51360bc341e2b02913"
+      "sha256": "87f78b62debf778e413b25ab408c8c22776c817a7e36a1b0ef2fca8b154449dc"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.tsx",
-      "sha256": "96a46bf1e2912cf25561673ed58c5ba9e2311831b53b6f6529b49ebe99e56365"
+      "sha256": "081adf24cb1609244d4b952fad027352b69bbda1da27f6bb0b7da610ec4a6106"
     },
     {
       "path": "library/ui/apps/shop/ShopPurchaseReceipt.module.css",
@@ -18746,7 +18749,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "464215268733e2765eba8e33310a8fda0a13ae76303711550b752ef5829dcd30"
+      "sha256": "2a40ef92e856c7ef15f453a0dd3853988e1aef69977402e06b859a2bf2ac4aaa"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -18798,7 +18801,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.tsx",
-      "sha256": "71731b5d720d29e983458bb211c1c04bb17397fe0f95979b0969394c0de710af"
+      "sha256": "f4bb05f9e3ef100c9f645d41ca6fb00e71219834941a8545475b7b4768edd884"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameArt.module.css",
@@ -18919,10 +18922,6 @@
     {
       "path": "library/ui/apps/sites/assets/dcl_name.svg",
       "sha256": "950fe8282e03836f9f7b1245116c74a06d3c14bc869196d1d36b8e1929970a35"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/download-on-the-app-store.svg",
-      "sha256": "59ec020d1583d8caf193c2e11d46116867ba326cb704091755ebf9667e1a3431"
     },
     {
       "path": "library/ui/apps/sites/assets/download-steps/external-link-icon.svg",
@@ -19057,10 +19056,6 @@
       }
     },
     {
-      "path": "library/ui/apps/sites/assets/epic_icon.svg",
-      "sha256": "f1a488983ea834a8ee5398132a8fba2701cb185070ccff00fd8d4d8cc0031f29"
-    },
-    {
       "path": "library/ui/apps/sites/assets/errors/crew.webp",
       "sha256": "1f15cce39cb3794f5abba0abaa1b6854fac414125cb93a5d5306e613b33d682d",
       "lfs": {
@@ -19155,10 +19150,6 @@
         "oid": "aab6862038cc832d5416f5a36373a32719d1075d32e730fa3b08c11da4d4bb8d",
         "size": 54812
       }
-    },
-    {
-      "path": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "sha256": "f2b11a7516e9eddea7d99493cc50cd8e08fbe61e734942686ae400e89ea961b5"
     },
     {
       "path": "library/ui/apps/sites/assets/google_play_icon.svg",
@@ -19766,11 +19757,11 @@
     },
     {
       "path": "library/ui/apps/sites/download/DownloadActions.module.css",
-      "sha256": "f246e8ecd276b71be9fc7623ba2a317c67f1b5bff1fcc9c984635bd5be077915"
+      "sha256": "047195305f3ec0d5aaabb3511db05c44358ef6b156c264e49479de759ea91eec"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "sha256": "8b5cbc536d35e039264f5ac11fa1680aae379160dd6f5797bb00f0692466d160"
+      "sha256": "44a3cc15ce6eab67028393ae9fc7848b45aae560294271a75348ea724b2174e2"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadPage.module.css",
@@ -20062,7 +20053,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "5adba7887d23d897857e39209bb8ce765a17303cdcd9fc2228b12a6d55a3a236"
+      "sha256": "d18a0198a2ceeb5f08afde6444c8939e4db3ed87d988f62b9fd6a253563f996d"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -20833,14 +20824,6 @@
       "sha256": "c7fb4db79e6454056c5a6b8d273c6373b3abfde328afe2ecfe69c725f449e7be"
     },
     {
-      "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "sha256": "1544967677129a27628ca6fa0146144faf63cb935756f99c830a1e38089f8c10"
-    },
-    {
-      "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "sha256": "8320b160ae9f0b7e8bbfada4b4e3001cc3a427da7ee9c8ef3600a98e183498cc"
-    },
-    {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
       "sha256": "914ee80cfd96c49e1e9ab6ea6f599a55b58be8d8328708d8b72982c4c6c6ddd5"
     },
@@ -20990,7 +20973,15 @@
     },
     {
       "path": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
-      "sha256": "ed7a2e1a90525faeaf37747350786416c10a15b645564aa47cc72c208f176c40"
+      "sha256": "1de9f38e670002d863a5ba9548336a1902c81c8c10cf2bafb667899304274e1c"
+    },
+    {
+      "path": "library/ui/components/ParcelAtlas/MapImagery.module.css",
+      "sha256": "63f4424af5c3b8098390415d20f9bde9b1047fc329e9ed516559feb8c237795e"
+    },
+    {
+      "path": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "sha256": "2a51e82d1e00813bc24e30c79f2c4715e79f0b54b5f9c23d5b9da680b3f79850"
     },
     {
       "path": "library/ui/components/ParcelAtlas/ParcelAtlas.module.css",
@@ -21118,7 +21109,7 @@
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
-      "sha256": "3cfeded007764de0405bb30031fd19b67fd50d50a76cd3550d6dc0f58751c55d"
+      "sha256": "133a60d52f5d75d1285f121ddd4147721924842ebdf82bbeae725c06e4576f54"
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
@@ -21134,7 +21125,7 @@
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
-      "sha256": "7eb86f2b8a3cbce6674b26adcee6696f4b2937e832c93a93dc86bbe8a5fa0801"
+      "sha256": "6c4ec53c893e12bad1b27759d9f90075760b3ba2a092c15a23b977490be280a5"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.tsx",
@@ -21230,7 +21221,7 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "0de64fde78457f0387ad51bbc4475074e411f479ee8fd1dfa7fbf112fc7ac197"
+      "sha256": "72ba48440a2a8ed09f265b5cdff60d336136f4925fc53921cf3763bb6869cb56"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
@@ -21306,7 +21297,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "0e2639fb377229f6fb1cf799689595d5870c7c7c6a29679bd0a8c01a8b38b9a0"
+      "sha256": "296b69e511bc44768eef0e12986bade13cf9cd6e41ba25253f1ea2bf020bc775"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -21374,7 +21365,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "53f5e37b83cba97c0ac80576ba2dd48a8b644537c25ac153775aa8d3ce94e221"
+      "sha256": "bcacd0dfe81ea68b60350def9afe5ddda3743845e451e906fc8b065add709333"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
@@ -21422,7 +21413,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "66ec68097ecb4ed2956584217d7c2354778848ad66292b2430d635b875b19d64"
+      "sha256": "941677ff6f3a89074ce27daf58c5bb49c303d0e96f2e0b995dbb4ef1333f632b"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -22472,6 +22463,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/features/map/clusters.ts",
       "to": "library/explorer-core/features/map/mapCoords.ts",
       "kind": "native:runtime"
@@ -49083,21 +49089,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -64187,6 +64178,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopLandFilters.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -65264,6 +65270,36 @@
     {
       "from": "library/ui/apps/shop/ShopPriceRange.tsx",
       "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/apps/shop/ShopLandAerial.tsx",
       "kind": "test:runtime"
     },
     {
@@ -69678,51 +69714,6 @@
     },
     {
       "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/download-on-the-app-store.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/download-on-the-app-store.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/download-on-the-app-store.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/epic_icon.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/epic_icon.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/epic_icon.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
       "to": "library/ui/apps/sites/assets/google_play_icon.svg",
       "kind": "native:runtime"
     },
@@ -69794,6 +69785,21 @@
     {
       "from": "library/ui/apps/sites/download/DownloadActions.tsx",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
       "kind": "test:runtime"
     },
     {
@@ -72884,21 +72890,6 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/assets/genesis-plaza.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
       "kind": "test:runtime"
     },
     {
@@ -78842,51 +78833,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icon-additions.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icon-additions.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icon-additions.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/MaskIcon/MaskIcon.tsx",
       "to": "library/ui/components/MaskIcon/MaskIcon.module.css",
       "kind": "native:runtime"
@@ -79548,6 +79494,21 @@
     },
     {
       "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
       "to": "library/ui/components/ParcelAtlas/ParcelAtlas.tsx",
       "kind": "native:runtime"
     },
@@ -79574,6 +79535,36 @@
     {
       "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
       "to": "library/ui/components/ParcelAtlas/mapView.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/shop/land/atlas.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/shop/land/atlas.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/shop/land/atlas.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.module.css",
       "kind": "test:runtime"
     },
     {
@@ -81884,21 +81875,6 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
       "kind": "test:runtime"
     },
     {
@@ -84169,6 +84145,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/features/map/parcelsCenter.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
       "kind": "type"
     },
     {
@@ -87418,6 +87399,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopLandAerial.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopLandFilters.tsx",
       "kind": "type"
     },
@@ -88513,11 +88499,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
       "kind": "type"
     },
@@ -88609,6 +88590,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
       "kind": "type"
     },
     {
@@ -95538,11 +95524,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/download-on-the-app-store.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/download-steps/external-link-icon.svg",
       "kind": "test:asset"
     },
@@ -95628,11 +95609,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/epic_icon.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/errors/crew.webp",
       "kind": "test:asset"
     },
@@ -95704,11 +95680,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/genesis-plaza.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
       "kind": "test:asset"
     },
     {
