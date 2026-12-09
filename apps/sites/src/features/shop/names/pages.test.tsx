@@ -477,6 +477,44 @@ describe("the NAME buy dialog", () => {
       expect(field(dialog)).toHaveFocus();
     });
 
+    it("both balances answering short after a pick: the rows give way to Not enough funds and the focus goes to BUY CREDITS", async () => {
+      const user = userEvent.setup();
+      const creditsHeld = deferred();
+      const manaHeld = deferred();
+      const { extra } = creditRoute();
+      const credits = async () => {
+        await creditsHeld.promise;
+        return balance(1_000);
+      };
+      setup({ session: "web3", chainId: 1, ethMana: 1n * MANA, ethManaGate: manaHeld.promise, extra: { ...extra, "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": credits } });
+      const dialog = await open();
+      const [creditsRow, mana] = await rows(dialog);
+      creditsRow!.focus();
+      await user.keyboard("{ArrowDown}{ArrowUp}");
+      expect(creditsRow).toHaveFocus();
+      creditsHeld.resolve();
+      await waitFor(() => expect(creditsRow).toBeDisabled());
+      expect(mana).toHaveFocus();
+      manaHeld.resolve();
+      const buyCredits = await within(dialog).findByRole("button", { name: "Buy Credits" });
+      expect(within(dialog).queryByRole("radio")).toBeNull();
+      expect(buyCredits).toHaveFocus();
+    });
+
+    it("the last row able to pay answering short, with the Credits price unavailable: the focus goes to the title", async () => {
+      const held = deferred();
+      setup({ session: "web3", chainId: 1, creditsQuote: null, ethMana: 1n * MANA, ethManaGate: held.promise });
+      const dialog = await open();
+      const [creditsRow, mana] = await rows(dialog);
+      expect(creditsRow).toBeDisabled();
+      expect(mana).toBeChecked();
+      mana!.focus();
+      held.resolve();
+      await waitFor(() => expect(mana).toBeDisabled());
+      expect(within(dialog).getAllByRole("radio")).toHaveLength(2);
+      expect(within(dialog).getByText("Buy NAME", { selector: "[tabindex='-1']" })).toHaveFocus();
+    });
+
     it("Ethereum MANA answering in full with Credits checked: Credits stays checked and BUY pays with Credits", async () => {
       const { wallet, answer } = manaLate(137, 500n * MANA);
       const dialog = await open();

@@ -160,17 +160,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   // Nothing can pay and the Credits are short: the step is Not enough funds, whose action buys Credits.
   const noFunds = creditsState?.kind === "topUpRequired" && !offered.some(canPay);
   const showRows = offered.length > 1 && !noFunds;
-  // A row the buyer is on turns disabled when its balance answers short, and the browser then drops focus to the page
-  // (at its next rendering update: right after the commit the input still has it). Focus goes to the row now checked
-  // instead, so the buyer stays in the dialog and hears the method and balance that will pay.
   const rowsRef = useRef<HTMLFieldSetElement>(null);
   const creditsBlocked = !canPay("credits");
   const manaBlocked = !canPay("mana");
-  useLayoutEffect(() => {
-    const focused = document.activeElement;
-    if (!(focused instanceof HTMLInputElement) || !focused.disabled || !rowsRef.current?.contains(focused)) return;
-    rowsRef.current.querySelector<HTMLInputElement>("input:checked:enabled")?.focus();
-  }, [creditsBlocked, manaBlocked, rail]);
   const wrongNetwork = rail === "mana" && !!wallet.provider && !wallet.onChain(ethChain);
 
   const chosenReady =
@@ -189,6 +181,19 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const stepsRef = useRef<HTMLDivElement>(null);
   const [coarse] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches);
   const confirmFocus = coarse ? titleRef : fieldRef;
+  // A row the buyer is on can stop being one: it turns disabled when its balance answers short (the browser then drops
+  // focus to the page at its next rendering update; right after the commit the input still has it), or the rows go
+  // away (Not enough funds) and take the focus with them. Focus goes to the row now checked, so the buyer hears the
+  // method and balance that will pay; with none left, to BUY CREDITS, or to the title. Focus anywhere else (the NAME
+  // field, a button) stays where it is.
+  useLayoutEffect(() => {
+    const rows = rowsRef.current;
+    const focused = document.activeElement;
+    const dropped = !(focused instanceof HTMLElement) || focused === document.body;
+    const disabled = focused instanceof HTMLInputElement && focused.disabled && !!rows?.contains(focused);
+    if (!dropped && !disabled) return;
+    (rows?.querySelector<HTMLInputElement>("input:checked:enabled") ?? buyCreditsRef.current ?? titleRef.current)?.focus();
+  }, [creditsBlocked, manaBlocked, rail]);
   const lastPhase = useRef<Phase>(phase);
   useLayoutEffect(() => {
     const from = lastPhase.current;
