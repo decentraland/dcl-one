@@ -6,6 +6,7 @@ import { registerGLTFExtension } from '@babylonjs/loaders/glTF/2.0';
 import type { PBGltfContainer } from '@dcl/ecs';
 import { ComponentType } from '@dcl/ecs';
 
+import { getDataLayerInterface } from '../../../../redux/data-layer';
 import { markAsCollider } from '../colliders-utils';
 import type { ComponentOperation } from '../component-operations';
 import { EcsEntity } from '../EcsEntity';
@@ -58,14 +59,25 @@ function normalizeScenePath(path: string): string {
   return segments.join('/');
 }
 
+// The scene context exists only once the Babylon renderer has loaded a scene model. The Bevy
+// editor never creates one, and loading a model on its own (finding a custom item's files) must
+// still read the textures and buffers beside it, so fall back to the data layer.
+async function readSceneFile(path: string): Promise<Uint8Array | null> {
+  const ctx = sceneContext?.deref();
+  if (ctx) return ctx.getFile(path);
+  const dataLayer = getDataLayerInterface();
+  if (!dataLayer) return null;
+  const { data } = await dataLayer.getAssetData({ path });
+  return data;
+}
+
 async function resolveGltfDependency(
   gltfFilename: string,
   base: string,
   uri: string,
 ): Promise<Uint8Array> {
-  const ctx = sceneContext?.deref();
   const filePath = normalizeScenePath(`${base}/${uri}`);
-  const content = ctx ? await ctx.getFile(filePath) : null;
+  const content = await readSceneFile(filePath);
   if (!content) throw new Error('Cannot resolve file ' + uri);
 
   // This is a hack to get the resources loaded by the gltf file

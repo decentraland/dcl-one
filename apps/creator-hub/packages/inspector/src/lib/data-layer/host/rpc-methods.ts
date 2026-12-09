@@ -416,7 +416,8 @@ export async function initRpcMethods(
 
         const resourcesBasePath = getResourcesBasePath(resources);
         const undoAcc: FileOperation[] = [];
-        for (const resourcePath of resources) {
+        // Older clients send a file once per entity that uses it; copy (and keep undo data for) each once.
+        for (const resourcePath of new Set(resources)) {
           const relativePath = getRelativeResourcePath(resourcePath, resourcesBasePath);
           const targetPath = `${customAssetPath}/${relativePath}`;
           const content = await fs.readFile(resourcePath);

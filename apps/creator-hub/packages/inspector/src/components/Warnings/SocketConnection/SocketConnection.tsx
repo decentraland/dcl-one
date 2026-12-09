@@ -1,8 +1,13 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 
 import { Warning } from '../Warning';
-import { useAppSelector } from '../../../redux/hooks';
-import { ErrorType, selectDataLayerError } from '../../../redux/data-layer';
+import { useAppDispatch, useAppSelector } from '../../../redux/hooks';
+import {
+  ErrorType,
+  clearError,
+  isConnectionError,
+  selectDataLayerError,
+} from '../../../redux/data-layer';
 
 const mapError = {
   [ErrorType.Disconnected]: 'Socket disconnected. Please refresh the page',
@@ -23,8 +28,19 @@ const mapError = {
   [ErrorType.RenameCustomAsset]: 'Failed to rename custom item.',
 };
 
+export const OPERATION_ERROR_VISIBLE_MS = 6000;
+
 const SocketConnection: React.FC = () => {
+  const dispatch = useAppDispatch();
   const error = useAppSelector(selectDataLayerError);
+
+  // A connection error lasts until the data layer reconnects; one failed operation is only news.
+  useEffect(() => {
+    if (!error || isConnectionError(error)) return;
+    const timeout = setTimeout(() => dispatch(clearError({ error })), OPERATION_ERROR_VISIBLE_MS);
+    return () => clearTimeout(timeout);
+  }, [error, dispatch]);
+
   if (!error) return null;
   return <Warning title={mapError[error]} />;
 };
