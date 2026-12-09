@@ -815,6 +815,12 @@
       min-height: 0;
     }
 
+    /* A small card's folded actions row still claims its width, so the cover gives way at rest, not
+       on hover, and the open row never wraps. */
+    .small .showOnHover {
+      grid-template-columns: minmax(max-content, 1fr);
+    }
+
     .showOnHover {
       grid-template-rows: 0fr;
       opacity: 0;
