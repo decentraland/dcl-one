@@ -187,6 +187,58 @@ describe("what the iframe mounts with", () => {
     }
   });
 
+  test("a frame replaced in place on the same scene starts hidden with its own ceiling, revealed by its own load", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ItemPreview item={item()} renderer="full" />);
+      fromPreview({ type: "ready" });
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS + 1_000);
+      });
+      expect(frame()!.closest(".shop-preview")!.hasAttribute("data-hidden")).toBe(false);
+      const first = frame()!.contentWindow;
+      // Unity boots again before it ever drew: PreviewFrame replaces the iframe, same scene
+      fromPreview({ type: "ready" });
+      expect(frame()!.contentWindow).not.toBe(first);
+      const surface = frame()!.closest(".shop-preview")!;
+      expect(surface.getAttribute("data-status")).toBe("loading");
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 1);
+      });
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      fromPreview({ type: "load", payload: { renderer: "unity" } });
+      expect(surface.getAttribute("data-status")).toBe("ready");
+      expect(surface.hasAttribute("data-hidden")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a frame replaced in place that never draws is revealed at its own ceiling", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ItemPreview item={item()} renderer="full" />);
+      fromPreview({ type: "ready" });
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 1_000);
+      });
+      fromPreview({ type: "ready" });
+      const surface = frame()!.closest(".shop-preview")!;
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 2_000);
+      });
+      expect(surface.hasAttribute("data-hidden")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("a Babylon frame that never reports shows as it is past the ceiling, no longer hidden or inert", () => {
     vi.useFakeTimers();
     try {

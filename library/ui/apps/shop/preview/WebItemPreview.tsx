@@ -54,6 +54,9 @@ export function WebItemPreview({
   const [bevyFailed, setBevyFailed] = useState(false)
   const [generation, setGeneration] = useState(0)
   const [replay, setReplay] = useState(0)
+  // Frames the PreviewFrame replaced in place (Unity or Bevy booting again on the same scene): only the surface's reveal
+  // ceiling reads it, so a replacement covers its own load.
+  const [replaced, setReplaced] = useState(0)
   const canPreview = !!urn && item.category !== 'ens'
   const isEmote = item.category === 'emote'
   const wanted = canPreview && show3d
@@ -133,7 +136,7 @@ export function WebItemPreview({
       show={!show3d && canPreview && fullDevice !== null ? onShow : undefined}
       shapeNote={mismatch && !itemAlone ? body : undefined}
       renderer={drawnBy}
-      loadKey={scene}
+      loadKey={`${scene}|${replaced}`}
     >
       {mounted && drawWith ? (
         <PreviewFrame
@@ -143,7 +146,10 @@ export function WebItemPreview({
           loadTimeoutMs={drawWith === 'babylon' ? undefined : UNITY_LOAD_TIMEOUT_MS}
           onLoad={(by) => setDrawn({ scene, by: by ?? drawWith })}
           // A fresh iframe has drawn nothing yet, even for the same scene (Unity booting again).
-          onReplaced={() => setDrawn(null)}
+          onReplaced={() => {
+            setDrawn(null)
+            setReplaced((n) => n + 1)
+          }}
           onError={() => {
             // The item alone failed where the avatar had drawn: back to the avatar, in a fresh frame. Before the
             // renderer: a preview that asked for Unity and drew with Babylon got this far on Babylon.
