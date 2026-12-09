@@ -29,21 +29,29 @@ describe('when a Skeleton is sized by its caller', () => {
     expect(await measure()).toEqual(sized)
     // A route's chunk can bring the Skeleton's stylesheet after the caller's: the same layer, the same specificity, so
     // until now the later one won and the count grew to the Skeleton's own 200 × 112. Append its rules again, last.
-    const copied = await browser.evaluate<number>(`(() => {
+    const copied = await browser.evaluate<{ rules: number; defaults: boolean }>(`(() => {
       const el = document.querySelector('[data-testid=browse-count-skeleton]')
-      const own = [...el.classList].slice(0, 2)
+      // Skeleton puts its own classes first and the caller's className last, whatever the tone: copy only Skeleton's.
+      const own = [...el.classList].slice(0, -1)
       const texts = []
+      const mine = (rule) =>
+        rule.selectorText
+          ? own.some((c) => rule.selectorText.includes('.' + c))
+          : Boolean(rule.cssRules) && [...rule.cssRules].some(mine)
+      // Into the layers; any other block (the reduced-motion @media) is copied whole, its condition kept.
       const walk = (rules) => { for (const rule of rules) {
-        if (rule.cssRules && !rule.selectorText) walk(rule.cssRules)
-        else if (rule.selectorText && own.some((c) => rule.selectorText.includes('.' + c))) texts.push(rule.cssText)
+        if (rule instanceof CSSLayerBlockRule) walk(rule.cssRules)
+        else if (mine(rule)) texts.push(rule.cssText)
       } }
       for (const sheet of document.styleSheets) walk(sheet.cssRules)
       const style = document.createElement('style')
       style.textContent = '@layer dcl.components {' + texts.join('\\n') + '}'
       document.head.appendChild(style)
-      return texts.length
+      return { rules: texts.length, defaults: texts.some((text) => text.includes(':where(')) }
     })()`)
-    expect(copied).toBeGreaterThan(0)
+    // The copy holds Skeleton's zero-specificity defaults (its own size and radius), the rules that used to win.
+    expect(copied.rules).toBeGreaterThan(0)
+    expect(copied.defaults).toBe(true)
     expect(await measure()).toEqual(sized)
   })
 })
