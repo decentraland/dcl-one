@@ -979,8 +979,9 @@ pub(crate) fn animate(
             // Scene-driven animations handle their own motion semantics; don't cancel on move. Only
             // the local player's emotes cancel on motion — foreign emotes persist under movement
             // until an explicit stop arrives over the wire, so we never infer their
-            // cancellation from interpolated velocity.
-            let velocity_cancels = maybe_foreign.is_none()
+            // cancellation from interpolated velocity. A scene's avatar moves only as its scene
+            // moves it, and its emote ends when the scene clears or replaces the trigger.
+            let velocity_cancels = is_player
                 && scene_anim.is_none()
                 && active_emote.source != ActiveEmoteSource::SceneMovementAnim;
             if scene_cancels {
