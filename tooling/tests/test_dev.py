@@ -565,7 +565,7 @@ class DevTest(unittest.TestCase):
         self.assertEqual(processes['profile-images']['depends_on']['api-build'],
                          {'condition': 'process_completed_successfully'})
         probe = processes['profile-images']['readiness_probe']['http_get']
-        self.assertEqual(probe['path'], '/health/ready')
+        self.assertEqual(probe['path'], '/health')
         self.assertEqual(f"127.0.0.1:{probe['port']}", env['PROFILE_IMAGES_METRICS_BIND'])
         self.assertEqual(env['PROFILE_IMAGES_RENDER_ENABLED'], 'true')
         self.assertEqual(env['PROFILE_IMAGES_RENDERER'], 'bevy')

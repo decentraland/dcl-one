@@ -106,6 +106,12 @@ pub(crate) fn read_composite_text(files: &dyn SceneFiles, rel: &str) -> Result<S
     String::from_utf8(bytes).map_err(|e| format!("reading {rel}: {e}"))
 }
 
+/// A file path as the quoted module specifier of generated code: forward slashes, JSON quoting.
+/// Every path that the build writes into an `import` or `export` goes through it.
+pub fn module_literal(path: &str) -> String {
+    serde_json::Value::from(path.replace('\\', "/")).to_string()
+}
+
 /// What the generated entrypoint needs to start the scene's scripts.
 #[derive(Default)]
 pub struct Scripts {
@@ -328,7 +334,7 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
             .unwrap_or(path)
             .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
         let ident = format!("script_{index}_{name}");
-        let file = serde_json::Value::from(format!("{root}/{path}").replace('\\', "/"));
+        let file = module_literal(&format!("{root}/{path}"));
         out.imports += &format!("import * as {ident} from {file}\n");
         for (entity, instance) in instances {
             inst_buf.clear();
@@ -342,8 +348,13 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
     out
 }
 
-/// Side-effect module imported before the scene entrypoint so the composite
-/// provider is registered before top-level `initAssetPacks()` calls execute.
+/// `.dcl-one/sdk-boot.js`, which the generated entrypoint imports before the scene.
+///
+/// It registers the composite provider. A scene that calls `initAssetPacks()` at module scope
+/// reads that provider while its own module body runs, and the bundler emits the body of
+/// `@dcl/sdk` at the end of the chunk. It is a separate module because the statements of the
+/// entrypoint run after every import, and the bundler does not keep an earlier side-effect
+/// import of `@dcl/sdk` in its place.
 pub const SDK_BOOT: &str = "import { engine, setCompositeProvider } from '@dcl/sdk/ecs'\n\
                         import { compositeProvider } from '@dcl/sdk/composite-provider'\n\
                         setCompositeProvider(engine, compositeProvider)\n";
@@ -400,22 +411,17 @@ fn startup_block(scripts: &Scripts) -> String {
 }
 
 /// Generated `.dcl-one/entrypoint.ts` shared by `dcl-scene-cli` and
-/// `dcl-scene-build`. Comments are part of the output because development
-/// builds inline this file's source into the scene chunk's sourcemap.
-pub fn entrypoint_code(
-    safe_entry: &str,
-    editor_scene: bool,
-    split: bool,
-    scripts: &Scripts,
-) -> String {
-    let composite_fill = if split {
-        "import { compositeFromLoader as __sceneComposites } from './all-composites.js'\nObject.assign(compositeFromLoader, __sceneComposites)\n"
-    } else {
-        ""
-    };
+/// `dcl-scene-build`. `entry` is the path of the scene's own entry file, not
+/// quoted. Comments are part of the output because development builds inline
+/// this file's source into the scene chunk's sourcemap.
+pub fn entrypoint_code(entry: &str, editor_scene: bool, scripts: &Scripts) -> String {
+    let safe_entry = module_literal(entry);
     // The scene chunk holds the script modules: `~sdk/script-utils` is in a
     // chunk that no scene owns, so the scene gives it the instances to start.
-    let composite_fill = format!("{composite_fill}{}", scripts.imports);
+    let composite_fill = format!(
+        "import {{ compositeFromLoader as __sceneComposites }} from './all-composites.js'\nObject.assign(compositeFromLoader, __sceneComposites)\n{}",
+        scripts.imports
+    );
     let startup_block = startup_block(scripts);
     let editor_block = if editor_scene {
         "\nimport { syncEntity } from '@dcl/sdk/network'\nimport players from '@dcl/sdk/players'\nimport { setCompositeProvider } from '@dcl/sdk/ecs'\nimport { initAssetPacks } from '@dcl/asset-packs/dist/scene-entrypoint'\nsetCompositeProvider(engine, compositeProvider)\ninitAssetPacks(engine, { syncEntity }, players)\n"
@@ -431,21 +437,10 @@ import * as sdk from '@dcl/sdk'
 import {{ compositeProvider }} from '@dcl/sdk/composite-provider'
 import {{ compositeFromLoader }} from '~sdk/all-composites'
 import {{ _initializeScripts }} from '~sdk/script-utils'
-// Registers the composite provider, and must be imported BEFORE the scene.
-// A scene that calls initAssetPacks() at module scope -- as the Creator Hub
-// templates do -- reads that provider while its own module body runs, and until
-// this existed the only thing registering it was `@dcl/sdk`'s body, which the
-// bundler emits at the END of the chunk. So the editor logged "[asset-packs] No
-// SDK composite provider registered; SPAWN_ENTITY cannot resolve composites"
-// and placing a smart item resolved nothing. Upstream sdk-commands has the same
-// ordering (logic/bundle.ts) and gets away with it only because upstream scenes
-// never call initAssetPacks themselves.
-//
-// A separate module because neither cheaper fix works: statements here run after
-// every import including the scene's, and the bundler does not honour moving
-// `@dcl/sdk` earlier -- a side-effect import is shaken to a bare require and the
-// re-export below then reads a `_dcl_sdk` binding that was never declared, while
-// `export * from` is emitted at the end wherever it is written.
+// Registers the composite provider before evaluating the scene module.
+// Scene modules that call initAssetPacks() at module scope read this provider
+// during evaluation; keeping registration in a separate module imported ahead
+// of the scene ensures it runs before the scene body.
 import './sdk-boot.js'
 import * as entrypoint from {safe_entry}
 {composite_fill}
