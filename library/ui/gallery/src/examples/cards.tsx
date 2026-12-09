@@ -96,6 +96,8 @@ type EventExampleProps = {
   time: string
   live?: boolean
   initiallyReminded?: boolean
+  /** A small card's cover first, as in the phone's day list. */
+  coverStart?: boolean
 }
 
 function EventExample({
@@ -104,14 +106,19 @@ function EventExample({
   image,
   time,
   live = false,
-  initiallyReminded = false
+  initiallyReminded = false,
+  coverStart = false
 }: EventExampleProps) {
   const [active, setActive] = useState(initiallyReminded)
-  const href = '?component=EventCard#' + (variant === 'day' ? 'day' : live ? 'small-live' : 'small')
+  const href =
+    '?component=EventCard#' +
+    (variant === 'day' ? 'day' : coverStart ? 'small-cover-start' : live ? 'small-live' : 'small')
   const Reminder = active ? GeneralReminderOn : GeneralReminderOff
   return (
     <EventCard
-      variant={variant}
+      {...(variant === 'small'
+        ? { variant, coverPosition: coverStart ? 'start' : 'end' }
+        : { variant })}
       title={title}
       image={image}
       href={href}
@@ -358,6 +365,33 @@ export const cardEntries: GalleryEntry[] = [
               time="Started 5 min ago"
               live
             />
+          </div>
+        )
+      },
+      {
+        id: 'small-cover-start',
+        title: 'Small, cover first (the phone day list): upcoming and live',
+        render: () => (
+          <div className={layout.row}>
+            <div style={eventWidth}>
+              <EventExample
+                variant="small"
+                title="Morning yoga"
+                image={covers.gallery}
+                time="9:00 AM"
+                coverStart
+              />
+            </div>
+            <div style={eventWidth}>
+              <EventExample
+                variant="small"
+                title="Music festival main stage"
+                image={covers.festival}
+                time="Started 5 min ago"
+                live
+                coverStart
+              />
+            </div>
           </div>
         )
       },

@@ -497,6 +497,55 @@ describe('when Events cards reveal their controls', () => {
           visible: true
         })
       })
+
+      it('should put the cover first in the phone list, with the live bar on the trailing edge, and nowhere else', async () => {
+        await session.send('Emulation.setDeviceMetricsOverride', {
+          width: 390,
+          height: 900,
+          deviceScaleFactor: 1,
+          mobile: true
+        })
+        await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+        await session.navigate(server.resolvedUrls!.local[0]!)
+        await evaluate(
+          `(async () => { for (let i = 0; i < 100 && !document.querySelector('[data-calendar] article'); i++) await new Promise(resolve => setTimeout(resolve, 25)) })()`
+        )
+        const cards = await evaluate<
+          {
+            list: boolean
+            live: boolean
+            coverFirst: boolean
+            coverLast: boolean
+            bar: string | null
+          }[]
+        >(`[...document.querySelectorAll('article[class*="small"]')].map((card) => {
+          const box = card.getBoundingClientRect()
+          const cover = card.querySelector('[class*="_media_"]').getBoundingClientRect()
+          const text = card.querySelector('[class*="_body_"]').getBoundingClientRect()
+          const live = card.className.includes('isLive')
+          const bar = getComputedStyle(card, '::before')
+          return {
+            list: Boolean(card.closest('[data-calendar]')),
+            live,
+            coverFirst: cover.left === box.left && text.left >= cover.right,
+            coverLast: cover.right === box.right && text.right <= cover.left,
+            bar: live ? (parseFloat(bar.left) === 0 ? 'start' : parseFloat(bar.left) === box.width - 5 ? 'end' : bar.left) : null
+          }
+        })`)
+        const list = cards.filter((card) => card.list)
+        const others = cards.filter((card) => !card.list)
+        expect(list.length).toBeGreaterThan(1)
+        expect(others.length).toBeGreaterThan(1)
+        for (const card of list) {
+          expect(card).toMatchObject({ coverFirst: true, coverLast: false })
+          if (card.live) expect(card.bar).toBe('end')
+        }
+        for (const card of others) {
+          expect(card).toMatchObject({ coverFirst: false, coverLast: true })
+          if (card.live) expect(card.bar).toBe('start')
+        }
+        expect(list.some((card) => card.live) && others.some((card) => card.live)).toBe(true)
+      })
     })
   })
 

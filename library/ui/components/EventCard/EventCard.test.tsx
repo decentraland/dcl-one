@@ -18,7 +18,10 @@ const event = {
   image: 'https://example.org/poker.png',
   time: { label: 'Tomorrow at noon', dateTime: '2026-11-13T12:00:00Z' }
 } satisfies EventCardProps
-const setup = (props: Partial<Omit<EventCardProps, 'appearance'>> = {}) =>
+/** The card's props, each optional, for a small card (with its cover position) or a day card. */
+type SetupProps = Partial<Omit<EventCardProps, 'variant' | 'coverPosition' | 'appearance'>> &
+  ({ variant?: 'small'; coverPosition?: 'start' | 'end' } | { variant: 'day' })
+const setup = (props: SetupProps = {}) =>
   render(<EventCard {...event} {...props} />)
 
 describe('EventCard', () => {
@@ -270,6 +273,21 @@ describe('EventCard small', () => {
       expect(screen.getByRole('article')).toHaveClass('small')
       expect(container.querySelector('.body')?.nextElementSibling).toHaveClass('media')
       expect(screen.getByRole('heading', { level: 3 })).toHaveClass('smallTitle')
+    })
+  })
+
+  describe('when the cover goes first', () => {
+    it('should mark the card cover-first and keep the text before the cover in reading order', () => {
+      const { container } = setup({ coverPosition: 'start' })
+      expect(screen.getByRole('article')).toHaveClass('small', 'coverStart')
+      expect(container.querySelector('.body')?.nextElementSibling).toHaveClass('media')
+    })
+  })
+
+  describe('when the cover position is left to the default', () => {
+    it('should keep the cover after the text, unmarked', () => {
+      setup()
+      expect(screen.getByRole('article')).not.toHaveClass('coverStart')
     })
   })
 
@@ -620,6 +638,23 @@ describe('EventCard motion', () => {
       expect(blockOf(css, '.small.isLive .actions')).toContain(
         'margin-top: calc(var(--dcl-space-12) + var(--dcl-space-8))'
       )
+    })
+  })
+
+  describe('when the cover goes first', () => {
+    it('should mirror the row and move the live bar to the trailing edge', () => {
+      expect(blockOf(css, '.small.coverStart')).toContain('flex-direction: row-reverse')
+      expect(blockOf(css, '.small.coverStart.isLive::before')).toContain('inset: 0 0 0 auto')
+    })
+
+    it('should keep the 18px text inset, now on the side of the cover', () => {
+      expect(css).not.toMatch(/\.coverStart[^{]*\.body[^{]*\{/)
+      expect(blockOf(css, '.small .body')).toMatch(/padding: [^;]* 18px;/)
+    })
+
+    it('should add no motion of its own, so reduced motion covers it unchanged', () => {
+      // The mirrored card is a fixed layout chosen by the host, not a state: it never switches in place.
+      expect(css).not.toMatch(/\.coverStart[^{]*\{[^}]*(transition|animation)/)
     })
   })
 

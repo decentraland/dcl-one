@@ -31,12 +31,23 @@ export type EventCardCreator = {
 export type EventCardTime = { label: string; dateTime?: string }
 
 type EventCardPresentation =
-  | { variant?: 'small' | 'day'; appearance?: never }
+  | {
+      variant?: 'small'
+      appearance?: never
+      /**
+       * Where a small card's cover sits: after the text (`end`, the default: the design's `size=small`)
+       * or before it (`start`: `size=small-mobile`, the phone's day list). The text stays first in
+       * reading order either way.
+       */
+      coverPosition?: 'start' | 'end'
+    }
+  | { variant: 'day'; appearance?: never; coverPosition?: never }
   | {
       variant: 'day'
       /** Use the Live Now surface without claiming that the card is an active event. */
       appearance: 'live'
       live?: false
+      coverPosition?: never
     }
 
 export type EventCardProps = EventCardPresentation & {
@@ -102,6 +113,7 @@ function Anchor(props: EventCardLinkProps) {
 export function EventCard({
   variant = 'small',
   appearance,
+  coverPosition = 'end',
   title,
   href,
   onOpen,
@@ -149,6 +161,7 @@ export function EventCard({
         className={[
           styles.card,
           styles.small,
+          coverPosition === 'start' ? styles.coverStart : undefined,
           live ? styles.isLive : undefined,
           hasActions ? styles.hasActions : undefined
         ]

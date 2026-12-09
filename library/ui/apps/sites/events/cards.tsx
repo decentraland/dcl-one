@@ -176,9 +176,11 @@ function EventActions({
 
 /**
  * Upcoming, and the phone's single-day list: the public EventCard's small variant. A live event (the
- * phone list) shows its badges and JUMP IN instead of Remind me.
+ * phone list) shows its badges and JUMP IN instead of Remind me. The phone list puts the cover first
+ * (`coverPosition="start"`).
  */
 function UpcomingCard({
+  coverPosition,
   title,
   image,
   href,
@@ -191,12 +193,13 @@ function UpcomingCard({
   users,
   usersLabel,
   jumpIn
-}: DayListCardProps) {
+}: DayListCardProps & { coverPosition?: 'start' | 'end' }) {
   const { text } = useEventsCopy()
   const copyFeedback = useCopyLink(href)
   return (
     <EventCard
       variant="small"
+      coverPosition={coverPosition}
       liveLabel={text('LIVE')}
       byLabel={text('by')}
       title={title}
