@@ -20492,11 +20492,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "a7f7c7854a7550aa373487e462eaa53cb4a955877e21cbc5a37073388b70a6a2"
+      "sha256": "490edf3beb9a1b029b536498c7942b655468c8d0f701ab721d08fc6f968e70ae"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "badd2baae0bec03cb2214a3fd204536fcd73b9cb8a2485f9060fd8e56ae93583"
+      "sha256": "83981b5b7f45f77a3314eda6d02e403689dda82a6db485db1c25e7c17e9ba722"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
