@@ -87,15 +87,37 @@ same=$(cut -f1,2 "$logs/binaries" | LC_ALL=C sort | LC_ALL=C uniq -d)
 # (every n-th from the i-th) and runs first, as it may be long.
 LC_ALL=C sort "$logs/binaries" | python3 -c '
 import heapq, re, sys
-index, total, recorded = int(sys.argv[1]), int(sys.argv[2]), {}
+index, total, recorded, slices_of = int(sys.argv[1]), int(sys.argv[2]), {}, {}
 for line in open(sys.argv[3], encoding="utf-8"):
     if line.strip() and not line.startswith("#"):
-        source, kind, seconds = line.rstrip("\n").split("\t")
-        recorded[source, kind] = int(seconds)
-rows = [line.rstrip("\n").split("\t", 2) for line in sys.stdin]
-time = lambda row: recorded.get((row[0], row[1]))
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) not in (3, 4):
+            sys.exit(f"catalyst-test: invalid duration row: {line.rstrip()}")
+        source, kind, seconds = parts[0], parts[1], int(parts[2])
+        if seconds < 0:
+            sys.exit(f"catalyst-test: negative duration: {line.rstrip()}")
+        recorded[source, kind] = seconds
+        if len(parts) == 4:
+            count = int(parts[3])
+            if count < 1:
+                sys.exit(f"catalyst-test: slice count must be at least 1: {line.rstrip()}")
+            slices_of[source, kind] = count
+raw_rows = [line.rstrip("\n").split("\t", 2) for line in sys.stdin]
+rows = []
+for row in raw_rows:
+    count = slices_of.get((row[0], row[1]), 1)
+    if total > 1 and count > 1:
+        if re.search("/sockets_[^/]*$", row[2]) is not None:
+            sys.exit(f"catalyst-test: socket test binary cannot be sliced: {row[0]}")
+        per = max(1, round(recorded[row[0], row[1]] / count)) if (row[0], row[1]) in recorded else None
+        for part in range(1, count + 1):
+            rows.append((row[0], row[1], f"{row[2]}\tslice={part}/{count}", per, (row[0], row[1])))
+    else:
+        grp = row[0].split("_")[0] if re.match("tests/(node|sockets)_", row[0]) else None
+        rows.append((row[0], row[1], row[2], recorded.get((row[0], row[1])), grp))
+time = lambda row: row[3]
 socket = lambda row: re.search("/sockets_[^/]*$", row[2]) is not None
-group = lambda row: re.match("tests/(node|sockets)_", row[0]) and row[0].split("_")[0]
+group = lambda row: row[4]
 order = lambda shard: sorted(shard, key=lambda row: (time(row) is not None, -(time(row) or 0)))
 SLOTS = 4  # binaries at once on the 4-core Linux runners, which bound the job
 def cost(shard):
@@ -104,7 +126,7 @@ def cost(shard):
         if not socket(row):
             heapq.heappush(slots, heapq.heappop(slots) + (time(row) or 0))
     return max(slots) + sum(time(row) or 0 for row in shard if socket(row))
-missing = sorted(row[0] for row in rows if time(row) is None)
+missing = sorted({row[0] for row in rows if time(row) is None})
 if missing:
     print("catalyst-test: no recorded time, cut round-robin (refresh tooling/catalyst-test-durations.tsv): "
           + " ".join(missing), file=sys.stderr)
@@ -122,8 +144,15 @@ for row in order(shards[index - 1]):
 ' "$index" "$total" "$durations" > "$logs/shard"
 if [ "$planned" = true ]; then
   phase="building the test binaries"
-  while IFS= read -r target; do
-    case "$target" in test/*) targets+=(--test "${target#test/}");; esac
+  while IFS=$'\t' read -r target _; do
+    case "$target" in
+      test/*)
+        case " ${targets[*]} " in
+          *" --test ${target#test/} "*) ;;
+          *) targets+=(--test "${target#test/}") ;;
+        esac
+        ;;
+    esac
   done < "$logs/shard"
   build_targets "$@" "${targets[@]}" > "$logs/artifacts"
   python3 "$root/tooling/catalyst-test-targets.py" resolve "$logs/shard" "$logs/binaries" "$logs/artifacts" > "$logs/executables"
