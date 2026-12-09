@@ -104,9 +104,10 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
   }, [pending]);
 
   // What the panel's live region says. The notice comes and goes with the order, so its own words can't announce
-  // either change: an order that shows up from a reload or another window, or one another window ended. Its words when
-  // an order shows; that it ended when the notice leaves with no dialog of its own on that end. A dialog on the end
-  // speaks for itself, and another wallet starts over unannounced.
+  // either change: an order that shows up from a reload or another window, or one that ends with no dialog here.
+  // Its words when an order shows; that it ended when the notice leaves with no dialog on that end, whether another
+  // window ended it or this page's notice dropped an order that was never paid. A dialog on the end speaks for itself,
+  // and another wallet starts over unannounced.
   const [announcement, setAnnouncement] = useState("");
   const announced = useRef<{ account: string; orderId: string | null }>({ account, orderId: null });
   useEffect(() => {

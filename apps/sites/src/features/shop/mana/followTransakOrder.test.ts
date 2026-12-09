@@ -5,6 +5,7 @@ import { ShopApiError } from "@shop/api/client";
 import type { TransakOrderStatus } from "@shop/checkout/lib/api";
 
 import { followOutcome, followTransakOrder, manaLandedOn, type FollowTransakOrderOptions } from "./followTransakOrder";
+import { claimManaFollow, holdsManaFollow } from "./pendingManaOrder";
 
 const order = (status: string): TransakOrderStatus => ({ status });
 
@@ -197,6 +198,79 @@ describe("followTransakOrder", () => {
     expect(events).toEqual(["read PROCESSING pending", "read PROCESSING pending", "stop window"]);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(reads).toHaveLength(2);
+  });
+
+  it("renews its lease as it schedules each read, for that wait and a poll more", async () => {
+    const kept: number[] = [];
+    follow([order("PROCESSING"), new Error("offline"), order("PROCESSING")], { keep: (ms) => kept.push(ms) });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(kept).toEqual([2_000, 3_000, 2_000]);
+  });
+
+  it("leaves an end it read to the follower that took its lease meanwhile, and asks again each poll", async () => {
+    let holding = false;
+    const ended = follow([order("COMPLETED"), order("COMPLETED"), order("COMPLETED")], { holds: () => holding });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(ended.reads).toHaveLength(2);
+    expect(ended.events).toEqual([]);
+    holding = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(ended.events).toEqual(["read COMPLETED completed"]);
+
+    const refused = follow([new ShopApiError("forbidden", 403, "/shop-api/v1/transak/orders/o-1")], { holds: () => false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refused.events).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(refused.reads).toHaveLength(2);
+  });
+
+  describe("two windows' notices on one order, sharing the browser's lease", () => {
+    const ACCOUNT = "0x00000000000000000000000000000000000000aa";
+    const lease = (tab: string): Partial<FollowTransakOrderOptions> => ({
+      mayRead: () => claimManaFollow(ACCOUNT, "o-1", "notice", 13_000, { tab }),
+      keep: (ms) => void claimManaFollow(ACCOUNT, "o-1", "notice", ms, { tab }),
+      holds: () => holdsManaFollow(ACCOUNT, "o-1", "notice", { tab }),
+    });
+    // This file runs without a DOM: the windows share one in-memory storage, as a browser's tabs share localStorage.
+    beforeEach(() => {
+      const items = new Map<string, string>();
+      const localStorage = {
+        get length() {
+          return items.size;
+        },
+        key: (index: number) => [...items.keys()][index] ?? null,
+        getItem: (key: string) => items.get(key) ?? null,
+        setItem: (key: string, value: string) => void items.set(key, value),
+        removeItem: (key: string) => void items.delete(key),
+      };
+      vi.stubGlobal("window", { localStorage });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("keeps a failing window's lease through its backoff, so the other never reads in its place", async () => {
+      const a = follow([new Error("offline"), new Error("offline"), new Error("offline")], lease("a"));
+      const b = follow([], lease("b"));
+      await vi.advanceTimersByTimeAsync(13_000);
+      // a read at 0, 2 s and 6 s (2 then 4 polls of backoff) and waits for 14 s: its lease covered every wait.
+      expect(a.reads).toHaveLength(3);
+      expect(b.reads).toHaveLength(0);
+    });
+
+    it("lets one window act on an end when a slow read outlasted the lease: the one that took the lease over", async () => {
+      let answer: (status: TransakOrderStatus) => void = () => undefined;
+      const a = follow([], { ...lease("a"), read: () => new Promise((resolve) => (answer = resolve)) });
+      const b = follow([order("COMPLETED")], lease("b"));
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(b.events).toEqual(["read COMPLETED completed"]);
+      answer(order("COMPLETED"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(a.events).toEqual([]);
+    });
   });
 
   it("calls nothing after it is stopped, even for a read already on its way", async () => {

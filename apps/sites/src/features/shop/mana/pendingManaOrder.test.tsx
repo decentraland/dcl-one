@@ -10,6 +10,7 @@ import {
   PENDING_MANA_ORDER_PREFIX,
   claimManaFollow,
   clearPendingManaOrder,
+  holdsManaFollow,
   isPendingManaOrderLive,
   manaFollowerKey,
   parsePendingManaOrder,
@@ -94,6 +95,17 @@ describe("the pending MANA order record", () => {
     expect(localStorage.getItem("unrelated")).toBe("kept");
   });
 
+  it("sweeps lapsed leases on reading an order when it writes, and keeps live ones", () => {
+    const now = Date.now();
+    localStorage.setItem(manaFollowerKey("0xaaa"), JSON.stringify({ orderId: "o-9", tab: "closed", by: "notice", until: now - 1 }));
+    localStorage.setItem(manaFollowerKey("0xbbb"), JSON.stringify({ orderId: "o-8", tab: "open", by: "dialog", until: now + 60_000 }));
+    localStorage.setItem(manaFollowerKey("0xccc"), "{broken");
+    writePendingManaOrder(LOWER, record());
+    expect(localStorage.getItem(manaFollowerKey("0xaaa"))).toBeNull();
+    expect(localStorage.getItem(manaFollowerKey("0xbbb"))).not.toBeNull();
+    expect(localStorage.getItem(manaFollowerKey("0xccc"))).toBeNull();
+  });
+
   it("keeps working, holding nothing, when the browser refuses storage", () => {
     const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("quota", "QuotaExceededError");
@@ -114,6 +126,37 @@ describe("the pending MANA order record", () => {
       expect(claim("notice", "b", 1_500)).toBe(false);
       expect(claim("notice", "b", 1_900)).toBe(true);
       expect(claim("notice", "a", 2_000)).toBe(false);
+    });
+
+    it("treats a lease reaching further than any hold can as lapsed, as after the clock was set back", () => {
+      expect(claim("notice", "a", 10_000)).toBe(true);
+      // a's lease runs to 11 s; with the clock back at 9 s it reaches 2 s ahead, past a 1 s hold.
+      expect(claim("notice", "b", 9_000)).toBe(true);
+      expect(claim("notice", "a", 9_500)).toBe(false);
+    });
+
+    it("tells a surface whether it still holds the lease, without taking it", () => {
+      const holds = (by: "dialog" | "notice", tab: string, orderId = "o-1") => holdsManaFollow(LOWER, orderId, by, { tab });
+      expect(holds("notice", "a")).toBe(false);
+      expect(claim("notice", "a", Date.now())).toBe(true);
+      expect(holds("notice", "a")).toBe(true);
+      expect(holds("notice", "b")).toBe(false);
+      expect(holds("dialog", "a")).toBe(false);
+      expect(holds("notice", "a", "o-2")).toBe(false);
+      expect(claim("dialog", "b", Date.now())).toBe(true);
+      expect(holds("notice", "a")).toBe(false);
+      expect(JSON.parse(localStorage.getItem(manaFollowerKey(LOWER))!).tab).toBe("b");
+    });
+
+    it("lets every surface read, hold and give up when the browser refuses storage", () => {
+      const refuse = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new DOMException("denied", "SecurityError");
+      });
+      expect(claim("notice", "a", 0)).toBe(true);
+      expect(claim("notice", "b", 0)).toBe(true);
+      expect(holdsManaFollow(LOWER, "o-1", "notice", { tab: "a" })).toBe(true);
+      expect(() => releaseManaFollow(LOWER, "o-1", "notice", { tab: "a" })).not.toThrow();
+      refuse.mockRestore();
     });
 
     it("lets a dialog read whoever holds it, and a notice of another order isn't held off", () => {

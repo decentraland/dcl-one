@@ -272,6 +272,29 @@ describe("WalletsSettings buying MANA by card", () => {
       expect(live()).toHaveTextContent(/^$/);
     });
 
+    it("says the order ended when this page's notice drops one never paid, with no dialog on it", async () => {
+      clients.signed = transakNode((id) => nodeOrder({ id, status: "AWAITING_PAYMENT_FROM_USER" })).client;
+      show();
+      await buyFromCard("Buy Ethereum MANA");
+      widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER" });
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(readPendingManaOrder(SIGNER)).toBeNull());
+      await waitFor(() => expect(live()).toHaveTextContent("Your MANA order is no longer pending."));
+    });
+
+    it("says a second order is on its way after the first ended in this page's dialog", async () => {
+      const node = transakNode((id) => nodeOrder({ id, status: "COMPLETED", cryptoAmount: 40, network: "polygon" }));
+      clients.signed = node.client;
+      writePendingManaOrder(SIGNER, record());
+      show();
+      await screen.findByRole("heading", { name: "You're all set!" });
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(live()).toHaveTextContent(/^$/);
+      node.answer((id) => nodeOrder({ id, status: "PROCESSING" }));
+      anotherTabWrites(pendingManaOrderKey(SIGNER), JSON.stringify({ v: 1, ...record({ orderId: "o-2" }) }));
+      await waitFor(() => expect(live()).toHaveTextContent(ON_ITS_WAY));
+    });
+
     it("starts over unannounced when another wallet signs in", async () => {
       clients.signed = transakNode().client;
       writePendingManaOrder(SIGNER, record());

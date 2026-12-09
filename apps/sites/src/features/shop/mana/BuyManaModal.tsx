@@ -303,6 +303,10 @@ export default function BuyManaModal({
       // The buyer is watching this dialog: it always reads, and other tabs' notices hold off while it does, through its
       // longest backoff wait too. A tab closed on the dialog leaves the lease until then.
       mayRead: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1)),
+      keep: (holdMs) => claimManaFollow(account, following, "dialog", holdMs),
+      // The buyer watches this dialog, so it acts on the end it read: it takes the lease back first, so a notice that
+      // took a lapsed lease meanwhile finds it gone after its own read and leaves the end to this dialog.
+      holds: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1)),
       hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null),
       onRead: (order, outcome) => {
         // A closed-on order (resumed from the notice) still awaiting payment: no purchase, as when the widget closes.

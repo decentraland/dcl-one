@@ -86,8 +86,9 @@ export function readPendingManaOrder(account: string): PendingManaOrder | null {
 
 /**
  * Keeps `record` as `account`'s order on its way, replacing any earlier one. Records of other wallets whose window has
- * passed (or that aren't well-formed) are swept on the way, so a wallet never signed into again leaves nothing behind.
- * A browser that refuses storage keeps nothing: the follow then lasts as long as the dialog.
+ * passed (or that aren't well-formed) are swept on the way, and so are lapsed leases on reading an order (a tab closed
+ * while it held one), so a wallet never signed into again leaves nothing behind. A browser that refuses storage keeps
+ * nothing: the follow then lasts as long as the dialog.
  */
 export function writePendingManaOrder(account: string, record: PendingManaOrder): void {
   const store = storage();
@@ -98,7 +99,13 @@ export function writePendingManaOrder(account: string, record: PendingManaOrder)
     const now = Date.now();
     for (let index = store.length - 1; index >= 0; index -= 1) {
       const other = store.key(index);
-      if (!other || other === key || !other.startsWith(PENDING_MANA_ORDER_PREFIX)) continue;
+      if (!other) continue;
+      if (other.startsWith(MANA_FOLLOWER_PREFIX)) {
+        const lease = parseFollower(store.getItem(other));
+        if (!lease || lease.until <= now) store.removeItem(other);
+        continue;
+      }
+      if (other === key || !other.startsWith(PENDING_MANA_ORDER_PREFIX)) continue;
       const kept = parsePendingManaOrder(store.getItem(other), now);
       if (!kept || !isPendingManaOrderLive(kept, now)) store.removeItem(other);
     }
@@ -132,7 +139,7 @@ export function clearPendingManaOrder(account: string, orderId?: string): void {
 }
 
 /** The read lease's key, before the wallet's lowercased address. */
-export const MANA_FOLLOWER_PREFIX = "dcl-shop-buy-mana-follower:";
+const MANA_FOLLOWER_PREFIX = "dcl-shop-buy-mana-follower:";
 
 /** One key per wallet, as the record's. */
 export const manaFollowerKey = (account: string) => MANA_FOLLOWER_PREFIX + account.toLowerCase();
@@ -141,10 +148,18 @@ export const manaFollowerKey = (account: string) => MANA_FOLLOWER_PREFIX + accou
 type ManaFollower = { orderId: string; tab: string; by: ManaFollowerKind | null; until: number };
 
 /** The surfaces that follow an order: the Buy MANA dialog, and the page's notice once the dialog closed. */
-export type ManaFollowerKind = "dialog" | "notice";
+type ManaFollowerKind = "dialog" | "notice";
 
 /** This page, as the lease names it. */
 const THIS_TAB = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+/**
+ * Whether a lease still binds: it hasn't lapsed, and it doesn't reach further than a hold can. One that does was taken
+ * before the clock was set back, and trusting it would keep every notice waiting on a follower that may be gone.
+ */
+function isLiveLease(held: ManaFollower, now: number, holdMs: number): boolean {
+  return held.until > now && held.until <= now + holdMs;
+}
 
 function parseFollower(raw: string | null): ManaFollower | null {
   if (!raw) return null;
@@ -178,7 +193,7 @@ export function claimManaFollow(
     const key = manaFollowerKey(account);
     const held = parseFollower(store.getItem(key));
     const own = held !== null && held.tab === tab && held.by === by;
-    if (by === "notice" && held && held.orderId === orderId && !own && held.until > now) return false;
+    if (by === "notice" && held && held.orderId === orderId && !own && isLiveLease(held, now, holdMs)) return false;
     store.setItem(key, JSON.stringify({ orderId, tab, by, until: now + holdMs }));
   } catch {
     return true;
@@ -200,6 +215,22 @@ export function releaseManaFollow(account: string, orderId: string, by: ManaFoll
     if (held && held.orderId === orderId && held.tab === tab && held.by === by) store.removeItem(key);
   } catch {
     return;
+  }
+}
+
+/**
+ * Whether this tab's `by` still holds the lease on `account`'s order `orderId`, without taking it. A follower asks after
+ * a read, before it acts on an end: if its lease lapsed while it read and another surface took it, that one acts. A
+ * browser that refuses storage shares no lease, so there every follower holds its own.
+ */
+export function holdsManaFollow(account: string, orderId: string, by: ManaFollowerKind, { tab = THIS_TAB }: { tab?: string } = {}): boolean {
+  const store = storage();
+  if (!store) return true;
+  try {
+    const held = parseFollower(store.getItem(manaFollowerKey(account)));
+    return held !== null && held.orderId === orderId && held.tab === tab && held.by === by;
+  } catch {
+    return true;
   }
 }
 

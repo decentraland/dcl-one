@@ -83,6 +83,16 @@ export type FollowTransakOrderOptions = {
    * stops this follow, or its lease lapses (its tab is gone) and this one reads in its place.
    */
   mayRead?: () => boolean;
+  /**
+   * Renews this follower's lease for `holdMs` as it schedules its next read, so a slow read or a long backoff never
+   * outlasts it while the follower still follows.
+   */
+  keep?: (holdMs: number) => void;
+  /**
+   * Whether this follower may act on an end it read: whether it still holds the lease. If not, its lease lapsed while it
+   * read and the follower that took it acts on the end; this one goes back to asking `mayRead` each poll.
+   */
+  holds?: () => boolean;
 };
 
 /**
@@ -101,14 +111,16 @@ export function followTransakOrder({
   read = (id) => fetchTransakOrder(id, sitesShopClient()),
   backoff = { failures: 0, retryAt: 0, lastReadAt: 0 },
   mayRead = () => true,
+  keep = () => {},
+  holds = () => true,
 }: FollowTransakOrderOptions): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const yieldFor = (ms: number) => {
+    timer = setTimeout(() => void next(), ms);
+  };
   const next = async () => {
-    if (!mayRead()) {
-      timer = setTimeout(() => void next(), pollMs);
-      return;
-    }
+    if (!mayRead()) return yieldFor(pollMs);
     let delay = pollMs;
     try {
       const order = await read(orderId);
@@ -117,6 +129,7 @@ export function followTransakOrder({
       backoff.failures = 0;
       backoff.retryAt = 0;
       const outcome = followOutcome(order.status, hint());
+      if (outcome !== "pending" && !holds()) return yieldFor(pollMs);
       onRead(order, outcome);
       if (outcome !== "pending") return;
     } catch (error) {
@@ -125,6 +138,7 @@ export function followTransakOrder({
       backoff.failures += 1;
       const retry = transakOrderReadRetry(isShopApiError(error) ? error.status : null, backoff.failures, pollMs);
       if (retry.kind === "stop") {
+        if (!holds()) return yieldFor(pollMs);
         onStop("refused");
         return;
       }
@@ -136,6 +150,7 @@ export function followTransakOrder({
       onStop("window");
       return;
     }
+    keep(delay + pollMs);
     timer = setTimeout(() => void next(), delay);
   };
   const wait = Math.max(backoff.retryAt, backoff.lastReadAt + pollMs) - Date.now();
