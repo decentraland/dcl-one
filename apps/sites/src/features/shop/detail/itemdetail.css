@@ -254,6 +254,18 @@
   gap: var(--dcl-space-8);
   min-width: 0;
 }
+/* Figma's Hides: a 20px icon 8px before the label, then the hidden slots' item-category tags, 8px apart. */
+.shop-pdp .shop-pdp__hides-label {
+  gap: var(--dcl-space-8);
+}
+.shop-pdp .shop-pdp__hides {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dcl-space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 /* Figma's creator and collection row: 32px apart, wrapping 24px under each other, 16px above and below. */
 .shop-pdp .shop-detail__meta {
   display: flex;

@@ -237,6 +237,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "itemDetail.readMore": "Read more",
   "itemDetail.smart": "Smart",
   "itemDetail.utility": "Utility",
+  "itemDetail.hides": "Hides",
   "itemDetail.exportBlocked": "Export",
   "itemDetail.exportBlockedTooltip": "This Item doesn't allow VRM export",
   "itemDetail.playShowcase": "Play showcase",

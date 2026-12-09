@@ -9809,6 +9809,10 @@
           "kind": "directory"
         },
         {
+          "name": "FavoriteCounter",
+          "kind": "directory"
+        },
+        {
           "name": "FieldLabel",
           "kind": "directory"
         },
@@ -10911,6 +10915,27 @@
         },
         {
           "name": "EventEntry.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/FavoriteCounter",
+      "entries": [
+        {
+          "name": "FavoriteCounter.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "FavoriteCounter.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "FavoriteCounter.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "FavoriteCounter.tsx",
           "kind": "regular"
         }
       ]
@@ -14406,7 +14431,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "5e6b4fccf938ffa4222fc9999c5de832e50842480366e7088f6dfd806758fa96"
+      "sha256": "fc03d46651267ed51faa0c0e74558b59708002ebaae58f4c523460c947cd842b"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -21045,6 +21070,14 @@
       "sha256": "e9e8ccffd190d58ea299eee86e9db17f34dda57e161149a1f1f50880f3d28562"
     },
     {
+      "path": "library/ui/components/FavoriteCounter/FavoriteCounter.module.css",
+      "sha256": "3e6b6910a666b2283894707572032949b952820bc04da2b8e6b6bf82393bccbc"
+    },
+    {
+      "path": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
+      "sha256": "b40a2124eddf7d7d78f6d271ac8460126f12fa597bb989158ce216342b7fc67b"
+    },
+    {
       "path": "library/ui/components/FieldLabel/FieldLabel.module.css",
       "sha256": "6fe49f96e02a234687a4fb5e0308ebd3839f36d231c1904220f6562bf2ffb98e"
     },
@@ -21410,11 +21443,11 @@
     },
     {
       "path": "library/ui/components/RarityTag/RarityTag.module.css",
-      "sha256": "4265f7825b4357d31b7d0b958473cff9c95964381a627d7c0a33381ad99dfd95"
+      "sha256": "dd843691630b0789fd980d3ed1c4edcea2444b6104ee5e6de45268c4b7f5c32d"
     },
     {
       "path": "library/ui/components/RarityTag/RarityTag.tsx",
-      "sha256": "635d72b7cfae751c0464cf9aa958dfbd7ea3a8c47adacdbff9613316be0a4c48"
+      "sha256": "ffff1e8de896554347b62372844e95cae93e757119cd1290b970edb4ddd45ba8"
     },
     {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
@@ -21434,11 +21467,11 @@
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
-      "sha256": "133a60d52f5d75d1285f121ddd4147721924842ebdf82bbeae725c06e4576f54"
+      "sha256": "2a9f63661a95cdb4a6f672e5e6de6720cadfb2c9a00f8df6305213788f0f8ea5"
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
-      "sha256": "952f3f049cab763047deb1fd65206b4f90f97cab6f169eaf8403354e2a5f601f"
+      "sha256": "5f26afa6d3241e24e0a770c6a8d946cfb63fdbaa749e2ab8bb4c8564e54fd545"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
@@ -21546,11 +21579,11 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "72ba48440a2a8ed09f265b5cdff60d336136f4925fc53921cf3763bb6869cb56"
+      "sha256": "e4761c5529a8146968226bd7c5b4201e51b71f1429f7145d7fe0dcac89153f47"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
-      "sha256": "135715ce043c015f851d27779c040eca187e238a81c25e023fb29012136ab0b4"
+      "sha256": "928a1810f2eeb2377c250b28213eb9fccc3ed8e4d0721982d6c705becf146530"
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.module.css",
@@ -21758,7 +21791,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "5081c16991a4cf656028e82c300aa3e8242dabbdbe565a3ca20593bf2de47342"
+      "sha256": "64711ef3e2485a45ad1717465432cd101f3c3a1e5347c23aeb4fa185634428a3"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -79283,6 +79316,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
+      "to": "library/ui/components/FavoriteCounter/FavoriteCounter.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
+      "to": "library/ui/components/FavoriteCounter/FavoriteCounter.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
+      "to": "library/ui/components/FavoriteCounter/FavoriteCounter.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
+      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
+      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
+      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/FieldLabel/FieldLabel.tsx",
       "to": "library/ui/components/FieldLabel/FieldLabel.module.css",
       "kind": "native:runtime"
@@ -82880,6 +82943,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/EventEntry/EventEntry.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
       "kind": "test:runtime"
     },
     {
@@ -89690,6 +89768,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/EventEntry/EventEntry.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
       "kind": "type"
     },
     {

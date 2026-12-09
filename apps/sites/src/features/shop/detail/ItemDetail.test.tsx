@@ -503,6 +503,50 @@ describe("the description", () => {
   });
 });
 
+describe("the slots the item hides", () => {
+  // Entities stay cached for the page's life, keyed by peer: each test reads from its own.
+  let peers = 0;
+  beforeEach(() => {
+    (window as unknown as { __CATALYST_BASE__?: string }).__CATALYST_BASE__ = `https://hides-peer-${++peers}.test`;
+  });
+  afterEach(() => {
+    delete (window as unknown as { __CATALYST_BASE__?: string }).__CATALYST_BASE__;
+  });
+
+  function entity(data: Record<string, unknown>) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input instanceof Request ? input.url : input);
+        const body = url.endsWith("/content/entities/active") ? [{ pointers: [ITEM_META.urn], metadata: { data } }] : [];
+        return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+  }
+
+  it("lists what the wearable hides and replaces under Hides, its own slot aside, each with its slot icon", async () => {
+    entity({ category: "hat", hides: ["hair", "hat", "eyewear"], replaces: ["tiara"] });
+    itemPage();
+    const hides = await screen.findByTestId("detail-hides");
+    expect(within(hides).getByRole("heading", { name: "Hides" })).toBeTruthy();
+    expect(within(hides).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["hair", "eyewear", "tiara"]);
+    expect(within(hides).getAllByRole("listitem").every((li) => li.querySelector("svg"))).toBe(true);
+    expect(within(hides).queryByRole("link")).toBeNull();
+  });
+
+  it("shows no Hides for a wearable that hides nothing, or whose entity can't be read", async () => {
+    entity({ category: "hat" });
+    itemPage();
+    const read = () => vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith("/content/entities/active"));
+    await waitFor(() => expect(read()).toBe(true));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(screen.getByTestId("detail-tags")).toBeTruthy();
+    expect(screen.queryByTestId("detail-hides")).toBeNull();
+  });
+});
+
 describe("the token route (one existing copy)", () => {
   beforeEach(() => marketplaceOn());
   it("a web2 session sees the token but no resale to buy: resales are the Marketplace's", async () => {

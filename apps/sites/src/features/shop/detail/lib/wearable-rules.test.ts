@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 
 import { fetchEntities } from "../../../wearable-preview/outfit"
 import { keepEquipped, faceOnly, hiddenBy, type WearableRule } from "@shop/detail/lib/wearableRules";
-import { fetchWearableRules, fetchVrmExportBlocked, sharedEntityBase } from "./wearable-rules";
+import { fetchItemHides, fetchWearableRules, fetchVrmExportBlocked, sharedEntityBase } from "./wearable-rules";
 
 // Categories stay plain strings at the call sites (they read as the Catalyst writes them); the cast is
 // the same trust the wire type takes.
@@ -210,6 +210,43 @@ describe("when asking whether VRM export is blocked", () => {
     vi.mocked(fetch).mockResolvedValue(entity(false))
     expect(await fetchVrmExportBlocked("urn:a")).toBe(false)
     expect(await fetchWearableRules([], ["urn:a"])).toEqual([])
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("when asking what the item hides", () => {
+  const entity = (data: Record<string, unknown>) =>
+    ({ ok: true, json: async () => [{ pointers: ["urn:a"], metadata: { data } }] }) as Response
+
+  it("should list what it hides and replaces, in that order, without its own slot", async () => {
+    vi.mocked(fetch).mockResolvedValue(entity({ category: "mask", hides: ["eyebrows", "mask", "eyewear"], replaces: ["tiara"] }))
+    expect(await fetchItemHides("urn:a")).toEqual(["eyebrows", "eyewear", "tiara"])
+  })
+
+  it("should list the whole body for a skin", async () => {
+    vi.mocked(fetch).mockResolvedValue(entity({ category: "skin", hides: ["hat"] }))
+    const hides = await fetchItemHides("urn:a")
+    expect(hides?.[0]).toBe("hat")
+    expect(hides).toEqual(expect.arrayContaining(["upper_body", "lower_body", "feet", "hair"]))
+    expect(hides).not.toContain("skin")
+  })
+
+  it("should answer an empty list for a wearable that hides nothing", async () => {
+    vi.mocked(fetch).mockResolvedValue(entity({ category: "hat" }))
+    expect(await fetchItemHides("urn:a")).toEqual([])
+  })
+
+  it("should answer null when the item or the Catalyst cannot be read", async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => [] } as Response)
+    expect(await fetchItemHides("urn:a")).toBeNull()
+    vi.mocked(fetch).mockRejectedValue(new Error("offline"))
+    expect(await fetchItemHides("urn:b")).toBeNull()
+  })
+
+  it("should share the entity the VRM flag read, with no request of its own", async () => {
+    vi.mocked(fetch).mockResolvedValue(entity({ category: "mask", hides: ["eyewear"] }))
+    expect(await fetchVrmExportBlocked("urn:a")).toBe(false)
+    expect(await fetchItemHides("urn:a")).toEqual(["eyewear"])
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1)
   })
 })

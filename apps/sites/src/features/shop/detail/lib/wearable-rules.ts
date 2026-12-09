@@ -4,7 +4,7 @@
 // whether the creator blocked VRM export. Fail-soft: no answer leaves the avatar alone and shows no
 // badge.
 
-import type { WearableRule } from "@shop/detail/lib/wearableRules";
+import { hiddenBy, type WearableRule } from "@shop/detail/lib/wearableRules";
 import { shopPeers } from "@web-core/shop-content";
 import { peerUrlFor } from "@shop/detail/lib/urn";
 import { fetchEntities, type Entity } from "../../../wearable-preview/outfit";
@@ -40,6 +40,22 @@ export async function fetchVrmExportBlocked(urn: string): Promise<boolean | null
   try {
     const data = (await readEntities([urn])).get(urn.toLowerCase())?.metadata?.data;
     return data ? !!data.blockVrmExport : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The slots the wearable hides on the avatar, its own aside, as its entity declares them (a skin covers the whole body);
+ * null when it could not be read. The entity is the one the VRM flag and the preview read, so it costs no request.
+ */
+export async function fetchItemHides(urn: string): Promise<string[] | null> {
+  try {
+    const data = (await readEntities([urn])).get(urn.toLowerCase())?.metadata?.data;
+    if (!data?.category) return null;
+    const hidden = hiddenBy({ urn, category: data.category, hides: data.hides ?? [], replaces: data.replaces ?? [] });
+    hidden.delete(data.category);
+    return [...hidden];
   } catch {
     return null;
   }

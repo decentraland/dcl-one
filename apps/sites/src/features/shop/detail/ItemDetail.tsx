@@ -8,7 +8,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, RarityTag, ShopBadgeSkeleton, ShopOfferStock, ShopSaleTimer, Tag, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
+import { Button, EmptyState, GeneralHideUi, RarityTag, ShopBadgeSkeleton, ShopOfferStock, ShopSaleTimer, Tag, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
@@ -72,7 +72,7 @@ import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
 import { railIdentity } from "./lib/railIdentity";
 import { DialogBoundary, preloadable } from "./lib/preloadable";
 import { itemUrn } from "@shop/detail/lib/urn";
-import { fetchVrmExportBlocked } from "./lib/wearable-rules";
+import { fetchItemHides, fetchVrmExportBlocked } from "./lib/wearable-rules";
 import { purchaseIdentity, purchaseReviewKey } from "./lib/purchaseIdentity";
 import { offerQueryKey, offersRevalidation, useOffers, type OfferQuery } from "./offers";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
@@ -500,6 +500,8 @@ export default function ItemDetail() {
 
   const urnForTraits = shownMeta?.urn ?? current.urn ?? (isPolygon(current.chainId) ? itemUrn(current) : null);
   const vrmQ = useShopQuery(urnForTraits && current.category === "wearable" ? ["item-vrm", urnForTraits] : null, () => fetchVrmExportBlocked(urnForTraits!), { staleMs: 30 * 60_000 });
+  // The same entity the VRM flag reads, so the slots it hides cost no request of their own.
+  const hidesQ = useShopQuery(urnForTraits && current.category === "wearable" ? ["item-hides", urnForTraits] : null, () => fetchItemHides(urnForTraits!), { staleMs: 30 * 60_000 });
   const videoQ = useShopQuery(current.isSmart && detailItemId ? ["item-video", contractAddress, detailItemId] : null, (signal) => fetchItemVideoUrl(contractAddress, detailItemId!, signal), { staleMs: 30 * 60_000 });
   const permissionsQ = useShopQuery(current.isSmart && urnForTraits ? ["item-permissions", urnForTraits] : null, (signal) => fetchSmartWearableRequiredPermissions(urnForTraits!, signal), { staleMs: 30 * 60_000 });
 
@@ -899,6 +901,22 @@ export default function ItemDetail() {
                       </div>
                     ) : null}
                   </div>
+                ) : null}
+
+                {hidesQ.data?.length ? (
+                  <section className="shop-pdp__section" data-testid="detail-hides">
+                    <h2 className="shop-detail__label shop-pdp__hides-label">
+                      <GeneralHideUi size={20} aria-hidden="true" />
+                      {t("itemDetail.hides")}
+                    </h2>
+                    <ul className="shop-pdp__hides">
+                      {hidesQ.data.map((slot) => (
+                        <li key={slot}>
+                          <ItemTag icon={slotIcon({ category: "wearable", wearableCategory: slot })}>{slot.replace(/_/g, " ")}</ItemTag>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
                 ) : null}
               </div>
 
