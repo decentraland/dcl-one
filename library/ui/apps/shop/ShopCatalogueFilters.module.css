@@ -191,6 +191,11 @@
   .category_chev__open {
     transform: rotate(180deg);
   }
+  @media (prefers-reduced-motion: reduce) {
+    .category_chev {
+      transition: none;
+    }
+  }
 
   /* ShopCategoryFilter: the shop-filters categories. filter-wearables and filter-emotes (and
      Head and Accessories inside Wearables) are filter-sections of their own: the header with a 16px icon, its rows

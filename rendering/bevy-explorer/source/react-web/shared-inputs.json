@@ -18472,7 +18472,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
-      "sha256": "183703901d1d0dfbba8475c12ac8d3ede6a018ff4c4d2e3c33ef31157c38a9e7"
+      "sha256": "3b3bdd0d234fea5d31d96245336565eadc16304be6ddd832088e350e45e3bdae"
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
@@ -18488,7 +18488,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
-      "sha256": "4583529bdee246002523b1290d3d682f9756441cb8e405fecae17f32c69949a9"
+      "sha256": "3f27f923a79fe145dc0b2dc516443b5a2e88e914904c1328ef8ecd33079022fd"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryGlyph.tsx",
@@ -21064,7 +21064,7 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "2cf7d515a551e95a34481c1d300e08737f2caabb5b809dad5d352ce6f7664fc3"
+      "sha256": "6b0fd33161b54a12511c595b329cb202b0b992427a7d1ce197f06de826ea1f85"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
@@ -21244,11 +21244,11 @@
     },
     {
       "path": "library/ui/components/PriceRange/PriceRange.module.css",
-      "sha256": "7aa0d72274f3e560a679071be7ee71dee99835f73e957e50403a9a47e0831899"
+      "sha256": "813a222a1034540814853f7b309c328d5f7b87d51c5371814df5e346d4f58022"
     },
     {
       "path": "library/ui/components/PriceRange/PriceRange.tsx",
-      "sha256": "e8d89cd76ddb307a7bb5ec3d01605a42c2fc23114636d0fa88cc04fab05a2d74"
+      "sha256": "472da70e80b599253b3bfd440fb5156907a7d553841cbdd95f4e2c1ad4a1fddd"
     },
     {
       "path": "library/ui/components/ProfilePic/ConnectionStatus.module.css",
@@ -21364,11 +21364,11 @@
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
-      "sha256": "875f9d0394e0b40f42a5aac24dc9f87802b7fc98389f7ffca2d5456300677a31"
+      "sha256": "2bbc874083525634c95940a5c8969846db1d7fdce40896c6df4a2cd61267e92b"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.tsx",
-      "sha256": "017b308910aafc924a525ceac9205380c54f0cc6beda55875a52c7768e1d7e78"
+      "sha256": "e8f861e9ada3a79e99f0dd16e6fa80ee8739317c5fb7f4f46ea5d70377a05ce8"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",

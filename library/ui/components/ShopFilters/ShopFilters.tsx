@@ -39,8 +39,8 @@ export type FilterSectionProps = {
 
 /**
  * Figma's `filter-section`: a body/sm-strong header button (space/8 by space/12 insets at radius/sm, bg/hover under
- * the pointer) with a 16px chevron that points down open or closed, and its content space/8 under it. The header
- * names the content it controls (`aria-expanded`, `aria-controls`); closed content is inert, so Tab skips it.
+ * the pointer) with a 16px chevron, down while closed and up while open, and its content space/8 under it. The
+ * header names the content it controls (`aria-expanded`, `aria-controls`); closed content is inert, so Tab skips it.
  */
 export function FilterSection({ title, open, onToggle, summary, divider = false, testId, children }: FilterSectionProps) {
   const id = useId()
@@ -110,8 +110,9 @@ export type ShopFiltersSheetProps = Omit<ModalProps, 'layout' | 'actions' | 'tit
 }
 
 /**
- * Figma's `shop-filters-sheet`: the filters on a phone, in the shared Modal's bottom sheet (its title, close button
- * and radius/lg top corners) with one full-width action under them.
+ * Figma's `shop-filters-sheet`: the filters on a phone, in the shared Modal's bottom sheet (bg/surface-brand,
+ * radius/lg top corners, its title and close button) with one full-width action under them. The title and the
+ * action stay in place while the filters between them scroll.
  */
 export function ShopFiltersSheet({ title, actionLabel, onAction, onClose, children, ...modal }: ShopFiltersSheetProps) {
   return (
@@ -121,7 +122,7 @@ export function ShopFiltersSheet({ title, actionLabel, onAction, onClose, childr
       title={title}
       onClose={onClose}
       actions={
-        <Button className={styles.sheetAction} onClick={onAction ?? onClose}>
+        <Button size="lg" viewport="mobile" className={styles.sheetAction} onClick={onAction ?? onClose}>
           {actionLabel}
         </Button>
       }

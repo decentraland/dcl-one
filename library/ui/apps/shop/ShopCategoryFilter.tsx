@@ -183,7 +183,11 @@ function FilterSectionGroup({
           {icon}
           {label}
         </span>
-        <Icon name="chevron-down" size={16} className={styles.category_chev} />
+        <Icon
+          name="chevron-down"
+          size={16}
+          className={open ? [styles.category_chev, styles.category_chev__open].join(' ') : styles.category_chev}
+        />
       </button>
       <div id={id} className={styles.filter_collapse} data-open={open || undefined} inert={!open || undefined}>
         <div className={styles.filter_inner}>
