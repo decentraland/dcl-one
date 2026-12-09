@@ -18,6 +18,7 @@ import { useLandWallet } from "../land/useLandWallet";
 import { quoteNameCredits } from "@shop/names/api";
 import { readBannedNames } from "./reads";
 import NameBuyModal, { type NameBuyModalProps } from "./NameBuyModal";
+import NamesLiveAvatar from "./NamesLiveAvatar";
 import { NAME_CHECK_DEBOUNCE_MS, NAME_INVALID_TEXT, NAME_MAX_LENGTH, sanitizeNameInput, validateName } from "./names";
 import { NAME_TAKEN_TEXT, nameClaimLine } from "./claimLine";
 import { useOfferSource } from "../detail/offers";
@@ -46,9 +47,14 @@ export type NamesPageProps = {
   resaleHref?: (name: string) => string;
   /** The visitor's full-body render, drawn under the nametag. */
   avatar?: string;
+  /**
+   * The signed-in visitor's address: with `avatar`, the hero draws their live avatar over it once the page is idle.
+   * Without either, the hero keeps the picture alone, so no preview loads for a visitor who isn't signed in.
+   */
+  account?: string;
 };
 
-export default function NamesPage({ client, offerSource, loadBanned, debounceMs = NAME_CHECK_DEBOUNCE_MS, modal, resaleHref = (n) => `/shop/names?section=resale&search=${encodeURIComponent(n)}`, avatar }: NamesPageProps) {
+export default function NamesPage({ client, offerSource, loadBanned, debounceMs = NAME_CHECK_DEBOUNCE_MS, modal, resaleHref = (n) => `/shop/names?section=resale&search=${encodeURIComponent(n)}`, avatar, account }: NamesPageProps) {
   const wallet = useLandWallet();
   const location = useLocation();
   const navigate = useNavigate();
@@ -171,6 +177,7 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
     <div className="shop-names__claim" data-testid="names-page">
       <ShopNamesHero
         avatar={avatar}
+        live={avatar && account ? (snapshot) => <NamesLiveAvatar account={account} snapshot={snapshot} /> : undefined}
         value={value}
         onChange={setValue}
         clean={sanitizeNameInput}

@@ -657,7 +657,7 @@ about 11:20Z, three shapes: the lookup, a binary search, and a hash join of the 
 
 - `width_bucket` is still linear. `bytea[]` elements have variable length, so PostgreSQL walks the array element by
   element to each midpoint, and so do the subscripts.
-- The joined shape is flat. Below the fence it cost 25–35 ms more than the lookup with no signer.
+- The joined shape is flat. Below the fence it cost 36 ms more than the lookup with no signer (170 ms against 134 ms).
 
 The shipped joined shape joins the rows that pass the fence, above it. It was measured at 14:19Z under both plan
 cache modes: the runtime's prepared statements may turn generic after five executions, and a generic plan estimates an
