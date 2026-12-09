@@ -11,7 +11,6 @@
 //! a renderer that could not start, until one starts again.
 
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -64,16 +63,7 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     .await
     .context("connecting the profile-images worker to DATABASE_URL")?;
     db::bootstrap(&pool).await?;
-    let storage = Arc::new(
-        storage::Storage::from_config(Path::new(&config.node.storage.storage_root_folder))
-            .await
-            .with_context(|| {
-                format!(
-                    "opening STORAGE_ROOT_FOLDER {}",
-                    config.node.storage.storage_root_folder
-                )
-            })?,
-    );
+    let storage = open_store(&config, &pool).await?;
     let cache = ImageCache::new(
         pool.clone(),
         storage.clone(),
@@ -113,6 +103,14 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         .context("the profile-images worker panicked")?;
     pool.close().await;
     Ok(())
+}
+
+/// The blob store `serve` opens, from the same storage settings and bound the same way, so the
+/// pictures land in the content tree `serve` reads and its collector keeps by their rows.
+async fn open_store(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<storage::Storage>> {
+    Ok(Arc::new(
+        crate::settings::open_node_storage(&config.node.storage, pool).await?,
+    ))
 }
 
 /// Queues every active profile that has no job, a page of pointers at a time,
@@ -221,6 +219,40 @@ mod tests {
         );
         // Still alive: a restart would not mend the database.
         assert_eq!(ask(&app, "/health/live").await.0, StatusCode::OK);
+    }
+
+    /// With the content tree moved by `STORAGE_CONTENT_DIR`, the worker stores pictures in the
+    /// tree `serve` reads, not under `STORAGE_ROOT_FOLDER`.
+    #[tokio::test]
+    async fn the_worker_opens_the_content_tree_serve_opens() {
+        let base = std::env::temp_dir().join(format!(
+            "catalyst-profile-images-store-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let content = base.join("content");
+        let config = crate::config::Config::parse_for_tests(&[
+            "x",
+            "--database-url",
+            "postgres:///catalyst",
+            "--storage-root-folder",
+            root.to_str().unwrap(),
+            "--storage-content-dir",
+            content.to_str().unwrap(),
+        ])
+        .unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres:///catalyst")
+            .unwrap();
+        let worker = super::open_store(&config, &pool).await.unwrap();
+        let serve = crate::settings::open_node_storage(&config.node.storage, &pool)
+            .await
+            .unwrap();
+        assert_eq!(worker.root(), content);
+        assert_eq!(worker.root(), serve.root());
+        assert!(!root.join("contents").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

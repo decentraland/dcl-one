@@ -250,9 +250,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         comms::gatekeeper::streaming::backfill_admin_place_keys(&pool).await?;
     }
 
-    let storage = Arc::new(crate::settings::open_storage(&config.node.storage).await?);
-
-    storage.denylist().bind_authority(pool.clone());
+    let storage = Arc::new(crate::settings::open_node_storage(&config.node.storage, &pool).await?);
 
     // ONE SyncStatus: the orchestrator writes it, /about and /status read it.
     let sync_status = Arc::new(content::SyncStatus::default());

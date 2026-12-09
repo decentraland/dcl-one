@@ -41,7 +41,8 @@ event bus and no separate service for social events.
   it gives its runs 20 s to finish and gives the jobs of the others back, not counted and
   due at once, so a restart or a deploy waits for no lease and uses up no attempt. It has no API
   of its own: it reads and writes PostgreSQL and the blob store directly, as `serve` does,
-  so it runs where it can open the node's `STORAGE_ROOT_FOLDER`.
+  so it runs where it can open the node's blob store, from the same `STORAGE_*` settings as
+  `serve`.
 - **`serve` never starts a renderer.** With `PROFILE_IMAGES_RENDER_ENABLED`, a request that
   finds nothing stored queues a job at the readers' priority and waits for the stored
   picture within its budget. Only a reader who waits is ahead of deployments: when the budget

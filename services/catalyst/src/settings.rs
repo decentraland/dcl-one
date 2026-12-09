@@ -53,6 +53,17 @@ pub async fn open_storage(settings: &StorageConfig) -> anyhow::Result<storage::S
         .with_context(|| format!("opening the blob store ({})", settings.describe()))
 }
 
+/// The blob store as `serve` holds it ([`open_storage`]), its denylist reading `pool` for byte
+/// authority: every process that writes blobs beside `serve` opens it so.
+pub async fn open_node_storage(
+    settings: &StorageConfig,
+    pool: &sqlx::PgPool,
+) -> anyhow::Result<storage::Storage> {
+    let storage = open_storage(settings).await?;
+    storage.denylist().bind_authority(pool.clone());
+    Ok(storage)
+}
+
 /// The `PROFILE_IMAGES_*` settings as `serve` and `profile-images` both read
 /// them, so the two agree on where pictures are stored and how long they live.
 pub(crate) fn profile_images_raw(
