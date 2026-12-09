@@ -729,11 +729,21 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             step = next(step for step in selected if f'pnpm --dir apps/{command}\n' in step)
             self.assertIn(f"if: matrix.app == '{app}' && needs.changes.outputs.web-units != 'false'", step)
         # The /play web host's types (and library/shop's and library/web-core's) are checked in the play leg.
-        for package, app in (('bevy-explorer/src/play', 'play'), ('sites', 'sites')):
-            contracts = next(step for step in steps if f'pnpm --dir apps/{package} typecheck\n' in step)
-            self.assertIn(f"if: matrix.app == '{app}'\n", contracts)
-        self.assertIn('typecheck:scripts', contracts)
-        self.assertIn('gen:schemas:check', contracts)
+        play_contracts = next(step for step in steps if 'pnpm --dir apps/bevy-explorer/src/play typecheck\n' in step)
+        self.assertIn("if: matrix.app == 'play'\n", play_contracts)
+        contracts = next(step for step in steps if step.startswith('name: Check Sites types and generated artifacts'))
+        self.assertIn("if: matrix.app == 'sites'\n", contracts)
+        sites_pkg = json.loads((WORKFLOW.parents[2] / 'apps/sites/package.json').read_text())
+        self.assertEqual(
+            sites_pkg['scripts']['typecheck'],
+            'node ../bevy-explorer/src/play/scripts/check-generated.mts && react-router typegen && tsc --noEmit',
+        )
+        self.assertIn('node apps/bevy-explorer/src/play/scripts/check-generated.mts', contracts)
+        self.assertIn('react-router typegen', contracts)
+        self.assertIn('tsc --noEmit', contracts)
+        for check in ('typecheck:scripts', 'gen:schemas:check', 'schemas:honesty:check',
+                      'schemas:dupes:check', 'telemetry:check', 'check:flowmap'):
+            self.assertIn(check, contracts)
         save = next(step for step in steps if step.startswith('name: Save the pnpm store from main'))
         self.assertIn("if: matrix.app == 'sites' && github.ref == 'refs/heads/main'", save)
         installs = [i for i, step in enumerate(steps)

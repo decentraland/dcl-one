@@ -530,11 +530,38 @@ jobs:
         if: matrix.app == 'sites'
         timeout-minutes: 15
         run: |
-          nix develop --command pnpm --dir apps/sites typecheck
-          nix develop --command pnpm --dir apps/sites typecheck:scripts
-          for check in gen:schemas:check schemas:honesty:check schemas:dupes:check telemetry:check check:flowmap; do
-            nix develop --command pnpm --dir apps/sites "$check"
-          done
+          nix develop --command bash -euo pipefail -c '
+            # Generate route types once before parallel read-only checks (react-router typegen removes .react-router/types first).
+            node apps/bevy-explorer/src/play/scripts/check-generated.mts
+            pnpm --dir apps/sites exec react-router typegen
+            tmp=$(mktemp -d)
+            trap "rm -rf \"$tmp\"" EXIT
+            pids=()
+            names=()
+            run_check() {
+              local name=$1; shift
+              "$@" >"$tmp/$name.log" 2>&1 &
+              pids+=("$!")
+              names+=("$name")
+            }
+            run_check typecheck pnpm --dir apps/sites exec tsc --noEmit
+            for check in typecheck:scripts gen:schemas:check schemas:honesty:check schemas:dupes:check telemetry:check check:flowmap; do
+              run_check "$check" pnpm --dir apps/sites "$check"
+            done
+            status=0
+            for i in "${!pids[@]}"; do
+              if ! wait "${pids[$i]}"; then
+                echo "::error::Sites check failed: ${names[$i]}"
+                cat "$tmp/${names[$i]}.log"
+                status=1
+              elif [ -s "$tmp/${names[$i]}.log" ]; then
+                echo "::group::${names[$i]}"
+                cat "$tmp/${names[$i]}.log"
+                echo "::endgroup::"
+              fi
+            done
+            exit "$status"
+          '
       # Both legs install Sites and Play and share a cache key.
       - name: Save the pnpm store from main
         if: matrix.app == 'sites' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'

@@ -48,7 +48,94 @@ function isTrackContextParam(checker: ts.TypeChecker, sig: ts.Signature, index: 
   return checker.typeToString(t) === "TrackContext";
 }
 
-function loadProgram(): ts.Program {
+const RESOLVE_EXTS = ["", ".ts", ".tsx", ".mts", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.mts"];
+
+function toPosix(p: string): string {
+  return p.replaceAll("\\", "/");
+}
+
+/** Reverse-import closure of TRACK_FILE: TrackContext is a named export of TRACK_FILE, so only
+ * modules that transitively import TRACK_FILE can reference a function taking a TrackContext.
+ * Only relative (`./`, `../`) and app-local (`@/`) imports under `apps/sites/src` are followed;
+ * external tsconfig aliases (`@play/*`, `@dcl/one-ui/*`, etc.) point outside `apps/sites/src`
+ * and must not import `track.ts`. `.react-router/types/` ambient files are kept as program roots
+ * so `Route.*` module augmentations match `tsc`. */
+function telemetryClosure(fileNames: readonly string[]): { roots: string[]; closure: Set<string> } {
+  const appPrefix = toPosix(APP) + "/";
+  const reactRouterTypesPrefix = toPosix(path.join(SITES, ".react-router", "types")) + "/";
+  const trackPosix = toPosix(TRACK_FILE);
+  const eventsEntryPosix = toPosix(EVENTS_ENTRY);
+  const eventsDirPrefix = toPosix(EVENTS_DIR) + "/";
+
+  const nonTest = fileNames
+    .map(toPosix)
+    .filter(
+      (f) =>
+        !/\.test\.tsx?$/.test(f) &&
+        (f.startsWith(appPrefix) || f.endsWith(".d.ts") || f.startsWith(reactRouterTypesPrefix)),
+    );
+  const srcSet = new Set(nonTest);
+  if (!srcSet.has(trackPosix)) {
+    throw new Error(`TRACK_FILE missing from tsconfig program: ${trackPosix}`);
+  }
+  const rdep = new Map<string, Set<string>>();
+
+  const resolve = (fromFile: string, spec: string): string | null => {
+    let base: string;
+    if (spec.startsWith(".")) base = toPosix(path.resolve(path.dirname(fromFile), spec));
+    else if (spec.startsWith("@/")) base = toPosix(path.resolve(APP, spec.slice(2)));
+    else return null;
+    for (const ext of RESOLVE_EXTS) {
+      if (srcSet.has(base + ext)) return base + ext;
+    }
+    if (base.endsWith(".js") || base.endsWith(".mjs") || base.endsWith(".jsx")) {
+      const stem = base.replace(/\.(?:m?js|jsx)$/, "");
+      for (const ext of [".ts", ".tsx", ".mts"]) {
+        if (srcSet.has(stem + ext)) return stem + ext;
+      }
+    }
+    return null;
+  };
+
+  for (const f of nonTest) {
+    if (!f.startsWith(appPrefix)) continue;
+    const txt = fs.readFileSync(f, "utf8");
+    const pre = ts.preProcessFile(txt, true, true);
+    for (const imp of pre.importedFiles) {
+      const tgt = resolve(f, imp.fileName);
+      if (!tgt) continue;
+      let set = rdep.get(tgt);
+      if (!set) {
+        set = new Set();
+        rdep.set(tgt, set);
+      }
+      set.add(f);
+    }
+  }
+
+  const closure = new Set<string>([trackPosix]);
+  const stack = [trackPosix];
+  while (stack.length > 0) {
+    const u = stack.pop()!;
+    for (const v of rdep.get(u) ?? []) {
+      if (!closure.has(v)) {
+        closure.add(v);
+        stack.push(v);
+      }
+    }
+  }
+  const roots = nonTest.filter(
+    (f) =>
+      closure.has(f) ||
+      f.endsWith(".d.ts") ||
+      f.startsWith(reactRouterTypesPrefix) ||
+      f === eventsEntryPosix ||
+      f.startsWith(eventsDirPrefix),
+  );
+  return { roots, closure };
+}
+
+function loadProgram(): { program: ts.Program; closure: Set<string> } {
   const configPath = path.join(SITES, "tsconfig.json");
   const host: ts.ParseConfigFileHost = {
     ...ts.sys,
@@ -58,10 +145,12 @@ function loadProgram(): ts.Program {
   };
   const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, host);
   if (!parsed) throw new Error(`failed to parse ${configPath}`);
-  return ts.createProgram({
-    rootNames: parsed.fileNames,
+  const { roots, closure } = telemetryClosure(parsed.fileNames);
+  const program = ts.createProgram({
+    rootNames: roots,
     options: parsed.options,
   });
+  return { program, closure };
 }
 
 /** `page()` and `identify()` in telemetry/track.ts: they take a TrackContext but send no event. */
@@ -136,7 +225,7 @@ function propsShape(checker: ts.TypeChecker, expr: ts.Node): Shape {
   return { loose: false, props };
 }
 
-function harvest(program: ts.Program): HarvestResult {
+function harvest(program: ts.Program, closure: Set<string>): HarvestResult {
   const checker = program.getTypeChecker();
   const events = new Map<string, EventEntry>();
   const dynamic: DynamicEntry[] = [];
@@ -166,6 +255,7 @@ function harvest(program: ts.Program): HarvestResult {
 
   for (const sf of program.getSourceFiles()) {
     const file = sf.fileName;
+    if (!closure.has(toPosix(file))) continue;
     if (!file.startsWith(APP + path.sep)) continue;
     if (/\.test\.tsx?$/.test(file)) continue;
     if (file.startsWith(EVENTS_DIR + path.sep) || file === EVENTS_ENTRY) continue;
@@ -477,8 +567,8 @@ function contractCheck(data: HarvestResult): number {
   return 1;
 }
 
-const program = loadProgram();
-const data = harvest(program);
+const { program, closure } = loadProgram();
+const data = harvest(program, closure);
 if (mode === "report") report(data);
 else if (mode === "draft") draft(data);
 else if (mode === "write") {

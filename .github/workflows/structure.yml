@@ -11,11 +11,75 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
+      - name: Fetch comparison base and select package test scope
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          effective_base="$BASE_SHA"
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              if ! git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+                if [ "$EVENT" = "pull_request" ] && git cat-file -e "HEAD^1^{commit}" 2>/dev/null; then
+                  effective_base="$(git rev-parse HEAD^1)"
+                  echo "::warning::Could not fetch $BASE_SHA; using PR merge parent $effective_base"
+                elif [ "$EVENT" != "pull_request" ] && git cat-file -e "HEAD~1^{commit}" 2>/dev/null; then
+                  effective_base="$(git rev-parse HEAD~1)"
+                  echo "::warning::Could not fetch $BASE_SHA; falling back to $effective_base"
+                else
+                  echo "::error::Failed to fetch comparison base commit $BASE_SHA"
+                  exit 1
+                fi
+              fi
+            fi
+          fi
+          if [ -n "$effective_base" ] && [ "$effective_base" != "0000000000000000000000000000000000000000" ] && ! git merge-base HEAD "$effective_base" >/dev/null 2>&1; then
+            # migration-immutable-check.py needs a merge-base with effective_base; unshallow the commit graph only when fetch-depth: 2 did not reach it (e.g. multi-commit push).
+            git fetch --no-tags --filter=blob:none --unshallow 2>/dev/null || true
+            if ! git merge-base HEAD "$effective_base" >/dev/null 2>&1; then
+              git fetch --no-tags --filter=blob:none origin "$effective_base" 2>/dev/null || true
+            fi
+          fi
+          echo "ui_standards_base=$effective_base" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" != "pull_request" ] || [ -z "$effective_base" ]; then
+            echo "async=true" >> "$GITHUB_OUTPUT"
+            echo "hashing=true" >> "$GITHUB_OUTPUT"
+            echo "shop_parity=true" >> "$GITHUB_OUTPUT"
+            echo "shop_trade=true" >> "$GITHUB_OUTPUT"
+            echo "need_node=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git -c core.quotePath=false diff --name-only --no-renames "$effective_base" "$HEAD_SHA" -- 2>/dev/null || echo "__FAIL_OPEN__")
+          has_match() {
+            grep -qE "$1" <<< "$changed" && echo true || echo false
+          }
+          async=$(has_match '^(__FAIL_OPEN__|library/async/|\.github/workflows/structure\.yml)')
+          hashing=$(has_match '^(__FAIL_OPEN__|library/hashing/|\.github/workflows/structure\.yml)')
+          shop_parity=$(has_match '^(__FAIL_OPEN__|tooling/shop-parity/|library/async/|apps/sites/|library/shop/|library/ui/apps/sites/|services/catalyst/shop/|\.github/workflows/structure\.yml)')
+          shop_trade=$(has_match '^(__FAIL_OPEN__|tooling/shop-trade-journey/|tooling/dev\.py|library/async/|apps/sites/|library/shop/|\.github/workflows/structure\.yml)')
+          need_node=false
+          if [ "$async" = true ] || [ "$hashing" = true ] || [ "$shop_parity" = true ] || [ "$shop_trade" = true ]; then
+            need_node=true
+          fi
+          {
+            echo "async=$async"
+            echo "hashing=$hashing"
+            echo "shop_parity=$shop_parity"
+            echo "shop_trade=$shop_trade"
+            echo "need_node=$need_node"
+          } >> "$GITHUB_OUTPUT"
       - name: Install ripgrep
+        if: success() || failure()
         run: |
           set -euo pipefail
           ripgrep_version=15.1.0
+          if command -v rg >/dev/null 2>&1 && grep -q "^ripgrep ${ripgrep_version} " <<< "$(rg --version)"; then
+            rg --version
+            exit 0
+          fi
           ripgrep_archive="ripgrep-${ripgrep_version}-x86_64-unknown-linux-musl"
           ripgrep_dir="$RUNNER_TEMP/ripgrep-${ripgrep_version}"
           mkdir -p "$ripgrep_dir"
@@ -29,67 +93,78 @@ jobs:
             --directory "$ripgrep_dir" --strip-components=1 "$ripgrep_archive/rg"
           "$ripgrep_dir/rg" --version
           printf '%s\n' "$ripgrep_dir" >> "$GITHUB_PATH"
-      - name: Validate the ownership catalogue
-        run: python3 tooling/owners.py --check
-      - name: Validate the single proto source
-        run: python3 tooling/proto-source-check.py
-      - name: Validate that JavaScript projects install with pnpm
-        run: python3 tooling/package-manager-check.py
-      - name: Validate backend module layers
-        run: bash services/catalyst/scripts/check-module-dag.sh
-      - name: Validate the tables modules reach in other areas' schemas
-        if: success() || failure()
-        run: |
-          python3 -m unittest discover -s tooling/tests -p test_table_edge_check.py
-          python3 tooling/table-edge-check.py
-      # Needs the base commit and the history down to the merge base: this job's checkout has fetch-depth 0.
-      - name: Validate that migration steps the base has are unchanged
+      # Run all independent Python/shell structural checks concurrently and report every failure.
+      - name: Run structural checks
         if: success() || failure()
         env:
-          MIGRATION_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          UI_STANDARDS_BASE: ${{ steps.scope.outputs.ui_standards_base || github.event.pull_request.base.sha || github.event.before }}
+          MIGRATION_BASE: ${{ steps.scope.outputs.ui_standards_base || github.event.pull_request.base.sha || github.event.before }}
         run: |
-          python3 -m unittest discover -s tooling/tests -p test_migration_immutable_check.py
-          python3 tooling/migration-immutable-check.py
-      - name: Check UI standards
-        if: success() || failure()
-        env:
-          UI_STANDARDS_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          python3 -m unittest discover -s tooling/tests -p test_ui_standards.py
-          python3 tooling/ui_standards.py --base "$UI_STANDARDS_BASE"
-          python3 tooling/ui_standards.py --token-floor
-          python3 tooling/ui_standards.py --shared-imports
-          python3 tooling/ui_standards.py --kit-ceiling --base "$UI_STANDARDS_BASE"
-      # ui-gallery-publish.yml runs from main only, so its script and workflow shape are tested on every pull request.
-      - name: Test the UI gallery publisher
-        if: success() || failure()
-        run: python3 -m unittest discover -s tooling/tests -p test_ui_gallery_publish.py -v
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          pids=()
+          names=()
+          run_check() {
+            local name=$1; shift
+            "$@" >"$tmp/$name.log" 2>&1 &
+            pids+=("$!")
+            names+=("$name")
+          }
+          run_check owners python3 tooling/owners.py --check
+          run_check proto-source python3 tooling/proto-source-check.py
+          run_check package-manager python3 tooling/package-manager-check.py
+          run_check module-dag bash services/catalyst/scripts/check-module-dag.sh
+          run_check table-edge-tests python3 -m unittest discover -s tooling/tests -p test_table_edge_check.py
+          run_check table-edge python3 tooling/table-edge-check.py
+          run_check migration-immutable-tests python3 -m unittest discover -s tooling/tests -p test_migration_immutable_check.py
+          run_check migration-immutable python3 tooling/migration-immutable-check.py
+          run_check ui-standards-tests python3 -m unittest discover -s tooling/tests -p test_ui_standards.py
+          run_check ui-standards-base python3 tooling/ui_standards.py --base "$UI_STANDARDS_BASE"
+          run_check ui-standards-token-floor python3 tooling/ui_standards.py --token-floor
+          run_check ui-standards-shared-imports python3 tooling/ui_standards.py --shared-imports
+          run_check ui-standards-kit-ceiling python3 tooling/ui_standards.py --kit-ceiling --base "$UI_STANDARDS_BASE"
+          # ui-gallery-publish.yml runs from main only, so its script and workflow shape are tested on every pull request.
+          run_check ui-gallery-publish-tests python3 -m unittest discover -s tooling/tests -p test_ui_gallery_publish.py -v
+          status=0
+          for i in "${!pids[@]}"; do
+            if ! wait "${pids[$i]}"; then
+              echo "::error::Structure check failed: ${names[$i]}"
+              cat "$tmp/${names[$i]}.log"
+              status=1
+            elif [ -s "$tmp/${names[$i]}.log" ]; then
+              echo "::group::${names[$i]}"
+              cat "$tmp/${names[$i]}.log"
+              echo "::endgroup::"
+            fi
+          done
+          exit "$status"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: success() || failure()
+        if: (success() || failure()) && steps.scope.outputs.need_node != 'false'
         with:
           node-version: 24
       - name: Test shared asynchronous utilities
-        if: success() || failure()
+        if: (success() || failure()) && steps.scope.outputs.async != 'false'
         run: node --test library/async/*.test.mts
       - name: Test the hashing package
-        if: success() || failure()
+        if: (success() || failure()) && steps.scope.outputs.hashing != 'false'
         working-directory: library/hashing
         run: |
           corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
           node --test test/*.test.ts
       - name: Test the shop parity harness
-        if: success() || failure()
+        if: (success() || failure()) && steps.scope.outputs.shop_parity != 'false'
         working-directory: tooling/shop-parity
         run: node --test lib/*.test.mts
       - name: Test shop parity readiness and wallet fixtures
-        if: success() || failure()
+        if: (success() || failure()) && steps.scope.outputs.shop_parity != 'false'
         working-directory: tooling/shop-parity
         run: |
           corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
           corepack pnpm@12.21.0 typecheck
           node --test test/*.test.mts
       - name: Test shop trade journey helpers
-        if: success() || failure()
+        if: (success() || failure()) && steps.scope.outputs.shop_trade != 'false'
         working-directory: tooling/shop-trade-journey
         run: |
           corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
