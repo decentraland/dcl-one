@@ -116,8 +116,8 @@ function withoutSensitivePairs(part: string): string {
  * address it was sent to. */
 const SENSITIVE_PATHS: Array<[RegExp, string]> = [
   // Routes match case-insensitively, so `/Cast/S/{key}` serves the same page.
-  [/\/cast\/s\/[^/?#]+/gi, "/cast/s/:key"],
-  [/\/account\/(confirm-email-challenge|confirm-email|credits-email-confirmed)\/[^/?#]+/gi, "/account/$1/:code"],
+  [/\/cast\/s\/[^/?#\s]+/gi, "/cast/s/:key"],
+  [/\/account\/(confirm-email-challenge|confirm-email|credits-email-confirmed)\/[^/?#\s]+/gi, "/account/$1/:code"],
 ];
 
 export function withoutSensitivePath(path: string): string {

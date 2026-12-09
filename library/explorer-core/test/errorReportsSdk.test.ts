@@ -1,7 +1,7 @@
 // DOMAIN: error reports to Sentry from the web page, through the real browser SDK with its transport on a
 // fake fetch: what leaves the page, and when. No test talks to the network.
 
-import { flush } from '@sentry/browser'
+import { flush, getClient, getCurrentScope, getIsolationScope } from '@sentry/browser'
 import { describe, expect, it, vi } from 'vitest'
 import { createErrorReports } from '../lib/errorReports'
 import { createBrowserSdk } from '../lib/errorReportsSdk'
@@ -23,9 +23,10 @@ function sentEnvelopes(send: ReturnType<typeof fakeFetch>): Sent[] {
   })
 }
 
-const pageError = (message: string): void => {
-  const onerror = window.onerror as (message: string, file: string, line: number, column: number, error: Error) => void
-  onerror(message, 'https://example.test/assets/index.js', 1, 1, new Error(message))
+const pageError = (reports: ReturnType<typeof createErrorReports>, message: string): void => {
+  const error = new Error(message)
+  error.stack = `Error: ${message}\n    at run (https://example.test/assets/index.js:1:1)`
+  reports.pageError({ kind: 'onerror', error })
 }
 
 describe('error reports through the browser SDK', () => {
@@ -37,7 +38,7 @@ describe('error reports through the browser SDK', () => {
       { kind: 'tags', tags: { session_id: 's', wallet: '0xabc', 'current_scene.name': 'Plaza' } },
       { kind: 'breadcrumb', level: 'warning', category: 'ipfs', message: 'slow', timestamp: 100 }
     ])
-    pageError('before the terms')
+    pageError(reports, 'before the terms')
     reports.crash({ message: 'stalled', source: 'watchdog', reports: [] })
     await flush(1000)
     expect(send).not.toHaveBeenCalled()
@@ -52,7 +53,7 @@ describe('error reports through the browser SDK', () => {
     expect(quiet.map((item) => item.header.type)).toEqual(['session'])
     expect(quiet[0]?.payload).toMatchObject({ init: true, attrs: { release: 'bevy-web-1.2.3', environment: 'dev' } })
 
-    pageError('after the terms wss://h.example/r?access_token=SECRET1')
+    pageError(reports, 'after the terms wss://h.example/r?access_token=SECRET1')
     await flush(1000)
 
     const items = sentEnvelopes(send).flatMap((envelope) => envelope.items)
@@ -92,5 +93,36 @@ describe('error reports through the browser SDK', () => {
     expect(exception.stacktrace.frames.at(-1)).toMatchObject({ function: 'engine_run' })
     const sessions = sentEnvelopes(send).flatMap((envelope) => envelope.items).filter((item) => item.header.type === 'session')
     expect(sessions.at(-1)?.payload).toMatchObject({ status: 'unhandled' })
+  })
+
+  it('keeps two reporters apart: each sends to its own project, with its own tags and breadcrumbs, and the SDK globals stay empty', async () => {
+    const sendA = fakeFetch()
+    const sendB = fakeFetch()
+    const a = createErrorReports(createBrowserSdk(sendA as unknown as typeof fetch))
+    const b = createErrorReports(createBrowserSdk(sendB as unknown as typeof fetch))
+    a.start({ ...CONFIG, dsn: 'https://keya@o0.ingest.example.test/1', consent: true })
+    b.start({ ...CONFIG, dsn: 'https://keyb@o0.ingest.example.test/2', consent: true })
+    a.reports([{ kind: 'tags', tags: { wallet: '0xaaa' } }, { kind: 'breadcrumb', level: 'info', category: 'engine', message: 'only in a', timestamp: 1 }])
+    b.reports([{ kind: 'tags', tags: { session_id: 'sb' } }])
+    pageError(a, 'from a')
+    pageError(b, 'from b')
+    await flush(1000)
+    const events = (send: ReturnType<typeof fakeFetch>) =>
+      sentEnvelopes(send).flatMap((envelope) => envelope.items.filter((item) => item.header.type === 'event').map((item) => ({ url: envelope.url, event: item.payload as Record<string, any> })))
+    const fromA = events(sendA)
+    const fromB = events(sendB)
+    expect(fromA).toHaveLength(1)
+    expect(fromB).toHaveLength(1)
+    expect(fromA[0]!.url).toContain('/api/1/')
+    expect(fromB[0]!.url).toContain('/api/2/')
+    expect(fromA[0]!.event.tags).toEqual({ wallet: '0xaaa' })
+    expect(fromB[0]!.event.tags).toEqual({ session_id: 'sb' })
+    expect(JSON.stringify(fromB[0]!.event)).not.toContain('only in a')
+    // nothing was written where the SDK keeps its own, which a third reporter would read
+    expect(getClient()).toBeUndefined()
+    for (const scope of [getIsolationScope(), getCurrentScope()]) {
+      expect(scope.getScopeData().tags).toEqual({})
+      expect(scope.getScopeData().breadcrumbs).toEqual([])
+    }
   })
 })

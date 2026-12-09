@@ -9,3 +9,11 @@ export function sitesSegmentPublicConfig(): { segmentWriteKey: string; segmentAp
     segmentApiHost: process.env.SEGMENT_API_HOST || process.env.VITE_SEGMENT_API_HOST || "",
   };
 }
+
+/**
+ * The DSN of Sites' own Sentry project, which every page is handed (a DSN is a public key, as the write key is).
+ * Unset, the pages report no errors and never load the SDK; `/play`'s Explorer takes its DSN from its own build.
+ */
+export function sitesSentryPublicConfig(): { sentryDsn: string } {
+  return { sentryDsn: process.env.SITES_SENTRY_DSN || process.env.VITE_SITES_SENTRY_DSN || "" };
+}

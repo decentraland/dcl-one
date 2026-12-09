@@ -41,8 +41,9 @@ import { EMBED_BOOT_SCRIPT } from "@/core/lib/embed";
 import { isShopPath } from "./shop/native-contract";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
 import { isPublicResponsePath, pageSid, parseCookies, publicResponseContext, readVerifiedWallet, sessionMiddleware } from "@/core/lib/telemetry/session";
+import { reportCaughtError, setErrorReportContext } from "@/core/lib/error-reports";
 import { useNotFoundPageView, useRoutePageView } from "@/core/lib/telemetry/page-view";
-import { sitesSegmentPublicConfig } from "@/core/lib/telemetry/public-config.server";
+import { sitesSegmentPublicConfig, sitesSentryPublicConfig } from "@/core/lib/telemetry/public-config.server";
 import { readWallet } from "@/data/lib/auth/wallet-cookie";
 import { browserCatalystBase } from "@/data/lib/catalyst/bases";
 import { isCommitteeMember } from "@/data/lib/catalyst/creator-hub/committee-membership.server";
@@ -64,6 +65,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   // The public Segment write key and the optional first-party proxy host
   // (core/lib/telemetry/track.ts); unset, the client's track() is a no-op.
   const { segmentWriteKey, segmentApiHost } = sitesSegmentPublicConfig();
+  // The DSN of Sites' own Sentry project (core/lib/error-reports); unset, the pages report no errors.
+  const { sentryDsn } = sitesSentryPublicConfig();
   // The Shop's own public write key (no fallback to Sites'); unset, Shop events are a no-op.
   const shopSegmentWriteKey = process.env.SHOP_SEGMENT_WRITE_KEY || process.env.VITE_SHOP_SEGMENT_WRITE_KEY || "";
   // The sign-in pages' own public write key, the auth dapp's Segment source (no fallback); unset, they send nothing.
@@ -92,6 +95,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     magicApiKey,
     segmentWriteKey,
     segmentApiHost,
+    sentryDsn,
     shopSegmentWriteKey,
     authSegmentWriteKey,
     docsBase,
@@ -209,7 +213,7 @@ export function RouteHeadScripts() {
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const data = useRouteLoaderData("root") as
-    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale }
+    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; sentryDsn?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale }
     | undefined;
   const [selectedLocale, setLocale] = useState<SitesLocale>();
   const homeData = useRouteLoaderData("routes/_index") as { locale?: SitesLocale } | undefined;
@@ -221,6 +225,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     magicApiKey: data?.magicApiKey ?? "",
     SEGMENT_WRITE_KEY: data?.segmentWriteKey ?? "",
     SEGMENT_API_HOST: data?.segmentApiHost ?? "",
+    SITES_SENTRY_DSN: data?.sentryDsn ?? "",
     SHOP_SEGMENT_WRITE_KEY: data?.shopSegmentWriteKey ?? "",
     AUTH_SEGMENT_WRITE_KEY: data?.authSegmentWriteKey ?? "",
     docsBase: data?.docsBase ?? "",
@@ -395,8 +400,13 @@ export default function App() {
   const [queryClient] = useState(() => new QueryClient(QUERY_CLIENT_CONFIG));
   useRoutePageView();
   useSessionChangeRevalidation();
-  const rootSid = (useRouteLoaderData("root") as { sid?: string | null } | undefined)?.sid;
+  const rootData = useRouteLoaderData("root") as { sid?: string | null; analyticsUserId?: string | null } | undefined;
+  const rootSid = rootData?.sid;
+  const reportedWallet = rootData?.analyticsUserId;
+  const routeId = useMatches().at(-1)?.id;
   useEffect(() => noteRootSid(rootSid), [rootSid]);
+  // What an error report is tagged with: the route's id, never its address, and the ids analytics already uses.
+  useEffect(() => setErrorReportContext({ route: routeId, sid: rootSid, wallet: reportedWallet }), [routeId, rootSid, reportedWallet]);
   useEffect(() => {
     appHydrated = true;
     document.documentElement.removeAttribute("data-nav-loading");
@@ -439,6 +449,9 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
       message = String(error);
     }
   }
+
+  // A route's own response (a 404, a refusal) is a page, not a failure; anything else this boundary shows is.
+  useEffect(() => reportCaughtError(error), [error]);
 
   useEffect(() => {
     // The error page is hydrated too: the pending bar the head script started goes away as App's does.

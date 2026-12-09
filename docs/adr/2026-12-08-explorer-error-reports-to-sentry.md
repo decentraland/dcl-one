@@ -42,8 +42,11 @@ integration, because Sentry keeps breadcrumbs and scope per thread and the engin
 The web page reports its own uncaught errors and unhandled rejections as events with the same
 tags, except a stack through a scene worker script or a browser extension, which is a breadcrumb;
 they are not log lines, and a repeat of one is dropped (at most 100 distinct ones).
-It enables no other SDK integration and removes the request, user and server name from every event,
-so nothing is collected beyond what desktop sends. Readable web symbol names need source maps and
+It installs no SDK integration and removes the request, user and server name from every event,
+so nothing is collected beyond what desktop sends. The client and scope are the reporter's own, never
+the SDK's globals, and the page's error handlers belong to `pageErrors.ts`, which gives a page's errors
+to the Explorer only on its paths: Sites reports its own pages to another project
+([Sites error reports](2026-12-09-sites-error-reports-to-sentry.md)). Readable web symbol names need source maps and
 wasm symbols uploaded from the release pipeline; that is a separate decision.
 
 Crashes outside Rust code (a driver or C library) are not captured. Capturing them needs Sentry's
