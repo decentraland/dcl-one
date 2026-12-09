@@ -2,6 +2,7 @@
 import './test/setup'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TransactionExecutionError, UnknownRpcError } from 'viem'
+import { addPageErrorSink } from '@explorer-core/lib/pageErrors'
 import { captureError, redact, rpcFactsFrom, toReportable } from './monitoring'
 
 const SIGNATURE = `0x${'a'.repeat(130)}`
@@ -17,6 +18,45 @@ afterEach(() => {
 })
 
 const logged = () => vi.mocked(console.error).mock.calls.map(args => args.join(' ')).join('\n')
+
+describe('captureError reports the failure too', () => {
+  const reported = () => {
+    const report = vi.fn()
+    const remove = addPageErrorSink(window, { report })
+    return { report, remove }
+  }
+
+  it('hands the error, its flow and the plain facts of its context to the page reporter', () => {
+    const { report, remove } = reported()
+    const failure = new TypeError('upload failed')
+    captureError(failure, { flow: 'add-items', http_status: 500, auth_token: 'abc', item: { id: 'x' }, note: HEX32 })
+    remove()
+
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report.mock.calls[0]![0]).toMatchObject({ kind: 'caught', error: failure, flow: 'add-items', extras: { http_status: '500', note: '<hex32>' } })
+    expect(report.mock.calls[0]![0].extras).not.toHaveProperty('auth_token')
+    expect(report.mock.calls[0]![0].extras).not.toHaveProperty('item')
+  })
+
+  it('leaves the request a viem error made out of what it reports', () => {
+    const { report, remove } = reported()
+    const failure = Object.assign(new Error('The request failed.\n\nRequest Arguments:\n  data: 0xdeadbeef\n\nDetails: boom'), { shortMessage: 'The request failed.' })
+    captureError(failure, { flow: 'send-items' })
+    remove()
+
+    const sent = report.mock.calls[0]![0].error as Error
+    expect(sent.message).toBe('The request failed.')
+    expect(sent.stack).not.toContain('deadbeef')
+  })
+
+  it('does not report a route response, which is a page and no failure', () => {
+    const { report, remove } = reported()
+    captureError({ status: 404, statusText: 'Not Found', internal: false, data: '' }, { flow: 'load' })
+    remove()
+
+    expect(report).not.toHaveBeenCalled()
+  })
+})
 
 describe('captureError', () => {
   it('logs the failure with the flow that produced it and the plain facts of its context', () => {

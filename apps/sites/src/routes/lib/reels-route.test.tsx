@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { addPageErrorSink } from "@explorer-core/lib/pageErrors";
+
 import { ReelErrorBoundary } from "./reels-route";
 
 vi.hoisted(() => {
@@ -54,5 +56,36 @@ describe("when Catalyst is temporarily unavailable", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Recovered photo")).toBeTruthy();
     expect(loader).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("when the gallery's route fails", () => {
+  const renderFailing = (loader: () => never) => {
+    const router = createMemoryRouter([{ path: "/", loader, errorElement: <ReelErrorBoundary />, Component: () => null, HydrateFallback: () => null }]);
+    render(<RouterProvider router={router} />);
+  };
+
+  it("should report an error the route threw, and no response it answered with", async () => {
+    const report = vi.fn();
+    const remove = addPageErrorSink(window as never, { report });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const failure = new Error("the loader has a bug");
+    renderFailing(() => {
+      throw failure;
+    });
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls[0]![0]).toMatchObject({ kind: "caught", error: failure });
+    cleanup();
+    report.mockClear();
+    renderFailing(() => {
+      throw new Response(null, { status: 503 });
+    });
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+    renderFailing(() => {
+      throw new Response(null, { status: 404 });
+    });
+    expect(report).not.toHaveBeenCalled();
+    remove();
   });
 });

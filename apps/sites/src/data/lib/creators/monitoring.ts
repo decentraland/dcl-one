@@ -1,8 +1,10 @@
-// Errors are reported through the console: Sites sends every `console.error` to its client-error endpoint, so
-// what is logged is the report and goes out redacted.
+// A failure is logged, which Sites sends to its client-error endpoint, and handed to Sites' Sentry reporter, which sends
+// it only when a DSN is set. Both go out redacted.
 //
 // Convention: pass a `flow` in the context (e.g. { flow: 'publish-collection' }) so failures group by
 // user action. Never put secrets in the context; the report is redacted defensively anyway.
+import { reportCaughtError } from '@/core/lib/error-reports'
+import { redactSecrets } from '@/core/lib/error-reports/rules'
 import { errorChain } from './walletErrors'
 
 export type ErrorContext = Record<string, unknown>
@@ -48,32 +50,27 @@ export function rpcFactsFrom(value: unknown): ErrorContext {
 
 // Secret scrubbing. A wallet address is public on-chain (fine to attach); AuthChain
 // signatures, ephemeral identity keys and bearer tokens must never leave the device.
-const SIGNATURE_RE = /0x[a-fA-F0-9]{130}\b/g
-// Nothing mints JWTs here today, but a bearer token from any future API would sail through the
-// hex-shaped patterns below. Matches the trailing segments too: the payload is the readable part.
-const JWT_RE = /eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*/g
-const HEX32_RE = /0x[a-fA-F0-9]{64}\b/g
-const SECRET_RE = /[A-Za-z0-9-]*secret[A-Za-z0-9-]*/gi
 const SENSITIVE_KEY =
   /(signature|private|identity|authchain|auth_chain|ephemeral|token|secret|password|cookie|authorization)/i
 
 /** Redact secret-shaped substrings from free text (messages, exception values, urls). */
-export function redact(input: string): string {
-  return input
-    .replace(SIGNATURE_RE, '<signature>')
-    .replace(JWT_RE, '<jwt>')
-    .replace(SECRET_RE, '<secret>')
-    .replace(HEX32_RE, '<hex32>')
+export const redact = redactSecrets
+
+/** The plain values of the context, redacted, without the flow and the sensitive keys. */
+function contextFacts(context: ErrorContext): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(context)
+      .filter(
+        ([key, value]) =>
+          key !== 'flow' && value !== '' && !SENSITIVE_KEY.test(key) && ['string', 'number', 'boolean'].includes(typeof value)
+      )
+      .map(([key, value]) => [key, redact(String(value))])
+  )
 }
 
 /** The context as one short line of its plain values, without the sensitive keys. */
 function describeContext(context: ErrorContext): string {
-  const facts = Object.entries(context)
-    .filter(
-      ([key, value]) =>
-        key !== 'flow' && value !== '' && !SENSITIVE_KEY.test(key) && ['string', 'number', 'boolean'].includes(typeof value)
-    )
-    .map(([key, value]) => `${key}=${redact(String(value))}`)
+  const facts = Object.entries(contextFacts(context)).map(([key, value]) => `${key}=${value}`)
   return facts.length > 0 ? ` [${facts.join(' ')}]` : ''
 }
 
@@ -89,12 +86,23 @@ function describeValue(value: unknown): string {
   return `${typeof type === 'string' && type !== '' ? type : 'Object'}${describeContext(known)}`
 }
 
-/** Logs a failure, redacted, with the flow that produced it and the plain facts of its context. Never throws. */
+/** The error to report: viem puts the request it made in `message`, and its short message leaves that out. */
+function withoutRequest(error: unknown): unknown {
+  const short = (error as { shortMessage?: unknown } | null)?.shortMessage
+  if (!(error instanceof Error) || typeof short !== 'string' || short === '') return error
+  const copy = new Error(short)
+  copy.name = error.name
+  copy.stack = error.stack?.replace(error.message, short)
+  return copy
+}
+
+/** Logs a failure, redacted, and reports it, with the flow that produced it and the plain facts of its context. Never throws. */
 export function captureError(error: unknown, context: ErrorContext = {}): void {
   try {
     const label = typeof context.flow === 'string' ? `error in ${context.flow}` : 'error'
     // The caller's own context wins: these are a fallback read off the thrown value, never an override.
-    const facts = describeContext({ ...rpcFactsFrom(error), ...context })
+    const known = { ...rpcFactsFrom(error), ...context }
+    const facts = describeContext(known)
     const reportable = toReportable(error)
     const summary =
       reportable instanceof Error ? `${reportable.name}: ${redact(reportable.message)}` : redact(describeValue(reportable))
@@ -105,6 +113,7 @@ export function captureError(error: unknown, context: ErrorContext = {}): void {
         : ''
     // The site's reporter keeps only the first 500 characters, so the facts go before a message that can be long.
     console.error(`[creators] ${label}${facts}: ${summary}${frames ? `\n${redact(frames)}` : ''}`)
+    reportCaughtError(withoutRequest(reportable), { ...(typeof context.flow === 'string' ? { flow: context.flow } : {}), extras: contextFacts(known) })
   } catch {
     // Reporting must never throw back into the caller's catch block.
   }

@@ -4,6 +4,8 @@ import { act, render, screen } from "@testing-library/react";
 import { Suspense, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { addPageErrorSink } from "@explorer-core/lib/pageErrors";
+
 import { DialogBoundary, preloadable } from "./preloadable";
 
 function Hello({ name }: { name: string }) {
@@ -85,5 +87,28 @@ describe("preloadable", () => {
     await act(async () => screen.getByText("open").click());
     expect(await screen.findByText("hello d")).toBeTruthy();
     expect(load.mock.calls.length).toBeGreaterThan(before);
+  });
+
+  it("reports the error of a dialog it closed", async () => {
+    const win = window as unknown as Parameters<typeof addPageErrorSink>[0];
+    const report = vi.fn();
+    const remove = addPageErrorSink(win, { report });
+    const failure = new Error("dialog code did not load");
+    const Part = preloadable(async () => {
+      throw failure;
+    });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    function Page() {
+      const [open, setOpen] = useState(true);
+      return (
+        <DialogBoundary onClose={() => setOpen(false)}>
+          <Suspense fallback={null}>{open ? <Part /> : null}</Suspense>
+        </DialogBoundary>
+      );
+    }
+    render(<Page />);
+    await vi.waitFor(() => expect(report).toHaveBeenCalled());
+    expect(report.mock.calls[0]![0]).toMatchObject({ kind: "caught", error: failure, flow: "shop_dialog" });
+    remove();
   });
 });

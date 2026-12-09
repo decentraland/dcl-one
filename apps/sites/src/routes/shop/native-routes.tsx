@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import {
   Outlet,
   redirect,
@@ -15,6 +15,7 @@ import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import type { AuthIdentity } from "@web-core/auth/identity";
 
 import { legacyShopTarget } from "@/core/lib/shop/redirects";
+import { reportCaughtError } from "@/core/lib/error-reports";
 import { useAuth } from "@/data/lib/auth/context";
 import ChromeNavBridge from "@/features/components/chrome/ChromeNavBridge";
 
@@ -27,6 +28,7 @@ import { ShopProviders } from "./host";
 function Failure() {
   const error = useRouteError();
   const retry = useRevalidator();
+  useEffect(() => reportCaughtError(error), [error]);
   return (
     <section className="mk-native__status" role="alert">
       <h2>Couldn't open the Shop</h2>

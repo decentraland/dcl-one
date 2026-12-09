@@ -2,7 +2,8 @@
 // the watchdog's crash) run over a fake SDK; nothing here reaches the network.
 
 import { describe, expect, it } from 'vitest'
-import { createErrorReports, Debounce, scrubCredentials, type Crumb, type Failure, type ReportEvent, type Sdk } from '../lib/errorReports'
+import { createErrorReports } from '../lib/errorReports'
+import { Debounce, scrubCredentials, type CaughtOptions, type Crumb, type Failure, type ReportEvent, type Sdk } from '../lib/errorReportsCommon'
 
 const CONFIG = { dsn: 'https://publickey@o0.ingest.example.test/1', release: 'bevy-web-1.2.3', environment: 'dev', consent: true }
 
@@ -12,6 +13,7 @@ function fakeSdk() {
   const calls = {
     started: [] as StartOptions[],
     failures: [] as Failure[],
+    caught: [] as Array<{ error: unknown; options: CaughtOptions }>,
     crumbs: [] as Crumb[],
     tags: [] as Array<Record<string, string | undefined>>,
     sessions: 0
@@ -19,6 +21,7 @@ function fakeSdk() {
   const sdk: Sdk = {
     start: (options) => calls.started.push(options),
     failure: (failure) => calls.failures.push(failure),
+    caught: (error, options) => calls.caught.push({ error, options }),
     breadcrumb: (crumb) => calls.crumbs.push(crumb),
     setTags: (tags) => calls.tags.push(tags),
     startSession: () => calls.sessions++
@@ -101,6 +104,24 @@ describe('error reports', () => {
     reports.crash({ message: 'panicked at x: wss://h.example/r?access_token=SECRET1', source: 'panic', reports: [] })
     expect(calls.failures).toHaveLength(1)
     expect(calls.failures[0]!.value).not.toContain('SECRET1')
+  })
+
+  it('hands the SDK an uncaught error or rejection of the page only once it has started', () => {
+    const { sdk, calls } = fakeSdk()
+    const reports = createErrorReports(sdk)
+    const error = new Error('boom')
+    reports.pageError({ kind: 'onerror', error })
+    expect(calls.caught).toEqual([])
+    reports.start(CONFIG)
+    reports.pageError({ kind: 'onerror', error })
+    reports.pageError({ kind: 'unhandledrejection', error: 'refused' })
+    expect(calls.caught.map(({ options }) => [options.mechanism, options.handled, options.level])).toEqual([
+      ['onerror', false, 'error'],
+      ['onunhandledrejection', false, 'error']
+    ])
+    expect(calls.caught[0]!.error).toBe(error)
+    // a primitive is made an error that names no file of ours
+    expect(calls.caught[1]!.error).toMatchObject({ name: 'UnhandledRejection', message: 'Non-Error promise rejection captured with value: refused', stack: '' })
   })
 
   it('keeps an error before the terms as a breadcrumb and sends none', () => {

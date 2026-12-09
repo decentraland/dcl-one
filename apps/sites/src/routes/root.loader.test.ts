@@ -23,6 +23,14 @@ it("hands the page the build revision the image sets", async () => {
   expect((await load()).commitHash).toBe("abc123");
 });
 
+it("hands the page the DSN of Sites' own Sentry project the deployment sets, and none when it sets none", async () => {
+  vi.stubEnv("SITES_SENTRY_DSN", "https://publickey@o0.ingest.example.test/9");
+  expect((await load()).sentryDsn).toBe("https://publickey@o0.ingest.example.test/9");
+  vi.stubEnv("SITES_SENTRY_DSN", "");
+  vi.stubEnv("VITE_SITES_SENTRY_DSN", "");
+  expect((await load()).sentryDsn).toBe("");
+});
+
 it("hands the page no revision when the image sets none", async () => {
   vi.stubEnv("COMMIT_HASH", "");
   expect((await load()).commitHash).toBe("");

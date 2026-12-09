@@ -12,6 +12,10 @@ crate. The shell checks receipt fields before posting them with the payer's addr
 The engine reads the same contract when it accepts page receipts and prepares the anonymous
 analytics payload. Both builds consume the JSON directly. [Commerce receipt contract](features/shop/commerceWire.json)
 
+Its web error reporter's shared rules, SDK seam and the owner of the page's error handlers
+(`lib/errorReportsCommon.ts`, `errorReportsSdk.ts`, `pageErrors.ts`) also serve the Sites pages'
+reporter (`apps/sites/src/core/lib/error-reports`).
+
 It imports no React and nothing of the HUD UI (`boundary.test.ts`). It has no `package.json`:
 each host resolves its packages to its own copy. `react-web` type-checks it and runs its tests
 (`pnpm test` there); the `/play` host's `play-shared` Vitest project (`apps/bevy-explorer/src/play`) runs them again against that host. Decision: [ADR](../../docs/adr/2026-11-10-shared-explorer-hud-ui.md).

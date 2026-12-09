@@ -706,6 +706,10 @@
           "kind": "regular"
         },
         {
+          "name": "errorReportsCommon.ts",
+          "kind": "regular"
+        },
+        {
           "name": "errorReportsHost.ts",
           "kind": "regular"
         },
@@ -771,6 +775,10 @@
         },
         {
           "name": "notificationTime.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "pageErrors.ts",
           "kind": "regular"
         },
         {
@@ -908,6 +916,10 @@
           "kind": "regular"
         },
         {
+          "name": "errorReportsCommon.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "errorReportsHost.test.ts",
           "kind": "regular"
         },
@@ -1005,6 +1017,10 @@
         },
         {
           "name": "outfitRandomizer.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "pageErrors.test.ts",
           "kind": "regular"
         },
         {
@@ -13490,15 +13506,19 @@
     },
     {
       "path": "library/explorer-core/lib/errorReports.ts",
-      "sha256": "d641ee5dd15c421e98e107137a7b361ac8708556ab04cb0d657e2ded075a7240"
+      "sha256": "eaa986a1b853945d539b32c69543c30f7c2d39dc575a8555ec16fa80b4fbe8cc"
+    },
+    {
+      "path": "library/explorer-core/lib/errorReportsCommon.ts",
+      "sha256": "a1314c278fd002831c85038b97d30903376b139fbcdcc3793011d07494fbfe6d"
     },
     {
       "path": "library/explorer-core/lib/errorReportsHost.ts",
-      "sha256": "275dce4e39bd74098afb8ec6dd79bfb830284e34b812761a4521377f6dcd33b4"
+      "sha256": "a5f0b67b0cb26d7640e7e3e738f8f9a46d2e9c3c5f37105127544fe133cd7a01"
     },
     {
       "path": "library/explorer-core/lib/errorReportsSdk.ts",
-      "sha256": "16a6f7122af495e8775cd3b48f8d52cf09704911a71cbb0dfcc5966fdd776c50"
+      "sha256": "60b253b3dd825ca8dd4b75f982646ac6ef9f52cac5afe376671831324084e909"
     },
     {
       "path": "library/explorer-core/lib/gateway.ts",
@@ -13559,6 +13579,10 @@
     {
       "path": "library/explorer-core/lib/notificationTime.ts",
       "sha256": "4abed276f6f446c03b3c0a224e4165db9b54333d1d533df5668fcaf644d0e181"
+    },
+    {
+      "path": "library/explorer-core/lib/pageErrors.ts",
+      "sha256": "120fac06f027f9fb4ce36171fadeb213b37f4bacbbb53ce8bb4fa979a7996e0a"
     },
     {
       "path": "library/explorer-core/lib/prefs.ts",
@@ -13682,15 +13706,19 @@
     },
     {
       "path": "library/explorer-core/test/errorReports.test.ts",
-      "sha256": "e61eab2d0e3dcf7641c76805d04419bd81c45d64b80402d099970968da82a798"
+      "sha256": "131eac3653977135759c62ce80032b27aaffe9f33765c4167c3a28c17d7b9f83"
+    },
+    {
+      "path": "library/explorer-core/test/errorReportsCommon.test.ts",
+      "sha256": "181b27d952d8471fbc9394c374727076aec4e33804506283ff32293b6286c183"
     },
     {
       "path": "library/explorer-core/test/errorReportsHost.test.ts",
-      "sha256": "95221598d3b2c2ca53e944808575a0f0b6cf4485ff4806f04d17502506396663"
+      "sha256": "7ab19512984a1b32d9a94756edecb6caebcc9a803d410b2fc8e135ce7709e413"
     },
     {
       "path": "library/explorer-core/test/errorReportsSdk.test.ts",
-      "sha256": "2a07e3c513948ba872563f08151f28b2f49415f975bbc212013a696f7008d20c"
+      "sha256": "3d632cdce476395fc1f0190aab4730918a2486e9bbf84244d4bda588c3a4da75"
     },
     {
       "path": "library/explorer-core/test/featureFlags.test.ts",
@@ -13783,6 +13811,10 @@
     {
       "path": "library/explorer-core/test/outfitRandomizer.test.ts",
       "sha256": "d4a4fbc455fd1dab910f4b6181ec31c59582696ad704ce88a00d2fe6baf04b5d"
+    },
+    {
+      "path": "library/explorer-core/test/pageErrors.test.ts",
+      "sha256": "23b38f1aca936a4496ae56cc48cf7c362a8038df586d87287dc7e81031979452"
     },
     {
       "path": "library/explorer-core/test/paging.test.ts",
@@ -22617,6 +22649,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/lib/errorReports.ts",
+      "to": "library/explorer-core/lib/errorReportsCommon.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/errorReports.ts",
+      "to": "library/explorer-core/lib/errorReportsCommon.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/errorReports.ts",
+      "to": "library/explorer-core/lib/errorReportsCommon.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/lib/errorReportsHost.ts",
       "to": "library/explorer-core/lib/errorReports.ts",
       "kind": "native:runtime"
@@ -22645,6 +22692,21 @@
       "from": "library/explorer-core/lib/errorReportsHost.ts",
       "to": "library/explorer-core/lib/errorReportsSdk.ts",
       "kind": "test:dynamic"
+    },
+    {
+      "from": "library/explorer-core/lib/errorReportsHost.ts",
+      "to": "library/explorer-core/lib/pageErrors.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/errorReportsHost.ts",
+      "to": "library/explorer-core/lib/pageErrors.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/errorReportsHost.ts",
+      "to": "library/explorer-core/lib/pageErrors.ts",
+      "kind": "test:runtime"
     },
     {
       "from": "library/explorer-core/lib/gpu.test.ts",
@@ -23322,19 +23384,64 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/explorer-core/test/errorReportsHost.test.ts",
-      "to": "library/explorer-core/lib/errorReportsHost.ts",
+      "from": "library/explorer-core/test/errorReports.test.ts",
+      "to": "library/explorer-core/lib/errorReportsCommon.ts",
       "kind": "native:runtime"
     },
     {
-      "from": "library/explorer-core/test/errorReportsHost.test.ts",
-      "to": "library/explorer-core/lib/errorReportsHost.ts",
+      "from": "library/explorer-core/test/errorReports.test.ts",
+      "to": "library/explorer-core/lib/errorReportsCommon.ts",
       "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReports.test.ts",
+      "to": "library/explorer-core/lib/errorReportsCommon.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsCommon.test.ts",
+      "to": "library/explorer-core/lib/errorReportsCommon.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsCommon.test.ts",
+      "to": "library/explorer-core/lib/errorReportsCommon.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsCommon.test.ts",
+      "to": "library/explorer-core/lib/errorReportsCommon.ts",
+      "kind": "test:runtime"
     },
     {
       "from": "library/explorer-core/test/errorReportsHost.test.ts",
       "to": "library/explorer-core/lib/errorReportsHost.ts",
-      "kind": "test:runtime"
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsHost.test.ts",
+      "to": "library/explorer-core/lib/errorReportsHost.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsHost.test.ts",
+      "to": "library/explorer-core/lib/errorReportsHost.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsHost.test.ts",
+      "to": "library/explorer-core/lib/pageErrors.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsHost.test.ts",
+      "to": "library/explorer-core/lib/pageErrors.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsHost.test.ts",
+      "to": "library/explorer-core/lib/pageErrors.ts",
+      "kind": "test:dynamic"
     },
     {
       "from": "library/explorer-core/test/errorReportsSdk.test.ts",
@@ -24114,6 +24221,21 @@
     {
       "from": "library/explorer-core/test/outfitRandomizer.test.ts",
       "to": "library/explorer-core/engine/outfitRandomizer.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/pageErrors.test.ts",
+      "to": "library/explorer-core/lib/pageErrors.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/pageErrors.test.ts",
+      "to": "library/explorer-core/lib/pageErrors.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/pageErrors.test.ts",
+      "to": "library/explorer-core/lib/pageErrors.ts",
       "kind": "test:runtime"
     },
     {
@@ -82798,6 +82920,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/errorReportsCommon.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/errorReportsHost.ts",
       "kind": "type"
     },
@@ -82879,6 +83006,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/notificationTime.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/pageErrors.ts",
       "kind": "type"
     },
     {
@@ -83038,6 +83170,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/errorReportsCommon.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/errorReportsHost.test.ts",
       "kind": "type"
     },
@@ -83159,6 +83296,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/outfitRandomizer.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/pageErrors.test.ts",
       "kind": "type"
     },
     {

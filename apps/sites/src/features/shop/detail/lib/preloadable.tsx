@@ -1,5 +1,7 @@
 import { Component, lazy, useState, type ComponentType, type ReactNode } from "react";
 
+import { reportCaughtError } from "@/core/lib/error-reports";
+
 export type Preloadable<P extends object> = ComponentType<P> & { preload(): Promise<unknown> };
 
 /**
@@ -45,6 +47,7 @@ export class DialogBoundary extends Component<{ onClose: () => void; children: R
   }
   override componentDidCatch(error: Error) {
     console.error("[shop] a dialog failed", error);
+    reportCaughtError(error, { flow: "shop_dialog" });
     this.props.onClose();
     this.setState({ failed: false });
   }
