@@ -1129,8 +1129,16 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
 
     // ?worldpw=1 → fire a sample world password prompt so the dialog is exercisable in the mock; a
     // wrong answer (anything but "open-sesame") re-asks with the reason, as the engine does.
-    if (new URLSearchParams(location.search).get('worldpw') === '1') {
-      setTimeout(() => reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth' }), 3000)
+    // ?worldpw=link → the prompt of a world entered from a link; ?worldpw=denied → that world's
+    // refusal for a missing invitation.
+    const worldPw = new URLSearchParams(location.search).get('worldpw')
+    if (worldPw === '1' || worldPw === 'link') {
+      setTimeout(() => reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth', link: worldPw === 'link' }), 3000)
+    } else if (worldPw === 'denied') {
+      setTimeout(
+        () => reply({ kind: 'worldAccessDenied', world: 'secret-garden.dcl.eth', reason: "you are not on this world's access list", inviteOnly: true, link: true }),
+        3000
+      )
     }
     // ?mockshop=names (or =overview) → a scene asks to open the Shop on that section, as openExplorerUi
     // with EU_SHOP_NAMES or EU_SHOP does: the Shop opens on it where the host has the in-world Shop.
@@ -1574,7 +1582,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'worldPasswordResolve') {
       if (msg.password != null && msg.password !== 'open-sesame') {
-        reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth', error: 'Incorrect password' })
+        const link = new URLSearchParams(location.search).get('worldpw') === 'link'
+        reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth', error: 'Incorrect password', link })
       }
       return
     }

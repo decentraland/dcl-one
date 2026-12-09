@@ -1,11 +1,13 @@
 // World password prompt — a password-protected world the player is travelling to. The engine
 // holds the travel until this is answered (ipfs::world_access): the password goes back as a
 // worldPasswordResolve, and a refused one comes back as a fresh prompt with the reason. Same
-// violet card as the scene permission prompt.
+// violet card as the scene permission prompt. A link's world has nowhere to go back to: its
+// prompt, and its refusal (WorldDeniedDialog), block until the player enters or jumps elsewhere.
 
 import { useState } from 'react'
 import { TextInput, openPopup } from '../../design'
-import type { WorldPasswordRequestMessage } from '@explorer-core/engine/protocol'
+import type { WorldAccessDeniedMessage, WorldPasswordRequestMessage } from '@explorer-core/engine/protocol'
+import { LINK_JUMP_LABEL, type LinkJump } from './linkJumps'
 import styles from './WorldPasswordDialog.module.css'
 import { Button } from '@dcl/one-ui'
 
@@ -18,17 +20,38 @@ function LockIcon(): React.JSX.Element {
   )
 }
 
+function JumpButton({ jump, onJump, busy }: { jump: LinkJump; onJump: (to: LinkJump) => void; busy: boolean }): React.JSX.Element {
+  return (
+    <Button appearance="hud" variant="ghost" type="button" className={styles.cancel} disabled={busy} onClick={() => onJump(jump)}>
+      {LINK_JUMP_LABEL[jump]}
+    </Button>
+  )
+}
+
 export function WorldPasswordDialog({
   request,
-  onResolve
+  onResolve,
+  jumps = [],
+  onJump
 }: {
   request: WorldPasswordRequestMessage
   onResolve: (password: string | null) => void
+  /** A link's prompt: these replace Cancel, in order (the first beside Enter, the rest below). */
+  jumps?: LinkJump[]
+  onJump?: (to: LinkJump) => void
 }): React.JSX.Element {
   const [password, setPassword] = useState('')
+  // a jump is under way: the engine withdraws this prompt once the travel supersedes it
+  const [jumping, setJumping] = useState(false)
+  const link = request.link === true
   const submit = (): void => {
-    if (password.length > 0) onResolve(password)
+    if (password.length > 0 && !jumping) onResolve(password)
   }
+  const jump = (to: LinkJump): void => {
+    setJumping(true)
+    onJump?.(to)
+  }
+  const [first, ...rest] = link ? jumps : []
 
   // Just the card — the popup layer draws the scrim, and dismissing it (Escape / scrim-click) gives
   // up via openWorldPasswordDialog's onClose. stopPropagation keeps a click on the card from dismissing.
@@ -63,29 +86,77 @@ export function WorldPasswordDialog({
         onChange={setPassword}
       />
       {request.error ? (
-        <div className={styles.error} role="alert">
+        // keyed by the reason, so each refusal animates in afresh
+        <div key={request.error} className={styles.error} role="alert">
           {request.error}
         </div>
       ) : null}
       <div className={styles.actions}>
-        <Button appearance="hud" variant="ghost" type="button" className={styles.cancel} onClick={() => onResolve(null)}>
-          Cancel
-        </Button>
-        <Button appearance="hud" variant="primary" type="submit" disabled={password.length === 0}>
+        {link ? (
+          first != null && <JumpButton jump={first} onJump={jump} busy={jumping} />
+        ) : (
+          <Button appearance="hud" variant="ghost" type="button" className={styles.cancel} onClick={() => onResolve(null)}>
+            Cancel
+          </Button>
+        )}
+        <Button appearance="hud" variant="primary" type="submit" disabled={password.length === 0 || jumping}>
           Enter
         </Button>
       </div>
+      {rest.length > 0 ? (
+        <div className={styles.more}>
+          {rest.map((other) => (
+            <JumpButton key={other} jump={other} onJump={jump} busy={jumping} />
+          ))}
+        </div>
+      ) : null}
     </form>
   )
 }
 
+/** A link's world refused the player: one way out, the first jump. */
+export function WorldDeniedDialog({ denial, jump, onJump }: { denial: WorldAccessDeniedMessage; jump: LinkJump; onJump: (to: LinkJump) => void }): React.JSX.Element {
+  const [jumping, setJumping] = useState(false)
+  return (
+    <div className={styles.modal} role="alertdialog" aria-modal="true" aria-label="World access denied" onClick={(e) => e.stopPropagation()}>
+      <span className={styles.icon}>
+        <LockIcon />
+      </span>
+      <div className={styles.prompt}>
+        <span className={styles.world}>{denial.world}</span> {denial.inviteOnly ? 'is invite only' : "couldn't be entered"}
+      </div>
+      <div className={styles.hint}>{denial.inviteOnly ? 'You need an invitation to join this world' : denial.reason}</div>
+      <div className={styles.actions}>
+        <Button
+          appearance="hud"
+          variant="primary"
+          type="button"
+          autoFocus
+          disabled={jumping}
+          onClick={() => {
+            setJumping(true)
+            onJump(jump)
+          }}
+        >
+          {LINK_JUMP_LABEL[jump]}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/** A link's dialog cannot be dismissed: the player enters or jumps elsewhere. */
+const BLOCKING = { backdropClickCloses: false, confirmClose: () => false }
+
 /** Open a world password prompt as a popup; returns the close handle. Escape / scrim-click give up
- *  (the travel is refused). Resolves at most once, and not at all when closed through the handle:
- *  the owner closing it (a newer prompt replacing this one, or the engine withdrawing it) is not an
- *  answer. */
+ *  (the travel is refused), except on a link's prompt, which blocks. Resolves at most once, and not
+ *  at all when closed through the handle: the owner closing it (a newer prompt replacing this one,
+ *  or the engine withdrawing it) is not an answer. */
 export function openWorldPasswordDialog(
   request: WorldPasswordRequestMessage,
-  resolve: (password: string | null) => void
+  resolve: (password: string | null) => void,
+  jumps: LinkJump[] = [],
+  onJump?: (to: LinkJump) => void
 ): () => void {
   let settled = false
   const done = (password: string | null): void => {
@@ -97,16 +168,26 @@ export function openWorldPasswordDialog(
     (close) => (
       <WorldPasswordDialog
         request={request}
+        jumps={jumps}
+        onJump={onJump}
         onResolve={(password) => {
           done(password)
           close()
         }}
       />
     ),
-    { onClose: () => done(null) }
+    request.link === true ? BLOCKING : { onClose: () => done(null) }
   )
   return () => {
     settled = true
     close()
   }
+}
+
+/** Open a link's refusal as a blocking popup; returns the close handle. Nothing opens without a
+ *  jump to offer. */
+export function openWorldDeniedDialog(denial: WorldAccessDeniedMessage, jumps: LinkJump[], onJump: (to: LinkJump) => void): () => void {
+  const [jump] = jumps
+  if (jump == null) return () => {}
+  return openPopup(() => <WorldDeniedDialog denial={denial} jump={jump} onJump={onJump} />, BLOCKING)
 }

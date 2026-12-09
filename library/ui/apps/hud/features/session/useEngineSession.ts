@@ -68,6 +68,8 @@ import { hudActsOn, type EditorHudMode } from '@explorer-core/features/editorHos
 import { streamHere } from '../voiceChat/streamHere'
 import { receiveMapReply, setMapTransport } from '@explorer-core/features/map/mapApi'
 import { setNativeQuit } from '../gate/exitApplication'
+import { returnToLobby } from '../gate/returnToLobby'
+import type { LinkJump } from '../worldAccess/linkJumps'
 import { nearbyPlayers, travelCount } from '@explorer-core/features/map/mapPeople'
 import { mapPins } from '@explorer-core/features/map/mapPins'
 import { eventAnalytics } from '../events/eventFormat'
@@ -131,6 +133,7 @@ import type {
   PermissionRuleValue,
   PermissionUsedMessage,
   WorldPasswordRequestMessage,
+  WorldAccessDeniedMessage,
   ShopRequestMessage,
   ProximityTip,
   Profile,
@@ -840,10 +843,16 @@ export interface PermissionsState {
 }
 
 export interface WorldPasswordState {
-  /** The engine's open password prompt for the world being travelled to, if any. */
+  /** The engine's open password prompt for the world being travelled to, if any. `link` is set
+   *  for a link's world, which has nowhere to go back to. */
   pending: WorldPasswordRequestMessage | null
   /** Answer the prompt: the password, or null to give up (the travel is refused). */
   resolve: (password: string | null) => void
+  /** A link's world refused the player, who has nowhere to stay: somewhere else is offered. */
+  denied: WorldAccessDeniedMessage | null
+  /** Leave a link's world for another destination. The prompt or refusal stays until the travel
+   *  lands (or the engine withdraws the prompt it supersedes). */
+  jump: (to: LinkJump) => void
 }
 
 /** What a host gives the session that its `@hud-host` module cannot (it would load HUD code with it). */
@@ -1930,6 +1939,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // dismissed prompt asks again; an "Always …" answer is the engine's stored rule from here on).
   const answeredPermissions = useRef(new Map<string, boolean | null>())
   const [worldPassword, setWorldPassword] = useState<WorldPasswordRequestMessage | null>(null)
+  const [worldDenied, setWorldDenied] = useState<WorldAccessDeniedMessage | null>(null)
+  // The link's travel the HUD sent after the terms (releaseLink) has not landed: its world's
+  // prompt and refusal are a link's, as the engine marks those of a link it enters itself.
+  const linkPending = useRef(false)
+  const worldDeniedRef = useRef<WorldAccessDeniedMessage | null>(null)
   const [portables, setPortables] = useState<PortableInfo[]>([])
   // Each portable's last reported state, for the change toasts (null: no list yet). Toasts start
   // once the player is in world from a known baseline: the list the player arrived with, or the
@@ -2829,11 +2843,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (msg.ok) {
             travelCount.traveled()
             setArrivedRealm(msg.realm)
+            linkPending.current = false
+            worldDeniedRef.current = null
+            setWorldDenied(null)
           }
           if (msg.travelId !== travelSeq.current) break
           setTravellingTo(null)
           if (!msg.ok) {
             if (banned) setBanRefusedTravel(true)
+            // a link's refusal is the denial dialog, which offers somewhere else to go: offered
+            // afresh when a jump from it fails
+            else if (worldDeniedRef.current != null) setWorldDenied({ ...worldDeniedRef.current })
             else if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
           }
           if (lobbyRef.current) {
@@ -3064,7 +3084,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'worldPasswordRequest':
-          setWorldPassword(msg)
+          worldDeniedRef.current = null
+          setWorldDenied(null)
+          setWorldPassword(linkPending.current ? { ...msg, link: true } : msg)
+          break
+        case 'worldAccessDenied':
+          // elsewhere the player stays where they were, and the travel's own error says why
+          if (!msg.link && !linkPending.current) break
+          setWorldPassword(null)
+          setTravelError(null)
+          worldDeniedRef.current = { ...msg, link: true }
+          setWorldDenied(worldDeniedRef.current)
           break
         case 'worldPasswordWithdrawn':
           setWorldPassword(null)
@@ -4154,6 +4184,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return null
     })
   }, [])
+  const jumpFromLink = useCallback(
+    (to: LinkJump) => {
+      if (to === 'lobby') returnToLobby()
+      else travel({ kind: 'teleport', realm: DEFAULT_REALM, x: 0, y: 0 })
+    },
+    [travel]
+  )
   // Runs the login captured at Jump In, once the engine is up.
   const runPendingLogin = useCallback((driver: NonNullable<typeof driverRef.current>): void => {
     const login = pendingLogin.current
@@ -4345,7 +4382,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const dest = heldDest.current
     heldDest.current = undefined
     welcomeLink.current = null
-    if (dest !== undefined && !lobbyRef.current) travelFromLobby(dest)
+    if (dest !== undefined && !lobbyRef.current) {
+      linkPending.current = dest?.kind === 'world'
+      travelFromLobby(dest)
+    }
   }, [travelFromLobby])
   const releaseLinkRef = useRef(releaseLink)
   releaseLinkRef.current = releaseLink
@@ -6154,7 +6194,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       resetDefaults: resetPermissions,
       resolve: resolvePermission
     },
-    worldPassword: { pending: worldPassword, resolve: resolveWorldPassword },
+    worldPassword: { pending: worldPassword, resolve: resolveWorldPassword, denied: worldDenied, jump: jumpFromLink },
     portables: { list: portables, stop: stopPortable, restart: restartSmartWearable },
     editor: { mode: editorMode, setMode: setEditorMode },
     mic: { enabled: mic.enabled, available: mic.available, sceneBlocked: mic.sceneBlocked, refusals: mic.refusals, keyHeld: mic.keyHeld, toggle: toggleMic },
