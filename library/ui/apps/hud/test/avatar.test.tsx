@@ -52,7 +52,7 @@ describe('Avatar', () => {
     expect(imgs()).toHaveLength(2)
   })
 
-  it("probes as unity-explorer does: after 10, 20 and 40 seconds, then every minute", () => {
+  it('probes after 10, 20 and 40 seconds, then every minute, ten times', () => {
     render(<Avatar src="https://faces/l.png" name="robtfm" />)
     fireEvent.error(imgs()[0])
     for (const wait of [10_000, 20_000, 40_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000]) {

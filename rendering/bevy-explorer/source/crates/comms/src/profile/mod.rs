@@ -137,16 +137,21 @@ const PROFILE_REQUEST_BATCH: usize = 100;
 const PROFILE_EVICT_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 /// How many times the image of a face that failed to load is asked for again. A profile's face
 /// url is served as soon as the profile is deployed, and its image once the server has drawn
-/// it, which takes from seconds to minutes with the drawing queue. unity-explorer's schedule
-/// (`ProfileRepositoryWrapper.RETRY_POLICY`): ten retries, the wait doubling to a minute at
-/// most ([`face_retry_wait`]), about 8 minutes in all.
+/// it, which takes from seconds to minutes with the drawing queue: ten asks, the wait doubling
+/// to a minute at most ([`face_retry_wait`]), cover about 8 minutes. Each ask is a reader's
+/// [`ProfileManager::get_image`], which keeps the entry from eviction, as no wait comes near
+/// [`PROFILE_EVICT_AFTER`]; a face no reader asks for again is evicted with its retries.
 const FACE_RETRIES: u8 = 10;
-/// The wait before the first of them. unity-explorer waits 10 seconds; this one has to be longer
-/// than the time for which the downloader answers a url that failed from memory (`RETRY_AFTER`
-/// in `ipfs`'s `failed_remotes`, 10 seconds), so that each ask is a request.
+/// The wait before the first of them. It has to be longer than the time for which the
+/// downloader answers a url that failed from memory (`RETRY_AFTER` in `ipfs`'s
+/// `failed_remotes`, 10 seconds), so that each ask is a request.
 const FACE_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 /// The longest wait between two of them.
 const FACE_RETRY_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+const _: () = assert!(
+    FACE_RETRY_WAIT_MAX.as_secs() < PROFILE_EVICT_AFTER.as_secs(),
+    "a face waiting for its next ask must not be evicted before the reader asks"
+);
 
 /// The wait before the ask that follows `retries` asks: [`FACE_RETRY_WAIT`], twice the one before
 /// after that, at most [`FACE_RETRY_WAIT_MAX`] (12, 24 and 48 seconds, then a minute).
@@ -3715,13 +3720,16 @@ mod tests {
         profile
     }
 
-    /// unity-explorer's schedule, with a first wait past the downloader's memory of a failure
+    /// The waits between the asks for a face whose image failed, in seconds: the first past the
+    /// downloader's memory of a failure, then doubling to a minute.
+    const FACE_WAITS_SECS: [u64; 10] = [12, 24, 48, 60, 60, 60, 60, 60, 60, 60];
+
     #[test]
     fn a_failed_face_is_asked_for_again_for_about_eight_minutes() {
         let waits: Vec<u64> = (0..FACE_RETRIES)
             .map(|retry| face_retry_wait(retry).as_secs())
             .collect();
-        assert_eq!(waits, [12, 24, 48, 60, 60, 60, 60, 60, 60, 60]);
+        assert_eq!(waits, FACE_WAITS_SECS);
         assert_eq!(waits.iter().sum::<u64>(), 504);
     }
 
@@ -3752,7 +3760,7 @@ mod tests {
 
             // each wait is twice the one before, a minute at most; until it ends the pass leaves
             // the entry alone
-            let wait = face_retry_wait(retry);
+            let wait = std::time::Duration::from_secs(FACE_WAITS_SECS[usize::from(retry)]);
             cache.sweep(now + wait - std::time::Duration::from_millis(1), Some(own));
             assert_eq!(cache.entries[&own].face_url(), Some(""));
             assert_eq!(cache.revision, revision);
