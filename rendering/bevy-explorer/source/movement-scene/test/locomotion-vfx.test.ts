@@ -863,6 +863,75 @@ test("a step the sounds hear is not the other foot's step taken ahead, however n
   assert.deepEqual(steps.update(soundTick(time, jog, jog, at % length), heard, heardTime), [heard], 'the right foot puffs with its sound')
 })
 
+// The walk changes to the jog seeked part way, and the engine's report names the walk for two more ticks: those ticks
+// keep the seek, so the jog's left foot is taken STEP_LEAD ticks before the clip reaches its mark, not the whole seek
+// sooner.
+test('a seeked clip the report names late counts its marks from its seek', () => {
+  const steps = new StepsAhead()
+  const { walk, jog } = LOCOMOTION
+  // s into the walk at the switch, s into the jog it seeks to, and the ticks the report names the walk after the switch
+  const walked = 0.2
+  const seek = 0.25
+  const LAG = 2
+  const leftMark = STEP_MARKS[jog][1]
+  assert.ok(seek > STEP_MARKS[jog][0] && seek < leftMark)
+  steps.update(soundTick(0, walk, walk, walked), undefined)
+  assert.deepEqual(steps.update(soundTick(DT, jog, walk, walked + DT, seek), undefined), [], 'the switch tick')
+  for (let i = 2; i < 2 + LAG; i++) {
+    assert.deepEqual(steps.update(soundTick(i * DT, jog, walk, walked + i * DT), undefined), [], `lag tick ${i - 1}`)
+  }
+  let at = seek
+  for (let i = 2 + LAG; at < leftMark; i++) {
+    at += DT
+    const taken = steps.update(soundTick(i * DT, jog, jog, at), undefined)
+    if (taken.length === 0) continue
+    assert.deepEqual(taken, [step(jog, 'left')], `taken ${at.toFixed(3)} s into the jog`)
+    assert.ok(leftMark - at <= STEP_LEAD * DT + 1e-9, `taken ${(leftMark - at).toFixed(3)} s before its mark`)
+    return
+  }
+  assert.fail('the left foot is never taken')
+})
+
+// The jog is tracked at 100 Hz to past half its clip, short of where its left foot is taken, then left for an idle and
+// resumed with no start while the engine still reports the idle. The resumed jog counts its marks from its start: its
+// first report takes no left foot across the loop from where the old run was left, and its right foot is taken first.
+test('the steps taken ahead of a gait clip resumed after a pose without marks count from its start', () => {
+  const steps = new StepsAhead()
+  const { idle, jog } = LOCOMOTION
+  const length = CHARACTER_ANIMATOR.clips[jog].length
+  const [rightMark, leftMark] = STEP_MARKS[jog]
+  const FRAME = 0.01
+  const left = 36 * FRAME
+  assert.ok(left > length / 2 + FRAME && left + STEP_LEAD * FRAME < leftMark)
+  const idlePose: SoundTick['pose'] = { state: 'Idle', scene: 'clip', speed: 1, loop: true, blend: 0, entered: false }
+  let time = 0
+  steps.update(soundTick(time, jog, idle, 0, 0), undefined)
+  const tracked: Footstep[] = []
+  for (let k = 1; k * FRAME <= left + 1e-9; k++) {
+    time += FRAME
+    tracked.push(...steps.update(soundTick(time, jog, jog, k * FRAME), undefined))
+  }
+  assert.deepEqual(tracked, [step(jog, 'right')], 'the old run takes its right foot, not its left')
+  for (let k = 1; k <= 30; k++) {
+    time += FRAME
+    const idling = { ...soundTick(time, jog, idle, k * FRAME), pose: idlePose }
+    assert.deepEqual(steps.update(idling, undefined), [], 'the idle')
+  }
+  time += FRAME
+  const resumed = soundTick(time, jog, idle, 31 * FRAME)
+  assert.deepEqual(steps.update(resumed, undefined), [], 'the jog resumed, reported late')
+  for (let k = 1; k * FRAME < rightMark; k++) {
+    time += FRAME
+    const taken = steps.update(soundTick(time, jog, jog, k * FRAME), undefined)
+    if (taken.length === 0) continue
+    assert.deepEqual(taken, [step(jog, 'right')], `taken ${(k * FRAME).toFixed(3)} s into the resumed jog`)
+    const ahead = rightMark - k * FRAME
+    assert.ok(ahead <= STEP_LEAD * FRAME + 1e-9, `taken ${ahead.toFixed(3)} s before its mark`)
+    return
+  }
+  assert.fail('the right foot is never taken')
+})
+
 // A run at 60 Hz, then a report a MAX_TICK_TIME frame on: the clip passed the right foot's mark, which the sounds hear,
 // and reaches the left foot's within the lead. Both puff on that tick, and neither again.
 test('a tick whose report reaches past two marks takes both, and takes neither again', () => {

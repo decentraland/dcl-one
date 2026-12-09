@@ -466,12 +466,18 @@ export class StepsAhead {
 
   private ahead(t: SoundTick): Taken[] {
     const marks = t.pose.scene === 'locomotion' ? STEP_MARKS[t.locomotion.src] : undefined;
-    if (marks === undefined) return [];
-    const { locomotion: { src }, start = 0, played } = t;
+    if (marks === undefined) {
+      // a pose without marks ends the clip's run: a clip resumed after it counts from its start, not where it was left
+      this.src = undefined;
+      return [];
+    }
+    const { locomotion: { src }, start, played } = t;
     if (played === undefined || played.src !== src || this.src !== src) {
-      // a clip starts: its marks count from where it starts
+      // a clip starts: its marks count from where it starts. Until the engine reports it, the ticks that publish no
+      // start keep the start it was published at.
+      const lagging = this.src === src;
       this.src = src;
-      this.last = played?.src === src ? played.playbackTime : start;
+      this.last = played?.src === src ? played.playbackTime : (start ?? (lagging ? this.last : 0));
       this.taken = 0;
       return [];
     }
