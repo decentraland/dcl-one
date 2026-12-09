@@ -254,7 +254,7 @@ describe('SegmentedSwitch indicator', () => {
 
   describe('the stylesheet', () => {
     it('should register the index so the pill slides, and transition only the index', () => {
-      expect(css).toMatch(/@property --ss-index \{\s*syntax: '<number>';/)
+      expect(css).toMatch(/@property --ss-index \{\s*syntax: '<number>';\s*inherits: false;\s*initial-value: 0;/)
       expect(blockOf('  .indicator')).toContain('transition: --ss-index 200ms ease-out')
       expect(blockOf('  .indicator')).toContain('inset-inline-start: calc(var(--ss-pad) + var(--ss-index) *')
       expect(blockOf('  .option')).toContain('transition: color 200ms ease-out')
@@ -272,6 +272,11 @@ describe('SegmentedSwitch indicator', () => {
     it('should turn every transition off when the user prefers reduced motion', () => {
       const reduced = mediaOf('prefers-reduced-motion: reduce')
       expect(reduced).toContain('.indicator,\n    .option {\n      transition: none;')
+    })
+
+    it('should move the pill at once in forced colors, where the selected label switches to HighlightText at once', () => {
+      const forced = mediaOf('forced-colors: active')
+      expect(forced).toMatch(/\.indicator \{[^}]*background: Highlight;[^}]*transition: none;/)
     })
   })
 })

@@ -185,9 +185,11 @@
   }
 
   @media (forced-colors: active) {
+    /* HighlightText switches with the selection, so the Highlight pill moves at once to stay under it. */
     .indicator {
       forced-color-adjust: none;
       background: Highlight;
+      transition: none;
     }
 
     .option[aria-checked='true'] {
