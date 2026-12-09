@@ -68,14 +68,15 @@ const FieldMode: React.FC<
   onStartImport,
   isImportModalOpen,
 }) => {
-  // The error of the last refused drop, cleared once the field takes a value.
+  // The error of the last refused drop. It lasts until the field moves on: a new value, a new
+  // error from the parent, or another drag over the field.
   const [invalidDrop, setInvalidDrop] = useState<string | null>(null);
   const [isUrlModalOpen, setIsUrlModalOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setInvalidDrop(null);
-  }, [value]);
+  }, [value, error]);
 
   useEffect(() => {
     if (openFileExplorerOnMount && !isImportModalOpen) {
@@ -108,6 +109,8 @@ const FieldMode: React.FC<
         ...(allowCatalogDrop ? [DropTypesEnum.LocalAsset] : []),
         ...(showFileExplorer && !disabled ? [NativeTypes.FILE] : []),
       ],
+      // Runs before the drop too, so a refused drop's message replaces this one.
+      hover: () => setInvalidDrop(null),
       drop: (item: LocalAssetDrop | NativeFileDrop, monitor) => {
         if (disabled || monitor.didDrop()) return;
 
