@@ -48,6 +48,9 @@ struct Source {
     /// Listed rooms whose node died, read through psrpc: a roster read answers 503 until
     /// `CreateRoom` names the room.
     refusing: Mutex<Vec<String>>,
+    /// Rooms whose `CreateRoom` fails, and rooms it answers with a new SID.
+    create_fails: Mutex<Vec<String>>,
+    create_renews: Mutex<Vec<String>>,
     /// A status every roster read answers with.
     roster_error: Mutex<Option<axum::http::StatusCode>>,
     created: Mutex<Vec<String>>,
@@ -67,6 +70,12 @@ async fn fixture() -> (Arc<CommsState>, Arc<Source>, tokio::task::JoinHandle<()>
             if source.fail.load(Ordering::SeqCst) { return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(); }
             if uri.path().ends_with("CreateRoom") {
                 let name = body["name"].as_str().unwrap().to_owned();
+                if source.create_fails.lock().contains(&name) {
+                    return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                if source.create_renews.lock().contains(&name) {
+                    return Json(json!({"name":name,"sid":"RM_renewed"})).into_response();
+                }
                 source.created.lock().push(name.clone());
                 source.orphans.lock().retain(|orphan| *orphan != name);
                 source.refusing.lock().retain(|orphan| *orphan != name);
@@ -1281,6 +1290,51 @@ async fn other_roster_errors_fail_the_pass_without_rehoming() {
     assert!(source.created.lock().is_empty());
     jobs.shutdown(Duration::from_secs(1)).await;
     server.abort();
+}
+
+#[test]
+fn rehoming_counts_each_rooms_result() {
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let metrics = recorder.handle();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    dcl_metrics::with_local_recorder(&recorder, || {
+        runtime.block_on(async {
+            let (state, source, server) = fixture().await;
+            for (room, sid) in [
+                ("world-bar.dcl.eth", "RM_2"),
+                ("scene:main:EmptyScene", "RM_3"),
+            ] {
+                source.rooms.lock().push((room.into(), sid.into(), vec![]));
+            }
+            *source.create_renews.lock() = vec!["world-bar.dcl.eth".into()];
+            *source.create_fails.lock() = vec!["scene:main:EmptyScene".into()];
+            let room = |name: &str, sid: &str| crate::shared::livekit::OccupancyRoom {
+                name: name.into(),
+                sid: sid.into(),
+            };
+            state
+                .rehome_rooms(vec![
+                    room("world-foo.dcl.eth", "RM_1"),
+                    room("world-bar.dcl.eth", "RM_2"),
+                    room("scene:main:EmptyScene", "RM_3"),
+                    room("scene:main:GenesisScene", "RM_gone"),
+                ])
+                .await;
+            server.abort();
+        })
+    });
+    let rendered = metrics.render();
+    for result in ["ok", "sid_changed", "failed", "not_listed"] {
+        assert!(
+            rendered.contains(&format!(
+                "comms_presence_rehomed_rooms_total{{result=\"{result}\"}} 1"
+            )),
+            "{result}: {rendered}"
+        );
+    }
 }
 
 #[tokio::test]

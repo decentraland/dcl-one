@@ -940,11 +940,12 @@ impl CommsState {
     /// `CreateRoom` keeps a live room's SID, metadata and timeouts.
     pub(crate) async fn rehome_rooms(&self, rooms: Vec<livekit::OccupancyRoom>) {
         use futures::StreamExt;
-        let count = |result: &'static str| {
+        let count_many = |result: &'static str, rooms: usize| {
             crate::metrics::declarations::PRESENCE_REHOMED_ROOMS
                 .handle([result])
-                .increment(1);
+                .increment(rooms as u64);
         };
+        let count = |result| count_many(result, 1);
         if rooms.is_empty() {
             return;
         }
@@ -955,13 +956,13 @@ impl CommsState {
             Ok(listed) => listed,
             Err(error) => {
                 tracing::warn!(%error, "listing LiveKit rooms before re-homing them");
-                rooms.iter().for_each(|_| count("failed"));
+                count_many("failed", rooms.len());
                 return;
             }
         };
         let (rooms, gone): (Vec<_>, Vec<_>) =
             rooms.into_iter().partition(|room| listed.contains(room));
-        gone.iter().for_each(|_| count("not_listed"));
+        count_many("not_listed", gone.len());
         futures::stream::iter(rooms)
             .for_each_concurrent(3, |room| {
                 let service = &service;

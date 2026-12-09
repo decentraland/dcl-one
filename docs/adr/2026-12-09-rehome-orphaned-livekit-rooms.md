@@ -63,7 +63,9 @@ Against LiveKit 1.13.10 and Redis, run locally:
   gone.
 - `comms_presence_rehomed_rooms_total{result}` counts each attempt: `ok`, `failed`,
   `not_listed` (closed before the repair) or `sid_changed` (closed during it). A rise after a
-  deploy shows LiveKit rooms were left behind.
+  deploy shows LiveKit rooms were left behind. A pass that ends on such a room counts as
+  `comms_presence_recovery_passes_total{result="unanswered"}`, where it used to count as
+  `source`; alerts on failed passes should include both.
 - Limits: at most 64 rooms per check, 3 at a time, within 20 s; later checks handle the rest.
   Only a `503` or a timeout leads to a repair, so rate limiting, auth or malformed answers cost
   nothing extra. If LiveKit lists rooms but answers `503` for all of them, each `serve` makes up
