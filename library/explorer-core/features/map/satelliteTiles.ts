@@ -199,16 +199,18 @@ export class SatelliteDetail {
 
   private async refreshManifest(): Promise<void> {
     this.manifestLoading = true
+    const url = `${this.base}/manifest.json`
     let available = false
     try {
-      const manifest = await this.readManifest(`${this.base}/manifest.json`)
+      const manifest = await this.readManifest(url)
       available = manifest != null
       if (manifest != null) this.manifest = manifest
     } catch {
       // Keep drawing the last known capture while a refresh is unavailable.
     } finally {
-      const refreshMs = this.classicReader ? Infinity : MANIFEST_REFRESH_MS
-      this.nextManifestAt = Date.now() + (available ? refreshMs : this.manifestRetryMs)
+      const sharedUntil = this.readManifest === sharedManifest ? manifestReads.get(url)?.until : undefined
+      const refreshAt = this.classicReader ? Infinity : sharedUntil ?? Date.now() + MANIFEST_REFRESH_MS
+      this.nextManifestAt = available ? refreshAt : Date.now() + this.manifestRetryMs
       this.manifestRetryMs = available ? RETRY_MS : Math.min(MAX_RETRY_MS, this.manifestRetryMs * 2)
       this.manifestLoading = false
       this.refresh()

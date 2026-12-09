@@ -835,6 +835,12 @@ Expectations:
   with `failed`. The points-of-interest list, the connected players and the parcel grid's age
   (`/v2/tiles/info` on `mapApi`) are plain fetches; `?mock=1` answers all three from fixed data
   (`fixMapPublicReads`) and reads none of them.
+- **Satellite images** use a separate public manifest. The full map and minimap share a one-minute
+  refresh deadline on JPEG hosts and pause polling while the tab is hidden. Classic hosts read
+  the manifest once on success and use the engine's KTX2 reader. A temporary manifest error
+  preserves decoded imagery, and the atlas covers missing tiles. The `?mock=1` fixtures in
+  `fixMapPublicReads` do not supply a satellite manifest. Stub the selected host's manifest and
+  tile reads separately when checking the imagery offline.
 - **Age label:** the Parcels view shows "Updated N min ago" beside the zoom controls when the map
   API's `checkedAt` is over five minutes old, measured on the server's clock (the answer's `serverNow`,
   else its `Date`, which a cross-origin read may not expose); only the map API's own 503 envelope

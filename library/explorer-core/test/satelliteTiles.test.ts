@@ -62,7 +62,8 @@ describe('SatelliteDetail', () => {
   })
 
   it('shares manifest reads between maps on the same host', async () => {
-    const read = vi.fn(async () => Response.json({ sections: { '3,3': 'v1' } }))
+    let version = 'v1'
+    const read = vi.fn(async () => Response.json({ sections: { '3,3': version } }))
     vi.stubGlobal('fetch', read)
     vi.stubGlobal('Image', class { async decode() {} })
     window.history.replaceState(null, '', '/?gateway=https://dcl.dev')
@@ -75,8 +76,10 @@ describe('SatelliteDetail', () => {
     stores[1].setView(centre)
     await settle()
     expect(read).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(60_000)
+    version = 'v2'
+    await vi.advanceTimersByTimeAsync(50_000)
     expect(read).toHaveBeenCalledTimes(2)
+    for (const store of stores) expect(store.getSnapshot()[0]?.url).toContain('/v2/')
     for (const store of stores) store.setView(null)
   })
 
