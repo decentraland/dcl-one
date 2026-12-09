@@ -12,15 +12,21 @@
     border-radius: var(--dcl-radius-sm);
   }
 
+  /* Figma product=white. The words the term starts are one step darker and strong; there is no primary-dark text token. */
   .root[data-product='explorer'] {
-    --results-blog-entry-title: var(--dcl-neutrals-shadow);
+    --results-blog-entry-title: var(--dcl-neutrals-graffito);
+    --results-blog-entry-title-match: var(--dcl-neutrals-shadow);
     --results-blog-entry-summary: var(--dcl-neutrals-cloudy-sky);
+    --results-blog-entry-summary-match: var(--dcl-neutrals-graffito);
     --results-blog-entry-hover: var(--dcl-neutrals-pearl);
   }
 
+  /* Figma product=semi-transparent. The words the term starts are one step brighter and strong. */
   .root[data-product='web'] {
-    --results-blog-entry-title: var(--dcl-neutrals-snow);
-    --results-blog-entry-summary: var(--dcl-neutrals-silver);
+    --results-blog-entry-title: var(--dcl-text-secondary);
+    --results-blog-entry-title-match: var(--dcl-text-primary);
+    --results-blog-entry-summary: var(--dcl-neutrals-cloudy-sky);
+    --results-blog-entry-summary-match: var(--dcl-text-secondary);
     --results-blog-entry-hover: var(--dcl-transparencies-white-10);
   }
 
@@ -74,5 +80,13 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     line-clamp: 2;
+  }
+
+  .title > strong {
+    color: var(--results-blog-entry-title-match);
+  }
+
+  .summary > strong {
+    color: var(--results-blog-entry-summary-match);
   }
 }

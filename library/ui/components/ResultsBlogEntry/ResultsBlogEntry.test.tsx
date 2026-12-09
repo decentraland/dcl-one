@@ -41,6 +41,22 @@ describe('ResultsBlogEntry', () => {
       expect(css).not.toMatch(/--dcl-primary|accent/)
     })
 
+    it('should colour the matched words one step brighter than the rest, per product', () => {
+      const css = readFileSync(join(__dirname, 'ResultsBlogEntry.module.css'), 'utf8')
+      const rule = (selector: string) => {
+        const start = css.indexOf(`${selector} {`)
+        return start < 0 ? '' : css.slice(start, css.indexOf('}', start))
+      }
+      expect(rule(".root[data-product='web']")).toMatch(
+        /--results-blog-entry-title: var\(--dcl-text-secondary\);\s+--results-blog-entry-title-match: var\(--dcl-text-primary\);\s+--results-blog-entry-summary: var\(--dcl-neutrals-cloudy-sky\);\s+--results-blog-entry-summary-match: var\(--dcl-text-secondary\);/
+      )
+      expect(rule(".root[data-product='explorer']")).toMatch(
+        /--results-blog-entry-title: var\(--dcl-neutrals-graffito\);\s+--results-blog-entry-title-match: var\(--dcl-neutrals-shadow\);\s+--results-blog-entry-summary: var\(--dcl-neutrals-cloudy-sky\);\s+--results-blog-entry-summary-match: var\(--dcl-neutrals-graffito\);/
+      )
+      expect(rule('.title > strong')).toContain('color: var(--results-blog-entry-title-match);')
+      expect(rule('.summary > strong')).toContain('color: var(--results-blog-entry-summary-match);')
+    })
+
     it('should keep the full title and summary text', () => {
       expect(container.textContent).toBe(title + summary)
     })
