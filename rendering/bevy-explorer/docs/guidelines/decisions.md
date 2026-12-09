@@ -2072,6 +2072,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   there draws nothing. Kanji take Simplified Chinese forms, Hangul is not covered, and a scene
   `Input`, a `Dropdown`, name tags and the engine's own UI do not split these runs out or start
   the fetch: once another text has, glyph fallback reaches the face for them.
+  The file is not shipped with the build: the web package has no place for file assets. The
+  text is not drawn ahead of the fetch, which would shape it twice and move it when the face
+  lands.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.
