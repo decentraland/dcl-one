@@ -1,7 +1,7 @@
 // from: shop@32377959:app/src/components/Filters/Filters.tsx (+ Filters.styles.ts),
 //       app/src/components/CategoryFilter/CategoryFilter.tsx (+ CategoryFilter.styles.ts)
 
-import { useId, useState, type ComponentType } from 'react'
+import { useId, useState, type ComponentType, type KeyboardEvent } from 'react'
 
 import { t } from '../../../shop/discovery/intl'
 import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
@@ -180,6 +180,21 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
     if (drag.max !== undefined) props.onPriceMax(maxText(drag.max))
     setDrag({})
   }
+  // The fields show a dragged handle's price, else the typed one. The inverted-pair message judges those, and waits
+  // for the entry to settle: each keystroke applies, so typing a Max of 100 over a Min of 50 passes through 1 and 10,
+  // which must not interrupt a screen reader. A keystroke holds the message back; a blur or an Enter lets it show. A
+  // handle has nothing to announce: it stops at the other one, so it never leaves the pair inverted.
+  const [settled, setSettled] = useState(true)
+  const minShown = drag.min !== undefined ? minText(drag.min) : priceMin
+  const maxShown = drag.max !== undefined ? maxText(drag.max) : priceMax
+  const amount = (text: string) => (text && !Number.isNaN(Number(text)) ? Number(text) : undefined)
+  const low = amount(minShown)
+  const high = amount(maxShown)
+  const inverted = low != null && high != null && low > high
+  const settle = () => setSettled(true)
+  const settleOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') setSettled(true)
+  }
 
   const categorySummary = props.collections
     ? t('categories.collections')
@@ -239,17 +254,27 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                 min={{
                   label: t('assets.min'),
                   'aria-label': t('assets.minPriceAria'),
-                  value: drag.min !== undefined ? minText(drag.min) : priceMin,
-                  onChange: props.onPriceMin
+                  value: minShown,
+                  onChange: (value) => {
+                    setSettled(false)
+                    props.onPriceMin(value)
+                  },
+                  onBlur: settle,
+                  onKeyDown: settleOnEnter
                 }}
                 max={{
                   label: t('assets.max'),
                   'aria-label': t('assets.maxPriceAria'),
-                  value: drag.max !== undefined ? maxText(drag.max) : priceMax,
-                  onChange: props.onPriceMax
+                  value: maxShown,
+                  onChange: (value) => {
+                    setSettled(false)
+                    props.onPriceMax(value)
+                  },
+                  onBlur: settle,
+                  onKeyDown: settleOnEnter
                 }}
                 to={t('assets.priceTo')}
-                error={min != null && max != null && min > max ? t('assets.priceInverted') : undefined}
+                error={settled && inverted ? t('assets.priceInverted') : undefined}
                 slider={{
                   low: priceToSliderPos(sliderMin),
                   high: priceToSliderPos(sliderMax),
