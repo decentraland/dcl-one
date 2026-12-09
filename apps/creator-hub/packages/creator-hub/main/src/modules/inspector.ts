@@ -6,6 +6,7 @@ import log from 'electron-log';
 
 import type { Child } from './bin';
 import * as cache from './cache';
+import { setInspectorOrigin } from './inspector-origin';
 import { getAvailablePort } from './port';
 import {
   getRealmServerBacklog,
@@ -54,8 +55,8 @@ export function killInspectorServer() {
       }
     });
 
-    // Clear the reference
     inspectorServer = null;
+    setInspectorOrigin(null);
   } catch (error) {
     log.error('Error killing inspector server:', error);
   }
@@ -106,6 +107,7 @@ export async function start() {
   server.listen(port, INSPECTOR_HOST, () => {
     log.info(`Inspector running at http://localhost:${port}`);
   });
+  setInspectorOrigin(`http://${origin}`);
   inspectorServer = server;
 
   return port;
