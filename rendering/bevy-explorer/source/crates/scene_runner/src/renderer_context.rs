@@ -6,6 +6,7 @@ use common::{
     structs::{PortableExperiencesToggle, SpawnPoint},
     util::{dcl_assert, RingBuffer},
 };
+use comms::global_crdt::CrdtContexts;
 use console::log_ring;
 use dcl_component::{
     DclReader, DclWriter, SceneComponentId, SceneCrdtTimestamp, SceneEntityId, ToDclWriter,
@@ -326,6 +327,11 @@ impl RendererSceneContext {
         dcl_assert!(self.entity_entry(scene_entity.id).0 <= scene_entity.generation);
         dcl_assert!(self.entity_entry(scene_entity.id).1.is_none());
         *self.entity_entry_mut(scene_entity.id) = (scene_entity.generation, Some(bevy_entity));
+    }
+
+    /// The crdt context (player-presence view) this scene's players live in.
+    pub(crate) fn crdt_context(&self, contexts: &CrdtContexts) -> Option<Entity> {
+        contexts.try_for_scene_hash(&self.hash)
     }
 
     pub fn bevy_entity(&self, scene_entity: SceneEntityId) -> Option<Entity> {

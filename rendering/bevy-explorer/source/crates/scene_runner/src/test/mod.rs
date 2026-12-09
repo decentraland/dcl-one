@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use alloy_core::primitives::Address;
-use bevy::transform::{plugins::propagate_transforms, TransformPlugin};
+use bevy::transform::TransformPlugin;
 use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -36,12 +36,12 @@ use crate::{
     renderer_context::RendererSceneContext,
     update_world::{
         transform_and_parent::{
-            follow_foreign_players, parent_position_sync, process_transform_and_parent_updates,
-            ForeignPlayerProxy, ParentPositionSync, SceneProxyStage,
+            process_transform_and_parent_updates, ForeignPlayerProxy, ParentPositionSync,
+            SceneProxyStage, TransformAndParentPlugin,
         },
-        CrdtStateComponent,
+        CrdtExtractors, CrdtStateComponent,
     },
-    DeletedSceneEntities, SceneEntity, SceneLoopLabel,
+    DeletedSceneEntities, SceneEntity, SceneLoopLabel, SceneLoopSchedule,
 };
 
 fn init_test_app() -> App {
@@ -570,7 +570,9 @@ fn app_with_comms() -> App {
         .add_event::<RpcCallEvent>()
         .add_event::<ChatReactionEvent>()
         .add_event::<SystemApi>()
-        .add_plugins(GlobalCrdtPlugin);
+        .init_resource::<SceneLoopSchedule>()
+        .init_resource::<CrdtExtractors>()
+        .add_plugins((GlobalCrdtPlugin, TransformAndParentPlugin));
     let root = scene_root(&mut app);
     app.world_mut()
         .entity_mut(root)
@@ -646,18 +648,22 @@ fn move_player(app: &mut App, player: Entity, translation: Vec3) {
         .translation = translation;
 }
 
-/// The frame's tail: follow players, sync proxies, propagate globals.
+/// The engine frame: comms, then the proxy sync and transform propagation in `PostUpdate`.
 fn sync_proxies(app: &mut App) {
-    Schedule::default()
-        .add_systems(
-            (
-                follow_foreign_players,
-                parent_position_sync::<SceneProxyStage>,
-            )
-                .chain(),
-        )
+    app.update();
+}
+
+/// The scene reports `id` dead, as it does once the player's departure reaches it.
+fn scene_deletes(app: &mut App, id: SceneEntityId) {
+    let root = scene_root(app);
+    app.world_mut()
+        .get_mut::<RendererSceneContext>(root)
+        .unwrap()
+        .death_row
+        .insert(id);
+    Schedule::new(SceneLoopLabel)
+        .add_systems(process_scene_entity_lifecycle)
         .run(app.world_mut());
-    propagate_transforms(app.world_mut());
 }
 
 /// Adds a box (512) to the scene, parented to the scene id `parent_of_box`.
@@ -754,24 +760,35 @@ fn a_child_of_another_player_follows_that_player() {
         );
     }
 
-    // the player leaves: the proxy stops following and its visibility is restored
+    // the player leaves and the scene deletes their id: the proxy goes, the box stays put
+    // at the scene root
     leave(&mut app, context, transport, player);
+    scene_deletes(&mut app, player_id);
     sync_proxies(&mut app);
-    assert!(app
-        .world()
-        .get::<ParentPositionSync<SceneProxyStage>>(proxy)
-        .is_none());
+    assert!(app.world().get_entity(proxy).is_err());
+    let root = scene_root(&mut app);
     assert_eq!(
-        app.world().get::<Visibility>(proxy),
-        Some(&Visibility::Inherited)
+        app.world().get::<ChildOf>(box_entity).map(ChildOf::parent),
+        Some(root)
     );
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(0.0, 2.0, 0.0), 1e-4));
+
+    // they come back on the same id, next generation, and the scene parents the box again
+    let (_, player, rejoined_id) = join(&mut app, context, 0x11);
+    assert_eq!(rejoined_id.id, player_id.id);
+    assert_eq!(rejoined_id.generation, player_id.generation + 1);
+    let box_entity = add_box_on(&mut app, rejoined_id);
+    move_player(&mut app, player, Vec3::new(4.0, 0.0, 4.0));
+    sync_proxies(&mut app);
+    sync_proxies(&mut app);
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(4.0, 2.0, 4.0), 1e-4));
 }
 
 #[test]
 fn a_child_of_another_player_ignores_other_generations_and_contexts() {
     let mut app = app_with_comms();
     let shared = app.world().resource::<CrdtContexts>().shared();
-    let (_, player, player_id) = join(&mut app, shared, 0x11);
+    let (transport, player, player_id) = join(&mut app, shared, 0x11);
     // the same id in another room's context
     let other_context = app.world_mut().spawn(GlobalCrdtState::new(None)).id();
     let (_, other, other_id) = join(&mut app, other_context, 0x22);
@@ -787,6 +804,19 @@ fn a_child_of_another_player_ignores_other_generations_and_contexts() {
     sync_proxies(&mut app);
     sync_proxies(&mut app);
     assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(0.0, 2.0, 0.0), 1e-4));
+
+    // the player on that generation arrives after the box was parented to it
+    leave(&mut app, shared, transport, player);
+    scene_deletes(&mut app, player_id);
+    let (_, later, later_id) = join(&mut app, shared, 0x33);
+    assert_eq!(
+        later_id,
+        SceneEntityId::new(player_id.id, player_id.generation + 1)
+    );
+    move_player(&mut app, later, Vec3::new(-6.0, 0.0, 3.0));
+    sync_proxies(&mut app);
+    sync_proxies(&mut app);
+    assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(-6.0, 2.0, 3.0), 1e-4));
 }
 
 #[test]

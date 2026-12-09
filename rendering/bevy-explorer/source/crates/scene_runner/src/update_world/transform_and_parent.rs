@@ -333,14 +333,16 @@ impl ParentPositionSyncStage for SceneProxyStage {}
 /// A scene entity standing for another player: its id is in
 /// [`SceneEntityId::FOREIGN_PLAYER_RANGE`]. [`follow_foreign_players`] syncs it to that player.
 #[derive(Component)]
-pub struct ForeignPlayerProxy;
+pub(crate) struct ForeignPlayerProxy;
 
 /// Sync each scene's proxy of another player to that player's entity, so what the scene
-/// parents to the player follows them, as the local player's proxy does. Only proxies with
-/// children are synced: every loaded scene has a proxy for every other player.
+/// parents to the player follows them, as the local player's proxy does. Every loaded scene has
+/// a proxy for every other player, so only proxies with children are synced, and only when a
+/// proxy gains or loses its children or a player arrives. A departed player's proxy is despawned
+/// by the scene's entity lifecycle.
 /// Like `AvatarAttach`, a synced proxy takes the player's visibility unless the scene set one.
 #[allow(clippy::type_complexity)]
-pub fn follow_foreign_players(
+pub(crate) fn follow_foreign_players(
     mut commands: Commands,
     parents: Query<
         (
@@ -351,22 +353,40 @@ pub fn follow_foreign_players(
         ),
         (With<ForeignPlayerProxy>, With<Children>),
     >,
+    gained_children: Query<
+        Entity,
+        (
+            With<ForeignPlayerProxy>,
+            Or<(Added<Children>, Added<ForeignPlayerProxy>)>,
+        ),
+    >,
+    mut lost_children: RemovedComponents<Children>,
     childless: Query<
-        (Entity, Option<&VisibilityComponent>),
+        Option<&VisibilityComponent>,
         (
             With<ForeignPlayerProxy>,
             With<ParentPositionSync<SceneProxyStage>>,
             Without<Children>,
         ),
     >,
+    arrived: Query<(), Added<ForeignPlayer>>,
     players: Query<(Entity, &ForeignPlayer)>,
     scenes: Query<&RendererSceneContext>,
-    contexts: Option<Res<CrdtContexts>>,
+    contexts: Res<CrdtContexts>,
 ) {
-    for (proxy, visibility) in childless.iter() {
-        stop_following(&mut commands, proxy, visibility);
+    for proxy in lost_children.read() {
+        if let Ok(visibility) = childless.get(proxy) {
+            stop_following(&mut commands, proxy, visibility);
+        }
     }
-    if parents.is_empty() {
+
+    // a new player may be the one a parented proxy is waiting for
+    let to_check: Vec<Entity> = if arrived.is_empty() {
+        gained_children.iter().collect()
+    } else {
+        parents.iter().map(|(proxy, ..)| proxy).collect()
+    };
+    if to_check.is_empty() {
         return;
     }
     let players = players
@@ -374,12 +394,12 @@ pub fn follow_foreign_players(
         .map(|(entity, player)| ((player.context, player.scene_id), entity))
         .collect::<HashMap<_, _>>();
 
-    for (proxy, scene_entity, sync, visibility) in parents.iter() {
+    for (proxy, scene_entity, sync, visibility) in parents.iter_many(to_check) {
         // exact id, generation included, in the scene's own crdt context
         let target = scenes
             .get(scene_entity.root)
             .ok()
-            .and_then(|scene| contexts.as_ref()?.try_for_scene_hash(&scene.hash))
+            .and_then(|scene| scene.crdt_context(&contexts))
             .and_then(|context| players.get(&(context, scene_entity.id)).copied());
         match (target, sync) {
             (Some(target), Some(sync)) if sync.sync_to == target => (),
