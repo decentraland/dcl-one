@@ -44,6 +44,10 @@ export function Passport({
   const session = useSession()
   const { requestOwnedNames } = session.profile
   const openShopItem = session.shop.openItem
+  // The opener as the host offers it now: read again once a confirm resolves, as the host may have withdrawn it meanwhile
+  // (the scene editor taking the HUD).
+  const currentOpener = useRef(openShopItem)
+  currentOpener.current = openShopItem
   // Unsaved edits, as the passport reports them: SHOP asks before it throws them away, as a close does.
   const dirty = useRef(false)
   const reportDirty = useCallback(
@@ -65,11 +69,14 @@ export function Passport({
       return
     }
     void confirmDiscardEdits().then((discard) => {
-      if (!discard) return
+      // the opener withdrawn while the player was asked: keep the draft and the passport, as Keep editing does
+      const opener = currentOpener.current
+      if (!discard || opener == null) return
       if (discarded != null) discarded.current = true
       // nothing is left to lose, so the close it asks for goes through at once
       reportDirty(false)
-      go()
+      onClose()
+      opener(urn)
     })
   }
   // Fetch the rich profile (badges/about) on open; render identity-only until it lands.
