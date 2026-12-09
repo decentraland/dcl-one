@@ -71,6 +71,7 @@ type Focus = {
   page: string | null
   previous: boolean
   next: boolean
+  bothDrawn: boolean
 }
 
 /** The focused element's name, whether it shows whole inside the rail's clip, and the page and arrows shown. */
@@ -79,13 +80,15 @@ const focus = () =>
     const active = document.activeElement
     const clip = [...document.querySelectorAll('section div')].find((el) => getComputedStyle(el).overflowX === 'auto')
     const box = active.getBoundingClientRect(), edge = clip.getBoundingClientRect()
-    const shown = (name) => { const b = document.querySelector('button[aria-label="' + name + '"]'); return b != null && !b.hidden }
+    const usable = (name) => { const b = document.querySelector('button[aria-label="' + name + '"]'); return b != null && !b.hidden && !b.disabled }
+    const drawn = (name) => { const b = document.querySelector('button[aria-label="' + name + '"]'); return b != null && !b.hidden && b.getBoundingClientRect().width > 0 }
     resolve({
       name: active.getAttribute('aria-label') ?? active.textContent,
       whole: box.left >= edge.left - 1 && box.right <= edge.right + 1,
       page: document.querySelector('[aria-current="true"]')?.getAttribute('aria-label') ?? null,
-      previous: shown('Show previous live events'),
-      next: shown('Show next live events')
+      previous: usable('Show previous live events'),
+      next: usable('Show next live events'),
+      bothDrawn: drawn('Show previous live events') && drawn('Show next live events')
     })
   })))`)
 
@@ -99,7 +102,12 @@ describe('when the keyboard tabs through the Live Now rail', () => {
       expect(at.whole, `${at.name} is cut by the rail`).toBe(true)
       // A card of the second page brings in that whole page: the previous arrow shows, as cards are behind it.
       if (at.name === 'Live event 5')
-        expect(at).toMatchObject({ page: 'Page 2 of 2', previous: true, next: false })
+        expect(at).toMatchObject({
+          page: 'Page 2 of 2',
+          previous: true,
+          next: false,
+          bothDrawn: true
+        })
       if (at.name === 'Page 2 of 2') break
     }
     for (let card = 1; card <= 8; card++) expect(seen).toContain(`Live event ${card}`)
@@ -110,8 +118,12 @@ describe('when the keyboard tabs through the Live Now rail', () => {
     for (let n = 0; n < 40 && (await focus()).name !== 'Show previous live events'; n++) await tab()
     await browser.evaluate(`document.activeElement.click()`)
     expect(await currentPage()).toBe('Page 1 of 2')
-    // The focus moved to the next arrow, the previous one hidden at the start.
-    expect(await focus()).toMatchObject({ name: 'Show next live events', previous: false })
+    // The focus moved to the next arrow; the previous one stays in view, disabled at the start.
+    expect(await focus()).toMatchObject({
+      name: 'Show next live events',
+      previous: false,
+      bothDrawn: true
+    })
     await tab(true)
     const back = await focus()
     expect(back.whole).toBe(true)

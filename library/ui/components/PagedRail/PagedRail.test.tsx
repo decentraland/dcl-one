@@ -1005,14 +1005,16 @@ describe('PagedRail', () => {
       layout(194, 600, 4032)
     })
 
-    it('should draw filled NavArrows, hide each at its end, and draw the shared dots under the cards', async () => {
+    it('should draw filled NavArrows, keep each in view but disabled at its end, and draw the shared dots under the cards', async () => {
       const calls = scrolling(3432)
       const { container } = await renderSettled(
         <PagedRail perPage={3} gap={8} pagination="dots" dotsLabel="Live pages" pageLabel={(page, pages) => `${page} of ${pages}`}>
           {cards(20)}
         </PagedRail>
       )
-      expect(button('Previous')).toBeNull()
+      expect(button('Previous')).toBeDisabled()
+      expect(button('Previous')).not.toHaveAttribute('hidden')
+      expect(button('Next')).toBeEnabled()
       expect(button('Next')?.getAttribute('data-appearance')).toBe('filled')
       expect(button('Next')?.getAttribute('data-viewport')).toBe('desktop')
       const dots = screen.getByRole('group', { name: 'Live pages' })
@@ -1025,9 +1027,12 @@ describe('PagedRail', () => {
       fireEvent.click(button('Next')!)
       expect(calls.at(-1)?.left).toBe(606)
       expect(button('2 of 7')?.getAttribute('aria-current')).toBe('true')
-      expect(button('Previous')).not.toBeNull()
+      expect(button('Previous')).toBeEnabled()
       fireEvent.click(button('7 of 7')!)
-      expect(button('Next')).toBeNull()
+      expect(button('Next')).toBeDisabled()
+      expect(button('Next')).not.toHaveAttribute('hidden')
+      fireEvent.click(button('Next')!)
+      expect(button('7 of 7')?.getAttribute('aria-current')).toBe('true')
     })
 
     it('should keep the same viewport, and follow its scroll, when the pagination changes', async () => {

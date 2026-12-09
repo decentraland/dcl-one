@@ -69,7 +69,7 @@ type HudPagination = {
 
 /**
  * Figma's `pagination-carrousel`: `dots` draws PaginationDots under the cards and a NavArrow over each edge of
- * the cards from 768px up, each hidden at its end; `controls` draws the NavArrows beside the dots in one pill
+ * the cards from 768px up, each disabled at its end; `controls` draws the NavArrows beside the dots in one pill
  * under the cards, each disabled at its end.
  */
 type FigmaPagination = {
@@ -386,7 +386,7 @@ export function PagedRail({
   )
 
   if (pagination != null) {
-    // `dots`: a NavArrow over each edge of the cards, hidden at its end.
+    // `dots`: a NavArrow over each edge of the cards, disabled at its end so both stay in view and in reach.
     const arrow = (direction: 'left' | 'right') => {
       const previous = direction === 'left'
       return (
@@ -395,7 +395,7 @@ export function PagedRail({
           direction={direction}
           className={previous ? styles.side : `${styles.side} ${styles.sideNext}`}
           aria-label={previous ? previousLabel : nextLabel}
-          hidden={previous ? page === 0 : page === pages - 1}
+          disabled={previous ? page === 0 : page === pages - 1}
           onClick={() => goTo(page + (previous ? -1 : 1))}
         />
       )
