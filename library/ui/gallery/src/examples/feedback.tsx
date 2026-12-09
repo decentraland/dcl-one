@@ -71,7 +71,8 @@ const tagVariants: TagVariant[] = [
 ]
 const toastVariants: ToastVariant[] = ['text', 'confirmation', 'error']
 
-type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions'> & {
+type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions' | 'layout'> & {
+  layout?: Exclude<ModalProps['layout'], 'bare'>
   open?: boolean
   trigger: string
   /** Action labels, the main one last; each closes the dialog. */
@@ -104,6 +105,50 @@ function ModalDemo({ open: initiallyOpen = false, trigger, actions, ...props }: 
             </Button>
           ))}
         />
+      ) : null}
+    </>
+  )
+}
+
+// A bare dialog draws nothing of its own: the caller's scrim and panel, as the Play host's shell dialogs draw the HUD's.
+function BareModalDemo() {
+  const [open, setOpen] = useState(false)
+  const close = () => setOpen(false)
+  return (
+    <>
+      <Button size="md" variant="secondary" onClick={() => setOpen(true)}>
+        Open bare dialog
+      </Button>
+      {open ? (
+        <Modal layout="bare" title="Send a Tip" onClose={close} closeOnBackdrop={false}>
+          <div
+            aria-hidden="true"
+            style={{ position: 'absolute', inset: 0, background: 'rgba(0, 0, 0, 0.9)' }}
+          />
+          <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center' }}>
+            <div
+              style={{
+                display: 'grid',
+                gap: 24,
+                width: 420,
+                padding: 32,
+                borderRadius: 24,
+                background: 'var(--dcl-bg-surface-brand)'
+              }}
+            >
+              <p className={textClasses.heading5} style={{ margin: 0 }}>
+                Send a Tip
+              </p>
+              <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+                The panel draws its own surface, heading and actions. Escape or Close dismisses it;
+                a press on the scrim does not.
+              </p>
+              <Button size="md" variant="secondary" onClick={close}>
+                Close
+              </Button>
+            </div>
+          </div>
+        </Modal>
       ) : null}
     </>
   )
@@ -464,6 +509,12 @@ export const feedbackEntries: GalleryEntry[] = [
             </p>
           </ModalDemo>
         )
+      },
+      {
+        id: 'bare',
+        title:
+          'Bare layout: no parts of its own, the caller draws the scrim and the panel (the Play shell dialogs)',
+        render: () => <BareModalDemo />
       },
       {
         id: 'titled',

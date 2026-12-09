@@ -1,11 +1,8 @@
-/* A shell dialog over the app's iframe (which is fixed at inset 0 before it in the page): the Shop's and Donate's. */
+/* A shell dialog over the app's iframe: the Shop's, Buy Credits', Donate's and the gift's. The shared Modal's bare
+ * layout covers the viewport in the top layer; it holds the scrim and the stage. */
 .overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1;
   font-family: var(--font-family);
   color: var(--text);
-  outline: none;
 }
 
 .scrim {
@@ -26,4 +23,5 @@
   height: calc(100% / var(--ui-scale, 1));
   transform: scale(var(--ui-scale, 1));
   transform-origin: top left;
+  outline: none;
 }

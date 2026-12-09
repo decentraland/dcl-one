@@ -27,7 +27,7 @@ export function createShopOverlay(restoreFocus: () => void): ShellShopUi {
     show(view, handlers, how) {
       host.show(
         (quiet) => (
-          <ShellDialog step={view.step} view={view} quiet={quiet} onEscape={view.step === 'processing' ? undefined : handlers.onClose}>
+          <ShellDialog title="Purchase" step={view.step} view={view} quiet={quiet} onEscape={view.step === 'processing' ? undefined : handlers.onClose}>
             <ShopPurchaseDialog view={toStep(view)} {...handlers} txUrl={hash => explorerTxUrl(CHAIN.ETHEREUM, hash)} />
           </ShellDialog>
         ),

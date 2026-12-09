@@ -6,7 +6,7 @@ import { CloseButton } from '../CloseButton/CloseButton'
 import styles from './Modal.module.css'
 import { ModalPortalContext } from '../Tooltip/ModalPortalContext'
 
-export type ModalProps = Omit<
+type ModalCommonProps = Omit<
   DialogHTMLAttributes<HTMLDialogElement>,
   | 'title'
   | 'children'
@@ -18,6 +18,38 @@ export type ModalProps = Omit<
   | 'aria-labelledby'
 > & {
   title: ReactNode
+  /** A closed dialog keeps its children mounted without locking scroll or taking focus. */
+  open?: boolean
+  children?: ReactNode
+  /** Called when the reader closes the dialog. The caller then stops rendering it. */
+  onClose: () => void
+  /**
+   * `false` while the dialog must stay open, for example during a request: Escape, the close button
+   * and a press on the backdrop then do nothing. Defaults to `true`.
+   */
+  dismissible?: boolean
+  /**
+   * `false` keeps the dialog open on a press on the backdrop, so a stray click does not discard a
+   * form; Escape and the close button still close it. Defaults to `true`.
+   */
+  closeOnBackdrop?: boolean
+  /** A checkout approval may require an explicit Cancel from the reader. */
+  closeOnEscape?: boolean
+  /** Where focus goes when the dialog closes. Defaults to the element that had focus when it opened. */
+  returnFocusRef?: RefObject<HTMLElement | null>
+  /** Where focus goes if the opener or designated return element was removed while open. */
+  returnFocusFallbackRef?: RefObject<HTMLElement | null>
+  /** The element that takes focus when the dialog opens. Defaults to the first control inside. */
+  initialFocusRef?: RefObject<HTMLElement | null>
+  /**
+   * Not in Figma: the focus the dialog takes as it opens (`initialFocusRef`'s element, or the first control) draws no
+   * focus ring. For a dialog a pointer press opened where this page could not see it, such as in another frame, so the
+   * browser would take that first focus for the keyboard's. Later focus moves ring as usual.
+   */
+  quietFocus?: boolean
+}
+
+type FramedProps = {
   /**
    * `gallery` fills the screen on a phone and is a centered media surface on a desktop. `drawer`
    * is a side panel at the right edge, full height and up to 360px wide (85% of a phone), its
@@ -40,8 +72,6 @@ export type ModalProps = Omit<
    * on a phone (below 600px) it sits in the page flow, without a backdrop or a scroll lock.
    */
   pageContent?: boolean
-  /** A closed dialog keeps its children mounted without locking scroll or taking focus. */
-  open?: boolean
   /** Keeps the title out of view. It still names the dialog. */
   titleHidden?: boolean
   /** The body text. It is the dialog's description. */
@@ -52,7 +82,6 @@ export type ModalProps = Omit<
    * other layouts.
    */
   subtitle?: ReactNode
-  children?: ReactNode
   /**
    * A picture or illustration above the title. A decorative one has an empty `alt`. In `detail`
    * and `scene` it is the cover, and may carry the text and actions drawn over it.
@@ -62,30 +91,33 @@ export type ModalProps = Omit<
   /** One or two actions, such as Buttons, the main one last. */
   actions?: ReactNode
   divider?: boolean
-  /** Called when the reader closes the dialog. The caller then stops rendering it. */
-  onClose: () => void
-  /**
-   * `false` while the dialog must stay open, for example during a request: Escape, the close button
-   * and a press on the backdrop then do nothing. Defaults to `true`.
-   */
-  dismissible?: boolean
-  /**
-   * `false` keeps the dialog open on a press on the backdrop, so a stray click does not discard a
-   * form; Escape and the close button still close it. Defaults to `true`.
-   */
-  closeOnBackdrop?: boolean
-  /** A checkout approval may require an explicit Cancel from the reader. */
-  closeOnEscape?: boolean
   /** Shows the close button in the corner. Defaults to `true`; without it an action must close the dialog. */
   closeButton?: boolean
   closeLabel?: string
-  /** Where focus goes when the dialog closes. Defaults to the element that had focus when it opened. */
-  returnFocusRef?: RefObject<HTMLElement | null>
-  /** Where focus goes if the opener or designated return element was removed while open. */
-  returnFocusFallbackRef?: RefObject<HTMLElement | null>
-  /** The element that takes focus when the dialog opens. Defaults to the first control inside. */
-  initialFocusRef?: RefObject<HTMLElement | null>
 }
+
+/** A dialog without the framed layouts' parts. */
+type BareProps = {
+  /**
+   * Not in Figma: no surface, title, close button, text or actions of its own. The dialog covers the viewport and is
+   * transparent over a transparent backdrop, so its children draw the scrim and the panel (the Play host's shell
+   * dialogs draw the Explorer HUD's panels at the HUD's scale in it). The title still names the dialog, out of view.
+   * It fades in as it opens, except under reduced motion.
+   */
+  layout: 'bare'
+  pageContent?: never
+  titleHidden?: never
+  description?: never
+  subtitle?: never
+  image?: never
+  checkbox?: never
+  actions?: never
+  divider?: never
+  closeButton?: never
+  closeLabel?: never
+}
+
+export type ModalProps = ModalCommonProps & (FramedProps | BareProps)
 
 // The width below which a `pageContent` dialog sits in the page instead of above it. Modal.module.css
 // repeats it for the in-page and pre-hydration styles; change the three together.
@@ -147,6 +179,7 @@ export function Modal({
   returnFocusRef,
   returnFocusFallbackRef,
   initialFocusRef,
+  quietFocus = false,
   className,
   onKeyDown,
   'aria-describedby': describedBy,
@@ -185,6 +218,7 @@ export function Modal({
   const inPage = pageContent && layout === 'scene'
   const detailed = layout === 'detail' || layout === 'scene'
   const titled = layout === 'titled'
+  const bare = layout === 'bare'
   // The titled layout keeps its actions in the content column, 32px under the rest, as its design does.
   const actionRow =
     actions != null ? (
@@ -199,11 +233,17 @@ export function Modal({
     <Heading
       id={titleId}
       className={styles.title}
-      data-hidden={titleHidden || layout === 'gallery' || detailed || undefined}
+      data-hidden={titleHidden || layout === 'gallery' || detailed || bare || undefined}
     >
       {title}
     </Heading>
   )
+
+  // Read as the dialog opens, so a change while it is open does not reopen it.
+  const quiet = useRef(quietFocus)
+  useEffect(() => {
+    quiet.current = quietFocus
+  })
 
   useEffect(() => {
     if (!dialog || !open) return
@@ -235,7 +275,19 @@ export function Modal({
       root.style.overflow = 'hidden'
       if (scrollbar > 0) root.style.paddingRight = `${scrollbar}px`
       show(dialog)
-      initialFocusRef?.current?.focus()
+      // Showing moved the focus in already: a quiet first focus takes it again without a ring.
+      const target =
+        initialFocusRef?.current ??
+        (quiet.current &&
+        document.activeElement instanceof HTMLElement &&
+        dialog.contains(document.activeElement)
+          ? document.activeElement
+          : null)
+      if (!target) return
+      if (quiet.current) {
+        if (document.activeElement === target) target.blur()
+        target.focus({ focusVisible: false } as FocusOptions)
+      } else target.focus()
     }
     place()
     phone?.addEventListener('change', place)
@@ -368,7 +420,7 @@ export function Modal({
               />
             ) : null}
           </div>
-        ) : closeButton ? (
+        ) : closeButton && !bare ? (
           <CloseButton
             variant={detailed ? 'filled' : 'plain'}
             className={styles.close}

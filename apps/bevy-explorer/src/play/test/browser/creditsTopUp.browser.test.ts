@@ -98,4 +98,25 @@ describe("the Buy Credits packs in the shell's dialog", () => {
     expect(scrolled.closeTop).toBe(opened.closeTop);
     expect(scrolled.closeHit).toBe(true);
   });
+
+  it("sit in the shared Modal's bare dialog: modal over the page, the 90% black scrim edge to edge and no backdrop of its own", async () => {
+    await show(4);
+    const shell = await evaluate<{ modal: boolean; name: string; backdrop: string; background: string; scrim: string; cover: boolean; focused: string }>(`(() => {
+      const d = document.querySelector('dialog');
+      const scrim = d.querySelector('[aria-hidden="true"]');
+      const s = scrim.getBoundingClientRect();
+      return {
+        modal: d.matches(':modal'),
+        name: document.getElementById(d.getAttribute('aria-labelledby')).textContent,
+        backdrop: getComputedStyle(d, '::backdrop').backgroundColor,
+        background: getComputedStyle(d).backgroundColor,
+        scrim: getComputedStyle(scrim).backgroundColor,
+        cover: s.left === 0 && s.top === 0 && s.width === innerWidth && s.height === innerHeight,
+        focused: document.activeElement.getAttribute('aria-label') || document.activeElement.textContent
+      };
+    })()`);
+    expect(shell).toMatchObject({ modal: true, name: "Buy Credits", backdrop: "rgba(0, 0, 0, 0)", background: "rgba(0, 0, 0, 0)", cover: true });
+    expect(shell.scrim).toBe("rgba(0, 0, 0, 0.9)");
+    expect(shell.focused).toBe("Close");
+  });
 });

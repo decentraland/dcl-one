@@ -1,13 +1,16 @@
-// A dialog over the app, drawn by the web shell (its own document, above the app's iframe): the design's 90% black
-// scrim and the dialog, at the HUD's scale. The Shop's purchase dialog and the Donate panel both use it, so a
-// confirmation is taken here, where the wallet is, not in the app. While it shows, the rest of the page (the app's
-// frame included) takes no focus or input, keyboard focus stays in it (Tab cycles) and Escape closes it when the
-// dialog allows; closing gives the focus back to the app.
+// A dialog over the app, drawn by the web shell (its own document, above the app's iframe): the shared Modal's bare
+// layout, with the design's 90% black scrim and the dialog at the HUD's scale. The Shop's purchase dialog, the Buy
+// Credits, Donate and gift panels use it, so a confirmation is taken here, where the wallet is, not in the app. While it
+// shows, the rest of the page (the app's frame included) takes no focus or input, keyboard focus stays in it (Tab
+// cycles) and Escape closes it when the dialog allows; a press on the scrim does not; closing gives the focus back to
+// the app.
 
 import '@fontsource-variable/inter/index.css'
 import '@hud/styles/tokens.css'
 import { useEffect, useRef, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
+import { Modal } from '@dcl/one-ui'
 import { installHudScale } from '@explorer-core/lib/hudScale'
 import styles from './dialogOverlay.module.css'
 
@@ -29,6 +32,8 @@ function tabStops(root: HTMLElement | null): HTMLElement[] {
 const BUTTONS = 'button:not([disabled])'
 
 export interface ShellDialogProps {
+  /** Names the dialog for assistive technology; the panel draws its own visible heading. */
+  title: string
   /** The step shown: a new step takes the first focus again. */
   step: string
   /** Changes with every view, so a view that replaced the focused button takes the focus in again. */
@@ -40,30 +45,29 @@ export interface ShellDialogProps {
   children: ReactNode
 }
 
-export function ShellDialog({ step, view, quiet, onEscape, children }: ShellDialogProps): React.JSX.Element {
+/** A step's first focus: its first enabled button, else its first control, else the stage. */
+function firstFocus(stage: HTMLElement | null): HTMLElement | null {
+  return stage?.querySelector<HTMLElement>(BUTTONS) ?? stage?.querySelector<HTMLElement>(FOCUSABLE) ?? stage
+}
+
+export function ShellDialog({ title, step, view, quiet, onEscape, children }: ShellDialogProps): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
-  const first = useRef(true)
+  // What the Modal focuses as it opens, chosen below before it shows.
+  const opening = useRef<HTMLElement | null>(null)
   const shownStep = useRef<string | null>(null)
   // Focus the dialog's first enabled button as each step shows: the one that spends nothing (CANCEL, CLOSE), so an
-  // Enter pressed in passing never confirms. Opened by a pointer press in the app's frame, the browser would take
-  // that first focus for the keyboard's (this page saw no pointer) and ring the button: `quiet` keeps that one
-  // unrung. Opened from the keyboard, and on every later step, focus rings as usual. A view that replaces the
-  // focused button within the same step takes the focus in again too: it never falls to the page under the scrim.
+  // Enter pressed in passing never confirms. The first step's focus is the Modal's, as it opens: opened by a pointer
+  // press in the app's frame, the browser would take that focus for the keyboard's (this page saw no pointer) and ring
+  // the button, so `quiet` keeps it unrung. Every later step rings as usual. A view that replaces the focused button
+  // within the same step takes the focus in again too: it never falls to the page under the scrim.
   useEffect(() => {
     if (shownStep.current === step && ref.current?.contains(document.activeElement)) return
     shownStep.current = step
-    const buttons = ref.current?.querySelectorAll<HTMLElement>(BUTTONS)
-    const target = buttons && buttons.length > 0 ? buttons[0] : (ref.current?.querySelector<HTMLElement>(FOCUSABLE) ?? ref.current)
-    if (first.current && quiet) target?.focus({ focusVisible: false } as FocusOptions)
+    const target = firstFocus(ref.current)
+    if (!ref.current?.closest('dialog')?.open) opening.current = target
     else target?.focus()
-    first.current = false
-  }, [step, view, quiet])
+  }, [step, view])
   const onKeyDown = (e: React.KeyboardEvent): void => {
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      onEscape?.()
-      return
-    }
     if (e.key !== 'Tab') return
     e.preventDefault()
     const items = tabStops(ref.current)
@@ -73,10 +77,22 @@ export function ShellDialog({ step, view, quiet, onEscape, children }: ShellDial
     items[next].focus()
   }
   return (
-    <div ref={ref} className={styles.overlay} tabIndex={-1} onKeyDown={onKeyDown}>
+    <Modal
+      layout="bare"
+      title={title}
+      className={styles.overlay}
+      onClose={() => onEscape?.()}
+      dismissible={onEscape !== undefined}
+      closeOnBackdrop={false}
+      initialFocusRef={opening}
+      quietFocus={quiet}
+      onKeyDown={onKeyDown}
+    >
       <div className={styles.scrim} aria-hidden="true" />
-      <div className={styles.stage}>{children}</div>
-    </div>
+      <div ref={ref} className={styles.stage} tabIndex={-1}>
+        {children}
+      </div>
+    </Modal>
   )
 }
 
@@ -124,7 +140,8 @@ export function createShellDialogHost(restoreFocus: () => void): ShellDialogHost
     },
     hide() {
       if (!host || host.hidden) return
-      root?.render(null)
+      // Unmounted now, so the Modal's own return of the focus comes before the app's.
+      flushSync(() => root?.render(null))
       host.hidden = true
       unblock()
       restoreFocus()
