@@ -12590,7 +12590,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/package.json",
-      "sha256": "a9fe41e0273c6351a30e4932ec44e6faeb23f185790e596f07ea333ed7b7c7c3"
+      "sha256": "708741d46986db8616d47afe1bd15371e7861b18b562c30fcbb331d2585ffc06"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
@@ -17054,11 +17054,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
-      "sha256": "f559d6e69f62e44e3a465218e3c4c09e297746425f2ec2111222d0a72a19a902"
+      "sha256": "1403136a4e62873258ec1ab7841c1a4e53634168f732490ea3029b99dd9b4b5c"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "f4c1dd0c84d67f2623d3a409d122be169dcf6a5fdfb0d50154e22864405e1b87"
+      "sha256": "5e47bacc903cfe38806e72815508e71bccabf98ec4450eae568105a3eafbbd39"
     },
     {
       "path": "library/ui/apps/hud/features/profileCard/ProfileCard.tsx",
@@ -18178,7 +18178,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
-      "sha256": "6b90fdbbca618240300b3b673d1462c7d9fb497bf0b3fe0b3d22355aabc00409"
+      "sha256": "6e254c36caed153b9bef6fdfaf88d67df2fc8969a353e924fe95a82fb83a5343"
     },
     {
       "path": "library/ui/apps/hud/test/profileCard.test.tsx",
@@ -20778,7 +20778,7 @@
     },
     {
       "path": "library/ui/components/EquippedItemCard/EquippedItemCard.tsx",
-      "sha256": "5de705e23ea01cfe2c0fa3fdb524c1d542760e3fa3c21d35874979e517d9f013"
+      "sha256": "4f797207c2707aa043561caa981f1887cb307d4e869ccf729b25330d60d8de8e"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
@@ -21174,7 +21174,7 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "e989de252a4fc437dca059e0ff1f93e4001130ec5b7ec15e8799daaab98cb0a6"
+      "sha256": "43bae0290349ebc60936d7951c7f022cff37a772f162dc9914a840774accb48e"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -96304,6 +96304,16 @@
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/slider-handle.webp",
       "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/thumb-shadow.svg",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/thumb-shadow.svg",
+      "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",

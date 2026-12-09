@@ -5,7 +5,7 @@
 // when its host gives the `avatar` slot, see PassportAvatar; else the catalyst full-body snapshot,
 // falling back to the face), then badges + about-me + fields + links.
 
-import { Button, DclLogo, EmptyState, EquippedItemCard, MaskIcon, ScrollThumb, Spinner, Tooltip, type EquippedItemCardProps } from '@dcl/one-ui'
+import { Button, DclLogo, EmptyState, MaskIcon, ScrollThumb, ShopCard, ShopCardPrice, Spinner, Tooltip } from '@dcl/one-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Avatar, BlockUserIcon, Check, Close, ColorPicker, ContextMenu, Copy, FriendshipIcon, Icon, Kebab, Message, Pencil, ReportFlag, Search, Tabs, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
 import giftIcon from '../../assets/gifting/gift.png'
@@ -230,27 +230,39 @@ function defaultTier(badge: Badge): string | undefined {
   return (reached != null && reached.length > 0 ? reached[reached.length - 1] : badge.tiers?.[0])?.id
 }
 
-// Read-only equipped-item tiles, 6 per row like unity-explorer's passport. No equip affordance
-// (this is someone else's passport, or a view-only summary of your own) — instead the SHOP button
-// opens the item in the in-world Shop where this host has one, else its shop page. The page link is
-// resolved by the bridge (it needs the item's on-chain contract + item id); items with no listing —
-// base wearables and emotes — simply show no button.
-type EquippedTile = EquippedItemCardProps & { key: string }
+// Read-only item tiles, 6 per row like unity-explorer's passport, drawn with the Shop's own card (ShopCard),
+// so an item looks the same here as in the Shop. No equip affordance (this is someone else's passport, or a
+// view-only summary of your own): hovering or focusing a card swaps its rarity and price for its SHOP
+// action, inside the card. SHOP opens the item in the in-world Shop where this host has one, else its shop
+// page. The page link is resolved by the bridge (it needs the item's on-chain contract + item id); items
+// with no listing — base wearables and emotes — simply have no action.
+type EquippedTile = {
+  key: string
+  name?: string
+  thumbnail?: string
+  rarity?: string
+  categoryIcon: React.ReactNode
+  /** A Credits price (a creation on primary sale). */
+  credits?: number
+  shop?: { label: string } & ({ open: () => void } | { url: string })
+  /** What picking the card does (an equipped emote's plays it on the avatar), and its name. */
+  pick?: { run: () => void; label: string }
+}
 
 /** Opens an item (its urn) in the in-world Shop: its panel beside the Shop, tried on. */
 type ShopItemOpener = (urn: string) => void
 
 // A tile's SHOP: the in-world Shop on the item where the host offers it and lists the item (a Polygon
-// collection item), else the item's page. Shown only where the item has a listing to point at.
-const shopAction = (urn: string, url: string | undefined, onShopItem?: ShopItemOpener): Pick<EquippedItemCardProps, 'shopUrl' | 'onShop'> =>
-  url != null && onShopItem != null && inWorldShopItem(urn) ? { onShop: () => onShopItem(urn) } : { shopUrl: url }
+// collection item), else the item's page. Only where the item has a listing to point at.
+const shopAction = (urn: string, url: string | undefined, onShopItem?: ShopItemOpener, label = 'Shop'): EquippedTile['shop'] =>
+  url == null ? undefined : onShopItem != null && inWorldShopItem(urn) ? { label, open: () => onShopItem(urn) } : { label, url }
 
 const wearableTile = (w: Wearable, onShopItem?: ShopItemOpener): EquippedTile => ({
   key: w.urn,
   thumbnail: w.thumbnail ?? catalystThumbUrl(w.urn),
   name: w.name,
   rarity: w.rarity,
-  ...shopAction(w.urn, w.shopUrl, onShopItem),
+  shop: shopAction(w.urn, w.shopUrl, onShopItem),
   categoryIcon: <CategoryIcon category={w.category} size={15} />
 })
 
@@ -262,33 +274,53 @@ const emoteTile = (e: Emote, onPlay?: (urn: string) => void, onShopItem?: ShopIt
     thumbnail: e.thumbnail ?? catalystThumbUrl(e.urn),
     name: e.name,
     rarity: e.rarity,
-    ...shopAction(e.urn, e.shopUrl, onShopItem),
+    shop: shopAction(e.urn, e.shopUrl, onShopItem),
     categoryIcon: <Icon name="emotes" size={15} />
   }
-  return onPlay != null ? { ...tile, onAction: () => onPlay(e.urn), actionLabel: `Play ${e.name}` } : tile
+  return onPlay != null ? { ...tile, pick: { run: () => onPlay(e.urn), label: `Play ${e.name}` } } : tile
 }
 
 function EquippedRow({ tiles }: { tiles: EquippedTile[] }): React.JSX.Element {
   return (
     <div className={styles.equippedRow}>
-      {tiles.map(({ key, ...tile }) => <EquippedItemCard key={key} {...tile} />)}
+      {tiles.map((t) => (
+        <ShopCard
+          key={t.key}
+          name={t.name ?? ''}
+          image={t.thumbnail}
+          rarity={t.rarity ?? 'base'}
+          categoryIcon={t.categoryIcon}
+          price={t.credits != null ? <ShopCardPrice kind="credits" amount={String(t.credits)} /> : undefined}
+          onSelect={t.pick?.run}
+          selectLabel={t.pick?.label}
+          headingLevel={3}
+          actions={
+            t.shop == null ? undefined : 'open' in t.shop ? (
+              <Button appearance="hud" size="sm" onClick={t.shop.open}>
+                {t.shop.label}
+              </Button>
+            ) : (
+              <Button appearance="hud" size="sm" href={t.shop.url} target="_blank" rel="noopener">
+                {t.shop.label}
+              </Button>
+            )
+          }
+        />
+      ))}
     </div>
   )
 }
 
 // The Creations tab's tiles, after unity-explorer's CreationsDetailsPassportModuleController: an item
-// on primary sale offers Buy with its Credits price, any other item View. Both open the item's shop
-// page, as unity-explorer does whenever it can't buy in-world. The button stays on the card, as in
-// unity-explorer, so a hovered card doesn't cover the row below.
+// on primary sale offers Buy with its Credits price, any other item View. Both open the item in the
+// in-world Shop where the host has one, else its shop page.
 const creationTile = (item: CreationItem, emote: boolean, onShopItem?: ShopItemOpener): EquippedTile => ({
   key: item.urn || item.id,
   thumbnail: item.thumbnail,
   name: item.name,
   rarity: item.rarity,
-  ...shopAction(item.urn, item.url ? marketplaceUrl(item) : undefined, onShopItem),
-  shopLabel: item.isOnSale ? 'Buy' : 'View',
-  pinShop: true,
-  price: item.isOnSale && (item.priceCredits ?? 0) > 0 ? `${item.priceCredits} Credits` : undefined,
+  shop: shopAction(item.urn, item.url ? marketplaceUrl(item) : undefined, onShopItem, item.isOnSale ? 'Buy' : 'View'),
+  credits: item.isOnSale && (item.priceCredits ?? 0) > 0 ? item.priceCredits : undefined,
   categoryIcon: emote ? <Icon name="emotes" size={15} /> : <CategoryIcon category={item.data?.wearable?.category ?? item.category} size={15} />
 })
 

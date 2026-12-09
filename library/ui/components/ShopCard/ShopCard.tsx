@@ -94,6 +94,11 @@ export type ShopCardProps = {
   linkComponent?: ShopCardLinkComponent
   /** Without `href`, the whole card is a toggle button that calls this. */
   onSelect?: () => void
+  /**
+   * The select control's name when picking the card does something of its own (the passport's emote card plays
+   * it: "Play Disco"), which makes it a plain button rather than a toggle; the item's name without it.
+   */
+  selectLabel?: string
   /** Disables both targets of a selectable card when the selection limit is reached. */
   selectDisabled?: boolean
   selectTestId?: string
@@ -155,6 +160,7 @@ export function ShopCard({
   linkLabel,
   linkComponent: LinkComponent,
   onSelect,
+  selectLabel,
   selectDisabled = false,
   selectTestId,
   selected = false,
@@ -190,7 +196,8 @@ export function ShopCard({
       type="button"
       className={styles.control}
       data-testid={selectTestId}
-      aria-pressed={selected}
+      aria-label={selectLabel}
+      aria-pressed={selectLabel != null ? undefined : selected}
       aria-describedby={price != null ? priceId : undefined}
       disabled={selectDisabled}
       onClick={onSelect}

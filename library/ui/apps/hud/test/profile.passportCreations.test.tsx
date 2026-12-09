@@ -76,19 +76,21 @@ describe('passport creations', () => {
     const titles = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
     expect(titles).toEqual(['Wearables', 'Emotes'])
 
-    const hat = screen.getByText('Neon Hat').parentElement as HTMLElement
-    expect(within(hat).getByText('120 Credits')).toBeInTheDocument()
+    const hat = screen.getByText('Neon Hat').closest('article') as HTMLElement
+    // the Shop card's Credits price: the coin, the amount, and "credits" for a screen reader
+    expect(within(hat).getByText('120')).toBeInTheDocument()
+    expect(within(hat).getByText(/credits/)).toBeInTheDocument()
     // The Shop page's own link: the deployment's /shop on dcl-one, the marketplace upstream.
     expect(within(hat).getByRole('link', { name: 'Buy' }).getAttribute('href')).toBe(marketplaceUrl(HAT as unknown as ShopItem))
 
-    const shirt = screen.getByText('Old Shirt').parentElement as HTMLElement
-    expect(within(shirt).queryByText(/Credits/)).toBeNull()
+    const shirt = screen.getByText('Old Shirt').closest('article') as HTMLElement
+    expect(within(shirt).queryByText(/credits/i)).toBeNull()
     expect(within(shirt).getByRole('link', { name: 'View' })).toBeInTheDocument()
 
     // On sale without a Credits price: Buy, but no price line.
-    const dance = screen.getByText('Robot Dance').parentElement as HTMLElement
+    const dance = screen.getByText('Robot Dance').closest('article') as HTMLElement
     expect(within(dance).getByRole('link', { name: 'Buy' })).toBeInTheDocument()
-    expect(within(dance).queryByText(/Credits/)).toBeNull()
+    expect(within(dance).queryByText(/credits/i)).toBeNull()
   })
 
   it('opens a Polygon creation in the in-world Shop where the host has one', async () => {
@@ -97,12 +99,12 @@ describe('passport creations', () => {
     const onShopItem = vi.fn()
     render(<ProfilePassport profile={profile} onShopItem={onShopItem} onClose={vi.fn()} />)
     await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
-    const boots = (await screen.findByText('Neon Boots')).parentElement as HTMLElement
+    const boots = (await screen.findByText('Neon Boots')).closest('article') as HTMLElement
     expect(within(boots).queryByRole('link')).toBeNull()
     await userEvent.click(within(boots).getByRole('button', { name: 'Buy' }))
     expect(onShopItem).toHaveBeenCalledWith(BOOTS.urn)
     // an urn the in-world Shop cannot list keeps its page
-    const shirt = screen.getByText('Old Shirt').parentElement as HTMLElement
+    const shirt = screen.getByText('Old Shirt').closest('article') as HTMLElement
     expect(within(shirt).getByRole('link', { name: 'View' })).toBeInTheDocument()
   })
 

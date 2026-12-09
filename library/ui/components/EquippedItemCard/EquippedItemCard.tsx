@@ -13,9 +13,6 @@ type EquippedItemCardBase = {
   rarity?: string
   /** Where the item is sold: the card shows a link to it. */
   shopUrl?: string
-  /** What the shop button does instead of linking (the host opens the item in its own Shop): the card
-   *  shows a button. Wins over `shopUrl`. */
-  onShop?: () => void
   /** The link's text. "Shop" by default. */
   shopLabel?: string
   /** A price line under the rarity tag. */
@@ -41,7 +38,7 @@ export type EquippedItemCardProps = EquippedItemCardBase &
 
 /**
  * An item a profile shows: the thumbnail on its rarity's colour with a corner flap, then the name on
- * one line, the rarity tag and an optional price. With `shopUrl` or `onShop`, hovering frames and lifts the card
+ * one line, the rarity tag and an optional price. With `shopUrl`, hovering frames and lifts the card
  * and shows a link to the item's sale. With `onAction` the picture is a button named by `actionLabel`,
  * and a click anywhere on the card but its link runs the action.
  */
@@ -50,7 +47,6 @@ export function EquippedItemCard({
   name,
   rarity,
   shopUrl,
-  onShop,
   shopLabel = 'Shop',
   price,
   categoryIcon,
@@ -61,8 +57,7 @@ export function EquippedItemCard({
   // The picture that failed to load: a new one is tried again.
   const [failedSrc, setFailedSrc] = useState<string>()
   const failed = failedSrc != null && failedSrc === thumbnail
-  const hasShop = onShop != null || shopUrl != null
-  const shop = !hasShop ? undefined : pinShop ? styles.pinnedShop : styles.hasShop
+  const shop = shopUrl == null ? undefined : pinShop ? styles.pinnedShop : styles.hasShop
   const picture = (
     <>
       {thumbnail && !failed ? (
@@ -97,23 +92,17 @@ export function EquippedItemCard({
       {/* Always rendered, so every card of a row has the same height. */}
       <span className={styles.rarityTag}>{rarity ?? 'base'}</span>
       {price != null && <span className={styles.price}>{price}</span>}
-      {onShop != null ? (
-        <Button appearance="hud" size="sm" className={styles.shopBtn} onClick={onShop}>
+      {shopUrl != null && (
+        <Button
+          appearance="hud"
+          href={shopUrl}
+          target="_blank"
+          rel="noopener"
+          size="sm"
+          className={styles.shopBtn}
+        >
           {shopLabel}
         </Button>
-      ) : (
-        shopUrl != null && (
-          <Button
-            appearance="hud"
-            href={shopUrl}
-            target="_blank"
-            rel="noopener"
-            size="sm"
-            className={styles.shopBtn}
-          >
-            {shopLabel}
-          </Button>
-        )
       )}
     </div>
   )

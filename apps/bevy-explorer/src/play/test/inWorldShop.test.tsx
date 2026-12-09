@@ -1332,6 +1332,38 @@ describe('in-world shop opened on an item', () => {
     expect(props.preview).not.toHaveBeenCalledWith([BODY, 'urn:jeans', ARMOR_URN])
   })
 
+  it('gives up an ask still being read once the player tries something on from a card', async () => {
+    let release: () => void = () => {}
+    const f = serve({ byIds: [moonwalk()], trending: [listingRow()] })
+    const served = f.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+    f.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), location.href)
+      if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) await new Promise<void>((r) => (release = r))
+      return served(input, init)
+    })
+    const { props } = renderShop({ shop: asked(MOONWALK_URN) })
+    const card = await cardOf()
+    await userEvent.click(within(card).getByRole('button', { name: 'TRY ON' }))
+    expect(props.preview).toHaveBeenLastCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+    release()
+    await new Promise((r) => setTimeout(r, 150))
+    expect(props.emote).not.toHaveBeenCalledWith(MOONWALK_URN)
+    expect(screen.queryByRole('complementary', { name: 'Moonwalk' })).toBeNull()
+  })
+
+  it('gives up an ask still waiting for the look once the player types a search', async () => {
+    serve({ byIds: [catalogueRow()], trending: [], catalogue: [] })
+    const shop = asked(ARMOR_URN)
+    const { props, rerender } = renderShop({ shop, equipped: [] })
+    await new Promise((r) => setTimeout(r, 100))
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'boots' } })
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Wearables', selected: true })).toBeInTheDocument(), { timeout: 3000 })
+    rerender({ shop, equipped: LOOK as Wearable[] })
+    await new Promise((r) => setTimeout(r, 150))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
   it('stays on its home for an item the catalogue does not list', async () => {
     serve({ byIds: [], trending: [] })
     const { props } = renderShop({ shop: asked(ARMOR_URN) })

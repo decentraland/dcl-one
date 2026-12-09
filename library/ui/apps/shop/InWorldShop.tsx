@@ -165,6 +165,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const searchNow = useRef(filters.search)
   searchNow.current = filters.search
   const [draft, setDraft] = useState('')
+  // A search the player types: an item asked for and not opened yet is no longer wanted, so a late answer never opens
+  // it over the results (the box's first, empty run opens nothing and keeps the ask).
+  const typeSearch = (text: string): void => {
+    setDraft(text)
+    setAskedUrn(null)
+  }
   const [page, setPage] = useState(0)
   // A scene's request (openExplorerUi) opens the Shop on its section: the Shop's home, or Names where a
   // NAME is claimed. Taken while rendering, so the first frame of the Shop it opens is that section: the
@@ -632,6 +638,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     emote(urn)
   }
   const toggleTryOn = (item: CatalogItem): void => {
+    // the player tries something on themselves: an item asked for and not opened yet is no longer wanted
+    setAskedUrn(null)
     if (item.category === 'emote') {
       if (playing === item.id) stopEmote()
       else playEmote(item)
@@ -1052,7 +1060,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             )}
             {searchPlaceholder != null && (
               <div className={styles.searchWrap}>
-                <SearchField variant="light" value={draft} onChange={setDraft} placeholder={searchPlaceholder} />
+                <SearchField variant="light" value={draft} onChange={typeSearch} placeholder={searchPlaceholder} />
               </div>
             )}
             {credits != null && <CreditsPill credits={credits} onBuy={buyCredits && ((e) => buyCredits(pressedWith(e)))} />}
