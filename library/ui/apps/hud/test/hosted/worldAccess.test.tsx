@@ -188,6 +188,17 @@ describe('world access exit', () => {
       }
       cleanup()
     }
+    // Escape gives up at once, and the leaving card takes no more input
+    resetPopups()
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query }))
+    render(<PopupHost />)
+    const resolve = vi.fn()
+    act(() => void openWorldPasswordDialog(REQ, resolve))
+    act(() => closeTopPopup())
+    expect(resolve).toHaveBeenCalledWith(null)
+    expect(screen.getByRole('dialog', { name: 'World password', hidden: true })).toHaveAttribute('inert')
+    act(() => void vi.advanceTimersByTime(140))
+    cleanup()
     vi.unstubAllGlobals()
     vi.useRealTimers()
   })

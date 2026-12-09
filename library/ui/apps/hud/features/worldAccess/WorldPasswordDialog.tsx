@@ -36,6 +36,8 @@ function exiting(dialog: number, close: () => void): () => void {
     left = true
     const card = document.querySelector(`[data-world-access="${dialog}"]`)
     if (card == null || reducedMotion()) return close()
+    // a leaving card takes no more input: Enter after Escape must not submit
+    card.setAttribute('inert', '')
     card.classList.add(styles.leaving)
     setTimeout(close, EXIT_MS)
   }
@@ -200,8 +202,13 @@ export function openWorldPasswordDialog(
     resolve(password)
   }
   const dialog = ++nextDialog
-  // Escape and the scrim ask to close: the card leaves first, then the popup goes and gives up
-  const options = request.link === true ? BLOCKING : { onClose: () => done(null), confirmClose: () => (leave(), false) }
+  // Escape and the scrim give up at once; the card leaves first, then the popup goes
+  const giveUp = (): false => {
+    done(null)
+    leave()
+    return false
+  }
+  const options = request.link === true ? BLOCKING : { onClose: () => done(null), confirmClose: giveUp }
   const close = openPopup(
     () => (
       <WorldPasswordDialog
