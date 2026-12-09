@@ -144,19 +144,25 @@ describe('ResultsAssetEntry', () => {
         .map((match) => match[1])
     )
 
-    // Figma results-asset-entry state=hover: neutrals/pearl on the Explorer's light panel, bg/hover on the web's.
+    // Figma results-asset-entry state=hover: neutrals/pearl on the Explorer's light panel, bg/hover on the web's. The
+    // option's state needs data-active present and not "false" (React writes data-active={false} as that string);
+    // the pointer's needs a device that hovers, so a tap leaves no highlight behind.
     it.each([
       ['white', 'neutrals-pearl'],
       ['semiTransparent', 'bg-hover']
-    ])(
-      'should draw the %s hover, %s, for a pointer and for an active option',
-      (product, token) => {
-        const rule = new RegExp(
-          String.raw`:is\(\[data-active\], \[aria-selected='true'\]\) > \.root\[data-product='${product}'\],\s*\.root\[data-product='${product}'\]:hover\s*\{\s*background: var\(--dcl-${token}\);`
+    ])('should draw the %s hover, %s, for an active option and a hovering pointer', (product, token) => {
+      const media = css.indexOf('@media (hover: hover) {')
+      expect(media).toBeGreaterThan(0)
+      expect(css).toMatch(
+        new RegExp(
+          String.raw`:is\(\[data-active\]:not\(\[data-active='false'\]\), \[aria-selected='true'\]\) > \.root\[data-product='${product}'\]\s*\{\s*background: var\(--dcl-${token}\);`
         )
-        expect(css).toMatch(rule)
-      }
-    )
+      )
+      expect(css.slice(media)).toMatch(
+        new RegExp(String.raw`\.root\[data-product='${product}'\]:hover\s*\{\s*background: var\(--dcl-${token}\);`)
+      )
+      expect(css.slice(0, media)).not.toMatch(/:hover/)
+    })
 
     // Figma results-asset-entry text: the rest of the name, the matched runs and the creator, per product.
     it.each([

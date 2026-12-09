@@ -29,7 +29,8 @@ export type ResultsAssetEntryProps = {
 
 /**
  * One asset row of a search suggestion list (Figma results-asset-entry). It is not interactive: the host's option or
- * link around it handles selection; the row draws its hover, and its parent's data-active or aria-selected draws the same state.
+ * link around it handles selection. The row draws its hover; its direct parent draws the same state with
+ * `data-active` (present, or absent, never "false") or `aria-selected="true"`, and draws no background of its own.
  */
 export function ResultsAssetEntry({
   name,

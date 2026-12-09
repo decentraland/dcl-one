@@ -3,7 +3,7 @@
 // component=ResultsAssetEntry
 // contract=1
 // `state` (default, hover) is the host option's hover or keyboard focus, not a prop.
-// states=state,product
+// states=state
 import figma from 'figma'
 const instance = figma.selectedInstance
 

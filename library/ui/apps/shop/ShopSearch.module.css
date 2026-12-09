@@ -172,9 +172,6 @@
   cursor: pointer;
   pointer-events: auto;
 }
-.remove:hover {
-  color: var(--dcl-text-secondary);
-}
 
 /* Popular searches, as chips that wrap. */
 .chips {
@@ -196,14 +193,23 @@
   color: var(--dcl-text-primary);
 }
 
-/* The keyboard's row looks like the hovered one (Figma's state=hover is either). */
-.recent:hover,
+/* The keyboard's row looks like the hovered one (Figma's state=hover is either); a tap leaves no hover behind. */
 .recent[data-active],
-.chip:hover,
 .chip[data-active],
-.row:hover,
-.row[data-active] {
+.row[data-active],
+.seeall[data-active] {
   background: var(--dcl-bg-hover);
+}
+@media (hover: hover) {
+  .recent:hover,
+  .chip:hover,
+  .row:hover,
+  .seeall:hover {
+    background: var(--dcl-bg-hover);
+  }
+  .remove:hover {
+    color: var(--dcl-text-secondary);
+  }
 }
 
 /* A facet or creator: the geometry of results-asset-entry around a 40px thumb. */
@@ -251,14 +257,10 @@
   box-sizing: border-box;
   min-height: 44px;
   padding: var(--dcl-space-12) var(--dcl-space-8) var(--dcl-space-8);
+  border-radius: 0 0 var(--dcl-radius-sm) var(--dcl-radius-sm);
   box-shadow: inset 0 1px 0 var(--dcl-border-subtle);
   color: var(--dcl-action-primary);
   text-align: center;
-}
-.seeall:hover,
-.seeall[data-active] {
-  border-radius: 0 0 var(--dcl-radius-sm) var(--dcl-radius-sm);
-  background: var(--dcl-bg-hover);
 }
 
 /* Figma's not-found: one centred line, 20px from the panel's top and bottom with the panel's 8px padding. */
