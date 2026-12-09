@@ -33,8 +33,10 @@ def main():
                    "--message-format=json-render-diagnostics", *flags]
         result = subprocess.run(command, cwd=SOURCE, check=True, stdout=subprocess.PIPE, text=True)
         artifacts = (json.loads(line) for line in result.stdout.splitlines())
-        executable = next(Path(a["executable"]) for a in artifacts
-                          if a.get("executable") and a["target"]["name"] == binary)
+        executable = next((Path(a["executable"]) for a in artifacts
+                           if a.get("executable") and a["target"]["name"] == binary), None)
+        if executable is None:
+            raise SystemExit(f"cargo produced no {binary} executable")
         shutil.copy2(executable, args.out / executable.name)
     shutil.copy2(SOURCE / "LICENSE", args.out / "LICENSE")
 

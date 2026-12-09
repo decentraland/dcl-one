@@ -5,6 +5,13 @@ on:
     paths:
       - apps/bevy-explorer/Dockerfile.satellite
       - apps/bevy-explorer/build-satellite-capture.py
+      - apps/bevy-explorer/install-linux-deps.py
+      - apps/bevy-explorer/build-scene-runtime.py
+      - .github/actions/bevy-explorer-tools/**
+      - .github/actions/bevy-explorer-clang/**
+      - .github/actions/bevy-explorer-scene-runtime/**
+      - rendering/bevy-explorer/source/Cargo.toml
+      - rendering/bevy-explorer/source/Cargo.lock
       - rendering/bevy-explorer/source/src/bin/satellite_capture.rs
       - rendering/bevy-explorer/source/local-harness/satellite-capture/**
       - tooling/satellite-map-publisher.py
@@ -15,6 +22,13 @@ on:
     paths:
       - apps/bevy-explorer/Dockerfile.satellite
       - apps/bevy-explorer/build-satellite-capture.py
+      - apps/bevy-explorer/install-linux-deps.py
+      - apps/bevy-explorer/build-scene-runtime.py
+      - .github/actions/bevy-explorer-tools/**
+      - .github/actions/bevy-explorer-clang/**
+      - .github/actions/bevy-explorer-scene-runtime/**
+      - rendering/bevy-explorer/source/Cargo.toml
+      - rendering/bevy-explorer/source/Cargo.lock
       - rendering/bevy-explorer/source/src/bin/satellite_capture.rs
       - rendering/bevy-explorer/source/local-harness/satellite-capture/**
       - tooling/satellite-map-publisher.py
