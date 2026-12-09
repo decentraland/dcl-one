@@ -776,6 +776,25 @@ describe('the purchase dialog over the app', () => {
     expect(app.inert).toBe(false)
   })
 
+  it('closes on a press outside the dialog, as Escape does, and not on one inside it', async () => {
+    const ui = createShopOverlay(vi.fn())
+    const onClose = vi.fn()
+    await act(async () => ui.show({ step: 'insufficient', items: [item], balance: 0, need: 20 }, { onClose, onBuyCredits: vi.fn() }))
+    fireEvent.click(screen.getByRole('dialog'))
+    expect(onClose).not.toHaveBeenCalled()
+    const stage = screen.getByRole('dialog').parentElement as HTMLElement
+    fireEvent.click(stage)
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a press outside from closing a purchase that is processing', async () => {
+    const ui = createShopOverlay(vi.fn())
+    const onClose = vi.fn()
+    await act(async () => ui.show({ step: 'processing', balance: 20 }, { onClose }))
+    fireEvent.click(screen.getByRole('dialog').parentElement as HTMLElement)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('keeps Escape from closing a purchase that is processing', async () => {
     const ui = createShopOverlay(vi.fn())
     const onClose = vi.fn()

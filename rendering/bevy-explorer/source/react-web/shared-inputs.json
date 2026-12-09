@@ -6621,6 +6621,10 @@
       "path": "library/ui/apps/shop",
       "entries": [
         {
+          "name": "InWorldSearch.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "InWorldShop.module.css",
           "kind": "regular"
         },
@@ -6822,6 +6826,10 @@
         },
         {
           "name": "ShopInventory.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopItems.module.css",
           "kind": "regular"
         },
         {
@@ -7181,6 +7189,10 @@
           "kind": "regular"
         },
         {
+          "name": "searchSuggestions.ts",
+          "kind": "regular"
+        },
+        {
           "name": "session.ts",
           "kind": "regular"
         },
@@ -7251,6 +7263,10 @@
         },
         {
           "name": "favorites-empty.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "land-stage.jpg",
           "kind": "regular"
         },
         {
@@ -7739,6 +7755,14 @@
         },
         {
           "name": "ShopPurchaseDialog.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopSearchSuggestions.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopSearchSuggestions.tsx",
           "kind": "regular"
         },
         {
@@ -18955,7 +18979,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopHome.module.css",
-      "sha256": "15ca54015ffca0712f3aeb7e14631101f39b7f947b69f9dc2de4efdf11e8141f"
+      "sha256": "8e883486e04c7825ad8934006bd084a0d52935e114823db69fc3430635a5dbdf"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopHome.tsx",

@@ -32,7 +32,7 @@ import { AvatarDragSurface } from '@hud/features/engine/AvatarDragSurface'
 import { EngineViewport } from '@hud/features/engine/EngineViewport'
 import { MainMenuShell } from '@hud/features/menu/MainMenuShell'
 import { BackpackModal } from '@hud/features/backpack/BackpackModal'
-import type { ProfileState, ShopState } from '@hud/features/session/useEngineSession'
+import type { ProfileState, ShopState, TravelOutcome } from '@hud/features/session/useEngineSession'
 import allIcon from '@hud/assets/category-icons/all.png'
 import upperBodyIcon from '@hud/assets/category-icons/upper_body.png'
 import emotesIcon from '@hud/assets/backpack/icon-emotes.webp'
@@ -51,6 +51,7 @@ import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredi
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { LANDS_KEY, landPageCount, useLands, type ShopLand } from './landsQuery'
+import { InWorldSearch } from './InWorldSearch'
 import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
 import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
@@ -123,6 +124,8 @@ export interface InWorldShopProps {
    *  avatar. The engine plays the emote once, then the avatar idles; STOP EMOTE stays until pressed, as the
    *  page doesn't hear when it ends. */
   emoteTryOn?: boolean
+  /** Takes the player to a parcel (the map's teleport): JUMP IN on a LAND card. Absent, LAND cards offer none. */
+  jumpIn?: (x: number, y: number) => TravelOutcome
 }
 
 /** Asks first, then opens the item on the web Shop in the browser. */
@@ -154,7 +157,7 @@ async function openWebShop(
   if (go && (!beforeLeaving || await beforeLeaving())) window.open(url, '_blank', 'noopener')
 }
 
-export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false }: InWorldShopProps): React.JSX.Element | null {
+export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false, jumpIn }: InWorldShopProps): React.JSX.Element | null {
   // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
   const queryClient = useQueryClient()
@@ -594,7 +597,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     previewTicket.current++
     setTryingOn(item.id)
     previewing.current = true
-    preview([...equipped.filter((w) => w.category !== item.wearableCategory).map((w) => w.urn), urn])
+    // Off with what it replaces, and with what would hide it (a skin, a one-piece that hides the legs): kept on, the
+    // tried item would be worn but not seen, its card saying TAKE OFF over an avatar that doesn't show it.
+    const category = item.wearableCategory
+    preview([...equipped.filter((w) => w.category !== category && !(category != null && (w.hides ?? []).includes(category))).map((w) => w.urn), urn])
   }
   const takeOff = (): void => {
     setTryingOn(null)
@@ -608,12 +614,15 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     emoting.current = true
     emote(urn)
   }
+  // A card's TRY ON / STOP. Trying an item on picks it (its panel opens, any other card is left), so one card at a time
+  // is selected; stopping leaves it picked.
   const toggleTryOn = (item: CatalogItem): void => {
-    if (item.category === 'emote') {
-      if (playing === item.id) stopEmote()
-      else playEmote(item)
-    } else if (tryingOn === item.id) takeOff()
-    else wearOn(item)
+    if (item.category === 'emote' ? playing === item.id : tryingOn === item.id) {
+      if (item.category === 'emote') stopEmote()
+      else takeOff()
+      return
+    }
+    select(item)
   }
   // An outfit dresses the avatar in what of it fits the player's body shape, over nothing else.
   const wearOutfit = async (outfit: OutfitSummary): Promise<void> => {
@@ -921,6 +930,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       title: 'You’ll Be Redirected to Your Browser',
       body: 'LAND purchases require MANA and can only be completed in the web Shop.'
     })
+  // JUMP IN on a LAND card: the player goes to its parcel and the Shop closes behind them. Over the lobby the pick closes
+  // every page itself ('lobby'), and a refused one leaves the Shop open (the lobby says why).
+  const jumpToLand = (land: ShopLand): void => {
+    if (land.parcel == null || jumpIn == null) return
+    if (jumpIn(land.parcel.x, land.parcel.y) === 'sent' && shop.open) shop.toggle()
+  }
   // A NAME on resale is bought on its page on the web Marketplace.
   const openNameResale = (resale: NameResale): void => void openWebShop(webTokenUrl(resale.contract, resale.tokenId), 'Marketplace')
 
@@ -993,7 +1008,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     )
   return shell(
       <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page}>
-        <div ref={backdrop} className={`${styles.backdrop} ${noEngine || !avatarShown || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+        <div ref={backdrop} className={`${styles.backdrop} ${avatarShown ? '' : styles.landBackdrop} ${noEngine || !avatarShown || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
         {modal && <div ref={engineClip} className={styles.engineClip} aria-hidden="true" />}
         <header className={styles.head}>
           <h1 className={styles.title}>Shop</h1>
@@ -1023,11 +1038,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 </div>
             </>
             )}
-            {searchPlaceholder != null && (
-              <div className={styles.searchWrap}>
-                <SearchField variant="light" value={draft} onChange={setDraft} placeholder={searchPlaceholder} />
-              </div>
-            )}
+            {searchPlaceholder != null &&
+              (isCatalogue(section) || section === 'all' ? (
+                <InWorldSearch className={styles.searchWrap} value={draft} onChange={setDraft} placeholder={searchPlaceholder} onPickItem={select} />
+              ) : (
+                <div className={styles.searchWrap}>
+                  <SearchField variant="light" value={draft} onChange={setDraft} placeholder={searchPlaceholder} />
+                </div>
+              ))}
             {credits != null && <CreditsPill credits={credits} onBuy={buyCredits && ((e) => buyCredits(pressedWith(e)))} />}
             {/* The MANA that pays for what the section sells: Ethereum's beside NAMEs and LAND, priced in it, once the buyer's
                 wallet is read there (shown as any balance is: none under a hundredth); Polygon's elsewhere, and where no
@@ -1206,7 +1224,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             ) : section === 'lands' ? (
               <SectionBody scroller={landsScroller}>
                 {lands.isPending ? (
-                  <GridSkeleton label="Loading the LAND on sale" />
+                  <GridSkeleton label="Loading the LAND on sale" className={styles.landGrid} column={0} />
                 ) : lands.isError && lands.data == null ? (
                   <LoadError title="Couldn't load the LAND on sale" onRetry={() => void lands.refetch()} />
                 ) : lands.data.total === 0 ? (
@@ -1217,9 +1235,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   )
                 ) : (
                   <>
-                    <CardGrid stale={lands.isPlaceholderData}>
+                    <CardGrid stale={lands.isPlaceholderData} className={styles.landGrid} column={0}>
                       {lands.data.lands.map((land) => (
-                        <LandCard key={`${land.contract}:${land.tokenId}`} land={land} onSelect={() => void openLand(land)} />
+                        <LandCard
+                          key={`${land.contract}:${land.tokenId}`}
+                          land={land}
+                          onSelect={() => void openLand(land)}
+                          onJumpIn={land.parcel != null && jumpIn != null ? () => jumpToLand(land) : undefined}
+                        />
                       ))}
                     </CardGrid>
                     <Pager variant="shop" className={styles.pager} page={landsPage} count={landPageCount(lands.data.total)} onChange={setLandsPage} />
@@ -1322,7 +1345,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             {filters.search !== '' && (
               <div className={styles.results}>
                 <button type="button" className={styles.back} aria-label="Exit search" onClick={clearSearch}>
-                  <ChevronLeft size={18} />
+                  <ChevronLeft size={32} />
                 </button>
                 <span>
                   Results for ‘{filters.search}’{grid.data != null && !stale ? ` (${total})` : ''}
@@ -1396,14 +1419,16 @@ function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<
   )
 }
 
-/** The grids' columns, as InWorldShop.module.css draws them: the catalogue's 203px cards, RESALE NAME's 197px ones. */
-const CARD_COLUMN = 203
+/** The grids' columns, as InWorldShop.module.css draws them: the catalogue's 219px cards (the design system's shop card,
+ *  DS 17087:98111), RESALE NAME's 197px ones. 0 is a grid whose columns stretch to fill its row (Lands'), not spread. */
+const CARD_COLUMN = 219
 const NAME_COLUMN = 197
 
 /** A grid's placeholder cards while its first page loads. */
 function GridSkeleton({ label, count = 12, className = styles.grid, column = CARD_COLUMN }: { label: string; count?: number; className?: string; column?: number }): React.JSX.Element {
+  const spread = useCardColumns(column)
   return (
-    <div className={className} style={useCardColumns(column)} role="status" aria-label={label}>
+    <div className={className} style={column > 0 ? spread : undefined} role="status" aria-label={label}>
       {Array.from({ length: count }, (_, i) => (
         <ShopCardSkeleton key={i} />
       ))}
@@ -1418,8 +1443,9 @@ function LoadError({ title, onRetry }: { title: string; onRetry: () => void }): 
 
 /** A page of cards, dimmed and busy while the next page loads in its place. */
 function CardGrid({ stale, className = styles.grid, column = CARD_COLUMN, children }: { stale: boolean; className?: string; column?: number; children: React.ReactNode }): React.JSX.Element {
+  const spread = useCardColumns(column)
   return (
-    <div className={`${className} ${stale ? styles.stale : ''}`.trim()} style={useCardColumns(column)} aria-busy={stale}>
+    <div className={`${className} ${stale ? styles.stale : ''}`.trim()} style={column > 0 ? spread : undefined} aria-busy={stale}>
       {children}
     </div>
   )

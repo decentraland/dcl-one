@@ -74,6 +74,8 @@ interface Routes {
   flags?: Record<string, boolean>
   /** shop-api's active campaign; none runs without it. */
   campaign?: Record<string, unknown>
+  /** The catalog's suggest answer (the search box's suggestions); a 404 without it. */
+  suggest?: Record<string, unknown>
 }
 
 const answer = (queue: Feed[] | undefined, total?: number): Response => {
@@ -92,6 +94,7 @@ function serve(routes: Routes): ReturnType<typeof vi.fn> {
     if (path.endsWith('/v3/catalog/trending')) return routes.trending === 'down' ? new Response('', { status: 503 }) : Response.json({ data: routes.trending ?? [] })
     if (path.endsWith('/v1/outfits')) return Response.json({ outfits: routes.outfits ?? [] })
     if (path.endsWith('/v1/campaigns/active')) return Response.json({ ok: true, data: routes.campaign ?? null })
+    if (path.endsWith('/v3/catalog/suggest') && routes.suggest != null) return Response.json(routes.suggest)
     if (path.endsWith('/dapps.json') && routes.flags != null) return Response.json({ flags: routes.flags })
     if (path.endsWith('/content/entities/active') && init?.method === 'POST') {
       const e = routes.entity
@@ -989,6 +992,90 @@ describe('in-world shop', () => {
     await waitFor(() => expect(screen.queryByText(/Results for/)).toBeNull())
   })
 
+  it('suggests items and collections under the search, and a suggested item opens its panel', async () => {
+    const f = serve({
+      listings: [[listingRow()]],
+      catalogue: [[catalogueRow()]],
+      byIds: [catalogueRow()],
+      suggest: {
+        items: { data: [{ ...catalogueRow(), creatorName: 'Smith' }], total: 7 },
+        collections: { data: [{ contractAddress: CONTRACT, name: 'Armory Set', creator: CREATOR, creatorName: null }] }
+      }
+    })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
+    await waitFor(() => expect(calls(f, '/v3/catalog/suggest').at(-1)?.searchParams.get('search')).toBe('gold'))
+    const items = within(panel).getByRole('region', { name: 'Items' })
+    const item = await within(items).findByRole('button', { name: /Golden Armor/ })
+    // The typed word in bold, and the creator's name
+    expect(within(item).getByText('Gold', { selector: 'strong' })).toBeInTheDocument()
+    expect(within(item).getByText('By Smith')).toBeInTheDocument()
+    const collections = within(panel).getByRole('region', { name: 'Collections' })
+    expect(within(collections).getByRole('button', { name: /Armory Set/ })).toHaveTextContent('By 0x2222')
+    expect(within(panel).getByRole('button', { name: 'See all 7 results' })).toBeInTheDocument()
+    await userEvent.click(item)
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Search suggestions' })).toBeNull()
+    // Read again with its running sale before it is shown
+    expect(calls(f, '/v3/catalog/items').some((u) => u.searchParams.has('id'))).toBe(true)
+  })
+
+  it('moves through the suggestions with the arrows, closes them with Escape, and a collection searches by its name', async () => {
+    serve({
+      listings: [[listingRow()]],
+      catalogue: [[catalogueRow()]],
+      suggest: {
+        items: { data: [catalogueRow()], total: 1 },
+        collections: { data: [{ contractAddress: CONTRACT, name: 'Armory Set', creator: CREATOR, creatorName: 'Smith' }] }
+      }
+    })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    const field = screen.getByPlaceholderText('Search')
+    await userEvent.type(field, 'arm')
+    const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
+    const item = await within(panel).findByRole('button', { name: /Golden Armor/ })
+    await userEvent.keyboard('{ArrowDown}')
+    expect(item).toHaveFocus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(within(panel).getByRole('button', { name: /Armory Set/ })).toHaveFocus()
+    await userEvent.keyboard('{ArrowUp}{ArrowUp}')
+    expect(field).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('region', { name: 'Search suggestions' })).toBeNull()
+    // Typing opens them again; a collection picked searches by its name
+    await userEvent.type(field, 'o')
+    await userEvent.click(await within(await screen.findByRole('region', { name: 'Search suggestions' })).findByRole('button', { name: /Armory Set/ }))
+    expect(field).toHaveValue('Armory Set')
+    expect(screen.queryByRole('region', { name: 'Search suggestions' })).toBeNull()
+  })
+
+  it('says when no suggestion matches', async () => {
+    serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]], suggest: { items: { data: [], total: 0 }, collections: { data: [] } } })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'zzz')
+    expect(await screen.findByText('No results for ‘zzz’', {}, { timeout: 3000 })).toBeInTheDocument()
+  })
+
+  it('offers Retry when the suggestions can’t be read, and asks again', async () => {
+    const f = serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]] })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'zzz')
+    const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
+    expect(await within(panel).findByText(/Couldn’t load suggestions/)).toBeInTheDocument()
+    const asked = calls(f, '/v3/catalog/suggest').length
+    await userEvent.click(within(panel).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(calls(f, '/v3/catalog/suggest').length).toBeGreaterThan(asked))
+  })
+
   it('tracks one filter and search for the same criteria across reopen and tab changes', async () => {
     const track = vi.spyOn(commerce, 'trackShop')
     const f = serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]] })
@@ -1129,6 +1216,33 @@ describe('in-world shop', () => {
     await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
     rerender({ shop: { open: false, toggle: vi.fn() } })
     expect(props.preview).toHaveBeenLastCalledWith(null)
+  })
+
+  it('takes off what would hide the tried item, so it shows on the avatar', async () => {
+    const JOGGERS_URN = `urn:decentraland:matic:collections-v2:${CONTRACT}:5`
+    serve({ listings: [[listingRow({ itemId: '5', name: 'Chrome Joggers', wearableCategory: 'lower_body' })]] })
+    // a one-piece swimsuit that hides the legs, over the jeans
+    const look = [...LOOK, { urn: 'urn:swimsuit', category: 'upper_body', hides: ['lower_body', 'hands'] }] as Wearable[]
+    const { props } = renderShop({ equipped: look.filter((w) => w.urn !== 'urn:old-shirt') })
+    await openTab('Wearables')
+    await findCard('Chrome Joggers')
+    await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
+    expect(props.preview).toHaveBeenLastCalledWith([BODY, JOGGERS_URN])
+  })
+
+  it('keeps one card selected: trying another item on picks it and leaves the other', async () => {
+    serve({ listings: [[listingRow({ itemId: '2', category: 'emote', wearableCategory: null, name: 'Moonwalk' }), listingRow({ itemId: '3', category: 'emote', wearableCategory: null, name: 'Robot' })]] })
+    const { props } = renderShop()
+    await openTab('Emotes')
+    await findCard('Moonwalk')
+    await userEvent.click(screen.getByRole('button', { name: 'Moonwalk' }))
+    expect(screen.getByRole('complementary', { name: 'Moonwalk' })).toBeInTheDocument()
+    const robot = screen.getByRole('button', { name: 'Robot' }).closest('article') as HTMLElement
+    await userEvent.click(within(robot).getByRole('button', { name: 'TRY ON' }))
+    expect(screen.getByRole('complementary', { name: 'Robot' })).toBeInTheDocument()
+    expect(props.emote).toHaveBeenLastCalledWith(`urn:decentraland:matic:collections-v2:${CONTRACT}:3`)
+    expect(screen.getByRole('button', { name: 'Moonwalk' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Robot' })).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('waits for the look before trying anything on', async () => {

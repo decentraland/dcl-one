@@ -35,7 +35,7 @@ export interface ShellDialogProps {
   view: unknown
   /** The first focus of a dialog opened by a pointer press in the app's frame stays unringed. */
   quiet: boolean
-  /** Escape's action; none while the dialog may not be closed. */
+  /** Escape's action, and a press outside the dialog's own box; none while the dialog may not be closed. */
   onEscape?: () => void
   children: ReactNode
 }
@@ -72,10 +72,17 @@ export function ShellDialog({ step, view, quiet, onEscape, children }: ShellDial
     const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at === items.length - 1 ? 0 : at + 1
     items[next].focus()
   }
+  // A press on the dimmed page around the dialog closes it, as Escape does (and never while it may not be closed): the
+  // stage spans the screen to centre the dialog, so a press that lands on it, not inside the dialog, is outside.
+  const onOutside = (e: React.MouseEvent): void => {
+    if (e.target === e.currentTarget) onEscape?.()
+  }
   return (
     <div ref={ref} className={styles.overlay} tabIndex={-1} onKeyDown={onKeyDown}>
-      <div className={styles.scrim} aria-hidden="true" />
-      <div className={styles.stage}>{children}</div>
+      <div className={styles.scrim} aria-hidden="true" onClick={onOutside} />
+      <div className={styles.stage} onClick={onOutside}>
+        {children}
+      </div>
     </div>
   )
 }

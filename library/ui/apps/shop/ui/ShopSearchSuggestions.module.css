@@ -1,0 +1,129 @@
+/* DS searchbar-white's list (product=explorer): a 364px light panel, radius/md, space/8 around its rows, 10px under the
+   field. Its rows are results-asset-entry: 72px, a 56px thumbnail on its rarity's Light colour with its rim, space/16,
+   the name in body/md (the typed words body/md-strong, darker) over "By {creator}" in body/sm. */
+.panel {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 10px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  width: 364px;
+  max-height: 704px;
+  padding: 8px;
+  overflow-y: auto;
+  border-radius: var(--r-md);
+  background: var(--surface-light);
+  box-shadow: var(--shadow-popup);
+  color: var(--ink-on-light);
+}
+.section {
+  display: flex;
+  flex-direction: column;
+}
+.header {
+  margin: 0;
+  padding: 12px 0 4px 8px;
+  color: var(--ink-muted);
+  font-size: var(--type-14);
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 72px;
+  padding: 8px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.row:hover,
+.row:focus-visible {
+  outline: none;
+  background: var(--row-hover);
+}
+.thumb {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  overflow: hidden;
+  border: 1px solid var(--rl);
+  border-radius: var(--r-sm);
+  background: var(--rl);
+}
+.thumb > img {
+  width: 90%;
+  height: 90%;
+  object-fit: contain;
+}
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.name {
+  overflow: hidden;
+  color: var(--dcl-neutrals-graffito);
+  font-size: var(--type-16);
+  line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.name strong {
+  color: var(--ink-on-light);
+  font-weight: var(--fw-semibold);
+}
+.sub {
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: var(--type-14);
+  line-height: 20px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* See all: under a hairline, body/md-strong in the accent, centred. */
+.seeAll {
+  margin-top: 4px;
+  padding: 12px 0 8px;
+  border: none;
+  border-top: 1px solid var(--row-hover);
+  background: none;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+  line-height: 1.5;
+  cursor: pointer;
+}
+.seeAll:hover,
+.seeAll:focus-visible {
+  outline: none;
+  text-decoration: underline;
+}
+.note {
+  margin: 0;
+  padding: 16px 8px;
+  color: var(--ink-muted);
+  font-size: var(--type-16);
+}
+.retry {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}

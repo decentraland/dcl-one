@@ -20,6 +20,8 @@ export interface ShopLand {
   /** Its open order's price, in MANA wei. */
   priceWei: ManaWei | null
   network: 'ethereum' | 'polygon'
+  /** Where JUMP IN takes the player: the parcel, or an estate's first one; null for an estate with none listed. */
+  parcel: { x: number; y: number } | null
 }
 
 /** The key every page of Lands is cached under. */
@@ -48,7 +50,8 @@ const landQueries = {
               image: nodeMapImage(r.nft.image) ?? null,
               owner: r.nft.owner,
               priceWei: r.order?.status === 'open' ? parseManaWei(r.order.price) : null,
-              network: r.nft.network === 'MATIC' ? 'polygon' : 'ethereum'
+              network: r.nft.network === 'MATIC' ? 'polygon' : 'ethereum',
+              parcel: d.kind === 'parcel' ? { x: d.x, y: d.y } : (d.parcels[0] ?? null)
             }
           ]
         })

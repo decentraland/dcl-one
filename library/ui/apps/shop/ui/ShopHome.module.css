@@ -209,13 +209,14 @@
 .viewAll > svg {
   color: var(--brand);
 }
+/* The home rails' cards, the catalogue's 219px (the design system's shop card). */
 .slot {
   flex: none;
-  width: 203px;
+  width: 219px;
 }
 .skeletons {
   display: grid;
-  grid-template-columns: repeat(6, 203px);
+  grid-template-columns: repeat(6, 219px);
   gap: 20px;
   overflow: hidden;
 }
