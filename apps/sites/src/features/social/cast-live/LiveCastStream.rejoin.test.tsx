@@ -67,8 +67,10 @@ function room(publish: Publish) {
     reconnecting: () => false,
     disconnect: async () => {},
   } as unknown as CastSession;
+  // As a closed room does: its publications are gone by the time anything hears of the loss.
   const lose = () => {
     state.closed = true;
+    on.microphone = on.camera = on.screen_share = false;
     emit();
   };
   return { session, state, lose };
@@ -151,6 +153,21 @@ describe("the Cast speaker page after a lost room", () => {
     await waitFor(() => expect(joinCast).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("Viewers cannot see or hear you")).toBeTruthy();
     expect(screen.getByText("Your screen share stopped")).toBeTruthy();
+  });
+
+  it("tells a streamer with a camera that the rejoin came back without their screen share", async () => {
+    const rooms = setup({ microphone: true, camera: true });
+    await goLive();
+    fireEvent.click(screen.getByRole("button", { name: "Share screen" }));
+    await screen.findByRole("button", { name: "Stop sharing" });
+
+    act(() => rooms[0]!.lose());
+    await waitFor(() => expect(joinCast).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(joinCast).mock.calls[1]![1]?.publish).toEqual({ microphone: true, camera: true });
+    await screen.findByRole("button", { name: "Leave stream" });
+    expect(screen.getByText("Your screen share stopped")).toBeTruthy();
+    // The console's own control, and the notice's way back to sharing.
+    expect(screen.getAllByRole("button", { name: "Share screen" })).toHaveLength(2);
   });
 
   it("does not try again a rejoin the server refused, and shows its reason", async () => {
