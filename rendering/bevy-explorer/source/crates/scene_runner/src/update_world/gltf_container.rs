@@ -724,7 +724,7 @@ fn set_node_collider<T: ColliderType>(
 // marks a container whose underlying gltf asset failed to load, so that
 // retry_repaired_gltfs watches it for a repair
 #[derive(Component)]
-struct GltfAssetFailed;
+pub struct GltfAssetFailed;
 
 // a gltf that failed to load may be repaired externally (draco-compressed
 // geometry is decompressed into the cache by the image_processing plugin,

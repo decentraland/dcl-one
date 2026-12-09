@@ -11,6 +11,7 @@ mod capture;
 pub mod editor_mesh;
 mod manual_registry;
 mod mobile_ui;
+mod model_ready;
 mod panel;
 mod profile;
 mod read_commands;
@@ -42,6 +43,7 @@ impl Plugin for SceneInspectorPlugin {
         app.add_plugins(asset_commands::AssetCommandsPlugin);
         app.add_plugins(mobile_ui::MobileUiCommandPlugin);
         app.add_plugins(editor_mesh::EditorMeshPlugin);
+        app.add_plugins(model_ready::ModelReadyPlugin);
 
         // after the scene loop so replies are handled the frame they arrive, and before pruning
         // so a reply that raced a scene breaking is still delivered
