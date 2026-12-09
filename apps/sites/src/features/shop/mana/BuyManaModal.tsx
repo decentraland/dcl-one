@@ -14,6 +14,7 @@ import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain
 import { fetchTransakOrder, fetchTransakWidgetUrl } from "@shop/checkout/lib/api";
 import {
   TRANSAK_FOLLOW_MS,
+  TRANSAK_MAX_BACKOFF_POLLS,
   isTransakAwaitingPayment,
   readTransakMessage,
   type TransakNetwork,
@@ -25,7 +26,7 @@ import { sitesShopClient } from "@/data/lib/auth/shop-client";
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
 import { followTransakOrder, mergeRead, type TransakFollowHint, type TransakOrderRead } from "./followTransakOrder";
-import { clearPendingManaOrder, useCountedBuyManaDialog, writePendingManaOrder } from "./pendingManaOrder";
+import { claimManaFollow, clearPendingManaOrder, releaseManaFollow, useCountedBuyManaDialog, writePendingManaOrder } from "./pendingManaOrder";
 
 /** How often an order on its way is read again. */
 export const ORDER_POLL_MS = 5_000;
@@ -303,10 +304,13 @@ export default function BuyManaModal({
     if (!following) return;
     const update = (change: (now: Extract<Phase, { kind: "status" }>) => Phase) =>
       setPhase((now) => (now.kind === "status" && now.order?.id === following ? change(now) : now));
-    return followTransakOrder({
+    const stop = followTransakOrder({
       orderId: following,
       until: startedAt(following) + followMs,
       pollMs,
+      // The buyer is watching this dialog: it always reads, and other tabs' notices hold off while it does, through its
+      // longest backoff wait too. A tab closed on the dialog leaves the lease until then.
+      mayRead: () => claimManaFollow(account, following, "dialog", pollMs * (TRANSAK_MAX_BACKOFF_POLLS + 1)),
       hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null),
       onRead: (order, outcome) => {
         // A closed-on order (resumed from the notice) still awaiting payment: no purchase, as when the widget closes.
@@ -333,6 +337,10 @@ export default function BuyManaModal({
         update((now) => ({ ...now, outcome: "untracked" }));
       },
     });
+    return () => {
+      stop();
+      releaseManaFollow(account, following);
+    };
   }, [following, account, network, queryClient, pollMs, followMs]);
 
   // Another try after an order that ended without MANA: back to the introduction.

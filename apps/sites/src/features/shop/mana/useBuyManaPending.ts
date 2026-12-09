@@ -12,10 +12,12 @@ import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 import type { BuyManaResume } from "./BuyManaModal";
 import { followTransakOrder, mergeRead, type FollowBackoff } from "./followTransakOrder";
 import {
+  claimManaFollow,
   clearPendingManaOrder,
   isPendingManaOrderLive,
   parsePendingManaOrder,
   pendingManaOrderKey,
+  releaseManaFollow,
   useBuyManaDialogOpen,
   usePendingManaOrder,
   type PendingManaOrder,
@@ -53,9 +55,10 @@ export type BuyManaPending = {
 };
 
 /**
- * `account`'s order on its way, as the notice shows it. Only one surface follows an order at a time: while any Buy MANA
- * dialog is open on the page, the notice neither starts showing a new order nor reads it, so one order never has two
- * followers or two end dialogs.
+ * `account`'s order on its way, as the notice shows it. Only one surface reads an order at a time, so one order never
+ * has two end dialogs. On the page, while any Buy MANA dialog is open, the notice neither starts showing a new order nor
+ * reads it. Across tabs and windows, the notice reads only while it holds the browser's lease on the order
+ * (`claimManaFollow`), which a dialog always takes.
  * - A record whose window had already passed when the notice first saw it is dropped quietly.
  * - A hidden tab reads nothing. Coming back, it reads once even past the window (the order has most likely ended by
  *   then): an end shows that end, anything else says it stopped checking.
@@ -98,11 +101,12 @@ export function useBuyManaPending(
     if (!account || !pending || dialogOpen || !visible) return;
     const order = pending;
     if (backoff.current?.orderId !== order.orderId) backoff.current = { orderId: order.orderId, state: { failures: 0, retryAt: 0 } };
-    return followTransakOrder({
+    const stop = followTransakOrder({
       backoff: backoff.current.state,
       orderId: order.orderId,
       until: order.startedAt + followMs,
       pollMs,
+      mayRead: () => claimManaFollow(account, order.orderId, "notice", pollMs * 2),
       hint: () => order.hint,
       onRead: (read, outcome) => {
         if (outcome === "pending") return;
@@ -118,6 +122,10 @@ export function useBuyManaPending(
         setHeld({ account, dialog: { ...order, end: { outcome: "untracked", read: {}, reason: null } } });
       },
     });
+    return () => {
+      stop();
+      releaseManaFollow(account, order.orderId);
+    };
   }, [account, pending, dialogOpen, visible, pollMs, followMs, queryClient]);
 
   // Another tab ended this wallet's order (or replaced it with a new one): its balances may have changed on either

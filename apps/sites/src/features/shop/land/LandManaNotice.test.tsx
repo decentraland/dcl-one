@@ -19,7 +19,7 @@ vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
 
 import { advance, anotherTabWrites, fakeTimers, nodeOrder, setVisibility, transakNode, widgetSays } from "../mana/buyManaTestkit";
-import { pendingManaOrderKey, readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../mana/pendingManaOrder";
+import { manaFollowerKey, pendingManaOrderKey, readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../mana/pendingManaOrder";
 import LandManaNotice from "./LandManaNotice";
 
 const ACCOUNT = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
@@ -443,6 +443,44 @@ describe("LandManaNotice", () => {
       await advance(80);
       expect(node.reads("o-1")).toBe(0);
       setVisibility("visible");
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
+    });
+
+    it("reads nothing while another window holds the order's lease, and takes it over once that lapses", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", until: Date.now() + 1_000 }));
+      show();
+      await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
+      await advance(500);
+      expect(node.reads("o-1")).toBe(0);
+      await advance(600);
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
+      expect(JSON.parse(localStorage.getItem(manaFollowerKey(ACCOUNT))!).tab).not.toBe("another-window");
+    });
+
+    it("gives its lease up when it stops reading, so another window's notice can read at once", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show();
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
+      expect(localStorage.getItem(manaFollowerKey(ACCOUNT))).not.toBeNull();
+      setVisibility("hidden");
+      await waitFor(() => expect(localStorage.getItem(manaFollowerKey(ACCOUNT))).toBeNull());
+    });
+
+    it("lets View status's dialog read while another window's notice holds the lease", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", until: Date.now() + 60_000 }));
+      show();
+      await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
+      await advance(50);
+      expect(node.reads("o-1")).toBe(0);
+      fireEvent.click(screen.getByRole("button", { name: "View status" }));
       await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
     });
 

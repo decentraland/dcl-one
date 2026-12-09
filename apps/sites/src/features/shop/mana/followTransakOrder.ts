@@ -66,6 +66,12 @@ export type FollowTransakOrderOptions = {
   read?: (orderId: string) => Promise<TransakOrderStatus>;
   /** Carried across restarts of this order's follow; a fresh one when omitted. */
   backoff?: FollowBackoff;
+  /**
+   * Whether this follower may read now (`claimManaFollow`: one follower per browser). While it may not, nothing is read
+   * and it looks again each poll, past `until` too: the follower that reads ends the order and removes its record, which
+   * stops this follow, or its lease lapses (its tab is gone) and this one reads in its place.
+   */
+  mayRead?: () => boolean;
 };
 
 /**
@@ -82,10 +88,15 @@ export function followTransakOrder({
   onStop,
   read = (id) => fetchTransakOrder(id, sitesShopClient()),
   backoff = { failures: 0, retryAt: 0 },
+  mayRead = () => true,
 }: FollowTransakOrderOptions): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const next = async () => {
+    if (!mayRead()) {
+      timer = setTimeout(() => void next(), pollMs);
+      return;
+    }
     let delay = pollMs;
     try {
       const order = await read(orderId);

@@ -8,11 +8,14 @@ import { TRANSAK_FOLLOW_MS } from "@shop/checkout/lib/transak";
 
 import {
   PENDING_MANA_ORDER_PREFIX,
+  claimManaFollow,
   clearPendingManaOrder,
   isPendingManaOrderLive,
+  manaFollowerKey,
   parsePendingManaOrder,
   pendingManaOrderKey,
   readPendingManaOrder,
+  releaseManaFollow,
   usePendingManaOrder,
   writePendingManaOrder,
   type PendingManaOrder,
@@ -98,6 +101,38 @@ describe("the pending MANA order record", () => {
     expect(() => writePendingManaOrder(LOWER, record())).not.toThrow();
     expect(readPendingManaOrder(LOWER)).toBeNull();
     refuse.mockRestore();
+  });
+
+  describe("the lease on reading an order, one surface per browser", () => {
+    const claim = (by: "dialog" | "notice", tab: string, now: number, orderId = "o-1") =>
+      claimManaFollow(CHECKSUMMED, orderId, by, 1_000, { tab, now });
+
+    it("lets a notice read only while no other tab holds a live lease on the order, renewing its own", () => {
+      expect(claim("notice", "a", 0)).toBe(true);
+      expect(claim("notice", "b", 500)).toBe(false);
+      expect(claim("notice", "a", 900)).toBe(true);
+      expect(claim("notice", "b", 1_500)).toBe(false);
+      expect(claim("notice", "b", 1_900)).toBe(true);
+      expect(claim("notice", "a", 2_000)).toBe(false);
+    });
+
+    it("lets a dialog read whoever holds it, and a notice of another order isn't held off", () => {
+      expect(claim("notice", "a", 0)).toBe(true);
+      expect(claim("dialog", "b", 10)).toBe(true);
+      expect(claim("notice", "a", 20)).toBe(false);
+      expect(claim("notice", "a", 20, "o-2")).toBe(true);
+    });
+
+    it("is given up by its own tab only, and goes with the record", () => {
+      expect(claim("notice", "a", Date.now())).toBe(true);
+      releaseManaFollow(LOWER, "o-1", { tab: "b" });
+      expect(claim("notice", "b", Date.now())).toBe(false);
+      releaseManaFollow(CHECKSUMMED, "o-1", { tab: "a" });
+      expect(claim("notice", "b", Date.now())).toBe(true);
+      writePendingManaOrder(LOWER, record());
+      clearPendingManaOrder(LOWER, "o-1");
+      expect(localStorage.getItem(manaFollowerKey(LOWER))).toBeNull();
+    });
   });
 
   describe("as a hook", () => {

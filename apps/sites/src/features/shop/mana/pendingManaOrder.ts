@@ -1,7 +1,7 @@
 // The card order a Buy MANA dialog left on its way, kept in this browser so the page can go on following it after the
 // dialog closes, across reloads and tabs: one record per wallet, in localStorage. The dialog writes it when it starts
-// following an order; whoever sees the order end (the dialog or the page's notice) removes it. Also: which Buy MANA
-// dialogs are open on the page, since only one surface may follow an order at a time.
+// following an order; whoever sees the order end (the dialog or the page's notice) removes it. Also: which surface of
+// which tab reads the order (one per browser), and which Buy MANA dialogs are open on the page.
 
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 
@@ -111,8 +111,8 @@ export function writePendingManaOrder(account: string, record: PendingManaOrder)
 }
 
 /**
- * Removes `account`'s record. With `orderId`, only while the record is still that order's: an order another tab
- * started since is left alone.
+ * Removes `account`'s record, and the lease on reading it. With `orderId`, only while the record is still that order's:
+ * an order another tab started since is left alone.
  */
 export function clearPendingManaOrder(account: string, orderId?: string): void {
   const store = storage();
@@ -124,10 +124,73 @@ export function clearPendingManaOrder(account: string, orderId?: string): void {
     const record = parsePendingManaOrder(raw);
     if (orderId !== undefined && record && record.orderId !== orderId) return;
     store.removeItem(key);
+    store.removeItem(manaFollowerKey(account));
   } catch {
     return;
   }
   notify();
+}
+
+/** The read lease's key, before the wallet's lowercased address. */
+export const MANA_FOLLOWER_PREFIX = "dcl-shop-buy-mana-follower:";
+
+/** One key per wallet, as the record's. */
+export const manaFollowerKey = (account: string) => MANA_FOLLOWER_PREFIX + account.toLowerCase();
+
+/** Which tab reads a wallet's order, until when (epoch ms). */
+type ManaFollower = { orderId: string; tab: string; until: number };
+
+/** This page, as the lease names it. */
+const THIS_TAB = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+function parseFollower(raw: string | null): ManaFollower | null {
+  if (!raw) return null;
+  try {
+    const { orderId, tab, until } = JSON.parse(raw) as Record<string, unknown>;
+    return typeof orderId === "string" && typeof tab === "string" && typeof until === "number" ? { orderId, tab, until } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether this tab's dialog or notice may read `account`'s order `orderId` now. If so, it takes the browser's lease on
+ * reading it (or renews its own) for `holdMs`. One surface reads an order per browser, so two windows never both see it
+ * end and both open an end dialog. A dialog takes the lease from anyone, since the buyer is watching it. A notice yields
+ * while another tab holds a live lease on the order, and takes it once that lease lapses (that tab closed, or stopped
+ * following). A browser that refuses storage can't share a lease: there each follower reads.
+ */
+export function claimManaFollow(
+  account: string,
+  orderId: string,
+  by: "dialog" | "notice",
+  holdMs: number,
+  { tab = THIS_TAB, now = Date.now() }: { tab?: string; now?: number } = {},
+): boolean {
+  const store = storage();
+  if (!store) return true;
+  try {
+    const key = manaFollowerKey(account);
+    const held = parseFollower(store.getItem(key));
+    if (by === "notice" && held && held.orderId === orderId && held.tab !== tab && held.until > now) return false;
+    store.setItem(key, JSON.stringify({ orderId, tab, until: now + holdMs }));
+  } catch {
+    return true;
+  }
+  return true;
+}
+
+/** Gives up this tab's lease on `account`'s order `orderId`, if it holds it: another tab's notice may read at once. */
+export function releaseManaFollow(account: string, orderId: string, { tab = THIS_TAB }: { tab?: string } = {}): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    const key = manaFollowerKey(account);
+    const held = parseFollower(store.getItem(key));
+    if (held && held.orderId === orderId && held.tab === tab) store.removeItem(key);
+  } catch {
+    return;
+  }
 }
 
 /**

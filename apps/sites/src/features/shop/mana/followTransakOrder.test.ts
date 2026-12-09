@@ -149,6 +149,26 @@ describe("followTransakOrder", () => {
     expect(late.events).toEqual(["read PROCESSING pending", "stop window"]);
   });
 
+  it("reads nothing while it may not, and looks again each poll, past `until` too, to read in the holder's place", async () => {
+    let may = false;
+    const { reads, events } = follow([order("PROCESSING"), order("PROCESSING")], { mayRead: () => may, until: Date.now() + 5_500 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(reads).toHaveLength(0);
+    may = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads).toHaveLength(1);
+    may = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads).toHaveLength(1);
+    // The holder's lease lapsed past `until`: one read, and the window's stop.
+    may = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reads).toHaveLength(2);
+    expect(events).toEqual(["read PROCESSING pending", "read PROCESSING pending", "stop window"]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads).toHaveLength(2);
+  });
+
   it("calls nothing after it is stopped, even for a read already on its way", async () => {
     let answer: (status: TransakOrderStatus) => void = () => undefined;
     const events: string[] = [];
