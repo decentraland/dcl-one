@@ -20834,11 +20834,11 @@
     },
     {
       "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "sha256": "c1922281cb9a26f109d2199857f039727bd3e5104ddee95546da9c6dcfb34b02"
+      "sha256": "1544967677129a27628ca6fa0146144faf63cb935756f99c830a1e38089f8c10"
     },
     {
       "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "sha256": "91e71d20926a2a60f99853c713661ac9f6aafd0b2e16d1cd50414c4f19b6568f"
+      "sha256": "8320b160ae9f0b7e8bbfada4b4e3001cc3a427da7ee9c8ef3600a98e183498cc"
     },
     {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
@@ -21422,7 +21422,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "fa11607627ce65b3204019ed63b5652b39c8484d2d85d1a8a04d8ab9da71ebd3"
+      "sha256": "66ec68097ecb4ed2956584217d7c2354778848ad66292b2430d635b875b19d64"
     },
     {
       "path": "library/ui/link.helpers.ts",
