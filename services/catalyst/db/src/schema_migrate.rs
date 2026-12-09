@@ -2652,6 +2652,8 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "shop.nft_owner_items_idx",
     "shop.nft_named_owner_idx",
     "shop.trade_listing_legs_offer_item",
+    "explore.place_source_fetched_idx",
+    "explore.place_local_upstream_idx",
 ];
 
 /// The session advisory lock two migrations' concurrent builds share.
