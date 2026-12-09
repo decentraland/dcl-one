@@ -103,6 +103,17 @@ export type {
 
 export { Step, StepConnector, StepIndicator, Stepper } from './components/Stepper/Stepper'
 export type { StepProps, StepState, StepperProps } from './components/Stepper/Stepper'
+export {
+  SegmentedSwitchIcon,
+  SegmentedSwitchText
+} from './components/SegmentedSwitch/SegmentedSwitch'
+export type {
+  SegmentedSwitchIconOption,
+  SegmentedSwitchIconProps,
+  SegmentedSwitchSize,
+  SegmentedSwitchTextOption,
+  SegmentedSwitchTextProps
+} from './components/SegmentedSwitch/SegmentedSwitch'
 export { Switch } from './components/Switch/Switch'
 export type { SwitchProps } from './components/Switch/Switch'
 

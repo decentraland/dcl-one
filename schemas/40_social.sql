@@ -1487,7 +1487,7 @@ CREATE TABLE social.notification_reader_seen (
 -- for an in-flight award). created_at, then id, is the catalog order.
 -- criteria_steps is a single badge's target (a tiered badge's targets are its
 -- tiers'). category is upstream's enum. assets is the { "2d": {...}, "3d": {...} }
--- document of paths relative to BADGES_PUBLIC_ASSET_BASE_URL; a tiered
+-- document of paths relative to the node's badge asset base; a tiered
 -- badge's art is its tiers'.
 CREATE TABLE social.badge_definitions (
     id text NOT NULL,
@@ -2625,8 +2625,8 @@ CREATE TRIGGER client_events_notify_trigger
 -- instant, created one millisecond apart in seed order. A single badge (its
 -- one upstream tier in the `root` slot) keeps that tier's steps in
 -- criteria_steps and has no tier rows. Asset paths follow upstream's CDN
--- layout (<badge>[/<tier slot>]/{2d,3d}/...), resolved against
--- BADGES_PUBLIC_ASSET_BASE_URL at serve time. Never per-user rows.
+-- layout (<badge>[/<tier slot>]/{2d,3d}/...), resolved against the node's
+-- badge asset base at serve time. Never per-user rows.
 INSERT INTO social.badge_definitions
     (id, name, description, category, is_tier, assets, criteria_steps, published_at, created_at)
 SELECT s.id, s.name, s.description, s.category, s.steps IS NULL,
