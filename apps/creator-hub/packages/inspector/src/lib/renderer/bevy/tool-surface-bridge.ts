@@ -1,8 +1,24 @@
 import type { Entity } from '@dcl/ecs';
 
-import { EDITOR_BUS_CHANNEL } from '@dcl/inspector-bevy-protocol';
-import type { BusEnvelope, PageToScene, ToolOverlayLine } from '@dcl/inspector-bevy-protocol';
-import type { RendererToolSurface, ToolKeyEvent, ToolPointerEvent, Unsubscribe } from '../types';
+import {
+  EDITOR_BUS_CHANNEL,
+  EDITOR_MESH_VERSION,
+  editorMeshBase64,
+  encodeEditorMeshPut,
+} from '@dcl/inspector-bevy-protocol';
+import type {
+  BusEnvelope,
+  EditorMeshData,
+  PageToScene,
+  ToolOverlayLine,
+} from '@dcl/inspector-bevy-protocol';
+import type {
+  RendererToolSurface,
+  ToolKeyEvent,
+  ToolPointerEvent,
+  ToolPreviewMesh,
+  Unsubscribe,
+} from '../types';
 import { dispatchToolKey } from '../tool-keys';
 
 /**
@@ -11,8 +27,12 @@ import { dispatchToolKey } from '../tool-keys';
  *  - pointer rays and lines: the editor agent (`agents/bevy/src/tool.ts`) streams the ray
  *    under the pointer and draws polylines as thin boxes, over the editor bus;
  *  - preview models and hiding: editor-only engine writes through the forward bridge;
- *  - raw preview meshes: not drawable, so `preview` is `model` and a tool writes model
- *    files instead (`setPreviewMesh` does nothing).
+ *  - raw preview meshes: the engine's editor-only `/editor_mesh` command, sent straight to
+ *    its console (the wire format is in `@dcl/inspector-bevy-protocol`). An engine without
+ *    it leaves `preview` at `model`: a tool then writes model files instead and
+ *    `setPreviewMesh` does nothing. Each mesh id has at most one command in flight; a newer
+ *    mesh waits and replaces any older one still waiting, so a slow engine drops frames
+ *    rather than queueing them.
  * Buttons, modifiers and `pointerleave` come from the DOM (the engine iframe is
  * same-origin): a button release the engine missed would leave a stroke running.
  */
@@ -39,10 +59,32 @@ export interface BevyToolSurfaceOptions {
   hostWindow?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
   /** Test seam: the channel to use. Defaults to a real BroadcastChannel. */
   channel?: Channel;
+  /** The engine console (a getter's worth: it follows a rebooted engine), for `/editor_mesh`. */
+  console?: (cmd: string, args: string[]) => Promise<string>;
+}
+
+/** What `/editor_mesh put` draws for a preview mesh. */
+export function editorMeshOf(mesh: ToolPreviewMesh): EditorMeshData {
+  const parts = mesh.parts?.length
+    ? mesh.parts.map(part => ({
+        indices: part.indices,
+        texture: part.texturePath,
+        roughness: part.roughness ?? 1,
+      }))
+    : [{ indices: mesh.indices, roughness: 1 }];
+  return {
+    positions: mesh.positions,
+    normals: mesh.normals,
+    colors: mesh.colors,
+    uvs: mesh.uvs,
+    color: mesh.color,
+    lit: mesh.shading === 'lit',
+    parts,
+  };
 }
 
 export type BevyToolSurface = RendererToolSurface & {
-  /** Re-send the pointer mode and overlays to a (re)booted agent. */
+  /** Re-send the pointer mode, overlays and meshes to a (re)booted agent and engine. */
   resend(): void;
   /** Listen to a rebooted engine's window. */
   retarget(engineWindow: Pick<Window, 'addEventListener' | 'removeEventListener'>): void;
@@ -61,6 +103,60 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   let ray: ToolPointerEvent['ray'] | null = null;
   /** Buttons pressed over the viewport, so a release elsewhere still reaches the tool. */
   const pressed = new Set<number>();
+
+  // Live meshes: whether the engine draws them, the last mesh of each id, and the command
+  // in flight and the one waiting for each id.
+  let liveMesh: 'unknown' | 'yes' | 'no' = 'unknown';
+  const meshes = new Map<string, ToolPreviewMesh>();
+  const inFlight = new Set<string>();
+  const waiting = new Map<string, ToolPreviewMesh | null>();
+  const probe = () => {
+    if (!options.console) {
+      liveMesh = 'no';
+      return Promise.resolve();
+    }
+    return options
+      .console('editor_mesh', ['version'])
+      .then(reply => {
+        liveMesh = reply.includes(`editor_mesh ${EDITOR_MESH_VERSION}`) ? 'yes' : 'no';
+      })
+      .catch(() => {
+        liveMesh = 'no';
+      });
+  };
+  const sendMesh = (id: string, mesh: ToolPreviewMesh | null) => {
+    if (inFlight.has(id)) {
+      waiting.set(id, mesh);
+      return;
+    }
+    let args: string[];
+    if (mesh) {
+      const data = editorMeshOf(mesh);
+      let payload: string;
+      try {
+        payload = editorMeshBase64(encodeEditorMeshPut(data));
+      } catch {
+        return;
+      }
+      args = ['put', id, payload];
+    } else {
+      args = ['remove', id];
+    }
+    inFlight.add(id);
+    void options.console!('editor_mesh', args)
+      .catch(() => {})
+      .finally(() => {
+        inFlight.delete(id);
+        if (!waiting.has(id)) return;
+        const next = waiting.get(id)!;
+        waiting.delete(id);
+        sendMesh(id, next);
+      });
+  };
+  const putAll = () => {
+    if (liveMesh === 'yes') for (const [id, mesh] of meshes) sendMesh(id, mesh);
+  };
+  void probe().then(putAll);
 
   const post = (msg: PageToScene) => {
     const envelope: BusEnvelope = { to: 'scene', msg };
@@ -125,7 +221,12 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   options.iframe?.addEventListener('pointerleave', onLeave);
 
   return {
-    preview: 'model',
+    get preview() {
+      return liveMesh === 'yes' ? 'mesh' : 'model';
+    },
+    // The engine loads a committed chunk's model file from the scene folder, then its
+    // textures: slower than Babylon's in-memory swap.
+    modelSwapMs: 1500,
     capturePointer(on) {
       capture = on;
       postPointerMode();
@@ -168,7 +269,11 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       }
       post({ kind: 'set-tool-overlay', id, lines });
     },
-    setPreviewMesh() {},
+    setPreviewMesh(id, mesh) {
+      if (mesh) meshes.set(id, mesh);
+      else if (!meshes.delete(id)) return;
+      if (liveMesh === 'yes') sendMesh(id, mesh);
+    },
     setPreviewModel(entity, src) {
       if (src === null) previewModels.delete(entity);
       else previewModels.set(entity, src);
@@ -194,6 +299,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       const forward = options.forward();
       for (const [entity, src] of previewModels) forward?.setGltfOverride(entity, src);
       forward?.setToolHidden([...hidden], true);
+      // A rebooted engine holds no meshes, and may be another build.
+      void probe().then(putAll);
     },
     disconnect() {
       capture = false;
@@ -202,6 +309,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       postPointerMode();
       for (const id of overlays.keys()) post({ kind: 'set-tool-overlay', id, lines: [] });
       overlays.clear();
+      if (liveMesh === 'yes') for (const id of meshes.keys()) sendMesh(id, null);
+      meshes.clear();
       options.iframe?.removeEventListener('pointerleave', onLeave);
       options.hostWindow?.removeEventListener('pointerup', onUp, true);
       listenEngine(false);

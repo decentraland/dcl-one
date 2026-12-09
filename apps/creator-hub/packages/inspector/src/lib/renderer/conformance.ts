@@ -237,6 +237,27 @@ export function createRendererConformanceSuite(options: RendererConformanceOptio
         tools.capturePointer(true);
         tools.capturePointer(false);
       });
+
+      it('names a preview kind, and accepts a textured, multi-part live mesh', () => {
+        const tools = renderer.tools;
+        if (!tools) return;
+        expect(['mesh', 'model']).toContain(tools.preview ?? 'mesh');
+        tools.setPreviewMesh('conformance-parts', {
+          positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1]),
+          normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+          colors: new Float32Array(16).fill(1),
+          uvs: new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
+          indices: new Uint32Array([0, 1, 2, 1, 3, 2]),
+          color: [1, 1, 1, 1],
+          parts: [
+            { indices: new Uint32Array([0, 1, 2]) },
+            { indices: new Uint32Array([1, 3, 2]), roughness: 0.5 },
+          ],
+        });
+        tools.setPreviewMesh('conformance-parts', null);
+        // Removing an id that was never put must be harmless.
+        tools.setPreviewMesh('conformance-never', null);
+      });
     });
 
     describe('teardown', () => {

@@ -438,6 +438,7 @@ export function registerBevyRenderer(): void {
         iframe: engine.iframe,
         engineWindow: engine.engineWindow as unknown as Window,
         hostWindow: window,
+        console: (cmd, args) => consoleCommand(liveEngineWindow, cmd, args),
       });
       bevy.tools = toolSurface;
 

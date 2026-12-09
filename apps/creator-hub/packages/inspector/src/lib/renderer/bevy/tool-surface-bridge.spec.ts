@@ -249,4 +249,93 @@ describe('createBevyToolSurface', () => {
       ]);
     });
   });
+
+  describe('live meshes', () => {
+    const mesh = {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      indices: new Uint32Array([0, 1, 2]),
+      color: [1, 1, 1, 1] as [number, number, number, number],
+    };
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+    let calls: string[][];
+    let replies: Array<() => void>;
+
+    const start = (version: string | Error) => {
+      surface.disconnect();
+      calls = [];
+      replies = [];
+      surface = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWindow as unknown as Window,
+        channel,
+        console: (cmd, args) => {
+          calls.push([cmd, ...args.slice(0, 2)]);
+          if (args[0] === 'version') {
+            return version instanceof Error ? Promise.reject(version) : Promise.resolve(version);
+          }
+          return new Promise(resolve => replies.push(() => resolve('ok')));
+        },
+      });
+    };
+
+    describe('when the engine answers the current version', () => {
+      beforeEach(async () => {
+        start('editor_mesh 1');
+        await flush();
+      });
+
+      it('should ask for raw meshes', () => {
+        expect(surface.preview).toBe('mesh');
+      });
+
+      it('should put a mesh by id', () => {
+        surface.setPreviewMesh('chunk', mesh);
+        expect(calls.at(-1)).toEqual(['editor_mesh', 'put', 'chunk']);
+      });
+
+      it('should keep one command in flight per id and send only the newest waiting one', async () => {
+        surface.setPreviewMesh('chunk', mesh);
+        surface.setPreviewMesh('chunk', mesh);
+        surface.setPreviewMesh('chunk', null);
+        expect(calls.filter(c => c[1] !== 'version')).toEqual([['editor_mesh', 'put', 'chunk']]);
+        replies.shift()!();
+        await flush();
+        expect(calls.at(-1)).toEqual(['editor_mesh', 'remove', 'chunk']);
+      });
+
+      it('should remove its meshes on disconnect', () => {
+        surface.setPreviewMesh('a', mesh);
+        replies.shift()!();
+        return flush().then(() => {
+          surface.disconnect();
+          expect(calls.at(-1)).toEqual(['editor_mesh', 'remove', 'a']);
+        });
+      });
+    });
+
+    describe('when the engine lacks the command', () => {
+      beforeEach(async () => {
+        start(new Error('unknown command'));
+        await flush();
+      });
+
+      it('should fall back to model previews and send no mesh', () => {
+        surface.setPreviewMesh('chunk', mesh);
+        expect(surface.preview).toBe('model');
+        expect(calls).toEqual([['editor_mesh', 'version']]);
+      });
+    });
+
+    describe('when the engine answers another version', () => {
+      beforeEach(async () => {
+        start('editor_mesh 2');
+        await flush();
+      });
+
+      it('should fall back to model previews', () => {
+        expect(surface.preview).toBe('model');
+      });
+    });
+  });
 });

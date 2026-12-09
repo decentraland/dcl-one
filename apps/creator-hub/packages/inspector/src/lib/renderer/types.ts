@@ -507,7 +507,16 @@ export type ToolPreviewMesh = {
    * The triangles split into parts, each with its own repeating texture (a URL the editor
    * can load). Without it, every triangle of `indices` is drawn with `color` alone.
    */
-  parts?: Array<{ indices: Uint32Array; texture?: string }>;
+  parts?: Array<{
+    indices: Uint32Array;
+    texture?: string;
+    /**
+     * The same texture as a scene file, for a viewport that loads textures from the scene
+     * (Bevy) rather than from a URL.
+     */
+    texturePath?: string;
+    roughness?: number;
+  }>;
   /**
    * `lit`: a rough PBR surface lit by the scene, as a glTF model with the same material
    * would be; `colors` are then linear. Default `flat`: an unlit-looking preview colour.
@@ -520,8 +529,15 @@ export interface RendererToolSurface {
    * How the viewport shows a tool's live preview. `mesh` (the default): it draws what
    * {@link setPreviewMesh} hands it. `model`: it cannot draw a raw mesh, so the tool writes
    * a model file and shows it with {@link setPreviewModel}; `setPreviewMesh` does nothing.
+   * It may change while the viewport runs (Bevy learns what its engine supports after it
+   * boots), so read it when a preview starts, not once.
    */
   readonly preview?: 'mesh' | 'model';
+  /**
+   * About how long, in milliseconds, the viewport takes to show an entity's new model file
+   * after a commit, so a preview drawn over it can stay until then. Absent: under a second.
+   */
+  readonly modelSwapMs?: number;
   /**
    * `model` viewports: draw an entity with another model file (scene-relative) without
    * touching the scene; null draws the scene's own model again.
