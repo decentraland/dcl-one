@@ -59,6 +59,13 @@
     --jump-in-icon: 20px;
   }
 
+  /* The mobile height of Button's lg, for a CTA that sits beside one. */
+  @media (max-width: 767px), (pointer: coarse) {
+    .lg[data-viewport='responsive'] {
+      height: 52px;
+    }
+  }
+
   .md {
     composes: text627574746f6e2f6d64 from '../../foundations/typography/text-styles.module.css';
     gap: var(--dcl-space-8);

@@ -1,6 +1,9 @@
 import { useContext, useRef, useState, type ComponentProps } from 'react'
 import {
   GeneralEthereum,
+  GeneralVerified,
+  Alert,
+  type AlertTone,
   Button,
   ConnectionStatus,
   CountBadge,
@@ -70,6 +73,7 @@ const tagVariants: TagVariant[] = [
   'restricted'
 ]
 const toastVariants: ToastVariant[] = ['text', 'confirmation', 'error']
+const alertTones: AlertTone[] = ['warning', 'error', 'info', 'success']
 
 type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions'> & {
   open?: boolean
@@ -495,6 +499,41 @@ export const feedbackEntries: GalleryEntry[] = [
           >
             <p className={textClasses.bodyMd} style={{ margin: 0 }}>
               Please confirm your NAME.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'purchase',
+        title:
+          'Purchase layout: the shop purchase modal with its header (Figma shop-purchase-modal)',
+        render: () => (
+          <ModalDemo
+            trigger="Open purchase dialog"
+            layout="purchase"
+            title="Purchase complete!"
+            titleIcon={<GeneralVerified size={32} />}
+            subtitle="My Credits Balance: 3 Credits"
+            actions={['My items', 'Assign to avatar']}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              pepeargento.dcl.eth is yours.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'purchase-busy',
+        title: 'Purchase layout without actions: 32px under the content',
+        render: () => (
+          <ModalDemo
+            trigger="Open purchase dialog without actions"
+            layout="purchase"
+            title="Buy NAME"
+            closeButton={false}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              Completing transaction...
             </p>
           </ModalDemo>
         )
@@ -1118,6 +1157,45 @@ export const feedbackEntries: GalleryEntry[] = [
             <ItemLabel variant="new" />
             <ItemLabel variant="smart" />
             <ItemLabel variant="amount">x2</ItemLabel>
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'Alert',
+    group: 'Feedback',
+    summary:
+      'An inline message inside content, in a tone; an error interrupts (role alert), the others wait (status).',
+    components: ['Alert'],
+    examples: [
+      {
+        id: 'tones',
+        title: 'Warning (drawn), error, info and success',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            {alertTones.map((tone) => (
+              <Alert key={tone} tone={tone}>
+                {tone === 'warning'
+                  ? 'Insufficient Funds. You will need to buy 95 Credits to purchase this NAME.'
+                  : `A ${tone} message.`}
+              </Alert>
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'title-action',
+        title: 'With a title and an action ending the message',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            <Alert
+              tone="warning"
+              title="Insufficient funds"
+              action={<a href="#credits">Learn more</a>}
+            >
+              You will need to buy 95 Credits to purchase this NAME.
+            </Alert>
           </div>
         )
       }

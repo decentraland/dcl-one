@@ -4,10 +4,10 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace sources). Licensed under the Apache License, Version 2.0.
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { assertReviewLive, ReviewEndedError } from "@shop/model/review";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { useNavigate } from "react-router";
 
-import { Button, Modal } from "@dcl/one-ui";
+import { Alert, Button, CartItem, DclLogo, GeneralVerified, InputWebCreatorTools, JumpInCTA, Modal, PaymentOption, ProgressBar, ShopNameCardArt } from "@dcl/one-ui";
 import type { UnityCreditPack } from "@catalyst-api/credits/UnityCreditPack";
 import { isShopApiError } from "@shop/api/client";
 import { type ShopClient } from "@shop/api/shop";
@@ -39,13 +39,26 @@ import {
 } from "./names";
 import { clearNameResume, stashNameResume } from "./resume";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { CreditsAmount, ManaAmount } from "../discovery/components/PriceTag";
 import styles from "@dcl/one-ui/apps/shop/ShopNameBuyModal.module.css";
 import "./names.css";
 
 type Rail = "credits" | "mana" | "mixed";
-type Phase = "choose" | "confirm" | "completing" | "success" | "pending" | "error";
+type Phase = "confirm" | "topUp" | "completing" | "success" | "pending" | "error";
 
 const POLYGON_MANA: Record<number, string> = { 137: "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", 80002: "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0" };
+
+/** The account's NAMEs, where a NAME is set as the avatar's name: the dialog signs no profile update itself. */
+const MY_NAMES = "/shop/my-items?section=names";
+
+/** How far the registration has got, on the Completing step's bar. The bar never fills before the step ends. */
+const STAGE_PROGRESS: Record<NameRegistrationStage | "approving", number> = {
+  preparing: 1,
+  "awaiting-confirmation": 2,
+  approving: 2,
+  confirming: 3,
+  registering: 4,
+};
 
 export type NameBuyModalProps = {
   name: string;
@@ -62,6 +75,11 @@ function escapeName(name: string): string {
   return name.replace(/[^A-Za-z0-9]/g, "");
 }
 
+/** A plain left click, which the dialog routes in the page; a modified one opens the link as the browser does. */
+function plainClick(event: MouseEvent<HTMLElement>): boolean {
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+}
+
 export default function NameBuyModal({ name, offer, onClose, client: givenClient, readerFor, submitUseCredits, iapMode = false, timing }: NameBuyModalProps) {
   const client = givenClient ?? shopClient();
   const wallet = useLandWallet();
@@ -69,6 +87,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const ethChain = landChainId();
   const polygonChain = creditsChainFor(ethChain);
   const reader = (chainId: number) => (readerFor ? readerFor(chainId) : rpcReader(chainId));
+  const formId = useId();
 
   const credits = useResource(
     wallet.account ? (signal) => client.credits.balance(wallet.account!, { signal }).then((r) => usdCents(Number(r.usd?.balanceCents ?? 0))) : null,
@@ -99,8 +118,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
 
   const creditsOpt = view.options.find((o) => o.method === "credits") ?? null;
   const manaOpt = view.options.find((o) => o.method === "mana") ?? null;
-  const [rail, setRail] = useState<Rail>(view.primary === "mana" ? "mana" : "credits");
-  const [phase, setPhase] = useState<Phase>(view.options.length > 1 || !!mixed ? "choose" : "confirm");
+  // The rail the buyer picked; until they pick one, and whenever theirs can't pay, the dialog's own choice.
+  const [chosen, setChosen] = useState<Rail | null>(null);
+  const [phase, setPhase] = useState<Phase>("confirm");
   const [reentry, setReentry] = useState("");
   const [stage, setStage] = useState<NameRegistrationStage | "approving">("preparing");
   const [error, setError] = useState<{ text: string; retryUnsafe: boolean; creditsClosed?: boolean } | null>(null);
@@ -111,16 +131,22 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const attempts = useReviewAttempts();
   const busy = phase === "completing";
 
-  useEffect(() => {
-    if (view.options.length > 1 || mixed) setPhase((p) => (p === "confirm" && !reentry ? "choose" : p));
-  }, [view.options.length, mixed, reentry]);
-
   const creditsQuote = offerQuote(offer, "credits");
   const priceCredits = creditsQuote?.method === "credits" ? creditsCeil(creditsQuote.quoted) : null;
   const manaQuote = manaOpt?.quote?.method === "mana" ? manaOpt.quote.amount : null;
   const matches = reentry.trim().toLowerCase() === name.toLowerCase();
   const creditsState = closedCredits ? ({ kind: "unavailable", missing: null } as const) : creditsOpt?.state;
   const shortBy = creditsState?.kind === "topUpRequired" ? creditsCeil(creditsState.short) : 0;
+
+  // The payment rows (`payment-option`): an offered rail that can't pay is a disabled row, and the dialog picks the
+  // buyer's rail, else the primary one, else the first that can pay.
+  const offered: Rail[] = [...(creditsOpt ? (["credits"] as const) : []), ...(manaOpt ? (["mana"] as const) : [])];
+  const canPay = (r: Rail) => (r === "credits" ? creditsState?.kind === "ready" : r === "mana" ? manaOpt?.state.kind === "ready" : false);
+  const fallback: Rail = canPay(view.primary) ? view.primary : (offered.find(canPay) ?? view.primary);
+  const rail: Rail = chosen !== null && offered.includes(chosen) && canPay(chosen) ? chosen : fallback;
+  // Nothing can pay and the Credits are short: the step is Not enough funds, whose action buys Credits.
+  const noFunds = creditsState?.kind === "topUpRequired" && !offered.some(canPay);
+  const showRows = offered.length > 1 && !noFunds;
   const wrongNetwork = rail === "mana" && !!wallet.provider && !wallet.onChain(ethChain);
 
   const chosenReady =
@@ -129,6 +155,35 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       : rail === "mana"
         ? manaOpt?.state.kind === "ready" && !wrongNetwork
         : !!mixed && !!wallet.provider && !!wallet.signer;
+
+  // Focus on every step change (each one unmounts the control that had it): the title is a reading position, not a
+  // control. A coarse pointer starts on the title, so the phone's keyboard doesn't cover the rows and BUY.
+  const titleRef = useRef<HTMLSpanElement>(null);
+  const fieldRef = useRef<HTMLInputElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const buyCreditsRef = useRef<HTMLButtonElement>(null);
+  const stepsRef = useRef<HTMLDivElement>(null);
+  const [coarse] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches);
+  const confirmFocus = coarse ? titleRef : fieldRef;
+  const lastPhase = useRef<Phase>(phase);
+  useLayoutEffect(() => {
+    const from = lastPhase.current;
+    lastPhase.current = phase;
+    if (from === phase) return;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused !== document.body && stepsRef.current?.contains(focused)) return;
+    const target =
+      phase === "confirm"
+        ? from === "topUp"
+          ? buyCreditsRef
+          : confirmFocus
+        : phase === "topUp"
+          ? { current: stepsRef.current?.querySelector<HTMLElement>('input[name="shop-namebuy-pack"]:checked') ?? titleRef.current }
+          : phase === "completing"
+            ? statusRef
+            : titleRef;
+    (target.current ?? titleRef.current)?.focus();
+  }, [phase, confirmFocus]);
 
   async function buy() {
     if (started.current || !matches || !chosenReady || !wallet.account) return;
@@ -214,288 +269,315 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     }
   }
 
-  const title =
-    phase === "success" ? "Purchase complete!" : phase === "pending" ? "Your NAME is being registered" : phase === "error" ? "Something went wrong" : `Buy ${name}.dcl.eth`;
+  const titleText =
+    phase === "topUp"
+      ? "Buy Credits"
+      : phase === "success"
+        ? "Purchase complete!"
+        : phase === "pending"
+          ? "Your NAME is being registered"
+          : phase === "error"
+            ? "Something went wrong"
+            : "Buy NAME";
 
-  const priceRow = (
-    <div className="shop-namebuy__row">
-      <span className="shop-namebuy__thumb" aria-hidden="true">
-        @
+  // The header's balance line, read from the balance and hidden while it loads, so a purchase never shows a stale one.
+  const balance =
+    wallet.account && credits.status === "ready" && credits.data != null ? (
+      <span className={styles.balance}>
+        My Credits Balance: <CreditsAmount credits={creditsFloor(credits.data)} size="sm" colour full />
       </span>
-      <span className="shop-namebuy__meta">
-        <strong>
-          {name}
-          <span>.dcl.eth</span>
-        </strong>
-        <span>Decentraland NAME</span>
-      </span>
-      <span>
-        {rail === "mana" && manaQuote !== null ? (
-          `${formatMana(manaQuote, { group: true })} MANA`
-        ) : rail === "mixed" && mixed ? (
-          `${mixed.credits.toLocaleString("en-US")} Credits + ${formatMana(mixed.manaWei, { group: true })} MANA`
-        ) : priceCredits !== null ? (
-          `${priceCredits.toLocaleString("en-US")} Credits`
-        ) : (
-          "—"
-        )}
-      </span>
-    </div>
+    ) : undefined;
+
+  const priceAmount =
+    rail === "mana" && manaQuote !== null ? (
+      <ManaAmount wei={manaQuote as ManaWei} network="ethereum" size="lg" />
+    ) : priceCredits !== null ? (
+      <CreditsAmount credits={priceCredits} size="lg" colour full />
+    ) : (
+      <span className={styles.noPrice}>—</span>
+    );
+
+  const cartItem = (
+    <CartItem
+      className={styles.cartItem}
+      art={<ShopNameCardArt name={name} size="regular" />}
+      title={`${name}.dcl.eth`}
+      creator={{ name: "Decentraland NAMEs", avatar: <DclLogo size={20} /> }}
+      price={priceAmount}
+    />
   );
 
-  return (
-    <Modal className={styles.card} title={title} dismissible={!busy} closeButton={!busy} onClose={onClose}>
-      <div className="shop-namebuy">
-        {wallet.account && phase !== "success" && phase !== "pending" ? (
-          <p className="shop-namebuy__balance">
-            My Credits balance: {credits.status === "ready" ? `${creditsFloor(credits.data).toLocaleString("en-US")} Credits` : credits.status === "error" ? "unavailable" : "…"}
-          </p>
-        ) : null}
+  const creditsRowNote =
+    creditsState?.kind === "topUpRequired"
+      ? "Not enough Credits"
+      : closedCredits
+        ? "Not available right now"
+        : creditsState && creditsState.kind !== "ready"
+          ? optionStateText("credits", creditsState)
+          : null;
+  const manaRowNote = manaOpt?.state.kind === "insufficientMana" ? "Not enough MANA" : manaOpt ? optionStateText("mana", manaOpt.state) : null;
+  const rate = manaQuote !== null && priceCredits ? formatMana((manaQuote / BigInt(priceCredits)) as ManaWei, { group: true, decimals: 2 }) : null;
 
-        {phase === "choose" ? (
-          <>
-            {priceRow}
-            <fieldset className="shop-namebuy__options">
-              <legend>Pay with</legend>
+  // Why the chosen rail can't pay yet, or what changed, when its row doesn't say it all (one rail, or a step to take).
+  const notes = [
+    rail === "mana" && wrongNetwork ? (
+      <Alert
+        key="network"
+        tone="warning"
+        action={
+          <Button size="sm" variant="secondary" disabled={wallet.pendingChainId !== null} onClick={() => void wallet.switchTo(ethChain)}>
+            {wallet.pendingChainId !== null ? "Confirm in your wallet…" : `Switch to ${chainLabel(ethChain)}`}
+          </Button>
+        }
+      >
+        Your wallet is on {wallet.chainId ? chainLabel(wallet.chainId) : "another network"}. Registering with MANA runs on {chainLabel(ethChain)}.
+      </Alert>
+    ) : null,
+    closedCredits ? (
+      <Alert key="closed" tone="warning">
+        Registering a NAME with Credits is not available right now.{wallet.session.kind === "web3" ? " You can still register it with MANA from your wallet." : ""}
+      </Alert>
+    ) : !showRows && !noFunds && creditsState?.kind === "signInRequired" ? (
+      <Alert
+        key="signIn"
+        tone="info"
+        action={
+          wallet.host?.onSignIn ? (
+            <Button size="sm" onClick={() => wallet.host?.onSignIn?.()}>
+              Sign in
+            </Button>
+          ) : undefined
+        }
+      >
+        Sign in to pay with Credits.
+      </Alert>
+    ) : !showRows && !noFunds && creditsState?.kind === "unavailable" ? (
+      <Alert key="outage" tone="warning">
+        {outageText("credits", creditsState.missing)}
+      </Alert>
+    ) : null,
+  ].filter((note) => note !== null);
+
+  const steps = (
+    <div ref={stepsRef} className={styles.steps} data-step={phase}>
+      {phase === "confirm" ? (
+        <form
+          id={formId}
+          className={styles.confirm}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!noFunds) void buy();
+          }}
+        >
+          {noFunds ? (
+            <Alert tone="warning">
+              Insufficient Funds. You will need to buy {shortBy.toLocaleString("en-US")} Credits to purchase this NAME.
+            </Alert>
+          ) : null}
+          {cartItem}
+          <div className={styles.confirmBox}>
+            <p className={styles.confirmTitle}>Please confirm your NAME</p>
+            <p className={styles.confirmText}>You&apos;ve selected @{escapeName(name)}. Re-enter the NAME to confirm your selection.</p>
+            <InputWebCreatorTools
+              ref={fieldRef}
+              label="Re-enter the NAME"
+              labelHidden
+              value={reentry}
+              onChange={(e) => setReentry(e.target.value.replace(/[^a-zA-Z0-9]/g, ""))}
+              placeholder={name}
+              autoComplete="off"
+              spellCheck={false}
+              error={reentry && !matches ? "Names do not match" : undefined}
+            />
+          </div>
+          {showRows ? (
+            <fieldset className={styles.rows}>
+              <legend className={styles.legend}>Payment method</legend>
               {creditsOpt ? (
-                <label className={styles.option}>
-                  <input type="radio" name="shop-namebuy-rail" checked={rail === "credits"} onChange={() => setRail("credits")} />
-                  <span>Credits</span>
-                  <span>{priceCredits !== null ? `${priceCredits.toLocaleString("en-US")} Credits` : "—"}</span>
-                  {creditsState && creditsState.kind !== "ready" ? (
-                    <small data-tone="warn">{closedCredits ? "Registering a NAME with Credits is not available right now." : optionStateText("credits", creditsState)}</small>
-                  ) : null}
-                </label>
+                <PaymentOption
+                  name="shop-namebuy-rail"
+                  value="credits"
+                  checked={rail === "credits"}
+                  onSelect={() => setChosen("credits")}
+                  disabled={!canPay("credits")}
+                  unavailableText={creditsRowNote ?? undefined}
+                  currency="credits"
+                  label="Credits"
+                  balanceLabel="Credits Balance:"
+                  balance={credits.status === "ready" && credits.data != null ? creditsFloor(credits.data).toLocaleString("en-US") : "—"}
+                  price={priceCredits !== null ? priceCredits.toLocaleString("en-US") : "—"}
+                />
               ) : null}
               {manaOpt ? (
-                <label className={styles.option}>
-                  <input type="radio" name="shop-namebuy-rail" checked={rail === "mana"} onChange={() => setRail("mana")} />
-                  <span>MANA on {chainLabel(ethChain)}</span>
-                  <span>{manaQuote !== null ? `${formatMana(manaQuote, { group: true })} MANA` : "—"}</span>
-                  <small>Registered directly with your wallet. Your wallet pays the {chainLabel(ethChain)} network fee.</small>
-                  {manaOpt.state.kind !== "ready" ? <small data-tone="warn">{optionStateText("mana", manaOpt.state)}</small> : null}
-                </label>
-              ) : null}
-              {manaOpt && mixed ? (
-                <label className={styles.option}>
-                  <input type="radio" name="shop-namebuy-rail" checked={rail === "mixed"} onChange={() => setRail("mixed")} />
-                  <span>Credits and MANA</span>
-                  <span>
-                    {mixed.credits.toLocaleString("en-US")} Credits + {formatMana(mixed.manaWei, { group: true })} MANA
-                  </span>
-                  <small>Your Credits first, the rest in MANA on {chainLabel(polygonChain)}.</small>
-                </label>
+                <PaymentOption
+                  name="shop-namebuy-rail"
+                  value="mana"
+                  checked={rail === "mana"}
+                  onSelect={() => setChosen("mana")}
+                  disabled={!canPay("mana")}
+                  unavailableText={manaRowNote ?? undefined}
+                  currency="mana"
+                  label={`${chainLabel(ethChain)} MANA`}
+                  balanceLabel="MANA Balance:"
+                  balance={ethMana.status === "ready" && ethMana.data != null ? formatMana(ethMana.data as ManaWei, { group: true, decimals: 2 }) : "—"}
+                  price={manaQuote !== null ? formatMana(manaQuote, { group: true }) : "—"}
+                  rate={rate !== null ? `1 Credit = ${rate} MANA` : undefined}
+                />
               ) : null}
             </fieldset>
-            <RailNotes inChoose rail={rail} creditsState={creditsState} creditsClosed={closedCredits} shortBy={shortBy} iapMode={iapMode} name={name} client={client} wallet={wallet} navigate={navigate} wrongNetwork={wrongNetwork} ethChain={ethChain} />
-            <div className="shop-land-actions">
-              <Button size="md" onClick={() => setPhase("confirm")} disabled={!chosenReady}>
-                Continue
-              </Button>
-              <Button size="md" variant="secondary" onClick={onClose}>
-                Cancel
-              </Button>
-            </div>
-          </>
-        ) : null}
+          ) : null}
+          {notes.length ? <div className={styles.notes}>{notes}</div> : null}
+        </form>
+      ) : null}
 
-        {phase === "confirm" ? (
-          <>
-            {priceRow}
-            {rail === "credits" && creditsState && creditsState.kind !== "ready" ? (
-              <RailNotes rail={rail} creditsState={creditsState} creditsClosed={closedCredits} shortBy={shortBy} iapMode={iapMode} name={name} client={client} wallet={wallet} navigate={navigate} wrongNetwork={false} ethChain={ethChain} />
-            ) : (
-              <form
-                className="shop-land-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void buy();
-                }}
-              >
-                <p>
-                  You have chosen <b>@{escapeName(name)}</b>. Re-enter your NAME to confirm your selection. The capitalization of NAMEs cannot be changed once claimed.
-                </p>
-                <label className="shop-namebuy__reenter">
-                  <span aria-hidden="true">@</span>
-                  <input
-                    value={reentry}
-                    onChange={(e) => setReentry(e.target.value.replace(/[^a-zA-Z0-9]/g, ""))}
-                    placeholder="yourname"
-                    aria-label="Re-enter the NAME"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  <span aria-hidden="true">.dcl.eth</span>
-                </label>
-                {reentry && !matches ? <small role="alert">Names do not match</small> : null}
-                {rail === "mana" && wrongNetwork ? (
-                  <RailNotes rail={rail} creditsState={creditsState} creditsClosed={closedCredits} shortBy={0} iapMode={iapMode} name={name} client={client} wallet={wallet} navigate={navigate} wrongNetwork ethChain={ethChain} />
-                ) : null}
-                <div className="shop-land-actions">
-                  <Button size="md" type="submit" disabled={!matches || !chosenReady}>
-                    Buy
-                  </Button>
-                  {view.options.length > 1 || mixed ? (
-                    <Button size="md" variant="secondary" onClick={() => setPhase("choose")}>
-                      Back
-                    </Button>
-                  ) : (
-                    <Button size="md" variant="secondary" onClick={onClose}>
-                      Cancel
-                    </Button>
-                  )}
-                </div>
-              </form>
-            )}
-          </>
-        ) : null}
+      {phase === "topUp" ? (
+        <TopUp shortBy={shortBy} iapMode={iapMode} name={name} client={client} navigate={navigate} account={wallet.account} focusFrom={titleRef} />
+      ) : null}
 
-        {phase === "completing" ? (
-          <div className="shop-namebuy__progress" role="status" aria-live="polite">
-            <p>
+      {phase === "completing" ? (
+        <div className={styles.completing}>
+          <DclLogo size={48} />
+          <div className={styles.progress}>
+            <p ref={statusRef} className={styles.statusLine} role="status" tabIndex={-1}>
               {stage === "awaiting-confirmation"
                 ? "Confirm in your wallet to continue."
                 : stage === "approving"
                   ? "Approving MANA…"
                   : stage === "registering"
                     ? "Registering your NAME…"
-                    : "Completing purchase…"}
+                    : "Completing transaction..."}
             </p>
-            <progress aria-label="Purchase progress" />
-            {stage === "registering" ? <p>Registering a NAME crosses to Ethereum and can take a few minutes. You can close this window; the NAME will appear in My items.</p> : null}
+            <ProgressBar className={styles.bar} aria-label="Purchase progress" value={STAGE_PROGRESS[stage]} max={5} />
+            {stage === "registering" ? (
+              <p className={styles.note}>Registering a NAME crosses to Ethereum and can take a few minutes. You can close this window; the NAME will appear in My items.</p>
+            ) : null}
           </div>
-        ) : null}
+        </div>
+      ) : null}
 
-        {phase === "pending" ? (
-          <>
-            <div className="shop-land-note" role="status">
-              <p>
-                <b>Your payment went through.</b> The NAME is still being registered on Ethereum and will appear in My items when it lands.
-              </p>
-            </div>
-            {priceRow}
-            {txHash ? (
-              <a href={txHref(rail === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
-                View transaction
-              </a>
-            ) : null}
-            <div className="shop-land-actions">
-              <Button size="md" onClick={() => navigate("/shop/my-items")}>My items</Button>
-            </div>
-          </>
-        ) : null}
+      {phase === "success" || phase === "pending" ? (
+        <div className={styles.done}>
+          <div className={styles.doneArt}>
+            <ShopNameCardArt name={name} size="regular" />
+          </div>
+          {phase === "success" ? (
+            <p className={styles.doneText}>Your purchase was successful! You can find your NAME in the My Items tab.</p>
+          ) : (
+            <p className={styles.doneText} role="status">
+              <b>Your payment went through.</b> The NAME is still being registered on Ethereum and will appear in My items when it lands.
+            </p>
+          )}
+          {phase === "pending" && txHash ? (
+            <a className={styles.txLink} href={txHref(rail === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
+              View transaction
+            </a>
+          ) : null}
+        </div>
+      ) : null}
 
-        {phase === "success" ? (
-          <>
-            <div className="shop-land-note" role="status">
-              <p>
-                <b>{name}.dcl.eth is yours.</b> You can find your NAME in My items.
-              </p>
-            </div>
-            {priceRow}
-            {txHash ? (
-              <a href={txHref(rail === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
-                View transaction
-              </a>
-            ) : null}
-            <div className="shop-land-actions">
-              <Button size="md" variant="secondary" onClick={() => navigate("/shop/my-items")}>
-                My items
-              </Button>
-              {iapMode ? null : (
-                <Button size="md" href="/download/creator-hub">
-                  Use it for your World
-                </Button>
-              )}
-            </div>
-          </>
-        ) : null}
+      {phase === "error" && error ? (
+        <>
+          {cartItem}
+          <Alert tone="error">{error.text}</Alert>
+        </>
+      ) : null}
+    </div>
+  );
 
-        {phase === "error" && error ? (
-          <>
-            {priceRow}
-            <div className="shop-land-note shop-land-note--error" role="alert">
-              <p>{error.text}</p>
-            </div>
-            <div className="shop-land-actions">
-              {error.retryUnsafe ? (
-                <Button size="md" onClick={onClose}>Close</Button>
-              ) : (
-                <Button size="md" onClick={() => setPhase(view.options.length > 1 || mixed ? "choose" : "confirm")}>Try again</Button>
-              )}
-            </div>
-          </>
-        ) : null}
+  const myItems = (
+    <Button size="lg" viewport="responsive" variant="secondary" onClick={() => navigate("/shop/my-items")}>
+      My items
+    </Button>
+  );
+  const actions =
+    phase === "confirm" ? (
+      <>
+        <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
+          Cancel
+        </Button>
+        {noFunds && !iapMode ? (
+          <Button ref={buyCreditsRef} size="lg" viewport="responsive" onClick={() => setPhase("topUp")}>
+            Buy Credits
+          </Button>
+        ) : (
+          <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={noFunds || !matches || !chosenReady}>
+            Buy
+          </Button>
+        )}
+      </>
+    ) : phase === "topUp" ? (
+      <Button size="lg" viewport="responsive" variant="secondary" onClick={() => setPhase("confirm")}>
+        Cancel
+      </Button>
+    ) : phase === "success" ? (
+      // Desktop: MY ITEMS then ASSIGN, the main action last. A phone stacks them with ASSIGN on top, as drawn.
+      <div className={styles.doneActions}>
+        {myItems}
+        <JumpInCTA
+          size="lg"
+          viewport="responsive"
+          href={MY_NAMES}
+          label="Assign to avatar"
+          onClick={(event) => {
+            if (!plainClick(event)) return;
+            event.preventDefault();
+            navigate(MY_NAMES);
+          }}
+        />
       </div>
+    ) : phase === "pending" ? (
+      myItems
+    ) : phase === "error" && error ? (
+      error.retryUnsafe ? (
+        <Button size="lg" viewport="responsive" onClick={onClose}>
+          Close
+        </Button>
+      ) : (
+        <Button size="lg" viewport="responsive" onClick={() => setPhase("confirm")}>
+          Try again
+        </Button>
+      )
+    ) : undefined;
+
+  return (
+    <Modal
+      layout="purchase"
+      title={
+        <span ref={titleRef} className={styles.titleFocus} tabIndex={-1}>
+          {titleText}
+        </span>
+      }
+      titleIcon={phase === "success" ? <GeneralVerified size={32} /> : undefined}
+      subtitle={balance}
+      actions={actions}
+      initialFocusRef={confirmFocus}
+      dismissible={!busy}
+      closeButton={!busy}
+      onClose={onClose}
+    >
+      {steps}
     </Modal>
   );
 }
 
-type NotesProps = {
-  inChoose?: boolean;
-  rail: Rail;
-  creditsClosed: boolean;
-  creditsState: ReturnType<typeof presentPayment>["options"][number]["state"] | { kind: "unavailable"; missing: null } | undefined;
+function TopUp({
+  shortBy,
+  iapMode,
+  name,
+  client,
+  navigate,
+  account,
+  focusFrom,
+}: {
   shortBy: number;
   iapMode: boolean;
   name: string;
   client: ShopClient;
-  wallet: ReturnType<typeof useLandWallet>;
   navigate: ReturnType<typeof useNavigate>;
-  wrongNetwork: boolean;
-  ethChain: number;
-};
-
-function RailNotes({ inChoose = false, rail, creditsState, creditsClosed, shortBy, iapMode, name, client, wallet, navigate, wrongNetwork, ethChain }: NotesProps) {
-  if (rail === "mana" && wrongNetwork) {
-    return (
-      <div className="shop-land-note shop-land-note--warn" role="status">
-        <p>
-          Your wallet is on {wallet.chainId ? chainLabel(wallet.chainId) : "another network"}. Registering with MANA runs on {chainLabel(ethChain)}.
-        </p>
-        <Button size="sm" variant="secondary" disabled={wallet.pendingChainId !== null} onClick={() => void wallet.switchTo(ethChain)}>
-          {wallet.pendingChainId !== null ? "Confirm in your wallet…" : `Switch to ${chainLabel(ethChain)}`}
-        </Button>
-      </div>
-    );
-  }
-  if (rail !== "credits" || !creditsState || creditsState.kind === "ready") return null;
-  if (creditsState.kind === "signInRequired") {
-    return (
-      <div className="shop-land-note" role="status">
-        <p>Sign in to pay with Credits.</p>
-        {wallet.host?.onSignIn ? (
-          <Button size="sm" onClick={() => wallet.host?.onSignIn?.()}>
-            Sign in
-          </Button>
-        ) : null}
-      </div>
-    );
-  }
-  if (creditsState.kind === "topUpRequired") return <TopUp shortBy={shortBy} iapMode={iapMode} name={name} client={client} navigate={navigate} account={wallet.account} />;
-  if (creditsState.kind === "unavailable") {
-    if (inChoose && (!creditsClosed || wallet.session.kind !== "web3")) return null;
-    if (inChoose) {
-      return (
-        <div className="shop-land-note" role="status">
-          <p>You can still register it with MANA from your wallet.</p>
-        </div>
-      );
-    }
-    return (
-      <div className="shop-land-note shop-land-note--warn" role="status">
-        <p>
-          {creditsClosed
-            ? `Registering a NAME with Credits is not available right now.${wallet.session.kind === "web3" ? " You can still register it with MANA from your wallet." : ""}`
-            : outageText("credits", creditsState.missing)}
-        </p>
-      </div>
-    );
-  }
-  return null;
-}
-
-function TopUp({ shortBy, iapMode, name, client, navigate, account }: { shortBy: number; iapMode: boolean; name: string; client: ShopClient; navigate: ReturnType<typeof useNavigate>; account: string | null }) {
+  account: string | null;
+  /** The step's title: while it holds the focus, the packs take it once they show, on the selected one. */
+  focusFrom?: RefObject<HTMLElement | null>;
+}) {
   const packs = useResource<UnityCreditPack[]>(iapMode ? null : (signal) => client.packs.list({ signal }).then((r) => [...(r.packs ?? [])].sort((a, b) => a.order - b.order)), [iapMode, client]);
   const closing = (packs.data ?? []).filter((p) => p.credits >= shortBy);
   const recommended = closing[0] ?? null;
@@ -503,6 +585,12 @@ function TopUp({ shortBy, iapMode, name, client, navigate, account }: { shortBy:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const active = (packs.data ?? []).find((p) => p.id === picked) ?? recommended;
+  const activeRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (packs.status !== "ready" || !focusFrom) return;
+    const focused = document.activeElement;
+    if (focused === focusFrom.current || focused === document.body) activeRef.current?.focus();
+  }, [packs.status, focusFrom]);
   // The order is for the pack and buyer it was pressed on: another pack or account, a dismissal or an unmount ends it,
   // and a request signed or answered after that opens no checkout.
   const orderKey = active && account ? `${active.id}|${account.toLowerCase()}` : null;
@@ -554,7 +642,7 @@ function TopUp({ shortBy, iapMode, name, client, navigate, account }: { shortBy:
             <legend>Buy Credits</legend>
             {packs.data.map((p) => (
               <label key={p.id}>
-                <input type="radio" name="shop-namebuy-pack" checked={active?.id === p.id} onChange={() => setPicked(p.id)} />
+                <input ref={active?.id === p.id ? activeRef : undefined} type="radio" name="shop-namebuy-pack" checked={active?.id === p.id} onChange={() => setPicked(p.id)} />
                 <span>{p.credits.toLocaleString("en-US")} Credits</span>
                 <span>${p.usd.toLocaleString("en-US")}</span>
                 {p.id === recommended?.id ? <em>Covers this NAME</em> : null}

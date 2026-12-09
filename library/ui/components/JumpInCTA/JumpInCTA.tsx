@@ -12,6 +12,11 @@ type OwnProps = {
    * in the `xl` (46px) and `md` (40px) sizes.
    */
   appearance?: 'default' | 'hud'
+  /**
+   * As `Button`'s: `responsive` takes the mobile height (52px for `lg`, as the Shop's purchase modal draws its
+   * jump-in-button) at 767px and narrower or on a coarse pointer; `desktop` (the default) keeps the size's height.
+   */
+  viewport?: 'desktop' | 'responsive'
   /** Replaces the default icon, for a surface that draws its own. Decorative: hide it from assistive technology. */
   icon?: ReactNode
   className?: string
@@ -54,6 +59,7 @@ export function JumpInCTA(props: JumpInCTAProps) {
     loading = false,
     label = 'Jump in',
     appearance = 'default',
+    viewport = 'desktop',
     icon,
     className,
     ...rest
@@ -63,7 +69,8 @@ export function JumpInCTA(props: JumpInCTAProps) {
     className: [styles.root, styles[size], appearance === 'hud' && styles.hud, className].filter(Boolean).join(' '),
     'aria-busy': loading || undefined,
     'data-disabled': disabled || undefined,
-    'data-loading': loading || undefined
+    'data-loading': loading || undefined,
+    'data-viewport': viewport === 'responsive' ? viewport : undefined
   }
   const content = (
     <>

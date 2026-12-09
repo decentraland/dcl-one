@@ -16,6 +16,8 @@ import {
   SpecialNotification,
   QuantityButton,
   QuantityStepper,
+  PaymentOption,
+  type PaymentOptionProps,
   Radio,
   RadioLabel,
   SearchBar,
@@ -363,7 +365,67 @@ function BodyShapeDemo({ device }: { device: 'mobile' | 'desktop' }) {
   )
 }
 
+type PaymentRow = Omit<PaymentOptionProps, 'name' | 'checked' | 'onSelect'>
+
+const paymentRows: PaymentRow[] = [
+  {
+    value: 'credits',
+    currency: 'credits',
+    label: 'Credits',
+    balanceLabel: 'Credits Balance:',
+    balance: '30',
+    price: '97',
+    disabled: true,
+    unavailableText: 'Not enough Credits'
+  },
+  {
+    value: 'mana',
+    currency: 'mana',
+    label: 'Ethereum MANA',
+    balanceLabel: 'MANA Balance:',
+    balance: '1,000',
+    price: '970',
+    rate: '1 Credit = 10 MANA'
+  }
+]
+
+// The rows are one choice: the arrow keys move it, and the disabled row can't be picked.
+function PaymentChoice() {
+  const [picked, setPicked] = useState('mana')
+  return (
+    <fieldset
+      aria-label="Payment method"
+      className={layout.purchaseSurface}
+      style={{ border: 0, margin: 0 }}
+    >
+      {paymentRows.map((row) => (
+        <PaymentOption
+          key={row.value}
+          {...row}
+          name="payment-gallery"
+          checked={picked === row.value}
+          onSelect={setPicked}
+        />
+      ))}
+    </fieldset>
+  )
+}
+
 export const formEntries: GalleryEntry[] = [
+  {
+    name: 'PaymentOption',
+    group: 'Forms',
+    summary:
+      'One way to pay in a checkout, as a radio worn as a checkbox; the rows are one choice. Desktop, and the mobile layout below 600px.',
+    components: ['PaymentOption'],
+    examples: [
+      {
+        id: 'choice',
+        title: 'Credits (not enough) and Ethereum MANA (picked)',
+        render: () => <PaymentChoice />
+      }
+    ]
+  },
   {
     name: 'Checkbox',
     group: 'Forms',
@@ -454,6 +516,36 @@ export const formEntries: GalleryEntry[] = [
             <Radio aria-label="Outline" variant="outline" size="sm" />
             <Radio aria-label="Filled" variant="filled" defaultChecked />
             <Radio aria-label="Unavailable" size="lg" disabled />
+          </div>
+        )
+      },
+      {
+        id: 'check-look',
+        title: 'The check look: a single choice drawn with checkboxes (payment-option)',
+        render: () => (
+          <div className={layout.row} role="radiogroup" aria-label="Payment method">
+            <Radio
+              aria-label="Credits"
+              name="look-gallery"
+              look="check"
+              variant="filled"
+              defaultChecked
+            />
+            <Radio aria-label="MANA" name="look-gallery" look="check" variant="filled" />
+            <Radio
+              aria-label="Outline"
+              name="look-gallery-2"
+              look="check"
+              size="sm"
+              defaultChecked
+            />
+            <Radio
+              aria-label="Unavailable"
+              name="look-gallery"
+              look="check"
+              variant="filled"
+              disabled
+            />
           </div>
         )
       }

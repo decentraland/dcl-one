@@ -6693,6 +6693,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopCataloguePrice.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopCataloguePrice.tsx",
           "kind": "regular"
         },
@@ -7397,6 +7401,10 @@
     {
       "path": "library/ui/apps/shop/assets/names/web",
       "entries": [
+        {
+          "name": "card-flap-regular.svg",
+          "kind": "regular"
+        },
         {
           "name": "card-flap-shadow.svg",
           "kind": "regular"
@@ -9596,6 +9604,10 @@
           "kind": "regular"
         },
         {
+          "name": "general-alert.svg",
+          "kind": "regular"
+        },
+        {
           "name": "logo-pattern.webp",
           "kind": "regular"
         },
@@ -9628,6 +9640,10 @@
     {
       "path": "library/ui/components",
       "entries": [
+        {
+          "name": "Alert",
+          "kind": "directory"
+        },
         {
           "name": "AnimatedBackground",
           "kind": "directory"
@@ -9666,6 +9682,10 @@
         },
         {
           "name": "CardImage",
+          "kind": "directory"
+        },
+        {
+          "name": "CartItem",
           "kind": "directory"
         },
         {
@@ -9857,6 +9877,10 @@
           "kind": "directory"
         },
         {
+          "name": "PaymentOption",
+          "kind": "directory"
+        },
+        {
           "name": "Photo",
           "kind": "directory"
         },
@@ -9990,6 +10014,23 @@
         },
         {
           "name": "promotion.json",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/Alert",
+      "entries": [
+        {
+          "name": "Alert.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "Alert.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Alert.tsx",
           "kind": "regular"
         }
       ]
@@ -10252,6 +10293,23 @@
         },
         {
           "name": "CardImage.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/CartItem",
+      "entries": [
+        {
+          "name": "CartItem.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CartItem.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "CartItem.tsx",
           "kind": "regular"
         }
       ]
@@ -11323,6 +11381,23 @@
         },
         {
           "name": "mapView.ts",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/PaymentOption",
+      "entries": [
+        {
+          "name": "PaymentOption.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "PaymentOption.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "PaymentOption.tsx",
           "kind": "regular"
         }
       ]
@@ -18226,11 +18301,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
-      "sha256": "d06f1870af23d0b9b576d8787c51a538737f812c67abad8485319cf04500fed1"
+      "sha256": "16ff6204a3b9ffc820b2ee8aff14e63be1b861cab736824f028b76b4ee4bbae4"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.tsx",
-      "sha256": "c818a6fe0bf98776af4d6d1de59a7898be555f9db3d120dc55028d7ad52b1eeb"
+      "sha256": "c44e5601af31934ca429f7ea819386bec31bc167b9c32b6a05720fb6402faf9d"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
@@ -18557,6 +18632,10 @@
       "sha256": "4eeffc9ab3ebea05d0c3693a2c070126b2c85b5d50a829edb3de016892479dee"
     },
     {
+      "path": "library/ui/apps/shop/assets/names/web/card-flap-regular.svg",
+      "sha256": "f32502aa6744db88fc41494d16b3a36f074f621c0a4a0fb1cf2d4b9bd994f3e4"
+    },
+    {
       "path": "library/ui/apps/shop/assets/names/web/card-flap-shadow.svg",
       "sha256": "785c9f983da0323779e6785c1d88cd9bac601b3488cc98b7751fdcd0b26470ab"
     },
@@ -18674,11 +18753,11 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
-      "sha256": "d076777a3807a9b4f1855d7d06ab73aca80a0d944757152bd85e1ec95e85fafd"
+      "sha256": "08a792bc16dfb3f1009251e73e64691d00d8b2b30eb616e95718672e75a843f7"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.tsx",
-      "sha256": "0bea8bb9d423ed704bb09af4b6f09dce2ac61efb83820e2190d2d951388345da"
+      "sha256": "3d41466bc1a4f7816b0f239fd29fcce8baa39d886d6b72366f2b859a06cd6a6a"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesFilters.module.css",
@@ -19810,7 +19889,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/Notice.tsx",
-      "sha256": "4b80ca70c53d7c131c54cdee4e6238d682e65bd222c36942a53770213f27b3cd"
+      "sha256": "0167905656c843e52927deb607b8735811d2045e564760a8f665baae503785ad"
     },
     {
       "path": "library/ui/apps/sites/events/PendingEventCard.module.css",
@@ -20297,6 +20376,10 @@
       }
     },
     {
+      "path": "library/ui/assets/general-alert.svg",
+      "sha256": "bc515195adcf33202efd517a061ecdaf64706ae981dce2dc0fe4ef53d6990851"
+    },
+    {
       "path": "library/ui/assets/logo-pattern.webp",
       "sha256": "58812532cceab0682d48f2ca9f391423a40fe2ba1108cb8c989e25980954a7ef",
       "lfs": {
@@ -20339,6 +20422,14 @@
     {
       "path": "library/ui/assets/thumb-shadow.svg",
       "sha256": "7f7b766828ac75ee5d1cfcf5e96728aa0a914bbe27647816444f766fc9c4b63b"
+    },
+    {
+      "path": "library/ui/components/Alert/Alert.module.css",
+      "sha256": "df0395a62a51f9b06a9f2800e2a693e51456c0dffe26a66636d6048c1adf85f4"
+    },
+    {
+      "path": "library/ui/components/Alert/Alert.tsx",
+      "sha256": "7fa84d00a10b5124dceaa7ed1d392822ec0cd52cc4a57c3096036c52b9a0c94d"
     },
     {
       "path": "library/ui/components/AnimatedBackground/AnimatedBackground.module.css",
@@ -20475,6 +20566,14 @@
     {
       "path": "library/ui/components/CardImage/CardImage.tsx",
       "sha256": "9551455d4c805966a94f83e4779566423704c33e17c6c3161db3946582274f18"
+    },
+    {
+      "path": "library/ui/components/CartItem/CartItem.module.css",
+      "sha256": "d4f96f583972f4ad2d7f56c4d9c4ff3301b3742a5b2c9a1f53012b1d35a48b7f"
+    },
+    {
+      "path": "library/ui/components/CartItem/CartItem.tsx",
+      "sha256": "b4d29c955f710bb14fe2bda5fd48ba5bd0466c1a1501b5c5027c91570990a3aa"
     },
     {
       "path": "library/ui/components/CharCounter/CharCounter.module.css",
@@ -20734,11 +20833,11 @@
     },
     {
       "path": "library/ui/components/JumpInCTA/JumpInCTA.module.css",
-      "sha256": "be34bb94d120621def9789318f4d9e68776132676835932531bdb8f58355de95"
+      "sha256": "90921b3015882492690e29be4718c163d57bfad78137e44e1cc44da701ba813d"
     },
     {
       "path": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
-      "sha256": "2bd2412a9b981213019edf80fc96e985ec1bc7c095b03ab59fa39bc48102ef6c"
+      "sha256": "2c90b5267057d89409617c4e75d99b599d6a4d0258e661378108d966e295b7f4"
     },
     {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
@@ -20758,11 +20857,11 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "1da7b2053f9297e8e8e4e7b23572b16931a67e2a627f857f221a7a3f3c0b9d33"
+      "sha256": "2cf7d515a551e95a34481c1d300e08737f2caabb5b809dad5d352ce6f7664fc3"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "7329a16343097298920f57b167e94a22921aa8ab7088c6dbc74c884afdcffd36"
+      "sha256": "97935b8e71047baf6e2bce67af0eb36a72319b070c005fce728809784e57922c"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
@@ -20905,6 +21004,14 @@
       "sha256": "30e9225e29768faf9e4f0f80ff4b01d9a6744f693cf3489d18d2efcf1ba4796f"
     },
     {
+      "path": "library/ui/components/PaymentOption/PaymentOption.module.css",
+      "sha256": "2ca661a8ad25860471fdbaed3dcdb97f2b2c6e3daed6ed561377bed15a9781ce"
+    },
+    {
+      "path": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "sha256": "7034088649aa7b60dd09d73de9ff0e5b63ce4edeb0cba48a51b7599aea98c749"
+    },
+    {
       "path": "library/ui/components/Photo/Photo.module.css",
       "sha256": "67c76ab839297604d4f22fe4d57d48dc2987fdc3352c6b8ed58037a748329654"
     },
@@ -20962,11 +21069,11 @@
     },
     {
       "path": "library/ui/components/Radio/Radio.module.css",
-      "sha256": "d988ec054aa0401f88ba19627e87969b0faec2e32640f2e206f4e6556ba743e9"
+      "sha256": "50aef6c071241b52c837a4e5f45a4e823d1b6a92d367b549665d509801b07cb9"
     },
     {
       "path": "library/ui/components/Radio/Radio.tsx",
-      "sha256": "4c3fd5ce20ea67f87cf12eef00752e8a4edef7dfb170009982e8f9fa81488b96"
+      "sha256": "e4ce4ff2e3a208ad4c4c290fdb3ad6ed13300b1dfeb46e5ea2a95bc1a54f9253"
     },
     {
       "path": "library/ui/components/RadioLabel/RadioLabel.module.css",
@@ -21322,7 +21429,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "32a02a9c3475f0f5dfe595d068d4b19a435672705cdd7ae7803a065e613ddd85"
+      "sha256": "f5cb988aa894985a053932a7de6774490796e2be23cbb555fe186c9fc41fff40"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -66278,6 +66385,21 @@
     },
     {
       "from": "library/ui/apps/shop/names/ShopNameCardArt.tsx",
+      "to": "library/ui/apps/shop/assets/names/web/card-flap-regular.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNameCardArt.tsx",
+      "to": "library/ui/apps/shop/assets/names/web/card-flap-regular.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNameCardArt.tsx",
+      "to": "library/ui/apps/shop/assets/names/web/card-flap-regular.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNameCardArt.tsx",
       "to": "library/ui/apps/shop/assets/names/web/card-flap-shadow.svg",
       "kind": "native:runtime"
     },
@@ -76732,6 +76854,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/Alert/Alert.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/Alert/Alert.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/Alert/Alert.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/Alert/Alert.tsx",
+      "to": "library/ui/components/Alert/Alert.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Alert/Alert.tsx",
+      "to": "library/ui/components/Alert/Alert.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Alert/Alert.tsx",
+      "to": "library/ui/components/Alert/Alert.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/AnimatedBackground/AnimatedBackground.tsx",
       "to": "library/ui/components/AnimatedBackground/AnimatedBackground.module.css",
       "kind": "native:runtime"
@@ -77194,6 +77346,36 @@
     {
       "from": "library/ui/components/CardImage/CardImage.tsx",
       "to": "library/ui/link.helpers.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CartItem/CartItem.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CartItem/CartItem.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CartItem/CartItem.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/CartItem/CartItem.tsx",
+      "to": "library/ui/components/CartItem/CartItem.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CartItem/CartItem.tsx",
+      "to": "library/ui/components/CartItem/CartItem.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CartItem/CartItem.tsx",
+      "to": "library/ui/components/CartItem/CartItem.module.css",
       "kind": "test:runtime"
     },
     {
@@ -79342,6 +79524,96 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/PaymentOption/PaymentOption.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/assets/credits-coin.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/assets/credits-coin.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/assets/credits-coin.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/components/PaymentOption/PaymentOption.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/components/PaymentOption/PaymentOption.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/components/PaymentOption/PaymentOption.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/Photo/Photo.tsx",
       "to": "library/ui/components/Photo/Photo.module.css",
       "kind": "native:runtime"
@@ -79639,6 +79911,21 @@
     {
       "from": "library/ui/components/Radio/Radio.tsx",
       "to": "library/ui/components/Radio/Radio.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Radio/Radio.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Radio/Radio.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Radio/Radio.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -80873,6 +81160,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/AnimatedBackground/AnimatedBackground.tsx",
       "kind": "native:runtime"
     },
@@ -81109,6 +81411,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CartItem/CartItem.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CartItem/CartItem.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CartItem/CartItem.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81904,6 +82221,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/ParcelAtlas/ParcelAtlas.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PaymentOption/PaymentOption.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PaymentOption/PaymentOption.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87918,6 +88250,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/Alert/Alert.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/AnimatedBackground/AnimatedBackground.tsx",
       "kind": "type"
     },
@@ -88019,6 +88356,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CardImage/CardImage.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/CartItem/CartItem.tsx",
       "kind": "type"
     },
     {
@@ -88314,6 +88656,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ParcelAtlas/mapView.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/PaymentOption/PaymentOption.tsx",
       "kind": "type"
     },
     {
@@ -94828,6 +95175,21 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/names/web/card-flap-regular.svg",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/names/web/card-flap-regular.svg",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/names/web/card-flap-regular.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/shop/assets/names/web/card-flap-shadow.svg",
       "kind": "native:asset"
     },
@@ -95739,6 +96101,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/custom-welcome-background.webp",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/general-alert.svg",
       "kind": "test:asset"
     },
     {
