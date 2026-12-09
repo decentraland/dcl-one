@@ -133,6 +133,7 @@ export function WebItemPreview({
       show={!show3d && canPreview && fullDevice !== null ? onShow : undefined}
       shapeNote={mismatch && !itemAlone ? body : undefined}
       renderer={drawnBy}
+      loadKey={scene}
     >
       {mounted && drawWith ? (
         <PreviewFrame

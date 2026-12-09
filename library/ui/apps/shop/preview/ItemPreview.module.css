@@ -35,6 +35,8 @@
   top: 14%;
   left: 14%;
   z-index: 1;
+  /* a picture over the preview: the pointer reaches the preview under it (once shown) */
+  pointer-events: none;
 }
 /* While the 3D preview loads: the thumbnail a size smaller and raised, the spinner and its line under it. */
 .thumb[data-pending] {

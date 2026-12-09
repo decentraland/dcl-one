@@ -91,6 +91,8 @@ type ControlsProps = {
   view?: { current: View; select: (view: View) => void }
   emote?: { replay: number; play: () => void }
   show?: () => void
+  /** The load the surface covers (its frame and scene): a new one starts its own reveal ceiling. */
+  loadKey?: string
 }
 /**
  * How long a loading preview stays hidden behind its thumbnail. Past it the preview shows as it is, with its own loader
@@ -110,20 +112,23 @@ export function PreviewSurface({
   shapeNote,
   view,
   emote,
-  show
+  show,
+  loadKey = ''
 }: ControlsProps) {
   // The 3D preview loading under its thumbnail: the picture a size smaller with a spinner under it, and the preview
   // itself hidden (ItemPreview.module.css) until it has drawn, so its own loader and stand-in avatar never show through.
   // It shows at once when drawn, as the thumbnail goes. Hidden, it is inert too: the keyboard and the pointer pass it by.
   const waiting = overlay && status === 'loading'
-  const [overdue, setOverdue] = useState(false)
-  if (!waiting && overdue) setOverdue(false)
+  // The ceiling belongs to the load it covers: a fresh frame or scene (another renderer after a failure, another item)
+  // starts hidden with its own, and an earlier load's timer cannot reveal it.
+  const [overdueFor, setOverdueFor] = useState<string | null>(null)
+  if (overdueFor !== null && (!waiting || overdueFor !== loadKey)) setOverdueFor(null)
   useEffect(() => {
     if (!waiting) return
-    const timer = setTimeout(() => setOverdue(true), PREVIEW_REVEAL_CEILING_MS)
+    const timer = setTimeout(() => setOverdueFor(loadKey), PREVIEW_REVEAL_CEILING_MS)
     return () => clearTimeout(timer)
-  }, [waiting])
-  const hidden = waiting && !overdue
+  }, [waiting, loadKey])
+  const hidden = waiting && overdueFor !== loadKey
   const pending = hidden && !!thumbnail
   return (
     <div

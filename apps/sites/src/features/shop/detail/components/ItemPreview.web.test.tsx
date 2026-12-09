@@ -132,9 +132,59 @@ describe("what the iframe mounts with", () => {
     const css = readFileSync(join(__dirname, "../../../../../../../library/ui/apps/shop/preview/ItemPreview.module.css"), "utf8");
     const rule = (selector: RegExp) => new RegExp(`${selector.source}[^{]*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
     expect(rule(/\[data-hidden\]/)).toMatch(/opacity:\s*0\b/);
+    // the thumbnail over the preview never takes the pointer from it
+    expect(rule(/\.thumb\[data-cover\]/)).toMatch(/pointer-events:\s*none\b/);
     // PreviewFrame's own frame fades its opacity: under the thumbnail's overlay it is switched off
     expect(rule(/\[data-overlay\] :is\(iframe, canvas\)/)).toMatch(/transition:\s*none\b/);
     expect(css).not.toMatch(/transition:[^;]*opacity/);
+  });
+
+  test("a renderer that takes over after a failure starts hidden with its own ceiling, not the failed one's", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ItemPreview item={item()} renderer="full" />);
+      expect(params().get("unity")).toBe("true");
+      const surface = () => frame()!.closest(".shop-preview")!;
+      // Unity fails just before the ceiling: Babylon takes over in a new frame, hidden, with a full ceiling of its own
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 1_000);
+      });
+      fromPreview({ type: "error", payload: { message: "unity failed" } });
+      expect(params().has("unity")).toBe(false);
+      expect(surface().getAttribute("data-status")).toBe("loading");
+      expect(surface().hasAttribute("data-hidden")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
+      expect(surface().hasAttribute("data-hidden")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 2_000);
+      });
+      expect(surface().hasAttribute("data-hidden")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a renderer that takes over after the ceiling passed starts hidden again, revealed by its own load", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ItemPreview item={item()} renderer="full" />);
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS + 1_000);
+      });
+      expect(frame()!.closest(".shop-preview")!.hasAttribute("data-hidden")).toBe(false);
+      fromPreview({ type: "error", payload: { message: "unity failed" } });
+      const surface = frame()!.closest(".shop-preview")!;
+      expect(params().has("unity")).toBe(false);
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(true);
+      fromPreview({ type: "load", payload: { renderer: "babylon" } });
+      expect(surface.getAttribute("data-status")).toBe("ready");
+      expect(surface.hasAttribute("data-hidden")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("a Babylon frame that never reports shows as it is past the ceiling, no longer hidden or inert", () => {
