@@ -31,7 +31,7 @@ Each derived place is matched to one mirrored row, at most, in three steps:
 - `scenes`: active scene deployments read; `scenes_without_a_place` of them name no scene or no base parcel, and no place is derived from them.
 - `derived`: the places the pass would hold, one per base parcel (a later deployment on a base parcel replaces an earlier one); `mirrored`: the mirrored Genesis rows, disabled ones included.
 - `matched_by_id`: pairs on the id; `matched`: pairs on the base parcel; `matched_by_overlap`: pairs on a shared parcel alone.
-- `only_derived`: derived places with no mirrored row. A scene this node accepted itself and the old service does not list is among them.
+- `only_derived`: derived places with no mirrored row. A scene this node accepted itself and the old service does not list is among them only when no mirrored row is left for it in the steps above: a disabled row can be, by its id, on its base parcel, or by a parcel no enabled row shares.
 - `only_mirrored`: mirrored rows with no derived place; `only_mirrored_disabled` of them are disabled.
 
 `derived` is `matched_by_id` + `matched` + `matched_by_overlap` + `only_derived`, and `mirrored` is `matched_by_id` + `matched` + `matched_by_overlap` + `only_mirrored`. `only_derived` and `only_mirrored` list sample rows of each.
