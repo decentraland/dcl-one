@@ -680,6 +680,9 @@ pub struct ContentState {
     /// a range. Clients choose the ranges, so they are kept apart from [`Self::sniffed`].
     pub(crate) sniffed_ranges:
         parking_lot::Mutex<hashlink::LruCache<(String, u64, u64), &'static str>>,
+    /// The pins of the blob routes: the paths this process handed to the gateway
+    /// ([`get_content::hand_off`]) and the bodies it is streaming ([`get_content::blob_body`]).
+    pub handoff_pins: crate::storage::gc::handoff::HandoffPins,
 }
 
 /// See [`ContentState::attach_parcel_grid`].
@@ -768,6 +771,7 @@ impl ContentState {
             worlds_sniffed: parking_lot::Mutex::new(hashlink::LruCache::new(SNIFFED_ENTRIES)),
             sniffed: parking_lot::Mutex::new(hashlink::LruCache::new(SNIFFED_ENTRIES)),
             sniffed_ranges: parking_lot::Mutex::new(hashlink::LruCache::new(SNIFFED_RANGES)),
+            handoff_pins: Default::default(),
         }
     }
 

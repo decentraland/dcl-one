@@ -145,4 +145,24 @@ describe('ShopCatalogueFilters price slider', () => {
       expect(onBound).toHaveBeenLastCalledWith(committed)
     })
   })
+
+  describe('when the typed minimum is above the typed maximum', () => {
+    it('should say so under the fields, which it marks invalid', () => {
+      render(filters('50', '10', noop, noop))
+      expect(screen.getByRole('alert').textContent).toBe('The minimum is above the maximum.')
+      expect(screen.getByRole('spinbutton', { name: 'Maximum price in Credits' }).getAttribute('aria-invalid')).toBe('true')
+    })
+  })
+
+  describe.each([
+    ['in order', '10', '50'],
+    ['equal', '10', '10'],
+    ['open above', '50', ''],
+    ['open below', '', '10']
+  ] as const)('when the typed bounds are %s', (_, priceMin, priceMax) => {
+    it('should say nothing', () => {
+      render(filters(priceMin, priceMax, noop, noop))
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+  })
 })
