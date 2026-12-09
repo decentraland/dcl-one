@@ -1827,4 +1827,5 @@ const MAIN_STEP_LOCKS: &str = r#"
 0130 shop.campaigns ACCESS EXCLUSIVE
 0130 shop.campaigns ACCESS EXCLUSIVE
 0130 -
+0134 -
 "#;
