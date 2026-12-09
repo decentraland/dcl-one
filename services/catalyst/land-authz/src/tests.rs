@@ -7062,8 +7062,16 @@ async fn live_pass_timeouts_keep_progress_release_locks_and_resume_publication()
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         }).await.expect("abandoned SQL must release fold lock within the live budget");
+        // A stalled fold ends at the server's timeouts (the statement's, from
+        // its own start; the transaction's, from when the fold set it) or at
+        // the pass deadline, whichever reaches the client first: a server
+        // that answers late lets the deadline win. Either way the fold lock
+        // was released above.
         if sql_stall {
-            assert!(error.contains("folding the log"), "{error}");
+            assert!(
+                error.contains("folding the log") || error.contains("publication deadline"),
+                "{error}"
+            );
         } else {
             assert!(error.contains("publication deadline"), "{error}");
         }
