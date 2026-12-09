@@ -6885,6 +6885,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopManaNotice.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopManaNotice.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopManaNotice.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopMyItemsView.module.css",
           "kind": "regular"
         },
@@ -9725,6 +9737,10 @@
           "kind": "directory"
         },
         {
+          "name": "CreditsButton",
+          "kind": "directory"
+        },
+        {
           "name": "CreditsCard",
           "kind": "directory"
         },
@@ -9798,10 +9814,6 @@
         },
         {
           "name": "JumpInCTA",
-          "kind": "directory"
-        },
-        {
-          "name": "MarkAsFavorite",
           "kind": "directory"
         },
         {
@@ -10570,6 +10582,27 @@
       ]
     },
     {
+      "path": "library/ui/components/CreditsButton",
+      "entries": [
+        {
+          "name": "CreditsButton.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/components/CreditsCard",
       "entries": [
         {
@@ -10980,27 +11013,6 @@
         },
         {
           "name": "JumpInCTA.tsx",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/components/MarkAsFavorite",
-      "entries": [
-        {
-          "name": "MarkAsFavorite.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "MarkAsFavorite.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "MarkAsFavorite.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "MarkAsFavorite.tsx",
           "kind": "regular"
         }
       ]
@@ -18481,6 +18493,14 @@
       "sha256": "b7f1268a938d48c50a01ed56439f9868a49e0f2a64fca988a7e4a1ce44db3ef9"
     },
     {
+      "path": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "sha256": "b63e4b7ecf1d2368dd9c5948cbeb3f7f66dc1597327b4a1245d05c8089c8911c"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "sha256": "39d9ffbb57eeb1346b10cda0867ab078a37917f1622a01f4366c912aedcdc8a8"
+    },
+    {
       "path": "library/ui/apps/shop/ShopMyItemsView.module.css",
       "sha256": "f1d2c45767192e7deaa5b10b4fbee4abacc11567795a1687aa04a35e45b8653c"
     },
@@ -18774,7 +18794,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "2a40ef92e856c7ef15f453a0dd3853988e1aef69977402e06b859a2bf2ac4aaa"
+      "sha256": "341cc39bd4a57d452bdf571b2033f49ae28e85c1c56a52de11e0f3307ceba7b3"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -19842,11 +19862,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.module.css",
-      "sha256": "e98afa0b93658ed63864e3dd6b7f9aa7b56d1d22982e6a4db7f2b22dbe2b2839"
+      "sha256": "cf824622890427c24dcde4a794ae06c619ff3bb72147efd8bb35a85350a685bf"
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.tsx",
-      "sha256": "7f36d3ee1163ed516d6d39f254eb14c058185d72c4f3223870beacc170794a79"
+      "sha256": "3e45a11bb672a8d64002f734b9d721f227b6ea9c760bc78dc98bfacb38f74cc5"
     },
     {
       "path": "library/ui/apps/sites/events/Busy.module.css",
@@ -20693,6 +20713,14 @@
       "sha256": "e4d4e419272750efa3ccecbf741599a644772f1cefeca3dea8fc742bd3c0ba03"
     },
     {
+      "path": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "sha256": "c4f92ddeb7c79814ef209e60e18243732122f1c78c5d5cd0c4edb127539e2cd3"
+    },
+    {
+      "path": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "sha256": "40e1a4df07abceda47ab9c866b85f06bd69d668aa1f31a00a87d3118b6c07e0a"
+    },
+    {
       "path": "library/ui/components/CreditsCard/CreditsCard.module.css",
       "sha256": "786d5fd5d43aca1f6dfea9654af33314e970e5c329ebc63205efef456a3e0002"
     },
@@ -20847,14 +20875,6 @@
     {
       "path": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
       "sha256": "c7fb4db79e6454056c5a6b8d273c6373b3abfde328afe2ecfe69c725f449e7be"
-    },
-    {
-      "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "sha256": "1544967677129a27628ca6fa0146144faf63cb935756f99c830a1e38089f8c10"
-    },
-    {
-      "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "sha256": "8320b160ae9f0b7e8bbfada4b4e3001cc3a427da7ee9c8ef3600a98e183498cc"
     },
     {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
@@ -21126,7 +21146,7 @@
     },
     {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
-      "sha256": "8fc41535d10454806cfd8a200838b4c4714b4144fe93452eb0e0ea069c95e94f"
+      "sha256": "2fc414a05d7006a5f09e46870ab4784496bd9ef21a5dc1b4ba69d4c8a43735b0"
     },
     {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
@@ -21330,7 +21350,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "0e2639fb377229f6fb1cf799689595d5870c7c7c6a29679bd0a8c01a8b38b9a0"
+      "sha256": "296b69e511bc44768eef0e12986bade13cf9cd6e41ba25253f1ea2bf020bc775"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -21398,7 +21418,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "53f5e37b83cba97c0ac80576ba2dd48a8b644537c25ac153775aa8d3ce94e221"
+      "sha256": "bcacd0dfe81ea68b60350def9afe5ddda3743845e451e906fc8b065add709333"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
@@ -21446,7 +21466,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "954780a9f327cc8034dc8e46235bb4bbeebc21172eb14b0c1021bfac733d8d74"
+      "sha256": "805c6a1881b0b6e2038e802aa0b922eeacaccbb9601170b9070306976189d489"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -64586,6 +64606,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopMyItemsView.tsx",
       "to": "library/ui/apps/shop/ShopMyItemsView.module.css",
       "kind": "native:runtime"
@@ -66068,6 +66133,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
       "kind": "test:runtime"
     },
     {
@@ -78026,6 +78106,96 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
@@ -78863,51 +79033,6 @@
     {
       "from": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icon-additions.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icon-additions.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icon-additions.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81672,6 +81797,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "kind": "native:runtime"
     },
@@ -81953,21 +82093,6 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87522,6 +87647,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopMyItemsView.tsx",
       "kind": "type"
     },
@@ -88482,6 +88612,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "kind": "type"
     },
@@ -88588,11 +88723,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
       "kind": "type"
     },
     {
