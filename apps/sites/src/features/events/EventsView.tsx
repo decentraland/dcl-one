@@ -271,6 +271,12 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     };
   });
 
+  // The calendar read carries no occupancy, so a live day card takes its count from the live read.
+  const liveUsers = useMemo(
+    () => new Map((live.data?.events ?? []).map((event) => [event.id, eventUsers(event)])),
+    [live.data],
+  );
+
   const allDays: AllEventsDay[] = days.map((day, i) => ({
     key: day.key,
     label: dayLabel(day.date, offset + i, locale),
@@ -279,7 +285,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     cards: (buckets[i] ?? []).map((occurrence): ExperienceCardProps => {
       const { event } = occurrence;
       const href = eventHref(event.id, search);
-      const users = occurrence.live ? eventUsers(event) : undefined;
+      const users = occurrence.live ? (eventUsers(event) ?? liveUsers.get(event.id)) : undefined;
       return {
         id: `${event.id}@${occurrence.start}`,
         title: event.name ?? text("Untitled event"),
