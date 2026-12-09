@@ -124,7 +124,7 @@ describe("WalletsSettings buying MANA by card", () => {
       await buyFromCard("Buy Ethereum MANA");
       widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER" });
       fireEvent.click(screen.getByRole("button", { name: "Close" }));
-      expect(readPendingManaOrder(SIGNER)).toEqual({ orderId: "o-1", network: "ethereum", startedAt: expect.any(Number), hint: null });
+      expect(readPendingManaOrder(SIGNER)).toEqual({ orderId: "o-1", network: "ethereum", startedAt: expect.any(Number), hint: "closed" });
       await waitFor(() => expect(notice()).toHaveTextContent("Your MANA is on its way."));
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "View status" })));
       expect(screen.queryByRole("button", { name: /^Buy .* MANA$/ })).toBeNull();

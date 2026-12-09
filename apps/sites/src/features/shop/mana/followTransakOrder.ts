@@ -9,8 +9,15 @@ import { isTransakAwaitingPayment, transakOrderReadRetry, transakOutcome } from 
 
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
 
-/** What the widget's message said when it named the order: a failure or a cancellation, or null (success, a close). */
-export type TransakFollowHint = "failed" | "cancelled" | null;
+/**
+ * What is known of the order besides the node's reads: the widget said it failed or was cancelled; or `closed`, the
+ * dialog went away from it before following it, so nobody saw the buyer pay; or null (the widget said it succeeded, or
+ * closed with it, and the node's read then said it wasn't awaiting payment).
+ */
+export type TransakFollowHint = "failed" | "cancelled" | "closed" | null;
+
+/** How one read leaves the order: an outcome the dialog shows, or `none`, no purchase: there is nothing to show. */
+export type FollowOutcome = ShopBuyManaOutcome | "none";
 
 /** What the node's signed order reads have said so far: a dialog shows only this. */
 export type TransakOrderRead = Pick<TransakOrderStatus, "cryptoAmount" | "network" | "transactionHash">;
@@ -25,13 +32,15 @@ export function mergeRead(known: TransakOrderRead, next: TransakOrderStatus): Tr
 }
 
 /**
- * The outcome one node read means. The widget said the payment failed or was cancelled, and the node's order still
- * awaits a payment: nothing was paid, so the order ends as the widget said, with another try. Any other status is read
- * as usual: a failure message with a PROCESSING read may still deliver.
+ * The outcome one node read means. While the node's order still awaits a payment, nothing was paid: an order the widget
+ * said failed or was cancelled ends as it said, with another try; one the dialog went away from (`closed`) ends as no
+ * purchase, as when the widget closes on an order awaiting payment. Any other status is read as usual: a failure
+ * message with a PROCESSING read may still deliver.
  */
-export function followOutcome(status: string | null | undefined, hint: TransakFollowHint): ShopBuyManaOutcome {
+export function followOutcome(status: string | null | undefined, hint: TransakFollowHint): FollowOutcome {
   const outcome = transakOutcome(status);
-  return outcome === "pending" && hint && isTransakAwaitingPayment(status) ? hint : outcome;
+  if (outcome !== "pending" || !hint || !isTransakAwaitingPayment(status)) return outcome;
+  return hint === "closed" ? "none" : hint;
 }
 
 /**
@@ -50,7 +59,7 @@ export type FollowTransakOrderOptions = {
   /** The widget's hint for this order, read at each answer. */
   hint: () => TransakFollowHint;
   /** Each read that answered, with what it means. The follow ends after a read whose outcome isn't `pending`. */
-  onRead: (order: TransakOrderStatus, outcome: ShopBuyManaOutcome) => void;
+  onRead: (order: TransakOrderStatus, outcome: FollowOutcome) => void;
   /** The follow stopped without an end: the node refused the read for good, or `until` came. */
   onStop: (why: "refused" | "window") => void;
   /** The signed order read (tests replace it). */

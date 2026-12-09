@@ -41,6 +41,13 @@ describe("followOutcome", () => {
     expect(followOutcome("PROCESSING", "failed")).toBe("pending");
     expect(followOutcome("COMPLETED", "failed")).toBe("completed");
   });
+
+  it("ends an order the dialog went away from as no purchase while it awaits payment, and reads it as usual after", () => {
+    expect(followOutcome("AWAITING_PAYMENT_FROM_USER", "closed")).toBe("none");
+    expect(followOutcome("PROCESSING", "closed")).toBe("pending");
+    expect(followOutcome("COMPLETED", "closed")).toBe("completed");
+    expect(followOutcome("FAILED", "closed")).toBe("failed");
+  });
 });
 
 describe("followTransakOrder", () => {

@@ -45,7 +45,7 @@ function show(account: string = ACCOUNT, pace: { dialogPollMs?: number; noticePo
     wallet.account = next;
     view.rerender(tree());
   };
-  return { invalidate, switchTo };
+  return { invalidate, switchTo, unmount: view.unmount };
 }
 
 const notice = () => screen.getByRole("note");
@@ -153,7 +153,7 @@ describe("LandManaNotice", () => {
       widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER" });
       fireEvent.click(screen.getByRole("button", { name: "Close" }));
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(readPendingManaOrder(ACCOUNT)).toEqual({ orderId: "o-1", network: "ethereum", startedAt: expect.any(Number), hint: null });
+      expect(readPendingManaOrder(ACCOUNT)).toEqual({ orderId: "o-1", network: "ethereum", startedAt: expect.any(Number), hint: "closed" });
       await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
       await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(2));
       expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-1");
@@ -180,6 +180,57 @@ describe("LandManaNotice", () => {
       release();
       await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
       expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-1");
+    });
+
+    it("settles it on a page loaded after the close: never paid, it's dropped with no notice", async () => {
+      // The read the first page starts never answers: the page unloads before it does.
+      const node = transakNode(() => new Promise<never>(() => undefined));
+      clients.signed = node.client;
+      const first = show();
+      await buyFromNotice();
+      widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER" });
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(readPendingManaOrder(ACCOUNT)?.hint).toBe("closed");
+      first.unmount();
+      node.answer((id) => nodeOrder({ id, status: "AWAITING_PAYMENT_FROM_USER" }));
+      show();
+      await waitFor(() => expect(readPendingManaOrder(ACCOUNT)).toBeNull());
+      expect(words()).toHaveTextContent("LAND purchases require MANA.");
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("follows it on a page loaded after the close, when the node says it's being paid", async () => {
+      const node = transakNode(() => new Promise<never>(() => undefined));
+      clients.signed = node.client;
+      const first = show();
+      await buyFromNotice();
+      widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER" });
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      first.unmount();
+      node.answer((id) => nodeOrder({ id, status: "PROCESSING" }));
+      show();
+      await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(3));
+      expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-1");
+    });
+
+    it("closes View status's dialog on such an order the node says was never paid, and forgets it", async () => {
+      let first = true;
+      // The notice's first read never answers, so View status opens before the order is settled.
+      const node = transakNode((id) => {
+        if (first) {
+          first = false;
+          return new Promise<never>(() => undefined);
+        }
+        return nodeOrder({ id, status: "AWAITING_PAYMENT_FROM_USER" });
+      });
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record({ hint: "closed", startedAt: Date.now() }));
+      show();
+      fireEvent.click(await screen.findByRole("button", { name: "View status" }));
+      await waitFor(() => expect(readPendingManaOrder(ACCOUNT)).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(words()).toHaveTextContent("LAND purchases require MANA.");
     });
 
     it("drops it when the node says the buyer never paid", async () => {
@@ -227,6 +278,24 @@ describe("LandManaNotice", () => {
       switchTo(ACCOUNT);
       await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
       expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("keeps the order the first wallet's widget created under that wallet, and follows it when it comes back", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      const { switchTo } = show();
+      await buyFromNotice();
+      widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER" });
+      switchTo(OTHER);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(readPendingManaOrder(ACCOUNT)).toEqual({ orderId: "o-1", network: "ethereum", startedAt: expect.any(Number), hint: "closed" });
+      await advance(100);
+      expect(readPendingManaOrder(OTHER)).toBeNull();
+      expect(words()).toHaveTextContent("LAND purchases require MANA.");
+      expect(node.reads("o-1")).toBe(0);
+      switchTo(ACCOUNT);
+      await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
     });
 
     it("closes the dialog that follows the first wallet's purchase, and the order stays that wallet's", async () => {

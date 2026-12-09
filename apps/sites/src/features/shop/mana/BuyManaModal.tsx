@@ -86,19 +86,6 @@ function explorerFor(network: TransakNetwork, hash: string | null | undefined): 
   return explorerTxUrl(network === "ethereum" ? selectEthereumChain(environment) : selectSettlementChain(environment), hash);
 }
 
-/**
- * An order the dialog went away from before following it, kept for the page's notice: one signed read decides, as when
- * the widget closes on an order. Awaiting payment is no purchase, so the order is dropped; anything else, a read that
- * failed included, keeps it, so a paid order is never dropped.
- */
-async function dropIfUnpaid(account: string, orderId: string): Promise<void> {
-  try {
-    if (isTransakAwaitingPayment((await fetchTransakOrder(orderId, sitesShopClient())).status)) clearPendingManaOrder(account, orderId);
-  } catch {
-    // Unread: kept. The notice's own reads decide it.
-  }
-}
-
 /** The dialog's first state: the introduction, or the order it resumes. */
 function initialPhase(resume: BuyManaResume | undefined): Phase {
   if (!resume) return { kind: "intro", busy: false, error: null };
@@ -260,8 +247,9 @@ export default function BuyManaModal({
 
   // The dialog goes away while Transak's widget knows an order: its X, its own close while that read runs, a wallet
   // switch, the page left. The buyer may have paid, so the order is kept for the page's notice, under the wallet this
-  // dialog was for, and then read once (`dropIfUnpaid`). It is written before that read, so a paid order survives a
-  // page that unloads before the read answers. A followed order is kept already; an ended one has nothing to keep.
+  // dialog was for, marked `closed`: nobody saw the payment, so a read that says it still awaits one ends it as no
+  // purchase (`followOutcome`), wherever that read is made. Nothing is read here: the buyer has left the dialog, and
+  // the notice's first read settles it. A followed order is kept already; an ended one has nothing to keep.
   const accountRef = useRef(account);
   useEffect(() => {
     accountRef.current = account;
@@ -272,14 +260,14 @@ export default function BuyManaModal({
       const now = phaseRef.current;
       if (!order || now.kind !== "widget") return;
       const owner = accountRef.current;
-      writePendingManaOrder(owner, { orderId: order.id, network: now.network, startedAt: Date.now(), hint: null });
-      void dropIfUnpaid(owner, order.id);
+      writePendingManaOrder(owner, { orderId: order.id, network: now.network, startedAt: Date.now(), hint: "closed" });
     },
     [],
   );
 
-  // Where focus falls back to, per network, resolved when the dialog closes. The ref object never changes, so the
-  // dialog's open and close effect, which depends on it, never runs again for it.
+  // Where focus falls back to, per network, resolved when the dialog closes. It must be one ref object for the dialog's
+  // whole life: the Modal's open and close effect lists its fallback ref in its deps, so a new object would run that
+  // effect again, hiding and reopening the dialog. A getter reads the network as the dialog last knew it instead.
   const landedRefs = useRef(returnFocusLanded);
   const landedNow = useRef<TransakNetwork>(network);
   useEffect(() => {
@@ -321,6 +309,12 @@ export default function BuyManaModal({
       pollMs,
       hint: () => (phaseRef.current.kind === "status" ? phaseRef.current.hint : null),
       onRead: (order, outcome) => {
+        // A closed-on order (resumed from the notice) still awaiting payment: no purchase, as when the widget closes.
+        if (outcome === "none") {
+          clearPendingManaOrder(account, following);
+          onCloseRef.current();
+          return;
+        }
         update((now) => ({
           ...now,
           read: mergeRead(now.read, order),

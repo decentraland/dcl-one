@@ -45,6 +45,7 @@ describe("the pending MANA order record", () => {
     const now = Date.now();
     const raw = (value: Record<string, unknown>) => JSON.stringify({ v: 1, orderId: "o-1", network: "polygon", startedAt: now - 1, hint: null, ...value });
     expect(parsePendingManaOrder(raw({}), now)).not.toBeNull();
+    for (const hint of ["failed", "cancelled", "closed"]) expect(parsePendingManaOrder(raw({ hint }), now)?.hint).toBe(hint);
     for (const bad of [
       raw({ v: 2 }),
       raw({ orderId: "not an id!" }),

@@ -51,7 +51,7 @@ export function parsePendingManaOrder(raw: string | null | undefined, now = Date
   if (v !== 1 || !isTransakOrderId(orderId)) return null;
   if (network !== "ethereum" && network !== "polygon") return null;
   if (typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt > now) return null;
-  if (hint !== null && hint !== "failed" && hint !== "cancelled") return null;
+  if (hint !== null && hint !== "failed" && hint !== "cancelled" && hint !== "closed") return null;
   return { orderId, network, startedAt, hint };
 }
 

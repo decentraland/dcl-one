@@ -107,6 +107,8 @@ export function useBuyManaPending(
       onRead: (read, outcome) => {
         if (outcome === "pending") return;
         clearPendingManaOrder(account, order.orderId);
+        // No purchase (a closed-on order never paid): the notice just returns to its default.
+        if (outcome === "none") return;
         const known = mergeRead({}, read);
         if (outcome === "completed" && queryClient) invalidateAfterManaDelivered(queryClient, account, known.network ?? order.network);
         setHeld({ account, dialog: { ...order, end: { outcome, read: known, reason: read.errorMessage ?? null } } });
