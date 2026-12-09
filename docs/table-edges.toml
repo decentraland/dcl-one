@@ -113,6 +113,7 @@ comms = [
   "social.room_presenters",
   "social.scene_admins",
   "social.scene_bans",
+  "social.scene_screens",
   "social.scene_stream_access",
   "social.scene_stream_cleanup",
   "social.user_bans",

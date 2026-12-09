@@ -87,7 +87,8 @@ subdomain, including the `cdn.decentraland.org` PR previews, `decentraland.zone`
 `dev`). The desktop workflow sets `BEVY_ANALYTICS_DEV=1` for a build of any ref but `main` or a tag,
 so a QA build pointed at `decentraland.org` is `dev`. Setting the variable builds nothing by itself:
 the key ships with the next web build on `main` and the next desktop `workflow_dispatch`. It is part
-of the compiled engine's cache key, so that build recompiles the WASM.
+of the compiled engine's cache key, so that build recompiles the WASM. Eligible hosted `dcl.dev`
+events carry `deployment=dcl_dev` and retain `environment=dev`.
 
 ## Actions and outputs
 
