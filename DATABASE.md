@@ -11014,6 +11014,109 @@ memory. None is stored, and a restart starts them empty.
   whose PNG encode failed, is never served for another grid content than
   the one it was painted from.
 
+## Genesis place ids
+
+The `places-derive` job gives each derived Genesis row its id
+(`explore::places::derive::assign_ids`,
+[decision](docs/adr/2026-12-02-place-ids-from-the-creating-deployment.md)).
+Workload: one read of `explore.place` per pass: the id, `raw.entity_id`, base
+parcel, footprint and `fetched_at` of every content-derived row (a filter over
+the catalogue with no index, sorted: 110 ms for 26 000 derived rows among
+52 000 of 1 kB on a development machine), held in memory for the pass, tens of
+thousands of short strings. A lookup by entity for each page would filter
+the whole catalogue a page at a time, 540 ms per page of 1000 on the same
+table. A scene bound to a row reads nothing else. A scene with no row bound to
+it goes further, per step and for at most 64 steps: one read of
+`content.deployments` for the scenes it replaced
+(`deleter_deployment = ANY(...)`), and, for a scene with none of the same
+place on record, one read of `content.deployments` by the `entity_id` of the
+rows its base parcel or footprint could continue. That is a scene new to the
+catalogue, and also,
+on every pass while it lasts, a scene whose row a pass could not write: its
+derived id belongs to a mirrored or imported row, or its `scene.json` cannot
+be read and it has no row yet.
+
+Invariants:
+
+- A scene bound to a row (`raw.entity_id`) keeps that row's id.
+- A scene new to the catalogue is followed back through the scenes it
+  replaced while each step is the same place (the replaced scene on its base
+  parcel, else the one with its exact footprint; a scene this node unpublished
+  continues nothing). It takes the id of the first row found on the way: a row
+  bound to that scene, or a row without `raw.entity_id` under the base-parcel
+  id of that scene and last written after this node stored it
+  (`local_timestamp <= fetched_at`). Such a row is the place of the scene that
+  stood on that parcel when it was last written, and keeps its id.
+- Content records the nearest successor of a replaced scene, and same-place
+  scenes overlap, so a step seldom has several same-place scenes to choose
+  from. When it has, the one a row is bound to is the place; otherwise the
+  newest in content's order (`entity_timestamp`, then lowercase `entity_id`),
+  never the order this node stored them in.
+- A chain that ends at a scene with no same-place replaced scene on record,
+  and no row to continue (next point), is a new place: UUIDv5 (URL namespace)
+  of that scene's entity id.
+- The history prune (`content-history-prune`) deletes replaced deployments
+  after its grace period, so a chain can end at a scene with no same-place
+  replaced scene on record while its place has a row. Other scenes it
+  replaced can still be on record: the prune keeps a local scene and the rows
+  one superseded. That scene continues the bound row on
+  its base parcel, else the one with its exact footprint, when content no
+  longer accounts for the row's entity (the entity is gone, or the deployment
+  that replaced it is). With no such row it is a new place. A row whose entity
+  content still holds, replaced by a deployment it also holds, is never taken
+  over this way: that place went elsewhere.
+- A pass gives an id to one scene only; a second claimant gets the id of its
+  own deployment. The exception is a redeployment that lands while the pass
+  runs: a scene replaced after its page was written passes the id on to the
+  scene that replaced it, read on a later page, which rewrites the row. A pass
+  is not bounded to the deployments present at its start: a scene replaced
+  before its page was read is written by neither that page nor a later one
+  under such a bound, and the prune would delete the place's row.
+- A row an operator disabled (`explore.place_moderation`) continues like any
+  other, so a redeployment keeps the id the disable is keyed by. Places
+  continues only an enabled place.
+- When the history prune removed a scene that a place elsewhere replaced
+  before any pass saw the replacement (the derive job stopped for longer than
+  the grace period), its row is bound to a scene content no longer accounts
+  for, and a later scene on that base parcel or footprint continues it, also
+  when that scene replaced the place that had taken the parcels and content
+  still holds that one. Places creates a new place there.
+- Content records the nearest successor on a replaced scene, whatever order
+  deployments arrive in, so a deployment that arrives late with an older
+  timestamp takes the recorded predecessor of the scene standing on its
+  parcels. When the two are not the same place and the standing scene has no
+  row yet, it is a new place, while Places keeps the place.
+- The row a place leaves behind (a scene replaced by a different place) is
+  removed by the pass's prune. A mirrored row is never overwritten:
+  a derived scene whose id a mirrored row holds writes nothing.
+- A node that never held a place's replaced deployments and has no row for it
+  derives the id of the oldest deployment it holds.
+
+Ids depend on the rows as well as on content. A pass that finds no row for a
+place derives the id content alone gives it: that is the case after the
+derived rows are deleted, which `mirror::retire_derived` does when a places
+mirror pass completes (it keeps the rows of this node's own scenes,
+`origin = 'local'`), so a node that turns the mirror on and later off derives
+its rows again. Derived again, a place gets the id the passes gave it one
+redeployment at a time, in one page or many, unless one of the cases below
+holds. In those it gets another id, and favourites and likes keyed by the old
+one, and links under it other than a base-parcel id, no longer find it.
+
+- The history prune removed scenes of its chain: it gets the id of the oldest
+  scene of the chain content still holds. On a node with
+  `CONTENT_HISTORY_PRUNE_ENABLED`, that is any place redeployed longer ago than
+  the grace period, except the scenes of this node, which the prune keeps.
+- Content holds more than 64 same-place steps of its chain: it gets the id of
+  the scene 64 steps back from the standing one.
+- A deployment that arrived late changed its chain after a pass bound the
+  row. One older than the standing scene and not the same place takes the
+  standing scene's predecessor: the standing scene is a new place. One older
+  than the chain's first scene and the same place as it becomes that scene's
+  predecessor: the place gets the late deployment's id.
+- A step had several same-place scenes and a row was bound to one that is not
+  the newest in content's order.
+- Its row has no `raw.entity_id` and is keyed by its base parcel.
+
 ## Place curation overlays
 
 Operators' place and world decisions are a few writes a day; the places mirror and the derive pass rewrite every catalogue row's `raw` on each pass. `explore.place_moderation` holds the column decisions (disabled, highlighted, content rating), and `explore.place_ranking.overlay` holds the decided `raw` keys: `ranking`, `exclude_from_ranking` and `highlighted_image`. The `place_ranking_known_keys` check admits only those keys. Each write merges its keys into the overlay and into `raw` of both catalogue legs in one transaction. Each pass reads both tables by primary key and applies `raw || overlay`, so no pass undoes a decision. A `highlighted_image` of JSON `null` is a decided clear: it also hides the image upstream still lists. The highlight image is written with the highlight decision in the same transaction (`places::moderation`). A world-scene place reads its own overlay and, for `highlighted_image` only, its world's overlay (keyed by the world name) when its own has no such key. The image shares the row's single `set_by` with the ranking keys, so a later ranking write replaces the image's `set_by` and an image write makes the row an operator decision that the places import no longer refreshes (`tooling/migration/sources/places/MAPPING.md`). Step `0106_explore_place_ranking_highlighted_image` widens the check on existing databases.

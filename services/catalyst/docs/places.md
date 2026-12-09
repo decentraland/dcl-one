@@ -1,4 +1,4 @@
-# Places and worlds: like rates, visits, moderation and ingestion notices, browser origins
+# Places and worlds: like rates, visits, moderation and ingestion notices, place ids, browser origins
 
 The places routes answer the old places service (`decentraland/places@e660fbc2`) for the Explorer and its website; `tests/fixtures/explore_parity/README.md` describes the fixtures that pin them. This page covers what a node operator configures or runs for them.
 
@@ -51,6 +51,21 @@ Live counts (`user_count`, `most_active`) read the latest collector pass in the 
 ## Moderation notices
 
 A disable or a rating upgrade posts a Slack-compatible notice to `PLACES_MODERATION_WEBHOOK`; the events notices post to `SLACK_WEBHOOK` ([events](events.md)). Both are captured in the writing transaction as rows of one outbox, `explore.moderation_hooks` (`channel` is `events`, `places` or `places_ingestion`), and posted by the `moderation-hook` job every minute: six attempts with exponential backoff, rows kept thirty days, nothing posted before the node's first capture. The `events` and `places` channels are posted only with `OPS_WRITES_ENABLED`; the `places_ingestion` channel needs only its webhook ([ingestion notices](#ingestion-notices)). While the database has the table `explore.event_moderation_hooks`, every pass of the job first moves its pending rows into the outbox ([events](events.md)).
+
+## Place ids
+
+A place takes its id from the deployment that creates it and keeps it while each redeployment is the same place ([decision](../../../docs/adr/2026-12-02-place-ids-from-the-creating-deployment.md)). A Genesis redeployment is the same place when it replaces a scene on its base parcel, or one with its exact footprint under a moved base; a world scene when its footprint overlaps exactly one active scene of its world. A new Genesis place is the UUIDv5 (URL namespace) of its entity id, a new world scene place that of `<lowercase world name>:<entity id>`. The old places service derives the same ids, so the two agree on a place created after both run this rule.
+
+Ids that exist are kept: a mirrored or imported place keeps the id the old places service gave it, and a row this node keyed by its base parcel keeps that id until a different place replaces it. A link under a base-parcel id resolves to the place standing on that parcel. A node derives an id only for a place it sees created, so a place that exists in the old service keeps its id here only through the mirror or an import. A derived scene does not take over a mirrored or imported row: a node that derives beside the mirror still lists its own scenes next to the mirrored ones when their ids differ, and turning the mirror off needs that adoption step first.
+
+A derived id also depends on the row the node already holds for the place. A completed mirror pass deletes the rows derived from peers' scenes, so a node that turns the mirror on and later off derives them again, from content alone. A place then gets another id when the content history prune (`CONTENT_HISTORY_PRUNE_ENABLED`) removed scenes of its history, and in the other cases `DATABASE.md` "Genesis place ids" lists; favourites and likes keyed by its old id no longer find it.
+
+The two services can still disagree on a place both saw created:
+
+- A place an operator disabled here keeps its row, and its id, through a redeployment, so redeploying does not shed the disable (`explore.place_moderation` is keyed by the id). The old service continues only an enabled place: a redeployment over one it disabled is a new place there.
+- The content server deletes replaced deployments after the history prune's grace period. If the derive job was stopped for longer than that while a place was replaced by one elsewhere, the first place's row is left bound to a scene nothing accounts for, and a later scene on its base parcel, or with its footprint, continues that row where the old service creates a new place. This includes a scene that replaced the place which had taken the parcels.
+- The content server records, on a replaced scene, its nearest successor, whatever order deployments arrive in. A deployment that arrives late, older than the scene standing on its parcels, takes that scene's recorded predecessor. When the two are not the same place and the standing scene has no row yet, it is a new place here, while the old service, which saw them in arrival order, keeps the place.
+- A derived id that is already on record. For a world scene, either service falls back to a random id. For a Genesis place, the old service gives a random id when a retired place holds the derived one, and this node never gives a random one: when a mirrored or imported row holds the derived id, the pass writes nothing for the scene and that row stays the only one, and a second scene that claims an id within one pass gets the id of its own deployment.
 
 ## Ingestion notices
 

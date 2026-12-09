@@ -8,8 +8,8 @@
 A place id is public: links, favorites, likes, scene storage and scene admin
 grants are keyed by it. Places (`decentraland/places`) gave every new place a
 random UUID, so a node that derives the catalogue from its own content could
-not arrive at the same id and had to copy it from Places. A node gave a world
-scene a random UUID, and gives a Genesis place the UUIDv5 of its base parcel.
+not arrive at the same id and had to copy it from Places. A node gave a
+Genesis place the UUIDv5 of its base parcel and a world scene a random UUID.
 
 A base parcel is not an identity. Places keeps a place through a redeployment
 that moves its base over the same footprint, and gives a different scene on
@@ -40,12 +40,8 @@ one entity can be published to several worlds. Both codebases assert the same
 vectors
 (`catalyst_explore::places::place_id_tests::deployment_ids_match_the_vectors_shared_with_places`).
 
-The rule is decided for both kinds of place. On a node the world part is in
-effect: a new world scene identity takes the derived id. The Genesis part,
-the continuation rule and the id, takes effect on a node with the change that
-makes its Genesis derive pass use `deployment_place_id`; until then that
-function is only defined and tested, and a node's derived Genesis rows keep
-their base-parcel ids (`parcel_place_id`).
+Both parts are in effect on a node: a new world scene identity and a new
+Genesis place of its derive pass take the derived id.
 
 A place keeps its id for as long as the rule continues it. Ids that exist are
 not rewritten: a place created under an earlier scheme keeps its id until the
@@ -79,8 +75,8 @@ reconcile as they do for the ids that predate this decision.
   starting point: a place that exists before a node starts deriving has to be
   imported with its id, and a node without the replaced deployments of a place
   derives the id of the oldest deployment it holds.
-- Once the Genesis part is in effect, the id of a new Genesis place no longer
-  names a parcel. Links under the base-parcel ids keep resolving to the place
-  on that parcel (`parcel_place_id`).
+- The id of a new Genesis place no longer names a parcel. Links under the
+  base-parcel ids keep resolving to the place on that parcel
+  (`parcel_place_id`).
 - Scene admin grants, bans and scene storage of a Genesis scene stay keyed by
   the base parcel and are unaffected.
