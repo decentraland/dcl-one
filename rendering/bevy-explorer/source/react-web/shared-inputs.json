@@ -20421,11 +20421,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "eb52651cc0764876e4c6e058cf4100443a222e17bfc0e931211c68f7a23b795c"
+      "sha256": "806355630d8dc1e2e983b41ad9de00b6c64e98a21e77fbc55ee90203dead2ff5"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "d62066f4c9e20e83f067d480db11db7f84668843dd7d42382859039247599f71"
+      "sha256": "9e117e570c76ffcdd3905abc97e078360cdd5cda74fbb385d039546321f1e94a"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
