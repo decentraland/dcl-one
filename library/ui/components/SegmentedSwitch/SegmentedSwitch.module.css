@@ -1,6 +1,7 @@
-/* The selected pill's position, in options: registered so it transitions while the pill's size and offset are
-   recomputed from the group's live width, so a resize or a label change moves it at once and only a new
-   selection slides it. A browser without @property moves it without the slide. */
+/* The selected pill's position, in options: registered so it interpolates as a number, and the pill transitions
+   the index alone, never its computed box, so a change of the track padding (a size switch to or from xs and xxs)
+   or of the option count moves it at once and only a change of the selected index slides it. A browser without
+   @property moves it without the slide. */
 @property --ss-index {
   syntax: '<number>';
   inherits: false;
@@ -185,10 +186,15 @@
   }
 
   @media (forced-colors: active) {
-    /* HighlightText switches with the selection, so the Highlight pill moves at once to stay under it. */
+    /* HighlightText switches with the selection, so the Highlight pill moves at once to stay under it and the
+       labels swap colour at once to keep their contrast against it. */
     .indicator {
       forced-color-adjust: none;
       background: Highlight;
+    }
+
+    .indicator,
+    .option {
       transition: none;
     }
 

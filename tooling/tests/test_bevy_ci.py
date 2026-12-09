@@ -463,10 +463,10 @@ class WorkflowTest(unittest.TestCase):
         for name in readers:
             self.assertIn('changes', needs(name), name)
         # The build jobs do not wait for the guards; the jobs that package or publish still do.
-        for name in ('test', 'clippy', 'scene-runtime'):
+        for name in ('clippy', 'scene-runtime'):
             self.assertEqual(needs(name), {'changes'}, name)
-        # The two that run or carry what scenes run in wait for the one job that builds it.
-        for name in ('headless-smoke', 'build-deploy-web'):
+        # Jobs that run or package the scene runtime wait for the job that builds it.
+        for name in ('test', 'headless-smoke', 'build-deploy-web'):
             self.assertEqual(needs(name), {'changes', 'scene-runtime'}, name)
             self.assertIn('uses: ./.github/actions/bevy-explorer-scene-runtime\n', jobs[name], name)
         self.assertIn("          build: 'true'\n", jobs['scene-runtime'])

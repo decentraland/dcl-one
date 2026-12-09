@@ -1,10 +1,9 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { Button, GeneralMana } from "@dcl/one-ui";
+import { Button, GeneralMana, SHOP_MANA_ON_ITS_WAY, ShopManaNotice, shopManaNoticeActionClass } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import BuyManaModal from "../mana/BuyManaModal";
-import { MANA_ON_ITS_WAY, ManaNotice, manaNoticeActionClass } from "../mana/ManaNotice";
 import { useBuyManaByCard } from "../mana/useBuyManaByCard";
 import { useBuyManaPending, type BuyManaPace } from "../mana/useBuyManaPending";
 
@@ -35,7 +34,7 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
   if (dialog && account) {
     modal = (
       <BuyManaModal
-        key={`${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
+        key={`${account}:${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
         account={account}
         network={dialog.network}
         resume={dialog}
@@ -61,27 +60,30 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
     );
   }
 
+  // The dialog sits beside the notice, not in its `note`; the notice stays at the same place in both states, so the
+  // dialog stays mounted through them.
   return (
-    <ManaNotice
-      className={className}
-      processing={pending !== null}
-      live
-      lead={pending ? MANA_ON_ITS_WAY.lead : "LAND purchases require MANA."}
-      rest={pending ? MANA_ON_ITS_WAY.rest : "Don't have any? You can buy MANA with a credit or debit card."}
-      action={
-        <Button
-          ref={action}
-          size="md"
-          variant="secondary"
-          className={manaNoticeActionClass}
-          startIcon={pending ? undefined : <GeneralMana size={20} aria-hidden="true" />}
-          onClick={pending ? viewStatus : () => (account && byCard === "on" ? setBuying(account) : toWallets())}
-        >
-          {pending ? "View status" : "Buy MANA"}
-        </Button>
-      }
-    >
+    <>
+      <ShopManaNotice
+        className={className}
+        processing={pending !== null}
+        live
+        lead={pending ? SHOP_MANA_ON_ITS_WAY.lead : "LAND purchases require MANA."}
+        rest={pending ? SHOP_MANA_ON_ITS_WAY.rest : "Don't have any? You can buy MANA with a credit or debit card."}
+        action={
+          <Button
+            ref={action}
+            size="md"
+            variant="secondary"
+            className={shopManaNoticeActionClass}
+            startIcon={pending ? undefined : <GeneralMana size={20} aria-hidden="true" />}
+            onClick={pending ? viewStatus : () => (account && byCard === "on" ? setBuying(account) : toWallets())}
+          >
+            {pending ? "View status" : "Buy MANA"}
+          </Button>
+        }
+      />
       {modal}
-    </ManaNotice>
+    </>
   );
 }

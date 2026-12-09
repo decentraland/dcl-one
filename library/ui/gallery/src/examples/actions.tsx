@@ -1,5 +1,6 @@
 import {
   Button,
+  ButtonSplit,
   BarButton,
   CardActionButton,
   CardActionLink,
@@ -22,6 +23,7 @@ import {
   MenusShare,
   GeneralStar,
   ButtonDownload,
+  CreditsButton,
   JumpInCTA,
   JumpInIcon,
   ProfilePic,
@@ -44,6 +46,12 @@ const variants = [
   'quaternary'
 ] as const
 const sizes = ['xl', 'lg', 'md', 'sm'] as const
+const splitItems = [
+  { label: 'Save as draft' },
+  { label: 'Schedule' },
+  { kind: 'separator' as const },
+  { label: 'Discard', danger: true }
+]
 const friendStatuses: FriendCTAStatus[] = ['add', 'sent', 'friend', 'reject', 'blocked']
 
 export const actionEntries: GalleryEntry[] = [
@@ -340,6 +348,104 @@ export const actionEntries: GalleryEntry[] = [
           </div>
         )
       }
+    ]
+  },
+  {
+    name: 'ButtonSplit',
+    group: 'Actions',
+    summary: 'A main action and a chevron that opens a menu of related actions.',
+    components: ['ButtonSplit'],
+    examples: [
+      ...(['primary', 'secondary'] as const).map((variant) => ({
+        id: `${variant}-sizes`,
+        title: `${variant === 'primary' ? 'Primary' : 'Secondary'} · sizes, desktop and mobile`,
+        render: () => (
+          <div className={layout.stack}>
+            {(['desktop', 'mobile'] as const).map((viewport) => (
+              <div key={viewport} className={layout.row}>
+                {sizes.map((size) => (
+                  <ButtonSplit
+                    key={size}
+                    variant={variant}
+                    size={size}
+                    viewport={viewport}
+                    label={`${size} ${viewport}`}
+                    menuLabel={`More ${size} ${viewport} actions`}
+                    items={splitItems}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      })),
+      {
+        id: 'icon',
+        title: 'With an icon · sizes',
+        render: () => (
+          <div className={layout.stack}>
+            {(['primary', 'secondary'] as const).map((variant) => (
+              <div key={variant} className={layout.row}>
+                {sizes.map((size) => (
+                  <ButtonSplit
+                    key={size}
+                    variant={variant}
+                    size={size}
+                    icon={<JumpInIcon />}
+                    label={`Jump in ${size}`}
+                    menuLabel={`More ${variant} ${size} jump options`}
+                    items={splitItems}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      },
+      ...(['primary', 'secondary'] as const).map((variant) => ({
+        id: `${variant}-states`,
+        title: `${variant === 'primary' ? 'Primary' : 'Secondary'} · states`,
+        note: 'Hover and pressed are forced on one part. Press the chevron of the last one to see the open state.',
+        render: () => (
+          <div className={layout.row}>
+            {(['main', 'menu'] as const).flatMap((part) =>
+              (['hover', 'pressed'] as const).map((state) => (
+                <ButtonSplit
+                  key={`${part}-${state}`}
+                  variant={variant}
+                  size="md"
+                  label={`${part} ${state}`}
+                  menuLabel={`More actions (${part} ${state})`}
+                  items={splitItems}
+                  forceState={{ part, state }}
+                />
+              ))
+            )}
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="Disabled"
+              menuLabel="More actions (disabled)"
+              items={splitItems}
+              disabled
+            />
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="No entries"
+              menuLabel="More actions (none)"
+              items={[]}
+            />
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="Default"
+              menuLabel="More actions"
+              items={splitItems}
+            />
+          </div>
+        )
+      }))
     ]
   },
   {
@@ -684,6 +790,35 @@ export const actionEntries: GalleryEntry[] = [
             <ButtonDownload loading platform="windows" />
             <ButtonDownload disabled variant="secondary" />
             <ButtonDownload loading variant="secondary" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'CreditsButton',
+    group: 'Actions',
+    summary:
+      'The call to buy Shop credits: a gradient face in a 4px frame, ringed on hover and press.',
+    components: ['CreditsButton'],
+    examples: [
+      {
+        id: 'default',
+        title: 'Default (hover or press it for the ring; 48px tall below 768px)',
+        render: () => (
+          <div className={layout.row}>
+            <CreditsButton />
+            <CreditsButton href="#credits" />
+          </div>
+        )
+      },
+      {
+        id: 'states',
+        title: 'Disabled and loading',
+        render: () => (
+          <div className={layout.row}>
+            <CreditsButton disabled />
+            <CreditsButton loading />
           </div>
         )
       }
