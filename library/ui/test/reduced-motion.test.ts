@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest'
 const STYLESHEETS = [
   'components/WearableCard/WearableCard.module.css',
   'components/EquippedItemCard/EquippedItemCard.module.css',
-  'components/PagedRail/PagedRail.module.css'
+  'components/PagedRail/PagedRail.module.css',
+  'apps/sites/events/AllEvents.module.css'
 ]
 const QUERY = '@media (prefers-reduced-motion: no-preference)'
 

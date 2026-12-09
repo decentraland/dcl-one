@@ -1,4 +1,12 @@
-import { useId, useRef, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from 'react'
+import {
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type ReactNode,
+  type Ref
+} from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import { Tabs } from '../../../components/Tabs/Tabs'
 import { TabsBar } from '../../../components/TabsBar/TabsBar'
@@ -24,6 +32,9 @@ type AllEventsDay = {
 }
 
 type AllEventsTab = 'all' | 'my'
+
+/** Which way the last arrow paged, so the new days slide in from that side. */
+type PageDirection = 'previous' | 'next'
 
 type AllEventsProps = {
   sectionRef?: Ref<HTMLElement>
@@ -131,6 +142,7 @@ function AllEvents({
   const { text } = useEventsCopy()
   const titleId = useId()
   const panelId = useId()
+  const [direction, setDirection] = useState<PageDirection>()
   const list = days.flatMap((day) => day.cards)
   const panel = views ? { role: 'tabpanel', id: panelId } : {}
   return (
@@ -168,11 +180,14 @@ function AllEvents({
               iconOnly
               aria-label={text('Navigate to previous dates')}
               disabled={!canGoBack}
-              onClick={onPrevious}
+              onClick={() => {
+                setDirection('previous')
+                onPrevious()
+              }}
             >
               <GeneralLeftArrow className={styles.dateIcon} size={20} aria-hidden="true" />
             </Button>
-            <ol className={styles.dateLabels}>
+            <ol className={styles.dateLabels} data-direction={direction}>
               {days.map((day) => (
                 <li
                   key={day.key}
@@ -190,7 +205,10 @@ function AllEvents({
               iconOnly
               aria-label={text('Navigate to next dates')}
               disabled={!canGoForward}
-              onClick={onNext}
+              onClick={() => {
+                setDirection('next')
+                onNext()
+              }}
             >
               <GeneralRightArrow className={styles.dateIcon} size={20} aria-hidden="true" />
             </Button>
@@ -212,6 +230,7 @@ function AllEvents({
             list.length ? (
               <ul
                 className={styles.list}
+                data-direction={direction}
                 aria-label={
                   days[0] ? text('Events for {day}', { day: days[0].fullLabel }) : undefined
                 }
@@ -226,7 +245,11 @@ function AllEvents({
               <p className={styles.message}>{text('No events this day.')}</p>
             )
           ) : (
-            <div className={styles.columns} style={{ '--columns': days.length } as CSSProperties}>
+            <div
+              className={styles.columns}
+              data-direction={direction}
+              style={{ '--columns': days.length } as CSSProperties}
+            >
               {days.map((day) => (
                 <DayColumn key={day.key} day={day} />
               ))}

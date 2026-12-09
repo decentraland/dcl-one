@@ -150,6 +150,38 @@ describe('AllEvents', () => {
     })
   })
 
+  describe('when an arrow pages the days', () => {
+    const twoDays = [
+      { ...DAY, cards: [] },
+      { ...DAY, key: '2026-11-21', label: 'Tomorrow', isToday: false, cards: [] }
+    ]
+    const directions = () =>
+      [...document.querySelectorAll('[data-direction]')].map((node) =>
+        node.getAttribute('data-direction')
+      )
+
+    it('should mark neither side before the first page turn', () => {
+      mount({ days: twoDays, canGoBack: true })
+      expect(directions()).toEqual([])
+    })
+
+    it('should slide the days in from the end after next and from the start after previous', async () => {
+      mount({ days: twoDays, canGoBack: true })
+      await userEvent.click(screen.getByRole('button', { name: 'Navigate to next dates' }))
+      expect(directions()).toEqual(['next', 'next'])
+      await userEvent.click(screen.getByRole('button', { name: 'Navigate to previous dates' }))
+      expect(directions()).toEqual(['previous', 'previous'])
+    })
+
+    it('should mark the phone list too', async () => {
+      mount({ layout: 'list', days: [{ ...DAY, cards: [card()] }], canGoBack: true })
+      await userEvent.click(screen.getByRole('button', { name: 'Navigate to previous dates' }))
+      expect(
+        screen.getByRole('list', { name: /^Events for / }).getAttribute('data-direction')
+      ).toBe('previous')
+    })
+  })
+
   describe('when the days could not be read', () => {
     it('should report the failure with a Retry instead of a spinner', async () => {
       const onRetry = vi.fn()
