@@ -27,6 +27,7 @@ function show(
     listing?: ListingPrice | null;
     wallet?: Partial<WalletView>;
     creditsBalance?: UsdCents | null;
+    cardPurchases?: "open" | "paused" | "not-allowed";
     manaBalance?: ManaWei | null;
     setupUrl?: string;
     revalidation?: GuidanceRevalidation | null;
@@ -45,6 +46,7 @@ function show(
         wallet={{ ...WALLET, ...opts.wallet }}
         item={{ name: "Nacho Hat", href: "/shop/item/0x1/7" }}
         creditsBalance={opts.creditsBalance}
+        cardPurchases={opts.cardPurchases}
         manaBalance={opts.manaBalance}
         setupUrl={opts.setupUrl}
         revalidation={opts.revalidation}
@@ -150,6 +152,23 @@ describe("an eligible primary wearable (a store mint)", () => {
     fireEvent.click(screen.getByTestId("cta-sign-in"));
     expect(signIn).toHaveBeenCalled();
     expect(screen.queryByTestId("state-signInRequired")).toBeNull();
+  });
+
+  it("short credits with the node's card switch closed to the buyer: no top-up link, a disabled buy and why", () => {
+    for (const [card, wording] of [
+      ["paused", "Buying Credits by card is paused for now."],
+      ["not-allowed", "Buying Credits by card isn't open to this account yet."],
+    ] as const) {
+      show(storeMint(web3()), web3(), { creditsBalance: usdCents(30), cardPurchases: card });
+      expect(screen.getByTestId("state-topUpRequired")).toBeTruthy();
+      expect(screen.queryByTestId("cta-top-up")).toBeNull();
+      expect((screen.getByTestId("cta-buy") as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByTestId("card-closed").textContent).toContain(wording);
+      cleanup();
+    }
+    show(storeMint(web3()), web3(), { creditsBalance: usdCents(30), cardPurchases: "open" });
+    expect(screen.getByTestId("cta-top-up")).toBeTruthy();
+    expect(screen.queryByTestId("card-closed")).toBeNull();
   });
 
   it("signed out with no way to sign in here: the disabled buy says why", () => {
