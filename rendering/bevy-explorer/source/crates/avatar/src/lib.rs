@@ -2714,8 +2714,10 @@ fn scale_below(
     Some(scale)
 }
 
-/// Finds up to `N` bones by ASCII case-insensitive name in a single DFS over `root`, skipping
-/// `EmoteProp` subtrees and stopping early once every target has been matched.
+/// For each of `targets`, the first entity under `root`, `root` included, whose name is that
+/// target without regard to ASCII case, depth first and skipping the emote props under it
+/// (`EmoteProp`), which carry an armature of their own: how the IK rigs find the avatar's bones.
+/// One walk finds them all and stops when none is left. The targets are distinct names.
 pub(crate) fn find_bones<const N: usize>(
     root: Entity,
     targets: [&str; N],

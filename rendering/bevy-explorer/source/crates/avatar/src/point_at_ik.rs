@@ -1,4 +1,4 @@
-use bevy::{platform::collections::HashSet, prelude::*};
+use bevy::prelude::*;
 use common::{
     sets::PostUpdateSets,
     structs::{PointAtSync, PrimaryUser},
@@ -7,7 +7,7 @@ use dcl_component::transform_and_parent::DclTranslation;
 
 use crate::{
     animate::EmoteProp, find_bones, pause_hidden::PausedAnimation, two_bone_ik::solve_two_bone,
-    AvatarProcessed, AvatarShape,
+    AvatarShape,
 };
 
 pub struct PointAtIkPlugin;
@@ -153,17 +153,7 @@ const FINGER_CURLS: &[(&str, f32, Vec3)] = &[
 
 pub(crate) fn cache_point_at_rig(
     mut commands: Commands,
-    changed_needs_rig: Query<
-        Entity,
-        (
-            With<AvatarShape>,
-            Without<PointAtIkRig>,
-            Or<(Added<AvatarShape>, Changed<Children>)>,
-        ),
-    >,
-    needs_rig: Query<(), (With<AvatarShape>, Without<PointAtIkRig>)>,
-    built: Query<&ChildOf, Added<AvatarProcessed>>,
-    mut removed_rig: RemovedComponents<PointAtIkRig>,
+    needs_rig: Query<Entity, (With<AvatarShape>, Without<PointAtIkRig>)>,
     has_rig: Query<(Entity, &PointAtIkRig), With<AvatarShape>>,
     children_q: Query<&Children>,
     name_q: Query<&Name>,
@@ -181,21 +171,7 @@ pub(crate) fn cache_point_at_rig(
         }
     }
 
-    let mut candidates = HashSet::new();
-    candidates.extend(&changed_needs_rig);
-    candidates.extend(built.iter().map(ChildOf::parent));
-    candidates.extend(removed_rig.read());
-    if candidates.is_empty() {
-        return;
-    }
-
-    let finger_names: [&str; FINGER_CURLS.len()] = std::array::from_fn(|i| FINGER_CURLS[i].0);
-
-    for avatar in candidates {
-        if !needs_rig.contains(avatar) {
-            continue;
-        }
-
+    for avatar in &needs_rig {
         let [upper, lower, hand] = find_bones(
             avatar,
             ["avatar_rightarm", "avatar_rightforearm", "avatar_righthand"],
@@ -204,6 +180,8 @@ pub(crate) fn cache_point_at_rig(
             &props_q,
         );
         if let (Some(upper), Some(lower), Some(hand)) = (upper, lower, hand) {
+            let finger_names: [&str; FINGER_CURLS.len()] =
+                std::array::from_fn(|i| FINGER_CURLS[i].0);
             let finger_entities = find_bones(hand, finger_names, &children_q, &name_q, &props_q);
             let curled_fingers: Vec<(Entity, f32, Vec3)> = FINGER_CURLS
                 .iter()

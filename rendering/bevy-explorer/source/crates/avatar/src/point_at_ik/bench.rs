@@ -6,10 +6,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::{
-    foot_ik::{cache_foot_ik_rig, FootIkConfig, FootIkRig},
-    AvatarProcessed,
-};
+use crate::foot_ik::{cache_foot_ik_rig, FootIkConfig, FootIkRig};
 
 const FINGERS: [&str; 5] = ["Thumb", "Index", "Middle", "Ring", "Pinky"];
 const MESHES: [&str; 6] = ["Hair", "Head", "UBody", "LBody", "Feet", "Eyes"];
@@ -43,7 +40,6 @@ fn spawn_avatar(world: &mut World, prefix: &str) -> Entity {
         ))
         .id();
     let armature = bone(world, "Armature".to_owned(), avatar);
-    world.entity_mut(armature).insert(AvatarProcessed);
     let hips = bone(world, format!("{prefix}_Hips"), armature);
     let chest = chain(world, prefix, &["Spine", "Spine1", "Spine2"], hips);
     chain(world, prefix, &["Neck", "Head", "HeadTop_End"], chest);
