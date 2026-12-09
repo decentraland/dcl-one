@@ -5,7 +5,6 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LandTile, Tiles } from "@shop/land/tiles";
-import { aerialLabel } from "../../land/LandCard";
 import LandNearby, { cardsPerView } from "./LandNearby";
 
 const tile = (x: number, y: number, patch: Partial<LandTile> = {}): LandTile => ({
@@ -82,18 +81,6 @@ describe("Explore Nearby LAND", () => {
     expect(cards).toHaveLength(2);
     expect(screen.getByRole("link", { name: /3 LAND/ })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /6,0/ })).toBeInTheDocument();
-  });
-
-  it("writes an estate's north-west parcel on its drone shot, whatever order its parcels come in", () => {
-    const parcels = [
-      { x: 3, y: 1 },
-      { x: 2, y: 2 },
-      { x: 2, y: 1 },
-    ];
-    expect(aerialLabel(parcels)).toBe("2, 2");
-    expect(aerialLabel([...parcels].reverse())).toBe("2, 2");
-    expect(aerialLabel([{ x: -5, y: 4 }])).toBe("-5, 4");
-    expect(aerialLabel([])).toBeUndefined();
   });
 
   it("counts the whole cards that fit, one at least", () => {

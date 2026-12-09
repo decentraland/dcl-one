@@ -57,3 +57,27 @@
   background: var(--dcl-transparencies-white-10);
   color: var(--dcl-text-primary);
 }
+
+/* BUY on a LAND on sale, hovered or focused (shop-card type=land, state=hover): the design system's button, primary at
+   md, filling the row. It is the card's link, so its look is drawn here rather than by Button. */
+.buy {
+  composes: text627574746f6e2f6d64 from '../../foundations/typography/text-styles.module.css';
+  display: inline-flex;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0 var(--dcl-space-16);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-primary-primary);
+  color: var(--dcl-neutrals-white);
+  text-decoration: none;
+}
+
+.buy:hover {
+  background: var(--dcl-primary-primary-light-1);
+}
+
+.buy:active {
+  background: var(--dcl-primary-primary-dark-2);
+}

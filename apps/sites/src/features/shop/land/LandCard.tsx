@@ -36,15 +36,6 @@ export function cardManaAmount(n: number): string {
   return COMPACT.format(n);
 }
 
-/**
- * The coordinates a drone shot writes: a parcel's, or an estate's north-west parcel's (the northernmost row's
- * westernmost), as the LAND page names it, whatever order the list holds its parcels in.
- */
-export function aerialLabel(parcels: readonly { x: number; y: number }[]): string | undefined {
-  const first = [...parcels].sort((a, b) => b.y - a.y || a.x - b.x)[0];
-  return first ? `${first.x}, ${first.y}` : undefined;
-}
-
 export default function LandCard(props: { result: NftResult; position?: number }) {
   return (
     <EnsureQueryClient>
@@ -65,5 +56,5 @@ function ResultCard({ result, position }: { result: NftResult; position?: number
   return <ShopLandCard name={nft.name} href={landHref(result)} linkLabel={`${nft.name}, ${landBadge(result)}`} linkComponent={ChromeLink}
     image={nft.image ? nodeMapImage(nft.image) : undefined} position={position} network={network}
     sale={onSale ? cardManaText(onSale.price) : undefined} rent={rental ? cardManaText(maxPriceOfPeriods(rental)) : undefined} location={location}
-    kind={d.kind === "estate" ? "estate" : "parcel"} aerial={aerial} aerialLabel={aerialLabel(parcels)} />;
+    kind={d.kind === "estate" ? "estate" : "parcel"} aerial={aerial} />;
 }

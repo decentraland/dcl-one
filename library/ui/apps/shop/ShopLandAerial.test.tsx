@@ -507,30 +507,46 @@ describe('ShopLandAerial', () => {
       vi.unstubAllGlobals()
     }
   })
-
-  it('writes the coordinates and a call to buy when asked', () => {
-    const { getByText } = renderInCard({ label: '-37, -108', buy: true })
-    expect(getByText('-37, -108')).toBeTruthy()
-    expect(getByText('Buy')).toBeTruthy()
-  })
 })
 
 describe('ShopLandCard aerial', () => {
   const base = { name: 'Plaza corner', href: '/shop/token/0xland/1', linkLabel: 'Plaza corner, 10,20', network: 'ethereum' as const, image: '/map.png' }
 
-  it('puts the drone shot over the map, with the coordinates and a call to buy for LAND on sale', () => {
-    const { getByTestId, getByText } = render(<ShopLandCard {...base} sale="500" aerial={shot} aerialLabel="10, 20" />)
-    const card = getByTestId('land-card')
-    expect(card.querySelector('[data-state]')).not.toBeNull()
-    expect(getByText('10, 20')).toBeTruthy()
-    expect(getByText('Buy')).toBeTruthy()
+  it('puts the drone shot over the map, and only the photo: BUY is the card\'s, under it (shop-card state=hover)', () => {
+    const { getByTestId } = render(<ShopLandCard {...base} sale="500" aerial={shot} />)
+    const layer = getByTestId('land-card').querySelector('[data-state]')!
+    expect(layer).not.toBeNull()
+    expect(layer.textContent).toBe('')
   })
 
-  it("leaves the rental label's corner free, and has no call to buy for LAND not on sale", () => {
-    const { queryByText, getByText } = render(<ShopLandCard {...base} rent="5" aerial={shot} aerialLabel="10, 20" />)
-    expect(getByText('Listed for rent')).toBeTruthy()
-    expect(queryByText('10, 20')).toBeNull()
-    expect(queryByText('Buy')).toBeNull()
+  it('offers BUY on a LAND on sale, a link to its page like the card\'s own, out of the tab order and the accessibility tree', () => {
+    const { getByTestId, getByRole } = render(<ShopLandCard {...base} sale="500" aerial={shot} />)
+    const buy = getByTestId('land-card-buy')
+    expect(buy.tagName).toBe('A')
+    expect(buy.textContent).toBe('BUY')
+    expect(buy.getAttribute('href')).toBe(base.href)
+    expect(buy.getAttribute('tabindex')).toBe('-1')
+    expect(buy.getAttribute('aria-hidden')).toBe('true')
+    // the card's own link stays the one announced
+    expect(getByRole('link', { name: base.linkLabel })).toBeTruthy()
+  })
+
+  it('offers no BUY on a LAND listed only for rent, nor on one not for sale', () => {
+    const rented = render(<ShopLandCard {...base} rent="5" aerial={shot} />)
+    expect(rented.getByText('Listed for rent')).toBeTruthy()
+    expect(rented.queryByTestId('land-card-buy')).toBeNull()
+    rented.unmount()
+    expect(render(<ShopLandCard {...base} />).queryByTestId('land-card-buy')).toBeNull()
+  })
+
+  it('uses the host\'s link component for BUY, as for the card\'s own link', () => {
+    const Link = ({ href, children, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (
+      <a href={href} data-router="yes" {...rest}>
+        {children}
+      </a>
+    )
+    const { getByTestId } = render(<ShopLandCard {...base} sale="500" linkComponent={Link} />)
+    expect(getByTestId('land-card-buy').getAttribute('data-router')).toBe('yes')
   })
 
   it('has no shot without one', () => {

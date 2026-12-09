@@ -6,7 +6,7 @@ import { Link } from "react-router";
 import { ChromeLink, PagedRail, ShopLandCard } from "@dcl/one-ui";
 import { tilesByEstateId, type LandTile, type Tiles } from "@shop/land/tiles";
 import { nodeMapImage } from "@web-core/thumbnail";
-import { aerialLabel, cardManaAmount } from "../../land/LandCard";
+import { cardManaAmount } from "../../land/LandCard";
 import { EnsureQueryClient } from "../../market/components/kit";
 import { useLandAerial } from "../../land/satelliteImagery";
 import { nearbyOnSale } from "../../land/landFacts";
@@ -64,7 +64,6 @@ function NearbyCard({ tile, size, position, chainId, parcels }: { tile: LandTile
       location={location}
       kind={tile.estateId ? "estate" : "parcel"}
       aerial={aerial}
-      aerialLabel={aerialLabel(parcels)}
     />
   );
 }

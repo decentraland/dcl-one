@@ -1,6 +1,6 @@
 // A drone shot over a LAND card's map: while the card is hovered or focused, photo tiles around the LAND
-// fade in over the map, the LAND's outline is drawn, the shot zooms in slowly, and the coordinates and a call
-// to buy come in. The host plans the shot (which tiles, where); the card loads them on its first hover only, and lets
+// fade in over the map, the LAND's outline is drawn and the shot zooms in slowly (the card itself draws its BUY, as
+// the design's shop-card state=hover does). The host plans the shot (which tiles, where); the card loads them on its first hover only, and lets
 // them go once it is scrolled well out of view.
 // A shot that comes out mostly black (an area the capture missed) is never shown, and the map stays. A card
 // narrower than the design's 220px keeps its map (ShopLandAerial.module.css).
@@ -87,17 +87,7 @@ function mostlyDark(shot: ShopLandAerialShot, images: ReadonlyMap<string, HTMLIm
 }
 
 /** The shot over a card's artwork, following hover and keyboard focus on the card (its `<article>`). */
-export function ShopLandAerial({
-  shot,
-  label,
-  buy = false
-}: {
-  shot: ShopLandAerialShot
-  /** Text over the shot's bottom left: the LAND's coordinates. */
-  label?: string
-  /** A call to buy over its bottom right; the card itself is the link. */
-  buy?: boolean
-}) {
+export function ShopLandAerial({ shot }: { shot: ShopLandAerialShot }) {
   const root = useRef<HTMLSpanElement | null>(null)
   const [active, setActive] = useState(false)
   // loaded on the first hover or focus, then kept while the card is in or near the viewport, so a second hover shows
@@ -270,8 +260,6 @@ export function ShopLandAerial({
             </svg>
           </span>
         ) : null}
-        {label ? <span className={styles.label}>{label}</span> : null}
-        {buy ? <span className={styles.buy}>Buy</span> : null}
       </span>
     </span>
   )

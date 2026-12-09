@@ -9,8 +9,8 @@
   pointer-events: none;
 }
 
-/* While hovered, in turn: the photo fades in over the map, the outline is drawn, the shot pushes in slowly, and the
-   coordinates and the call to buy come in. Leaving, all of it goes at once. */
+/* While hovered, in turn: the photo fades in over the map, the outline is drawn and the shot pushes in slowly.
+   Leaving, all of it goes at once. */
 .frame {
   position: absolute;
   inset: 0;
@@ -55,39 +55,6 @@
   vector-effect: non-scaling-stroke;
 }
 
-.label,
-.buy {
-  position: absolute;
-  bottom: var(--dcl-space-8);
-  color: var(--dcl-neutrals-white);
-  font-size: var(--dcl-font-size-body-xs);
-  font-weight: 600;
-  line-height: 1.5;
-  opacity: 0;
-  transform: translateY(4px);
-  transition:
-    opacity 0.15s ease,
-    transform 0.15s ease;
-}
-
-.label {
-  left: var(--dcl-space-8);
-  padding: var(--dcl-space-4) var(--dcl-space-8);
-  border-radius: var(--dcl-radius-lg);
-  background: var(--dcl-neutrals-onix);
-}
-
-.buy {
-  right: var(--dcl-space-8);
-  padding: 0.375rem 0.875rem;
-  border-radius: var(--dcl-radius-sm);
-  background: var(--dcl-brand-ruby);
-  /* black on ruby, 5.8:1: white would be 3.6:1, below AA at this size (the Tag's orange tone does the same) */
-  color: var(--dcl-neutrals-black);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
 
 .root[data-active] .frame {
   opacity: 1;
@@ -104,15 +71,6 @@
   transition: transform 3.2s cubic-bezier(0.2, 0.6, 0.3, 1) 0.4s;
 }
 
-.root[data-active] .label,
-.root[data-active] .buy {
-  opacity: 1;
-  transform: none;
-  transition:
-    opacity 0.2s ease 0.6s,
-    transform 0.2s ease 0.6s;
-}
-
 /* A card narrower than the design's 220px (two to a phone's row) keeps its map: the shot is framed for 220px and up. */
 @container (max-width: 219px) {
   .frame {
@@ -125,13 +83,9 @@
   .frame,
   .outline,
   .shot,
-  .label,
-  .buy,
   .root[data-active] .frame,
   .root[data-active] .outline,
-  .root[data-active] .shot,
-  .root[data-active] .label,
-  .root[data-active] .buy {
+  .root[data-active] .shot {
     transition: none;
   }
 

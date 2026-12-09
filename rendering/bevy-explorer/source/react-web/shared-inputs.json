@@ -18374,11 +18374,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
-      "sha256": "3cb5cf271f44d916cff3e9816499668b6af29104520bee06dedeb288a155c75a"
+      "sha256": "93fa674004dcdd74fa684ebf1597f2181e0491d0f625ef9ffc5daa6b407ce2e3"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.tsx",
-      "sha256": "2826edf987009604a621c15bfe443c14af4889755d98bcb2561863890dbc722c"
+      "sha256": "324f5ffddd38ace5c78d0d60e4004b837f1f77dab118d70926fd3d46af66f977"
     },
     {
       "path": "library/ui/apps/shop/ShopLandFilters.module.css",
@@ -18498,11 +18498,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
-      "sha256": "de5b373b7d04c2528937f05c22f2945ad5719040c570ea51360bc341e2b02913"
+      "sha256": "55697e4aea3cddfd6620fba054fdb8ec17f8d8ea1e99f5168739f16c4977232f"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.tsx",
-      "sha256": "1eec24f464a74af7110a7118b0407a22eeb86e222fbb32994ff3eda42408b1bd"
+      "sha256": "081adf24cb1609244d4b952fad027352b69bbda1da27f6bb0b7da610ec4a6106"
     },
     {
       "path": "library/ui/apps/shop/ShopPurchaseReceipt.module.css",
@@ -65243,6 +65243,21 @@
       "from": "library/ui/apps/shop/ShopPriceRange.tsx",
       "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
     },
     {
       "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
