@@ -6625,6 +6625,10 @@
       "path": "library/ui/apps/shop",
       "entries": [
         {
+          "name": "InWorldSearch.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "InWorldShop.module.css",
           "kind": "regular"
         },
@@ -6826,6 +6830,10 @@
         },
         {
           "name": "ShopInventory.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopItems.module.css",
           "kind": "regular"
         },
         {
@@ -7157,6 +7165,10 @@
           "kind": "regular"
         },
         {
+          "name": "listingKey.ts",
+          "kind": "regular"
+        },
+        {
           "name": "names",
           "kind": "directory"
         },
@@ -7182,6 +7194,10 @@
         },
         {
           "name": "scenePurchase.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "searchSuggestions.ts",
           "kind": "regular"
         },
         {
@@ -7255,6 +7271,10 @@
         },
         {
           "name": "favorites-empty.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "land-stage.jpg",
           "kind": "regular"
         },
         {
@@ -7666,6 +7686,14 @@
           "kind": "regular"
         },
         {
+          "name": "ShopConfirm.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopConfirm.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopFilters.module.css",
           "kind": "regular"
         },
@@ -7747,6 +7775,14 @@
         },
         {
           "name": "ShopPurchaseDialog.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopSearchSuggestions.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopSearchSuggestions.tsx",
           "kind": "regular"
         },
         {
@@ -16142,7 +16178,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/SearchField.tsx",
-      "sha256": "a16cea953b54096e7a3be35f08271238e5e721ab2c9de7ed3298b1b13de2901c"
+      "sha256": "18967efb8946617975a33494222e20c41c0ecf5d35694b3881da7402d760828b"
     },
     {
       "path": "library/ui/apps/hud/design/Select.tsx",
@@ -17626,7 +17662,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "dd8918059667bdeb90d795be3e5a2ba02cdc703e13ae245b2703776967efed63"
+      "sha256": "d9bbdff4863b5de2601286653c0727d84fd4a2951633ca5374af07624c80daa7"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -19054,7 +19090,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopHome.tsx",
-      "sha256": "28ccc4a556c96bf6a28b639a105db8e3cffc289eb036e2251589d15a1afa1dd9"
+      "sha256": "86d9398e66a7ef0698f7630179ee94b3d6be6adec581da0eea8420acfba52fc9"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.module.css",
