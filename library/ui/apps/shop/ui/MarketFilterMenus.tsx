@@ -71,6 +71,13 @@ function normalized(text: string, decimals: number): string | null {
   return frac === '' ? whole : `${whole}.${frac}`
 }
 
+/** A normalized amount as said aloud: its whole part grouped by thousands, its fraction exact ("2,400.000000000000000001"). */
+const spokenAmount = (amount: string): string => {
+  const [whole = '0', frac] = amount.split('.')
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return frac ? `${grouped}.${frac}` : grouped
+}
+
 /** A normalized amount at 10^-18 precision, so two bounds compare as the query reads them. */
 const scaled = (amount: string): bigint => {
   const [whole, frac = ''] = amount.split('.')
@@ -108,7 +115,7 @@ function Check({ label, checked, onChange }: { label: string; checked: boolean; 
   )
 }
 
-/** The LAND popover: Land type, Status, Price (none for Not for Sale; per day For Rent), Estate size and Location. */
+/** The LAND popover: Land type, Status, Price (none for For Rent or Not for Sale), Estate size and Location. */
 export function LandFilterMenu({
   filters,
   onChange,
@@ -245,7 +252,7 @@ function RangeField({
   top: number
   ends: [ReactNode, ReactNode]
   /** What a screen reader hears for a handle's amount ("2,500 MANA", "8 parcels"). */
-  valueText: (amount: number) => string
+  valueText: (amount: string) => string
   onChange: (min: string, max: string) => void
 }): React.JSX.Element {
   const [lo, setLo] = useState(min)
@@ -288,7 +295,7 @@ function RangeField({
           max={steps}
           value={loPos}
           aria-label={`${label} minimum slider`}
-          aria-valuetext={amountOf(lo) == null ? 'No minimum' : valueText(Number(lo))}
+          aria-valuetext={amountOf(lo) == null ? 'No minimum' : valueText(spokenAmount(normalized(lo, places) ?? lo))}
           onChange={(e) => {
             const pos = Math.min(Number(e.target.value), hiPos)
             // meeting the maximum takes its exact amount: its step would round a typed 2,400.5 onto 2,500
@@ -304,7 +311,7 @@ function RangeField({
           max={steps}
           value={hiPos}
           aria-label={`${label} maximum slider`}
-          aria-valuetext={amountOf(hi) == null ? 'No maximum' : valueText(Number(hi))}
+          aria-valuetext={amountOf(hi) == null ? 'No maximum' : valueText(spokenAmount(normalized(hi, places) ?? hi))}
           onChange={(e) => {
             const pos = Math.max(Number(e.target.value), loPos)
             // meeting the minimum takes its exact amount, as above
@@ -334,7 +341,7 @@ function ManaRange({ min, max, onChange }: { min: string; max: string; onChange:
       toAmount={landSliderPosToPrice}
       steps={LAND_PRICE_SLIDER_STEPS}
       top={LAND_PRICE_SLIDER_MAX}
-      valueText={(amount) => `${amount.toLocaleString('en-US')} MANA`}
+      valueText={(amount) => `${amount} MANA`}
       ends={[
         <>
           <ShopManaMark size={12} network="ethereum" />0
@@ -384,7 +391,7 @@ function LadderRange({
       steps={steps}
       top={ladder[steps - 1]!}
       ends={ends}
-      valueText={(amount) => `${amount.toLocaleString('en-US')} ${amount === 1 ? 'parcel' : 'parcels'}`}
+      valueText={(amount) => `${amount} ${amount === '1' ? 'parcel' : 'parcels'}`}
       onChange={onChange}
     />
   )
