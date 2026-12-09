@@ -21,8 +21,8 @@ vi.mock("../shop/mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
-import { advance, fakeTimers, nodeOrder, transakNode, widgetSays } from "../shop/mana/buyManaTestkit";
-import { clearPendingManaOrder, readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../shop/mana/pendingManaOrder";
+import { advance, anotherTabWrites, fakeTimers, nodeOrder, transakNode, widgetSays } from "../shop/mana/buyManaTestkit";
+import { pendingManaOrderKey, readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../shop/mana/pendingManaOrder";
 import { WalletsSettings } from "./WalletsSettings";
 
 const SIGNER = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
@@ -205,7 +205,7 @@ describe("WalletsSettings buying MANA by card", () => {
       await screen.findByRole("button", { name: "View status" });
       expect(document.activeElement).toBe(document.body);
       // Another tab ends the order.
-      clearPendingManaOrder(SIGNER, "o-1");
+      anotherTabWrites(pendingManaOrderKey(SIGNER), null);
       await waitFor(() => expect(notice()).toBeNull());
       await screen.findByRole("button", { name: "Buy Polygon MANA" });
       await advance(PACE.noticePollMs * 5);
@@ -257,7 +257,8 @@ describe("WalletsSettings buying MANA by card", () => {
       show();
       await waitFor(() => expect(live()).toHaveTextContent(ON_ITS_WAY));
       const region = live();
-      clearPendingManaOrder(SIGNER, "o-1");
+      // Another window ends the order.
+      anotherTabWrites(pendingManaOrderKey(SIGNER), null);
       await waitFor(() => expect(notice()).toBeNull());
       expect(live()).toHaveTextContent("Your MANA order is no longer pending.");
       expect(live()).toBe(region);
