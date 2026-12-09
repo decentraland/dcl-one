@@ -61,6 +61,7 @@ describe('when the CampaignBanner draws the in-world banner', () => {
     expect(banner.querySelector('picture')).toBeNull()
     const button = screen.getByRole('button', { name: 'Explore collection' })
     expect(button).toHaveAttribute('data-size', 'dialog')
+    expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
     fireEvent.click(button)
     expect(onPress).toHaveBeenCalledTimes(1)
   })

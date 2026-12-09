@@ -8,6 +8,7 @@
     mesh_view_bindings::{globals, view, lights},
     pbr_types,
     shadows,
+    shadow_sampling,
     view_transformations,
 }
 
@@ -25,6 +26,20 @@ override fn shadows::fetch_directional_shadow(light_id: u32, frag_position: vec4
     let to_frag = frag_position.xyz - view.world_position;
     return soften_directional_shadow(base, far, dot(to_frag, to_frag));
 }
+
+#ifndef PCSS_SAMPLERS_AVAILABLE
+// Without bevy's `experimental_pbr_pcss` feature no light has soft shadows (`soft_shadow_size`
+// stays 0), so bevy's soft-shadow (PCSS) branches are never taken. Sending them to the plain
+// filters lets the shader compiler drop their blocker search and 14-tap filter, which Chrome's
+// WebGL2 on Windows (Direct3D's HLSL compiler) is otherwise slow to compile in every lit shader.
+override fn shadow_sampling::sample_shadow_map_pcss(light_local: vec2<f32>, depth: f32, array_index: i32, texel_size: f32, light_size: f32) -> f32 {
+    return shadow_sampling::sample_shadow_map(light_local, depth, array_index, texel_size);
+}
+
+override fn shadow_sampling::sample_shadow_cubemap_pcss(light_local: vec3<f32>, distance_to_light: f32, depth: f32, light_id: u32, light_size: f32) -> f32 {
+    return shadow_sampling::sample_shadow_cubemap(light_local, distance_to_light, depth, light_id);
+}
+#endif
 
 #ifdef ENVIRONMENT_MAP
 #import bevy_pbr::{ambient, clustered_forward::ClusterableObjectIndexRanges, environment_map, lighting}
