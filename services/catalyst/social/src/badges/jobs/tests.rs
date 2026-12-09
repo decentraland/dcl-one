@@ -2283,7 +2283,7 @@ async fn sales_are_read_up_to_the_publication_while_a_pass_walks_past_it() {
 /// describes yet). A trade without goods never waits.
 #[tokio::test]
 async fn on_an_owned_polygon_a_sale_without_an_item_row_waits_too() {
-    let Some(pool) = private_pool("badges_sales_owned_unmirrored").await else {
+    let Some(pool) = private_pool("badges_sales_unmirrored").await else {
         return;
     };
     use crate::chain_index::catalogue::owning;

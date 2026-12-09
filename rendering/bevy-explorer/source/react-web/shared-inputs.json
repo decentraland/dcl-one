@@ -6176,6 +6176,10 @@
           "kind": "regular"
         },
         {
+          "name": "chatReactionTip.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "chatReactions.clicks.test.tsx",
           "kind": "regular"
         },
@@ -7033,6 +7037,14 @@
           "kind": "regular"
         },
         {
+          "name": "cardColumns.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "cardColumns.ts",
+          "kind": "regular"
+        },
+        {
           "name": "cartStore.ts",
           "kind": "regular"
         },
@@ -7071,6 +7083,10 @@
         {
           "name": "flagsQuery.ts",
           "kind": "regular"
+        },
+        {
+          "name": "holiday",
+          "kind": "directory"
         },
         {
           "name": "homeQuery.ts",
@@ -7472,6 +7488,35 @@
       "entries": [
         {
           "name": "close-thick.svg",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/apps/shop/holiday",
+      "entries": [
+        {
+          "name": "HolidayLights.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "HolidayLights.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "HolidayLights.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Snowfall.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "Snowfall.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Snowfall.tsx",
           "kind": "regular"
         }
       ]
@@ -9306,14 +9351,6 @@
       "path": "library/ui/apps/sites/profile",
       "entries": [
         {
-          "name": "EmptyMessage.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "EmptyMessage.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "PhotoViewer.module.css",
           "kind": "regular"
         },
@@ -9423,6 +9460,10 @@
         },
         {
           "name": "collectibles.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "profileEmpty.test.tsx",
           "kind": "regular"
         },
         {
@@ -9865,6 +9906,10 @@
         },
         {
           "name": "SearchBar",
+          "kind": "directory"
+        },
+        {
+          "name": "SegmentedSwitch",
           "kind": "directory"
         },
         {
@@ -10598,6 +10643,10 @@
     {
       "path": "library/ui/components/EmptyState",
       "entries": [
+        {
+          "name": "EmptyState.figma.ts",
+          "kind": "regular"
+        },
         {
           "name": "EmptyState.module.css",
           "kind": "regular"
@@ -11535,6 +11584,31 @@
         },
         {
           "name": "SearchBarSemiTransparent.figma.ts",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/SegmentedSwitch",
+      "entries": [
+        {
+          "name": "SegmentedSwitch.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "SegmentedSwitch.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "SegmentedSwitch.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "SegmentedSwitchIcon.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "SegmentedSwitchText.figma.ts",
           "kind": "regular"
         }
       ]
@@ -15840,11 +15914,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.module.css",
-      "sha256": "7a81805c97d6f69972fbf21949a9798b168f66c39b35070ce0e11535df040184"
+      "sha256": "19e1c17d63d835916d9283e3ee377d65d1863f54ab76af1db479daad5cd1425b"
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "sha256": "afbd787528f2fa29810863a41d6bbfbe1f49b966fb2d6628f56ad94c3e95fbf9"
+      "sha256": "ebbc6812a5b27238dc1e1efbd4bd0e3054092386ad443889da8fae94390f736f"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ChatIcons.tsx",
@@ -17487,6 +17561,10 @@
       "sha256": "6aefb7e650f47ec79028a82ff9d7013dc0eb214800f6e005e008a26babc16639"
     },
     {
+      "path": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "sha256": "9b17e998ba76399f9440b07dc8de93013894a9d90c761a1a91ba94ac6895db04"
+    },
+    {
       "path": "library/ui/apps/hud/test/hosted/chatReactions.clicks.test.tsx",
       "sha256": "a8caede2d92c5b1b39b112a772248c1e08af4208c640201725414f44aac01567"
     },
@@ -18575,8 +18653,24 @@
       "sha256": "407a9d731025377227b4c1eb7e3ede820e29464cd2f2b6604b0a1c5f252d01b7"
     },
     {
+      "path": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "sha256": "2ebe643367f078087e6f9f963521cd3bb51c76dd0221fa3018334b30f5ce1962"
+    },
+    {
+      "path": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "sha256": "bc72f5611d210333377bc043c696b6a71ca8f81bd145e9cc05c5bada79b979b7"
+    },
+    {
+      "path": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "sha256": "f0119d7a563b6886d4f334ef7cf2f9da08897b0a3b7617919d903743ca715f4c"
+    },
+    {
+      "path": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "sha256": "e0ff5cfe57596968fd8f5c16948ada924508e96af7217d312a7baafc3439aaf0"
+    },
+    {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "e5a371d4f4ec3fc7caaba0f1c40837d2a8b80c0a5a960e74c57d12d3d225ceb0"
+      "sha256": "464215268733e2765eba8e33310a8fda0a13ae76303711550b752ef5829dcd30"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -18616,11 +18710,11 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopHome.module.css",
-      "sha256": "6d4c469dfcfabd5a68c0c5c21c7f1b1a0a6b0add4df29fef6b8acf580c430b56"
+      "sha256": "15ca54015ffca0712f3aeb7e14631101f39b7f947b69f9dc2de4efdf11e8141f"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopHome.tsx",
-      "sha256": "98709527aa4a7c205312e53dcad154fd54be2632ef3851fc570dc945d1dac40d"
+      "sha256": "28ccc4a556c96bf6a28b639a105db8e3cffc289eb036e2251589d15a1afa1dd9"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.module.css",
@@ -19892,7 +19986,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "6635f0c9f226e35e07b09c51ae09dcd5faef69609033b803f67d0ab1191bfb6b"
+      "sha256": "5adba7887d23d897857e39209bb8ce765a17303cdcd9fc2228b12a6d55a3a236"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -20019,14 +20113,6 @@
       "sha256": "0ad22d084bf8ec2820b7f184a3f1a5a2dcf959a9346b79d06dffd8a3acca73c0"
     },
     {
-      "path": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "sha256": "6dcdb42923c34e78c16c4795c1ce6eaf417623484bf9c959f398eacb5b0446d9"
-    },
-    {
-      "path": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "sha256": "1e8dd961935080a03b7b62023217d54e3c84236fef69bbb938135dc941c53b85"
-    },
-    {
       "path": "library/ui/apps/sites/profile/PhotoViewer.module.css",
       "sha256": "5d4c36c09a84ca7d57474ae4abd778cc3716b6f6b21ad21941be72eb9dc4a4b0"
     },
@@ -20056,7 +20142,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
-      "sha256": "313d8d835a08a971b644465da7680f46892a42d50d2ea106a69400268b6725c4"
+      "sha256": "b1181ea72a5e17bfb2e65d683d3e888ea14126ed9b3aa84fbc9abf6bc75a28db"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileError.tsx",
@@ -20108,11 +20194,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
-      "sha256": "8dc9de1dad39820ab9e508aef214abc183df18e2943797f20e9b2e19839878dd"
+      "sha256": "dfcd585109e5910c95edcf9aa1f1f09a7748d4d4eb818a6173965fca37567ec6"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
-      "sha256": "e89947cdd73975565a4770bc71148712566196dd93b3226e8e50824c88fed731"
+      "sha256": "173b6e3e07f02f4edb1a0754548a9663660049ef47e0991db78e79e6db1b81a7"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileReferrals.module.css",
@@ -20124,11 +20210,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "823fde7218ec30972bf3d32ecfb88536f72521450cc037373207c8a6c337ad95"
+      "sha256": "1d5b9ecebc7a01c2b91151b84cf43b24204865dd14aea54012ca6780db1186f1"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "7c0ccb035b4b77c19ce9fed187f5395b2b6cf571384d48c63a51e8744bafc150"
+      "sha256": "94c889f7181fb561e5029602bbef423aebd798eb735d94fafed2ddaa73300c54"
     },
     {
       "path": "library/ui/apps/sites/profile/reveal-tab.ts",
@@ -20140,7 +20226,7 @@
     },
     {
       "path": "library/ui/apps/sites/reels/ReelsPage.tsx",
-      "sha256": "b11c4d0a6cbb6d49d91eb7cceced3cc6ed7a7bf591d67088a9099a96e71e3e5c"
+      "sha256": "42fb143a91747e20e0062c3f88d9276a380c31f86db5ff1f28972b6f3bee8de3"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
@@ -20364,11 +20450,11 @@
     },
     {
       "path": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
-      "sha256": "4853f49b3f3248d8983e8b062a7c6f16d30601330f45d2d0109ad4e52905b742"
+      "sha256": "20e0159cd372a863299d4f8817c370deba179558c2dc32fe28b382c77381cfc9"
     },
     {
       "path": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
-      "sha256": "b4482c812597332ccfb11e6fcfaeaccc369c89159e205c458b84d937d06e4789"
+      "sha256": "3a39899e49439f6aa38e984da860d4e77d20678a5ddebec580f0364edc20ca78"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
@@ -20768,7 +20854,7 @@
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.module.css",
-      "sha256": "67b7352883a21f69b1f8846f7383478ee48cf5bc0994f3a6b35434f9b2ab47ec"
+      "sha256": "82c4a884e60f7b8c9c1cb96f34afc95d010c14151a5e0bd2cc02df6ee3fdc99c"
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.tsx",
@@ -20931,6 +21017,14 @@
       "sha256": "a9b0f6084949d968cd2fc466f77d6028b3b55cd5f38f6d11f3404cc79fa98037"
     },
     {
+      "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
+      "sha256": "4bf5d37bdad38ac57d1c8515f8a984f2e1607012c5eee87cd79bf0c9ed720705"
+    },
+    {
+      "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "sha256": "54c4226ad921ae49787f841fa6ca10f36fb9b6b3a71b06e72166d14fc1cad037"
+    },
+    {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
       "sha256": "bd0a21b674b3b6b12c025e48b2b1ff31a9533536bd522d85c3de970a7a22190e"
     },
@@ -21068,11 +21162,11 @@
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.module.css",
-      "sha256": "6577d17468496f0796ed4e15d52c62dfedea61b5b3d108bb2e09fbc4f63e89d7"
+      "sha256": "7f9d70272300fd70686ddca460e3fd7de968a00a9ae1bf77b5912bba6855fdd4"
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.tsx",
-      "sha256": "5670c4d724e759e47ac4f73d8f60d29ae9f9a3ee34e64e7ce9e9b15529625b12"
+      "sha256": "147f0f85beea0602bbdb90be26289480e6bdf991898b51f47b5778bb5655f126"
     },
     {
       "path": "library/ui/components/VoiceBars/VoiceBars.module.css",
@@ -21228,7 +21322,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "38f1d6b67fa666751ba9a0de5c234329a8365a7a630109c7a805fbbda269806c"
+      "sha256": "32a02a9c3475f0f5dfe595d068d4b19a435672705cdd7ae7803a065e613ddd85"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -54078,6 +54172,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/features/chat/Chat.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/features/chat/Chat.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/features/chat/Chat.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/hosted/chatReactions.clicks.test.tsx",
       "to": "library/explorer-core/features/chat/reactions.ts",
       "kind": "native:runtime"
@@ -65328,6 +65452,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "to": "library/ui/apps/shop/holiday/Snowfall.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopBrowseLayout.tsx",
       "kind": "native:runtime"
@@ -65970,6 +66124,36 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopThumbnailImage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
       "kind": "test:runtime"
     },
     {
@@ -73714,21 +73898,6 @@
     },
     {
       "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/profile/PhotoViewer.tsx",
       "kind": "native:runtime"
     },
@@ -75153,36 +75322,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.module.css",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/sites/profile/PhotoViewer.module.css",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "kind": "native:composes"
@@ -75376,21 +75515,6 @@
       "from": "library/ui/apps/sites/profile/ProfileCommunities.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
@@ -75814,21 +75938,6 @@
     },
     {
       "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
       "to": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
       "kind": "native:runtime"
     },
@@ -76201,21 +76310,6 @@
       "from": "library/ui/apps/sites/reels/ReelsPage.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/reels/ReelsPage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/reels/ReelsPage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/reels/ReelsPage.tsx",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
-      "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/reels/ReelsPage.tsx",
@@ -76980,6 +77074,21 @@
     {
       "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "to": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -79698,6 +79807,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/ShopCard/ShopCard.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -81990,6 +82114,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
       "kind": "test:runtime"
     },
     {
@@ -86099,6 +86238,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/chatReactionTip.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/chatReactions.clicks.test.tsx",
       "kind": "type"
     },
@@ -87084,6 +87228,16 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/index.ts",
       "kind": "type"
     },
@@ -87635,11 +87789,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/press/PressKit.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/profile/EmptyMessage.tsx",
       "kind": "type"
     },
     {
@@ -88235,6 +88384,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
       "kind": "type"
     },
     {
