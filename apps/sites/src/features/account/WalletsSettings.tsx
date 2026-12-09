@@ -8,7 +8,7 @@ import { formatManaAmount, type WalletNetwork } from "@/data/lib/account/wallet"
 
 import BuyManaModal from "../shop/mana/BuyManaModal";
 import { MANA_ON_ITS_WAY, ManaNotice, manaNoticeActionClass } from "../shop/mana/ManaNotice";
-import { readPendingManaOrder, usePendingManaOrder } from "../shop/mana/pendingManaOrder";
+import { readPendingManaOrder, usePendingManaOrder, type PendingManaOrder } from "../shop/mana/pendingManaOrder";
 import { useBuyManaByCard } from "../shop/mana/useBuyManaByCard";
 import { useBuyManaPending, type BuyManaPace } from "../shop/mana/useBuyManaPending";
 import { ACCOUNT_COPY } from "./copy";
@@ -66,7 +66,9 @@ function WalletBalanceCard({
 export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentity; pace?: BuyManaPace }) {
   const account = identity.signer;
   const byCard = useBuyManaByCard();
-  const [buying, setBuying] = useState<WalletNetwork | null>(null);
+  // The card whose dialog is open, and the wallet it was opened for: another wallet closes it.
+  const [buying, setBuying] = useState<{ account: string; network: WalletNetwork } | null>(null);
+  if (buying && buying.account !== account) setBuying(null);
   const { pending, dialog, viewStatus, closeDialog } = useBuyManaPending(account, { pollMs: pace.noticePollMs, followMs: pace.followMs });
   // A live order hides the cards' Buy MANA from the moment it is kept, so no second purchase can start.
   const kept = usePendingManaOrder(account);
@@ -74,13 +76,28 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
   const viewStatusRef = useRef<HTMLButtonElement>(null);
 
   // A card's dialog closed on an order on its way: its Buy MANA left the page with the purchase, so focus goes to the
-  // notice's View status once the notice shows.
+  // notice's View status once the notice shows. The dialog may keep its order only as it goes away (an order its
+  // widget created), so the check waits for that: by the time this effect runs, the dialog's own cleanup has run.
   const [focusStatus, setFocusStatus] = useState(false);
   useEffect(() => {
-    if (!focusStatus || !pending) return;
-    viewStatusRef.current?.focus();
-    setFocusStatus(false);
-  }, [focusStatus, pending]);
+    if (!focusStatus) return;
+    if (pending) {
+      viewStatusRef.current?.focus();
+      setFocusStatus(false);
+    } else if (readPendingManaOrder(account) === null) {
+      setFocusStatus(false);
+    }
+  }, [focusStatus, pending, account]);
+  // The notice leaves with focus on its View status (an order dropped as never paid, one another tab ended): focus goes
+  // to the Buy MANA of that order's network, back with the notice gone, rather than to the page.
+  const shown = useRef<PendingManaOrder | null>(null);
+  useEffect(() => {
+    const before = shown.current;
+    shown.current = pending;
+    if (!before || pending) return;
+    if (document.activeElement === null || document.activeElement === document.body) buyRefs[before.network].current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `buyRefs` holds refs
+  }, [pending]);
 
   let modal = null;
   if (dialog) {
@@ -88,34 +105,36 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
     const landed = dialog.end?.read.network ?? dialog.network;
     modal = (
       <BuyManaModal
-        key={`${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
+        key={`${account}:${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
         account={account}
         network={dialog.network}
         resume={dialog}
         pollMs={pace.dialogPollMs}
         followMs={pace.followMs}
         returnFocusRef={dialog.end ? buyRefs[landed] : viewStatusRef}
-        returnFocusFallbackRef={buyRefs[landed]}
+        // View status leaves the page when the order ends: the dialog may see that end itself, and knows best where
+        // the MANA went.
+        returnFocusLanded={buyRefs}
         onClose={closeDialog}
         onViewBalance={closeDialog}
       />
     );
-  } else if (buying) {
+  } else if (buying && buying.account === account) {
     modal = (
       // The balance is on this page already: "View balance" closes the dialog onto it.
       <BuyManaModal
-        key="buy"
+        key={`${account}:buy`}
         account={account}
-        network={buying}
+        network={buying.network}
         pollMs={pace.dialogPollMs}
         followMs={pace.followMs}
         // Its Buy MANA, by name (a click doesn't focus a button in every browser). Hidden while the order is kept, it
         // comes back as a new element after an end: the fallback finds that one.
-        returnFocusRef={buyRefs[buying]}
-        returnFocusFallbackRef={buyRefs[buying]}
+        returnFocusRef={buyRefs[buying.network]}
+        returnFocusFallbackRef={buyRefs[buying.network]}
         onClose={() => {
           setBuying(null);
-          setFocusStatus(readPendingManaOrder(account) !== null);
+          setFocusStatus(true);
         }}
         onViewBalance={() => setBuying(null)}
       />
@@ -142,7 +161,7 @@ export function WalletsSettings({ identity, pace = {} }: { identity: AuthIdentit
           identity={identity}
           network={network}
           buyRef={buyRefs[network]}
-          onBuy={byCard === "on" && !kept ? () => setBuying(network) : undefined}
+          onBuy={byCard === "on" && !kept ? () => setBuying({ account, network }) : undefined}
         />
       ))}
       {modal}

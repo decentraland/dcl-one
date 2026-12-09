@@ -4,7 +4,7 @@ import "../test-setup";
 import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 
@@ -14,6 +14,7 @@ vi.mock("@/data/lib/auth/shop-client", () => ({
 }));
 
 import BuyManaModal, { type BuyManaResume } from "./BuyManaModal";
+import { advance, fakeTimers } from "./buyManaTestkit";
 import { readPendingManaOrder } from "./pendingManaOrder";
 
 const ACCOUNT = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
@@ -519,6 +520,8 @@ describe("BuyManaModal", () => {
   });
 
   describe("when it resumes an order", () => {
+    beforeEach(fakeTimers);
+
     const resumed = (resume: BuyManaResume, followMs?: number) =>
       render(
         <QueryClientProvider client={new QueryClient()}>
@@ -534,7 +537,7 @@ describe("BuyManaModal", () => {
       expect(screen.getByRole("heading", { name: "Your MANA is on its way!" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Continue to Transak" })).toBeNull();
       await screen.findByRole("heading", { name: "We stopped checking this order" });
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await advance(50);
       expect(reads(sent, "o-24")).toHaveLength(1);
       expect(sent.filter((r) => r.path === "/shop-api/v1/transak/widget-url")).toEqual([]);
     });
@@ -559,7 +562,7 @@ describe("BuyManaModal", () => {
       });
       expect(screen.getByRole("heading", { name: "You're all set!" })).toBeInTheDocument();
       expect(screen.getByText("+75")).toBeInTheDocument();
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await advance(30);
       expect(sent).toEqual([]);
     });
   });

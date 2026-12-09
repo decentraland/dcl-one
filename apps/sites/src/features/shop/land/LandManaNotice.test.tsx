@@ -4,7 +4,7 @@ import "../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ShopClient } from "@shop/api/shop";
 import { TRANSAK_FOLLOW_MS } from "@shop/checkout/lib/transak";
@@ -18,7 +18,7 @@ vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({
 }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
 
-import { anotherTabWrites, nodeOrder, pause, setVisibility, transakNode, widgetSays } from "../mana/buyManaTestkit";
+import { advance, anotherTabWrites, fakeTimers, nodeOrder, setVisibility, transakNode, widgetSays } from "../mana/buyManaTestkit";
 import { pendingManaOrderKey, readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../mana/pendingManaOrder";
 import LandManaNotice from "./LandManaNotice";
 
@@ -66,6 +66,7 @@ async function buyFromNotice() {
   await screen.findByTitle("Transak checkout");
 }
 
+beforeEach(fakeTimers);
 afterEach(() => {
   localStorage.clear();
   setVisibility(null);
@@ -83,13 +84,13 @@ describe("LandManaNotice", () => {
       await waitFor(() => expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-1"));
       await waitFor(() => expect(node.reads("o-1")).toBe(1));
       // The notice's pace would have read it many times by now: only the dialog reads, and the notice stays default.
-      await pause(150);
+      await advance(150);
       expect(node.reads("o-1")).toBe(1);
       expect(screen.getAllByRole("dialog")).toHaveLength(1);
       expect(words()).toHaveTextContent("LAND purchases require MANA.");
       node.answer((id) => nodeOrder({ id, status: "COMPLETED", cryptoAmount: 40, network: "ethereum" }));
       expect(await screen.findByRole("heading", { name: "You're all set!" })).toBeInTheDocument();
-      await pause(50);
+      await advance(50);
       expect(screen.getAllByRole("dialog")).toHaveLength(1);
       expect(readPendingManaOrder(ACCOUNT)).toBeNull();
       expect(words()).toHaveTextContent("LAND purchases require MANA.");
@@ -131,7 +132,7 @@ describe("LandManaNotice", () => {
       expect(screen.queryByRole("button", { name: "Continue to Transak" })).toBeNull();
       // The dialog follows it now, at its own pace: the notice reads nothing more.
       const atOpen = node.reads("o-1");
-      await pause(150);
+      await advance(150);
       expect(node.reads("o-1")).toBeLessThanOrEqual(atOpen + 1);
       node.answer((id) => nodeOrder({ id, status: "COMPLETED", cryptoAmount: 40 }));
       await screen.findByRole("heading", { name: "You're all set!" });
@@ -140,6 +141,109 @@ describe("LandManaNotice", () => {
       fireEvent.click(screen.getByRole("button", { name: "Close" }));
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Buy MANA" }));
+    });
+  });
+
+  describe("when its dialog goes away before following the order Transak created", () => {
+    it("keeps the order and follows it, when the dialog's X closes it", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      show();
+      await buyFromNotice();
+      widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER" });
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(readPendingManaOrder(ACCOUNT)).toEqual({ orderId: "o-1", network: "ethereum", startedAt: expect.any(Number), hint: null });
+      await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(2));
+      expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-1");
+    });
+
+    it("keeps it when the dialog closes while it checks the order the widget closed on", async () => {
+      let release = () => undefined as void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const node = transakNode(async (id) => {
+        await held;
+        return nodeOrder({ id, status: "PROCESSING" });
+      });
+      clients.signed = node.client;
+      show();
+      await buyFromNotice();
+      widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER" });
+      widgetSays("TRANSAK_WIDGET_CLOSE");
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      expect(screen.queryByTitle("Transak checkout")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-1");
+      release();
+      await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
+      expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-1");
+    });
+
+    it("drops it when the node says the buyer never paid", async () => {
+      const node = transakNode((id) => nodeOrder({ id, status: "AWAITING_PAYMENT_FROM_USER" }));
+      clients.signed = node.client;
+      show();
+      await buyFromNotice();
+      widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER" });
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(readPendingManaOrder(ACCOUNT)).toBeNull());
+      await waitFor(() => expect(words()).toHaveTextContent("LAND purchases require MANA."));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("keeps nothing when the dialog closes before Transak names an order", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      show();
+      await buyFromNotice();
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      await advance(100);
+      expect(readPendingManaOrder(ACCOUNT)).toBeNull();
+      expect(node.reads("o-1")).toBe(0);
+      expect(words()).toHaveTextContent("LAND purchases require MANA.");
+    });
+  });
+
+  describe("when another wallet connects", () => {
+    const OTHER = "0x00000000000000000000000000000000000000b2";
+
+    it("closes View status's dialog, and the first wallet's order stays its own", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      const { switchTo } = show();
+      fireEvent.click(await screen.findByRole("button", { name: "View status" }));
+      await screen.findByRole("heading", { name: "Your MANA is on its way!" });
+      switchTo(OTHER);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await advance(100);
+      expect(readPendingManaOrder(OTHER)).toBeNull();
+      expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-1");
+      expect(words()).toHaveTextContent("LAND purchases require MANA.");
+      // Back on the first wallet: its notice, and no dialog reopened behind the switch.
+      switchTo(ACCOUNT);
+      await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("closes the dialog that follows the first wallet's purchase, and the order stays that wallet's", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      const { switchTo } = show();
+      await buyFromNotice();
+      widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-1", status: "PROCESSING" });
+      await screen.findByRole("heading", { name: "Your MANA is on its way!" });
+      switchTo(OTHER);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await advance(100);
+      expect(readPendingManaOrder(OTHER)).toBeNull();
+      expect(readPendingManaOrder(ACCOUNT)?.orderId).toBe("o-1");
+      switchTo(ACCOUNT);
+      await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
   });
 
@@ -157,7 +261,7 @@ describe("LandManaNotice", () => {
       expect(readPendingManaOrder(ACCOUNT)).toBeNull();
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["private", ACCOUNT, "account", "mana-balance", "polygon"] });
       const reads = node.reads("o-1");
-      await pause(50);
+      await advance(50);
       expect(node.reads("o-1")).toBe(reads);
       expect(screen.getAllByRole("dialog")).toHaveLength(1);
     });
@@ -208,7 +312,7 @@ describe("LandManaNotice", () => {
       switchTo("0x1111111111111111111111111111111111111111");
       expect(words()).toHaveTextContent("LAND purchases require MANA.");
       const reads = node.reads("o-1");
-      await pause(60);
+      await advance(60);
       expect(node.reads("o-1")).toBe(reads);
       switchTo(null);
       expect(words()).toHaveTextContent("LAND purchases require MANA.");
@@ -224,10 +328,25 @@ describe("LandManaNotice", () => {
       writePendingManaOrder(ACCOUNT, record({ startedAt: Date.now() - TRANSAK_FOLLOW_MS - 1 }));
       show();
       await waitFor(() => expect(readPendingManaOrder(ACCOUNT)).toBeNull());
-      await pause(50);
+      await advance(50);
       expect(node.reads("o-1")).toBe(0);
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(words()).toHaveTextContent("LAND purchases require MANA.");
+    });
+
+    it("keeps the backoff across a hidden tab: coming back reads no sooner than the retry was due", async () => {
+      const node = transakNode(() => ({ status: 503, body: { ok: false, error: { code: "unavailable" } } }));
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      // One failure: the next read is due two polls later, 2 s.
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      setVisibility("hidden");
+      setVisibility("visible");
+      await advance(1_000);
+      expect(node.reads("o-1")).toBe(1);
+      await advance(1_000);
+      expect(node.reads("o-1")).toBe(2);
     });
 
     it("reads nothing while the page is hidden", async () => {
@@ -237,7 +356,7 @@ describe("LandManaNotice", () => {
       setVisibility("hidden");
       show();
       await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
-      await pause(80);
+      await advance(80);
       expect(node.reads("o-1")).toBe(0);
       setVisibility("visible");
       await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
@@ -259,7 +378,7 @@ describe("LandManaNotice", () => {
       expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
       expect(node.reads("o-1")).toBe(1);
       expect(readPendingManaOrder(ACCOUNT)).toBeNull();
-      await pause(50);
+      await advance(50);
       expect(node.reads("o-1")).toBe(1);
     });
 
@@ -286,7 +405,7 @@ describe("LandManaNotice", () => {
       anotherTabWrites(pendingManaOrderKey(ACCOUNT), JSON.stringify({ v: 1, ...record({ orderId: "o-2", startedAt: Date.now() }) }));
       await waitFor(() => expect(node.reads("o-2")).toBeGreaterThan(1));
       const old = node.reads("o-1");
-      await pause(50);
+      await advance(50);
       expect(node.reads("o-1")).toBe(old);
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(words()).toHaveTextContent("Your MANA is on its way.");

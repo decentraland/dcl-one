@@ -86,6 +86,19 @@ function explorerFor(network: TransakNetwork, hash: string | null | undefined): 
   return explorerTxUrl(network === "ethereum" ? selectEthereumChain(environment) : selectSettlementChain(environment), hash);
 }
 
+/**
+ * An order the dialog went away from before following it, kept for the page's notice: one signed read decides, as when
+ * the widget closes on an order. Awaiting payment is no purchase, so the order is dropped; anything else, a read that
+ * failed included, keeps it, so a paid order is never dropped.
+ */
+async function dropIfUnpaid(account: string, orderId: string): Promise<void> {
+  try {
+    if (isTransakAwaitingPayment((await fetchTransakOrder(orderId, sitesShopClient())).status)) clearPendingManaOrder(account, orderId);
+  } catch {
+    // Unread: kept. The notice's own reads decide it.
+  }
+}
+
 /** The dialog's first state: the introduction, or the order it resumes. */
 function initialPhase(resume: BuyManaResume | undefined): Phase {
   if (!resume) return { kind: "intro", busy: false, error: null };
@@ -109,6 +122,7 @@ export default function BuyManaModal({
   resume,
   returnFocusRef,
   returnFocusFallbackRef,
+  returnFocusLanded,
   pollMs = ORDER_POLL_MS,
   followMs = TRANSAK_FOLLOW_MS,
 }: {
@@ -123,6 +137,11 @@ export default function BuyManaModal({
   returnFocusRef?: RefObject<HTMLElement | null>;
   /** Where focus goes when that control left the page while the dialog was open. */
   returnFocusFallbackRef?: RefObject<HTMLElement | null>;
+  /**
+   * Instead of `returnFocusFallbackRef`, one control per network: the fallback is the one for the network the MANA went
+   * to, as the dialog last knew it when it closed (its own reads included), or the network it opened on.
+   */
+  returnFocusLanded?: Partial<Record<TransakNetwork, RefObject<HTMLElement | null>>>;
   /** How often an order on its way is read again (tests shorten it). */
   pollMs?: number;
   /** How long one order is followed before the dialog stops checking (tests shorten it). */
@@ -234,14 +253,50 @@ export default function BuyManaModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `noPurchase` reads stable refs
   }, [widgetUrl, widgetNetwork]);
 
-  // An order on its way is read again until it ends, the node refuses to read it, or `followMs` passes. Then the
-  // dialog says it stopped checking: the MANA may still arrive. Each read keeps what it says (the amount, the network,
-  // the transaction). The follow keys on the order alone, so storing a read neither restarts it nor resets its cap.
-  const following = phase.kind === "status" && phase.outcome === "pending" && phase.order ? phase.order.id : null;
   const phaseRef = useRef(phase);
   useEffect(() => {
     phaseRef.current = phase;
   });
+
+  // The dialog goes away while Transak's widget knows an order: its X, its own close while that read runs, a wallet
+  // switch, the page left. The buyer may have paid, so the order is kept for the page's notice, under the wallet this
+  // dialog was for, and then read once (`dropIfUnpaid`). It is written before that read, so a paid order survives a
+  // page that unloads before the read answers. A followed order is kept already; an ended one has nothing to keep.
+  const accountRef = useRef(account);
+  useEffect(() => {
+    accountRef.current = account;
+  });
+  useEffect(
+    () => () => {
+      const order = orderRef.current;
+      const now = phaseRef.current;
+      if (!order || now.kind !== "widget") return;
+      const owner = accountRef.current;
+      writePendingManaOrder(owner, { orderId: order.id, network: now.network, startedAt: Date.now(), hint: null });
+      void dropIfUnpaid(owner, order.id);
+    },
+    [],
+  );
+
+  // Where focus falls back to, per network, resolved when the dialog closes. The ref object never changes, so the
+  // dialog's open and close effect, which depends on it, never runs again for it.
+  const landedRefs = useRef(returnFocusLanded);
+  const landedNow = useRef<TransakNetwork>(network);
+  useEffect(() => {
+    landedRefs.current = returnFocusLanded;
+    landedNow.current =
+      phase.kind === "status" ? deliveredNetwork(phase.read, phase.order, phase.network) : phase.kind === "widget" ? phase.network : network;
+  });
+  const [landedFallback] = useState<RefObject<HTMLElement | null>>(() => ({
+    get current() {
+      return landedRefs.current?.[landedNow.current]?.current ?? null;
+    },
+  }));
+
+  // An order on its way is read again until it ends, the node refuses to read it, or `followMs` passes. Then the
+  // dialog says it stopped checking: the MANA may still arrive. Each read keeps what it says (the amount, the network,
+  // the transaction). The follow keys on the order alone, so storing a read neither restarts it nor resets its cap.
+  const following = phase.kind === "status" && phase.outcome === "pending" && phase.order ? phase.order.id : null;
   // When `orderId`'s follow started: the first time it is asked, unless the order came resumed with its own.
   const startedAt = (orderId: string) => {
     if (startedRef.current?.orderId !== orderId) startedRef.current = { orderId, at: Date.now() };
@@ -312,6 +367,11 @@ export default function BuyManaModal({
     };
   }
   return (
-    <ShopBuyManaDialog step={step} onClose={onClose} returnFocusRef={returnFocusRef} returnFocusFallbackRef={returnFocusFallbackRef} />
+    <ShopBuyManaDialog
+      step={step}
+      onClose={onClose}
+      returnFocusRef={returnFocusRef}
+      returnFocusFallbackRef={returnFocusLanded ? landedFallback : returnFocusFallbackRef}
+    />
   );
 }

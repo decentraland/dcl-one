@@ -110,6 +110,38 @@ describe("followTransakOrder", () => {
     expect(refused.reads).toHaveLength(1);
   });
 
+  it("carries a backoff across a restart: the count goes on, and the first read waits for the retry", async () => {
+    const backoff = { failures: 0, retryAt: 0 };
+    const first = follow([new Error("offline")], { backoff });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(backoff).toEqual({ failures: 1, retryAt: Date.now() + 2_000 });
+    first.stop();
+    await vi.advanceTimersByTimeAsync(500);
+    // Restarted 0.5 s into a 2 s wait: it reads at the retry, and a second failure waits 4 polls, not 2.
+    const second = follow([new Error("offline"), order("PROCESSING")], { backoff });
+    await vi.advanceTimersByTimeAsync(1_499);
+    expect(second.reads).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(second.reads).toHaveLength(1);
+    expect(backoff.failures).toBe(2);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(second.reads).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(second.reads).toHaveLength(2);
+    // An answer clears it.
+    expect(backoff).toEqual({ failures: 0, retryAt: 0 });
+    second.stop();
+  });
+
+  it("still makes the first read of a restart whose retry falls past `until`", async () => {
+    const backoff = { failures: 3, retryAt: Date.now() + 5_000 };
+    const late = follow([order("PROCESSING")], { backoff, until: Date.now() + 1_000 });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(late.reads).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(late.events).toEqual(["read PROCESSING pending", "stop window"]);
+  });
+
   it("calls nothing after it is stopped, even for a read already on its way", async () => {
     let answer: (status: TransakOrderStatus) => void = () => undefined;
     const events: string[] = [];

@@ -21,7 +21,7 @@ vi.mock("../shop/mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
-import { nodeOrder, pause, transakNode, widgetSays } from "../shop/mana/buyManaTestkit";
+import { advance, fakeTimers, nodeOrder, transakNode, widgetSays } from "../shop/mana/buyManaTestkit";
 import { readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../shop/mana/pendingManaOrder";
 import { WalletsSettings } from "./WalletsSettings";
 
@@ -38,11 +38,15 @@ const PACE = { dialogPollMs: 400, noticePollMs: 10 };
 
 function show() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  const tree = (signer: string) => (
     <QueryClientProvider client={queryClient}>
-      <WalletsSettings identity={identity} pace={PACE} />
-    </QueryClientProvider>,
+      <WalletsSettings identity={{ ...identity, signer }} pace={PACE} />
+    </QueryClientProvider>
   );
+  const view = render(tree(SIGNER));
+  /** Another wallet signs in. */
+  const switchTo = (signer: string) => view.rerender(tree(signer));
+  return { switchTo };
 }
 
 const record = (over: Partial<PendingManaOrder> = {}): PendingManaOrder => ({
@@ -63,6 +67,7 @@ async function buyFromCard(name: string) {
 }
 
 beforeEach(() => {
+  fakeTimers();
   api.fetchManaBalance.mockResolvedValue("1000000000000000000");
 });
 afterEach(() => {
@@ -79,13 +84,13 @@ describe("WalletsSettings buying MANA by card", () => {
       await buyFromCard("Buy Polygon MANA");
       widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-1", status: "PROCESSING" });
       await waitFor(() => expect(node.reads("o-1")).toBe(1));
-      await pause(150);
+      await advance(150);
       expect(node.reads("o-1")).toBe(1);
       expect(screen.getAllByRole("dialog")).toHaveLength(1);
       expect(notice()).toBeNull();
       node.answer((id) => nodeOrder({ id, status: "COMPLETED", cryptoAmount: 40, network: "polygon" }));
       expect(await screen.findByRole("heading", { name: "You're all set!" })).toBeInTheDocument();
-      await pause(50);
+      await advance(50);
       expect(screen.getAllByRole("dialog")).toHaveLength(1);
       expect(notice()).toBeNull();
       // The order ended: both cards buy again, and focus goes back to the card that bought once the dialog closes.
@@ -108,6 +113,72 @@ describe("WalletsSettings buying MANA by card", () => {
       const [, first] = screen.getByRole("region", { name: "Wallets" }).children;
       expect(first).toBe(notice());
       await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(2));
+    });
+  });
+
+  describe("when a card's dialog goes away before following the order Transak created", () => {
+    it("keeps the order: the notice follows it, focus on View status, and no card offers Buy MANA", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      show();
+      await buyFromCard("Buy Ethereum MANA");
+      widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER" });
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(readPendingManaOrder(SIGNER)).toEqual({ orderId: "o-1", network: "ethereum", startedAt: expect.any(Number), hint: null });
+      await waitFor(() => expect(notice()).toHaveTextContent("Your MANA is on its way."));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "View status" })));
+      expect(screen.queryByRole("button", { name: /^Buy .* MANA$/ })).toBeNull();
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(2));
+    });
+
+    it("drops it when the node says the buyer never paid, focus back on the card's Buy MANA", async () => {
+      const node = transakNode((id) => nodeOrder({ id, status: "AWAITING_PAYMENT_FROM_USER" }));
+      clients.signed = node.client;
+      show();
+      await buyFromCard("Buy Ethereum MANA");
+      widgetSays("TRANSAK_ORDER_CREATED", { id: "o-1", status: "AWAITING_PAYMENT_FROM_USER" });
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(readPendingManaOrder(SIGNER)).toBeNull());
+      await waitFor(() => expect(notice()).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Buy Ethereum MANA" })));
+    });
+  });
+
+  describe("when another wallet signs in", () => {
+    const OTHER = "0x00000000000000000000000000000000000000b2";
+
+    it("closes the card's dialog that follows the first wallet's purchase, and the order stays that wallet's", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      const { switchTo } = show();
+      await buyFromCard("Buy Polygon MANA");
+      widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-1", status: "PROCESSING" });
+      await screen.findByRole("heading", { name: "Your MANA is on its way!" });
+      switchTo(OTHER);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await advance(100);
+      expect(readPendingManaOrder(OTHER)).toBeNull();
+      expect(readPendingManaOrder(SIGNER)?.orderId).toBe("o-1");
+      switchTo(SIGNER);
+      await waitFor(() => expect(notice()).toHaveTextContent("Your MANA is on its way."));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("closes View status's dialog, and the first wallet's order stays its own", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      writePendingManaOrder(SIGNER, record());
+      const { switchTo } = show();
+      fireEvent.click(await screen.findByRole("button", { name: "View status" }));
+      await screen.findByRole("heading", { name: "Your MANA is on its way!" });
+      switchTo(OTHER);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await advance(100);
+      expect(readPendingManaOrder(OTHER)).toBeNull();
+      expect(readPendingManaOrder(SIGNER)?.orderId).toBe("o-1");
+      switchTo(SIGNER);
+      await waitFor(() => expect(notice()).toHaveTextContent("Your MANA is on its way."));
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
   });
 
@@ -136,7 +207,8 @@ describe("WalletsSettings buying MANA by card", () => {
       await waitFor(() => expect(notice()).toBeNull());
       expect(readPendingManaOrder(SIGNER)).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Close" }));
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Buy Ethereum MANA" }));
+      // Transak opened on Ethereum; the dialog's own read says Polygon.
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Buy Polygon MANA" }));
     });
 
     it("opens the dialog on the order's end when the notice sees it, then returns focus to where the MANA went", async () => {

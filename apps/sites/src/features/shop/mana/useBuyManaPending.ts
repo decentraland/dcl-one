@@ -2,7 +2,7 @@
 // on an order that may still deliver, the page's notice says the MANA is on its way, offers View status, and goes on
 // following the order. When the order ends, the dialog opens on that end (B5 when the MANA arrived).
 
-import { useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 
 import { TRANSAK_FOLLOW_MS } from "@shop/checkout/lib/transak";
@@ -10,7 +10,7 @@ import { TRANSAK_FOLLOW_MS } from "@shop/checkout/lib/transak";
 import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 
 import type { BuyManaResume } from "./BuyManaModal";
-import { followTransakOrder, mergeRead } from "./followTransakOrder";
+import { followTransakOrder, mergeRead, type FollowBackoff } from "./followTransakOrder";
 import {
   clearPendingManaOrder,
   isPendingManaOrderLive,
@@ -70,7 +70,10 @@ export function useBuyManaPending(
   const record = usePendingManaOrder(account);
   const dialogOpen = useBuyManaDialogOpen();
   const visible = useDocumentVisible();
-  const [dialog, setDialog] = useState<BuyManaResume | null>(null);
+  // The dialog belongs to the wallet it was opened for: another wallet drops it, so no wallet follows another's order.
+  const [held, setHeld] = useState<{ account: string; dialog: BuyManaResume } | null>(null);
+  if (held && held.account !== account) setHeld(null);
+  const dialog = held && held.account === account ? held.dialog : null;
 
   // Whether each order was still in its window when this notice first saw it. A record written by a dialog on this
   // page always is; one found on load past its window is dropped without a word.
@@ -89,10 +92,14 @@ export function useBuyManaPending(
   if (live && !dialogOpen && started !== live.orderId) setStarted(live.orderId);
   const pending = live && started === live.orderId ? live : null;
 
+  // The order's backoff outlives each stop (a hidden tab, an open dialog), so coming back never reads before its retry.
+  const backoff = useRef<{ orderId: string; state: FollowBackoff } | null>(null);
   useEffect(() => {
     if (!account || !pending || dialogOpen || !visible) return;
     const order = pending;
+    if (backoff.current?.orderId !== order.orderId) backoff.current = { orderId: order.orderId, state: { failures: 0, retryAt: 0 } };
     return followTransakOrder({
+      backoff: backoff.current.state,
       orderId: order.orderId,
       until: order.startedAt + followMs,
       pollMs,
@@ -102,11 +109,11 @@ export function useBuyManaPending(
         clearPendingManaOrder(account, order.orderId);
         const known = mergeRead({}, read);
         if (outcome === "completed" && queryClient) invalidateAfterManaDelivered(queryClient, account, known.network ?? order.network);
-        setDialog({ ...order, end: { outcome, read: known, reason: read.errorMessage ?? null } });
+        setHeld({ account, dialog: { ...order, end: { outcome, read: known, reason: read.errorMessage ?? null } } });
       },
       onStop: () => {
         clearPendingManaOrder(account, order.orderId);
-        setDialog({ ...order, end: { outcome: "untracked", read: {}, reason: null } });
+        setHeld({ account, dialog: { ...order, end: { outcome: "untracked", read: {}, reason: null } } });
       },
     });
   }, [account, pending, dialogOpen, visible, pollMs, followMs, queryClient]);
@@ -133,8 +140,8 @@ export function useBuyManaPending(
     pending,
     dialog,
     viewStatus: () => {
-      if (pending) setDialog({ ...pending });
+      if (account && pending) setHeld({ account, dialog: { ...pending } });
     },
-    closeDialog: () => setDialog(null),
+    closeDialog: () => setHeld(null),
   };
 }

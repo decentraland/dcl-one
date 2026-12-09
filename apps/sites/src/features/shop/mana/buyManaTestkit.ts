@@ -2,6 +2,7 @@
 // the widget's messages, and the page's visibility.
 
 import { act, screen } from "@testing-library/react";
+import { vi } from "vitest";
 
 import { createShopClient } from "@shop/api/shop";
 
@@ -17,9 +18,9 @@ export const nodeOrder = (order: { id: string } & Record<string, unknown>): Answ
 
 /**
  * A Shop client answering the widget URL, and each order read with what `answer` says for that order now (status 0:
- * the request never reached the node). Records every path it was sent.
+ * the request never reached the node; a promise: the answer arrives when it settles). Records every path it was sent.
  */
-export function transakNode(answer: (orderId: string) => Answer = (id) => nodeOrder({ id, status: "PROCESSING" })) {
+export function transakNode(answer: (orderId: string) => Answer | Promise<Answer> = (id) => nodeOrder({ id, status: "PROCESSING" })) {
   const sent: string[] = [];
   const state = { answer };
   const client = createShopClient({
@@ -32,7 +33,7 @@ export function transakNode(answer: (orderId: string) => Answer = (id) => nodeOr
       if (path === "/shop-api/v1/transak/widget-url") return { status: 200, body: JSON.stringify({ ok: true, data: WIDGET }) };
       const id = /^\/shop-api\/v1\/transak\/orders\/(.+)$/.exec(path)?.[1];
       if (!id) throw new Error(`Unexpected request: ${path}`);
-      const reply = state.answer(decodeURIComponent(id));
+      const reply = await state.answer(decodeURIComponent(id));
       if (reply.status === 0) throw new TypeError("Failed to fetch");
       return { status: reply.status, body: JSON.stringify(reply.body) };
     },
@@ -44,7 +45,7 @@ export function transakNode(answer: (orderId: string) => Answer = (id) => nodeOr
     /** How many times Transak's checkout was asked for. */
     widgets: () => sent.filter((path) => path === "/shop-api/v1/transak/widget-url").length,
     /** From now on, order reads answer this. */
-    answer: (next: (orderId: string) => Answer) => {
+    answer: (next: (orderId: string) => Answer | Promise<Answer>) => {
       state.answer = next;
     },
   };
@@ -77,5 +78,16 @@ export function anotherTabWrites(key: string, newValue: string | null) {
   });
 }
 
-/** Waits `ms` of real time. */
-export const pause = (ms: number) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+/**
+ * Fakes the timers the follow schedules its reads with, on top of the faked `Date` the shop's setup installs. Time still
+ * passes (`shouldAdvanceTime`), so Testing Library's waits run as usual; `advance` jumps ahead at once.
+ */
+export function fakeTimers() {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+}
+
+/**
+ * Moves the faked clock `ms` ahead, running every timer due by then and the reads they start. After it, a read that was
+ * scheduled within `ms` has gone out: so "nothing else was read" means nothing was scheduled, not that the runner was slow.
+ */
+export const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));

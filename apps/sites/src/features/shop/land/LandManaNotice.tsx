@@ -24,7 +24,9 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
   const navigate = useNavigate();
   const { account } = useShopWallet();
   const byCard = useBuyManaByCard();
-  const [buying, setBuying] = useState(false);
+  // The wallet the buying dialog was opened for: another wallet closes it.
+  const [buying, setBuying] = useState<string | null>(null);
+  if (buying && buying !== account) setBuying(null);
   const { pending, dialog, viewStatus, closeDialog } = useBuyManaPending(account ?? null, { pollMs: pace.noticePollMs, followMs: pace.followMs });
   const action = useRef<HTMLButtonElement>(null);
   const toWallets = () => navigate(BUY_MANA_HREF);
@@ -33,7 +35,7 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
   if (dialog && account) {
     modal = (
       <BuyManaModal
-        key={`${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
+        key={`${account}:${dialog.orderId}:${dialog.end?.outcome ?? "follow"}`}
         account={account}
         network={dialog.network}
         resume={dialog}
@@ -44,16 +46,16 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
         onViewBalance={toWallets}
       />
     );
-  } else if (buying && account) {
+  } else if (buying && buying === account) {
     modal = (
       <BuyManaModal
-        key="buy"
+        key={`${account}:buy`}
         account={account}
         network="ethereum"
         pollMs={pace.dialogPollMs}
         followMs={pace.followMs}
         returnFocusRef={action}
-        onClose={() => setBuying(false)}
+        onClose={() => setBuying(null)}
         onViewBalance={toWallets}
       />
     );
@@ -73,7 +75,7 @@ export default function LandManaNotice({ className, pace = {} }: { className?: s
           variant="secondary"
           className={manaNoticeActionClass}
           startIcon={pending ? undefined : <GeneralMana size={20} aria-hidden="true" />}
-          onClick={pending ? viewStatus : () => (account && byCard === "on" ? setBuying(true) : toWallets())}
+          onClick={pending ? viewStatus : () => (account && byCard === "on" ? setBuying(account) : toWallets())}
         >
           {pending ? "View status" : "Buy MANA"}
         </Button>

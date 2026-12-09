@@ -34,6 +34,13 @@ export function followOutcome(status: string | null | undefined, hint: TransakFo
   return outcome === "pending" && hint && isTransakAwaitingPayment(status) ? hint : outcome;
 }
 
+/**
+ * One order's failed reads in a row, and when the backoff lets the next read go out. A caller that stops and starts
+ * the same order's follow (the notice, while the tab is hidden) keeps it, so a restart neither forgets the failures nor
+ * reads before their retry.
+ */
+export type FollowBackoff = { failures: number; retryAt: number };
+
 export type FollowTransakOrderOptions = {
   orderId: string;
   /** When the follow gives up (epoch ms). The first read is made even past it; no read is scheduled past it. */
@@ -48,12 +55,14 @@ export type FollowTransakOrderOptions = {
   onStop: (why: "refused" | "window") => void;
   /** The signed order read (tests replace it). */
   read?: (orderId: string) => Promise<TransakOrderStatus>;
+  /** Carried across restarts of this order's follow; a fresh one when omitted. */
+  backoff?: FollowBackoff;
 };
 
 /**
  * Reads the order now, then again every `pollMs` until it ends, the node refuses to read it, or `until` passes. A read
- * that fails is tried again after a backoff (`transakOrderReadRetry`). Returns the function that stops it; after a stop
- * no callback runs.
+ * that fails is tried again after a backoff (`transakOrderReadRetry`); a restart within a `backoff` it carries reads
+ * first at that backoff's retry, not now. Returns the function that stops it; after a stop no callback runs.
  */
 export function followTransakOrder({
   orderId,
@@ -63,28 +72,30 @@ export function followTransakOrder({
   onRead,
   onStop,
   read = (id) => fetchTransakOrder(id, sitesShopClient()),
+  backoff = { failures: 0, retryAt: 0 },
 }: FollowTransakOrderOptions): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let failures = 0;
   const next = async () => {
     let delay = pollMs;
     try {
       const order = await read(orderId);
       if (stopped) return;
-      failures = 0;
+      backoff.failures = 0;
+      backoff.retryAt = 0;
       const outcome = followOutcome(order.status, hint());
       onRead(order, outcome);
       if (outcome !== "pending") return;
     } catch (error) {
       if (stopped) return;
-      failures += 1;
-      const retry = transakOrderReadRetry(isShopApiError(error) ? error.status : null, failures, pollMs);
+      backoff.failures += 1;
+      const retry = transakOrderReadRetry(isShopApiError(error) ? error.status : null, backoff.failures, pollMs);
       if (retry.kind === "stop") {
         onStop("refused");
         return;
       }
       delay = retry.delayMs;
+      backoff.retryAt = Date.now() + delay;
     }
     if (stopped) return;
     if (Date.now() + delay > until) {
@@ -93,7 +104,9 @@ export function followTransakOrder({
     }
     timer = setTimeout(() => void next(), delay);
   };
-  void next();
+  const wait = backoff.retryAt - Date.now();
+  if (wait > 0) timer = setTimeout(() => void next(), wait);
+  else void next();
   return () => {
     stopped = true;
     clearTimeout(timer);
