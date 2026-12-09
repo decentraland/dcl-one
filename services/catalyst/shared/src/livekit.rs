@@ -950,10 +950,9 @@ impl<'a> RoomServiceClient<'a> {
         )
     }
 
-    /// The room's identities, or an error unless LiveKit answered a complete roster. A room
-    /// that does not exist is empty: the store answers `200 {"participants": []}`, the room
-    /// node (psrpc) twirp `not_found` "requested room does not exist". Every other non-2xx,
-    /// any other 404 included, is an error.
+    /// The room's identities, or an error unless LiveKit answered a complete roster. A room no
+    /// node hosts answers 503 after the psrpc timeout ([`Self::listed_identities`] skips it); a
+    /// closing room's `not_found` "requested room does not exist" is empty.
     pub async fn strict_identities(&self, room: &str) -> Result<Vec<String>, RoomServiceError> {
         within_admin_deadline(async {
             let token = room_admin_token(&self.api_key, &self.api_secret, room)?;
@@ -1221,6 +1220,58 @@ impl<'a> RoomServiceClient<'a> {
                 Vec::new()
             }
         }
+    }
+
+    /// Whether `ListRooms` names the room; LiveKit lists every occupied room.
+    async fn room_listed(&self, room: &str) -> Result<bool, RoomServiceError> {
+        Ok(self.get_room_info(room).await?.is_some())
+    }
+
+    /// `read` for a listed room, `absent` without a call for an unlisted one; failures stay errors.
+    async fn when_listed<T, F>(&self, room: &str, absent: T, read: F) -> Result<T, RoomServiceError>
+    where
+        F: Future<Output = Result<T, RoomServiceError>>,
+    {
+        within_admin_deadline(async {
+            if !self.room_listed(room).await? {
+                return Ok(absent);
+            }
+            let answer = read.await;
+            if let Err(RoomServiceError::Status(503)) = &answer {
+                // A leftover room: listed, but no node answers for it.
+                tracing::warn!(
+                    room,
+                    "LiveKit lists the room but no node answered its participant read"
+                );
+            }
+            answer
+        })
+        .await
+    }
+
+    /// [`Self::strict_identities`] that answers an unlisted room empty without reading it.
+    pub async fn listed_identities(&self, room: &str) -> Result<Vec<String>, RoomServiceError> {
+        self.when_listed(room, Vec::new(), self.strict_identities(room))
+            .await
+    }
+
+    /// [`Self::get_participant`] that answers `None` for an unlisted room without reading it.
+    pub async fn listed_participant(
+        &self,
+        room: &str,
+        identity: &str,
+    ) -> Result<Option<ParticipantInfo>, RoomServiceError> {
+        self.when_listed(room, None, self.get_participant(room, identity))
+            .await
+    }
+
+    /// [`Self::list_participants`] that answers an unlisted room empty without reading it.
+    pub async fn listed_participants(
+        &self,
+        room: &str,
+    ) -> Result<Vec<ParticipantInfo>, RoomServiceError> {
+        self.when_listed(room, Vec::new(), self.list_participants(room))
+            .await
     }
 
     pub async fn update_participant(
@@ -2408,6 +2459,176 @@ mod tests {
                 .list_participants("r")
                 .await,
             Err(RoomServiceError::Status(500))
+        ));
+    }
+
+    /// LiveKit with psrpc participant reads: an unhosted room's reads answer 503.
+    struct ListingLivekit {
+        host: String,
+        calls: std::sync::Arc<parking_lot::Mutex<Vec<String>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    const NO_RESPONSE: &str = r#"{"code":"unavailable","msg":"no response from servers"}"#;
+
+    impl ListingLivekit {
+        /// `listed` (`None`: `ListRooms` fails); `hosted` rooms hold `0xabc`.
+        async fn start(listed: Option<&[&str]>, hosted: &[&str]) -> Self {
+            use axum::{Json, Router, http::StatusCode, routing::post};
+            let calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let listed: Option<Vec<String>> =
+                listed.map(|rooms| rooms.iter().map(|r| r.to_string()).collect());
+            let hosted: Vec<String> = hosted.iter().map(|r| r.to_string()).collect();
+            let (seen, rooms) = (calls.clone(), listed.clone());
+            let mut app = Router::new().route(
+                "/twirp/livekit.RoomService/ListRooms",
+                post(move |Json(body): Json<serde_json::Value>| {
+                    seen.lock().push("ListRooms".to_owned());
+                    let answer = rooms.clone().map(|rooms| {
+                        let names = body["names"].as_array().cloned().unwrap_or_default();
+                        let listed: Vec<_> = rooms
+                            .iter()
+                            .filter(|r| names.is_empty() || names.iter().any(|n| n == *r))
+                            .map(|r| serde_json::json!({"name": r, "sid": format!("RM_{r}")}))
+                            .collect();
+                        serde_json::json!({ "rooms": listed })
+                    });
+                    async move {
+                        match answer {
+                            Some(body) => (StatusCode::OK, Json(body)),
+                            None => (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(serde_json::json!({"code":"internal"})),
+                            ),
+                        }
+                    }
+                }),
+            );
+            for method in ["ListParticipants", "GetParticipant"] {
+                let (seen, hosted) = (calls.clone(), hosted.clone());
+                app = app.route(
+                    &format!("/twirp/livekit.RoomService/{method}"),
+                    post(move |Json(body): Json<serde_json::Value>| {
+                        seen.lock().push(method.to_owned());
+                        let hosted = hosted.iter().any(|r| body["room"] == r.as_str());
+                        async move {
+                            let participant =
+                                serde_json::json!({"identity": "0xabc", "sid": "PA_1"});
+                            match (hosted, method) {
+                                (false, _) => (
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    serde_json::from_str::<serde_json::Value>(NO_RESPONSE)
+                                        .map(Json)
+                                        .unwrap(),
+                                ),
+                                (true, "GetParticipant") => (StatusCode::OK, Json(participant)),
+                                (true, _) => (
+                                    StatusCode::OK,
+                                    Json(serde_json::json!({ "participants": [participant] })),
+                                ),
+                            }
+                        }
+                    }),
+                );
+            }
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let host = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self {
+                host,
+                calls,
+                server,
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().clone()
+        }
+    }
+
+    impl Drop for ListingLivekit {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn listed_reads_answer_an_unlisted_room_empty_without_reading_it() {
+        let http = reqwest::Client::new();
+        let livekit = ListingLivekit::start(Some(&["other"]), &["other"]).await;
+        let client = RoomServiceClient::new(&http, &livekit.host, "devkey", "devsecret");
+        assert!(client.listed_identities("r").await.unwrap().is_empty());
+        assert!(
+            client
+                .listed_participant("r", "0xabc")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(client.listed_participants("r").await.unwrap().is_empty());
+        assert_eq!(livekit.calls(), vec!["ListRooms"; 3]);
+    }
+
+    #[tokio::test]
+    async fn listed_reads_read_a_listed_room() {
+        let http = reqwest::Client::new();
+        let livekit = ListingLivekit::start(Some(&["r", "other"]), &["r"]).await;
+        let client = RoomServiceClient::new(&http, &livekit.host, "devkey", "devsecret");
+        assert_eq!(client.listed_identities("r").await.unwrap(), vec!["0xabc"]);
+        assert_eq!(
+            client
+                .listed_participant("r", "0xabc")
+                .await
+                .unwrap()
+                .map(|p| p.identity),
+            Some("0xabc".to_owned())
+        );
+        assert_eq!(
+            client
+                .listed_participants("r")
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| p.identity)
+                .collect::<Vec<_>>(),
+            vec!["0xabc"]
+        );
+        assert_eq!(
+            livekit.calls(),
+            vec![
+                "ListRooms",
+                "ListParticipants",
+                "ListRooms",
+                "GetParticipant",
+                "ListRooms",
+                "ListParticipants"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn listed_reads_keep_a_failed_listing_and_a_leftover_room_as_errors() {
+        let http = reqwest::Client::new();
+        let down = ListingLivekit::start(None, &[]).await;
+        let client = RoomServiceClient::new(&http, &down.host, "devkey", "devsecret");
+        assert!(client.listed_identities("r").await.is_err());
+        assert!(client.listed_participant("r", "0xabc").await.is_err());
+        assert!(client.listed_participants("r").await.is_err());
+        assert_eq!(down.calls(), vec!["ListRooms"; 3]);
+        // Listed, but no node hosts it.
+        let leftover = ListingLivekit::start(Some(&["r"]), &[]).await;
+        let client = RoomServiceClient::new(&http, &leftover.host, "devkey", "devsecret");
+        assert!(matches!(
+            client.listed_identities("r").await,
+            Err(RoomServiceError::Status(503))
+        ));
+        assert!(matches!(
+            client.listed_participant("r", "0xabc").await,
+            Err(RoomServiceError::Status(503))
+        ));
+        assert!(matches!(
+            client.listed_participants("r").await,
+            Err(RoomServiceError::Status(503))
         ));
     }
 
