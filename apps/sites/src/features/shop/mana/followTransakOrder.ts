@@ -5,7 +5,7 @@
 import type { ShopBuyManaOutcome } from "@dcl/one-ui";
 import { isShopApiError } from "@shop/api/client";
 import { fetchTransakOrder, type TransakOrderStatus } from "@shop/checkout/lib/api";
-import { isTransakAwaitingPayment, transakOrderReadRetry, transakOutcome } from "@shop/checkout/lib/transak";
+import { isTransakAwaitingPayment, transakOrderReadRetry, transakOutcome, type TransakNetwork } from "@shop/checkout/lib/transak";
 
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
 
@@ -21,6 +21,16 @@ export type FollowOutcome = ShopBuyManaOutcome | "none";
 
 /** What the node's signed order reads have said so far: a dialog shows only this. */
 export type TransakOrderRead = Pick<TransakOrderStatus, "cryptoAmount" | "network" | "transactionHash">;
+
+/**
+ * Where the MANA lands: the node's order read once it says it, else what the widget said (the buyer may switch networks
+ * inside Transak), else the network Transak was opened on. It picks the dialog's mark and explorer, the balances
+ * refreshed and where focus goes after an end, so every surface reads it here.
+ */
+export function manaLandedOn(read: TransakOrderRead, opened: TransakNetwork, widgetSaid?: string | null): TransakNetwork {
+  if (read.network) return read.network;
+  return widgetSaid === "ethereum" || widgetSaid === "polygon" ? widgetSaid : opened;
+}
 
 /** A later read's known fields over the earlier ones; a field it omits is kept. */
 export function mergeRead(known: TransakOrderRead, next: TransakOrderStatus): TransakOrderRead {
@@ -44,11 +54,12 @@ export function followOutcome(status: string | null | undefined, hint: TransakFo
 }
 
 /**
- * One order's failed reads in a row, and when the backoff lets the next read go out. A caller that stops and starts
- * the same order's follow (the notice, while the tab is hidden) keeps it, so a restart neither forgets the failures nor
- * reads before their retry.
+ * One order's failed reads in a row, when the backoff lets the next read go out, and when the last read came back. A
+ * caller that stops and starts the same order's follow (the notice: a hidden tab, View status, another tab rewriting the
+ * record) keeps it, so a restart neither forgets the failures nor reads before their retry or a poll after the last
+ * read. Switching tabs back and forth then costs no extra reads.
  */
-export type FollowBackoff = { failures: number; retryAt: number };
+export type FollowBackoff = { failures: number; retryAt: number; lastReadAt: number };
 
 export type FollowTransakOrderOptions = {
   orderId: string;
@@ -66,12 +77,29 @@ export type FollowTransakOrderOptions = {
   read?: (orderId: string) => Promise<TransakOrderStatus>;
   /** Carried across restarts of this order's follow; a fresh one when omitted. */
   backoff?: FollowBackoff;
+  /**
+   * Whether this follower may read now (`claimManaFollow`: one follower per browser). While it may not, nothing is read
+   * and it looks again each poll, past `until` too: the follower that reads ends the order and removes its record, which
+   * stops this follow, or its lease lapses (its tab is gone) and this one reads in its place.
+   */
+  mayRead?: () => boolean;
+  /**
+   * Renews this follower's lease for `holdMs` as it schedules its next read, so a slow read or a long backoff never
+   * outlasts it while the follower still follows.
+   */
+  keep?: (holdMs: number) => void;
+  /**
+   * Whether this follower may act on an end it read: whether it still holds the lease. If not, its lease lapsed while it
+   * read and the follower that took it acts on the end; this one goes back to asking `mayRead` each poll.
+   */
+  holds?: () => boolean;
 };
 
 /**
  * Reads the order now, then again every `pollMs` until it ends, the node refuses to read it, or `until` passes. A read
- * that fails is tried again after a backoff (`transakOrderReadRetry`); a restart within a `backoff` it carries reads
- * first at that backoff's retry, not now. Returns the function that stops it; after a stop no callback runs.
+ * that fails is tried again after a backoff (`transakOrderReadRetry`); a restart with a `backoff` it carries reads first
+ * at that backoff's retry or a poll after its last read, whichever is later, not now. Returns the function that stops
+ * it; after a stop no callback runs.
  */
 export function followTransakOrder({
   orderId,
@@ -81,25 +109,36 @@ export function followTransakOrder({
   onRead,
   onStop,
   read = (id) => fetchTransakOrder(id, sitesShopClient()),
-  backoff = { failures: 0, retryAt: 0 },
+  backoff = { failures: 0, retryAt: 0, lastReadAt: 0 },
+  mayRead = () => true,
+  keep = () => {},
+  holds = () => true,
 }: FollowTransakOrderOptions): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const yieldFor = (ms: number) => {
+    timer = setTimeout(() => void next(), ms);
+  };
   const next = async () => {
+    if (!mayRead()) return yieldFor(pollMs);
     let delay = pollMs;
     try {
       const order = await read(orderId);
       if (stopped) return;
+      backoff.lastReadAt = Date.now();
       backoff.failures = 0;
       backoff.retryAt = 0;
       const outcome = followOutcome(order.status, hint());
+      if (outcome !== "pending" && !holds()) return yieldFor(pollMs);
       onRead(order, outcome);
       if (outcome !== "pending") return;
     } catch (error) {
       if (stopped) return;
+      backoff.lastReadAt = Date.now();
       backoff.failures += 1;
       const retry = transakOrderReadRetry(isShopApiError(error) ? error.status : null, backoff.failures, pollMs);
       if (retry.kind === "stop") {
+        if (!holds()) return yieldFor(pollMs);
         onStop("refused");
         return;
       }
@@ -111,9 +150,10 @@ export function followTransakOrder({
       onStop("window");
       return;
     }
+    keep(delay + pollMs);
     timer = setTimeout(() => void next(), delay);
   };
-  const wait = backoff.retryAt - Date.now();
+  const wait = Math.max(backoff.retryAt, backoff.lastReadAt + pollMs) - Date.now();
   if (wait > 0) timer = setTimeout(() => void next(), wait);
   else void next();
   return () => {

@@ -14257,7 +14257,7 @@
     },
     {
       "path": "library/shop/checkout/lib/transak.ts",
-      "sha256": "fb35b8213866b3f4e636a0fe3acf5e00e532b798515842fa3a598e0f64370fb1"
+      "sha256": "96a2dd6b205baf7a6710f18219e8c04e6a18daba138afdf6a379e49adfbbaa7f"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -18573,7 +18573,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopManaNotice.tsx",
-      "sha256": "39d9ffbb57eeb1346b10cda0867ab078a37917f1622a01f4366c912aedcdc8a8"
+      "sha256": "ebfde78cee5573860c0b18ab2e75855765c61e773f34743e213977637a7095ae"
     },
     {
       "path": "library/ui/apps/shop/ShopMyItemsView.module.css",
@@ -18985,7 +18985,7 @@
     },
     {
       "path": "library/ui/apps/sites/account/WalletsPanel.tsx",
-      "sha256": "332c81c67fa07a0414bbf9f6d18974ddf2c06d77441e416c6423907863982f54"
+      "sha256": "8a0faff23b19c2b01b2ec3f766f8b3a6834f74839cee8fa377c7d240528eb001"
     },
     {
       "path": "library/ui/apps/sites/assets/avatar_face.webp",
