@@ -571,12 +571,9 @@ impl ProfileCache {
     }
 
     /// Counts a write of the `data` held for `address` and stamps its entry with the count.
-    /// [`Self::revision`] tells a reader of faces that something was recorded; the stamp tells
-    /// `request_missing_profiles` which entry it was. The count also moves without a stamp (a
-    /// compact row, the wait for a face image), so a stamp is never one that its entry had
-    /// before. The start of a read-back ([`ProfileEntry::refetch_deployed`]) is not a write: it
-    /// lowers only the version that the cache ranks by, and a foreign player takes no profile
-    /// with a version below its own.
+    /// The count only grows, so a stamp never repeats one that its entry held before.
+    /// [`ProfileEntry::refetch_deployed`] changes `data` without a stamp: it lowers only the
+    /// version the cache ranks by, and a foreign player takes no profile older than its own.
     fn data_written(&mut self, address: Address) {
         self.revision = self.revision.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(&address) {
@@ -3737,10 +3734,11 @@ mod tests {
         assert_eq!(cache.entries[&whole].face_url(), Some(""));
     }
 
-    /// `request_missing_profiles` compares a foreign player's profile only when the stamp of
-    /// its entry is another than the one it compared last.
+    /// Each write of `data` gives its own entry another stamp and leaves the other entries'
+    /// stamps; an answer the cache does not record, and a counted event that writes no `data`,
+    /// stamps nothing.
     #[test]
-    fn each_write_of_profile_data_stamps_its_entry_with_the_revision() {
+    fn each_write_of_profile_data_restamps_only_its_entry() {
         let (own, peer, fetched, listed) = (
             Address::repeat_byte(0xa1),
             Address::repeat_byte(0xb2),
@@ -3752,40 +3750,53 @@ mod tests {
         let stamps = |cache: &ProfileCache| {
             [own, peer, fetched, listed].map(|address| cache.entries[&address].revision)
         };
+        // only the entry at `written`, if any, has another stamp than in `held`
+        let restamped = |cache: &ProfileCache, held: &mut [u64; 4], written: Option<usize>| {
+            let current = stamps(cache);
+            for (index, (stamp, before)) in current.iter().zip(held.iter()).enumerate() {
+                assert_eq!(stamp != before, Some(index) == written, "entry {index}");
+            }
+            *held = current;
+        };
 
         // an entry without data has no stamp
+        cache.touch(own, ProfileTier::Full);
+        cache.touch(peer, ProfileTier::Full);
         cache.touch(fetched, ProfileTier::Full);
         cache.touch(listed, ProfileTier::Compact);
-        assert_eq!(cache.entries[&fetched].revision, 0);
+        let mut held = stamps(&cache);
+        assert_eq!(held, [0; 4]);
 
-        // each of the three writers of `data` stamps the entry that it wrote, and no other
+        // each of the three writers of `data` restamps the entry that it wrote, and no other
         cache.update(profile_of(own, 1, "own"));
+        restamped(&cache, &mut held, Some(0));
         assert!(cache.update_from_peer(peer, profile_of(peer, 4, "peer")));
+        restamped(&cache, &mut held, Some(1));
         assert!(cache.land(fetched, Ok(Some(profile_of(fetched, 2, "fetched"))), now));
-        assert_eq!(cache.revision, 3);
-        assert_eq!(stamps(&cache), [1, 2, 3, 0]);
+        restamped(&cache, &mut held, Some(2));
 
         // an answer that is not recorded leaves the stamp
         assert!(cache.update_from_peer(peer, profile_of(peer, 3, "stale")));
         assert!(cache.land(fetched, Ok(Some(profile_of(fetched, 1, "lagging"))), now));
         assert!(cache.land(fetched, Ok(None), now));
-        assert_eq!(stamps(&cache), [1, 2, 3, 0]);
+        restamped(&cache, &mut held, None);
 
         // a compact row and the wait for a face image are counted, and stamp no entry
-        assert!(cache.land_compact(listed, Some(compact("row")), now));
         cache.update(with_face_url(own, 2, "face"));
+        restamped(&cache, &mut held, Some(0));
+        let counted = cache.revision;
+        assert!(cache.land_compact(listed, Some(compact("row")), now));
         assert!(cache.face_failed(own, now));
         cache.sweep(now + FACE_RETRY_WAIT, Some(own));
-        assert_eq!(cache.revision, 7);
-        assert_eq!(stamps(&cache), [5, 2, 3, 0]);
+        assert!(cache.revision != counted);
+        restamped(&cache, &mut held, None);
 
-        // the start of a read-back is no write; its answer is one, with the count of that time
+        // the start of a read-back is no write; its answer is one
         cache.entries.get_mut(&own).unwrap().refetch_deployed(2);
         cache.update(with_face_url(own, 2, "face"));
-        assert_eq!(stamps(&cache), [5, 2, 3, 0]);
+        restamped(&cache, &mut held, None);
         assert!(cache.land(own, Ok(Some(with_face_url(own, 2, "face"))), now));
-        assert_eq!(cache.revision, 8);
-        assert_eq!(stamps(&cache), [8, 2, 3, 0]);
+        restamped(&cache, &mut held, Some(0));
     }
 
     /// A peer's response writes a foreign player's profile without passing through
