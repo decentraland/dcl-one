@@ -3,7 +3,7 @@ import styles from './ToggleIconTextButton.module.css'
 
 export type ToggleIconTextButtonProps = Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
-  'aria-pressed' | 'children' | 'dangerouslySetInnerHTML' | 'type'
+  'aria-disabled' | 'aria-pressed' | 'children' | 'dangerouslySetInnerHTML' | 'type'
 > & {
   /** The visible text and accessible name. */
   label: string
