@@ -27,9 +27,11 @@
 //! | | f32 × 4n | linear RGBA per vertex, when flagged |
 //! | | f32 × 2n | texture coordinates, when flagged |
 //!
-//! then each part: u32 index count, u8 flags (1 double-sided), u8 0, u16 texture path length,
-//! f32 roughness, the path's UTF-8 bytes padded to 4, and u32 indices. A texture path is a
-//! file of the scene, drawn repeating.
+//! then each part: u32 index count, u8 flags (1 double-sided, 2 colour), u8 0, u16 texture path
+//! length, f32 roughness, when flagged f32 × 4 linear RGBA multiplied with the mesh's, the path's
+//! UTF-8 bytes padded to 4, and u32 indices. A texture path is a file of the scene, drawn
+//! repeating. A part's colour is its material's, as a glTF material's base colour factor: a
+//! baked model and the live mesh drawn before it then look the same.
 //!
 //! `patch` payload: u8 version, u8 op 2, u8 attributes (1 positions, 2 normals, 4 colours,
 //! 8 uvs), u8 0, u32 first vertex, u32 vertex count, then each flagged attribute's values for
@@ -69,6 +71,7 @@ const HAS_COLORS: u8 = 2;
 const HAS_UVS: u8 = 4;
 const LIT: u8 = 8;
 const DOUBLE_SIDED: u8 = 1;
+const PART_COLOR: u8 = 2;
 
 pub struct EditorMeshPlugin;
 
@@ -111,6 +114,8 @@ pub struct MeshPart {
     pub indices: Vec<u32>,
     pub double_sided: bool,
     pub roughness: f32,
+    /// Linear RGBA multiplied with the mesh's colour.
+    pub color: [f32; 4],
     pub texture: Option<String>,
 }
 
@@ -242,6 +247,12 @@ pub fn decode_put(bytes: &[u8]) -> Result<MeshPut, String> {
         r.u8()?;
         let texture_len = r.u16()? as usize;
         let roughness = r.f32s(1)?[0];
+        let color = if part_flags & PART_COLOR != 0 {
+            let c = r.f32s(4)?;
+            [c[0], c[1], c[2], c[3]]
+        } else {
+            [1.0; 4]
+        };
         let texture_bytes = r.take(texture_len)?;
         r.take((4 - texture_len % 4) % 4)?;
         let texture = if texture_len == 0 {
@@ -261,6 +272,7 @@ pub fn decode_put(bytes: &[u8]) -> Result<MeshPut, String> {
             indices,
             double_sided: part_flags & DOUBLE_SIDED != 0,
             roughness: roughness.clamp(0.0, 1.0),
+            color,
             texture,
         });
     }
@@ -547,7 +559,10 @@ fn spawn_mesh(
                 .ok()
         });
         let material = materials.add(SceneMaterial::new_unbounded(StandardMaterial {
-            base_color: Color::linear_rgba(put.color[0], put.color[1], put.color[2], put.color[3]),
+            base_color: {
+                let [r, g, b, a] = std::array::from_fn(|i| put.color[i] * part.color[i]);
+                Color::linear_rgba(r, g, b, a)
+            },
             base_color_texture: texture,
             perceptual_roughness: part.roughness,
             metallic: 0.0,
@@ -601,6 +616,15 @@ mod tests {
     use super::*;
 
     fn put_bytes(vertices: u32, indices: &[u32], texture: &str) -> Vec<u8> {
+        put_bytes_with(vertices, indices, texture, None)
+    }
+
+    fn put_bytes_with(
+        vertices: u32,
+        indices: &[u32],
+        texture: &str,
+        part_color: Option<[f32; 4]>,
+    ) -> Vec<u8> {
         let mut b = vec![EDITOR_MESH_VERSION, OP_PUT, HAS_NORMALS | LIT, 1];
         b.extend(vertices.to_le_bytes());
         for v in [
@@ -619,9 +643,13 @@ mod tests {
             }
         }
         b.extend((indices.len() as u32).to_le_bytes());
-        b.extend([DOUBLE_SIDED, 0]);
+        let flags = DOUBLE_SIDED | if part_color.is_some() { PART_COLOR } else { 0 };
+        b.extend([flags, 0]);
         b.extend((texture.len() as u16).to_le_bytes());
         b.extend(0.5f32.to_le_bytes());
+        for v in part_color.into_iter().flatten() {
+            b.extend(v.to_le_bytes());
+        }
         b.extend(texture.as_bytes());
         b.extend(vec![0; (4 - texture.len() % 4) % 4]);
         for i in indices {
@@ -678,6 +706,22 @@ mod tests {
         assert_eq!(put.parts[0].texture.as_deref(), Some("tex/a.png"));
         assert!(put.parts[0].double_sided);
         assert_eq!(put.parts[0].indices, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn a_part_carries_its_colour() {
+        let plain = decode_put(&put_bytes(3, &[0, 1, 2], "t.png")).unwrap();
+        assert_eq!(plain.parts[0].color, [1.0; 4]);
+        let tinted = decode_put(&put_bytes_with(
+            3,
+            &[0, 1, 2],
+            "t.png",
+            Some([0.55, 0.5, 0.45, 1.0]),
+        ))
+        .unwrap();
+        assert_eq!(tinted.parts[0].color, [0.55, 0.5, 0.45, 1.0]);
+        assert_eq!(tinted.parts[0].texture.as_deref(), Some("t.png"));
+        assert_eq!(tinted.parts[0].indices, vec![0, 1, 2]);
     }
 
     #[test]
