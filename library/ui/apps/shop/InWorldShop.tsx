@@ -53,7 +53,7 @@ import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './f
 import { DEFAULT_LANDS_FILTERS, LANDS_KEY, landPageCount, useLands, type LandsFilters, type ShopLand } from './landsQuery'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
 import { InWorldSearch } from './InWorldSearch'
-import { listingKey, sameListing, samePrice } from './listingKey'
+import { listingKey, priceTerms, sameListing, samePrice } from './listingKey'
 import { suggestedItemWithSale } from './searchSuggestions'
 import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
 import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
@@ -265,8 +265,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // A suggested item whose running sale is still being read (its listingKey): its panel shows, but BUY and ADD TO CART
   // wait for the price they would charge.
   const [pricing, setPricing] = useState<string | null>(null)
-  // A suggested item's confirmed row: the price it is sold at, from a fresh strict read (searchSuggestions), and when that
-  // read answered. Its panel shows this row, or a list's later copy that charges the same; a later copy that charges
+  // A suggested item's confirmed row: the price it is sold at, from a strict read of its own (searchSuggestions), and when
+  // that read answered. Only the latest confirmation counts (`confirmRun`): an earlier one answering late changes nothing. Its panel shows this row, or a list's later copy that charges the same; a later copy that charges
   // otherwise is confirmed again (below) before BUY and ADD TO CART come back.
   const [confirmed, setConfirmed] = useState<{ key: string; item: CatalogItem; at: number } | null>(null)
   // The emote playing on the avatar (its listingKey), which STOP EMOTE stops.
@@ -566,10 +566,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // A later copy that charges otherwise than the confirmed row (a correct new price, or a browse read that lost the sale):
   // the strict read decides, once per such copy, the confirmed row shown and BUY held until it answers.
   const confirmPriceLatest = useRef<((item: CatalogItem) => void) | null>(null)
+  const confirmRun = useRef(0)
   const recheck = disagrees ? copy : undefined
   const recheckLatest = useRef(recheck)
   recheckLatest.current = recheck
-  const recheckKey = recheck == null || pin == null ? null : `${pin.key}@${pin.at}:${recheck.priceCredits}:${recheck.compareAtCredits ?? ''}:${recheck.manaWei ?? ''}:${recheck.tradeId ?? ''}`
+  const recheckKey = recheck == null || pin == null ? null : `${pin.key}@${pin.at}:${priceTerms(recheck)}`
   useEffect(() => {
     if (recheckKey != null && recheckLatest.current != null) confirmPriceLatest.current?.(recheckLatest.current)
   }, [recheckKey])
@@ -894,9 +895,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // cleared the panel); a read that fails closes the panel, rather than offer a price it couldn't confirm.
   const confirmPrice = (item: CatalogItem): void => {
     const key = listingKey(item)
+    const run = ++confirmRun.current
     setPricing(key)
-    void suggestedItemWithSale(queryClient, item).then((read) => {
-      setPricing((now) => (now === key ? null : now))
+    void suggestedItemWithSale(item).then((read) => {
+      // A later confirmation (another pick, this item picked again, a recheck) owns the panel now: this answer is not its.
+      if (run !== confirmRun.current) return
+      setPricing(null)
       if (selectedNow.current == null || !sameListing(selectedNow.current, item)) return
       if (read != null) {
         setConfirmed({ key, item: read.item, at: read.at })

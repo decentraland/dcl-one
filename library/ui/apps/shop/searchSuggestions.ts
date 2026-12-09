@@ -4,7 +4,7 @@
 // (fetchCatalogRowsByIdsWithSales): the suggest rows carry no sale price. An item is its id on its network: one contract and
 // item id can name an item on Ethereum and another on Polygon, and the read by id answers both.
 
-import { keepPreviousData, useQueries, useQuery, type QueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query'
 import { fetchCatalogRowsByIdsWithSales, fetchCollectionItems, fetchSuggestions } from '@shop/discovery/api'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { sameListing } from './listingKey'
@@ -37,20 +37,16 @@ export function useCollectionCovers(contracts: readonly string[]): (CatalogItem 
 }
 
 /**
- * A suggested item's price, confirmed: the row of a fresh read (never an earlier answer kept in the cache) on the
- * suggestion's own network, with its running sale, and when that read's answer came. Null when the price can't be
- * confirmed: the read failed (its sale's read included), or answered without that network's row.
+ * A suggested item's price, confirmed: the row of a read of its own (no cache, and no request shared with an earlier
+ * confirmation still on its way) on the suggestion's own network, with its running sale, and when that read answered.
+ * Null when the price can't be confirmed: the read failed (its sale's read included), or answered without that
+ * network's row.
  */
-export async function suggestedItemWithSale(queryClient: QueryClient, item: CatalogItem): Promise<{ item: CatalogItem; at: number } | null> {
-  const queryKey = ['shop', 'suggested-item', item.id] as const
+export async function suggestedItemWithSale(item: CatalogItem): Promise<{ item: CatalogItem; at: number } | null> {
   try {
-    const rows = await queryClient.fetchQuery({
-      queryKey,
-      queryFn: ({ signal }) => fetchCatalogRowsByIdsWithSales([item.id], shopReads(signal)),
-      staleTime: 0
-    })
+    const rows = await fetchCatalogRowsByIdsWithSales([item.id], shopReads())
     const row = rows.find((r) => sameListing(r, item))
-    return row == null ? null : { item: row, at: queryClient.getQueryState(queryKey)?.dataUpdatedAt ?? Date.now() }
+    return row == null ? null : { item: row, at: Date.now() }
   } catch {
     return null
   }

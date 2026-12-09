@@ -1370,6 +1370,85 @@ describe('in-world shop', () => {
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
   })
 
+  it('confirms again a later copy whose sale ends at another time, even with the same amounts and trade', async () => {
+    const future = Math.floor(Date.now() / 1000) + 3600
+    let endsAt = future
+    const row = { ...catalogueRow(), tradeId: 'trade-1', priceCredits: 500 }
+    const base = serve({ flags: { 'dapps-shop-creator-sales': true }, listings: [[listingRow()]], suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } } })
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      if (url.pathname.endsWith('/v3/catalog/unified') && url.searchParams.has('items'))
+        return Response.json({ data: [{ ...listingRow(), tradeId: 'trade-1', priceCredits: 250, compareAtCredits: 500, saleEndsAt: endsAt }], total: 1 })
+      if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) return Response.json({ data: [row] })
+      if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [row], total: 1 })
+      return (base as unknown as typeof fetch)(input, init)
+    })
+    vi.stubGlobal('fetch', f)
+    const { client } = renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
+    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).toBeEnabled())
+    await userEvent.click(option)
+    await waitFor(() => expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    const strictReads = (): number => calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('id')).length
+    const before = strictReads()
+    // Only the sale's end moves (it has ended): same credits, compare-at and trade
+    endsAt = Math.floor(Date.now() / 1000) - 60
+    await act(async () => client.invalidateQueries({ queryKey: ['shop', 'catalogue'] }))
+    await waitFor(() => expect(strictReads()).toBeGreaterThan(before))
+  })
+
+  it('makes a second visit of the same suggestion wait for its own read, whatever the first visit’s read answers late', async () => {
+    const held: { price: number; release: () => void }[] = []
+    let price = 250
+    const base = serve({
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) {
+          const asked = price
+          await new Promise<void>((release) => held.push({ price: asked, release }))
+          return Response.json({ data: [{ ...catalogueRow(), priceCredits: asked }] })
+        }
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    const field = screen.getByPlaceholderText('Search')
+    await userEvent.type(field, 'gold')
+    const pick = async (): Promise<void> => {
+      const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).toBeEnabled())
+      await userEvent.click(option)
+    }
+    const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
+    await pick()
+    await waitFor(() => expect(held).toHaveLength(1))
+    // Closed before its read answers; the price a new read would give is now 350
+    await userEvent.click(within(panel()).getByRole('button', { name: /close/i }))
+    price = 350
+    await userEvent.click(field)
+    await pick()
+    // The second visit asked for its own read
+    await waitFor(() => expect(held).toHaveLength(2))
+    await act(async () => held[0]!.release())
+    expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeDisabled()
+    expect(within(panel()).queryByText('250')).toBeNull()
+    await act(async () => held[1]!.release())
+    await waitFor(() => expect(within(panel()).getByRole('button', { name: 'Buy item' })).toBeEnabled())
+    expect(within(panel()).getByText('350')).toBeInTheDocument()
+  })
+
   it('closes a suggested item when the read answers without its network’s row', async () => {
     const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })
     for (const byIds of [[], [ethereum]]) {
