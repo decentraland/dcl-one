@@ -527,7 +527,7 @@ export const feedbackEntries: GalleryEntry[] = [
         title: 'Purchase layout without actions: 32px under the content',
         render: () => (
           <ModalDemo
-            trigger="Open purchase dialog without actions"
+            trigger="Open busy purchase dialog"
             layout="purchase"
             title="Buy NAME"
             closeButton={false}
