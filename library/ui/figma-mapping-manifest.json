@@ -10477,6 +10477,168 @@
       ]
     },
     {
+      "setId": "16726:123",
+      "name": "text-arrow",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "arrow": {
+          "type": "VARIANT",
+          "default": "end",
+          "options": [
+            "end",
+            "start"
+          ]
+        },
+        "size": {
+          "type": "VARIANT",
+          "default": "sm",
+          "options": [
+            "sm",
+            "lg"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover"
+          ]
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "16726:99",
+          "name": "arrow=end, size=sm, state=default, viewport=desktop",
+          "props": {
+            "arrow": "end",
+            "size": "sm",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16726:102",
+          "name": "arrow=start, size=sm, state=default, viewport=desktop",
+          "props": {
+            "arrow": "start",
+            "size": "sm",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16726:107",
+          "name": "arrow=end, size=sm, state=hover, viewport=desktop",
+          "props": {
+            "arrow": "end",
+            "size": "sm",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16726:110",
+          "name": "arrow=start, size=sm, state=hover, viewport=desktop",
+          "props": {
+            "arrow": "start",
+            "size": "sm",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16726:115",
+          "name": "arrow=end, size=sm, state=default, viewport=mobile",
+          "props": {
+            "arrow": "end",
+            "size": "sm",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16726:118",
+          "name": "arrow=start, size=sm, state=default, viewport=mobile",
+          "props": {
+            "arrow": "start",
+            "size": "sm",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18138:99",
+          "name": "arrow=end, size=lg, state=default, viewport=desktop",
+          "props": {
+            "arrow": "end",
+            "size": "lg",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18138:103",
+          "name": "arrow=start, size=lg, state=default, viewport=desktop",
+          "props": {
+            "arrow": "start",
+            "size": "lg",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18138:107",
+          "name": "arrow=end, size=lg, state=hover, viewport=desktop",
+          "props": {
+            "arrow": "end",
+            "size": "lg",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18138:111",
+          "name": "arrow=start, size=lg, state=hover, viewport=desktop",
+          "props": {
+            "arrow": "start",
+            "size": "lg",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18138:115",
+          "name": "arrow=end, size=lg, state=default, viewport=mobile",
+          "props": {
+            "arrow": "end",
+            "size": "lg",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18138:119",
+          "name": "arrow=start, size=lg, state=default, viewport=mobile",
+          "props": {
+            "arrow": "start",
+            "size": "lg",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        }
+      ]
+    },
+    {
       "setId": "16726:149",
       "name": "pagination-carrousel",
       "page": "",

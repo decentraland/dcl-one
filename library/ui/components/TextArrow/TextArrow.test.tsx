@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { AnchorHTMLAttributes } from 'react'
@@ -76,6 +78,19 @@ describe('TextArrow', () => {
     it('should throw instead of rendering a link keyboard users cannot reach', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       expect(() => render(<TextArrow label="See all" />)).toThrow('TextArrow requires an href')
+    })
+  })
+
+  describe('when its stylesheet is read', () => {
+    const css = readFileSync(join(process.cwd(), 'components/TextArrow/TextArrow.module.css'), 'utf8')
+    const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
+
+    it('should fade the hover underline in', () => {
+      expect(css).toMatch(/\.label \{[^}]*transition: text-decoration-color 100ms ease-out/)
+    })
+
+    it('should turn the fade off under reduced motion', () => {
+      expect(reduced).toMatch(/\.label \{\s*transition: none;/)
     })
   })
 })

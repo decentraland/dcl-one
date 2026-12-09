@@ -52,13 +52,13 @@
   /* The mobile link has no hover state; the responsive one takes it from 768px up. */
   @media (hover: hover) {
     .root[data-viewport='desktop']:hover .label {
-      text-decoration: underline;
+      text-decoration-color: currentColor;
     }
   }
 
   @media (hover: hover) and (min-width: 768px) {
     .root[data-viewport='responsive']:hover .label {
-      text-decoration: underline;
+      text-decoration-color: currentColor;
     }
   }
 
@@ -66,6 +66,13 @@
     outline: 2px solid var(--dcl-neutrals-snow);
     outline-offset: 2px;
     border-radius: var(--dcl-radius-sm);
+  }
+
+  /* The underline is always drawn and fades in on hover, so the state change animates. */
+  .label {
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    transition: text-decoration-color 100ms ease-out;
   }
 
   .chevron {
@@ -77,6 +84,17 @@
   @media (forced-colors: active) {
     .root:focus-visible {
       outline-color: Highlight;
+    }
+
+    /* Forced colours repaint the transparent underline, so it is left out there. */
+    .label {
+      text-decoration-line: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .label {
+      transition: none;
     }
   }
 }
