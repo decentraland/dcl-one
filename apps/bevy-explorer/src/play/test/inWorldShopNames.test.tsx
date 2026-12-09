@@ -215,7 +215,7 @@ describe('the in-world Shop’s Names', () => {
     // Sixteen at most: the limit's one past it.
     await userEvent.type(field, 'XYZ')
     expect(field).toHaveValue('CalabazaChoperia')
-    expect(screen.getByText(/16\/15/)).toHaveTextContent('16/15Character Limit Reached')
+    expect(screen.getByText(/16\/15/)).toHaveTextContent('16/15Character limit reached')
     expect(field).toHaveAttribute('aria-invalid', 'true')
     expect(claim()).toBeDisabled()
     expect(toldTag(props)).toEqual({ name: 'CalabazaChoperia', claimed: true })
@@ -228,7 +228,7 @@ describe('the in-world Shop’s Names', () => {
     await userEvent.click(field)
     await userEvent.paste('Calabaza Chop-eria!!')
     expect(field).toHaveValue('CalabazaChoperia')
-    expect(screen.getByText(/16\/15/)).toHaveTextContent('16/15Character Limit Reached')
+    expect(screen.getByText(/16\/15/)).toHaveTextContent('16/15Character limit reached')
   })
 
   it('offers a free NAME only with its Credits price, and asks again for it', async () => {
@@ -281,9 +281,11 @@ describe('the in-world Shop’s Names', () => {
     renderShop()
     const field = await openNames()
     await userEvent.type(field, 'Mojito')
-    expect(await screen.findByText(/This NAME Is Taken/)).toBeInTheDocument()
+    expect(await screen.findByText(/This NAME is taken/)).toBeInTheDocument()
     expect(field).toHaveAttribute('aria-invalid', 'true')
     expect(claim()).toBeDisabled()
+    // MAKE OFFER leaves for the web, and its arrow says so
+    expect(screen.getByRole('button', { name: 'MAKE OFFER' })).toHaveAttribute('data-external')
     await userEvent.click(screen.getByRole('button', { name: 'MAKE OFFER' }))
     await continueTo('You will be redirected to the web Marketplace')
     // The registrar's token for the NAME (keccak of its lowercase label): an offer to its owner, which needs
@@ -299,7 +301,7 @@ describe('the in-world Shop’s Names', () => {
     renderShop()
     const field = await openNames()
     await userEvent.type(field, 'Mojito')
-    expect(await screen.findByText('This NAME Is Taken. Choose Another NAME.')).toBeInTheDocument()
+    expect(await screen.findByText('This NAME is taken. Choose another NAME.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'MAKE OFFER' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Resale name' })).toBeNull()
     // Nor is the resale feed read.
@@ -311,7 +313,7 @@ describe('the in-world Shop’s Names', () => {
     renderShop({ profile: fakeProfileState({ data: { ...ME, isGuest: true, hasClaimedName: false } }) })
     const field = await openNames()
     await userEvent.type(field, 'Mojito')
-    expect(await screen.findByText('This NAME Is Taken. Choose Another NAME.')).toBeInTheDocument()
+    expect(await screen.findByText('This NAME is taken. Choose another NAME.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'MAKE OFFER' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Resale name' })).toBeNull()
   })
@@ -330,7 +332,7 @@ describe('the in-world Shop’s Names', () => {
       expect(claim()).toBeDisabled()
       expect(f.mock.calls.some(([input]) => String(input).includes('/rpc/'))).toBe(false)
       answer()
-      expect(await screen.findByText(/This NAME Is Not Available/)).toBeInTheDocument()
+      expect(await screen.findByText(/This NAME is not available/)).toBeInTheDocument()
       expect(f.mock.calls.some(([input]) => String(input).includes('/rpc/'))).toBe(false)
     } finally {
       vi.useRealTimers()
@@ -357,7 +359,7 @@ describe('the in-world Shop’s Names', () => {
     expect(screen.getByText('4/15')).toBeInTheDocument()
     expect(live).not.toHaveTextContent('4/15')
     await userEvent.type(field, 'to')
-    await waitFor(() => expect(live).toHaveTextContent(/This NAME Is Taken/))
+    await waitFor(() => expect(live).toHaveTextContent(/This NAME is taken/))
   })
 
   it('keys a NAME’s availability by the network it is read on', () => {
@@ -370,7 +372,7 @@ describe('the in-world Shop’s Names', () => {
     renderShop()
     const field = await openNames()
     await userEvent.type(field, 'BadName')
-    expect(await screen.findByText(/This NAME Is Not Available/)).toBeInTheDocument()
+    expect(await screen.findByText(/This NAME is not available/)).toBeInTheDocument()
     expect(claim()).toBeDisabled()
     expect(f.mock.calls.some(([input]) => String(input).includes('/rpc/'))).toBe(false)
   })
@@ -384,6 +386,45 @@ describe('the in-world Shop’s Names', () => {
     serve()
     await userEvent.click(screen.getByRole('button', { name: 'TRY AGAIN' }))
     await waitFor(() => expect(claim()).toBeEnabled())
+  })
+
+  it('searches RESALE NAME from the Shop\'s search, from UNIQUE NAME too, with no Filters or Sort, which are the catalogue\'s', async () => {
+    const f = serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'Mojito', priceWei: '500000000000000000000' }] } })
+    renderShop()
+    await openNames()
+    expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Sort by/ })).toBeNull()
+    await userEvent.type(screen.getByPlaceholderText('Search NAMEs'), 'Moj')
+    // the search opens RESALE NAME, read with it, and the section stays Names
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Resale name' })).toHaveAttribute('aria-pressed', 'true'))
+    await waitFor(() => {
+      const searched = f.mock.calls.map(([input]) => new URL(String(input), location.href)).filter((u) => u.pathname.endsWith('/shop-api/v1/nfts') && u.searchParams.get('search') === 'moj')
+      expect(searched.length).toBeGreaterThan(0)
+    })
+    expect(screen.getByRole('tab', { name: 'Names' })).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByRole('button', { name: 'Mojito.dcl.eth' })).toBeInTheDocument()
+  })
+
+  it('keeps UNIQUE NAME when the player picks it while a search typed in RESALE NAME is still on its way', async () => {
+    serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'Mojito', priceWei: '500000000000000000000' }] } })
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await userEvent.type(screen.getByPlaceholderText('Search NAMEs'), 'Moj')
+    // UNIQUE NAME, before the search's debounce runs out: once the search lands it applies, but takes nobody back
+    await userEvent.click(screen.getByRole('button', { name: 'Unique name' }))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 600))
+    })
+    expect(screen.getByRole('button', { name: 'Unique name' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Resale name' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('has no search on Names without RESALE NAME: UNIQUE NAME\'s field is its own', async () => {
+    serve({})
+    renderShop()
+    await openNames()
+    expect(screen.queryByPlaceholderText(/^Search/)).toBeNull()
   })
 
   it('RESALE NAME lists the NAMEs on resale with their Ethereum MANA price; a picked one shows over the avatar and in the item panel, bought on the web Marketplace', async () => {
