@@ -165,6 +165,17 @@ The vendored SDK has no `@dcl/sdk/cast` module, so the vendored smart-item chunk
 from before its Admin Toolkit imported that module. Refresh both chunks with the `@dcl/sdk` release
 that has the module. A scene that installs such an SDK gets the `@dcl/sdk/cast` key from its own build.
 
+The prebuilt smart-item chunk (`@dcl/sdk/prebuilt/smart.js`) holds `@dcl/asset-packs` from
+`apps/creator-hub/packages/asset-packs` and the script runtime of `@dcl/sdk-commands`. The hidden
+`vendor-chunks` command builds it from an install tree that has both packages.
+
+The build bundles each script of a smart item (an entry of `asset-packs::Script` in a composite)
+into the scene chunk, and the scene starts it before `main()`. A scene with a script loads the
+smart-item chunk.
+
+Differences from `@dcl/sdk-commands`: when a scene has smart-item scripts, the startup system runs
+`_initializeScripts` even when the scene module exports no `main()`.
+
 The built-in pipeline bundles to `bin/index.js`, type-checks beside the build with incremental tsc
 (`.dcl-cache/`), and encodes `main.crdt` in Rust (`DCL_ONE_CRDT_VERIFY=1` compares with node).
 A watcher (`start`, `build --watch`) keeps one node process with tsc 5.x or 6.x loaded and the last
