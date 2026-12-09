@@ -99,10 +99,12 @@ fn linear_float_pixels(frame: &Image) -> Result<DynamicImage, String> {
         .as_ref()
         .ok_or("the frame cannot be read: it holds no pixels")?;
     let bytes = data
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .enumerate()
         .map(|(index, half)| {
-            let value = half_to_f32(u16::from_le_bytes([half[0], half[1]]));
+            let value = half_to_f32(u16::from_le_bytes(*half));
             // a pixel's fourth value is its alpha, which is not light
             let encoded = if index % 4 == 3 {
                 value
