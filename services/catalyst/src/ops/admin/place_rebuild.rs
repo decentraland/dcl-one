@@ -530,6 +530,11 @@ mod tests {
                     StatusCode::BAD_REQUEST,
                 ),
                 (
+                    Some("application/json"),
+                    "{\"world_name\": 5}",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                ),
+                (
                     None,
                     "{\"world_name\": \"held.dcl.eth\"}",
                     StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -616,5 +621,107 @@ mod tests {
         lease.release().await;
         primary.shutdown(Duration::from_secs(3)).await;
         other.close().await;
+    }
+
+    /// A process whose own job waits for the lease runs a request once it
+    /// takes the lease, so it accepts one while no session holds the lease:
+    /// the moment between one leaseholder leaving and the next taking over.
+    #[tokio::test]
+    async fn a_process_whose_derive_job_waits_for_the_lease_accepts_requests() {
+        let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('held.dcl.eth')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A standby asks again only after a long poll, so the lease stays
+        // free for the whole test once the other process releases it.
+        let settings = LeaseSettings {
+            namespace: format!("place-rebuild-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_secs(600),
+            ..Default::default()
+        };
+        let other = PgPool::connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let holder = Jobs::with_leases(other.clone(), settings.clone());
+        let lease = holder
+            .leases()
+            .unwrap()
+            .try_acquire(derive::JOB_NAME)
+            .await
+            .unwrap()
+            .unwrap();
+        let jobs = Jobs::with_leases(pool.clone(), settings);
+        jobs.spawn_leased(derive::JOB_NAME, |ctx| async move {
+            ctx.cancel.cancelled().await;
+            Ok(())
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !jobs
+                .report()
+                .iter()
+                .any(|job| job.name == derive::JOB_NAME && job.state == JobState::Standby)
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the job waits for the lease the other process holds");
+        lease.release().await;
+        let (app, cookie, _) = console_with(pool.clone(), true, jobs).await;
+
+        let world = json!({ "world_name": "held.dcl.eth" });
+        for (path, body) in [
+            (REBUILD_PATH, None),
+            (REBUILD_WORLD_PATH, Some(world.clone())),
+        ] {
+            let (status, answer) = call(&app, "POST", path, &cookie, body).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+            assert_eq!(answer["body"]["rebuild"], "queued", "{path}");
+            assert_eq!(answer["body"]["leaseHeld"], false, "{path}");
+        }
+        let (_, answer) = call(&app, "GET", REBUILD_PATH, &cookie, None).await;
+        assert_eq!(answer["body"]["requestedGeneration"], 1, "{answer}");
+        assert_eq!(queued(&pool).await, ["held.dcl.eth"]);
+        holder.shutdown(Duration::from_secs(3)).await;
+        other.close().await;
+    }
+
+    /// A lease read that fails is no evidence that nothing runs the job, so
+    /// an API replica (fleet jobs off) still records the request.
+    #[tokio::test]
+    async fn a_lease_that_cannot_be_read_refuses_nothing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('held.dcl.eth')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // PostgreSQL rejects a NUL byte in text, so every read of this
+        // namespace's lease fails while the rest of the database answers.
+        let settings = LeaseSettings {
+            namespace: "place-rebuild\0unreadable".to_string(),
+            ..Default::default()
+        };
+        let replica = Jobs::with_leases(pool.clone(), settings).with_fleet_jobs(false);
+        let (app, cookie, _) = console_with(pool.clone(), true, replica).await;
+
+        let world = json!({ "world_name": "held.dcl.eth" });
+        for (path, body) in [
+            (REBUILD_PATH, None),
+            (REBUILD_WORLD_PATH, Some(world.clone())),
+        ] {
+            let (status, answer) = call(&app, "POST", path, &cookie, body).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+            assert_eq!(answer["body"]["rebuild"], "queued", "{path}");
+            assert!(answer["body"]["leaseHeld"].is_null(), "{path}: {answer}");
+        }
+        let (_, answer) = call(&app, "GET", REBUILD_PATH, &cookie, None).await;
+        assert!(answer["body"]["leaseHeld"].is_null(), "{answer}");
+        assert_eq!(answer["body"]["requestedGeneration"], 1);
+        assert_eq!(queued(&pool).await, ["held.dcl.eth"]);
     }
 }
