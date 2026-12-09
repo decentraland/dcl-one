@@ -101,16 +101,20 @@ describe('when running scene-insights', () => {
   })
 
   describe('and a world is given without a parcel outside its project', () => {
+    let fetchMock: jest.SpyInstance
+
     beforeEach(async () => {
-      await main({ args: parseArgs(['logs', '--world', 'example', '--json'], args), components })
+      process.env.DCL_PRIVATE_KEY = '0x' + '11'.repeat(32)
+      fetchMock = jest
+        .spyOn(components.fetch, 'fetch')
+        .mockResolvedValue(Response.json({ sceneKey: 'k', executions: [], retentionStart: 'x' }) as any)
+      await main({ args: parseArgs(['executions', '--world', 'example', '--json'], args), components })
     })
 
-    it('should exit with the invalid arguments code', () => {
-      expect(process.exitCode).toBe(2)
-    })
-
-    it('should ask for --position on stderr', () => {
-      expect(stderr).toHaveBeenCalledWith(expect.stringContaining('Provide --position'))
+    it('should read the World by name from the previous service route', () => {
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        'https://multiplayer-scenes-insights-service.decentraland.org/v1/executions'
+      )
     })
   })
 
@@ -172,11 +176,8 @@ describe('when running scene-insights', () => {
         })
       })
 
-      it('should exit with the invalid arguments code without a request', () => {
-        expect({ exitCode: process.exitCode, requests: fetchMock.mock.calls.length }).toEqual({
-          exitCode: 2,
-          requests: 0
-        })
+      it("should not use the project's parcel, reading the World by name instead", () => {
+        expect(fetchMock.mock.calls[0][0]).toContain('/v1/executions')
       })
     })
 

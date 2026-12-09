@@ -96,13 +96,13 @@ describe('when building the scene target', () => {
       world = 'myworld.dcl.eth'
     })
 
-    it('should throw a missing scene error asking for a parcel of the world', () => {
-      expect(() => buildSceneTarget(world, undefined)).toThrow(
-        expect.objectContaining({
-          name: 'SCENE_INSIGHTS_MISSING_SCENE',
-          message: expect.stringContaining('--position')
-        })
-      )
+    it('should have no scene route and sign the world for the previous service', () => {
+      expect(buildSceneTarget(world, undefined)).toEqual({
+        label: 'myworld.dcl.eth',
+        realm: 'myworld.dcl.eth',
+        world: 'myworld.dcl.eth',
+        legacyMetadata: JSON.stringify({ sceneId: 'myworld.dcl.eth', realmName: 'myworld.dcl.eth' })
+      })
     })
   })
 
@@ -119,9 +119,10 @@ describe('when building the scene target', () => {
       expect(buildSceneTarget(world, parcel)).toEqual({
         label: 'myworld.dcl.eth 10,10',
         realm: 'myworld.dcl.eth',
-        parcel: '10,10',
         world: 'myworld.dcl.eth',
-        path: '/v1/realms/myworld.dcl.eth/scenes/10,10'
+        parcel: '10,10',
+        path: '/v1/realms/myworld.dcl.eth/scenes/10,10',
+        legacyMetadata: JSON.stringify({ sceneId: 'myworld.dcl.eth', realmName: 'myworld.dcl.eth', parcel: '10,10' })
       })
     })
   })
@@ -138,7 +139,8 @@ describe('when building the scene target', () => {
         label: 'Genesis City -125,-96',
         realm: 'main',
         parcel: '-125,-96',
-        path: '/v1/realms/main/scenes/-125,-96'
+        path: '/v1/realms/main/scenes/-125,-96',
+        legacyMetadata: JSON.stringify({ parcel: '-125,-96', realmName: 'main' })
       })
     })
   })

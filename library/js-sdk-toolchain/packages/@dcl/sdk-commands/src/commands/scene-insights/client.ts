@@ -2,6 +2,8 @@ import type { CliComponents } from '../../components'
 import type { CliErrorName } from '../../logic/error'
 import { CliError } from '../../logic/error'
 import { stripControlCharacters } from './format'
+import type { LogLevel } from './inputs'
+import { LOG_LEVELS } from './inputs'
 import type { InsightsSession } from './session'
 import type { ExecutionsResult, LogEntry, LogSearchResult, MetricNamesResult, MetricSeries } from './types'
 
@@ -183,19 +185,57 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 /** Every route names the scene in its path, which the signature covers; nothing else is signed. */
 const METADATA = '{}'
 
+/** The scene a client reads, as each service contract names it. */
+export interface InsightsScene {
+  /** `/v1/realms/{realm}/scenes/{parcel}`, the parcel raw; undefined when only a World name is known */
+  path?: string
+  /** The signed metadata the previous service reads the scene from */
+  legacyMetadata: string
+}
+
 /**
- * Client of the scene insights service, for the scene at `scenePath`
- * (`/v1/realms/{realm}/scenes/{parcel}`, the parcel raw: an encoded comma would not match the
- * path the service checks the signature against).
+ * What a 404 says about the route: `missing` when the body is not the `{"error"}` envelope (the
+ * previous service answers a route it lacks with a plain `Not found`), `no-such-route` when
+ * catalyst-scene-insights lacks it, `scene` for an envelope about the scene.
+ */
+async function classify404(response: Response): Promise<'missing' | 'no-such-route' | 'scene'> {
+  let error: unknown
+  try {
+    error = (JSON.parse(await response.clone().text()) as { error?: unknown } | null)?.error
+  } catch {
+    return 'missing'
+  }
+  if (typeof error !== 'string') return 'missing'
+  return error === 'No such route' ? 'no-such-route' : 'scene'
+}
+
+/** Whether an entry passes the tail filters, which the previous service does not apply itself. */
+export function matchesTailFilters(entry: LogEntry, filters: { level?: string; query?: string }): boolean {
+  if (filters.level && LOG_LEVELS.indexOf(entry.level) < LOG_LEVELS.indexOf(filters.level as LogLevel)) {
+    return false
+  }
+  return !filters.query || entry.message.toLowerCase().includes(filters.query.toLowerCase())
+}
+
+/**
+ * Client of the scene insights service for one scene. It reads the scene routes
+ * (`/v1/realms/{realm}/scenes/{parcel}/...`, the parcel raw: an encoded comma would not match the
+ * path the service checks the signature against), signed with `{}`.
+ *
+ * Until every host serves catalyst-scene-insights, a 404 that is not its `{"error"}` envelope
+ * switches the client, for the rest of the command, to the previous service's routes (`/v1/logs`,
+ * `/v1/logs/tail`, `/v1/executions`, `/v1/metrics`), signed with the scene metadata. A scene
+ * known only by its World name has no scene route and uses those directly.
  */
 export function createInsightsClient(
   components: Pick<CliComponents, 'fetch' | 'logger'>,
   baseUrl: string,
   session: InsightsSession,
-  scenePath: string
+  scene: InsightsScene
 ): InsightsClient {
   const { fetch, logger } = components
   const base = baseUrl.replace(/\/+$/, '')
+  let legacy = !scene.path
 
   function urlFor(pathname: string, query: Query = {}): string {
     const url = new URL(base + pathname)
@@ -205,18 +245,57 @@ export function createInsightsClient(
     return url.toString()
   }
 
-  async function get<T>(pathname: string, query: Query): Promise<T> {
+  /** The route and signed metadata of `suffix` (`/logs`, `/metrics`...) under the current contract. */
+  function route(suffix: string, legacySuffix: string = suffix): { pathname: string; metadata: string } {
+    return legacy
+      ? { pathname: `/v1${legacySuffix}`, metadata: scene.legacyMetadata }
+      : { pathname: `${scene.path}${suffix}`, metadata: METADATA }
+  }
+
+  /**
+   * Handles a 404 for the contract switch: true when the client moved to the previous service's
+   * routes and should send again; throws when no contract fits; false for a 404 about the scene.
+   */
+  async function switchedOn404(response: Response): Promise<boolean> {
+    if (response.status !== 404) return false
+    const kind = await classify404(response)
+    if (!legacy && kind === 'missing') {
+      await response.body?.cancel()
+      legacy = true
+      return true
+    }
+    if (legacy && kind === 'missing') {
+      await response.body?.cancel()
+      throw new CliError('SCENE_INSIGHTS_REQUEST_FAILED', `${base} does not serve the scene insights routes`)
+    }
+    if (legacy && kind === 'no-such-route') {
+      await response.body?.cancel()
+      // catalyst-scene-insights: every route names a parcel
+      throw new CliError(
+        'SCENE_INSIGHTS_MISSING_SCENE',
+        'Provide --position with a parcel of the scene, or run from its project (scene.json)'
+      )
+    }
+    return false
+  }
+
+  async function get<T>(suffix: string, query: Query): Promise<T> {
     for (let attempt = 0; ; attempt++) {
+      const { pathname, metadata } = route(suffix)
       let response: Response
       try {
         response = await fetch.fetch(urlFor(pathname, query), {
-          headers: { ...session.sign('GET', pathname, METADATA), Accept: 'application/json' }
+          headers: { ...session.sign('GET', pathname, metadata), Accept: 'application/json' }
         })
       } catch (error) {
         throw unreachable(base, error)
       }
       if (response.ok) {
         return readJson<T>(response)
+      }
+      if (await switchedOn404(response)) {
+        attempt--
+        continue
       }
       if ((response.status === 429 || response.status === 503) && attempt < MAX_BUSY_RETRIES) {
         const delay = retryAfterMs(response)
@@ -248,7 +327,6 @@ export function createInsightsClient(
   }
 
   async function tail({ lines, level, query, signal, onLog }: Parameters<InsightsClient['tail']>[0]): Promise<void> {
-    const pathname = `${scenePath}/logs`
     const seen = createRecentIds(TAIL_SEEN_IDS)
     let lastEventId: string | undefined
     let reconnectMs = TAIL_RECONNECT_MIN_MS
@@ -259,22 +337,29 @@ export function createInsightsClient(
 
       // Replayed lines all carry the stream's start position, so a different id marks the first
       // live line. Until one arrives the replay may be incomplete, and a reconnect asks for it
-      // again (`seen` drops what was already shown) rather than resuming past it.
+      // again (`seen` drops what was already shown) rather than resuming past it. The previous
+      // service sends replayed lines without an id, so any id there is a live line's.
       const replaying = !lastEventId && !!lines
+      const sharedReplayId = !legacy
       let replayId: string | undefined
 
       try {
-        const filters = { level, q: query, limit: replaying ? lines : undefined }
-        const response = await fetch.fetch(urlFor(pathname, filters), {
+        const { pathname, metadata } = route('/logs', '/logs/tail')
+        const params = legacy
+          ? { lines: replaying ? lines : undefined }
+          : { level, q: query, limit: replaying ? lines : undefined }
+        const response = await fetch.fetch(urlFor(pathname, params), {
           headers: {
-            ...session.sign('GET', pathname, METADATA),
+            ...session.sign('GET', pathname, metadata),
             Accept: 'text/event-stream',
             ...(lastEventId && { 'Last-Event-ID': lastEventId })
           },
           signal
         })
 
-        if (!response.ok) {
+        if (!response.ok && (await switchedOn404(response))) {
+          continue
+        } else if (!response.ok) {
           if (response.status !== 429 && response.status !== 503) {
             throw await errorFromResponse(response)
           }
@@ -294,7 +379,7 @@ export function createInsightsClient(
               }
               streamError = stripControlCharacters(streamError)
             } else if (event.event === 'log') {
-              if (event.id && replaying && (replayId === undefined || replayId === event.id)) {
+              if (event.id && replaying && sharedReplayId && (replayId === undefined || replayId === event.id)) {
                 replayId = event.id
               } else if (event.id) {
                 lastEventId = event.id
@@ -312,8 +397,10 @@ export function createInsightsClient(
                 )
                 return
               }
-              // an empty id means the line has none: never treat it as a repeat
-              if (!entry.id || seen.add(entry.id)) onLog(entry)
+              if (sharedReplayId || matchesTailFilters(entry, { level, query })) {
+                // an empty id means the line has none: never treat it as a repeat
+                if (!entry.id || seen.add(entry.id)) onLog(entry)
+              }
             }
           })
           for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
@@ -338,11 +425,10 @@ export function createInsightsClient(
   }
 
   return {
-    searchLogs: (query) => get<LogSearchResult>(`${scenePath}/logs`, query),
-    listExecutions: (query) => get<ExecutionsResult>(`${scenePath}/executions`, query),
-    listMetrics: (query) => get<MetricNamesResult>(`${scenePath}/metrics`, query),
-    getMetricSeries: (metric, query) =>
-      get<MetricSeries>(`${scenePath}/metrics/${encodeURIComponent(metric)}/series`, query),
+    searchLogs: (query) => get<LogSearchResult>('/logs', query),
+    listExecutions: (query) => get<ExecutionsResult>('/executions', query),
+    listMetrics: (query) => get<MetricNamesResult>('/metrics', query),
+    getMetricSeries: (metric, query) => get<MetricSeries>(`/metrics/${encodeURIComponent(metric)}/series`, query),
     tail
   }
 }

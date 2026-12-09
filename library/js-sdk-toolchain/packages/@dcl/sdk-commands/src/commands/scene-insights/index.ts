@@ -131,7 +131,8 @@ export function help(options: Options) {
 
     Runs from any directory with --position (and --world for a World); otherwise reads
     scene.json (worldConfiguration.name and scene.base). --world alone takes the scene.json
-    base parcel when that project is the same World.
+    base parcel when that project is the same World; a World named without any parcel can only
+    be read from services that predate the realm routes.
 
     Subcommands:
       login                     Sign in (always asks for a new signature)
@@ -379,7 +380,7 @@ async function run(options: Options): Promise<unknown> {
   const { session } = await getSession(components, target, sessionOptions)
   components.logger.info(`Signed in as ${session.address}`)
 
-  const client = createInsightsClient(components, baseUrl, session, target.path)
+  const client = createInsightsClient(components, baseUrl, session, target)
   const output: Output = {
     write,
     note: (message) => components.logger.info(message),

@@ -6,12 +6,14 @@ export interface SceneTarget {
   label: string
   /** `main` for Genesis City, else the World name */
   realm: string
-  /** A parcel of the scene, `x,y` */
-  parcel: string
+  /** A parcel of the scene, `x,y`; only a World can be named without one */
+  parcel?: string
   /** The World name, when the scene is in a World */
   world?: string
   /** `/v1/realms/{realm}/scenes/{parcel}`, with the parcel raw: the signature covers the path */
-  path: string
+  path?: string
+  /** The signed metadata the previous service reads the scene from (`sceneId`, `realmName`, `parcel`) */
+  legacyMetadata: string
 }
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const
@@ -62,25 +64,31 @@ export function normalizeParcel(raw: string): string {
 }
 
 /**
- * Builds the scene target. Every route names a parcel of the scene, so a World needs one too:
- * `--position`, or the base parcel of its scene.json.
+ * Builds the scene target. Every scene route names a parcel; a World named without one has no
+ * scene route and is read from the previous service only (see `createInsightsClient`).
  */
 export function buildSceneTarget(world: string | undefined, parcel: string | undefined): SceneTarget {
+  if (world) {
+    return {
+      label: parcel ? `${world} ${parcel}` : world,
+      realm: world,
+      world,
+      ...(parcel && { parcel, path: `/v1/realms/${world}/scenes/${parcel}` }),
+      legacyMetadata: JSON.stringify({ sceneId: world, realmName: world, ...(parcel && { parcel }) })
+    }
+  }
   if (!parcel) {
     throw new CliError(
       'SCENE_INSIGHTS_MISSING_SCENE',
-      world
-        ? `Provide --position with a parcel of the ${world} scene, or run from its project (scene.json)`
-        : 'Provide --world with --position for a World, or --position for a Genesis City scene'
+      'Provide --world with --position for a World, or --position for a Genesis City scene'
     )
   }
-  const realm = world ?? 'main'
   return {
-    label: world ? `${world} ${parcel}` : `Genesis City ${parcel}`,
-    realm,
+    label: `Genesis City ${parcel}`,
+    realm: 'main',
     parcel,
-    ...(world && { world }),
-    path: `/v1/realms/${realm}/scenes/${parcel}`
+    path: `/v1/realms/main/scenes/${parcel}`,
+    legacyMetadata: JSON.stringify({ parcel, realmName: 'main' })
   }
 }
 
