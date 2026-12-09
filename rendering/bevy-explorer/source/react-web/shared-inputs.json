@@ -6885,6 +6885,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopManaNotice.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopManaNotice.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopManaNotice.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopMyItemsView.module.css",
           "kind": "regular"
         },
@@ -8551,6 +8563,18 @@
           "kind": "regular"
         },
         {
+          "name": "BlogSearchResult.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "BlogSearchResult.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "BlogSearchResult.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "BlogShare.module.css",
           "kind": "regular"
         },
@@ -8572,6 +8596,14 @@
         },
         {
           "name": "NOTICE",
+          "kind": "regular"
+        },
+        {
+          "name": "blogHighlight.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "blogHighlight.ts",
           "kind": "regular"
         },
         {
@@ -9705,6 +9737,10 @@
           "kind": "directory"
         },
         {
+          "name": "CreditsButton",
+          "kind": "directory"
+        },
+        {
           "name": "CreditsCard",
           "kind": "directory"
         },
@@ -9894,10 +9930,6 @@
         },
         {
           "name": "RarityTag",
-          "kind": "directory"
-        },
-        {
-          "name": "ResultsBlogEntry",
           "kind": "directory"
         },
         {
@@ -10545,6 +10577,27 @@
         },
         {
           "name": "CountBadge.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/CreditsButton",
+      "entries": [
+        {
+          "name": "CreditsButton.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsButton.tsx",
           "kind": "regular"
         }
       ]
@@ -11597,31 +11650,6 @@
         },
         {
           "name": "RarityTag.tsx",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/components/ResultsBlogEntry",
-      "entries": [
-        {
-          "name": "ResultsBlogEntry.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ResultsBlogEntry.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ResultsBlogEntry.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "ResultsBlogEntry.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "highlight.ts",
           "kind": "regular"
         }
       ]
@@ -18465,6 +18493,14 @@
       "sha256": "b7f1268a938d48c50a01ed56439f9868a49e0f2a64fca988a7e4a1ce44db3ef9"
     },
     {
+      "path": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "sha256": "b63e4b7ecf1d2368dd9c5948cbeb3f7f66dc1597327b4a1245d05c8089c8911c"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "sha256": "39d9ffbb57eeb1346b10cda0867ab078a37917f1622a01f4366c912aedcdc8a8"
+    },
+    {
       "path": "library/ui/apps/shop/ShopMyItemsView.module.css",
       "sha256": "f1d2c45767192e7deaa5b10b4fbee4abacc11567795a1687aa04a35e45b8653c"
     },
@@ -18758,7 +18794,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "2a40ef92e856c7ef15f453a0dd3853988e1aef69977402e06b859a2bf2ac4aaa"
+      "sha256": "341cc39bd4a57d452bdf571b2033f49ae28e85c1c56a52de11e0f3307ceba7b3"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -19594,11 +19630,19 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.module.css",
-      "sha256": "5cfe287860df343f3c47704c2d24c17dc49e0a0525840bcd312c6cc7a3692fcd"
+      "sha256": "55ae6efbdf00c736144f986cfa6191bde4a47a30fee439f986ac26d7815a1ef7"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "sha256": "2a339fa514485e55e23a368379d2f692a767ae08beb71bae6854dd876c37da5c"
+      "sha256": "558bc563f4261706d6079d00d88a3c1b2667ba787024395df589491f2e6f894d"
+    },
+    {
+      "path": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "sha256": "b2ea5d732403e368a4e390b3753d864443ffbe8eeb49d14be4518bdae4b587c2"
+    },
+    {
+      "path": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "sha256": "31d358f1816ab607e6cd2d7ef64087d4a50bb89bf76200f5966b20585962b032"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogShare.module.css",
@@ -19621,12 +19665,16 @@
       "sha256": "2ce2d2ae078840eab41eb2e22659c75cd31d782a1558e2c85ec0d6332807b25f"
     },
     {
+      "path": "library/ui/apps/sites/blog/blogHighlight.ts",
+      "sha256": "568e6432fb2edbe2821f728e433256f4e13c0089298807ed1600b8511e53d268"
+    },
+    {
       "path": "library/ui/apps/sites/blog/blogLinks.ts",
       "sha256": "2c907c64e86e450ec030edb7306f543780279e0066129dab7b7946d4d2228a66"
     },
     {
       "path": "library/ui/apps/sites/blog/blogModel.ts",
-      "sha256": "c228bd954cffc745c0d6006fd1bad89515c582380774a4ca05fda4460727ebda"
+      "sha256": "758244fa82d530a41c6cb578e7cced71d8573dfae75930bd14c5b1301ef5f03b"
     },
     {
       "path": "library/ui/apps/sites/blog/index.ts",
@@ -20665,6 +20713,14 @@
       "sha256": "e4d4e419272750efa3ccecbf741599a644772f1cefeca3dea8fc742bd3c0ba03"
     },
     {
+      "path": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "sha256": "c4f92ddeb7c79814ef209e60e18243732122f1c78c5d5cd0c4edb127539e2cd3"
+    },
+    {
+      "path": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "sha256": "40e1a4df07abceda47ab9c866b85f06bd69d668aa1f31a00a87d3118b6c07e0a"
+    },
+    {
       "path": "library/ui/components/CreditsCard/CreditsCard.module.css",
       "sha256": "786d5fd5d43aca1f6dfea9654af33314e970e5c329ebc63205efef456a3e0002"
     },
@@ -21089,18 +21145,6 @@
       "sha256": "635d72b7cfae751c0464cf9aa958dfbd7ea3a8c47adacdbff9613316be0a4c48"
     },
     {
-      "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "sha256": "0d954112a1991f240e20d16f5f27608c6f2184c474f76fcd79830df68ca012b0"
-    },
-    {
-      "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "sha256": "0caa41eaa29131d00e88effb67390898722ab2f470123f5f13b81b2a284f44d8"
-    },
-    {
-      "path": "library/ui/components/ResultsBlogEntry/highlight.ts",
-      "sha256": "52aa82a8cd99de6b0ed40da06352801ce74e02ff878cc093412fafa5e3bb840c"
-    },
-    {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "sha256": "2fc414a05d7006a5f09e46870ab4784496bd9ef21a5dc1b4ba69d4c8a43735b0"
     },
@@ -21422,7 +21466,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "4d286bb6cd24e8b78e91161a810b6b8dd8728d5c24b75d3551053bafb2dd29f6"
+      "sha256": "805c6a1881b0b6e2038e802aa0b922eeacaccbb9601170b9070306976189d489"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -64562,6 +64606,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/apps/shop/ShopManaNotice.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopMyItemsView.tsx",
       "to": "library/ui/apps/shop/ShopMyItemsView.module.css",
       "kind": "native:runtime"
@@ -66044,6 +66133,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
       "kind": "test:runtime"
     },
     {
@@ -68193,6 +68297,21 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
       "to": "library/ui/apps/sites/blog/blogModel.ts",
       "kind": "native:runtime"
     },
@@ -68208,32 +68327,62 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
       "kind": "native:runtime"
     },
     {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
       "kind": "production:runtime"
     },
     {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
       "kind": "test:runtime"
     },
     {
@@ -77957,6 +78106,96 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/CreditsButton/CreditsButton.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
@@ -79997,66 +80236,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/text-styles.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/text-styles.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/text-styles.ts",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "kind": "native:runtime"
@@ -81618,6 +81797,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "kind": "native:runtime"
     },
@@ -82379,21 +82573,6 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/RarityTag/RarityTag.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87468,6 +87647,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopManaNotice.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopMyItemsView.tsx",
       "kind": "type"
     },
@@ -87693,6 +87877,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/blog/BlogShare.tsx",
       "kind": "type"
     },
@@ -87704,6 +87893,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/blog/BlogTabsMenu.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
       "kind": "type"
     },
     {
@@ -88418,6 +88612,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/CreditsButton/CreditsButton.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "kind": "type"
     },
@@ -88694,16 +88893,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/RarityTag/RarityTag.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
       "kind": "type"
     },
     {
