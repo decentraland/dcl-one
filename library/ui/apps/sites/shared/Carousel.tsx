@@ -10,7 +10,7 @@ import {
   type ReactNode
 } from 'react'
 import { Button } from '../../../components/Button/Button'
-import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
+import { CarrouselControls } from '../../../components/PagedRail/PagedRail'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import styles from './Carousel.module.css'
 
@@ -229,6 +229,8 @@ function Carousel<T>({
     move(event.key === 'ArrowLeft' ? -1 : 1)
     event.preventDefault()
   }
+  // A pressed hover arrow takes no focus, which would rest inside aria-hidden on an arrow that fades away.
+  const keepFocusOff = (event: MouseEvent<HTMLButtonElement>) => event.preventDefault()
   if (!total) return null
   return (
     <div
@@ -300,28 +302,44 @@ function Carousel<T>({
       </div>
       {total > 1 ? (
         <>
-          <div className={`${styles.arrow} ${styles.arrowStart}`}>
+          {/* Source's hover arrows, from 991px up, for the pointer alone: the pill below holds the same actions for
+              the keyboard and assistive technology. */}
+          <div className={`${styles.arrow} ${styles.arrowStart}`} aria-hidden="true">
             <Button
               size="lg"
               variant="quaternary"
+              tabIndex={-1}
               aria-label={labels.previous}
+              onMouseDown={keepFocusOff}
               onClick={() => move(-1)}
             >
               <GeneralLeftArrow size={24} aria-hidden="true" />
             </Button>
           </div>
-          <div className={`${styles.arrow} ${styles.arrowEnd}`}>
-            <Button size="lg" variant="quaternary" aria-label={labels.next} onClick={() => move(1)}>
+          <div className={`${styles.arrow} ${styles.arrowEnd}`} aria-hidden="true">
+            <Button
+              size="lg"
+              variant="quaternary"
+              tabIndex={-1}
+              aria-label={labels.next}
+              onMouseDown={keepFocusOff}
+              onClick={() => move(1)}
+            >
               <GeneralRightArrow size={24} aria-hidden="true" />
             </Button>
           </div>
+          {/* Figma's pagination-carrousel pill pages the slides at every width. Its arrows stay on: the carousel
+              wraps around. */}
           <div className={styles.dots}>
-            <PaginationDots
-              appearance="plain"
+            <CarrouselControls
               count={total}
               current={current}
               onSelect={go}
               pageLabel={labels.goTo}
+              previousLabel={labels.previous}
+              nextLabel={labels.next}
+              onPrevious={() => move(-1)}
+              onNext={() => move(1)}
             />
           </div>
         </>
