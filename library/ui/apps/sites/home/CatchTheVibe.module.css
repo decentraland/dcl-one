@@ -204,7 +204,7 @@ a.creator:focus-visible {
   font-weight: 600;
   line-height: 24px;
   letter-spacing: 0.4px;
-  --jump-in-icon: 32px;
+  --cta-icon: 32px;
 }
 
 .hangOut > svg {
