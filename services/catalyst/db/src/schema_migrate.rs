@@ -37,66 +37,94 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use thiserror::Error;
 
+/// What a span of SQL text is to PostgreSQL's lexer, where it differs from
+/// plain words and punctuation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Span {
+    /// `--` to the end of the line, or `/* … */`: block comments nest, so
+    /// `/* a /* b */ c */` is one comment.
+    Comment,
+    /// A string (`'…'`) or a quoted identifier (`"…"`): a doubled quote
+    /// inside it (`'it''s'`, `"a""b"`) does not end it, and neither does a
+    /// backslash-escaped quote in an escape string (`E'it\'s'`).
+    Quoted,
+    /// A dollar-quoted body (`$tag$ … $tag$`).
+    Dollar,
+}
+
+/// The [`Span`] that starts at byte `i` of `sql` and the byte just past it,
+/// or `None` when `i` starts none. `i` must be outside every span; one left
+/// open runs to the end of `sql`.
+fn span_at(sql: &str, i: usize) -> Option<(Span, usize)> {
+    let b = sql.as_bytes();
+    match b[i] {
+        b'-' if b.get(i + 1) == Some(&b'-') => Some((
+            Span::Comment,
+            sql[i..].find('\n').map_or(b.len(), |p| i + p),
+        )),
+        b'/' if b.get(i + 1) == Some(&b'*') => {
+            let (mut depth, mut j) = (1usize, i + 2);
+            while depth > 0 && j < b.len() {
+                match (b[j], b.get(j + 1)) {
+                    (b'/', Some(b'*')) => (depth, j) = (depth + 1, j + 2),
+                    (b'*', Some(b'/')) => (depth, j) = (depth - 1, j + 2),
+                    _ => j += 1,
+                }
+            }
+            Some((Span::Comment, j.min(b.len())))
+        }
+        q @ (b'\'' | b'"') => {
+            // `E'…'` (any case) when the E is a word of its own.
+            let escapes = q == b'\''
+                && i > 0
+                && matches!(b[i - 1], b'E' | b'e')
+                && (i < 2
+                    || !(b[i - 2].is_ascii_alphanumeric() || matches!(b[i - 2], b'_' | b'$')));
+            let mut j = i + 1;
+            while j < b.len() {
+                match b[j] {
+                    b'\\' if escapes => j += 2,
+                    c if c == q && b.get(j + 1) == Some(&q) => j += 2,
+                    c if c == q => return Some((Span::Quoted, j + 1)),
+                    _ => j += 1,
+                }
+            }
+            Some((Span::Quoted, b.len()))
+        }
+        b'$' => {
+            let tag_end = b[i + 1..]
+                .iter()
+                .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+                .map(|p| i + 1 + p)
+                .filter(|&e| b[e] == b'$')?;
+            let tag = &sql[i..=tag_end];
+            Some((
+                Span::Dollar,
+                sql[tag_end + 1..]
+                    .find(tag)
+                    .map_or(b.len(), |close| tag_end + 1 + close + tag.len()),
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// The top-level statements of `sql` (comments stripped at the edges, no
 /// trailing `;`): quotes, quoted identifiers, dollar-quoted bodies and
 /// comments never split a statement.
 pub fn statements(sql: &str) -> Vec<String> {
-    let bytes = sql.as_bytes();
     let mut out = Vec::new();
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        match c {
-            b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i += 2;
-            }
-            b'\'' | b'"' => {
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == c {
-                        if bytes.get(i + 1) == Some(&c) {
-                            i += 2;
-                            continue;
-                        }
-                        break;
-                    }
-                    i += 1;
-                }
-                i += 1;
-            }
-            b'$' => {
-                let tag_end = bytes[i + 1..]
-                    .iter()
-                    .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
-                    .map(|p| i + 1 + p);
-                match tag_end {
-                    Some(e) if bytes[e] == b'$' => {
-                        let tag = &sql[i..=e];
-                        match sql[e + 1..].find(tag) {
-                            Some(close) => i = e + 1 + close + tag.len(),
-                            None => i = bytes.len(),
-                        }
-                    }
-                    _ => i += 1,
-                }
-            }
-            b';' => {
-                push_statement(&mut out, &sql[start..i]);
-                i += 1;
-                start = i;
-            }
-            _ => i += 1,
+    let (mut start, mut i) = (0, 0);
+    while i < sql.len() {
+        if let Some((_, end)) = span_at(sql, i) {
+            i = end;
+            continue;
         }
+        if sql.as_bytes()[i] == b';' {
+            push_statement(&mut out, &sql[start..i]);
+            start = i + 1;
+        }
+        i += 1;
     }
     push_statement(&mut out, &sql[start..]);
     out
@@ -111,23 +139,10 @@ fn push_statement(out: &mut Vec<String>, raw: &str) {
 
 fn strip_leading_comments(s: &str) -> &str {
     let mut s = s.trim_start();
-    loop {
-        if let Some(rest) = s.strip_prefix("--") {
-            s = rest
-                .split_once('\n')
-                .map(|(_, r)| r)
-                .unwrap_or("")
-                .trim_start();
-        } else if let Some(rest) = s.strip_prefix("/*") {
-            s = rest
-                .split_once("*/")
-                .map(|(_, r)| r)
-                .unwrap_or("")
-                .trim_start();
-        } else {
-            return s;
-        }
+    while let Some((Span::Comment, end)) = (!s.is_empty()).then(|| span_at(s, 0)).flatten() {
+        s = s[end..].trim_start();
     }
+    s
 }
 
 /// One object `schema.sql` creates, by the name its catalog lookup needs.
@@ -183,10 +198,51 @@ pub struct Planned {
     pub sql: String,
 }
 
+/// The words of `stmt`, split at whitespace, parentheses and commas, inside
+/// strings and dollar-quoted bodies too. A comment outside them separates
+/// words and is dropped, and a quoted identifier is a word boundary on both
+/// sides unless a `.` joins it into a qualified name (`"a"."t"`): so
+/// `t/**/CASCADE` and `"t"CASCADE` are two words each, as PostgreSQL reads
+/// them.
 fn words(stmt: &str) -> Vec<&str> {
-    stmt.split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',')
-        .filter(|w| !w.is_empty())
-        .collect()
+    let b = stmt.as_bytes();
+    let separator = |c: u8| c.is_ascii_whitespace() || matches!(c, b'(' | b')' | b',');
+    let mut out = Vec::new();
+    let mut word = |from: usize, to: usize| {
+        if from < to {
+            out.push(&stmt[from..to]);
+        }
+    };
+    let (mut start, mut i) = (0, 0);
+    while i < b.len() {
+        let (span, end) = match span_at(stmt, i) {
+            Some((Span::Comment, end)) => {
+                word(start, i);
+                (i, start) = (end, end);
+                continue;
+            }
+            Some((span, end)) => (Some(span), end),
+            None => (None, i + 1),
+        };
+        let identifier = span == Some(Span::Quoted) && b[i] == b'"';
+        if identifier && i > start && b[i - 1] != b'.' {
+            word(start, i);
+            start = i;
+        }
+        for (j, &c) in b.iter().enumerate().take(end).skip(i) {
+            if separator(c) {
+                word(start, j);
+                start = j + 1;
+            }
+        }
+        if identifier && end < b.len() && b[end] != b'.' && !separator(b[end]) {
+            word(start, end);
+            start = end;
+        }
+        i = end;
+    }
+    word(start, b.len());
+    out
 }
 
 fn upper(w: &str) -> String {
@@ -546,8 +602,10 @@ const STRICT_LOCKS: bool = cfg!(any(test, feature = "test-support"));
 
 /// The forms a step may take. Additive only: a step adds a column (with `IF
 /// NOT EXISTS`), a constraint, a default, an enum value, drops a constraint,
-/// a default or a NOT NULL (`IF EXISTS` where the syntax has it), creates a
-/// hash-named function (`name_<12 hex digits>`, skipped when present),
+/// a default or a NOT NULL (`IF EXISTS` where the syntax has it), drops an
+/// index (`DROP INDEX IF EXISTS`; a constraint or index drop with `CASCADE`
+/// is refused: what the cascade drops on other tables is outside the step's
+/// table locks), creates a hash-named function (`name_<12 hex digits>`, skipped when present),
 /// replaces a function body, comments, backfills with `UPDATE`, sets or
 /// resets a table's autovacuum storage parameters (`SET (autovacuum_… = 0,
 /// …)` or `RESET (…)`, `toast.autovacuum_…` too, each set to a number or a
@@ -3144,7 +3202,9 @@ async fn present(conn: &mut sqlx::PgConnection, name: &str) -> sqlx::Result<bool
         .await
 }
 
-/// The table a `CREATE [UNIQUE] INDEX ... ON [ONLY] t ...` indexes.
+/// The table a `CREATE [UNIQUE] INDEX ... ON [ONLY] t ...` indexes. It reads
+/// an index statement only: on any other statement the first `ON` it finds
+/// may belong to something else, and what follows is no table.
 fn index_table(sql: &str) -> Option<String> {
     let w = words(sql);
     let on = w.iter().position(|x| upper(x) == "ON")?;
@@ -3490,6 +3550,86 @@ mod tests {
         assert!(s[0].starts_with("CREATE TABLE a.b"));
         assert!(s[1].contains("SELECT 2;"));
         assert!(s[2].starts_with("DO $$"));
+    }
+
+    /// Block comments nest, as in PostgreSQL: a `;` inside a nested comment
+    /// splits nothing, and a nested comment at a statement's edge is
+    /// stripped whole. An escape string's `\'` doesn't end it.
+    #[test]
+    fn nested_comments_and_escape_strings_split_nothing() {
+        let s = statements(
+            "/* a /* b */ c; */ SELECT 1; SELECT /* d /* e; */ f */ 2;\n\
+             COMMENT ON TABLE a.t IS E'it\\'s; fine'; SELECT 3",
+        );
+        assert_eq!(
+            s,
+            [
+                "SELECT 1",
+                "SELECT /* d /* e; */ f */ 2",
+                "COMMENT ON TABLE a.t IS E'it\\'s; fine'",
+                "SELECT 3",
+            ],
+        );
+        assert_eq!(
+            strip_leading_comments("/* a /* b */ c */ -- d\n/* e */ SELECT 1"),
+            "SELECT 1"
+        );
+    }
+
+    /// A comment separates words and is dropped; a quoted identifier is a
+    /// word of its own unless `.` joins it into a qualified name, and a
+    /// doubled quote stays inside it.
+    #[test]
+    fn words_split_where_postgresql_does() {
+        for (sql, expected) in [
+            (
+                "DROP INDEX IF EXISTS a.t_key/**/CASCADE",
+                &["DROP", "INDEX", "IF", "EXISTS", "a.t_key", "CASCADE"][..],
+            ),
+            (
+                "DROP INDEX IF EXISTS \"a\".\"t_key\"CASCADE",
+                &[
+                    "DROP",
+                    "INDEX",
+                    "IF",
+                    "EXISTS",
+                    "\"a\".\"t_key\"",
+                    "CASCADE",
+                ],
+            ),
+            (
+                "DROP INDEX IF EXISTS a.\"t\"\"key\"CASCADE",
+                &["DROP", "INDEX", "IF", "EXISTS", "a.\"t\"\"key\"", "CASCADE"],
+            ),
+            (
+                "DROP INDEX IF EXISTS a.t_key /* a /* b */ CASCADE */ -- CASCADE",
+                &["DROP", "INDEX", "IF", "EXISTS", "a.t_key"],
+            ),
+        ] {
+            assert_eq!(words(sql), expected, "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_commented_index_name_locks_only_the_index() {
+        assert_eq!(
+            plain_lock_targets(
+                "DROP INDEX IF EXISTS /* the old pair */ a.t_idx, -- and its key\n a.t_key"
+            ),
+            [
+                LockTarget::Index {
+                    index: "a.t_idx".into()
+                },
+                LockTarget::Index {
+                    index: "a.t_key".into()
+                },
+            ],
+        );
+        // A nested comment hides its CASCADE: the drop is plain.
+        assert_eq!(
+            classify_step("DROP INDEX IF EXISTS a.t_key /* a /* b */ CASCADE */"),
+            Ok(StepStatement::Plain)
+        );
     }
 
     #[test]
@@ -4172,6 +4312,28 @@ mod tests {
             ("DROP INDEX IF EXISTS a.t_key CASCADE", "without CASCADE"),
             (
                 "DROP INDEX IF EXISTS a.t_idx, a.t_key cascade;",
+                "without CASCADE",
+            ),
+            // CASCADE glued to what precedes it, as PostgreSQL reads it.
+            (
+                "ALTER TABLE a.t DROP CONSTRAINT IF EXISTS t_pkey/**/CASCADE",
+                "without CASCADE",
+            ),
+            (
+                "ALTER TABLE a.t DROP CONSTRAINT IF EXISTS \"t_pkey\"CASCADE",
+                "without CASCADE",
+            ),
+            (
+                "ALTER TABLE a.t DROP CONSTRAINT IF EXISTS \"t\"\"pkey\"CASCADE",
+                "without CASCADE",
+            ),
+            ("DROP INDEX IF EXISTS a.t_key/**/CASCADE", "without CASCADE"),
+            (
+                "DROP INDEX IF EXISTS \"a\".\"t_key\"CASCADE",
+                "without CASCADE",
+            ),
+            (
+                "DROP INDEX IF EXISTS a.\"t\"\"key\"CASCADE",
                 "without CASCADE",
             ),
             (
