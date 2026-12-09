@@ -13,7 +13,7 @@ import * as esbuild from 'esbuild'
 import { generate } from '../build.mjs'
 import protobuf from 'protobufjs'
 import { loadProtos, camel, isSynthetic } from '../codegen/protos.mjs'
-import { messages } from './harness.ts'
+import { messages } from '../play.mjs'
 
 const PACKAGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const VALUES_PER_COMPONENT = 300

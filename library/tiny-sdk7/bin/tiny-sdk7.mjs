@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// tiny-sdk7 build [--dir <scene>] [--dev]
+// tiny-sdk7 build [--dir <scene>] [--dev] [--runtime]
 //
-// Bundles a scene (see ../build.mjs) and prints the bundle's size.
+// Builds a scene (see ../build.mjs): a scene that only sets up entities gets them in main.crdt
+// and the shared few-byte bundle; any other gets its bundle. Prints which, and the sizes.
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -10,7 +11,7 @@ import { build } from '../build.mjs'
 
 function usage(message) {
   if (message) console.error(message)
-  console.error('usage: tiny-sdk7 build [--dir <scene>] [--dev]')
+  console.error('usage: tiny-sdk7 build [--dir <scene>] [--dev] [--runtime]')
   process.exit(2)
 }
 
@@ -18,20 +19,27 @@ const args = process.argv.slice(2)
 if (args[0] !== 'build') usage(args[0] ? `unknown command ${args[0]}` : '')
 let dir = process.cwd()
 let dev = false
+let runtime = false
 for (let k = 1; k < args.length; k++) {
   if (args[k] === '--dir') dir = path.resolve(args[++k] ?? usage('--dir takes a folder'))
   else if (args[k] === '--dev') dev = true
+  else if (args[k] === '--runtime') runtime = true
   else usage(`unknown option ${args[k]}`)
 }
 
-let outfile
+let built
 try {
-  outfile = await build(dir, { dev })
+  built = await build(dir, { dev, runtime })
 } catch (error) {
   console.error(error.message)
   process.exit(1)
 }
-const code = fs.readFileSync(outfile)
-const gzip = zlib.gzipSync(code, { level: 9 }).length
-const brotli = zlib.brotliCompressSync(code).length
-console.log(`${path.relative(process.cwd(), outfile)}: ${code.length} bytes, ${gzip} gzip, ${brotli} brotli`)
+function size(file) {
+  const bytes = fs.readFileSync(file)
+  const gzip = zlib.gzipSync(bytes, { level: 9 }).length
+  const brotli = zlib.brotliCompressSync(bytes).length
+  return `${path.relative(dir, file)} ${bytes.length} bytes (${gzip} gzip, ${brotli} brotli)`
+}
+const where = path.relative(process.cwd(), dir) || '.'
+if (built.runs) console.log(`${where}: main() runs in the scene, as ${built.runs}; ${size(built.bundle)}`)
+else console.log(`${where}: its entities are in ${size(built.mainCrdt)}; ${size(built.bundle)}, the same for every such scene`)

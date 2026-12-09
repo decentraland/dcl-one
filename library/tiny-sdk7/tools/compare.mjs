@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// Builds scenes/simple and scenes/road with this package and with @dcl/sdk (sdk-commands build
-// --production), and prints the size of each bundle as a Markdown table.
+// Builds scenes/simple and scenes/road with @dcl/sdk (sdk-commands build --production) and with
+// this package, as is (the entities in main.crdt) and with `--runtime` (`main()` in the bundle),
+// and prints what each sends to a client as a Markdown table: the bundle, main.crdt, and both
+// together, each file compressed on its own.
 //
 //   node tools/compare.mjs
 
@@ -15,33 +17,36 @@ const PACKAGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SDK_COMMANDS = path.join(PACKAGE, 'node_modules/@dcl/sdk-commands/dist/index.js')
 
 function sizes(file) {
-  const code = fs.readFileSync(file)
+  const bytes = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0)
+  if (!bytes.length) return { raw: 0, gzip: 0, brotli: 0 }
   return {
-    raw: code.length,
-    gzip: zlib.gzipSync(code, { level: 9 }).length,
-    brotli: zlib.brotliCompressSync(code, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length
+    raw: bytes.length,
+    gzip: zlib.gzipSync(bytes, { level: 9 }).length,
+    brotli: zlib.brotliCompressSync(bytes, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length
   }
 }
 
-const kb = (bytes) => `${(bytes / 1024).toFixed(1)} KB`
-const rows = []
+const kb = (bytes) => (bytes ? `${(bytes / 1024).toFixed(1)} KB` : '–')
+console.log('| scene | built with | game.js | main.crdt | both | gzip | brotli |')
+console.log('| --- | --- | ---: | ---: | ---: | ---: | ---: |')
 for (const scene of ['simple', 'road']) {
   const dir = path.join(PACKAGE, 'scenes', scene)
   execFileSync(process.execPath, [SDK_COMMANDS, 'build', '--dir', path.join(dir, 'sdk'), '--production', '--skip-install'], {
     stdio: 'pipe'
   })
-  const sdk = sizes(path.join(dir, 'sdk/bin/index.js'))
-  const tiny = sizes(await build(path.join(dir, 'tiny')))
-  for (const [name, size] of [
-    ['@dcl/sdk', sdk],
-    ['@dcl/tiny-sdk7', tiny]
+  const rows = [['`@dcl/sdk`', sizes(path.join(dir, 'sdk/bin/index.js')), sizes(path.join(dir, 'sdk/main.crdt'))]]
+  for (const [name, runtime] of [
+    ['`@dcl/tiny-sdk7 --runtime`', true],
+    ['`@dcl/tiny-sdk7`', false]
   ]) {
-    rows.push(`| ${scene} | ${name} | ${kb(size.raw)} | ${kb(size.gzip)} | ${kb(size.brotli)} |`)
+    const built = await build(path.join(dir, 'tiny'), { runtime })
+    rows.push([name, sizes(built.bundle), sizes(built.mainCrdt)])
   }
-  rows.push(
-    `| ${scene} | ratio | ${(sdk.raw / tiny.raw).toFixed(0)}× smaller | ${(sdk.gzip / tiny.gzip).toFixed(0)}× | ${(sdk.brotli / tiny.brotli).toFixed(0)}× |`
-  )
+  for (const [name, a, b] of rows) {
+    console.log(
+      `| ${scene} | ${name} | ${kb(a.raw)} | ${kb(b.raw)} | ${kb(a.raw + b.raw)} | ${kb(a.gzip + b.gzip)} | ${kb(a.brotli + b.brotli)} |`
+    )
+  }
+  // leave the scene built as is
+  await build(path.join(dir, 'tiny'))
 }
-console.log('| scene | built with | game.js | gzip | brotli |')
-console.log('| --- | --- | ---: | ---: | ---: |')
-for (const row of rows) console.log(row)
