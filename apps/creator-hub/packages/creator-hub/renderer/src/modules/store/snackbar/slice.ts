@@ -15,12 +15,23 @@ import { actions as placeAnalyticsActions } from '../placeAnalytics';
 import { actions as workspaceActions } from '../workspace';
 import { shouldNotifyUpdates } from '../workspace/utils';
 import { settleRequest } from '../requests';
-import { createCustomNotification, createGenericNotification, sanitizePreviewError } from './utils';
+import {
+  SUCCESS_DURATION_IN_MS,
+  createCustomNotification,
+  createGenericNotification,
+  sanitizePreviewError,
+} from './utils';
 import type { Notification } from './types';
 
 function isSdkSkillsToastFor(notification: Notification, path: string) {
   return notification.type === 'sdk-skills' && notification.project.path === path;
 }
+
+// Notices about the app or the workspace, not about the scene that was open.
+const APP_NOTICES: ReadonlySet<Notification['type']> = new Set([
+  'missing-scenes',
+  'external-agent-access',
+]);
 
 function sdkSkillsUpdateId(path: string) {
   return `updateSdkSkills:${path}`;
@@ -55,6 +66,11 @@ export const slice = createSlice({
     },
     removeSnackbar: (state, { payload: id }: PayloadAction<Notification['id']>) => {
       state.notifications = state.notifications.filter($ => $.id !== id);
+    },
+    /** Keeps a notice until it is closed, e.g. while a dialog opened from it is showing. */
+    holdSnackbar: (state, { payload: id }: PayloadAction<Notification['id']>) => {
+      const notification = state.notifications.find($ => $.id === id);
+      if (notification) notification.duration = 0;
     },
   },
   extraReducers: builder => {
@@ -243,6 +259,7 @@ export const slice = createSlice({
         state.notifications.push(
           createGenericNotification('success', t('snackbar.generic.dependencies_updated'), {
             requestId: 'updatePackages',
+            duration: SUCCESS_DURATION_IN_MS,
           }),
         );
       })
@@ -266,8 +283,10 @@ export const slice = createSlice({
       .addCase(workspaceActions.runProject.pending, state => {
         state.notifications = state.notifications.filter($ => $.type !== 'sdk-skills');
       })
+      // Every notice of the scene closes with it: on the scenes list, or in the next scene, it no
+      // longer applies. A deploy still running reports its result again when it ends.
       .addCase(editorActions.leaveProject, state => {
-        state.notifications = state.notifications.filter($ => $.type !== 'sdk-skills');
+        state.notifications = state.notifications.filter($ => APP_NOTICES.has($.type));
       })
       .addCase(
         workspaceActions.checkSdkSkillsUpdate.fulfilled,
@@ -303,6 +322,7 @@ export const slice = createSlice({
         state.notifications.push(
           createGenericNotification('success', t('snackbar.generic.sdk_skills_updated'), {
             requestId,
+            duration: SUCCESS_DURATION_IN_MS,
           }),
         );
       })
@@ -327,7 +347,10 @@ export const slice = createSlice({
         const path = action.meta.arg;
         state.notifications = state.notifications.filter($ => $.requestId !== path);
         state.notifications.push(
-          createCustomNotification({ type: 'deploy', path }, { duration: 0, requestId: path }),
+          createCustomNotification(
+            { type: 'deploy', path },
+            { duration: SUCCESS_DURATION_IN_MS, requestId: path },
+          ),
         );
       })
       .addCase(deploymentActions.executeDeployment.rejected, (state, action) => {

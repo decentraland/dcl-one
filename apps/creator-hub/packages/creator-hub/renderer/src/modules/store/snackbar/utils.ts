@@ -7,6 +7,9 @@ import type {
   Opts,
 } from './types';
 
+/** How long a success notice stays: long enough to read, short enough not to take the corner. */
+export const SUCCESS_DURATION_IN_MS = 15_000;
+
 let incrementalId = 0;
 
 function getId(type: string): NotificationId {

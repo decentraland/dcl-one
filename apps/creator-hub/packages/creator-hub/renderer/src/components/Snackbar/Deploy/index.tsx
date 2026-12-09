@@ -12,7 +12,9 @@ import { PublishProject } from '/@/components/Modals/PublishProject';
 
 import { SnackbarAlert } from '../Alert';
 
-export function Deploy({ path, onClose }: { path: string; onClose: () => void }) {
+type Props = { path: string; onClose: () => void; onHold?: () => void };
+
+export function Deploy({ path, onClose, onHold }: Props) {
   const { getDeployment } = useDeploy();
   const deployment = getDeployment(path);
 
@@ -21,7 +23,7 @@ export function Deploy({ path, onClose }: { path: string; onClose: () => void })
     return deployment.info.title;
   }, [deployment]);
 
-  const props = { path, title: sceneTitle, onClose };
+  const props = { path, title: sceneTitle, onClose, onHold };
 
   if (deployment?.status === 'pending') return <Pending {...props} />;
   if (deployment?.status === 'complete') return <Success {...props} />;
@@ -93,14 +95,26 @@ function Pending({ path, title, onClose }: { path: string; title: string; onClos
   );
 }
 
-function Success({ path, title, onClose }: { path: string; title: string; onClose: () => void }) {
+function Success({
+  path,
+  title,
+  onClose,
+  onHold,
+}: {
+  path: string;
+  title: string;
+  onClose: () => void;
+  onHold?: () => void;
+}) {
   const { projects } = useWorkspace();
   const project = projects.find(p => p.path === path);
   const [open, setOpen] = useState(false);
 
+  // The dialog lives in this notice: the notice timing out would close it under the creator.
   const openModal = useCallback(() => {
+    onHold?.();
     setOpen(true);
-  }, []);
+  }, [onHold]);
 
   const renderActions = useCallback(
     () => (

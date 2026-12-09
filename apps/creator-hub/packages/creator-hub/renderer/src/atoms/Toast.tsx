@@ -97,8 +97,30 @@ export function Toast({
     if (!open) return;
     clock.current.left = duration ?? 0;
     run();
-    const onAway = () => setHeld('away', true);
-    const onBack = () => setHeld('away', false);
+    // Focus moving into a frame of this page (the Creator Hub's editor) blurs the window too, though
+    // the window is still the active one. While focus is in a frame the window gets no event when
+    // another app takes over, so the page asks whether it still has focus every second.
+    let check: ReturnType<typeof setTimeout> | undefined;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    const inOwnFrame = () => document.activeElement instanceof HTMLIFrameElement;
+    const watchFrame = () => {
+      setHeld('away', !document.hasFocus());
+      if (!inOwnFrame()) clearInterval(poll);
+    };
+    const onAway = () => {
+      clearTimeout(check);
+      // The page knows where focus went only after the blur.
+      check = setTimeout(() => {
+        if (!inOwnFrame()) return setHeld('away', true);
+        clearInterval(poll);
+        poll = setInterval(watchFrame, 1000);
+      }, 0);
+    };
+    const onBack = () => {
+      clearTimeout(check);
+      clearInterval(poll);
+      setHeld('away', false);
+    };
     if (holdOnWindowBlur) {
       window.addEventListener('blur', onAway);
       window.addEventListener('focus', onBack);
@@ -106,6 +128,8 @@ export function Toast({
     return () => {
       clearTimeout(timer.current);
       timer.current = undefined;
+      clearTimeout(check);
+      clearInterval(poll);
       clock.current.away = false;
       window.removeEventListener('blur', onAway);
       window.removeEventListener('focus', onBack);

@@ -14,6 +14,11 @@ import { fetchENSList } from '../ens';
 import { fetchLandList } from '../land';
 import { fetchManagedProjectsFiltered } from '../management';
 import { actions as snackbarActions } from './slice';
+import {
+  SUCCESS_DURATION_IN_MS,
+  createCustomNotification,
+  createGenericNotification,
+} from './utils';
 
 const projectWithOutdatedDeps = {
   path: '/tmp/scene',
@@ -91,7 +96,11 @@ describe('snackbar slice', () => {
       expect(skills.updateProject).toHaveBeenCalledWith(projectWithOutdatedDeps.path);
       expect(skillsToasts(store)).toEqual([]);
       expect(notifications).toContainEqual(
-        expect.objectContaining({ severity: 'success', message: 'AI skills are up to date' }),
+        expect.objectContaining({
+          severity: 'success',
+          message: 'AI skills are up to date',
+          duration: SUCCESS_DURATION_IN_MS,
+        }),
       );
     });
   });
@@ -369,6 +378,34 @@ describe('snackbar slice', () => {
       });
     });
 
+    describe('and it succeeded', () => {
+      beforeEach(() => {
+        store.dispatch(
+          deploymentActions.executeDeployment.fulfilled(
+            { info: {}, componentsStatus: {} } as never,
+            'request-1',
+            PATH,
+          ),
+        );
+      });
+
+      it('should show the deploy notification for a while, not until it is closed', () => {
+        expect(deployNotifications()).toEqual([
+          expect.objectContaining({ duration: SUCCESS_DURATION_IN_MS }),
+        ]);
+      });
+
+      describe('and the creator opens its details', () => {
+        beforeEach(() => {
+          store.dispatch(snackbarActions.holdSnackbar(PATH));
+        });
+
+        it('should keep the notification until it is closed', () => {
+          expect(deployNotifications()).toEqual([expect.objectContaining({ duration: 0 })]);
+        });
+      });
+    });
+
     describe('and it failed', () => {
       beforeEach(() => {
         reject(new DeploymentError('DEPLOYMENT_FAILED', { catalyst: 'idle', assetBundle: 'idle' }));
@@ -413,6 +450,41 @@ describe('snackbar slice', () => {
       it("should keep the previous account's failure off screen", () => {
         expect(toasts()).toEqual([]);
       });
+    });
+  });
+
+  describe('when the creator closes the scene', () => {
+    let store: ReturnType<typeof createTestStore>;
+
+    beforeEach(() => {
+      store = createTestStore();
+      const push = (notification: Parameters<typeof snackbarActions.pushSnackbar>[0]) =>
+        store.dispatch(snackbarActions.pushSnackbar(notification));
+      push(createCustomNotification({ type: 'missing-scenes' }, { duration: 0 }));
+      push(createCustomNotification({ type: 'external-agent-access' }, { duration: 0 }));
+      push(
+        createCustomNotification(
+          { type: 'new-dependency-version', project: projectWithOutdatedDeps },
+          { duration: 0 },
+        ),
+      );
+      push(
+        createCustomNotification(
+          { type: 'sdk-skills', project: projectWithOutdatedDeps, installed: true },
+          { duration: 0 },
+        ),
+      );
+      push(createCustomNotification({ type: 'deploy', path: '/tmp/scene' }, { duration: 0 }));
+      push(createGenericNotification('success', 'Dependencies updated'));
+
+      store.dispatch(editorActions.leaveProject());
+    });
+
+    it('should keep only the notices about the app and the workspace', () => {
+      expect(store.getState().snackbar.notifications.map($ => $.type)).toEqual([
+        'missing-scenes',
+        'external-agent-access',
+      ]);
     });
   });
 });

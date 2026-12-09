@@ -86,6 +86,61 @@ describe('Snackbar', () => {
     });
   });
 
+  // The Creator Hub's editor is a frame of the page: focus moving into it blurs the window.
+  describe('when focus moves into a frame of the page', () => {
+    let frame: HTMLIFrameElement;
+    let pageHasFocus: boolean;
+
+    beforeEach(() => {
+      frame = document.createElement('iframe');
+      pageHasFocus = true;
+      vi.spyOn(document, 'activeElement', 'get').mockImplementation(() => frame);
+      vi.spyOn(document, 'hasFocus').mockImplementation(() => pageHasFocus);
+      wait(1_000);
+      fireEvent.blur(window);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('should still ask to close after its duration', () => {
+      wait(2_900);
+      expect(dismissed).not.toHaveBeenCalled();
+
+      wait(200);
+
+      expect(dismissed).toHaveBeenCalledWith('saved', 'timeout');
+    });
+
+    describe('and another app takes over', () => {
+      beforeEach(() => {
+        pageHasFocus = false;
+        wait(60_000);
+      });
+
+      it('should keep the notice', () => {
+        expect(dismissed).not.toHaveBeenCalled();
+      });
+
+      describe('and the page has focus again', () => {
+        beforeEach(() => {
+          pageHasFocus = true;
+          wait(1_000);
+        });
+
+        it('should ask to close after half of the duration', () => {
+          wait(1_900);
+          expect(dismissed).not.toHaveBeenCalled();
+
+          wait(200);
+
+          expect(dismissed).toHaveBeenCalledWith('saved', 'timeout');
+        });
+      });
+    });
+  });
+
   describe('when the pointer leaves a notice with little time left', () => {
     beforeEach(() => {
       wait(3_900);
@@ -103,6 +158,26 @@ describe('Snackbar', () => {
       expect(dismissed).toHaveBeenCalledTimes(1);
       expect(dismissed).toHaveBeenCalledWith('saved', 'timeout');
     });
+  });
+});
+
+describe('Snackbar notice that closes on its own', () => {
+  beforeEach(() => {
+    closed.mockClear();
+    notifications.length = 0;
+    notifications.push({
+      id: 'updatePackages',
+      type: 'generic',
+      severity: 'success',
+      message: 'Dependencies updated',
+      duration: 15_000,
+    });
+    render(<Snackbar />);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  });
+
+  it('should also close when its close button is clicked', () => {
+    expect(closed).toHaveBeenCalledWith('updatePackages');
   });
 });
 
