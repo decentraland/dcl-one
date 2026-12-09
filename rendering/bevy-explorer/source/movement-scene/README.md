@@ -128,6 +128,21 @@ after another, the two feet, and a step's walk, jog and run puffs show different
 rolls or spins. The particles' colour multiplies the sheet. They stay where they were thrown (world
 space).
 
+The engine draws particles unlit, so a lump would show the noon light its sheet is baked under at
+every hour: at night it would glow against the dark ground, and at sunrise and sunset stay a cold
+pale lump on warm ground. The scene tints the lumps by the time of day the sky shows
+(`src/sky-tint.ts`). Once a second it reads that time with `getWorldTime` (`~system/Runtime`): the
+player's clock, the fixed time of the scene the player stands in, or a time forced with
+`/time --force`, and the skip between them. The tint at each of the sky's phases (night, sunrise,
+day, sunset) is the colour the sky's light gives a grey ground at that phase over its colour at
+noon, as the web build draws the locomotion test track's ground, linear between the phases as the
+engine's light ramps are; noon is white. A lump tinted so keeps its brightness against the ground at
+every hour. Once the sky's time moves into another 10 minute step, every dust and ring emitter
+takes the new tint as its particles' initial colour: lumps already in the air keep theirs, and no
+emitter plays or stops for it. A scene's own light (a root light, an ambient override) does not
+change the tint. Lighting the particles in the engine, as it lights meshes, is the next step, and
+it would replace the tint.
+
 Each burst effect has a fixed pool of emitters, sized so that no event is dropped on ticks up to
 the longest each allows (`slotsFor`). The ring and its sound play on the press of an air jump, also
 for one the ground cancels while the avatar holds its height, before the launch: the press has

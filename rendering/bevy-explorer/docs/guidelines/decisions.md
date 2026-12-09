@@ -1621,6 +1621,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     emitters take turns, so successive puffs, the two feet and a step's walk, jog and run puffs
     show different sides. The lumps take no roll, as in unity-explorer (angle 0, angular
     velocity 0). The lumps of one burst show one side, as unity-explorer's do from one camera.
+  - unity-explorer's lumps are lit meshes, which darken and warm with the scene's light. This
+    engine draws particles unlit, so the scene tints its lumps by the time of day the sky shows
+    (`movement-scene/src/sky-tint.ts`): at each of the sky preset's phases, the colour the sky's
+    light gives a grey ground over its colour at noon, white at noon. The tint follows the time
+    alone: a scene that relights its parcels (a root light, an ambient override) leaves it as it
+    is, and a lump keeps the tint it left its emitter with. Lighting particles in the engine is the
+    next step and would replace the tint; the particle system component would need a way to ask
+    for it, which this change leaves alone.
   - The ring's lumps hold whole for most of their life on sheets of their own and melt quickly at
     its end, where unity-explorer's shrink over lives drawn from 0.1 to 0.3 s: with one lifetime for
     the burst, a ring that shrank as unity-explorer's does would fall to specks all at once. Its

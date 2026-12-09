@@ -129,6 +129,14 @@ export class BurstEmitters implements Emitter {
     }
   }
 
+  // Every lump to come takes `tint` times its colour (sky-tint.ts); a lump in the air keeps its own. The emitters keep
+  // their playback: a playing one plays on, a stopped one waits.
+  tint(tint: Color4) {
+    for (const entity of this.entities) {
+      ParticleSystem.getMutable(entity).initialColor = { start: Color4.clone(tint), end: Color4.clone(tint) };
+    }
+  }
+
   tick(now: number) {
     for (const i of this.pool.tick(now)) {
       ParticleSystem.getMutable(this.entities[i]).playbackState = PBParticleSystem_PlaybackState.PS_STOPPED;
@@ -327,6 +335,10 @@ export class FootDust implements FeetEmitter {
 
   tick(now: number) {
     for (const { emitters } of Object.values(this.gaits)) for (const emitter of emitters) emitter.tick(now);
+  }
+
+  tint(tint: Color4) {
+    for (const { emitters } of Object.values(this.gaits)) for (const emitter of emitters) emitter.tint(tint);
   }
 
   burst(now: number, gait: StepGait, foot: Foot): boolean {

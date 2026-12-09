@@ -1,8 +1,9 @@
 // Runs the scene's unit tests in node. Each test file is bundled with the scene modules it imports, by esbuild (the
 // version sdk-commands builds the scene with), and node's test runner runs the bundles. The SDK's runtime entry
 // (`@dcl/sdk`, which src/index.ts re-exports) and the runtime's `~system/*` modules exist only inside the engine and no
-// test calls them, so they are bundled as empty modules; `@dcl/sdk/ecs` and `@dcl/sdk/math` are the real packages. A test
-// file that runs no test fails the run, as does finding no test file.
+// test calls them, so they are bundled as empty CommonJS modules, from which a scene module may import any name;
+// `@dcl/sdk/ecs` and `@dcl/sdk/math` are the real packages. A test file that runs no test fails the run, as does finding
+// no test file.
 import { build } from 'esbuild'
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,7 +15,7 @@ const engineOnly = {
   name: 'engine-only-modules',
   setup(b) {
     b.onResolve({ filter: /^(@dcl\/sdk|~system\/.+)$/ }, (a) => ({ path: a.path, namespace: 'engine-only' }))
-    b.onLoad({ filter: /.*/, namespace: 'engine-only' }, () => ({ contents: 'export {}', loader: 'js' }))
+    b.onLoad({ filter: /.*/, namespace: 'engine-only' }, () => ({ contents: 'module.exports = {}', loader: 'js' }))
   }
 }
 
