@@ -9845,6 +9845,10 @@
           "kind": "directory"
         },
         {
+          "name": "ManaAmount",
+          "kind": "directory"
+        },
+        {
           "name": "MaskIcon",
           "kind": "directory"
         },
@@ -11120,6 +11124,23 @@
         },
         {
           "name": "JumpInCTA.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ManaAmount",
+      "entries": [
+        {
+          "name": "ManaAmount.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ManaAmount.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ManaAmount.tsx",
           "kind": "regular"
         }
       ]
@@ -18569,7 +18590,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCurrencyAmount.tsx",
-      "sha256": "4814180e4752b56d7b065d40c295aa5fddde2ee243354a587b92f7fdbb9aa295"
+      "sha256": "c18b1041886e350d0292e8e968ffbaae07ef42d7d56c14c3412d7aaaa0b623cd"
     },
     {
       "path": "library/ui/apps/shop/ShopDetailBadges.module.css",
@@ -19085,11 +19106,11 @@
     },
     {
       "path": "library/ui/apps/sites/account/WalletTransactions.module.css",
-      "sha256": "9b72416d5ac42a6bcd19241c6ca3a51cca1a5ee635f2f1029b4bf6c657f7522a"
+      "sha256": "1394f7008d9a68c1dab0cb275b902e46175bba0965d1b5e3f2b2f5cdbc41ac19"
     },
     {
       "path": "library/ui/apps/sites/account/WalletTransactions.tsx",
-      "sha256": "a5bbdb05261defd8f28bf76fdbc462531551d81061b3f688dffc1eb319f671be"
+      "sha256": "f845edab0b109e6c8f4aec30ef51d7442e6353a6edfc321b834d5924f137a356"
     },
     {
       "path": "library/ui/apps/sites/account/WalletsPanel.module.css",
@@ -19097,7 +19118,7 @@
     },
     {
       "path": "library/ui/apps/sites/account/WalletsPanel.tsx",
-      "sha256": "8a0faff23b19c2b01b2ec3f766f8b3a6834f74839cee8fa377c7d240528eb001"
+      "sha256": "44616ae6705280a800856e00036b5d3af7713240075c25d5b631da480f375f11"
     },
     {
       "path": "library/ui/apps/sites/assets/avatar_face.webp",
@@ -21100,6 +21121,14 @@
       "sha256": "d4a4646eae1eea462ca89c83ba64503a83d3c0d90b51f12fc1630349a736992a"
     },
     {
+      "path": "library/ui/components/ManaAmount/ManaAmount.module.css",
+      "sha256": "ad6ea923e7a0eab8e063acca9e2698460349a2f43cf25dd2cf5d623b6b2266e9"
+    },
+    {
+      "path": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "sha256": "9923d67a6cc372f5cb80d9951d427ce2f678ba04c0dad44e8ad7290b2d4d5d4d"
+    },
+    {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
       "sha256": "914ee80cfd96c49e1e9ab6ea6f599a55b58be8d8328708d8b72982c4c6c6ddd5"
     },
@@ -21725,7 +21754,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "53244dece1db21cc3c63fbcda1c7137e64d34a45e14f93fc036d80f253bc7c3f"
+      "sha256": "4ad36dcd75edcbdb4c13507a803c5fc436764151fee63ee39f67038935313ea6"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -63891,17 +63920,17 @@
     },
     {
       "from": "library/ui/apps/shop/ShopCurrencyAmount.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopCurrencyAmount.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/shop/ShopCurrencyAmount.tsx",
-      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
       "kind": "test:runtime"
     },
     {
@@ -67896,6 +67925,21 @@
     },
     {
       "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
       "to": "library/ui/components/Skeleton/Skeleton.tsx",
       "kind": "native:runtime"
     },
@@ -68012,6 +68056,21 @@
     {
       "from": "library/ui/apps/sites/account/WalletsPanel.tsx",
       "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletsPanel.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletsPanel.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletsPanel.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -79595,6 +79654,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "to": "library/ui/components/ManaAmount/ManaAmount.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/MaskIcon/MaskIcon.tsx",
       "to": "library/ui/components/MaskIcon/MaskIcon.module.css",
       "kind": "native:runtime"
@@ -82952,6 +83041,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
       "kind": "test:runtime"
     },
     {
@@ -89657,6 +89761,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ManaAmount/ManaAmount.tsx",
       "kind": "type"
     },
     {
