@@ -6947,19 +6947,40 @@ default, and social writes are), each a reader of tables other areas own, with o
   fee-taking order router or a CreditsManager (the beneficiary, the bidder,
   the good's buyer or the order's buyer is one of them) counts for the
   recipient of the relay's own first `shop.nft_event` `transfer` of the
-  token after the purchase in the same block (older transfer rows keep no
-  transaction hash), and for nobody while a relay holds it. The token is
-  the sale's or order's `token_id`, an ERC721 good's `value`, or any token
-  of a collection item good's item. Each paid relay purchase is one probe
-  of `nft_event_token_idx` (a single token, or the token range of the item
-  for a collection item good) and, for a sale or a trade, one primary key
-  read of `shop.nft_contract`, all in the page's snapshot. A relay purchase
+  token after the purchase in the same block and transaction (a transfer
+  row without `tx_hash`, indexed before it was recorded, is matched by
+  position), and for nobody while a relay holds it. The token is the
+  sale's or order's `token_id`, an ERC721 good's `value`, or any token of a
+  collection item good's item, so two units of one item relayed in one
+  trade credit the first forward's recipient once. A relay's accepted bid
+  credits nobody in practice (ERC721BidV2 delivers the token inside the
+  seller's transaction). Each paid relay purchase is one probe, in the
+  page's snapshot: a single token reads `nft_event_token_idx` (or
+  `nft_event_sale_issue`) at that token and block, a collection item good
+  reads the primary key range of the rows after the purchase in its block,
+  and `from_address` is compared through `lower` so the planner cannot
+  drive the probe by `nft_event_transfer_from_idx` (every transfer the
+  relay ever made). On 360,000 synthetic rows (a 60,000-token item, a relay
+  with 60,000 transfers) that cut an item probe from 1,369 buffers to 6,
+  under both custom and generic plans; no index is added. A sale or a
+  trade also reads `shop.nft_contract` by primary key. A relay purchase
   that would earn a badge holds its log's cursor until the nft index's
   publish marker covers its block and, for a sale or a trade, until a
   `shop.nft_contract` row walks the contract at that block (`walked_from_block`
-  at or below it, or a completed backfill from at or below it), so an
+  at or below it, or a completed backfill from at or below it: the publish
+  marker does not ask about backfills, and the window that registers a
+  backfill lane commits before the fold that withdraws the marker), so an
   unindexed forward is never taken for a kept token; a sale or a trade by
-  any other wallet never waits for the nft index. Step
+  any other wallet never waits for the nft index. With the default
+  `BADGES_EVENT_MAX_AGE_SECS=0` a stalled nft index therefore holds the
+  sales and trade cursors for every wallet (a growing
+  `badges_processor_cursor_lag`); with a maximum age, a held relay purchase
+  that grows older than it is passed without a badge, logged as a warning
+  and counted in `badges_relay_forward_expired_total{source}`. With no `nft`
+  cursor on `matic` (`MARKETPLACE_NFT_INDEX_ENABLED` off on every process)
+  a relay purchase credits nobody and never waits, and the job warns once
+  at its first pass; an nft cursor left behind by an index that was turned
+  off still holds them. Step
   `0040_shop_nft_event_tx_hash` adds `tx_hash` as a nullable column without
   a default (catalog only, no row rewritten); it takes ACCESS EXCLUSIVE on
   `shop.nft_event`, held until `migrate` commits, so the nft index's writes

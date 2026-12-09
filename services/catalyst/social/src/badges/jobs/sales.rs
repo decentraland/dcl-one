@@ -15,16 +15,31 @@
 //! When the buyer of any of them is a relay ([`RELAY_BUYERS`]: the fiat and
 //! cross-chain relays, an order router, the CreditsManager), the purchase
 //! counts for the recipient of the relay's own first `transfer` of the token
-//! after the purchase in its block (`shop.nft_event`), and for nobody when
-//! the relay still holds the token then or hands it to another relay. The
-//! token is the sale's or the order's `token_id` (a mint's is the issued
-//! token), a trade's ERC721 good's `value`, or, for a trade's collection item
-//! good, any token of that item. A relay purchase that would earn a badge
-//! holds its log's cursor until the nft index has published its block, and,
-//! for a sale or a trade, until that index walks the token's contract at it
-//! (a `shop.nft_contract` row from that block, or a completed backfill below
-//! it), so a forward not indexed yet is never read as a kept token. A sale
-//! or a trade by any other wallet does not wait for the nft index.
+//! after the purchase in its block and transaction (`shop.nft_event`; a
+//! transfer row indexed without its hash is matched by position), and for
+//! nobody when the relay still holds the token then or hands it to another
+//! relay. The token is the sale's or the order's `token_id` (a mint's is the
+//! issued token), a trade's ERC721 good's `value`, or, for a trade's
+//! collection item good, any token of that item: two units of one item
+//! relayed in one trade resolve to the same first forward, so one wallet is
+//! credited. An accepted bid whose bidder is a relay credits nobody in
+//! practice: ERC721BidV2 hands the token to the bidder inside the seller's
+//! transaction, where the relay cannot forward it.
+//!
+//! A relay purchase that would earn a badge holds its log's cursor until the
+//! nft index has published its block, and, for a sale or a trade, until that
+//! index walks the token's contract at it (a `shop.nft_contract` row from
+//! that block, or a completed backfill below it), so a forward not indexed
+//! yet is never read as a kept token. With the default
+//! `BADGES_EVENT_MAX_AGE_SECS=0` it holds however long the nft index takes
+//! (a stalled index holds the sales and trade cursors for every wallet, seen
+//! as a growing `badges_processor_cursor_lag`); with a maximum age, one that
+//! grows older than it is passed without a badge, logged as a warning and
+//! counted in `badges_relay_forward_expired_total`. On a database with no
+//! nft index cursor on Polygon (`MARKETPLACE_NFT_INDEX_ENABLED` off
+//! everywhere), a relay purchase credits nobody and never waits; the job
+//! warns once at its first pass. A sale or a trade by any other wallet does
+//! not wait for the nft index.
 //!
 //! Only a paid purchase counts:
 //!
@@ -342,55 +357,112 @@ type Probe = (i64, i32, String, Moved);
 /// Where a relay's purchase went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Forward {
-    /// The relay's first `transfer` of the token after the purchase in its
-    /// block went to this wallet.
+    /// The relay's first `transfer` of the token after the purchase, in its
+    /// block and transaction, went to this wallet.
     To(String),
-    /// The relay kept the token past its block, or handed it to another
-    /// relay: nobody is credited.
+    /// The relay kept the token past its transaction, handed it to another
+    /// relay, or no nft index runs to tell: nobody is credited.
     Held,
     /// The nft index has not published the block, or does not walk the
     /// contract at it yet: the forward cannot be told from a kept token.
     Pending,
 }
 
-/// The forward of each relay purchase in `probes`, read from the nft index's
-/// `transfer` rows (`shop.nft_event`) in the snapshot that read `nft_until`,
-/// the block that index has published. With `coverage`, a contract the walk
-/// does not cover at the purchase's block (no `shop.nft_contract` row
-/// walking it from there, or a backfill still owed below it) is `Pending`;
-/// a legacy order, read from the nft index itself, does not ask. Each probe
-/// is one range read of `nft_event_token_idx` (a token, or every token of an
-/// item for a trade's collection item good) and a primary key read of
-/// `shop.nft_contract`.
+/// What the nft index can tell in the page's snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NftIndex {
+    /// No `nft` cursor on Polygon: the index does not run on this database,
+    /// so no forward will ever be indexed.
+    Absent,
+    /// The block it has published, if it currently publishes one.
+    At(Option<i64>),
+}
+
+/// The nft index's state at `now`: its publish marker, as [`published`]
+/// reads it, or [`NftIndex::Absent`] when it has no cursor.
+async fn nft_index(
+    conn: &mut PgConnection,
+    now: chrono::NaiveDateTime,
+) -> Result<NftIndex, sqlx::Error> {
+    let at: Option<Option<i64>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT CASE WHEN {published} THEN c.folded_block END FROM shop.chain_cursor c \
+         WHERE c.indexer = $1 AND c.network = 'matic'",
+        published = catalogue::published_sql_on("c", "$2", ETHEREUM_CHAIN, super::POLYGON_CHAIN)
+    )))
+    .bind(Log::Order.indexer())
+    .bind(now)
+    .fetch_optional(conn)
+    .await?;
+    Ok(at.map_or(NftIndex::Absent, NftIndex::At))
+}
+
+/// The transaction a row's purchase was made in, lowercased; `None` for a
+/// legacy order indexed without its hash (keyed by its chain position).
+fn purchase_tx(row: &Row) -> Option<String> {
+    row.tx_hash
+        .starts_with("0x")
+        .then(|| row.tx_hash.to_ascii_lowercase())
+}
+
+/// The forward of each relay purchase in `probes` (each with its purchase's
+/// transaction), read from the nft index's `transfer` rows
+/// (`shop.nft_event`) in the snapshot that read `nft`. With `coverage`, a
+/// contract the walk does not cover at the purchase's block (no
+/// `shop.nft_contract` row walking it from there, or a backfill still owed
+/// below it) is `Pending`; a legacy order, read from the nft index itself,
+/// does not ask. A transfer in another transaction than the purchase is not
+/// its forward; a row indexed without its hash is matched by position.
+///
+/// A probe reads the nft index's rows after the purchase in its block (a
+/// primary key range), or a single token's rows (`nft_event_token_idx`),
+/// never every transfer of an item or of a relay: `from_address` is compared
+/// through `lower` so that `nft_event_transfer_from_idx`, which would walk
+/// every transfer the relay ever made, cannot drive it. Each probe also
+/// reads `shop.nft_contract` by primary key.
 async fn forwards(
     conn: &mut PgConnection,
-    probes: &[Probe],
-    nft_until: Option<i64>,
+    probes: &[(Probe, Option<String>)],
+    nft: NftIndex,
     coverage: bool,
 ) -> Result<HashMap<Probe, Forward>, sqlx::Error> {
+    let nft_until = match nft {
+        NftIndex::Absent => {
+            return Ok(probes
+                .iter()
+                .map(|(p, _)| (p.clone(), Forward::Held))
+                .collect());
+        }
+        NftIndex::At(until) => until,
+    };
     if probes.is_empty() {
         return Ok(HashMap::new());
     }
-    let contracts: Vec<&str> = probes.iter().map(|p| p.3.contract.as_str()).collect();
-    let blocks: Vec<i64> = probes.iter().map(|p| p.0).collect();
-    let logs: Vec<i32> = probes.iter().map(|p| p.1).collect();
-    let relays: Vec<&str> = probes.iter().map(|p| p.2.as_str()).collect();
-    let values: Vec<&str> = probes.iter().map(|p| p.3.value.as_str()).collect();
-    let tokens: Vec<bool> = probes.iter().map(|p| p.3.token).collect();
+    let contracts: Vec<&str> = probes.iter().map(|p| p.0.3.contract.as_str()).collect();
+    let blocks: Vec<i64> = probes.iter().map(|p| p.0.0).collect();
+    let logs: Vec<i32> = probes.iter().map(|p| p.0.1).collect();
+    let relays: Vec<String> = probes.iter().map(|p| p.0.2.to_ascii_lowercase()).collect();
+    let values: Vec<&str> = probes.iter().map(|p| p.0.3.value.as_str()).collect();
+    let tokens: Vec<bool> = probes.iter().map(|p| p.0.3.token).collect();
+    let txs: Vec<Option<&str>> = probes.iter().map(|p| p.1.as_deref()).collect();
+    let after = "t.network = 'matic' AND t.block_number = u.b AND t.log_index > u.l \
+                 AND t.kind = 'transfer' AND t.contract_address = u.c";
+    let by = "lower(t.from_address) = u.r \
+              AND (u.h IS NULL OR t.tx_hash IS NULL OR lower(t.tx_hash) = u.h)";
     let rows: Vec<(i64, bool, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT u.i, \
                 EXISTS (SELECT 1 FROM shop.nft_contract k \
                     WHERE k.network = 'matic' AND k.contract_address = u.c \
                       AND (k.walked_from_block <= u.b OR (k.backfill_from_block <= u.b \
                            AND coalesce(k.backfilled_to_block, k.backfill_from_block - 1) >= k.walked_from_block - 1))) AS covered, \
-                (SELECT lower(t.to_address) FROM shop.nft_event t \
-                    WHERE t.network = 'matic' AND t.contract_address = u.c \
-                      AND t.token_id BETWEEN r.lo AND r.hi \
-                      AND t.block_number = u.b AND t.log_index > u.l \
-                      AND t.kind = 'transfer' AND t.from_address = u.r \
-                    ORDER BY t.log_index LIMIT 1) AS forwarded_to \
-         FROM unnest($1::text[], $2::bigint[], $3::int[], $4::text[], $5::text[], $6::bool[]) \
-              WITH ORDINALITY AS u(c, b, l, r, v, t, i) \
+                CASE WHEN u.t THEN \
+                    (SELECT lower(t.to_address) FROM shop.nft_event t \
+                     WHERE {after} AND t.token_id = r.lo AND {by} ORDER BY t.log_index LIMIT 1) \
+                ELSE \
+                    (SELECT lower(t.to_address) FROM shop.nft_event t \
+                     WHERE {after} AND t.token_id BETWEEN r.lo AND r.hi AND {by} ORDER BY t.log_index LIMIT 1) \
+                END AS forwarded_to \
+         FROM unnest($1::text[], $2::bigint[], $3::int[], $4::text[], $5::text[], $6::bool[], $7::text[]) \
+              WITH ORDINALITY AS u(c, b, l, r, v, t, h, i) \
          CROSS JOIN LATERAL (SELECT CASE WHEN u.t THEN u.v::numeric ELSE u.v::numeric * {ITEM_SHIFT} END AS lo, \
                                     CASE WHEN u.t THEN u.v::numeric ELSE (u.v::numeric + 1) * {ITEM_SHIFT} - 1 END AS hi) r \
          WHERE u.v ~ '^[0-9]{{1,78}}$'"
@@ -401,11 +473,12 @@ async fn forwards(
     .bind(&relays)
     .bind(&values)
     .bind(&tokens)
+    .bind(&txs)
     .fetch_all(conn)
     .await?;
     let mut found = HashMap::new();
     for (i, covered, to) in rows {
-        let Some(probe) = usize::try_from(i - 1).ok().and_then(|i| probes.get(i)) else {
+        let Some((probe, _)) = usize::try_from(i - 1).ok().and_then(|i| probes.get(i)) else {
             continue;
         };
         let forward = if nft_until.is_none_or(|until| probe.0 > until) || (coverage && !covered) {
@@ -491,6 +564,18 @@ async fn published(
 }
 
 pub(super) async fn run(pass: &Pass) -> anyhow::Result<u64> {
+    // Once per process, at the job's first pass: without an nft index on
+    // this database, every relay purchase credits nobody.
+    static NFT_INDEX_CHECKED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if !NFT_INDEX_CHECKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        let mut conn = pass.pool.acquire().await?;
+        if nft_index(&mut conn, crate::shared::now_utc()).await? == NftIndex::Absent {
+            tracing::warn!(
+                "badges-sales: no nft index cursor on matic (MARKETPLACE_NFT_INDEX_ENABLED): a mint, accepted bid or trade bought by a relay credits nobody"
+            );
+        }
+    }
     let mut passed = 0;
     for log in Log::ALL {
         passed += super::drain(|| batch(pass, log)).await?;
@@ -546,24 +631,25 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
     let bought: Vec<_> = rows.iter().map(|r| purchases(log, r, &traded)).collect();
     // The paid purchases a relay made, resolved against the nft index's
     // transfers in this snapshot (a free one credits nobody either way).
-    let probes: Vec<Probe> = rows
+    let probes: Vec<(Probe, Option<String>)> = rows
         .iter()
         .zip(&bought)
         .filter(|(r, _)| r.paid)
         .flat_map(|(r, (b, _))| {
             b.iter().filter_map(|(buyer, _, moved)| {
                 let moved = moved.as_ref().filter(|_| is_relay(buyer))?;
-                Some((r.block_number, r.log_index, buyer.clone(), moved.clone()))
+                let probe = (r.block_number, r.log_index, buyer.clone(), moved.clone());
+                Some((probe, purchase_tx(r)))
             })
         })
         .collect();
-    let nft_until = match log {
-        _ if probes.is_empty() => None,
-        Log::Order => Some(until),
+    let nft = match log {
+        _ if probes.is_empty() => NftIndex::At(None),
         // `Log::Order` reads the nft index itself.
-        Log::Sale | Log::Trade => published(&mut snap, Log::Order, now).await?,
+        Log::Order => NftIndex::At(Some(until)),
+        Log::Sale | Log::Trade => nft_index(&mut snap, now).await?,
     };
-    let forwarded = forwards(&mut snap, &probes, nft_until, log != Log::Order).await?;
+    let forwarded = forwards(&mut snap, &probes, nft, log != Log::Order).await?;
     drop(snap);
     let mut passed = 0;
     for (row, (raw, untyped)) in rows.iter().zip(&bought) {
@@ -653,6 +739,18 @@ pub(crate) async fn batch(pass: &Pass, log: Log) -> Result<(u64, bool), sqlx::Er
                 "relay purchase whose forward the nft index has not published yet: held"
             );
             break;
+        }
+        if forward_pending && row.paid {
+            // It grew older than `max_event_age` while it waited for the nft
+            // index: passed, crediting nobody.
+            tracing::warn!(
+                source = log.source(),
+                block = row.block_number,
+                log = row.log_index,
+                "relay purchase aged out before the nft index published its forward: passed without a badge"
+            );
+            dcl_metrics::counter!("badges_relay_forward_expired_total", "source" => log.source())
+                .increment(1);
         }
         passed += 1;
         if !credits {
