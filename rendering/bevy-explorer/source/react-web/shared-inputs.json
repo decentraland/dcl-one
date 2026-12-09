@@ -10025,15 +10025,15 @@
           "kind": "directory"
         },
         {
-          "name": "TextArrow",
-          "kind": "directory"
-        },
-        {
           "name": "TitleBar",
           "kind": "directory"
         },
         {
           "name": "Toast",
+          "kind": "directory"
+        },
+        {
+          "name": "ToggleIconTextButton",
           "kind": "directory"
         },
         {
@@ -10270,6 +10270,10 @@
         },
         {
           "name": "Button.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "buttonSize.module.css",
           "kind": "regular"
         }
       ]
@@ -12124,27 +12128,6 @@
       ]
     },
     {
-      "path": "library/ui/components/TextArrow",
-      "entries": [
-        {
-          "name": "TextArrow.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "TextArrow.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "TextArrow.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "TextArrow.tsx",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
       "path": "library/ui/components/TitleBar",
       "entries": [
         {
@@ -12186,6 +12169,27 @@
         },
         {
           "name": "Toast.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ToggleIconTextButton",
+      "entries": [
+        {
+          "name": "ToggleIconTextButton.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ToggleIconTextButton.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ToggleIconTextButton.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ToggleIconTextButton.tsx",
           "kind": "regular"
         }
       ]
@@ -19720,11 +19724,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.module.css",
-      "sha256": "d09cff09a42e339eaf68b5bec660add307505249f2d21bf1505de586d1224a01"
+      "sha256": "8a41ea7e7bcf81e64d5e61d9627d66256adc7cd7acb0246e23fb651ffe9abfe1"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "sha256": "bbe0449d5292a521671f83025916ada65bb0a8e5629a838a32dbda0fe33987d1"
+      "sha256": "01ca46401c60f4b9f1335329d8cd92f37d6facb1a4e2285cf440f44ba16279dd"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogBadge.tsx",
@@ -19752,11 +19756,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.module.css",
-      "sha256": "4f000d2d53e00645588c7ad09d27ef53c5c2b280e7923682ab18bc9edd9d9b36"
+      "sha256": "d250f1df978074343853dafce72226b8d9020a8c4d0dba9ccfa75f09c7c6da7f"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "sha256": "29e536779e029416b9d11810efb9f3cf623553a3a5c42af0c627f5983c2a7457"
+      "sha256": "1a0b5b8752898b1b5c95f366fd8ece6cd91f8201d52cba1ab4864d1633780b74"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogPostCard.tsx",
@@ -20468,11 +20472,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "a1c0df1df7bea111b76f769c77c4e579609229f73db58b3d9008e31dbd782045"
+      "sha256": "1d5b9ecebc7a01c2b91151b84cf43b24204865dd14aea54012ca6780db1186f1"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "af382a9690ea7325d518cb0ec5f7d162dc7103f4a6d70c9e578fe2c8b9a19489"
+      "sha256": "94c889f7181fb561e5029602bbef423aebd798eb735d94fafed2ddaa73300c54"
     },
     {
       "path": "library/ui/apps/sites/profile/reveal-tab.ts",
@@ -20708,7 +20712,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "e5fe325f8e36ffbebb572af6d22d0dfc91f0c2a67cc3bc10fa9c20271b0af9bc"
+      "sha256": "3545ab62caa4b307fe4fb1bb47b266b3afefe530f61fe2e0337dacd70b65d010"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -20717,6 +20721,10 @@
     {
       "path": "library/ui/components/Button/Button.tsx",
       "sha256": "59dd5a3a5105e124a3a2331502592681163fb876d70837c5f5a46a6aa6bc5b1f"
+    },
+    {
+      "path": "library/ui/components/Button/buttonSize.module.css",
+      "sha256": "769e6e87f892e280c11035be16f63f03586f2a00840d7be93ff7a9b0a760b71f"
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
@@ -21471,14 +21479,6 @@
       "sha256": "135715ce043c015f851d27779c040eca187e238a81c25e023fb29012136ab0b4"
     },
     {
-      "path": "library/ui/components/TextArrow/TextArrow.module.css",
-      "sha256": "e7ea1d1dedcc44c96a7d45cb526edec59e57430c8259a993c2943480321cb776"
-    },
-    {
-      "path": "library/ui/components/TextArrow/TextArrow.tsx",
-      "sha256": "43dcbe2b018b7256a578e05c81226e919415608826c1122ea6e4cafcde1bdd4d"
-    },
-    {
       "path": "library/ui/components/TitleBar/TitleBar.module.css",
       "sha256": "d7756ac1c9564ea5a9bb8d70de65e3d0226a2ebe63127ca08879e25df6f4c10e"
     },
@@ -21497,6 +21497,14 @@
     {
       "path": "library/ui/components/Toast/Toast.tsx",
       "sha256": "2140100ff139026cd3473c84f74b897ec570db07c0ded700d66f491a3fcbfa3e"
+    },
+    {
+      "path": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "sha256": "18fbce28f36d2ebc5bc7365ee6e4ccbd57f2537c9c70549128f8da3a33d911e5"
+    },
+    {
+      "path": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "sha256": "52106a7de1d1c644e2fb086db03c44d3bb223105cdc405f27c09407a1c074352"
     },
     {
       "path": "library/ui/components/Tooltip/ModalPortalContext.ts",
@@ -21664,7 +21672,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "4a70913527320a75422929514ad44e089dfeb4a96f730b7fe7e6b0009469e802"
+      "sha256": "1ad13b534f5f0d8812360708c55be81447d2a50610d8fbc49741d67676c5d3dd"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -67985,17 +67993,17 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -68300,17 +68308,17 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -76655,21 +76663,6 @@
     },
     {
       "from": "library/ui/apps/sites/profile/collectibles.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/collectibles.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/collectibles.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/collectibles.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -77447,6 +77440,21 @@
       "from": "library/ui/components/BrowsePage/BrowsePage.tsx",
       "to": "library/ui/components/Spinner/Spinner.tsx",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Button/Button.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/Button/Button.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/Button/Button.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "test:composes"
     },
     {
       "from": "library/ui/components/Button/Button.tsx",
@@ -81214,36 +81222,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/TitleBar/TitleBar.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -81364,6 +81342,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/Tooltip/Tooltip.tsx",
       "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "kind": "native:runtime"
@@ -83405,21 +83413,6 @@
     },
     {
       "from": "library/ui/index.ts",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
       "to": "library/ui/components/TitleBar/TitleBar.tsx",
       "kind": "native:runtime"
     },
@@ -83446,6 +83439,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Toast/Toast.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
       "kind": "test:runtime"
     },
     {
@@ -89610,11 +89618,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/TitleBar/TitleBar.module.css.d.ts",
       "kind": "type"
     },
@@ -89626,6 +89629,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Toast/Toast.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
       "kind": "type"
     },
     {
