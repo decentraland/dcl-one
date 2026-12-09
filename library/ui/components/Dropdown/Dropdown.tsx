@@ -229,6 +229,13 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     for (let at = index; at >= 0 && at < options.length; at += step) if (enabled(at)) return at
     return -1
   }
+  // The language list wraps from its last option to its first and back, as the Sites footers always did.
+  const wraps = variant === 'language'
+  const step = (at: number, by: 1 | -1) => {
+    const next = seek(at + by, by)
+    if (next >= 0) return next
+    return wraps ? seek(by === 1 ? 0 : options.length - 1, by) : at
+  }
   const show = (at?: number) => {
     const first = options.findIndex((option, index) => chosen.includes(option.value) && enabled(index))
     setActive(at ?? (first >= 0 ? first : seek(0, 1)))
@@ -295,8 +302,8 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     }
     typed.current = { text: '', at: 0 }
     const moves: Record<string, () => void> = {
-      ArrowDown: () => (open ? setActive((at) => (seek(at + 1, 1) >= 0 ? seek(at + 1, 1) : at)) : show()),
-      ArrowUp: () => (open ? setActive((at) => (seek(at - 1, -1) >= 0 ? seek(at - 1, -1) : at)) : show()),
+      ArrowDown: () => (open ? setActive((at) => step(at, 1)) : show()),
+      ArrowUp: () => (open ? setActive((at) => step(at, -1)) : show()),
       Home: () => (open ? setActive(seek(0, 1)) : show(seek(0, 1))),
       End: () => (open ? setActive(seek(options.length - 1, -1)) : show(seek(options.length - 1, -1))),
       Enter: () => (open ? choose(active) : show()),

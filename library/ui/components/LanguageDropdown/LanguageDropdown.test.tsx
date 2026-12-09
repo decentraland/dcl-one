@@ -57,6 +57,16 @@ describe('LanguageDropdown', () => {
     expect(screen.getByRole('combobox', { name: 'Change language: Español' })).toHaveFocus()
   })
 
+  it('wraps the arrow keys from the last language to the first and back', async () => {
+    const onChange = vi.fn()
+    render(<Selector start="fr" onChange={onChange} />)
+    screen.getByRole('combobox').focus()
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    expect(onChange).toHaveBeenLastCalledWith('en')
+    await userEvent.keyboard('{ArrowDown}{ArrowUp}{Enter}')
+    expect(onChange).toHaveBeenLastCalledWith('fr')
+  })
+
   it('does not report the language that is already chosen', async () => {
     const onChange = vi.fn()
     render(<Selector onChange={onChange} />)

@@ -50,12 +50,12 @@ import {
   Slider
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
-import flagEn from '../../../apps/sites/assets/flags/1f1ec-1f1e7.svg'
-import flagEs from '../../../apps/sites/assets/flags/1f1ea-1f1f8.svg'
-import flagFr from '../../../apps/sites/assets/flags/1f1eb-1f1f7.svg'
-import flagZh from '../../../apps/sites/assets/flags/1f1e8-1f1f3.svg'
-import flagKo from '../../../apps/sites/assets/flags/1f1f0-1f1f7.svg'
-import flagJa from '../../../apps/sites/assets/flags/1f1ef-1f1f5.svg'
+import flagEn from '../../../assets/flags/1f1ec-1f1e7.svg'
+import flagEs from '../../../assets/flags/1f1ea-1f1f8.svg'
+import flagFr from '../../../assets/flags/1f1eb-1f1f7.svg'
+import flagZh from '../../../assets/flags/1f1e8-1f1f3.svg'
+import flagKo from '../../../assets/flags/1f1f0-1f1f7.svg'
+import flagJa from '../../../assets/flags/1f1ef-1f1f5.svg'
 import layout from './layout.module.css'
 
 function QuantityExamples({ size }: { size: 'md' | 'sm' }) {

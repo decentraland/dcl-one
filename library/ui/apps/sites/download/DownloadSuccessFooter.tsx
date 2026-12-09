@@ -11,12 +11,12 @@ import {
   YouTube
 } from './DownloadSuccessSocialIcons'
 import wordmark from '../assets/dcl_name.svg'
-import flagCn from '../assets/flags/1f1e8-1f1f3.svg'
-import flagEs from '../assets/flags/1f1ea-1f1f8.svg'
-import flagFr from '../assets/flags/1f1eb-1f1f7.svg'
-import flagGb from '../assets/flags/1f1ec-1f1e7.svg'
-import flagJp from '../assets/flags/1f1ef-1f1f5.svg'
-import flagKr from '../assets/flags/1f1f0-1f1f7.svg'
+import flagCn from '../../../assets/flags/1f1e8-1f1f3.svg'
+import flagEs from '../../../assets/flags/1f1ea-1f1f8.svg'
+import flagFr from '../../../assets/flags/1f1eb-1f1f7.svg'
+import flagGb from '../../../assets/flags/1f1ec-1f1e7.svg'
+import flagJp from '../../../assets/flags/1f1ef-1f1f5.svg'
+import flagKr from '../../../assets/flags/1f1f0-1f1f7.svg'
 import styles from './DownloadSuccessFooter.module.css'
 
 type FooterLink = { label: ReactNode; href: string; external?: boolean }
@@ -46,7 +46,7 @@ type DownloadSuccessFooterProps = {
   onSocialClick?: (platform: string) => void
 }
 
-// The flags source Sites shows for its six languages (twemoji, vendored under assets/flags).
+// The flags source Sites shows for its six languages (twemoji, vendored under library/ui/assets/flags).
 const FLAGS: Record<string, string> = {
   en: flagGb,
   es: flagEs,

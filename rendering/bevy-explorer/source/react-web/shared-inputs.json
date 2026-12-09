@@ -7981,10 +7981,6 @@
           "kind": "directory"
         },
         {
-          "name": "flags",
-          "kind": "directory"
-        },
-        {
           "name": "fonts",
           "kind": "directory"
         },
@@ -8170,43 +8166,6 @@
         },
         {
           "name": "top_background.webp",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags",
-      "entries": [
-        {
-          "name": "1f1e8-1f1f3.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "1f1ea-1f1f8.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "1f1eb-1f1f7.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "1f1ec-1f1e7.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "1f1ef-1f1f5.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "1f1f0-1f1f7.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "LICENSE",
-          "kind": "regular"
-        },
-        {
-          "name": "NOTICE",
           "kind": "regular"
         }
       ]
@@ -9624,6 +9583,10 @@
           "kind": "regular"
         },
         {
+          "name": "flags",
+          "kind": "directory"
+        },
+        {
           "name": "general-alert.svg",
           "kind": "regular"
         },
@@ -9653,6 +9616,43 @@
         },
         {
           "name": "thumb-shadow.svg",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/assets/flags",
+      "entries": [
+        {
+          "name": "1f1e8-1f1f3.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "1f1ea-1f1f8.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "1f1eb-1f1f7.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "1f1ec-1f1e7.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "1f1ef-1f1f5.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "1f1f0-1f1f7.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "LICENSE",
+          "kind": "regular"
+        },
+        {
+          "name": "NOTICE",
           "kind": "regular"
         }
       ]
@@ -19373,30 +19373,6 @@
       }
     },
     {
-      "path": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
-      "sha256": "4db67ee7fc03992f7c0d6cc737441c67aac931442267bf896cd78d4c3e97ddcd"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
-      "sha256": "f8cf69e4d0d285ff8e9be18f239b65e38fe1a235086a8daae53b1baa1e7a3557"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
-      "sha256": "861059eae96aea4c38466209edfad68fbd84ada37bae4ccac92d03011046a524"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
-      "sha256": "5ff2f32ed6905d887f7d771029c1e65b1ef059e92260b548908cabb4e886bf19"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
-      "sha256": "b964f3dd88f2596555a34c7ca3dc575aa061fa455256f0bcbfffaa62ee771c7b"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
-      "sha256": "f69a22143e7948606729b9195cb0fa16993642322f9e21cd84533b28e8083ee7"
-    },
-    {
       "path": "library/ui/apps/sites/assets/genesis-plaza.webp",
       "sha256": "aab6862038cc832d5416f5a36373a32719d1075d32e730fa3b08c11da4d4bb8d",
       "lfs": {
@@ -19962,7 +19938,7 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "sha256": "c55f57744eae8fdb6aae2b4690bfb33ec3273a1f49282a2f3c632a4942455947"
+      "sha256": "0a49aaf4e29727a64faf43877cd09f19e047046f0a6df17cfa8108add7889bea"
     },
     {
       "path": "library/ui/apps/sites/chrome/sites-navigation.ts",
@@ -20038,7 +20014,7 @@
     },
     {
       "path": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "sha256": "80720b0d184ff24b1c84f03f2e96636b24bfbea02844375865d0ddb74455b379"
+      "sha256": "83d34711abc3dcf35282a9ae65a1304dd03f24f8c9b073b1d4a575e1bfd5d3f7"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadSuccessSocialIcons.tsx",
@@ -20617,6 +20593,30 @@
       }
     },
     {
+      "path": "library/ui/assets/flags/1f1e8-1f1f3.svg",
+      "sha256": "4db67ee7fc03992f7c0d6cc737441c67aac931442267bf896cd78d4c3e97ddcd"
+    },
+    {
+      "path": "library/ui/assets/flags/1f1ea-1f1f8.svg",
+      "sha256": "f8cf69e4d0d285ff8e9be18f239b65e38fe1a235086a8daae53b1baa1e7a3557"
+    },
+    {
+      "path": "library/ui/assets/flags/1f1eb-1f1f7.svg",
+      "sha256": "861059eae96aea4c38466209edfad68fbd84ada37bae4ccac92d03011046a524"
+    },
+    {
+      "path": "library/ui/assets/flags/1f1ec-1f1e7.svg",
+      "sha256": "5ff2f32ed6905d887f7d771029c1e65b1ef059e92260b548908cabb4e886bf19"
+    },
+    {
+      "path": "library/ui/assets/flags/1f1ef-1f1f5.svg",
+      "sha256": "b964f3dd88f2596555a34c7ca3dc575aa061fa455256f0bcbfffaa62ee771c7b"
+    },
+    {
+      "path": "library/ui/assets/flags/1f1f0-1f1f7.svg",
+      "sha256": "f69a22143e7948606729b9195cb0fa16993642322f9e21cd84533b28e8083ee7"
+    },
+    {
       "path": "library/ui/assets/general-alert.svg",
       "sha256": "bc515195adcf33202efd517a061ecdaf64706ae981dce2dc0fe4ef53d6990851"
     },
@@ -20998,7 +20998,7 @@
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.tsx",
-      "sha256": "8b36fd7d421008009bfb6505085185f9155be15319f61a1802e9d4c616aec48a"
+      "sha256": "deb25323557246c576eebc0347029f9ec683ea74fbe0982218bbb0f9fa7bcacd"
     },
     {
       "path": "library/ui/components/Dropdown/HudDropdown.tsx",
@@ -69987,92 +69987,92 @@
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
       "kind": "test:runtime"
     },
     {
@@ -70512,96 +70512,6 @@
     },
     {
       "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
       "to": "library/ui/apps/sites/download/DownloadSuccessFooter.module.css",
       "kind": "native:runtime"
     },
@@ -70628,6 +70538,96 @@
     {
       "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
       "to": "library/ui/apps/sites/download/DownloadSuccessSocialIcons.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
       "kind": "test:runtime"
     },
     {
@@ -96937,36 +96937,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/genesis-plaza.webp",
       "kind": "test:asset"
     },
@@ -97303,6 +97273,36 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/custom-welcome-background.webp",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
       "kind": "test:asset"
     },
     {
