@@ -27,12 +27,13 @@ export const LANDS_KEY = ['shop', 'lands'] as const
 
 const landQueries = {
   /** A page of the LAND on sale, most recently listed first. */
-  page: (page: number) =>
+  /** A page of the LAND on sale matching `search` as the web Shop's LAND search does (all of it without one). */
+  page: (page: number, search = '') =>
     queryOptions({
-      queryKey: [...LANDS_KEY, page] as const,
+      queryKey: [...LANDS_KEY, search, page] as const,
       queryFn: async ({ signal }): Promise<{ lands: ShopLand[]; total: number }> => {
         const { results, total } = await fetchLandNfts(
-          { ...DEFAULT_LAND_FILTERS, page: page + 1 },
+          { ...DEFAULT_LAND_FILTERS, search, page: page + 1 },
           { client: shopClient(), signal }
         )
         const lands = results.flatMap((r): ShopLand[] => {
@@ -65,6 +66,6 @@ export const landPageCount = (total: number): number =>
   Math.max(1, Math.ceil(total / LAND_PAGE_SIZE))
 
 /** A page of Lands, read while `enabled`; a new page keeps the last on screen, dimmed, until it answers. */
-export function useLands(page: number, enabled: boolean) {
-  return useQuery({ ...landQueries.page(page), enabled, placeholderData: keepPreviousData })
+export function useLands(page: number, enabled: boolean, search = '') {
+  return useQuery({ ...landQueries.page(page, search), enabled, placeholderData: keepPreviousData })
 }

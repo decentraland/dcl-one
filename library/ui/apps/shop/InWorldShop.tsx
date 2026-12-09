@@ -19,7 +19,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { defaultWorn, wornUrns } from '@shop/discovery/lib/outfit'
 import { BASE_FEMALE, BASE_MALE, type BodyShapeUrn } from '@shop/detail/lib/bodyShape'
-import { hostOr } from '@shop-host'
+import { hostOr, shopClient } from '@shop-host'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
 import { NAME_MAX_LENGTH, NAME_MIN_LENGTH, sanitizeNameInput, validateName } from '@shop/names/name'
 import { Chip, ChevronDown, ChevronLeft, OptionMenu, Pager, SearchField, showConfirm, showDialog, showToast, Tabs, type TabItem } from '@hud/design'
@@ -43,14 +43,16 @@ import namesIcon from './assets/names/names-tab.svg'
 import { cartRequestLines, cartUnits, inWorldCart, inWorldCartInputFor, useInWorldCart } from './cartStore'
 import { CATALOGUE_SORTS, categoriesFor, defaultFilters, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
 import { useShopFlag } from './flagsQuery'
-import { homeQueries, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
+import { homeQueries, useActiveCampaign, useCampaignRail, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
+import { campaignArt, campaignContracts, campaignText } from '@shop/model/campaign'
 import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
 import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
 import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { LANDS_KEY, landPageCount, useLands, type ShopLand } from './landsQuery'
-import { Button, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
+import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
+import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import styles from './InWorldShop.module.css'
 import { inShell } from '@explorer-core/lib/shell'
@@ -158,6 +160,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const queryClient = useQueryClient()
   const kind: CatalogueKind = section === 'emotes' ? 'emote' : 'wearable'
   const [filters, setFilters] = useState<CatalogueFilters>(() => defaultFilters('wearable'))
+  // the search the lists are read with, as of the last render, for the timers and handlers that run between renders
+  const searchNow = useRef(filters.search)
+  searchNow.current = filters.search
   const [draft, setDraft] = useState('')
   const [page, setPage] = useState(0)
   // A scene's request (openExplorerUi) opens the Shop on its section: the Shop's home, or Names where a
@@ -175,6 +180,18 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       setPage(0)
     }
   }
+  // Read while the Shop is open, so the catalogue's campaign chip can name it too.
+  const campaignRead = useActiveCampaign(shop.open)
+  const campaign = campaignRead.data ?? null
+  const campaignId = campaign?.id ?? null
+  const campaignScope = campaign != null ? [...campaignContracts(campaign)].sort() : []
+  // A scope is the running campaign's collections as they were when it was opened: once the Shop reads others (another
+  // campaign, an operator's edit, or none after it ended) the catalogue leaves it. Kept until the campaign is read, so a
+  // reopened Shop does not drop it before it knows.
+  if (campaignRead.data !== undefined && filters.contracts.length > 0 && filters.contracts.join() !== campaignScope.join()) {
+    setFilters((f) => ({ ...f, contracts: [] }))
+    setPage(0)
+  }
   const [menu, setMenu] = useState<'sort' | 'filters' | null>(null)
   const [selected, setSelected] = useState<CatalogItem | null>(null)
   const [tryingOn, setTryingOn] = useState<string | null>(null)
@@ -183,7 +200,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const [cartOpen, setCartOpen] = useState(false)
   // Names: its tab, the NAME typed (letters and digits), whether its field has the focus, and RESALE NAME's page.
   const [nameTab, setNameTab] = useState<ShopNamesTab>('unique')
-  const [resalePage, setResalePage] = useState(0)
+  // RESALE NAME's page belongs to the search it was picked under: a new search, whoever applies it (the debounce, a
+  // section change, Exit search, a campaign), shows the first page, and the same search keeps it across a visit elsewhere.
+  const [resaleAt, setResaleAt] = useState<{ search: string; page: number }>({ search: '', page: 0 })
+  // a new applied search starts the page over for good, so going back to an earlier search starts it over too; set while
+  // rendering, so no frame reads the page of a search no longer applied
+  if (resaleAt.search !== filters.search) setResaleAt({ search: filters.search, page: 0 })
+  const resalePage = resaleAt.search === filters.search ? resaleAt.page : 0
+  const setResalePage = useCallback((page: number) => setResaleAt({ search: searchNow.current, page }), [])
   // The NAME on resale the player picked: its nametag shows over the avatar, and its panel offers BUY RESALE.
   const [resalePicked, setResalePicked] = useState<NameResale | null>(null)
   const resaleScroller = useRef<HTMLDivElement>(null)
@@ -204,20 +228,35 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const [landsPage, setLandsPage] = useState(0)
   const landsScroller = useRef<HTMLDivElement>(null)
 
-  // Any change of what is listed starts again at its first page, at the top. From the All home or Names, a
-  // filter or a sort is a way into the wearables catalogue.
+  // Any change of what is listed starts again at its first page, at the top, in the catalogue: the only section that
+  // offers filters and sorts.
   const patch = useCallback((next: Partial<CatalogueFilters>) => {
     setFilters((f) => ({ ...f, ...next }))
     setPage(0)
     setSection((s) => (isCatalogue(s) ? s : 'wearables'))
   }, [])
+  // The search box searches the section it is in (searchable): the catalogue's items, RESALE NAME's NAMEs, the LAND on
+  // sale. From the All home a typed search goes into the wearables catalogue, and on Names into RESALE NAME (UNIQUE NAME's
+  // own field is its search), only if the player has picked no section or NAMEs tab since typing it (`picks`): their
+  // pick wins, even one that comes back to the same section. A search that has not changed is not applied again and
+  // turns no page back: the debounce's first run (an empty box), and a box typed into and emptied again, leave the
+  // player on the page they went to meanwhile; a non-empty one still leads from the All home or Names as above.
+  const sectionNow = useRef(section)
+  sectionNow.current = section
+  const picks = useRef(0)
   useEffect(() => {
     const search = draft.trim().toLowerCase()
+    const typedIn = sectionNow.current
+    const picksThen = picks.current
     const t = setTimeout(() => {
-      // Only a typed search leaves the All home or Names; the debounce's first run (an empty box) doesn't.
-      setFilters((f) => (f.search === search ? f : { ...f, search }))
-      setPage(0)
-      if (search !== '') setSection((s) => (isCatalogue(s) ? s : 'wearables'))
+      if (search !== searchNow.current) {
+        setFilters((f) => (f.search === search ? f : { ...f, search }))
+        setPage(0)
+        setLandsPage(0)
+      }
+      if (search === '' || picks.current !== picksThen || sectionNow.current !== typedIn) return
+      if (typedIn === 'all') setSection('wearables')
+      if (typedIn === 'names') setNameTab('resale')
     }, SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(t)
   }, [draft])
@@ -274,7 +313,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   useEffect(() => {
     if (favouritesScroller.current) favouritesScroller.current.scrollTop = 0
   }, [favouritesShown])
-  const lands = useLands(landsPage, shop.open && section === 'lands' && marketplaceFlag)
+  const lands = useLands(landsPage, shop.open && section === 'lands' && marketplaceFlag, filters.search)
   useEffect(() => {
     if (landsScroller.current) landsScroller.current.scrollTop = 0
   }, [landsPage])
@@ -285,10 +324,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (landsTotal == null) return
     const last = landPageCount(landsTotal) - 1
     if (landsPage <= last) return
-    queryClient.removeQueries({ queryKey: [...LANDS_KEY, landsPage], exact: true })
+    queryClient.removeQueries({ queryKey: [...LANDS_KEY, filters.search, landsPage], exact: true })
     void queryClient.invalidateQueries({ queryKey: LANDS_KEY, refetchType: 'none' })
     setLandsPage(last)
-  }, [landsTotal, landsPage, queryClient])
+  }, [landsTotal, landsPage, filters.search, queryClient])
   // Lands is left for the Shop home if the Marketplace goes away under it (another login, the rollout off).
   useEffect(() => {
     if (section === 'lands' && flagsKnown && !marketplaceFlag) setSection('all')
@@ -304,8 +343,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (!shop.open || !isCatalogue(section) || page !== 0 || !flagsKnown || grid.isPlaceholderData || grid.data == null) return
     const previousSearch = reportedSearch.current
     reportedSearch.current = filters.search
+    // A campaign's scope narrows both: its id goes with them, only while the catalogue is in it.
+    const scope = filters.contracts.length > 0 && campaignId != null ? { campaign: campaignId } : {}
     if (filters.search) {
-      if (previousSearch !== filters.search) trackShop('Shop Searched', { result_count: grid.data.total })
+      if (previousSearch !== filters.search) trackShop('Shop Searched', { result_count: grid.data.total, ...scope })
       return
     }
 
@@ -320,19 +361,20 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       deals: filters.deals,
       sort: filters.sort
     }
-    const criteria = JSON.stringify(fields)
+    const criteria = JSON.stringify({ ...fields, ...scope })
     const previous = reportedFilters.current
     reportedFilters.current = { kind: filters.kind, criteria }
     const changed = filters.category !== 'all' || fields.rarities.length > 0 || fields.min_price_credits != null ||
-      fields.max_price_credits != null || filters.status != null || fields.smart || fields.deals || fields.sort !== 'newest'
+      fields.max_price_credits != null || filters.status != null || fields.smart || fields.deals || fields.sort !== 'newest' ||
+      'campaign' in scope
     if (previous?.criteria !== criteria && (changed || previous?.kind === filters.kind)) {
-      trackShop('Shop Applied Filter', { filters: fields, result_count: grid.data.total })
+      trackShop('Shop Applied Filter', { filters: fields, result_count: grid.data.total, ...scope })
     }
-  }, [shop.open, section, page, flagsKnown, grid.isPlaceholderData, grid.data, filters])
+  }, [shop.open, section, page, flagsKnown, grid.isPlaceholderData, grid.data, filters, campaignId])
   // RESALE NAME is the Marketplace's: without it the section stays on UNIQUE NAME and the resale feed is never read.
   const namesTab: ShopNamesTab = marketplaceFlag ? nameTab : 'unique'
   const nameCheck = useNameCheck(nameDraft, shop.open && section === 'names' && namesTab === 'unique')
-  const resales = useNameResales(resalePage, shop.open && section === 'names' && namesTab === 'resale')
+  const resales = useNameResales(resalePage, shop.open && section === 'names' && namesTab === 'resale', filters.search)
   // The pick is its listing as the page on screen reads it now (a new asking price included), and holds only while the page
   // still lists it: one sold since (the page read again without it) is left behind, its nametag and panel with it. So is
   // one a sale on an earlier page moved onto another: rare, and the player picks it again where it now stands.
@@ -358,16 +400,18 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (resaleTotal == null) return
     const last = resalePageCount(resaleTotal) - 1
     if (resalePage <= last) return
-    queryClient.removeQueries({ queryKey: [...NAME_RESALES_KEY, resalePage], exact: true })
+    queryClient.removeQueries({ queryKey: [...NAME_RESALES_KEY, filters.search, resalePage], exact: true })
     void queryClient.invalidateQueries({ queryKey: NAME_RESALES_KEY, refetchType: 'none' })
     setResalePage(last)
-  }, [resaleTotal, resalePage, queryClient])
+  }, [resaleTotal, resalePage, filters.search, queryClient, setResalePage])
   const onHome = shop.open && section === 'all'
   const outfits = useShopOutfits(onHome)
   // Each outfit's items, for its tile's price (wearing it reads the same query).
   const outfitReads = useQueries({ queries: (onHome ? (outfits.data ?? []) : []).map((o) => homeQueries.outfitItems(o)) })
   const trending = useTrending({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
   const newest = useNewest({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
+  const campaignRail = useCampaignRail(campaign, creatorSales, onHome && flagsKnown)
+  const campaignName = campaign != null ? campaignText(campaign.label, 'en') : ''
   // Escape closes the filters first, as the HUD's other popovers (OptionMenu registers its own).
   useEffect(() => (menu === 'filters' ? registerCancelLayer(() => setMenu(null)) : undefined), [menu])
   const items = grid.data?.items ?? []
@@ -694,18 +738,67 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     takeOff()
     stopEmote()
     setMenu(null)
-    // The All home's and Names' filters and sort lead into the wearables catalogue, so they keep theirs.
-    setFilters({ ...defaultFilters(isCatalogue(next) ? KIND[next] : 'wearable'), search: draft.trim().toLowerCase() })
+    // The All home's and Names' filters and sort lead into the wearables catalogue, so they keep theirs. A campaign's
+    // scope follows the player between Wearables and Emotes, as its collections can hold both.
+    setFilters((f) => ({
+      ...defaultFilters(isCatalogue(next) ? KIND[next] : 'wearable'),
+      search: draft.trim().toLowerCase(),
+      contracts: isCatalogue(next) && isCatalogue(section) ? f.contracts : []
+    }))
     setPage(0)
     setFavouritesPage(0)
     setLandsPage(0)
   }
   // The tab already open keeps its filters, page, panel and try-on when clicked again.
   const pickSection = (next: Section): void => {
+    picks.current += 1
     if (next !== section) enterSection(next)
+  }
+  // UNIQUE NAME or RESALE NAME as the player picks it.
+  const pickNameTab = (tab: ShopNamesTab): void => {
+    picks.current += 1
+    setNameTab(tab)
   }
   // As on the web Shop, both rows lead to the catalogue as it opens (its items grid, `/items`): on sale and
   // newest first, New's own order. No status is picked for the player, so a search still widens to all.
+  // The campaign's call to action and its row's View All: the catalogue, scoped to the campaign's collections. A row of
+  // emotes only opens on Emotes, where its items are; any other on Wearables.
+  const campaignSection: Catalogue = campaignRail.data != null && campaignRail.data.length > 0 && campaignRail.data.every((i) => i.category === 'emote') ? 'emotes' : 'wearables'
+  const openCampaign = (): void => {
+    if (campaignScope.length === 0) return
+    enterSection(campaignSection)
+    // The scope opens on its own: a search left in the field would read as filtering it while it does not.
+    setDraft('')
+    setFilters({ ...defaultFilters(KIND[campaignSection]), contracts: campaignScope })
+  }
+  const art = campaign != null ? campaignArt(campaign, 'en') : null
+  const image = (hash: string): string => shopClient().campaigns.imageUrl(hash)
+  const homeCampaign =
+    campaign != null
+      ? {
+          banner:
+            art != null && campaign.banner != null ? (
+              <CampaignBanner
+                variant="inWorld"
+                art={{ desktop: image(art.desktop), inWorld: image(art.inWorld) }}
+                alt={campaignText(campaign.banner.alt, 'en')}
+                ctaSide={campaign.banner.ctaSide}
+                background={campaign.banner.background ?? undefined}
+                // In-world, the call to action opens the campaign's scope: only an `event` target leads there, and with
+                // no collections to scope there is nowhere to lead.
+                cta={
+                  campaign.banner.cta?.target === 'event' && campaignScope.length > 0
+                    ? { label: campaignText(campaign.banner.cta.label, 'en'), onPress: openCampaign }
+                    : undefined
+                }
+              />
+            ) : null,
+          title: campaignName,
+          row: { items: campaignRail.data, pending: campaignRail.data == null && (!flagsKnown || campaignRail.fetchStatus === 'fetching'), error: campaignRail.isError },
+          onViewAll: campaignScope.length > 0 ? openCampaign : undefined,
+          onRetry: () => void campaignRail.refetch()
+        }
+      : undefined
   const viewAll = (): void => {
     enterSection('wearables')
     setFilters({ ...defaultFilters('wearable'), search: draft.trim().toLowerCase() })
@@ -833,6 +926,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
 
   const p = profile.data
   const sortLabel = CATALOGUE_SORTS.find((s) => s.id === filters.sort)?.label ?? CATALOGUE_SORTS[0].label
+  // The search box's prompt in each section it searches; none where there is nothing it could search: Favourites, and
+  // Names without RESALE NAME.
+  const searchPlaceholder: string | null =
+    section === 'names' ? (marketplaceFlag ? 'Search NAMEs' : null) : section === 'lands' ? 'Search LAND' : section === 'favourites' ? null : 'Search'
   // A new page or filter set shows the last rows, dimmed, until it answers.
   const stale = grid.isPlaceholderData
   // Only a narrowed feed has somewhere wider to go. The status counts as it reads: "On sale" picked by hand
@@ -902,6 +999,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           <h1 className={styles.title}>Shop</h1>
           <Tabs variant="shop" items={marketplaceFlag ? SECTIONS : SECTIONS_WITHOUT_LANDS} value={section} onChange={pickSection} aria-label="Shop sections" />
           <div className={styles.tools}>
+            {/* Filters and Sort are the catalogue's: its rarities, prices and orders mean nothing to a NAME or a LAND. */}
+            {isCatalogue(section) && (
             <>
                 <div className={styles.menuWrap}>
                   <Button appearance="hud" variant="light" className={styles.toolBtn} aria-expanded={menu === 'filters'} onClick={() => setMenu((m) => (m === 'filters' ? null : 'filters'))}>
@@ -910,7 +1009,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     <ChevronDown size={18} />
                   </Button>
                   {menu === 'filters' && (
-                    <ShopFilters className={styles.menu} filters={{ ...filters, status: statusOf(filters) }} onChange={patch} onClose={() => setMenu(null)} showDeals={creatorSales} showSmart={kind === 'wearable'} />
+                    <ShopFilters className={styles.menu} filters={{ ...filters, status: statusOf(filters) }} onChange={patch} onClose={() => setMenu(null)} showDeals={creatorSales} showSmart={kind === 'wearable'} showStatus={filters.contracts.length === 0} />
                   )}
                 </div>
                 <div className={styles.menuWrap}>
@@ -923,9 +1022,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   )}
                 </div>
             </>
-            <div className={styles.searchWrap}>
-              <SearchField variant="light" value={draft} onChange={setDraft} placeholder="Search" />
-            </div>
+            )}
+            {searchPlaceholder != null && (
+              <div className={styles.searchWrap}>
+                <SearchField variant="light" value={draft} onChange={setDraft} placeholder={searchPlaceholder} />
+              </div>
+            )}
             {credits != null && <CreditsPill credits={credits} onBuy={buyCredits && ((e) => buyCredits(pressedWith(e)))} />}
             {/* The MANA that pays for what the section sells: Ethereum's beside NAMEs and LAND, priced in it, once the buyer's
                 wallet is read there (shown as any balance is: none under a hundredth); Polygon's elsewhere, and where no
@@ -1019,19 +1121,23 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
               <ShopNames
                 fit={modal}
                 tab={namesTab}
-                onTab={setNameTab}
+                onTab={pickNameTab}
                 resale={
                   marketplaceFlag ? (
                   <SectionBody scroller={resaleScroller} panel={resalePanel}>
                     {resales.isPending ? (
-                      <GridSkeleton className={styles.nameGrid} label="Loading the NAMEs on resale" />
+                      <GridSkeleton className={styles.nameGrid} column={NAME_COLUMN} label="Loading the NAMEs on resale" />
                     ) : resales.isError && resales.data == null ? (
                       <LoadError title="Couldn't load the NAMEs on resale" onRetry={() => void resales.refetch()} />
                     ) : resales.data.total === 0 ? (
-                      <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
+                      filters.search !== '' ? (
+                        <EmptyState variant="inline" title={`No NAMEs on resale match “${filters.search}”`} subtitle="Try another search." />
+                      ) : (
+                        <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
+                      )
                     ) : (
                       <>
-                        <CardGrid className={styles.nameGrid} stale={resales.isPlaceholderData}>
+                        <CardGrid className={styles.nameGrid} column={NAME_COLUMN} stale={resales.isPlaceholderData}>
                           {resales.data.items.map((r) => (
                             <ShopNameCard
                               key={`${r.contract}:${r.tokenId}`}
@@ -1069,6 +1175,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 <div className={styles.scrollWrap}>
                 <div ref={homeScroller} className={styles.scroller}>
                   <ShopHome
+                    campaign={homeCampaign}
                     outfits={outfits.data}
                     // Loading until a row has items: its first read, and a retry after it failed.
                     trending={{ items: trending.data, pending: trending.data == null && (!flagsKnown || trending.fetchStatus === 'fetching'), error: trending.isError }}
@@ -1103,7 +1210,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 ) : lands.isError && lands.data == null ? (
                   <LoadError title="Couldn't load the LAND on sale" onRetry={() => void lands.refetch()} />
                 ) : lands.data.total === 0 ? (
-                  <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                  filters.search !== '' ? (
+                    <EmptyState variant="inline" title={`No LAND on sale matches “${filters.search}”`} subtitle="Try another search." />
+                  ) : (
+                    <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                  )
                 ) : (
                   <>
                     <CardGrid stale={lands.isPlaceholderData}>
@@ -1183,17 +1294,30 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
               </>
             ) : (
             <>
-            <div className={styles.chips} role="group" aria-label="Categories">
-              {categories.map((c) => (
+            <div className={styles.chips}>
+              {/* First, so a long row of categories never hides the scope the catalogue is in; not one of them. */}
+              {filters.contracts.length > 0 && (
                 <Chip
-                  key={c.key}
                   variant="dark"
-                  label={c.label}
-                  icon={c.icon != null ? <MaskIcon src={c.icon} size={26} /> : undefined}
-                  selected={c.key === filters.category}
-                  onClick={() => patch({ category: c.key })}
+                  selected
+                  clearOnly
+                  label={campaignName || 'Campaign'}
+                  clearLabel={`Show the whole Shop, not only ${campaignName || 'the campaign'}`}
+                  onClear={() => patch({ contracts: [] })}
                 />
-              ))}
+              )}
+              <div className={styles.categories} role="group" aria-label="Categories">
+                {categories.map((c) => (
+                  <Chip
+                    key={c.key}
+                    variant="dark"
+                    label={c.label}
+                    icon={c.icon != null ? <MaskIcon src={c.icon} size={26} /> : undefined}
+                    selected={c.key === filters.category}
+                    onClick={() => patch({ category: c.key })}
+                  />
+                ))}
+              </div>
             </div>
             {filters.search !== '' && (
               <div className={styles.results}>
@@ -1257,11 +1381,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
  * state or its grid and pager, and the item panel at its right while one is open.
  */
 function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<HTMLDivElement | null>; panel?: React.ReactNode; children: React.ReactNode }): React.JSX.Element {
+  // The grids space their columns by the width with no panel open, and keep it while one is (cardColumns.ts).
+  const closedWidth = useClosedWidth(scroller, panel != null)
   return (
     <div className={`${styles.body} ${panel != null ? styles.withPanel : ''}`.trim()}>
       <div className={styles.scrollWrap}>
         <div ref={scroller} className={styles.scroller}>
-          {children}
+          <ClosedWidth.Provider value={closedWidth}>{children}</ClosedWidth.Provider>
         </div>
         <ScrollThumb target={scroller} length={THUMB_LENGTH} className={styles.thumb} />
       </div>
@@ -1270,10 +1396,14 @@ function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<
   )
 }
 
+/** The grids' columns, as InWorldShop.module.css draws them: the catalogue's 203px cards, RESALE NAME's 197px ones. */
+const CARD_COLUMN = 203
+const NAME_COLUMN = 197
+
 /** A grid's placeholder cards while its first page loads. */
-function GridSkeleton({ label, count = 12, className = styles.grid }: { label: string; count?: number; className?: string }): React.JSX.Element {
+function GridSkeleton({ label, count = 12, className = styles.grid, column = CARD_COLUMN }: { label: string; count?: number; className?: string; column?: number }): React.JSX.Element {
   return (
-    <div className={className} role="status" aria-label={label}>
+    <div className={className} style={useCardColumns(column)} role="status" aria-label={label}>
       {Array.from({ length: count }, (_, i) => (
         <ShopCardSkeleton key={i} />
       ))}
@@ -1287,9 +1417,9 @@ function LoadError({ title, onRetry }: { title: string; onRetry: () => void }): 
 }
 
 /** A page of cards, dimmed and busy while the next page loads in its place. */
-function CardGrid({ stale, className = styles.grid, children }: { stale: boolean; className?: string; children: React.ReactNode }): React.JSX.Element {
+function CardGrid({ stale, className = styles.grid, column = CARD_COLUMN, children }: { stale: boolean; className?: string; column?: number; children: React.ReactNode }): React.JSX.Element {
   return (
-    <div className={`${className} ${stale ? styles.stale : ''}`.trim()} aria-busy={stale}>
+    <div className={`${className} ${stale ? styles.stale : ''}`.trim()} style={useCardColumns(column)} aria-busy={stale}>
       {children}
     </div>
   )

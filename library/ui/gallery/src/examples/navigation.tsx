@@ -920,8 +920,14 @@ export const navigationEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'variants',
-        title: 'The two variants, on the third of nine pages',
+        title: 'The two HUD variants, on the third of nine pages',
         render: () => <PagerExample />
+      },
+      {
+        id: 'catalogue',
+        title: 'The web catalogue, on the first of twelve pages',
+        note: 'It shows seven page slots where they fit, then five, then a counter between the mobile arrows: narrow the canvas to see each.',
+        render: () => <CataloguePagerExample />
       }
     ]
   },
@@ -1025,4 +1031,10 @@ function PagerExample() {
       </div>
     </div>
   )
+}
+
+function CataloguePagerExample() {
+  const [page, setPage] = useState(0)
+  // Not a strip: the pager takes the canvas's width, which picks its layout.
+  return <Pager variant="catalogue" page={page} count={12} onChange={setPage} />
 }
