@@ -80,6 +80,23 @@ describe("MapImagery", () => {
     expect(shown(container)).toEqual(["/tiles/A.jpg"]);
   });
 
+  it("cancels a pending retry when it unmounts", () => {
+    vi.useFakeTimers();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { container, unmount } = render(<MapImagery images={[image("A")]} />);
+      settle(container, ["A"], "error");
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+      act(() => vi.advanceTimersByTime(10 * RETRY_MS[2]));
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("drops a retry once the image has loaded again in another element", () => {
     vi.useFakeTimers();
     try {

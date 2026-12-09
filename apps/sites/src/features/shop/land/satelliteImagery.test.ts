@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { landAerial, readSatelliteManifest, satelliteImages, tileImage, viewRect } from "./satelliteImagery";
+import { landAerial, readSatelliteManifest, sameManifest, satelliteImages, tileImage, viewRect } from "./satelliteImagery";
 
 /** A tile's level, from its URL (`…/<level>/<x>%2C<y>.jpg`). */
 const levelOf = (url: string) => Number(url.split("/").at(-2));
@@ -40,15 +40,17 @@ describe("tileImage", () => {
 describe("satelliteImages", () => {
   const view = { center: { x: -36, y: -108 }, zoom: 10, nw: { x: -60, y: -96 }, se: { x: -12, y: -120 } };
 
-  it("lists every level-3 tile in view first, then the sharper level the view asks for", () => {
-    const images = satelliteImages(manifest, BASE, view, 20);
+  it("lists the level-3 tiles in view first, then the sharper level the view asks for", () => {
+    const images = satelliteImages(manifest, BASE, view, 40);
     const levels = images.map((image) => levelOf(image.url));
     const firstDetail = levels.findIndex((level) => level > 3);
     expect(firstDetail).toBeGreaterThan(0);
     expect(levels.slice(0, firstDetail).every((level) => level === 3)).toBe(true);
     expect(levels.slice(firstDetail).every((level) => level === levels[firstDetail])).toBe(true);
-    // asked one level sharper than 20 device px per parcel matches exactly (level 3 at 25.6)
+    // 40 device px per parcel, between level 3 (25.6 image px per parcel) and level 4 (51.2): levelFor leans to 4
     expect(levels[firstDetail]).toBe(4);
+    // 20 is nearer level 3, which the level-3 tiles already are: no finer level is asked for
+    expect(satelliteImages(manifest, BASE, view, 20).every((image) => levelOf(image.url) === 3)).toBe(true);
   });
 
   it("asks for the level-3 tiles only when they are sharp enough, and skips sections with no capture", () => {
@@ -58,10 +60,15 @@ describe("satelliteImages", () => {
     expect(satelliteImages(new Map(), BASE, view, 20)).toEqual([]);
   });
 
-  it("covers a whole-city view with the 64 level-3 tiles, not only those nearest its centre", () => {
+  it("asks a whole-city view for the 16 level-3 tiles nearest its centre, as the in-world map does, and leaves the atlas at its edges", () => {
     const all = new Map(Array.from({ length: 64 }, (_, n) => [`${n % 8},${Math.floor(n / 8)}`, "v"] as const));
     const city = { center: { x: 0, y: 0 }, zoom: 1, nw: { x: -170, y: 169 }, se: { x: 169, y: -170 } };
-    expect(satelliteImages(all, BASE, city, 2)).toHaveLength(64);
+    const images = satelliteImages(all, BASE, city, 2);
+    expect(images).toHaveLength(16);
+    const sections = images.map((image) => decodeURIComponent(image.url.split("/sections/")[1]!.split("/")[0]!));
+    // the middle four sections, not a corner
+    for (const middle of ["3,3", "4,3", "3,4", "4,4"]) expect(sections).toContain(middle);
+    expect(sections).not.toContain("0,0");
   });
 });
 
@@ -142,6 +149,17 @@ describe("landAerial", () => {
     }
   });
 
+  it("asks for the level the card shows, as the in-world map would: a few tiles, not dozens", () => {
+    const parcel = [{ x: -52, y: -108 }];
+    // a parcel's shot is 3.81 parcels tall in a 188px card pushed in 1.12: 55 device px per parcel at ratio 1, 111 at 2
+    const one = landAerial(manifest, BASE, parcel, 1)!;
+    const two = landAerial(manifest, BASE, parcel, 2)!;
+    expect(new Set(one.tiles.map((t) => levelOf(t.url)))).toEqual(new Set([5]));
+    expect(new Set(two.tiles.map((t) => levelOf(t.url)))).toEqual(new Set([6]));
+    expect(one.tiles.length).toBeLessThanOrEqual(4);
+    expect(two.tiles.length).toBeLessThanOrEqual(6);
+  });
+
   it("asks no finer level than 7, and makes no shot where part of it has no capture or there is no LAND", () => {
     expect(landAerial(manifest, BASE, estate, 8)!.tiles.every((t) => levelOf(t.url) === 7)).toBe(true);
     expect(landAerial(new Map(), BASE, estate, 1)).toBeNull();
@@ -176,5 +194,15 @@ describe("landAerial", () => {
     // five in a row, one parcel apart on one line: the outline joins them into one shape
     expect(shot.parcels.map((p) => p.left - first!.left)).toEqual([0, 1, 2, 3, 4]);
     expect(new Set(shot.parcels.map((p) => p.top))).toEqual(new Set([first!.top]));
+  });
+});
+
+describe("sameManifest", () => {
+  it("compares the sections and their versions, not the maps", () => {
+    expect(sameManifest(new Map(manifest), new Map(manifest))).toBe(true);
+    expect(sameManifest(manifest, new Map([...manifest, ["4,4", "v"]]))).toBe(false);
+    expect(sameManifest(manifest, new Map([["2,6", "2026-11-09-143044"], ["3,3", "newer"]]))).toBe(false);
+    expect(sameManifest(null, null)).toBe(true);
+    expect(sameManifest(manifest, null)).toBe(false);
   });
 });

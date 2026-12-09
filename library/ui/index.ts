@@ -273,7 +273,7 @@ export {
   type InteractiveParcelMapProps
 } from './components/ParcelAtlas/InteractiveParcelMap'
 export type { MapLayer, MapViewport } from './components/ParcelAtlas/mapView'
-export { MapImagery, useStableImages, type MapImage } from './components/ParcelAtlas/MapImagery'
+export type { MapImage } from './components/ParcelAtlas/MapImagery'
 export { useMediaQuery } from './hooks/useMediaQuery'
 
 export { NotificationsPanel } from './components/NotificationsPanel/NotificationsPanel'

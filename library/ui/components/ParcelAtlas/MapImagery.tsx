@@ -70,7 +70,7 @@ function withoutKept(layers: Layers): Layers {
 }
 
 /** The images in `images` order (the host puts the coarsest first), over those of earlier views still needed. */
-export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { images: readonly MapImage[]; crossOrigin?: "anonymous" }) {
+export const MapImagery = memo(function MapImagery({ images }: { images: readonly MapImage[] }) {
   const [layers, setLayers] = useState<Layers>(() => ({ images, kept: [], settled: new Set(), failed: new Set() }));
   // how many times each failed image has been asked for again: a new attempt is a new element, so a new request
   const [attempts, setAttempts] = useState<ReadonlyMap<string, number>>(() => new Map());
@@ -144,7 +144,6 @@ export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { im
       alt=""
       draggable={false}
       decoding="async"
-      crossOrigin={crossOrigin}
       onLoad={() => settle(image.url)}
       onError={(event) => fail(image.url, event.currentTarget)}
       style={{ left: pct(image.left - BLEED), top: pct(image.top - BLEED), width: pct(image.size + 2 * BLEED), height: pct(image.size + 2 * BLEED) }}

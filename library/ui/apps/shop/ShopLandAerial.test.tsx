@@ -381,6 +381,46 @@ describe('ShopLandAerial', () => {
     }
   })
 
+  it('lets its tiles go once the card is scrolled well out of view, and loads them again on its next hover', () => {
+    let seen: ((entries: { isIntersecting: boolean }[]) => void) | undefined
+    let margin: string | undefined
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: (entries: { isIntersecting: boolean }[]) => void, options?: { rootMargin?: string }) {
+          seen = callback
+          margin = options?.rootMargin
+        }
+        observe() {}
+        disconnect() {}
+      }
+    )
+    try {
+      const { card, layer, tiles, loadAll } = renderInCard()
+      expect(margin).toBe('400px')
+      fireEvent.pointerEnter(card)
+      loadAll()
+      fireEvent.pointerLeave(card)
+      // still near the screen: kept
+      act(() => seen?.([{ isIntersecting: true }]))
+      expect(tiles()).toHaveLength(2)
+
+      act(() => seen?.([{ isIntersecting: false }]))
+      expect(tiles()).toHaveLength(0)
+      expect(layer().dataset.active).toBeUndefined()
+
+      // back in view and hovered: the tiles load again before the shot shows
+      act(() => seen?.([{ isIntersecting: true }]))
+      fireEvent.pointerEnter(card)
+      expect(tiles()).toHaveLength(2)
+      expect(layer().dataset.state).toBe('loading')
+      loadAll()
+      expect(layer().dataset.active).toBe('true')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('writes the coordinates and a call to buy when asked', () => {
     const { getByText } = renderInCard({ label: '-37, -108', buy: true })
     expect(getByText('-37, -108')).toBeTruthy()

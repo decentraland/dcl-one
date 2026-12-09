@@ -1,6 +1,7 @@
 // A drone shot over a LAND card's map: while the card is hovered or focused, photo tiles around the LAND
 // fade in over the map, the LAND's outline is drawn, the shot zooms in slowly, and the coordinates and a call
-// to buy come in. The host plans the shot (which tiles, where); the card loads them on its first hover only.
+// to buy come in. The host plans the shot (which tiles, where); the card loads them on its first hover only, and lets
+// them go once it is scrolled well out of view.
 // A shot that comes out mostly black (an area the capture missed) is never shown, and the map stays. A card
 // narrower than the design's 220px keeps its map (ShopLandAerial.module.css).
 
@@ -25,6 +26,8 @@ export const MIN_SHOT_WIDTH = 220
 const DARK_SHARE = 0.7
 /** Sample pixels across the shot's width for that check. */
 const SAMPLE_WIDTH = 96
+/** How far past the viewport a card keeps its loaded shot. */
+const KEEP_MARGIN = '400px'
 
 /**
  * The outline of a set of unit cells: one segment per side a cell does not share with another cell. Neighbours are
@@ -97,7 +100,8 @@ export function ShopLandAerial({
 }) {
   const root = useRef<HTMLSpanElement | null>(null)
   const [active, setActive] = useState(false)
-  // loaded on the first hover or focus, then kept, so a second hover shows the shot at once
+  // loaded on the first hover or focus, then kept while the card is in or near the viewport, so a second hover shows
+  // the shot at once
   const [armed, setArmed] = useState(false)
   // each tile's answer by URL: a new plan with the same tiles keeps them, a tile with a new URL waits for its own
   const [settled, setSettled] = useState<ReadonlySet<string>>(() => new Set())
@@ -133,6 +137,21 @@ export function ShopLandAerial({
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
+  }, [])
+
+  // a card scrolled well out of view unmounts its tiles, and their bitmaps go with them: a grid hovered across keeps
+  // only the shots near the screen. Its next hover loads them again, from the browser's cache if they are still in it
+  useEffect(() => {
+    const el = root.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.at(-1)?.isIntersecting === false) setArmed(false)
+      },
+      { rootMargin: KEEP_MARGIN }
+    )
+    io.observe(el)
+    return () => io.disconnect()
   }, [])
 
   useEffect(() => {

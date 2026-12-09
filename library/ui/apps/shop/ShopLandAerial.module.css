@@ -82,6 +82,8 @@
   padding: 0.375rem 0.875rem;
   border-radius: var(--dcl-radius-sm);
   background: var(--dcl-brand-ruby);
+  /* black on ruby, 5.8:1: white would be 3.6:1, below AA at this size (the Tag's orange tone does the same) */
+  color: var(--dcl-neutrals-black);
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;

@@ -1,8 +1,8 @@
 // The satellite photos under the Shop's LAND map: the capture the in-world map shows, served as JPEG by
 // the node at `/satellite-maps`, one image per tile of the pyramid. explorer-core's atlas plans the tiles a
 // view needs and names their paths; this module places them on the Shop's grid for `InteractiveParcelMap`.
-import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   DETAIL_BASE_LEVEL,
   levelFor,
@@ -27,11 +27,8 @@ import { serviceHref } from "@web-core/catalyst/client";
 // The Shop's grid: x from -170 east, y from 169 south, one cell per parcel.
 const GRID_MIN = -170;
 const GRID_MAX = GRID_MIN + GRID_PARCELS - 1;
-/**
- * How many times the screen's pixels a tile level is chosen for (`planDetail`): one level sharper than an exact match,
- * because the captures are compressed (ETC1S) and look soft drawn one image pixel to one screen pixel.
- */
-const SHARPEN = 2;
+// Tile levels are chosen as the in-world map chooses them: `levelFor` of the device pixels a parcel takes, which already
+// leans 0.4 of a level toward the sharper one, so a level shows at least about one image pixel per screen pixel.
 /** The node re-reads the upstream manifest at most this often; asking it more often gains nothing. */
 const MANIFEST_POLL_MS = 5 * 60_000;
 
@@ -63,14 +60,16 @@ function tilesOf(rect: ParcelRect, level: number): TileId[] {
 }
 
 /**
- * The images a view needs, coarsest first: every level-3 tile in view (64 at most, the whole city), then the tiles of
- * the level its sharpness asks for (`planDetail`), so the coarse ones fill any tile still loading. Unlike the in-world
- * map, which keeps older base images at the edges of a wide view, the Shop has only these tiles over its atlas.
+ * The images a view needs, coarsest first: the level-3 tiles in view, at most the 16 nearest its centre as in the
+ * in-world map (`planDetail` at level 3), then the tiles of the level its sharpness asks for, so the coarse ones fill any
+ * tile still loading. A view of the whole city shows the atlas at its edges, where the in-world map keeps its base chunks.
  */
 export function satelliteImages(manifest: SatelliteManifest, base: string, view: MapViewport, devicePxPerParcel: number): MapImage[] {
   const rect = viewRect(view);
-  const detail = planDetail(rect, devicePxPerParcel * SHARPEN);
-  const tiles = [...tilesOf(rect, DETAIL_BASE_LEVEL), ...(detail.level > DETAIL_BASE_LEVEL ? detail.tiles : [])];
+  // levelFor(0) is level 3: planDetail then keeps the MAX_BASE_LEVEL_TILES nearest the centre
+  const coarse = planDetail(rect, 0);
+  const detail = planDetail(rect, devicePxPerParcel);
+  const tiles = [...coarse.tiles, ...(detail.level > DETAIL_BASE_LEVEL ? detail.tiles : [])];
   const images: MapImage[] = [];
   for (const tile of tiles) {
     const image = tileImage(manifest, base, tile);
@@ -100,14 +99,49 @@ export async function readSatelliteManifest(base: string, signal?: AbortSignal):
   return manifest.size > 0 ? manifest : null;
 }
 
+/** Whether two reads of the manifest list the same sections at the same versions. */
+export function sameManifest(a: SatelliteManifest | null | undefined, b: SatelliteManifest | null | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const [key, version] of a) if (b.get(key) !== version) return false;
+  return true;
+}
+
+const manifestKey = (base: string) => ["satellite-maps", "manifest", base] as const;
+
+/**
+ * One timer per query client and node re-reads the manifest every MANIFEST_POLL_MS while anything shows it. TanStack's
+ * `refetchInterval` would run a timer for each map and card, each from when it mounted.
+ */
+const polls = new WeakMap<QueryClient, Map<string, { readers: number; timer: ReturnType<typeof setInterval> }>>();
+
+function usePollManifest(client: QueryClient, base: string): void {
+  useEffect(() => {
+    const byBase = polls.get(client) ?? new Map<string, { readers: number; timer: ReturnType<typeof setInterval> }>();
+    polls.set(client, byBase);
+    const poll = byBase.get(base) ?? { readers: 0, timer: setInterval(() => void client.refetchQueries({ queryKey: manifestKey(base), type: "active" }), MANIFEST_POLL_MS) };
+    byBase.set(base, poll);
+    poll.readers++;
+    return () => {
+      poll.readers--;
+      if (poll.readers > 0) return;
+      clearInterval(poll.timer);
+      byBase.delete(base);
+    };
+  }, [client, base]);
+}
+
 /** The node's satellite tiles: their manifest and where they are served, or null while unknown and when there are none. */
 export function useSatelliteManifest(): { manifest: SatelliteManifest; base: string } | null {
   const base = serviceHref("satelliteMaps");
+  const client = useQueryClient();
+  usePollManifest(client, base);
   const { data: manifest } = useQuery({
-    queryKey: ["satellite-maps", "manifest", base],
+    queryKey: manifestKey(base),
     queryFn: ({ signal }) => readSatelliteManifest(base, signal),
     staleTime: MANIFEST_POLL_MS,
-    refetchInterval: MANIFEST_POLL_MS,
+    // a poll that finds the same sections keeps the manifest it had, so no shot or map imagery is planned again
+    structuralSharing: (was, now) => (sameManifest(was as SatelliteManifest | null | undefined, now as SatelliteManifest | null) ? was : now),
     // a failed first read is tried again soon (TanStack's growing delay), not after the next poll
     retry: 2,
   });
@@ -159,7 +193,7 @@ export function landAerial(manifest: SatelliteManifest, base: string, parcels: r
   const rect = { xMin: cx - width / 2, xMax: cx + width / 2, yMin: cy - height / 2, yMax: cy + height / 2 };
   // a shot reaching past the captured city would show a strip of map: a LAND that close to the edge keeps its map
   if (rect.xMin < ORIGIN_X || rect.xMax > ORIGIN_X + SPAN || rect.yMax > ORIGIN_Y || rect.yMin < ORIGIN_Y - SPAN) return null;
-  const level = Math.min(SHOT_MAX_LEVEL, levelFor((CARD_HEIGHT_PX / height) * devicePixelRatio * SHOT_ZOOM * SHARPEN));
+  const level = Math.min(SHOT_MAX_LEVEL, levelFor((CARD_HEIGHT_PX / height) * devicePixelRatio * SHOT_ZOOM));
   const tiles: ShopLandAerialShot["tiles"][number][] = [];
   for (const tile of tilesOf(rect, level)) {
     const path = satelliteTilePath(manifest, tile);
@@ -171,14 +205,48 @@ export function landAerial(manifest: SatelliteManifest, base: string, parcels: r
   return { width, height, tiles, parcels: parcels.map((p) => ({ left: p.x - 1 - rect.xMin, top: rect.yMax - p.y })) };
 }
 
+// The screen's pixel ratio for every card at once: one media query, renewed when the ratio changes (a move to another
+// screen, a browser zoom), as InteractiveParcelMap follows it for its canvas.
+const ratioListeners = new Set<() => void>();
+let stopRatio = () => {};
+function watchRatio() {
+  const query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+  const changed = () => {
+    stopRatio();
+    watchRatio();
+    for (const listener of ratioListeners) listener();
+  };
+  query.addEventListener("change", changed);
+  stopRatio = () => query.removeEventListener("change", changed);
+}
+function subscribeRatio(listener: () => void): () => void {
+  if (ratioListeners.size === 0 && typeof window.matchMedia === "function") watchRatio();
+  ratioListeners.add(listener);
+  return () => {
+    ratioListeners.delete(listener);
+    if (ratioListeners.size > 0) return;
+    stopRatio();
+    stopRatio = () => {};
+  };
+}
+/** The device pixel ratio, followed as it changes; null on the server. */
+function useDevicePixelRatio(): number | null {
+  return useSyncExternalStore(
+    subscribeRatio,
+    () => window.devicePixelRatio || 1,
+    () => null,
+  );
+}
+
 /** {@link landAerial} for this screen, once the node's manifest is known. Needs a TanStack Query client above it. */
 export function useLandAerial(parcels: readonly Coord[]): ShopLandAerialShot | undefined {
   const source = useSatelliteManifest();
+  const ratio = useDevicePixelRatio();
   const key = parcels.map((p) => `${p.x},${p.y}`).join(";");
   return useMemo(
-    () => (source && typeof window !== "undefined" ? (landAerial(source.manifest, source.base, parcels, window.devicePixelRatio || 1) ?? undefined) : undefined),
+    () => (source && ratio !== null ? (landAerial(source.manifest, source.base, parcels, ratio) ?? undefined) : undefined),
     // the parcels by value: a host may build a new array each render
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [source, key],
+    [source, ratio, key],
   );
 }
