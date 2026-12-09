@@ -134,6 +134,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0121_shop_land_listing_map_mana",
             "0122_shop_nft_autovacuum",
             "0123_shop_land_listing_geography",
+            "0124_player_report_evidence_namespace",
             "0125_shop_land_listing_minted_at",
             "0126_credits_card_admission",
             "0127_credits_card_evidence",
@@ -142,6 +143,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0130_shop_campaign_content",
             "0131_onboarding_checkpoints_retired",
             "0132_land_authz_token_right_time",
+            "0133_blob_handoff_pins_expiry_index",
             "0134_shop_account_listing_token_right_guard",
             "0135_shop_land_data_time",
         ])

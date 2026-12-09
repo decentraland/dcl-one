@@ -1083,7 +1083,7 @@ def camera_publication(store, inventory):
     """psql client-side file validation while its transaction holds the shared GC lock."""
     prefix = camera_api_url() + '/api/images/'
     command = shlex.join([sys.executable, str(HERE / 'blobs.py'), 'verify-publication',
-                          str(inventory), str(store.contents.parent.resolve())])
+                          str(inventory), *store.verify_args()])
     query = ("SELECT DISTINCT b.hash, b.size FROM stage s JOIN dcl_migration.blob_inventory b"
              " ON b.source = 'camera-reel-service' AND b.object_key IN"
              f" (substring(s.url FROM {len(prefix) + 1}), substring(s.thumbnail_url FROM {len(prefix) + 1}))")
@@ -1492,7 +1492,7 @@ def cmd_run(args, sources):
                      if step.name in BLOB_SETS.get(step.source, {}).get('steps', ())})
     store = None
     if verify and (not args.dry_run or any(step.source == CAMERA for step, _, _ in plans)):
-        store = load_blobs_module().Store(storage_root(args))
+        store = content_store(args)
     if args.dry_run:
         for step, source_url, walk in plans:
             if step.source == CAMERA:
@@ -1621,9 +1621,49 @@ def hex_rows(out, width):
 def storage_root(args):
     root = getattr(args, 'to', None) or getattr(args, 'storage_root', None) or os.environ.get('STORAGE_ROOT_FOLDER')
     if not root:
-        raise MigrationError('pass the node\'s storage root (--to for blobs, --storage-root for run)'
-                             ' or set STORAGE_ROOT_FOLDER')
+        raise MigrationError('pass the node\'s content directory (--content-dir) or storage root (--to for blobs,'
+                             ' --storage-root for run), or set STORAGE_CONTENT_DIR or STORAGE_ROOT_FOLDER')
     return Path(root)
+
+
+def content_store(args, blobs=None):
+    """The node's content tree, the one every blob copy, `--verify`, Camera publication check and
+    `run`'s closing check opens. `--content-dir`, else `STORAGE_CONTENT_DIR`, names the tree
+    itself, as the node reads it; it must be absolute and exist, and nothing falls back to the
+    legacy layout. Without either, the tree is `<root>/contents` under `--to` (blobs) or
+    `--storage-root` (run), else `STORAGE_ROOT_FOLDER`. A legacy root flag is refused while a
+    content directory is named too, so the copy and the node never open different trees."""
+    blobs = blobs or load_blobs_module()
+    flag = getattr(args, 'content_dir', None)
+    root_flag = '--to' if getattr(args, 'to', None) else '--storage-root' if getattr(args, 'storage_root', None) else None
+    variable = os.environ.get('STORAGE_CONTENT_DIR')
+    if flag and root_flag:
+        raise MigrationError(f'pass either --content-dir or {root_flag}, not both')
+    if root_flag and variable:
+        raise MigrationError(f'STORAGE_CONTENT_DIR names the node\'s content tree, so {root_flag} would import'
+                             ' elsewhere; pass --content-dir, or unset STORAGE_CONTENT_DIR to import under the root')
+    if flag or variable:
+        try:
+            return blobs.Store(content_dir=flag or variable)
+        except ValueError as e:
+            raise MigrationError(f'{e} ({"--content-dir" if flag else "STORAGE_CONTENT_DIR"}); mount or create'
+                                 ' it first: the importer never creates the content tree') from e
+    return blobs.Store(storage_root(args))
+
+
+def badge_art_apart(args):
+    """Badge art stays in its own directory (`--to` or `BADGES_ASSETS_DIR`): refuses `--content-dir`
+    and an art directory that is, holds or sits inside the node's content tree."""
+    if getattr(args, 'content_dir', None):
+        raise MigrationError('badge art goes to --to or BADGES_ASSETS_DIR, never to --content-dir')
+    art = args.to or os.environ.get('BADGES_ASSETS_DIR')
+    content = os.environ.get('STORAGE_CONTENT_DIR') or (
+        os.environ.get('STORAGE_ROOT_FOLDER') and str(Path(os.environ['STORAGE_ROOT_FOLDER']) / 'contents'))
+    if art and content:
+        art, content = Path(art).resolve(), Path(content).resolve()
+        if art.is_relative_to(content) or content.is_relative_to(art):
+            raise MigrationError(f'the badge art directory {art} overlaps the node\'s content tree {content};'
+                                 ' badge art needs its own directory')
 
 
 def record_blobs(target_url, source, stored, missing, *, content_types=None):
@@ -1695,7 +1735,7 @@ def cmd_camera_blobs(args, sources):
         raise MigrationError('camera blobs require --from-dir with an offline original-object snapshot')
     camera_api_url()
     blobs = load_blobs_module()
-    upstream, store = blobs.FolderSource(args.from_dir, exact_names=True), blobs.Store(storage_root(args))
+    upstream, store = blobs.FolderSource(args.from_dir, exact_names=True), content_store(args, blobs)
     source = sources[CAMERA]
     step = source.steps[0]
     source_url, target_url = database_url(source.database_env), database_url(args.target_env)
@@ -1737,11 +1777,11 @@ def cmd_community_thumbnails(args, sources):
     # Not --from-s3: without s3:ListBucket a community with no picture answers 403, which S3Source reads
     # as unreadable credentials until a probe succeeds, and most communities have none.
     if args.verify or args.object_metadata or args.refresh or args.retry_missing or args.allow_missing or args.from_s3:
-        raise MigrationError(f'{SOCIAL} blobs take only --to and one of --from-url or --from-dir')
+        raise MigrationError(f'{SOCIAL} blobs take only --to or --content-dir and one of --from-url or --from-dir')
     if args.from_url and args.from_dir:
         raise MigrationError('pass at most one of --from-url or --from-dir DIR')
     blobs = load_blobs_module()
-    store = blobs.Store(storage_root(args))
+    store = content_store(args, blobs)
     try:
         if args.from_dir:
             upstream = blobs.FolderArtSource(args.from_dir)
@@ -1806,12 +1846,12 @@ def cmd_event_posters(args):
     `explore.poster` row, as the read-through writes it. A row already indexed stays (a local upload or an
     earlier read-through). `--verify` lists named posters the node cannot serve."""
     if args.object_metadata or args.refresh or args.retry_missing or args.from_s3:
-        raise MigrationError(f'{EVENTS} blobs take only --to, --verify, --allow-missing and one of --from-url or'
-                             ' --from-dir')
+        raise MigrationError(f'{EVENTS} blobs take only --to or --content-dir, --verify, --allow-missing and one of'
+                             ' --from-url or --from-dir')
     if args.from_url and args.from_dir:
         raise MigrationError('pass at most one of --from-url or --from-dir DIR')
     blobs = load_blobs_module()
-    store = blobs.Store(storage_root(args))
+    store = content_store(args, blobs)
     target_url = database_url(args.target_env)
     if args.verify:
         rows = [line.split('\t') for line in psql(target_url, EVENT_POSTERS_NAMED + (
@@ -1885,6 +1925,7 @@ def cmd_blobs(args, sources):
     if args.source == CAMERA and not args.verify:
         return cmd_camera_blobs(args, sources)
     if args.source == 'badges':
+        badge_art_apart(args)
         return cmd_badge_art(args)
     if args.source == SOCIAL:
         return cmd_community_thumbnails(args, sources)
@@ -1895,7 +1936,7 @@ def cmd_blobs(args, sources):
     if args.from_url or args.refresh:
         raise MigrationError('--from-url and --refresh apply to `blobs badges` only')
     blobs = load_blobs_module()
-    store = blobs.Store(storage_root(args))
+    store = content_store(args, blobs)
     target_url = database_url(args.target_env)
     log = lambda line: print(line, flush=True)  # noqa: E731
     if args.verify:
@@ -2002,6 +2043,8 @@ def cmd_badge_art(args):
         return 1 if lacking else 0
     if args.from_s3:
         raise MigrationError('badge art reads from the CDN (--from-url) or a local copy (--from-dir)')
+    if not art_dir.root.is_dir():
+        raise MigrationError(f'{art_dir.root} is missing: mount or create the badge art directory first')
     try:
         upstream = blobs.FolderArtSource(args.from_dir) if args.from_dir else blobs.HttpArtSource(
             args.from_url or blobs.BADGE_ART_BASE)
@@ -2292,11 +2335,17 @@ def parser():
                      help='skip sources whose database variable is unset')
     run.add_argument('--storage-root',
                      help="the node's STORAGE_ROOT_FOLDER (default: that variable); runs of steps whose rows"
-                          ' name blobs end by checking the store holds them')
+                          ' name blobs end by checking the store holds them, in <root>/contents')
+    run.add_argument('--content-dir',
+                     help="the node's STORAGE_CONTENT_DIR, an existing absolute directory (default: that variable);"
+                          ' the content tree itself, in place of --storage-root')
     blobs = sub.add_parser('blobs', help="copy a source's blobs into the node's store, or --verify them")
     blobs.add_argument('source', help=f'one of: {", ".join(sorted([*BLOB_SETS, "badges", SOCIAL, EVENTS]))}')
-    blobs.add_argument('--to', help='the node\'s STORAGE_ROOT_FOLDER (default: that variable); for badges,'
-                                    ' its BADGES_ASSETS_DIR (default: that variable)')
+    blobs.add_argument('--to', help='the node\'s STORAGE_ROOT_FOLDER (default: that variable), written below'
+                                    ' <root>/contents; for badges, its BADGES_ASSETS_DIR (default: that variable)')
+    blobs.add_argument('--content-dir', help="the node's STORAGE_CONTENT_DIR, an existing absolute directory"
+                                             ' (default: that variable); the content tree itself, in place of'
+                                             ' --to; not for badges')
     blobs.add_argument('--object-metadata', type=Path, help='Camera: required JSONL with literal object_key and original content_type')
     blobs.add_argument('--from-dir', help='upstream storage folder (or a local sync of its bucket)')
     blobs.add_argument('--from-url', help='badges, social-service-ea and events: upstream CDN or bucket base URL'

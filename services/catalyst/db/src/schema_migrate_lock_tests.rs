@@ -1787,6 +1787,7 @@ const MAIN_STEP_LOCKS: &str = r#"
 0121 shop.land_listing ACCESS EXCLUSIVE
 0122 shop.nft SHARE UPDATE EXCLUSIVE
 0123 shop.land_listing ACCESS EXCLUSIVE
+0124 social.player_report_evidence ACCESS EXCLUSIVE
 0125 shop.land_listing ACCESS EXCLUSIVE
 0126 credits.purchases ACCESS EXCLUSIVE
 0126 credits.purchases ACCESS EXCLUSIVE
@@ -1805,6 +1806,7 @@ const MAIN_STEP_LOCKS: &str = r#"
 0130 -
 0131 explore_api.mirror_passes SHARE UPDATE EXCLUSIVE
 0132 land_authz.token_right ACCESS EXCLUSIVE
+0133 index ops.blob_handoff_pins_expires_at_idx
 0134 -
 0135 shop.land_data ACCESS EXCLUSIVE
 "#;
