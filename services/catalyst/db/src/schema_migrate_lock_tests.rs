@@ -1677,6 +1677,12 @@ async fn every_step_form_takes_only_the_locks_its_targets_name() {
         return;
     };
     let pool = db.pool.clone();
+    // The server's side of the lexer's two sets (`pg_newline`, `pg_space`):
+    // a bare `\r` ends a `--` comment, and `\v` is whitespace.
+    for sql in ["SELECT 1 -- x\r+ 1", "SELECT 1\x0B+ 1"] {
+        let sum: i32 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
+        assert_eq!(sum, 2, "{sql:?}");
+    }
     sqlx::raw_sql(
         "ALTER TABLE ul.b ADD COLUMN a_id int; \
          ALTER TABLE ul.b ADD CONSTRAINT b_a_fk FOREIGN KEY (a_id) REFERENCES ul.a (id); \

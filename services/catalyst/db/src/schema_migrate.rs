@@ -41,8 +41,9 @@ use thiserror::Error;
 /// plain words and punctuation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Span {
-    /// `--` to the end of the line, or `/* … */`: block comments nest, so
-    /// `/* a /* b */ c */` is one comment.
+    /// `--` to the end of the line (a `\n` or a bare `\r`, [`pg_newline`]),
+    /// or `/* … */`: block comments nest, so `/* a /* b */ c */` is one
+    /// comment.
     Comment,
     /// A string (`'…'`) or a quoted identifier (`"…"`): a doubled quote
     /// inside it (`'it''s'`, `"a""b"`) does not end it, and neither does a
@@ -50,6 +51,18 @@ enum Span {
     Quoted,
     /// A dollar-quoted body (`$tag$ … $tag$`).
     Dollar,
+}
+
+/// PostgreSQL's `newline` (scan.l: `[\n\r]`): what ends a `--` comment,
+/// whose body is `non_newline`, every other byte.
+fn pg_newline(c: u8) -> bool {
+    matches!(c, b'\n' | b'\r')
+}
+
+/// PostgreSQL's `space` (scan.l: `[ \t\n\r\f\v]`, `\v` from PostgreSQL
+/// 16 on): what separates words outside every span.
+fn pg_space(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0C | 0x0B)
 }
 
 /// The [`Span`] that starts at byte `i` of `sql` and the byte just past it,
@@ -60,7 +73,10 @@ fn span_at(sql: &str, i: usize) -> Option<(Span, usize)> {
     match b[i] {
         b'-' if b.get(i + 1) == Some(&b'-') => Some((
             Span::Comment,
-            sql[i..].find('\n').map_or(b.len(), |p| i + p),
+            b[i..]
+                .iter()
+                .position(|&c| pg_newline(c))
+                .map_or(b.len(), |p| i + p),
         )),
         b'/' if b.get(i + 1) == Some(&b'*') => {
             let (mut depth, mut j) = (1usize, i + 2);
@@ -198,15 +214,15 @@ pub struct Planned {
     pub sql: String,
 }
 
-/// The words of `stmt`, split at whitespace, parentheses and commas, inside
-/// strings and dollar-quoted bodies too. A comment outside them separates
-/// words and is dropped, and a quoted identifier is a word boundary on both
-/// sides unless a `.` joins it into a qualified name (`"a"."t"`): so
-/// `t/**/CASCADE` and `"t"CASCADE` are two words each, as PostgreSQL reads
-/// them.
+/// The words of `stmt`, split at PostgreSQL's whitespace ([`pg_space`]),
+/// parentheses and commas, inside strings and dollar-quoted bodies too. A
+/// comment outside them separates words and is dropped, and a quoted
+/// identifier is a word boundary on both sides unless a `.` joins it into a
+/// qualified name (`"a"."t"`): so `t/**/CASCADE` and `"t"CASCADE` are two
+/// words each, as PostgreSQL reads them.
 fn words(stmt: &str) -> Vec<&str> {
     let b = stmt.as_bytes();
-    let separator = |c: u8| c.is_ascii_whitespace() || matches!(c, b'(' | b')' | b',');
+    let separator = |c: u8| pg_space(c) || matches!(c, b'(' | b')' | b',');
     let mut out = Vec::new();
     let mut word = |from: usize, to: usize| {
         if from < to {
@@ -3576,6 +3592,31 @@ mod tests {
         );
     }
 
+    /// A `--` comment ends at a bare `\r` as at a `\n`: what follows on
+    /// that line is the statement, split and classified as PostgreSQL
+    /// reads it.
+    #[test]
+    fn a_comment_ended_by_a_carriage_return_leaves_the_statement_after_it() {
+        let s =
+            statements("-- x\rALTER TABLE a.t ADD COLUMN IF NOT EXISTS c integer;\r-- y\rSELECT 1");
+        assert_eq!(
+            s,
+            [
+                "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c integer",
+                "SELECT 1"
+            ]
+        );
+        assert_eq!(
+            classify_step(&s[0]),
+            Ok(StepStatement::AddColumns {
+                table: "a.t".into(),
+                columns: vec!["c".into()],
+                if_exists: false,
+            })
+        );
+        assert_eq!(strip_leading_comments("-- x\rSELECT 1"), "SELECT 1");
+    }
+
     /// A comment separates words and is dropped; a quoted identifier is a
     /// word of its own unless `.` joins it into a qualified name, and a
     /// doubled quote stays inside it.
@@ -4334,6 +4375,20 @@ mod tests {
             ),
             (
                 "DROP INDEX IF EXISTS a.\"t\"\"key\"CASCADE",
+                "without CASCADE",
+            ),
+            // A bare `\r` ends a `--` comment, and `\v` is whitespace.
+            (
+                "DROP INDEX IF EXISTS a.t_key -- x\rCASCADE",
+                "without CASCADE",
+            ),
+            ("DROP INDEX IF EXISTS a.t_key\x0BCASCADE", "without CASCADE"),
+            (
+                "ALTER TABLE a.t DROP CONSTRAINT IF EXISTS c -- x\rCASCADE",
+                "without CASCADE",
+            ),
+            (
+                "ALTER TABLE a.t DROP CONSTRAINT IF EXISTS c\x0BCASCADE",
                 "without CASCADE",
             ),
             (
