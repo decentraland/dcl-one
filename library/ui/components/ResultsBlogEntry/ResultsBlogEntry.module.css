@@ -63,7 +63,6 @@
     display: block;
     overflow: hidden;
     color: var(--results-blog-entry-title);
-    line-height: 24px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -74,7 +73,6 @@
     overflow: hidden;
     color: var(--results-blog-entry-summary);
     min-height: 42px;
-    line-height: 21px;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     line-clamp: 2;

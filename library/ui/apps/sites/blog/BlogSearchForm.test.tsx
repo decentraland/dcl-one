@@ -47,8 +47,7 @@ describe('BlogSearchForm', () => {
         href: '/blog/news/update',
         title: 'Decentraland update',
         description: 'News from Decentraland',
-        image: null,
-        hue: 0
+        image: null
       }
     })
 

@@ -19465,7 +19465,7 @@
     },
     {
       "path": "library/ui/apps/sites/blog/blogModel.ts",
-      "sha256": "758244fa82d530a41c6cb578e7cced71d8573dfae75930bd14c5b1301ef5f03b"
+      "sha256": "c228bd954cffc745c0d6006fd1bad89515c582380774a4ca05fda4460727ebda"
     },
     {
       "path": "library/ui/apps/sites/blog/index.ts",
@@ -20913,7 +20913,7 @@
     },
     {
       "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "sha256": "122837b792cde36f08d235b93c98fd6ee58dabaea999f88aa665440d484e33af"
+      "sha256": "4e56885bb1f77d9a4cf9a97f78d7aaba41d57d06e32ae837c18be90a74d19455"
     },
     {
       "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
