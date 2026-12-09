@@ -31,7 +31,8 @@ A derived place has a served identity and a signed identity, stored apart.
 - Served. `owner` is the owner the scene names, and `creator_address` (the
   column and the document's key) is the creator the scene names by the order
   above. A value that is missing, empty, blank or longer than 256 bytes names
-  nobody, so one scene cannot exceed the indexes' entry limit. Where the scene
+  nobody, so one scene cannot reach the indexes' entry limit of about 2.7 KB;
+  256 is a margin under it, not the limit. Where the scene
   names none, the place serves the address that signed the deployment,
   lowercased. A deployment with no signer on record serves null.
 - Named. The document keeps what the scene names as `metadata_owner` and
