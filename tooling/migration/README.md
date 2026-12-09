@@ -65,6 +65,10 @@ in-app purchases cannot be clawed back by a later Apple refund
   imported thumbnail rows for missing or corrupt files. Outfit imports also run
   this verification. Stop upstream writers for the final pass and keep storage GC
   off until the thumbnail records are loaded. No file, bucket or URL export is needed.
+- **Badge processor.** Capture the node's deployment and client-event positions
+  when the upstream badge processor stops, and seed the processor's cursors at
+  that boundary before enabling it (`sources/badges/cutover_positions.sql`,
+  `sources/badges/cutover.sql`; [Processor cutover](sources/badges/MAPPING.md#processor-cutover)).
 - **Badge art.** The node embeds the art of its seed badges only. After
   `run badges`, `migrate.py blobs badges --to "$BADGES_ASSETS_DIR"` copies
   every texture the imported catalog's `assets` name from upstream's CDN (or

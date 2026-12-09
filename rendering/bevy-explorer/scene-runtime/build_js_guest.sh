@@ -37,6 +37,11 @@
 # had an entry spliced out of it kept every entry as a property from then on, each read of
 # one a lookup (`quickjs-trim-last.patch`). A physics library splices a body out of its
 # world's list, and goes over that list many times a step.
+# And so are `split` and `replace` with a RegExp that is as it was made, answering what they
+# answered: `split` searches with the regexp's own program, where it compiled a sticky copy for
+# each call and ran it at every index, and `replace` reads the flags from that program, where
+# it called the `flags` getter (`quickjs-regexp-plain.patch`). A scene tidies a name with
+# both, for many entities on every tick.
 # And with one setting, which changes nothing QuickJS does until it is set: how many calls and
 # jumps of a script go by between two calls of the interrupt handler
 # (`quickjs-interrupt-period.patch`, for `src/profile.rs`).
@@ -46,7 +51,8 @@
 # The copy is made under `js-guest/target`, again whenever the patches change.
 #
 # `rquickjs-sys` builds QuickJS for wasm32 against a libc it carries, so all it needs is a C
-# compiler that targets wasm32. Apple's clang does not; Homebrew's `llvm` does.
+# compiler that targets wasm32, and `llvm-ar`. Apple's clang does not; Homebrew's `llvm` and
+# the flake's unwrapped clang do.
 set -eu
 cd "$(dirname "$0")/js-guest"
 
@@ -67,8 +73,23 @@ if [ "$(cat "$patched/.patches" 2>/dev/null)" != "$patches" ]; then
     echo "$patches" >"$patched/.patches"
 fi
 
-export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-/opt/homebrew/opt/llvm/bin/clang}"
-export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-/opt/homebrew/opt/llvm/bin/llvm-ar}"
+# CC_wasm32_unknown_unknown and AR_wasm32_unknown_unknown name the compiler and archiver (the
+# flake's `explorer` and `wasm` shells set them); unset, Homebrew's `llvm` where it is installed,
+# else `clang` and `llvm-ar` on PATH.
+llvm=
+if [ -z "${CC_wasm32_unknown_unknown:-}" ] && command -v brew >/dev/null 2>&1; then
+    llvm="$(brew --prefix llvm 2>/dev/null)/bin/"
+    [ -x "${llvm}clang" ] || llvm=
+fi
+export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-${llvm}clang}"
+export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-${llvm}llvm-ar}"
+for tool in "$CC_wasm32_unknown_unknown" "$AR_wasm32_unknown_unknown"; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "$tool not found: install an LLVM whose clang targets wasm32 (on macOS, brew install llvm)," >&2
+        echo "or set CC_wasm32_unknown_unknown and AR_wasm32_unknown_unknown to its clang and llvm-ar" >&2
+        exit 1
+    fi
+done
 cargo build --release --target wasm32-unknown-unknown "$@"
 # JS_GUEST_OUT names the file for another build (`js_guest_names.wasm` for one that keeps its
 # names: `--config 'profile.release.strip=false'`).

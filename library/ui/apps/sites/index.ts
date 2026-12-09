@@ -49,6 +49,7 @@ export { default as StCastNotFound } from './cast/StCastNotFound'
 export { default as StCastStreamer } from './cast/StCastStreamer'
 export { default as StCastWatcher } from './cast/StCastWatcher'
 export { type FooterCopy, default as SitesFooter } from './chrome/SitesFooter'
+export { NavManaBalance, type NavManaBalanceProps } from './chrome/NavManaBalance'
 export {
   default as SitesNotificationsDialog,
   notificationMedia
@@ -88,7 +89,6 @@ export { LiveNow as EventsLiveNow } from './events/LiveNow'
 export { Notice, type NoticeTone } from './events/Notice'
 export { PendingEventCard } from './events/PendingEventCard'
 export { PermissionsModal } from './events/PermissionsModal'
-export { Rail } from './events/Rail'
 export { RejectEventModal } from './events/RejectEventModal'
 export { SubmitHangoutView } from './events/SubmitHangoutView'
 export { Upcoming } from './events/Upcoming'
@@ -108,6 +108,7 @@ export {
   type ExperienceCardProps,
   type JumpIn,
   type LiveEventCardProps,
+  type LivePlaceCardProps,
   type MyEventCardProps,
   type RemindControl,
   type UpcomingEventCardProps
@@ -152,7 +153,6 @@ export { PlacesPage } from './places/PlacesPage'
 export { PlaceCardSlot } from './places/cards/PlaceCardSlot'
 export { type PlaceCardData, type PlaceCardLabels } from './places/cards/types'
 export { PressKit } from './press/PressKit'
-export { EmptyMessage } from './profile/EmptyMessage'
 export { PrivatePhotosNotice } from './profile/PrivatePhotosNotice'
 export {
   PhotoViewer,
@@ -198,6 +198,7 @@ export {
 } from './profile/collectibles'
 export { ReelsEmpty, ReelsGallery, ReelsPage } from './reels/ReelsPage'
 export { Carousel, type CarouselLabels } from './shared/Carousel'
+export { useShareMenu } from './shared/useShareMenu'
 export {
   CommunityDeciding,
   CommunityFrame,

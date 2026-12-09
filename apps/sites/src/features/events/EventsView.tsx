@@ -13,6 +13,7 @@ import {
   type ExperienceCardProps,
   type JumpIn,
   type LiveEventCardProps,
+  type LivePlaceCardProps,
   type UpcomingEventCardProps,
   useEventsCopy,
 } from "@dcl/one-ui";
@@ -20,6 +21,7 @@ import {
 import { useAuth } from "@/data/lib/auth/context";
 import { siteUrl } from "@/data/lib/catalyst/bases";
 import type { JumpPlaceRecord } from "@/data/lib/catalyst/jump/jump";
+import { eventOccurrence } from "@/data/lib/catalyst/places/events";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import {
   calendarQuery,
@@ -50,8 +52,8 @@ import {
   calendarHref,
   closedHref,
   DAY_PARAM,
+  dayKey,
   EVENTS_PATH,
-  MAX_DAY_OFFSET,
   dayFullLabel,
   dayLabel,
   eventCreator,
@@ -68,12 +70,15 @@ import {
   placeShareUrl,
   placeTarget,
   readDayOffset,
+  GENESIS_PLAZA,
   relativeStart,
   TAB_PARAM,
   usersLabel,
   visibleDays,
   type Target,
 } from "./view";
+import { calendarBound, dayBounds, readDateRange, withDateRange } from "./date-range";
+import { EventsDateRange } from "./EventsDateRange";
 
 const STORY: StoryId = "admin/whats-on";
 const LEARN_MORE_PATH = "/blog/about-decentraland/how-to-make-and-run-an-event-in-decentraland";
@@ -137,7 +142,12 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
 
   const live = useQuery({ ...liveNowQuery(), refetchInterval: LIVE_NOW_REFRESH_MS });
   const upcoming = useQuery(upcomingQuery());
-  const calendar = useQuery(calendarQuery());
+  // A `?from=&to=` range shows the viewer's days (UTC's on the server render, the zone's after hydration), and
+  // its read is keyed the same in every zone.
+  const today = dayKey(now, zone);
+  const range = readDateRange(params, today);
+  // A range already over in the viewer's zone reads the undated calendar, though another zone's would bound it.
+  const calendar = useQuery(calendarQuery(range ? calendarBound(params, now) : undefined));
 
   const eventId = readEventId(params);
   const placeTargetParam = eventId ? null : readPlaceTarget(params);
@@ -172,9 +182,12 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     if (missing) close();
   }, [missing, close]);
 
-  // All Events: the visible days and their occurrences.
-  const offset = readDayOffset(params);
-  const days = useMemo(() => visibleDays(now, zone, offset, columns), [now, zone, offset, columns]);
+  // All Events: the visible days and their occurrences, inside the range when the URL names one.
+  const bounds = dayBounds(range, today);
+  const offset = Math.min(bounds.max, Math.max(bounds.min, readDayOffset(params)));
+  // Without a range the pager is the page's own: a full row of days, up to an offset of a year.
+  const dayCount = range ? Math.min(columns, bounds.max - offset + 1) : columns;
+  const days = useMemo(() => visibleDays(now, zone, offset, dayCount), [now, zone, offset, dayCount]);
   const buckets = useMemo(
     () =>
       bucketByDay(
@@ -203,47 +216,51 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   // One batched profile read per section, each asking only for wallets an earlier section did not.
   const creatorGroups = useMemo(
     () => [
-      creatorWallets(liveItems.map((item) => (item.kind === "event" ? item.event : item.place))),
+      creatorWallets(liveItems.map(({ event }) => event)),
       creatorWallets(detail.data ? [detail.data] : place.data ? [place.data] : []),
     ],
     [liveItems, detail.data, place.data],
   );
   const profiles = useCreatorProfiles(creatorGroups);
-  // Counted once both reads settled, so a client navigation never reports the empty first render.
-  // Genesis Plaza shown because nothing is live is not a live item.
-  const liveCount = liveItems.filter((item) => !(item.kind === "place" && item.fallback)).length;
-  useViewedOnce(sid, !live.isPending && !upcoming.isPending, liveCount, upcomingEvents.length, offset);
-  const liveCards: LiveEventCardProps[] = liveItems.map((item): LiveEventCardProps => {
-    if (item.kind === "event") {
-      const href = eventHref(item.event.id, search);
-      return {
-        id: item.event.id,
-        title: item.event.name ?? text("Untitled event"),
-        image: eventImage(item.event.image, pageOrigin),
-        href,
-        onOpen: open(href, item.event.id),
-        users: item.users,
-        usersLabel: item.users === undefined ? undefined : usersLabel(item.users, locale),
-        creator: eventCreator(item.event, profiles, locale),
-        live: true,
-        jumpIn: jumpIn(eventTarget(item.event)),
-      };
-    }
-    const target = placeTarget(item.place);
-    const href = placeHref(target, search);
+  // Count once both reads settle, so a client navigation never reports the empty first render.
+  useViewedOnce(sid, !live.isPending && !upcoming.isPending, liveItems.length, upcomingEvents.length, offset);
+  const liveCards: LiveEventCardProps[] = liveItems.map(({ event, users }) => {
+    const href = eventHref(event.id, search);
+    const { start } = eventOccurrence(event);
+    const startTime = start ? Date.parse(start) : NaN;
     return {
-      id: item.place.id,
-      title: item.place.title ?? text("Untitled place"),
-      image: item.place.image,
+      id: event.id,
+      title: event.name ?? text("Untitled event"),
+      image: eventImage(event.image, pageOrigin),
       href,
-      onOpen: open(href),
-      users: item.users,
-      usersLabel: usersLabel(item.users, locale),
-      creator: placeCreator(item.place, profiles, locale),
-      live: false,
-      jumpIn: jumpIn(target),
+      onOpen: open(href, event.id),
+      users,
+      usersLabel: users === undefined ? undefined : usersLabel(users, locale),
+      creator: eventCreator(event, profiles, locale),
+      time:
+        start && startTime <= now
+          ? { label: formatHomeStarted(locale, Math.floor((now - startTime) / 60_000)), dateTime: start }
+          : undefined,
+      jumpIn: jumpIn(eventTarget(event)),
     };
   });
+
+  // Genesis Plaza takes the rail whenever the settled live read shows nothing: no qualifying event, or the
+  // read failed. It waits for the first read to settle, so it never flashes before live events; it is not a live item.
+  const plazaTarget = placeTarget(GENESIS_PLAZA);
+  const plazaHref = placeHref(plazaTarget, search);
+  const fallbackCard: LivePlaceCardProps | undefined =
+    !live.isPending && !liveItems.length
+      ? {
+          id: GENESIS_PLAZA.id,
+          title: GENESIS_PLAZA.title ?? text("Untitled place"),
+          image: GENESIS_PLAZA.image,
+          href: plazaHref,
+          onOpen: open(plazaHref),
+          creator: placeCreator(GENESIS_PLAZA, profiles, locale),
+          jumpIn: jumpIn(plazaTarget),
+        }
+      : undefined;
 
   const upcomingCards: UpcomingEventCardProps[] = upcomingEvents.map((event) => {
     const href = eventHref(event.id, search);
@@ -305,7 +322,12 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     [identity, mine.events, now, zone, pageOrigin, profiles, locale],
   );
 
-  const calendarStatus = calendar.data ? "ready" : calendar.isError || initial?.unavailable ? "unavailable" : "loading";
+  // The loader's failure stands for its own read only: a range chosen later is loading until its read settles.
+  const calendarStatus = calendar.data
+    ? "ready"
+    : calendar.isError || (initial?.unavailable && !calendar.isFetching)
+      ? "unavailable"
+      : "loading";
 
   return (
     <EventsPage
@@ -339,17 +361,17 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         </>
       }
     >
-      <LiveNow cards={liveCards} />
+      <LiveNow cards={liveCards} fallback={fallbackCard} />
       <Upcoming cards={upcomingCards} />
       <AllEvents
         sectionRef={calendarRef}
         id={ALL_EVENTS_ID}
         days={allDays}
         layout={columns === 1 ? "list" : "columns"}
-        canGoBack={offset > 0}
-        canGoForward={offset < MAX_DAY_OFFSET}
-        onPrevious={() => setDayOffset(Math.max(0, offset - columns))}
-        onNext={() => setDayOffset(Math.min(MAX_DAY_OFFSET, offset + columns))}
+        canGoBack={offset > bounds.min}
+        canGoForward={range ? offset + dayCount - 1 < bounds.max : offset < bounds.max}
+        onPrevious={() => setDayOffset(Math.max(bounds.min, offset - columns))}
+        onNext={() => setDayOffset(Math.min(bounds.max, offset + columns))}
         views={
           identity
             ? {
@@ -374,6 +396,18 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         }}
         status={calendarStatus}
         onRetry={() => void calendar.refetch()}
+        // The range filters All Events only: My Events lists all of the member's events.
+        controls={
+          mine.active ? undefined : (
+          <EventsDateRange
+            today={today}
+            range={range}
+            onChange={(next) =>
+              setParams((prev) => withDateRange(prev, next, today), { preventScrollReset: true })
+            }
+          />
+          )
+        }
       />
       <HostBanner createHref={CREATE_HREF} learnMoreHref={siteUrl(LEARN_MORE_PATH)} />
     </EventsPage>

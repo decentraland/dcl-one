@@ -24,6 +24,8 @@
 
 # social
 /services/catalyst/social/ @decentraland/apis
+/.github/workflows/profile-images-benchmark.yml @decentraland/apis
+/.github/workflows/profile-images-images.yml @decentraland/apis
 /tooling/social-*.cjs @decentraland/apis
 /tooling/social-captures.json @decentraland/apis
 /tooling/tests/social-*.test.cjs @decentraland/apis
@@ -121,6 +123,8 @@
 /apps/creator-hub/ @decentraland/web-applications
 /.github/workflows/creator-hub-*.yml @decentraland/web-applications
 /.github/actions/creator-hub-*/ @decentraland/web-applications
+/tooling/creator-hub-ci.py @decentraland/web-applications
+/tooling/tests/test_creator_hub_ci.py @decentraland/web-applications
 
 # explorer-client
 /rendering/bevy-explorer/ @decentraland/client

@@ -193,6 +193,16 @@ fn upper(w: &str) -> String {
     w.to_ascii_uppercase()
 }
 
+/// A column or table name as PostgreSQL stores it: unquoted, folded to lower
+/// case; quoted, as written.
+fn identifier(w: &str) -> String {
+    let w = w.trim_end_matches(';');
+    match w.strip_prefix('"').and_then(|w| w.strip_suffix('"')) {
+        Some(quoted) => quoted.replace("\"\"", "\""),
+        None => w.to_ascii_lowercase(),
+    }
+}
+
 /// Whether the parenthesized list that ends `stmt` (`ALTER TABLE t SET (…)`
 /// or `RESET (…)`) names only autovacuum storage parameters, each set to a
 /// number or a boolean (`set`) or named alone (reset), with nothing after
@@ -473,16 +483,33 @@ pub fn layout(identity: &str, version: i32, schema_sql: &str, migrations_sql: &s
 /// How one statement of a step runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepStatement {
-    /// Idempotent as written (`ADD COLUMN IF NOT EXISTS`, `DROP CONSTRAINT IF
-    /// EXISTS`, a default, a backfill `UPDATE`, ...): run as is.
+    /// Idempotent as written (`DROP CONSTRAINT IF EXISTS`, a default, a
+    /// backfill `UPDATE`, ...): run as is.
     Plain,
+    /// `ALTER TABLE [IF EXISTS] t ADD COLUMN IF NOT EXISTS c …[, ADD COLUMN IF
+    /// NOT EXISTS d …]`: skipped when the table is absent and the statement
+    /// says `IF EXISTS`, or when the table already has every named column, so
+    /// it takes no lock there; otherwise its table is locked up front
+    /// ([`lock_up_front`]).
+    /// `table` is as written (`to_regclass` reads it), `columns` as PostgreSQL
+    /// names them (folded to lower case unless quoted).
+    AddColumns {
+        table: String,
+        columns: Vec<String>,
+        if_exists: bool,
+    },
     /// `ALTER TABLE t ADD CONSTRAINT name ...`: skipped when a constraint of
     /// that name is already on the table (a database whose schema.sql
     /// already declared it, recorded or not).
     AddConstraint { table: String, name: String },
+    /// `ALTER TABLE t DROP CONSTRAINT IF EXISTS name`: skipped when no
+    /// constraint of that name is on the table. PostgreSQL takes the table's
+    /// ACCESS EXCLUSIVE lock before it checks `IF EXISTS`, so the statement
+    /// would lock the table even with nothing to drop.
+    DropConstraint { table: String, name: String },
     /// `ALTER TABLE t SET UNLOGGED` on a table of [`DISPOSABLE`]: skipped
-    /// when the table is already unlogged, so it takes no lock there, and
-    /// run under [`UNLOGGED_LOCK_TIMEOUT`] otherwise.
+    /// when the table is already unlogged, so it takes no lock there;
+    /// otherwise its table is locked up front ([`lock_up_front`]).
     SetUnlogged { table: String },
     /// `CREATE FUNCTION s.name_<hash>(...)`: a hash-named function the
     /// step's columns call, skipped when the schema already has it (the
@@ -496,10 +523,26 @@ pub enum StepStatement {
 /// belongs here.
 const DISPOSABLE: &[&str] = &["ops.rate_limit_buckets"];
 
-/// How long a `SET UNLOGGED` waits for its table's exclusive lock before the
-/// migration fails and can be run again. Every statement of a running binary
-/// on that table queues behind the waiting step.
-const UNLOGGED_LOCK_TIMEOUT: &str = "5s";
+/// How long a step statement other than an `UPDATE` waits for any lock
+/// ([`run_step_statement`]) before the migration fails, applying and
+/// recording nothing, and can be run again. A lock the up-front set holds
+/// ([`lock_up_front`]) is granted at once, so the bound only ever fires on
+/// one the set missed: a view's, a table's whose state changed between the
+/// run's start and the statement, or a form whose locks the targets don't
+/// name. Every statement of a running binary on that table queues behind
+/// the waiting step, so an unbounded wait behind one long reader would
+/// stall them all.
+const EXCLUSIVE_LOCK_TIMEOUT: &str = "5s";
+
+/// Whether a run checks its step statements' locks strictly: in this
+/// crate's tests and in the dependents' tests that enable `test-support`
+/// (the catalyst crate's upgrade tests apply every step on main from an old
+/// schema). A statement whose table the set misses then panics instead of
+/// taking the bound, and after each statement every lock above ROW
+/// EXCLUSIVE it took on a table that predates the run must be one the set
+/// covers ([`uncovered_locks`]). A lock the run held before the statement
+/// (a schema release, the ledger's creation) isn't the statement's.
+const STRICT_LOCKS: bool = cfg!(any(test, feature = "test-support"));
 
 /// The forms a step may take. Additive only: a step adds a column (with `IF
 /// NOT EXISTS`), a constraint, a default, an enum value, drops a constraint,
@@ -521,7 +564,11 @@ const UNLOGGED_LOCK_TIMEOUT: &str = "5s";
 /// procedure, reviewed as their own change, never a step the oneshot runs
 /// on every activation. An `ALTER TABLE` with several actions is taken when
 /// every one is `ADD COLUMN IF NOT EXISTS` (one rewrite of the table for all
-/// of them) and refused when any is another action.
+/// of them) and refused when any is another action. An `ADD COLUMN IF NOT
+/// EXISTS` statement, of one action or several, takes no lock when it has
+/// nothing to add ([`StepStatement::AddColumns`]). The table locks the
+/// pending statements take are taken up front, in bounded attempts
+/// ([`lock_up_front`]).
 pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
     let w = words(stmt);
     let kw: Vec<String> = w.iter().map(|x| upper(x)).collect();
@@ -547,6 +594,9 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 i += 1;
             }
             let table = at(i);
+            let if_exists = k(2) == "IF" && k(3) == "EXISTS";
+            // An action's words from its `ADD`: the column follows `IF NOT EXISTS`.
+            let added = |ws: &[&str]| identifier(ws.get(5).copied().unwrap_or(""));
             let actions = top_level_comma_parts(stmt);
             if actions.len() > 1 {
                 let add_column = |ws: &[&str]| {
@@ -556,10 +606,15 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                             .zip(["ADD", "COLUMN", "IF", "NOT", "EXISTS"])
                             .all(|(word, expected)| upper(word) == expected)
                 };
-                return if add_column(w.get(i + 1..).unwrap_or(&[]))
-                    && actions[1..].iter().all(|a| add_column(&words(a)))
-                {
-                    Ok(StepStatement::Plain)
+                let first = w.get(i + 1..).unwrap_or(&[]);
+                return if add_column(first) && actions[1..].iter().all(|a| add_column(&words(a))) {
+                    let mut columns = vec![added(first)];
+                    columns.extend(actions[1..].iter().map(|a| added(&words(a))));
+                    Ok(StepStatement::AddColumns {
+                        table,
+                        columns,
+                        if_exists,
+                    })
                 } else {
                     refuse(
                         "an ALTER TABLE with several actions is every one ADD COLUMN IF NOT EXISTS (the table is rewritten once for all of them); any other action takes its own statement",
@@ -571,18 +626,34 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 ("ADD", "COLUMN")
                     if k(i + 3) == "IF" && k(i + 4) == "NOT" && k(i + 5) == "EXISTS" =>
                 {
-                    Ok(StepStatement::Plain)
+                    Ok(StepStatement::AddColumns {
+                        columns: vec![added(w.get(i + 1..).unwrap_or(&[]))],
+                        table,
+                        if_exists,
+                    })
                 }
                 ("ADD", "COLUMN") => refuse(
                     "a step adds a column with ADD COLUMN IF NOT EXISTS, so a database that already has it (schema.sql declared it) takes the step too",
                 ),
                 ("ADD", "CONSTRAINT") => Ok(StepStatement::AddConstraint {
                     table,
-                    name: at(i + 3),
+                    name: identifier(&at(i + 3)),
                 }),
                 ("ADD", _) => refuse("ADD without COLUMN or CONSTRAINT is not a step"),
+                ("DROP", "CONSTRAINT")
+                    if k(i + 3) == "IF"
+                        && k(i + 4) == "EXISTS"
+                        && kw.iter().any(|x| x.trim_end_matches(';') == "CASCADE") =>
+                {
+                    refuse(
+                        "a step drops a constraint without CASCADE: what a cascade drops on other tables is outside the step's table locks",
+                    )
+                }
                 ("DROP", "CONSTRAINT") if k(i + 3) == "IF" && k(i + 4) == "EXISTS" => {
-                    Ok(StepStatement::Plain)
+                    Ok(StepStatement::DropConstraint {
+                        table,
+                        name: identifier(&at(i + 5)),
+                    })
                 }
                 ("DROP", "CONSTRAINT") => {
                     refuse("a step drops a constraint with DROP CONSTRAINT IF EXISTS")
@@ -769,6 +840,69 @@ async fn constraint_exists(
         .await
 }
 
+/// Whether a `DROP CONSTRAINT IF EXISTS` statement has nothing to drop: its
+/// table is there and holds no constraint of that name. An absent table is
+/// not skipped: the statement then fails as PostgreSQL fails it, or does
+/// nothing and locks nothing when it says `ALTER TABLE IF EXISTS`.
+async fn nothing_to_drop(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    name: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT to_regclass($2) IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_constraint WHERE conname = $1 AND conrelid = to_regclass($2))",
+    )
+    .bind(name)
+    .bind(table)
+    .fetch_one(conn)
+    .await
+}
+
+/// Whether an `ADD COLUMN IF NOT EXISTS` statement has nothing to add: its
+/// table is absent and it says `IF EXISTS`, or the table already has every
+/// column it names. One missing column is enough to run it; the others stay
+/// no-ops under their own `IF NOT EXISTS`.
+async fn nothing_to_add(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    columns: &[String],
+    if_exists: bool,
+) -> sqlx::Result<bool> {
+    let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(table)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !present {
+        return Ok(if_exists);
+    }
+    Ok(missing_columns(conn, table, columns).await?.is_empty())
+}
+
+/// Runs `stmt`, a step statement other than an `UPDATE`, waiting at most
+/// [`EXCLUSIVE_LOCK_TIMEOUT`] for any lock it takes, then puts the
+/// transaction's own `lock_timeout` back for the statements after it. Not
+/// `SET LOCAL lock_timeout TO DEFAULT`: that is the value without any `SET` of
+/// the session's (the server's, the database's or the role's), so a session
+/// that set its own would lose it for the rest of the migration.
+async fn run_exclusive(conn: &mut sqlx::PgConnection, stmt: &str) -> sqlx::Result<()> {
+    let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut *conn)
+        .await?;
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(EXCLUSIVE_LOCK_TIMEOUT)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.to_owned()))
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(own)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 async fn missing_columns(
     conn: &mut sqlx::PgConnection,
     table: &str,
@@ -783,6 +917,913 @@ async fn missing_columns(
     .bind(columns)
     .fetch_all(conn)
     .await
+}
+
+/// Whether `table` is unlogged already (a `SET UNLOGGED` step then has
+/// nothing to do and takes no lock).
+async fn is_unlogged(conn: &mut sqlx::PgConnection, table: &str) -> sqlx::Result<bool> {
+    let persistence: Option<String> =
+        sqlx::query_scalar("SELECT relpersistence::text FROM pg_class WHERE oid = to_regclass($1)")
+            .bind(table)
+            .fetch_optional(conn)
+            .await?;
+    Ok(persistence.as_deref() == Some("u"))
+}
+
+// ─── Table locks taken up front ──────────────────────────────────────────────
+//
+// Before the first pending step, the run locks every table its pending
+// statements will lock, each once, in its strongest mode, in bounded attempts
+// (`lock_up_front`). One step that alters two tables then never holds the
+// first while it waits for the second, and no statement after it waits on a
+// table lock it doesn't already hold. DATABASE.md, "Schema migrations",
+// describes what this lock spans and its rules.
+
+/// A table lock a step statement takes, weakest first. Each one's conflicts
+/// include the weaker ones', so a table is taken once, in the strongest mode
+/// its statements need.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TableLock {
+    /// Autovacuum storage parameters and `COMMENT ON`: conflicts with no
+    /// reader or writer, only with autovacuum and DDL.
+    ShareUpdateExclusive,
+    /// `CREATE TRIGGER`, and a foreign key's two tables: conflicts with every
+    /// writer, not with readers.
+    ShareRowExclusive,
+    /// Every other `ALTER TABLE` form a step takes, and `DROP INDEX`'s table:
+    /// conflicts with everything.
+    AccessExclusive,
+}
+
+impl TableLock {
+    /// The mode as `LOCK TABLE … IN <mode> MODE` spells it.
+    pub fn sql(self) -> &'static str {
+        match self {
+            TableLock::ShareUpdateExclusive => "SHARE UPDATE EXCLUSIVE",
+            TableLock::ShareRowExclusive => "SHARE ROW EXCLUSIVE",
+            TableLock::AccessExclusive => "ACCESS EXCLUSIVE",
+        }
+    }
+
+    /// The mode as `pg_locks.mode` names it.
+    pub fn mode(self) -> &'static str {
+        match self {
+            TableLock::ShareUpdateExclusive => "ShareUpdateExclusiveLock",
+            TableLock::ShareRowExclusive => "ShareRowExclusiveLock",
+            TableLock::AccessExclusive => "AccessExclusiveLock",
+        }
+    }
+
+    /// The `pg_locks.mode` of every granted lock this one waits for: the
+    /// rows of PostgreSQL's conflict table ("Table-Level Lock Modes").
+    pub fn conflicting_modes(self) -> &'static [&'static str] {
+        mode_conflicts(self.mode()).unwrap_or(&[])
+    }
+
+    /// Whether holding this lock covers a lock of `mode` (a `pg_locks.mode`)
+    /// on the same table: every session that `mode` would wait for, this
+    /// one waits for too, so with this one held, `mode` is granted at once.
+    pub fn covers(self, mode: &str) -> bool {
+        mode_conflicts(mode)
+            .is_some_and(|waits| waits.iter().all(|m| self.conflicting_modes().contains(m)))
+    }
+}
+
+/// The `pg_locks.mode` of every granted lock a request of table lock `mode`
+/// waits for: PostgreSQL's conflict table ("Table-Level Lock Modes"). None
+/// for a name that isn't a table lock mode.
+pub fn mode_conflicts(mode: &str) -> Option<&'static [&'static str]> {
+    Some(match mode {
+        "AccessShareLock" => &["AccessExclusiveLock"],
+        "RowShareLock" => &["ExclusiveLock", "AccessExclusiveLock"],
+        "RowExclusiveLock" => &[
+            "ShareLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        "ShareUpdateExclusiveLock" => &[
+            "ShareUpdateExclusiveLock",
+            "ShareLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        "ShareLock" => &[
+            "RowExclusiveLock",
+            "ShareUpdateExclusiveLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        "ShareRowExclusiveLock" => &[
+            "RowExclusiveLock",
+            "ShareUpdateExclusiveLock",
+            "ShareLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        "ExclusiveLock" => &[
+            "RowShareLock",
+            "RowExclusiveLock",
+            "ShareUpdateExclusiveLock",
+            "ShareLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        "AccessExclusiveLock" => &[
+            "AccessShareLock",
+            "RowShareLock",
+            "RowExclusiveLock",
+            "ShareUpdateExclusiveLock",
+            "ShareLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        _ => return None,
+    })
+}
+
+/// A table lock a step statement takes, as its text names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockTarget {
+    /// A table as the statement writes it (`to_regclass` reads it).
+    Table { table: String, lock: TableLock },
+    /// `DROP CONSTRAINT IF EXISTS name` on `table`: ACCESS EXCLUSIVE on the
+    /// table and, for a foreign key, on the table it references (its
+    /// triggers are dropped there), when the constraint is there.
+    Constraint { table: String, name: String },
+    /// `DROP INDEX IF EXISTS index`: ACCESS EXCLUSIVE on the index's table,
+    /// when the index is there.
+    Index { index: String },
+}
+
+/// The table locks `stmt`, classified as `kind`, takes when it runs. The
+/// `UPDATE` backfills lock their table too (ROW EXCLUSIVE), but their real
+/// waits are on rows, which no table lock taken ahead can cover; they keep
+/// their own waits. The other forms lock no table.
+pub fn lock_targets(stmt: &str, kind: &StepStatement) -> Vec<LockTarget> {
+    let table = |table: &String, lock| LockTarget::Table {
+        table: table.clone(),
+        lock,
+    };
+    match kind {
+        // An inline `REFERENCES r` adds a foreign key: SHARE ROW EXCLUSIVE on r.
+        StepStatement::AddColumns { table: t, .. } => {
+            let mut locks = vec![table(t, TableLock::AccessExclusive)];
+            locks.extend(
+                referenced_tables(stmt)
+                    .iter()
+                    .map(|r| table(r, TableLock::ShareRowExclusive)),
+            );
+            locks
+        }
+        StepStatement::SetUnlogged { table: t } => vec![table(t, TableLock::AccessExclusive)],
+        StepStatement::AddConstraint { table: t, .. } => match foreign_key_reference(stmt) {
+            Some(referenced) => vec![
+                table(t, TableLock::ShareRowExclusive),
+                table(&referenced, TableLock::ShareRowExclusive),
+            ],
+            None => vec![table(t, TableLock::AccessExclusive)],
+        },
+        StepStatement::DropConstraint { table, name } => vec![LockTarget::Constraint {
+            table: table.clone(),
+            name: name.clone(),
+        }],
+        StepStatement::CreateFunction { .. } => Vec::new(),
+        StepStatement::Plain => plain_lock_targets(stmt),
+    }
+}
+
+/// The table an `ADD CONSTRAINT … FOREIGN KEY … REFERENCES r` names, or None
+/// for any other constraint.
+fn foreign_key_reference(stmt: &str) -> Option<String> {
+    let w = words(stmt);
+    let kw: Vec<String> = w.iter().map(|x| upper(x)).collect();
+    let foreign = kw.windows(2).any(|p| p[0] == "FOREIGN" && p[1] == "KEY");
+    let at = kw.iter().position(|k| k == "REFERENCES")?;
+    // `REFERENCES r (id)` or `REFERENCES r(id)`: the table ends at the `(`.
+    let table = w.get(at + 1)?.split('(').next()?.trim_end_matches(';');
+    (foreign && !table.is_empty()).then(|| table.to_string())
+}
+
+/// Every table a `REFERENCES r` of `stmt` names, in order.
+fn referenced_tables(stmt: &str) -> Vec<String> {
+    let w = words(stmt);
+    w.iter()
+        .enumerate()
+        .filter(|(_, word)| upper(word) == "REFERENCES")
+        .filter_map(|(at, _)| {
+            let table = w
+                .get(at + 1)?
+                .split('(')
+                .next()?
+                .trim_end_matches([';', ',']);
+            (!table.is_empty()).then(|| table.to_string())
+        })
+        .collect()
+}
+
+/// The locks of a statement [`classify_step`] takes as [`StepStatement::Plain`].
+fn plain_lock_targets(stmt: &str) -> Vec<LockTarget> {
+    let w = words(stmt);
+    let kw: Vec<String> = w.iter().map(|x| upper(x)).collect();
+    let k = |i: usize| kw.get(i).map(String::as_str).unwrap_or("");
+    let at = |i: usize| {
+        w.get(i)
+            .map(|s| s.trim_end_matches(';').to_string())
+            .unwrap_or_default()
+    };
+    let table = |table: String, lock| vec![LockTarget::Table { table, lock }];
+    match (k(0), k(1)) {
+        // `ALTER COLUMN`'s defaults and `DROP NOT NULL`, or the autovacuum
+        // storage parameters (`SET (…)`, `RESET (…)`).
+        ("ALTER", "TABLE") => {
+            let mut i = 2;
+            if k(i) == "IF" && k(i + 1) == "EXISTS" {
+                i += 2;
+            }
+            if k(i) == "ONLY" {
+                i += 1;
+            }
+            let lock = match k(i + 1) {
+                "SET" | "RESET" => TableLock::ShareUpdateExclusive,
+                _ => TableLock::AccessExclusive,
+            };
+            table(at(i), lock)
+        }
+        // `CREATE OR REPLACE TRIGGER name … ON t …`: an event list never
+        // holds the word ON, so the first one after the name is the table's.
+        ("CREATE", "OR") if k(2) == "REPLACE" && k(3) == "TRIGGER" => {
+            match (5..kw.len()).find(|&i| k(i) == "ON") {
+                Some(on) => table(at(on + 1), TableLock::ShareRowExclusive),
+                None => Vec::new(),
+            }
+        }
+        ("COMMENT", "ON") => match k(2) {
+            "TABLE" => table(at(3), TableLock::ShareUpdateExclusive),
+            "COLUMN" => match at(3).rsplit_once('.') {
+                Some((t, _column)) => table(t.to_string(), TableLock::ShareUpdateExclusive),
+                None => Vec::new(),
+            },
+            // `COMMENT ON CONSTRAINT|TRIGGER|POLICY|RULE name ON t` takes its
+            // SHARE UPDATE EXCLUSIVE on the object, and only ACCESS SHARE on t.
+            _ => Vec::new(),
+        },
+        ("DROP", "INDEX") if k(2) == "IF" && k(3) == "EXISTS" => (4..kw.len())
+            .take_while(|&i| !matches!(k(i), "CASCADE" | "RESTRICT"))
+            .map(|i| LockTarget::Index { index: at(i) })
+            .filter(|t| !matches!(t, LockTarget::Index { index } if index.is_empty()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A table lock resolved against the catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldLock {
+    pub oid: i64,
+    /// The table as `regclass` prints it (quoted where it must be).
+    pub name: String,
+    pub lock: TableLock,
+    /// A view or a materialized view: `LOCK TABLE` on one also locks its
+    /// base tables, recursively, while a statement on it locks only the
+    /// view, so it stays out of the up-front set.
+    pub view: bool,
+}
+
+/// `targets` resolved against the catalog now: a table that doesn't exist,
+/// a constraint or an index that isn't there, resolves to nothing.
+async fn resolve_locks(
+    conn: &mut sqlx::PgConnection,
+    targets: &[LockTarget],
+) -> sqlx::Result<Vec<HeldLock>> {
+    let mut out = Vec::new();
+    for target in targets {
+        match target {
+            LockTarget::Table { table, lock } => {
+                let row: Option<(i64, String, String)> = sqlx::query_as(
+                    "SELECT c.oid::int8, c.oid::regclass::text, c.relkind::text \
+                     FROM pg_catalog.pg_class c WHERE c.oid = to_regclass($1)",
+                )
+                .bind(table)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if let Some((oid, name, relkind)) = row {
+                    out.push(HeldLock {
+                        oid,
+                        name,
+                        lock: *lock,
+                        view: matches!(relkind.as_str(), "v" | "m"),
+                    });
+                }
+            }
+            LockTarget::Constraint { table, name } => {
+                let rows: Vec<(i64, String)> = sqlx::query_as(
+                    "SELECT t.oid::int8, t.oid::regclass::text \
+                     FROM pg_catalog.pg_constraint k \
+                     CROSS JOIN LATERAL (VALUES (k.conrelid, 0), (k.confrelid, 1)) AS t (oid, ord) \
+                     WHERE k.conname = $2 AND k.conrelid = to_regclass($1) AND t.oid <> 0 \
+                     ORDER BY t.ord",
+                )
+                .bind(table)
+                .bind(name)
+                .fetch_all(&mut *conn)
+                .await?;
+                out.extend(rows.into_iter().map(|(oid, name)| HeldLock {
+                    oid,
+                    name,
+                    lock: TableLock::AccessExclusive,
+                    view: false,
+                }));
+            }
+            LockTarget::Index { index } => {
+                let row: Option<(i64, String)> = sqlx::query_as(
+                    "SELECT i.indrelid::int8, i.indrelid::regclass::text \
+                     FROM pg_catalog.pg_index i WHERE i.indexrelid = to_regclass($1)",
+                )
+                .bind(index)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if let Some((oid, name)) = row {
+                    out.push(HeldLock {
+                        oid,
+                        name,
+                        lock: TableLock::AccessExclusive,
+                        view: false,
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The table locks a pending statement will take when the run reaches it,
+/// by the same checks the run makes there: nothing when it will be skipped.
+async fn pending_statement_locks(
+    conn: &mut sqlx::PgConnection,
+    stmt: &str,
+    kind: &StepStatement,
+) -> sqlx::Result<Vec<HeldLock>> {
+    let runs = match kind {
+        StepStatement::AddColumns {
+            table,
+            columns,
+            if_exists,
+        } => !nothing_to_add(conn, table, columns, *if_exists).await?,
+        StepStatement::SetUnlogged { table } => !is_unlogged(conn, table).await?,
+        StepStatement::AddConstraint { table, name } => {
+            !constraint_exists(conn, table, name).await?
+        }
+        // Resolves to nothing when the constraint isn't there.
+        StepStatement::DropConstraint { .. }
+        | StepStatement::CreateFunction { .. }
+        | StepStatement::Plain => true,
+    };
+    if !runs {
+        return Ok(Vec::new());
+    }
+    resolve_locks(conn, &lock_targets(stmt, kind)).await
+}
+
+/// Adds `locks` to the up-front `set`: a table once, by oid, at its first
+/// appearance, in the strongest mode any statement needs. Views stay out.
+pub fn merge_locks(set: &mut Vec<HeldLock>, locks: Vec<HeldLock>) {
+    for lock in locks.into_iter().filter(|l| !l.view) {
+        match set.iter_mut().find(|held| held.oid == lock.oid) {
+            Some(held) => held.lock = held.lock.max(lock.lock),
+            None => set.push(lock),
+        }
+    }
+}
+
+/// The up-front set of `statements`, the pending steps' in order: every
+/// table that exists now and that one of them will lock, once, in the
+/// strongest mode they need, in order of first appearance.
+async fn up_front_set<'a>(
+    conn: &mut sqlx::PgConnection,
+    statements: impl Iterator<Item = &'a (String, StepStatement)>,
+) -> sqlx::Result<Vec<HeldLock>> {
+    let mut set = Vec::new();
+    for (stmt, kind) in statements {
+        let locks = pending_statement_locks(conn, stmt, kind).await?;
+        merge_locks(&mut set, locks);
+    }
+    Ok(set)
+}
+
+/// How many attempts the up-front lock makes before the run fails, probes
+/// included, and how long the writers go on after a failed attempt.
+const EXCLUSIVE_LOCK_ATTEMPTS: u32 = 10;
+const EXCLUSIVE_LOCK_PAUSE: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(1)
+};
+/// Each table's share of an attempt's budget ([`attempt_budget_ms`]).
+const EXCLUSIVE_LOCK_PER_TABLE_MS: u64 = 400;
+/// What the autovacuum cancel probe waits past `deadlock_timeout`: the
+/// worker's time to abort and release ([`probe_timeout_ms`]).
+const EXCLUSIVE_LOCK_PROBE_MARGIN_MS: u64 = 200;
+
+/// The most one attempt waits for the whole set: n shares of
+/// [`EXCLUSIVE_LOCK_PER_TABLE_MS`], never past 0.8 × `deadlock_timeout`
+/// (`dt_ms`), and at least 1 ms. Each `LOCK` waits for what is left of it,
+/// so one slow holder can use all of it. Below `deadlock_timeout`, a
+/// session that starts waiting on one of our tables during the attempt
+/// can't have its deadlock check run before the attempt ends.
+pub fn attempt_budget_ms(n: usize, dt_ms: u64) -> u64 {
+    let shares = u64::try_from(n)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(EXCLUSIVE_LOCK_PER_TABLE_MS);
+    shares.min(dt_ms.saturating_mul(4) / 5).max(1)
+}
+
+/// How long the autovacuum cancel probe waits: past `deadlock_timeout`, so
+/// our own deadlock check runs and cancels the worker blocking us.
+pub fn probe_timeout_ms(dt_ms: u64) -> u64 {
+    dt_ms.saturating_add(EXCLUSIVE_LOCK_PROBE_MARGIN_MS)
+}
+
+/// Whether an attempt that failed with SQLSTATE `code` is tried again:
+/// 55P03 (`lock_not_available`, our `lock_timeout`) and 40P01
+/// (`deadlock_detected`). Anything else, a cancel (57014) or a lost
+/// connection included, fails the run.
+pub fn retryable_code(code: Option<&str>) -> bool {
+    matches!(code, Some("55P03" | "40P01"))
+}
+
+fn retryable(e: &sqlx::Error) -> bool {
+    retryable_code(e.as_database_error().and_then(|d| d.code()).as_deref())
+}
+
+/// A session holding a lock on a table, as the holders report reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub pid: i32,
+    pub application: String,
+    pub mode: String,
+    pub age: String,
+    /// `pg_stat_activity.backend_type`, NULL when PostgreSQL hides the row
+    /// (no `pg_read_all_stats`, a role the caller isn't a member of).
+    pub backend_type: Option<String>,
+    /// No role (`usesysid` NULL): a server process, never a client session
+    /// ([`CLIENT_SESSION`]).
+    pub server_process: bool,
+    /// An autovacuum to prevent wraparound, which PostgreSQL never cancels;
+    /// None when the query is hidden.
+    pub wraparound: Option<bool>,
+}
+
+impl std::fmt::Display for Holder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match (&self.backend_type, self.server_process) {
+            (Some(t), _) => t.as_str(),
+            (None, true) => "hidden server process",
+            (None, false) => "hidden session",
+        };
+        let wraparound = match self.wraparound {
+            Some(true) => " (to prevent wraparound)",
+            None if self.server_process => " (wraparound unknown)",
+            _ => "",
+        };
+        write!(
+            f,
+            "{} {} {} {} {kind}{wraparound}",
+            self.pid, self.application, self.mode, self.age
+        )
+    }
+}
+
+/// Whether `holder` is an autovacuum worker PostgreSQL would cancel for a
+/// waiter: `autovacuum worker`, not to prevent wraparound. A hidden row
+/// without a role is a server process, which on a primary is almost always
+/// an autovacuum worker; its query is hidden too, so it counts as
+/// cancellable. A wrong guess costs one probe that times out: its run time,
+/// with no reader or writer stall.
+pub fn cancellable_worker(holder: &Holder) -> bool {
+    match holder.backend_type.as_deref() {
+        Some("autovacuum worker") => holder.wraparound != Some(true),
+        Some(_) => false,
+        None => holder.server_process,
+    }
+}
+
+/// Whether a failed attempt's table takes the autovacuum cancel probe: of
+/// its `holders`, those whose granted mode conflicts with the probe's
+/// (SHARE UPDATE EXCLUSIVE) are at least one, and every one is a worker
+/// `is_worker` accepts ([`cancellable_worker`] in production). Readers and
+/// writers don't conflict with the probe, so they neither block it nor rule
+/// it out: on a busy table they are always among the holders, granted the
+/// instant the failed attempt's wait ends.
+pub fn probe_wanted(holders: &[Holder], is_worker: &dyn Fn(&Holder) -> bool) -> bool {
+    let probe = TableLock::ShareUpdateExclusive.conflicting_modes();
+    let mut blocking = holders
+        .iter()
+        .filter(|h| probe.contains(&h.mode.as_str()))
+        .peekable();
+    blocking.peek().is_some() && blocking.all(is_worker)
+}
+
+/// One `table_holders` row: pid, application, granted mode, transaction
+/// age, backend type, server process (no user), wraparound marker.
+type HolderRow = (
+    i32,
+    String,
+    String,
+    String,
+    Option<String>,
+    bool,
+    Option<bool>,
+);
+
+/// The sessions holding a granted lock on `table` (a name `to_regclass`
+/// reads) that conflicts with `lock`. The query text is never returned.
+async fn table_holders(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    lock: TableLock,
+) -> sqlx::Result<Vec<Holder>> {
+    let modes: Vec<&str> = lock.conflicting_modes().to_vec();
+    // A diagnostic: in its own savepoint, so that its failure (a statement
+    // timeout, say) leaves the run's transaction usable and its own error is
+    // the one reported.
+    sqlx::raw_sql("SAVEPOINT table_holders")
+        .execute(&mut *conn)
+        .await?;
+    let read: sqlx::Result<Vec<HolderRow>> =
+        sqlx::query_as(
+            "SELECT a.pid, coalesce(nullif(a.application_name, ''), '-'), l.mode, \
+                    coalesce((now() - a.xact_start)::text, '-'), a.backend_type, a.usesysid IS NULL, \
+                    CASE WHEN a.backend_type IS NULL THEN NULL \
+                         ELSE coalesce(a.query LIKE '%(to prevent wraparound)%', false) END \
+             FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE l.locktype = 'relation' AND l.relation = to_regclass($1) AND l.granted \
+               AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()) \
+               AND l.mode = ANY ($2) AND l.pid <> pg_backend_pid() \
+             ORDER BY a.xact_start",
+        )
+        .bind(table)
+        .bind(&modes)
+        .fetch_all(&mut *conn)
+        .await;
+    sqlx::raw_sql(if read.is_ok() {
+        "RELEASE SAVEPOINT table_holders"
+    } else {
+        "ROLLBACK TO SAVEPOINT table_holders; RELEASE SAVEPOINT table_holders"
+    })
+    .execute(&mut *conn)
+    .await?;
+    Ok(read?
+        .into_iter()
+        .map(
+            |(pid, application, mode, age, backend_type, server_process, wraparound)| Holder {
+                pid,
+                application,
+                mode,
+                age,
+                backend_type,
+                server_process,
+                wraparound,
+            },
+        )
+        .collect())
+}
+
+fn holders_text(holders: &sqlx::Result<Vec<Holder>>) -> String {
+    match holders {
+        Ok(rows) => rows
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; "),
+        Err(e) => format!("(not read: {e})"),
+    }
+}
+
+/// One attempt of [`lock_up_front`].
+#[derive(Debug, Clone)]
+pub struct LockAttempt {
+    /// The autovacuum cancel probe of one table, or the whole set.
+    pub probe: bool,
+    pub started: std::time::Instant,
+    pub ended: std::time::Instant,
+    /// The table it failed on (for a probe: wasn't granted on), and the
+    /// SQLSTATE; `None` for a timeout before the `LOCK` was sent.
+    pub failed: Option<(String, Option<String>)>,
+}
+
+/// Locks `set` in order, in one savepoint per attempt, each `LOCK` waiting
+/// for what is left of `budget_ms`. A failed attempt (55P03 or 40P01) is
+/// rolled back to its savepoint, which releases its locks and its
+/// `lock_timeout`; the holders of every table are logged, and the writers go
+/// on for [`EXCLUSIVE_LOCK_PAUSE`]. When the failed table's holders call for
+/// it ([`probe_wanted`] with `is_worker`), the next attempt is the
+/// autovacuum cancel probe: that table alone, in SHARE UPDATE EXCLUSIVE
+/// whatever its mode in the set, so no reader or writer waits on it,
+/// waiting [`probe_timeout_ms`], so our deadlock check cancels the worker
+/// blocking us. It is rolled back whatever the outcome, and the normal
+/// attempt follows with no pause. A probe holds no table of the set, so no
+/// cycle can form through it; it counts as an attempt and is never the last.
+/// Any other error, in an attempt or in the probe (a cancel, a lost
+/// connection), fails the run at once. `dt_ms` is the server's
+/// `deadlock_timeout` in production; a test passes its own, as it passes
+/// `budget_ms`. On success the session's own `lock_timeout` is put back.
+async fn lock_up_front(
+    conn: &mut sqlx::PgConnection,
+    set: &[HeldLock],
+    budget_ms: u64,
+    dt_ms: u64,
+    is_worker: &(dyn Fn(&Holder) -> bool + Sync),
+) -> Result<Vec<LockAttempt>, MigrateError> {
+    let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut *conn)
+        .await?;
+    let tables = set
+        .iter()
+        .map(|l| l.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let budget = std::time::Duration::from_millis(budget_ms);
+    let mut attempts: Vec<LockAttempt> = Vec::new();
+    // The table to probe, and the pids of the workers that blocked it.
+    let mut probe: Option<(&HeldLock, String)> = None;
+    for attempt in 1..=EXCLUSIVE_LOCK_ATTEMPTS {
+        sqlx::raw_sql("SAVEPOINT exclusive_lock")
+            .execute(&mut *conn)
+            .await?;
+        if let Some((lock, workers)) = probe.take()
+            && attempt < EXCLUSIVE_LOCK_ATTEMPTS
+        {
+            let started = std::time::Instant::now();
+            sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+                .bind(format!("{}ms", probe_timeout_ms(dt_ms)))
+                .execute(&mut *conn)
+                .await?;
+            let outcome = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "LOCK TABLE {} IN {} MODE",
+                lock.name,
+                TableLock::ShareUpdateExclusive.sql()
+            )))
+            .execute(&mut *conn)
+            .await;
+            // Whatever the outcome: the probe's lock is never held out of
+            // the set's order.
+            sqlx::raw_sql("ROLLBACK TO SAVEPOINT exclusive_lock; RELEASE SAVEPOINT exclusive_lock")
+                .execute(&mut *conn)
+                .await?;
+            let failed = match outcome {
+                Ok(_) => None,
+                Err(e) if retryable(&e) => Some((
+                    lock.name.clone(),
+                    e.as_database_error()
+                        .and_then(|d| d.code())
+                        .map(|c| c.into_owned()),
+                )),
+                Err(e) => return Err(e.into()),
+            };
+            tracing::warn!(%tables, table = %lock.name, attempt, attempts = EXCLUSIVE_LOCK_ATTEMPTS,
+                %workers, probe_ms = probe_timeout_ms(dt_ms), cancelled = failed.is_none(),
+                "schema migrate: probed an autovacuum blocking the up-front table lock; the full attempt follows");
+            attempts.push(LockAttempt {
+                probe: true,
+                started,
+                ended: std::time::Instant::now(),
+                failed,
+            });
+            continue;
+        }
+        let started = std::time::Instant::now();
+        let mut failed: Option<(&HeldLock, Option<String>)> = None;
+        for lock in set {
+            let left = budget.saturating_sub(started.elapsed()).as_millis();
+            if left < 1 {
+                failed = Some((lock, None));
+                break;
+            }
+            sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+                .bind(format!("{left}ms"))
+                .execute(&mut *conn)
+                .await?;
+            match sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "LOCK TABLE {} IN {} MODE",
+                lock.name,
+                lock.lock.sql()
+            )))
+            .execute(&mut *conn)
+            .await
+            {
+                Ok(_) => {}
+                Err(e) if retryable(&e) => {
+                    let code = e
+                        .as_database_error()
+                        .and_then(|d| d.code())
+                        .map(|c| c.into_owned());
+                    failed = Some((lock, code));
+                    break;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let Some((at, code)) = failed else {
+            sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+                .bind(&own)
+                .execute(&mut *conn)
+                .await?;
+            sqlx::raw_sql("RELEASE SAVEPOINT exclusive_lock")
+                .execute(&mut *conn)
+                .await?;
+            attempts.push(LockAttempt {
+                probe: false,
+                started,
+                ended: std::time::Instant::now(),
+                failed: None,
+            });
+            return Ok(attempts);
+        };
+        // Also undoes the attempt's set_config.
+        sqlx::raw_sql("ROLLBACK TO SAVEPOINT exclusive_lock; RELEASE SAVEPOINT exclusive_lock")
+            .execute(&mut *conn)
+            .await?;
+        let ended = std::time::Instant::now();
+        for lock in set {
+            let holders = table_holders(conn, &lock.name, lock.lock).await;
+            if lock.oid == at.oid
+                && let Ok(rows) = &holders
+                && probe_wanted(rows, &|row| is_worker(row))
+            {
+                let conflicting = TableLock::ShareUpdateExclusive.conflicting_modes();
+                let workers = rows
+                    .iter()
+                    .filter(|h| conflicting.contains(&h.mode.as_str()))
+                    .map(|h| h.pid.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                probe = Some((at, workers));
+            }
+            tracing::warn!(%tables, table = %lock.name, failed_on = %at.name, mode = lock.lock.sql(),
+                sqlstate = code.as_deref().unwrap_or("budget"), attempt, attempts = EXCLUSIVE_LOCK_ATTEMPTS,
+                budget_ms, holders = %holders_text(&holders),
+                "schema migrate: the up-front table lock wasn't granted; retrying after the writers go on");
+        }
+        attempts.push(LockAttempt {
+            probe: false,
+            started,
+            ended,
+            failed: Some((at.name.clone(), code)),
+        });
+        if attempt < EXCLUSIVE_LOCK_ATTEMPTS {
+            tokio::time::sleep(EXCLUSIVE_LOCK_PAUSE).await;
+        }
+    }
+    Err(MigrateError::ExclusiveLock {
+        tables,
+        attempts: EXCLUSIVE_LOCK_ATTEMPTS,
+    })
+}
+
+/// `deadlock_timeout` in milliseconds, as this session runs it.
+async fn deadlock_timeout_ms(conn: &mut sqlx::PgConnection) -> sqlx::Result<u64> {
+    let ms: i64 = sqlx::query_scalar(
+        "SELECT setting::int8 FROM pg_catalog.pg_settings WHERE name = 'deadlock_timeout'",
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(u64::try_from(ms).unwrap_or(0))
+}
+
+/// Runs a step statement that was not skipped. Every one but an `UPDATE`
+/// runs with [`run_exclusive`]'s bound: a lock the up-front set holds in
+/// its mode or a stronger one is granted at once, and so is one on a table
+/// the run created (a 0013/0016 prerequisite, invisible to other sessions),
+/// so the bound only fires on a lock the set missed, and then the statement
+/// waits at most that long, never without a bound. An `UPDATE` keeps the
+/// session's own `lock_timeout`: its waits are on rows.
+///
+/// Its predicted table locks are checked first, by oid, against the set:
+/// one the set doesn't hold means drift in the skip checks (a table whose
+/// state changed between the run's start and this statement) and is logged.
+/// A view stays out of the set without a warning. `strict`
+/// ([`STRICT_LOCKS`]) makes such a miss a panic instead, and after the
+/// statement checks the locks it really took ([`uncovered_locks`]), so a
+/// test whose steps the set misses, or whose targets misread a statement,
+/// fails.
+async fn run_step_statement(
+    conn: &mut sqlx::PgConnection,
+    step: &str,
+    stmt: &str,
+    kind: &StepStatement,
+    set: &[HeldLock],
+    made: &HashSet<Object>,
+    strict: bool,
+) -> sqlx::Result<()> {
+    let locks = resolve_locks(conn, &lock_targets(stmt, kind)).await?;
+    for lock in &locks {
+        if lock.view
+            || set
+                .iter()
+                .any(|held| held.oid == lock.oid && held.lock >= lock.lock)
+        {
+            continue;
+        }
+        let mut created = false;
+        for object in made {
+            if let Object::Relation(r) = object {
+                let oid: Option<i64> = sqlx::query_scalar("SELECT to_regclass($1)::oid::int8")
+                    .bind(r)
+                    .fetch_one(&mut *conn)
+                    .await?;
+                if oid == Some(lock.oid) {
+                    created = true;
+                    break;
+                }
+            }
+        }
+        if created {
+            continue;
+        }
+        tracing::warn!(%step, table = %lock.name, mode = lock.lock.sql(),
+            "schema migrate: a step statement locks a table the up-front lock doesn't hold in its mode; it waits at most the bounded time");
+        if strict {
+            panic!(
+                "step {step}: {} in {} mode is not in the up-front set",
+                lock.name,
+                lock.lock.sql()
+            );
+        }
+    }
+    // What the run already holds outside the set (a schema release, the
+    // ledger's creation) isn't this statement's.
+    let before = if strict {
+        uncovered_locks(conn, set, made).await?
+    } else {
+        Vec::new()
+    };
+    if words(stmt).first().is_some_and(|w| upper(w) == "UPDATE") {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.to_owned()))
+            .execute(&mut *conn)
+            .await?;
+    } else {
+        run_exclusive(conn, stmt).await?;
+    }
+    if strict {
+        let missed: Vec<_> = uncovered_locks(conn, set, made)
+            .await?
+            .into_iter()
+            .filter(|lock| !before.contains(lock))
+            .collect();
+        assert!(
+            missed.is_empty(),
+            "step {step}: the statement took locks the up-front set doesn't cover: {missed:?}\n{stmt}"
+        );
+    }
+    Ok(())
+}
+
+/// The locks this session holds above ROW EXCLUSIVE on a table (or a
+/// partitioned table) that the run didn't create and that `set` doesn't
+/// cover ([`TableLock::covers`]), as `(table, pg_locks.mode)`. The forms a
+/// step takes reach no other relation kind with such a lock but the index a
+/// `DROP INDEX` drops, whose table the set holds. ROW EXCLUSIVE and weaker
+/// (a backfill's writes and reads) stay outside the set by design.
+pub async fn uncovered_locks(
+    conn: &mut sqlx::PgConnection,
+    set: &[HeldLock],
+    made: &HashSet<Object>,
+) -> sqlx::Result<Vec<(String, String)>> {
+    let created: Vec<String> = made
+        .iter()
+        .filter_map(|object| match object {
+            Object::Relation(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    let held: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT l.relation::int8, l.relation::regclass::text, l.mode \
+         FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_class c ON c.oid = l.relation \
+         WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation' AND l.granted \
+           AND c.relkind IN ('r', 'p') AND l.relation::int8 >= 16384 \
+           AND l.mode IN ('ShareUpdateExclusiveLock', 'ShareLock', 'ShareRowExclusiveLock', \
+                          'ExclusiveLock', 'AccessExclusiveLock') \
+           AND l.relation NOT IN (SELECT to_regclass(n)::oid FROM unnest($1::text[]) AS n \
+                                  WHERE to_regclass(n) IS NOT NULL) \
+         ORDER BY 2, 3",
+    )
+    .bind(&created)
+    .fetch_all(conn)
+    .await?;
+    Ok(held
+        .into_iter()
+        .filter(|(oid, _, mode)| {
+            !set.iter()
+                .any(|lock| lock.oid == *oid && lock.lock.covers(mode))
+        })
+        .map(|(_, table, mode)| (table, mode))
+        .collect())
 }
 
 /// What a database lacks of the layout: objects absent, and columns absent
@@ -1008,6 +2049,18 @@ pub enum MigrateError {
         "0016_report_upload_capabilities requires the canonical CREATE for explore.place_reports. Nothing was applied."
     )]
     ReportPrerequisite,
+    #[error(
+        "trigger {trigger} on {table}: its lock was not granted in {attempts} attempts (a write or a vacuum held {table} each time; the log names the sessions). Nothing was applied; the next run tries again."
+    )]
+    TriggerLock {
+        trigger: String,
+        table: String,
+        attempts: u32,
+    },
+    #[error(
+        "the steps' tables {tables}: their locks were not granted in {attempts} attempts (a session held one of them each time; the log names the sessions). Nothing was applied; the next run tries again."
+    )]
+    ExclusiveLock { tables: String, attempts: u32 },
     #[error(transparent)]
     Sqlx(#[from] sqlx::Error),
 }
@@ -1031,6 +2084,18 @@ pub struct Migrated {
     /// reports each as missing; once it is dropped (`DROP INDEX
     /// CONCURRENTLY`), the next run creates it.
     pub invalid_kept: Vec<Object>,
+    /// When the first trigger created on a table that was there before the
+    /// run took its lock ([`create_trigger_bounded`]): the lock is held from
+    /// then until the commit, and the run logs that span.
+    pub trigger_lock_since: Option<std::time::Instant>,
+    /// When the run took the up-front table locks of its pending steps
+    /// ([`lock_up_front`]): they're held from then until the commit, and the
+    /// run logs that span with the steps it ran under them.
+    pub exclusive_lock_since: Option<std::time::Instant>,
+    /// The tables locked up front, in the order they were taken.
+    pub exclusive_lock_tables: Vec<String>,
+    /// The attempts the up-front lock took, probes included.
+    pub exclusive_lock_attempts: u32,
 }
 
 impl Migrated {
@@ -1177,9 +2242,18 @@ async fn create_missing(
             done.invalid_kept.push(object.clone());
             return Ok(());
         }
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(conn)
-            .await?;
+        match object {
+            Object::Trigger { name, table } if !made.contains(&Object::Relation(table.clone())) => {
+                create_trigger_bounded(conn, name, table, sql).await?;
+                done.trigger_lock_since
+                    .get_or_insert_with(std::time::Instant::now);
+            }
+            _ => {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+                    .execute(conn)
+                    .await?;
+            }
+        }
         made.insert(object.clone());
         done.created.push(object.clone());
     } else if let Some(replace) = view_replacement(sql) {
@@ -1189,6 +2263,105 @@ async fn create_missing(
         done.views.push(object.clone());
     }
     Ok(())
+}
+
+/// How long one attempt at a trigger on a table that was there before the
+/// run waits for the table's lock, how many attempts a run makes, and how
+/// long the writers go on between two attempts ([`create_trigger_bounded`]).
+const TRIGGER_LOCK_TIMEOUT: &str = if cfg!(test) { "300ms" } else { "5s" };
+const TRIGGER_LOCK_ATTEMPTS: u32 = 6;
+const TRIGGER_LOCK_PAUSE: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(5)
+};
+
+/// Creates trigger `name` on `table`, a table that was there before the run.
+/// CREATE TRIGGER takes SHARE ROW EXCLUSIVE: it waits for every write in
+/// flight on the table, every new write waits behind it, and once taken it is
+/// held until the run commits. Each attempt waits at most
+/// [`TRIGGER_LOCK_TIMEOUT`]; one that times out is rolled back to its
+/// savepoint, the sessions holding a lock on the table are logged, the
+/// writers go on for [`TRIGGER_LOCK_PAUSE`], and the next attempt starts.
+/// After [`TRIGGER_LOCK_ATTEMPTS`] the run fails and applies nothing; the
+/// next activation tries again. A write is thus held at most one attempt's
+/// wait, never the whole of a long writer (an anti-wraparound vacuum, a bulk
+/// load). The statements after it wait with the session's own
+/// `lock_timeout` again, as after [`run_exclusive`].
+async fn create_trigger_bounded(
+    conn: &mut sqlx::PgConnection,
+    name: &str,
+    table: &str,
+    sql: &str,
+) -> Result<(), MigrateError> {
+    let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut *conn)
+        .await?;
+    for attempt in 1..=TRIGGER_LOCK_ATTEMPTS {
+        sqlx::raw_sql("SAVEPOINT trigger_lock")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(TRIGGER_LOCK_TIMEOUT)
+            .execute(&mut *conn)
+            .await?;
+        match sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&mut *conn)
+            .await
+        {
+            Ok(_) => {
+                sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+                    .bind(&own)
+                    .execute(&mut *conn)
+                    .await?;
+                sqlx::raw_sql("RELEASE SAVEPOINT trigger_lock")
+                    .execute(&mut *conn)
+                    .await?;
+                tracing::info!(trigger = %name, %table, attempt,
+                    "schema migrate: trigger created; its table's writes wait for this run's commit");
+                return Ok(());
+            }
+            Err(e) if is_lock_timeout(&e) => {
+                // Also undoes the attempt's set_config: the next statement
+                // waits with the session's own value.
+                sqlx::raw_sql("ROLLBACK TO SAVEPOINT trigger_lock")
+                    .execute(&mut *conn)
+                    .await?;
+                report_table_lockers(conn, name, table, attempt).await;
+                if attempt < TRIGGER_LOCK_ATTEMPTS {
+                    tokio::time::sleep(TRIGGER_LOCK_PAUSE).await;
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(MigrateError::TriggerLock {
+        trigger: name.to_owned(),
+        table: table.to_owned(),
+        attempts: TRIGGER_LOCK_ATTEMPTS,
+    })
+}
+
+/// SQLSTATE 55P03, `lock_not_available`: what `lock_timeout` raises.
+fn is_lock_timeout(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .and_then(|d| d.code())
+        .is_some_and(|code| code == "55P03")
+}
+
+/// Logs the sessions holding a lock on `table` that a trigger's attempt
+/// timed out behind: every mode that conflicts with SHARE ROW EXCLUSIVE, so
+/// not the readers ([`table_holders`]).
+async fn report_table_lockers(
+    conn: &mut sqlx::PgConnection,
+    name: &str,
+    table: &str,
+    attempt: u32,
+) {
+    let holders = table_holders(conn, table, TableLock::ShareRowExclusive).await;
+    tracing::warn!(trigger = %name, %table, attempt, attempts = TRIGGER_LOCK_ATTEMPTS,
+        timeout = TRIGGER_LOCK_TIMEOUT, holders = %holders_text(&holders),
+        "schema migrate: a trigger's lock wait timed out; retrying after the writers go on");
 }
 
 /// A `CREATE VIEW` as the `CREATE OR REPLACE VIEW` that brings an existing
@@ -1303,14 +2476,45 @@ async fn migrate_in_one(
             .await?;
     }
     let recorded = recorded_steps(&mut tx).await?;
-    for (step, statements) in steps.iter().zip(linted.iter().map(|(_, s)| s)) {
-        // Verify both the embedded immutable bytes and any genuine receipt,
-        // even when this version deliberately carries no effect of the step.
+    // Verify both the embedded immutable bytes and any genuine receipt, even
+    // when this version deliberately carries no effect of the step.
+    let mut pending: Vec<bool> = Vec::with_capacity(steps.len());
+    for step in &steps {
         let retired = step_retired(step, version)?;
-        let pending = step_needs_apply(step, recorded.get(&step.name).map(String::as_str))?;
-        if retired || !pending {
-            continue;
-        }
+        let needed = step_needs_apply(step, recorded.get(&step.name).map(String::as_str))?;
+        pending.push(!retired && needed);
+    }
+    // The table locks of every pending statement, taken up front, before the
+    // first pending step and its prerequisites (`lock_up_front`).
+    let set = up_front_set(
+        &mut tx,
+        linted
+            .iter()
+            .zip(&pending)
+            .filter(|(_, p)| **p)
+            .flat_map(|((_, statements), _)| statements),
+    )
+    .await?;
+    if !set.is_empty() {
+        let dt = deadlock_timeout_ms(&mut tx).await?;
+        let attempts = lock_up_front(
+            &mut tx,
+            &set,
+            attempt_budget_ms(set.len(), dt),
+            dt,
+            &cancellable_worker,
+        )
+        .await?;
+        done.exclusive_lock_since = Some(std::time::Instant::now());
+        done.exclusive_lock_tables = set.iter().map(|l| l.name.clone()).collect();
+        done.exclusive_lock_attempts = u32::try_from(attempts.len()).unwrap_or(u32::MAX);
+    }
+    for ((step, statements), _) in steps
+        .iter()
+        .zip(linted.iter().map(|(_, s)| s))
+        .zip(&pending)
+        .filter(|(_, p)| **p)
+    {
         if step.name == RECEIPT_RETIREMENT
             && !exists(&mut tx, &Object::Relation(RECEIPTS.into())).await?
         {
@@ -1331,49 +2535,35 @@ async fn migrate_in_one(
             }
         }
         for (stmt, kind) in statements {
-            if let StepStatement::AddConstraint { table, name } = kind
-                && constraint_exists(&mut tx, table, name).await?
-            {
-                continue;
-            }
-            if let StepStatement::CreateFunction { schema, name } = kind
-                && exists(
-                    &mut tx,
-                    &Object::Function {
-                        schema: schema.clone(),
-                        name: name.clone(),
-                    },
-                )
-                .await?
-            {
-                continue;
-            }
-            if let StepStatement::SetUnlogged { table } = kind {
-                let persistence: Option<String> = sqlx::query_scalar(
-                    "SELECT relpersistence::text FROM pg_class WHERE oid = to_regclass($1)",
-                )
-                .bind(table)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if persistence.as_deref() == Some("u") {
-                    continue;
+            let skip = match kind {
+                StepStatement::AddConstraint { table, name } => {
+                    constraint_exists(&mut tx, table, name).await?
                 }
-                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                    "SET LOCAL lock_timeout = '{UNLOGGED_LOCK_TIMEOUT}'"
-                )))
-                .execute(&mut *tx)
-                .await?;
-                sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.clone()))
-                    .execute(&mut *tx)
-                    .await?;
-                sqlx::raw_sql("SET LOCAL lock_timeout TO DEFAULT")
-                    .execute(&mut *tx)
-                    .await?;
+                StepStatement::DropConstraint { table, name } => {
+                    nothing_to_drop(&mut tx, table, name).await?
+                }
+                StepStatement::CreateFunction { schema, name } => {
+                    exists(
+                        &mut tx,
+                        &Object::Function {
+                            schema: schema.clone(),
+                            name: name.clone(),
+                        },
+                    )
+                    .await?
+                }
+                StepStatement::SetUnlogged { table } => is_unlogged(&mut tx, table).await?,
+                StepStatement::AddColumns {
+                    table,
+                    columns,
+                    if_exists,
+                } => nothing_to_add(&mut tx, table, columns, *if_exists).await?,
+                StepStatement::Plain => false,
+            };
+            if skip {
                 continue;
             }
-            sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.clone()))
-                .execute(&mut *tx)
-                .await?;
+            run_step_statement(&mut tx, &step.name, stmt, kind, &set, &made, STRICT_LOCKS).await?;
         }
         record_steps(&mut *tx, std::slice::from_ref(step), false).await?;
         done.steps.push(step.name.clone());
@@ -1421,6 +2611,25 @@ async fn migrate_in_one(
     }
 
     tx.commit().await?;
+    if let Some(since) = done.exclusive_lock_since {
+        let held_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let tables = done.exclusive_lock_tables.join(", ");
+        tracing::info!(
+            steps = done.steps.len(),
+            %tables,
+            held_ms,
+            attempts = done.exclusive_lock_attempts,
+            "schema migrate: committed {} steps; {tables} were locked up front for {held_ms} ms (attempts {})",
+            done.steps.len(),
+            done.exclusive_lock_attempts,
+        );
+    }
+    if let Some(since) = done.trigger_lock_since {
+        tracing::info!(
+            held_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "schema migrate: committed; writes to a table that took a trigger waited for the run at most this long"
+        );
+    }
     build_concurrently(pool, &deferred, &mut done)
         .await
         .map_err(|e| match e {
@@ -1443,6 +2652,8 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "shop.nft_owner_items_idx",
     "shop.nft_named_owner_idx",
     "shop.trade_listing_legs_offer_item",
+    "explore.place_source_fetched_idx",
+    "explore.place_local_upstream_idx",
 ];
 
 /// The session advisory lock two migrations' concurrent builds share.
@@ -2162,6 +3373,50 @@ mod tests {
         }
     }
 
+    /// Both forms of an `ADD COLUMN IF NOT EXISTS` step name their table as
+    /// written and every column as PostgreSQL stores it; a statement mixing
+    /// another action in stays refused, never bounded as if it only added.
+    #[test]
+    fn an_add_columns_step_names_its_table_and_every_column() {
+        let add = |table: &str, columns: &[&str], if_exists: bool| StepStatement::AddColumns {
+            table: table.into(),
+            columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+            if_exists,
+        };
+        for (stmt, expected) in [
+            (
+                "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c integer NOT NULL DEFAULT 0;",
+                add("a.t", &["c"], false),
+            ),
+            (
+                "alter table if exists only a.t add column if not exists \"Mixed\" text",
+                add("a.t", &["Mixed"], true),
+            ),
+            (
+                "ALTER TABLE IF EXISTS shop.account_listing_token\n    ADD COLUMN IF NOT EXISTS legacy_price numeric(78,0),\n    ADD COLUMN IF NOT EXISTS Legacy_Created_At bigint;",
+                add(
+                    "shop.account_listing_token",
+                    &["legacy_price", "legacy_created_at"],
+                    true,
+                ),
+            ),
+            (
+                "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c integer GENERATED ALWAYS AS (CASE WHEN d ~ '^[0-9]{1,3}$' THEN (d)::int END) STORED, ADD COLUMN IF NOT EXISTS e text",
+                add("a.t", &["c", "e"], false),
+            ),
+        ] {
+            assert_eq!(classify_step(stmt), Ok(expected), "{stmt}");
+        }
+        for refused in [
+            "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c int, ALTER COLUMN d SET DEFAULT 1",
+            "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c int, DROP CONSTRAINT IF EXISTS t_check",
+            "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c int, ADD COLUMN d int",
+        ] {
+            let why = classify_step(refused).expect_err(refused);
+            assert!(why.contains("several actions"), "{refused}: {why}");
+        }
+    }
+
     #[test]
     fn a_table_declares_its_columns_not_its_constraints() {
         let cols = table_columns(
@@ -2554,12 +3809,12 @@ mod tests {
             linted[0]
                 .1
                 .iter()
-                .all(|(_, kind)| matches!(kind, StepStatement::Plain))
+                .all(|(_, kind)| matches!(kind, StepStatement::AddColumns { table, .. } if table == "social.scene_stream_access"))
         );
         // Production classification accepts replay against already-present columns
         // only with PostgreSQL's IF NOT EXISTS no-op semantics.
-        for (statement, _) in &linted[0].1 {
-            assert_eq!(classify_step(statement).unwrap(), StepStatement::Plain);
+        for (statement, kind) in &linted[0].1 {
+            assert_eq!(&classify_step(statement).unwrap(), kind);
             assert!(classify_step(&statement.replace(" IF NOT EXISTS", "")).is_err());
         }
         assert!(step_needs_apply(step, None).unwrap());
@@ -2705,6 +3960,21 @@ mod tests {
                 name: "t_c_check".into()
             })
         );
+        // The name as PostgreSQL stores it, as `DROP CONSTRAINT` reads it.
+        assert_eq!(
+            classify_step("ALTER TABLE a.t ADD CONSTRAINT T_C_Check CHECK (c >= 0)"),
+            Ok(StepStatement::AddConstraint {
+                table: "a.t".into(),
+                name: "t_c_check".into()
+            })
+        );
+        assert_eq!(
+            classify_step("ALTER TABLE a.t DROP CONSTRAINT IF EXISTS \"T_C\";"),
+            Ok(StepStatement::DropConstraint {
+                table: "a.t".into(),
+                name: "T_C".into()
+            })
+        );
         assert_eq!(
             classify_step(
                 "CREATE FUNCTION a.f_47d21316abf2(text) RETURNS int LANGUAGE sql RETURN 1"
@@ -2726,6 +3996,14 @@ mod tests {
             ),
             ("ALTER TABLE a.t DROP COLUMN c", "never drops a column"),
             ("ALTER TABLE a.t DROP CONSTRAINT t_check", "IF EXISTS"),
+            (
+                "ALTER TABLE a.t DROP CONSTRAINT IF EXISTS t_pkey CASCADE",
+                "without CASCADE",
+            ),
+            (
+                "ALTER TABLE a.t DROP CONSTRAINT IF EXISTS t_pkey cascade;",
+                "without CASCADE",
+            ),
             (
                 "ALTER TABLE a.t ALTER COLUMN c TYPE bigint",
                 "never retypes",
@@ -3205,6 +4483,213 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+    }
+
+    /// A step with nothing to do (every column there, an absent table under
+    /// `IF EXISTS`, a constraint to add already there, one to drop already
+    /// gone) is recorded without waiting for the lock another session holds,
+    /// and takes no up-front lock (test 5). A step with a column to add tries
+    /// [`EXCLUSIVE_LOCK_ATTEMPTS`] bounded attempts, then fails with nothing
+    /// applied or recorded and no lock kept (test 3), and the next run, once
+    /// the holder is gone, applies it.
+    #[tokio::test]
+    async fn an_add_columns_step_takes_no_lock_with_nothing_to_add_and_waits_at_most_the_bound() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("add-columns", crate::scratch::Schema::Full, 4)
+                .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        sqlx::raw_sql(
+            "CREATE SCHEMA ac; CREATE TABLE ac.t (id int PRIMARY KEY, a text, CONSTRAINT ac_t_id_check CHECK (id > 0)); INSERT INTO ac.t VALUES (1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let layout = |columns: &str| {
+            format!(
+                "{}\nCREATE SCHEMA ac;\nCREATE TABLE ac.t (id int PRIMARY KEY{columns});",
+                crate::SCHEMA_SQL
+            )
+        };
+        let step = |name: &str, body: &str| format!("-- ════ step {name} ════\n\n{body}\n");
+        let recorded = |name: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM meta.schema_steps WHERE step = $1)",
+                )
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        // A reader's open transaction: its ACCESS SHARE blocks ACCESS EXCLUSIVE.
+        let mut holder = pool.begin().await.unwrap();
+        let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM ac.t LIMIT 1")
+            .fetch_one(&mut *holder)
+            .await
+            .unwrap();
+
+        let present = step(
+            "9101_nothing_to_add",
+            "ALTER TABLE ac.t ADD COLUMN IF NOT EXISTS a text;\nALTER TABLE IF EXISTS ac.gone ADD COLUMN IF NOT EXISTS x int, ADD COLUMN IF NOT EXISTS y int;\nALTER TABLE ac.t ADD CONSTRAINT ac_t_id_check CHECK (id > 0);\nALTER TABLE ac.t DROP CONSTRAINT IF EXISTS ac_t_gone_check;",
+        );
+        let done = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            migrate(&pool, &layout(", a text"), &present),
+        )
+        .await
+        .expect("nothing to add waits for no lock")
+        .unwrap();
+        assert_eq!(done.steps, ["9101_nothing_to_add"]);
+        assert!(recorded("9101_nothing_to_add").await);
+        assert_eq!(
+            (
+                done.exclusive_lock_since.is_some(),
+                done.exclusive_lock_tables.len(),
+                done.exclusive_lock_attempts
+            ),
+            (false, 0, 0),
+            "nothing to do takes no up-front lock"
+        );
+
+        let missing = step(
+            "9102_one_missing",
+            "ALTER TABLE ac.t ADD COLUMN IF NOT EXISTS a text, ADD COLUMN IF NOT EXISTS b text;",
+        );
+        let dt = {
+            let mut conn = pool.acquire().await.unwrap();
+            deadlock_timeout_ms(&mut conn).await.unwrap()
+        };
+        let attempts = std::time::Duration::from_millis(attempt_budget_ms(1, dt))
+            * EXCLUSIVE_LOCK_ATTEMPTS
+            + EXCLUSIVE_LOCK_PAUSE * (EXCLUSIVE_LOCK_ATTEMPTS - 1);
+        let started = std::time::Instant::now();
+        let err = migrate(&pool, &layout(", a text, b text"), &missing)
+            .await
+            .expect_err("the held lock outlasts every attempt");
+        let waited = started.elapsed();
+        assert!(
+            matches!(
+                &err,
+                MigrateError::ExclusiveLock { tables, attempts: EXCLUSIVE_LOCK_ATTEMPTS } if tables == "ac.t"
+            ),
+            "{err:?}"
+        );
+        assert!(
+            waited >= attempts.mul_f64(0.95) && waited < std::time::Duration::from_secs(30),
+            "waited {waited:?} for attempts of {attempts:?}"
+        );
+        assert!(!recorded("9102_one_missing").await, "nothing recorded");
+        let (has_b, others): (bool, i64) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'ac.t'::regclass AND attname = 'b'),
+                    (SELECT count(*) FROM pg_locks WHERE relation = 'ac.t'::regclass
+                       AND pid NOT IN ($1, pg_backend_pid()))",
+        )
+        .bind(holder_pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((has_b, others), (false, 0), "nothing applied, no lock kept");
+
+        holder.commit().await.unwrap();
+        let done = migrate(&pool, &layout(", a text, b text"), &missing)
+            .await
+            .unwrap();
+        assert_eq!(done.steps, ["9102_one_missing"]);
+        assert!(recorded("9102_one_missing").await);
+        db.drop().await;
+    }
+
+    /// The bounded statements put back the session's own `lock_timeout` for
+    /// the statements after them, not the database's default: a session that
+    /// set `0` against a database default of 7 s reads `0` after a `SET
+    /// UNLOGGED`, after an `ADD COLUMN` and after a trigger the object pass
+    /// creates on a table that was there before the run.
+    #[tokio::test]
+    async fn a_bounded_step_puts_back_the_sessions_own_lock_timeout() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("lock-restore", crate::scratch::Schema::Full, 2)
+                .await
+        else {
+            return;
+        };
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE \"{}\" SET lock_timeout = '7s'; \
+             ALTER TABLE ops.rate_limit_buckets SET LOGGED; \
+             CREATE SCHEMA lt; \
+             CREATE TABLE lt.t (id int PRIMARY KEY, after_unlogged text, after_trigger text); \
+             INSERT INTO lt.t VALUES (1)",
+            db.name()
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let options: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
+        let session = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    sqlx::query("SET lock_timeout = '0'").execute(conn).await?;
+                    Ok(())
+                })
+            })
+            .connect_with(options.options(crate::SESSION_OPTIONS.iter().copied()))
+            .await
+            .unwrap();
+        let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+            .fetch_one(&session)
+            .await
+            .unwrap();
+        assert_eq!(own, "0", "the session's own value differs from the default");
+        // The trigger is on a table that was there before the run, so the
+        // object pass creates it through `create_trigger_bounded`; the
+        // layout's DO block after it runs in the same transaction.
+        let layout = format!(
+            "{}\nCREATE SCHEMA lt;\n\
+             CREATE TABLE lt.t (id int PRIMARY KEY, after_unlogged text, after_trigger text, after_add text);\n\
+             CREATE FUNCTION lt.noop() RETURNS trigger AS $$ BEGIN RETURN NULL; END; $$ LANGUAGE plpgsql;\n\
+             CREATE TRIGGER lt_noop AFTER INSERT ON lt.t FOR EACH STATEMENT EXECUTE FUNCTION lt.noop();\n\
+             DO $$ BEGIN UPDATE lt.t SET after_trigger = current_setting('lock_timeout'); END $$;",
+            crate::SCHEMA_SQL
+        );
+        let migrations = "-- ════ step 9201_bounded ════\n\n\
+             ALTER TABLE ops.rate_limit_buckets SET UNLOGGED;\n\
+             UPDATE lt.t SET after_unlogged = current_setting('lock_timeout');\n\
+             ALTER TABLE lt.t ADD COLUMN IF NOT EXISTS after_add text;\n\
+             UPDATE lt.t SET after_add = current_setting('lock_timeout');\n";
+        let done = migrate(&session, &layout, migrations).await.unwrap();
+        assert_eq!(done.steps, ["9201_bounded"]);
+        // Both tables were locked up front, and the statements after
+        // the steps still read the session's own value.
+        assert_eq!(
+            (
+                done.exclusive_lock_tables.clone(),
+                done.exclusive_lock_attempts
+            ),
+            (
+                vec!["ops.rate_limit_buckets".to_owned(), "lt.t".to_owned()],
+                1
+            )
+        );
+        assert!(
+            done.trigger_lock_since.is_some(),
+            "the trigger went through create_trigger_bounded"
+        );
+        let read: (String, String, String, String) = sqlx::query_as(
+            "SELECT after_unlogged, after_add, after_trigger,
+                    (SELECT relpersistence::text FROM pg_class WHERE oid = 'ops.rate_limit_buckets'::regclass)
+             FROM lt.t",
+        )
+        .fetch_one(&session)
+        .await
+        .unwrap();
+        assert_eq!(read, ("0".into(), "0".into(), "0".into(), "u".into()));
+        session.close().await;
+        db.drop().await;
     }
 
     /// A database that held world scenes before `worlds.world_scene_identity`:
@@ -3949,6 +5434,108 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
         db.drop().await;
     }
 
+    /// A trigger on a table that was there before the run waits for the
+    /// table's lock one bounded attempt at a time. A run whose every attempt
+    /// times out behind an open write fails and applies nothing: the new
+    /// table of the same layout is not there either. A run that starts behind
+    /// an open write holds a writer that comes after it for one attempt at
+    /// most, and creates the trigger and the table once the write commits.
+    #[tokio::test]
+    async fn a_trigger_on_a_table_in_use_waits_a_bounded_time_per_attempt() {
+        let objects = "CREATE TABLE cx.u (id int PRIMARY KEY);\n\
+            CREATE FUNCTION cx.queue() RETURNS trigger AS $$ BEGIN RETURN NULL; END; $$ LANGUAGE plpgsql;\n\
+            CREATE TRIGGER t_queue AFTER INSERT ON cx.t FOR EACH STATEMENT EXECUTE FUNCTION cx.queue()";
+        let Some((db, layout)) = concurrent_fixture("cx-trigger", objects).await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let applied = || async {
+            sqlx::query_as::<_, (bool, bool)>(
+                "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 't_queue'), \
+                        to_regclass('cx.u') IS NOT NULL",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+
+        // The writer stays open until the test ends it: the pool's 30 s
+        // idle_in_transaction_session_timeout would otherwise end it (and
+        // release its lock) whenever a loaded host makes the run slower.
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "SET LOCAL idle_in_transaction_session_timeout = 0; \
+             INSERT INTO cx.t VALUES (1001, 1001)",
+        )
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        // An unbounded wait never returns while the writer is open.
+        let failed = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[]),
+        )
+        .await
+        .expect("the run gives up after its attempts")
+        .unwrap_err();
+        assert!(
+            matches!(
+                failed,
+                MigrateError::TriggerLock {
+                    attempts: TRIGGER_LOCK_ATTEMPTS,
+                    ..
+                }
+            ),
+            "{failed}"
+        );
+        assert_eq!(applied().await, (false, false), "nothing was applied");
+
+        let migrating = tokio::spawn({
+            let (pool, layout) = (pool.clone(), layout.clone());
+            async move { migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[]).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(120), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                     WHERE wait_event_type = 'Lock' AND query LIKE 'CREATE TRIGGER t_queue%')",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if waiting {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the run waits for the table's lock");
+        let mut other = pool.acquire().await.unwrap();
+        let held = std::time::Instant::now();
+        sqlx::raw_sql("SET lock_timeout = '5s'; INSERT INTO cx.t VALUES (1002, 1002)")
+            .execute(&mut *other)
+            .await
+            .expect("a writer behind the run gets its lock");
+        assert!(
+            held.elapsed() < std::time::Duration::from_secs(1),
+            "a writer was held {:?}, more than one attempt",
+            held.elapsed()
+        );
+        drop(other);
+        writer.commit().await.unwrap();
+        let done = migrating.await.unwrap().unwrap();
+        assert!(
+            done.created
+                .iter()
+                .any(|o| matches!(o, Object::Trigger { name, .. } if name == "t_queue")),
+            "{done:?}"
+        );
+        assert!(done.trigger_lock_since.is_some());
+        assert_eq!(applied().await, (true, true));
+        db.drop().await;
+    }
+
     /// Serve starts with a layout index invalid, as with one missing: an
     /// index is never a fatal gap.
     #[tokio::test]
@@ -4018,3 +5605,7 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
         assert!(none.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "schema_migrate_lock_tests.rs"]
+mod lock_tests;

@@ -256,6 +256,7 @@ class CutoverSelection(unittest.TestCase):
 
     def test_when_a_cutover_step_is_explicitly_selected_it_should_include_its_guard_first(self):
         for source, step, guard in [('credits-server', 'ledger', 'cutover_guard'),
+                                    ('credits-server', 'card_dispute', 'cutover_guard'),
                                     ('shop-server', 'treasury_ledger', 'treasury_guard')]:
             with self.subTest(source=source):
                 selected = migrate.run_sources(self.sources, [source], [step])
@@ -906,6 +907,38 @@ class BadgeArt(unittest.TestCase):
         self.answers['https://cdn.example/a/2d/normal.png'] = [b'<html>']
         self.assertEqual(blobs.copy_art(self.source, self.art, 'a/2d/normal.png').status, 'corrupt')
         self.assertFalse((self.tmp / 'art/a').exists())
+
+
+class BadgeCutoverRule(unittest.TestCase):
+    """cutover.sql repeats names and bounds the badge processor holds in Rust; a drift would seed a cursor no job
+    reads (the job then starts at the head) or check a different readiness than the sales job's."""
+
+    def test_the_badge_cutover_should_seed_the_cursors_and_check_the_indexes_the_processor_reads(self):
+        jobs = ROOT / 'services/catalyst/social/src/badges/jobs'
+        sources = {re.search(r'pub const SOURCE: &str = "([^"]+)"', (jobs / f'{name}.rs').read_text()).group(1)
+                   for name in ('deployments', 'client_events')}
+        sales = (jobs / 'sales.rs').read_text()
+        logs = re.search(r'fn source\(self\).*?\n    }\n', sales, re.S).group(0)
+        indexers = re.search(r'fn indexer\(self\).*?\n    }\n', sales, re.S).group(0)
+        sources |= set(re.findall(r'=> "([^"]+)"', logs))
+        script = (migrate.SOURCES / 'badges' / 'cutover.sql').read_text()
+        self.assertEqual(len(sources), 5)
+        for name in sources:
+            self.assertIn(f"'{name}'", script)
+        for indexer in re.findall(r'=> "([^"]+)"', indexers):
+            self.assertIn(f"('{indexer}')", script)
+
+    def test_the_badge_cutover_should_use_the_publish_markers_bounds_and_chain(self):
+        catalogue = (ROOT / 'services/catalyst/chain-index/src/catalogue.rs').read_text()
+        window = int(re.search(r'READY_WINDOW: ChronoDuration = ChronoDuration::minutes\((\d+)\)', catalogue).group(1))
+        skew = int(re.search(r'MAX_CLOCK_SKEW: ChronoDuration = ChronoDuration::minutes\((\d+)\)', catalogue).group(1))
+        chain = re.search(r'const POLYGON_CHAIN: i64 = (\d+);',
+                          (ROOT / 'services/catalyst/social/src/badges/jobs/mod.rs').read_text()).group(1)
+        script = (migrate.SOURCES / 'badges' / 'cutover.sql').read_text()
+        self.assertIn(f"interval '{window * 60} seconds'", script)
+        self.assertIn(f"interval '{skew * 60} seconds'", script)
+        self.assertIn(f'c.chain_id = {chain}', script)
+        self.assertIn(f'IS DISTINCT FROM {chain}', script)
 
 
 class CommunityThumbnails(unittest.TestCase):
@@ -2391,6 +2424,183 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         code, out = self.migrate('run', 'badges', '--step', 'user_progress', sources_dir=migrate.SOURCES)
         self.assertEqual(code, 1, out)
         self.assertEqual(self.count(tgt, 'social.user_badge_progress'), 0)
+
+    def badge_activity(self, db, key):
+        self.sql(db, f"""
+            INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_timestamp,
+                                             entity_pointers, local_timestamp, auth_chain)
+            VALUES ('0x' || repeat('b', 40), 'v3', 'scene', '{key}', now(), '{{}}', now(), '[]');
+            INSERT INTO social.client_events (key, source, sub_type, address, reported_at, received_at)
+            VALUES ('{key}', 'client', 'logged-in', '0x' || repeat('a', 40), now(), now());
+        """)
+
+    def badge_sales_ready(self, db, block=100, owned=True):
+        """The three Polygon log indexes published at `block`, and the collections index serving the catalogue
+        (`owned`) or the items mirror with a complete pass."""
+        self.sql(db, f"""
+            INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, fold_through,
+                                           folded_at, full_history, chain_id)
+            SELECT idx, 'matic', 0, {block}, {block}, {block}, timezone('UTC', now()), true, 137
+            FROM unnest(ARRAY['sales', 'trade_events', 'nft', 'collections']) idx;
+        """)
+        if owned:
+            self.sql(db, f"INSERT INTO shop.collection_projection (network, owned_at, projected_through) "
+                         f"VALUES ('matic', timezone('UTC', now()), {block});\n")
+        else:
+            self.sql(db, "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) "
+                         "VALUES ('items', 'matic', '', timezone('UTC', now()));\n")
+
+    def badge_cutover(self, db, deployments, client_events, block, *extra):
+        script = migrate.SOURCES / 'badges' / 'cutover.sql'
+        return migrate.psql(self.url(db), f'\\i {migrate.psql_path(script)}\n', extra=(
+            '-v', f'deployments_position={deployments}', '-v', f'client_events_position={client_events}',
+            '-v', f'last_covered_block={block}', *extra))
+
+    def badge_cursors(self, db):
+        return self.sql(db, 'SELECT source, position, log_index FROM social.badge_cursors ORDER BY source;\n') \
+            .splitlines()
+
+    def test_when_capturing_and_seeding_the_badge_cutover_it_should_start_all_five_cursors_at_the_boundary(self):
+        db = self.catalyst_db('badge_cutover_seed')
+        for key in ('one', 'two'):
+            self.badge_activity(db, key)
+        positions = self.sql(db, f"\\i {migrate.psql_path(migrate.SOURCES / 'badges' / 'cutover_positions.sql')}\n")
+        deployments, client_events = re.search(r'^(\d+)\t(\d+)$', positions, re.M).groups()
+        self.badge_activity(db, 'after-the-stop')
+        self.badge_sales_ready(db, block=120)
+        self.badge_cutover(db, deployments, client_events, 95)
+        dep_id, seq = self.sql(db, "SELECT (SELECT id FROM content.deployments WHERE entity_id = 'two'), "
+                                   "(SELECT seq FROM social.client_events WHERE key = 'two');\n").strip().split('\t')
+        self.assertEqual((deployments, client_events), (dep_id, seq))
+        self.assertEqual(self.badge_cursors(db), [
+            f'client_events\t{seq}\t0', f'deployments\t{dep_id}\t0', 'sales:nft_event:matic\t95\t2147483647',
+            'sales:sale_event:matic\t95\t2147483647', 'sales:trade_event:matic\t95\t2147483647'])
+
+    def test_when_seeding_the_badge_cutover_under_the_items_mirror_it_should_need_a_complete_pass(self):
+        db = self.catalyst_db('badge_cutover_mirror')
+        self.badge_sales_ready(db, owned=False)
+        self.sql(db, "UPDATE shop.mirror_state SET last_complete_pass_at = NULL;\n")
+        with self.assertRaisesRegex(migrate.MigrationError, 'items mirror has no complete pass'):
+            self.badge_cutover(db, 0, 0, 90)
+        self.assertEqual(self.count(db, 'social.badge_cursors'), 0)
+        self.sql(db, "UPDATE shop.mirror_state SET last_complete_pass_at = timezone('UTC', now());\n")
+        self.badge_cutover(db, 0, 0, 90)
+        self.assertEqual(self.count(db, 'social.badge_cursors'), 5)
+
+    def test_when_the_sales_inputs_are_not_ready_the_badge_cutover_should_refuse_and_seed_nothing(self):
+        db = self.catalyst_db('badge_cutover_unready')
+        self.badge_activity(db, 'one')
+        cases = [
+            ("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '31 minutes' "
+             "WHERE indexer = 'trade_events'", 'trade_events'),
+            ("DELETE FROM shop.chain_cursor WHERE indexer = 'nft'", 'nft'),
+            ("UPDATE shop.chain_cursor SET folded_block = 90, fold_through = 90 WHERE indexer = 'sales'",
+             'sales'),
+            ("UPDATE shop.chain_cursor SET chain_id = 80002 WHERE indexer = 'sales'", 'sales'),
+            ("UPDATE shop.chain_cursor SET quarantined_at = now(), quarantine_reason = 'test' "
+             "WHERE indexer = 'trade_events'", 'trade_events'),
+            ("UPDATE shop.chain_cursor SET full_history = false WHERE indexer = 'nft'", 'nft'),
+            ("UPDATE shop.chain_cursor SET diverged_at = now() WHERE indexer = 'collections'", 'another branch'),
+            ("UPDATE shop.collection_projection SET projected_through = 99", 'does not stand at'),
+            ("UPDATE shop.collection_projection SET pending = 1", 'creation read'),
+            ("DELETE FROM shop.chain_cursor WHERE indexer = 'collections'", 'has no cursor'),
+            ("UPDATE shop.collection_projection SET owned_at = NULL", 'items mirror has no complete pass'),
+        ]
+        for change, refusal in cases:
+            with self.subTest(change=change):
+                self.sql(db, 'DELETE FROM shop.chain_cursor; DELETE FROM shop.collection_projection;\n')
+                self.badge_sales_ready(db, block=100)
+                self.sql(db, change + ';\n')
+                with self.assertRaisesRegex(migrate.MigrationError, refusal):
+                    self.badge_cutover(db, 1, 1, 95)
+                self.assertEqual(self.count(db, 'social.badge_cursors'), 0)
+        # A pass walking past the publication leaves it standing, as the sales job reads it.
+        self.sql(db, 'DELETE FROM shop.chain_cursor; DELETE FROM shop.collection_projection;\n')
+        self.badge_sales_ready(db, block=100)
+        self.sql(db, "UPDATE shop.chain_cursor SET last_block = 140;\n")
+        self.badge_cutover(db, 1, 1, 95)
+        self.assertEqual(self.count(db, 'social.badge_cursors'), 5)
+
+    def test_when_a_badge_cutover_position_is_missing_or_past_the_head_it_should_refuse(self):
+        db = self.catalyst_db('badge_cutover_inputs')
+        self.badge_activity(db, 'one')
+        self.badge_sales_ready(db)
+        with self.assertRaisesRegex(migrate.MigrationError, 'deployments_position 5 is past the last deployment'):
+            self.badge_cutover(db, 5, 1, 95)
+        with self.assertRaisesRegex(migrate.MigrationError, 'client_events_position 7 is past'):
+            self.badge_cutover(db, 1, 7, 95)
+        script = migrate.SOURCES / 'badges' / 'cutover.sql'
+        with self.assertRaisesRegex(migrate.MigrationError, 'pass -v last_covered_block'):
+            migrate.psql(self.url(db), f'\\i {migrate.psql_path(script)}\n',
+                         extra=('-v', 'deployments_position=1', '-v', 'client_events_position=1'))
+        self.assertEqual(self.count(db, 'social.badge_cursors'), 0)
+
+    def test_when_the_badge_cutover_runs_again_it_should_change_nothing_and_never_move_a_cursor_back(self):
+        db = self.catalyst_db('badge_cutover_again')
+        for key in ('one', 'two', 'three'):
+            self.badge_activity(db, key)
+        self.badge_sales_ready(db, block=100)
+        self.badge_cutover(db, 2, 2, 95)
+        seeded = self.badge_cursors(db)
+        stamps = self.sql(db, 'SELECT source, updated_at FROM social.badge_cursors ORDER BY source;\n')
+        self.badge_cutover(db, 2, 2, 95)
+        self.assertEqual(self.badge_cursors(db), seeded)
+        self.assertEqual(self.sql(db, 'SELECT source, updated_at FROM social.badge_cursors ORDER BY source;\n'),
+                         stamps)
+        # A processor ran past the boundary: the run refuses and writes nothing, not even the cursor behind its seed
+        # (a sales cursor inside the seed block is behind it).
+        self.sql(db, """UPDATE social.badge_cursors SET position = 3 WHERE source IN ('deployments', 'client_events');
+                        UPDATE social.badge_cursors SET position = 96, log_index = 0
+                        WHERE source IN ('sales:sale_event:matic', 'sales:trade_event:matic');
+                        UPDATE social.badge_cursors SET position = 95, log_index = 5
+                        WHERE source = 'sales:nft_event:matic';
+                        INSERT INTO social.badge_cursor_gaps (source, lo, hi, horizon, seen_at)
+                        VALUES ('deployments', 1, 1, 1, timezone('UTC', now()));""")
+        ahead = ['client_events\t3\t0', 'deployments\t3\t0', 'sales:nft_event:matic\t95\t5',
+                 'sales:sale_event:matic\t96\t0', 'sales:trade_event:matic\t96\t0']
+        with self.assertRaisesRegex(migrate.MigrationError, r'(?s)already ahead of their seed: '
+                                    r'client_events at \(3, 0\), seed \(2, 0\); deployments at \(3, 0\).*'
+                                    r'sales:sale_event:matic at \(96, 0\), seed \(95, 2147483647\)'):
+            self.badge_cutover(db, 2, 2, 95)
+        self.assertEqual(self.badge_cursors(db), ahead)
+        self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 1)
+        # allow_ahead=0 is not an override.
+        with self.assertRaisesRegex(migrate.MigrationError, 'already ahead of their seed'):
+            self.badge_cutover(db, 2, 2, 95, '-v', 'allow_ahead=0')
+        # With the override the cursors ahead stay, with a warning, and the one behind moves up to its seed.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.badge_cutover(db, 2, 2, 95, '-v', 'allow_ahead=1')
+        self.assertIn('keeping cursors ahead of their seed (allow_ahead)', err.getvalue())
+        self.assertNotIn('sales:nft_event:matic at', err.getvalue())
+        self.assertEqual(self.badge_cursors(db), [*ahead[:2], 'sales:nft_event:matic\t95\t2147483647', *ahead[3:]])
+        self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 1)
+        # A cursor behind the boundary (one a processor started at its head earlier) moves forward, and the gaps it
+        # held, all below the boundary, go with it.
+        self.sql(db, "UPDATE social.badge_cursors SET position = 1 WHERE source = 'deployments';\n")
+        self.badge_cutover(db, 2, 2, 95, '-v', 'allow_ahead=1')
+        self.assertIn('deployments\t2\t0', self.badge_cursors(db))
+        self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 0)
+
+    def test_when_a_badge_cutover_seed_is_rolled_back_it_should_seed_again_at_the_corrected_boundary(self):
+        db = self.catalyst_db('badge_cutover_rollback')
+        for key in ('one', 'two', 'three'):
+            self.badge_activity(db, key)
+        self.badge_sales_ready(db, block=100)
+        self.badge_cutover(db, 3, 3, 99)
+        self.sql(db, "INSERT INTO social.badge_cursor_gaps (source, lo, hi, horizon, seen_at) "
+                     "VALUES ('client_events', 2, 2, 1, timezone('UTC', now()));\n")
+        # A seed too late refuses a corrected, earlier one; the runbook's rollback deletes the cursors, and their gaps
+        # go with them.
+        with self.assertRaisesRegex(migrate.MigrationError, 'already ahead of their seed'):
+            self.badge_cutover(db, 2, 2, 95)
+        self.sql(db, "DELETE FROM social.badge_cursors WHERE source IN ('deployments', 'client_events', "
+                     "'sales:sale_event:matic', 'sales:trade_event:matic', 'sales:nft_event:matic');\n")
+        self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 0)
+        self.badge_cutover(db, 2, 2, 95)
+        self.assertEqual(self.badge_cursors(db), [
+            'client_events\t2\t0', 'deployments\t2\t0', 'sales:nft_event:matic\t95\t2147483647',
+            'sales:sale_event:matic\t95\t2147483647', 'sales:trade_event:matic\t95\t2147483647'])
 
     def test_when_mirroring_badge_art_it_should_copy_every_texture_the_catalog_names(self):
         _, tgt = self.badges_dbs()

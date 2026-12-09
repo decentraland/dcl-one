@@ -64,7 +64,7 @@ address, which `/create` then takes for its base: a `LAMBDAS_URL` outside
 
 Every chain source the builder reads must serve that chain:
 
-- `BUILDER_POLYGON_RPC_URL`: the receipt check, the deployment check and the
+- `RPC_ENDPOINT_POLYGON`: the receipt check, the deployment check and the
   rarities read ask its `eth_chainId` and answer 503 when it names another
   chain.
 - The curation committee is the node's own committee index, read at the
@@ -92,8 +92,10 @@ the curation queue from that copy and the collections index's curations.
 
 - `MARKETPLACE_MIRRORS_ENABLED` with `MATIC_COLLECTIONS_SUBGRAPH_URL`: the
   collections mirror. Until its first complete pass, listings and bodies
-  answer 503; once a pass is more than 30 minutes old, saves, deletes and a
-  publish answer 503.
+  answer 503; once a pass is more than 30 minutes old, saves, deletes, a
+  publish and the reads that decide access by chain state answer 503, except
+  a read by id of a draft the copy can't change, and of its items, by its
+  owner or its third-party provider's manager.
 - The shop's committee index on the same node
   (`MARKETPLACE_COMMITTEE_INDEX_ENABLED` on unless turned off, and off under
   the `island` and `journey` postures, with a Polygon
@@ -123,12 +125,15 @@ the curation queue from that copy and the collections index's curations.
   with a replay start or stop block, lists no queue and answers its
   committee alone. Handing the index `matic` on the node's own Polygon
   chain is what gives such a node its queue.
-- `BUILDER_POLYGON_RPC_URL`: an `https` JSON-RPC of the builder's Polygon
-  chain on a public host, with the `finalized` block tag. It verifies publication receipts, reads the
-  rarities' prices and checks a collection's contract before a save that
-  changes its address, a delete and a publish. Unset, the publication and
-  rarities routes answer 503, and so does every route whose contract check
-  can no longer tell.
+- `RPC_ENDPOINT_POLYGON`: the node's Polygon JSON-RPC, which the shop also
+  uses; unset, it defaults to Decentraland's public RPC for `ETH_NETWORK`
+  under the `mirror` posture or none. The builder uses it only when it is
+  `https` to a public host with the `finalized` block tag. It verifies
+  publication receipts, reads the rarities' prices and checks a
+  collection's contract before a save that changes its address, a delete
+  and a publish. Unset, or not `https` to a public host, the publication
+  and rarities routes answer 503, and so does every route whose contract
+  check can no longer tell; the node logs a warning and still starts.
 - The third-party registry: the shop's registry index on every chain,
   `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` on, with a Polygon
   JSON-RPC for its walk, caught up and publishing. While the index is off,
@@ -394,11 +399,16 @@ published by the node is refused. A collection under its owner's lock is
 not: a first transaction may have reverted, and its owner retries. The fee is the
 sum of the items' rarity prices in USD, rounded up to a cent, and a request
 naming another amount answers 409. The credit holds the fee's MANA at the
-node's rate plus `CREDITS_ORACLE_BUFFER_BPS`, lasts `CREDITS_TTL_SECONDS`, and
-counts against the wallet's balance and its bound of 10 live credits like a
-purchase credit. The relay accepts a `useCredits` whose call is
-`createCollection` only for the sender's live authorization of exactly that
-call and credit.
+node's rate plus `CREDITS_ORACLE_BUFFER_BPS`, lasts
+`CREDITS_PUBLICATION_TTL_SECONDS` (default 1800, 30 to 3600; purchase credits
+keep `CREDITS_TTL_SECONDS`), and counts against the wallet's balance and its
+bound of 10 live credits like a purchase credit. The co-signed call may expire
+no later than its credit: the co-signature cannot be revoked and does not cover
+the credit, so past the credit's life it could only pair with another one. The
+app signs its call for 15 minutes, so a retry less than 15 minutes after the
+first attempt reuses its pledge (see [ADR](../../../docs/adr/2026-12-07-publication-credit-window.md)).
+The relay accepts a `useCredits` whose call is `createCollection` only for the
+sender's live authorization of exactly that call and credit.
 
 A node needs these to serve it, beside what a purchase with credits needs
 (`CREDITS_ONCHAIN_AUTHORIZE_ENABLED`, `CREDITS_SIGNER_KEY_FILE`,
@@ -409,7 +419,8 @@ A node needs these to serve it, beside what a purchase with credits needs
 | The external-call signer's key | `CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE`, a file holding a 32-byte secp256k1 key; the plain variable is refused | 503 naming the setting |
 | `EXTERNAL_CALL_SIGNER_ROLE` for that key's address | On the node's CreditsManager, granted by its admin: `grantRole(keccak256("EXTERNAL_CALL_SIGNER_ROLE"), <signer address>)` | 503 naming the missing role |
 | `createCollection` allowed as a custom external call | On the node's CreditsManager, by its admin: `allowCustomExternalCall(<CollectionManager>, 0x35a629c2, true)` | 503 naming the missing allowance |
-| The rarities and the collections copy | `BUILDER_POLYGON_RPC_URL` and the Polygon catalogue, as the builder's own routes need them | 503 |
+| A publication credit life at least the app's 15-minute call window | `CREDITS_PUBLICATION_TTL_SECONDS` of 900 or more (default 1800) | 503 naming the setting |
+| The rarities and the collections copy | `RPC_ENDPOINT_POLYGON` and the Polygon catalogue, as the builder's own routes need them | 503 |
 
 The CollectionManager is `0x9d32aac179153a991e832550d9f96441ea27763a` on
 Polygon and `0x5309ae874fc4eb21adcd63f8b6c3f766cc3b1849` on Amoy. The node

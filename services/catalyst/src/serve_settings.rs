@@ -57,6 +57,11 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         stripe_webhook_secret: non_empty(&config.shop.stripe_webhook_secret),
         stripe_api_base: config.shop.stripe_api_base.clone(),
         credits_currency: config.shop.credits_currency.clone(),
+        new_account_card_age_days: config.shop.new_account_card_age_days,
+        new_account_card_daily_limit_usd_cents: config.shop.new_account_card_daily_limit_usd_cents,
+        new_account_card_weekly_limit_usd_cents: config
+            .shop
+            .new_account_card_weekly_limit_usd_cents,
         marketplace_markup_bps: config.shop.marketplace_markup_bps,
         mana_price_max_staleness_secs: {
             if let Some(warning) = config.price_staleness_warning() {
@@ -79,6 +84,8 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         public_url: config.node.public_url.clone(),
         daily_studio_deposit_limit_cents: config.shop.credits_daily_studio_deposit_limit_cents,
         studio_grant_max_cents: config.shop.credits_studio_grant_max_cents,
+        scene_rewards_enabled: config.shop.credits_scene_rewards_enabled,
+        scene_rewards_trusted_root: non_empty(&config.social.authoritative_server_address),
         usage_index_enabled: config.shop.credits_usage_index_enabled,
         usage_rpc_url: non_empty(&config.economy.rpc_endpoint_polygon),
         usage_chain_id: i64::try_from(config.economy.collections_chain_id)
@@ -94,6 +101,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         usage_replay_from_block: config.shop.credits_usage_replay_from_block,
         usage_stop_block: config.shop.credits_usage_stop_block,
         credit_ttl_seconds: config.shop.credits_ttl_seconds,
+        credit_publication_ttl_seconds: config.shop.credits_publication_ttl_seconds,
         credit_cap_headroom_pct: config.shop.credits_cap_headroom_pct,
         credit_buffer_bps: config.shop.credits_oracle_buffer_bps,
         credits_revoker_key: non_empty(&config.shop.credits_revoker_key),
@@ -160,7 +168,7 @@ pub(super) fn builder_settings(config: &Config) -> anyhow::Result<builder::Setti
     builder::Settings::parse(builder::RawSettings {
         eth_network: Some(config.node.eth_network.clone()),
         writes_enabled: config.create.create_writes_enabled,
-        polygon_rpc_url: config.create.builder_polygon_rpc_url.clone(),
+        polygon_rpc_url: Config::non_empty(&config.economy.rpc_endpoint_polygon),
         admin_addresses: config.create.builder_admin_addresses.clone(),
         admin_token: config.create.catalyrst_builder_admin_token.clone(),
         newsletter_service_url: config.create.newsletter_service_url.clone(),

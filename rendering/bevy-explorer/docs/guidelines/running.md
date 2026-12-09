@@ -36,6 +36,30 @@ their temporary workspace; this does not redirect explicit scene exports to loca
 With Nix, `nix develop .#explorer` from the repository root has the tools and libraries of this
 loop on Linux and macOS, and one Cargo build directory for every worktree (see `source/readme.md`).
 
+### Wayland and X11
+
+On Linux one binary has the two window systems. The window is on Wayland when `WAYLAND_DISPLAY`
+names a reachable session, and on X11 otherwise; `WAYLAND_SOCKET` is cleared and its descriptor
+closed at startup before threads start so the window and the HUD's browser always use the same
+backend. When the Wayland
+session cannot be reached (a variable left from another session, or no `libwayland-client`) and
+`DISPLAY` is set, the client says so and starts on X11. The check is the connection only: a session
+that answers but cannot make the window has no fallback, and the client stops. To force X11 on a
+session that has Wayland, start the client with `WAYLAND_DISPLAY= WAYLAND_SOCKET=` (or
+`WAYLAND_DISPLAY=` empty).
+
+On a Wayland window:
+
+- The `Fullscreen` window setting uses borderless fullscreen (`WindowMode::BorderlessFullscreen`)
+  because Wayland has no exclusive fullscreen mode.
+- The compositor's cursor does not follow the gamepad pointer or the console's cursor steps:
+  Wayland lets no client move the pointer, so gamepad cursor warps are skipped there (and console
+  cursor steps log `could not set cursor position`). Use X11 for a gamepad pointer.
+- The HUD's browser has no clipboard of its own. The engine copies for it, and types the text of a
+  paste when it sees Ctrl+V or Shift+Insert on the window. A paste key that the console plays
+  (`/press_key`) pastes nothing in the HUD.
+- The session's clipboard takes a copy only after a real key or button event.
+
 ### Gateway routing
 
 For a deployment serving the APIs on one origin, run `just native-debug --gateway https://example.org`.
@@ -94,9 +118,15 @@ Pulse also accepts the `PULSE_SERVER` environment variable. Configure a private 
 `--ethereum-rpc wss://example.org/rpc` as appropriate for that deployment. Storage and Credits
 are the headless server's alone, so only the headless binary takes their flags. Storage
 delegates authorize an origin, so select the intended storage origin explicitly with
-`--storage https://storage.example.org`. A server that pays scene Credits signs its Credits
+`--storage https://storage.example.org`. A server sends its scenes' storage requests there
+itself, since scenes reach storage only through the engine. It takes HTTPS, or an in-cluster
+service over HTTP in the form `http://<name>.<namespace>.svc.cluster.local[:port]`; with any
+other storage value the server runs and answers its scenes' storage requests as unavailable
+([scene storage](security.md#scene-storage)). A server that pays scene Credits signs its Credits
 requests the same way: set `--credits https://credits.example.org` when it is not the base
-domain's, over HTTPS only. The authentication page and public Reels links
+domain's, over HTTPS only. Storage and Credits hostnames must resolve to public addresses, as a
+scene's own requests must; an in-cluster storage service may resolve to private addresses
+instead. The authentication page and public Reels links
 also keep their configured destinations, set with `--auth-page https://example.org/auth`
 and `--reels https://example.org/reels` when needed.
 
@@ -378,7 +408,7 @@ State, in every build:
   emote markers and direct messages are left out; `/dm_history` has those.
 - `/time [hours] [speed] [--force] [--resume]`: the time of day. Bare, it reports
   `time H:M -> H:M, speed S (elapsed: <seconds since midnight>)`: the time the sky shows. While
-  the scene the player stands in holds it (`/sky_state` `sceneLocked`), the Skybox menu is off
+  the scene the player stands in holds it (`/sky_state` `sceneLocked`), the minimap's Night/Day controls are off
   and a `/time` without `--force` moves the clock, not the sky. With the "Allow overriding
   scene controls" setting on nothing is locked and a time the clock is stopped at here wins
   until a scene's time arrives again or the clock runs again. `--force` (with a time) beats a scene's time whatever the setting, until the next
@@ -623,23 +653,29 @@ State, in every build:
   layer and a value it shows or hides that layer, in preview mode only. The debug panel's
   "Landscape" section binds it.
 - `/scene_logs [count] [--since seq] [--severity trace|debug|info|warn|error] [--client]
-  [--panel]`: the active scene's log lines (the debug panel's parcel with `--panel`), oldest
-  first, from the scene's own ring of its last 1000 lines. Every line, of any scene and of the
-  client, takes its `seq` from one counter. The first line is a header `latestSeq=N dropped=N
-  source=scene` (`scene+client` with `--client`, ` omitted=N` when `count` left older lines out):
+  [--panel | --all-scenes]`: the active scene's log lines (the debug panel's parcel with `--panel`,
+  or every loaded scene labelled as `[scene:<label>]` with `--all-scenes`, which conflicts with
+  `--panel`), oldest first, from each scene's ring of its last 1000 lines. Every line, of any scene
+  and of the client, takes its `seq` from one counter. The first line is a header `latestSeq=N
+  dropped=N source=scene` (`scene+client` with `--client`, ` omitted=N` when `count` or the
+  `--all-scenes` exact 512 KiB rendered byte budget left older lines out):
   `latestSeq` is the newest seq given out, to pass as the next read's `--since` (only lines after
   it), and `dropped` counts the lines after the cursor that were evicted before this read (exact
   without `--since`; with it, the most it can be). A `/reload` starts the scene's ring again: the
   new scene's lines take later seqs, so the cursor still selects only them, but the lines the old
   scene wrote after the cursor are gone and `dropped` does not count them. `count` keeps the
   newest lines (20, or all with `--since`). `--client` adds the engine's own warnings and errors
-  from a ring of the last 1000 (never its info lines; a line is cut at 4096 bytes and a credential
-  in it is replaced). On the web a client line logged while the ring is being read or written is
+  from a ring of the last 1000 (and with `--all-scenes`, its info lines from a separate ring of
+  the last 1000). Every returned line (scene or client) is cut at 4096 bytes, scrubbed of
+  credentials on read, and has control/line-separator/bidi characters escaped; scene labels are
+  truncated to 64 bytes with brackets and control characters escaped. On the web a client line
+  logged while its ring is being read or written is
   not kept, and a read whose cursor it follows counts it in `dropped`. Every line reads
-  `<seq> [<time>] [scene] <severity> <text>` or `<seq> [<time>] [client:<target>] <severity>
-  <text>`, whatever the flags. A scene line's time is the scene's own clock, in seconds since it
-  started; a client line's is the engine's, in seconds since launch: the two clocks differ, and
-  the seq gives the order across them. A text's further lines are indented four spaces.
+  `<seq> [<time>] [scene] <severity> <text>`, `<seq> [<time>] [scene:<label>] <severity> <text>`
+  or `<seq> [<time>] [client:<target>] <severity> <text>`. A scene line's time is the scene's own
+  clock, in seconds since it started; a client line's is the engine's, in seconds since launch: the
+  two clocks differ, and the seq gives the order across them. A text's further lines are indented
+  four spaces.
   `--severity` is the least severity shown. A scene's lines are `info` (its `console.log`) or
   `error` (what it writes with `console.error` or throws, and what the engine reports about it),
   so `--severity error` reads every failure of the scene; the client's lines are `warn` or

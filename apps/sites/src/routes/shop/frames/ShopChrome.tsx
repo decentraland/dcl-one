@@ -10,7 +10,7 @@
 import { useMemo, type ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 
-import { ShopChrome, ShopNavigation, ShopCart, ShopCartFilled, ShopCredits, GeneralHistory, GeneralFavorites, GeneralFavoritesFilled, type ShopNavTab, type ShopNavSet, type ShopSection, ChromeLink } from "@dcl/one-ui";
+import { ShopChrome, ShopNavigation, ShopCart, ShopCartFilled, ShopCredits, GeneralHistory, GeneralFavorites, GeneralFavoritesFilled, HolidayLights, Snowfall, type ShopNavTab, type ShopNavSet, type ShopSection, ChromeLink } from "@dcl/one-ui";
 import { shopCartDrawer } from "@shop/cart/drawer";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import CartDrawer from "@/features/shop/checkout/components/CartDrawer";
@@ -18,12 +18,10 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import SearchDropdown from "../search/SearchDropdown";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
-import { useShopQuery } from "@dcl/one-ui";
 import { t } from "@shop/discovery/intl";
-import { localized, shopCampaignQuery, toContentfulLocale } from "@web-core/shop-campaign";
+import { campaignLabel, useActiveCampaign, useCampaignLocale } from "@/features/shop/discovery/campaign";
 import { MarketFooter } from "./MarketChrome";
 import { useMarketplace, useMyStoreAccess } from "@dcl/one-ui/apps/shop/capabilities";
-import { useIsCreator } from "@/features/shop/seller/useIsCreator";
 import { ShopHeldCredits } from "./ShopCreditsChip";
 import ShopFooter from "./ShopFooter";
 import "./shoptheme.css";
@@ -69,28 +67,32 @@ export function sectionFor(pathname: string, signedIn = true): ShopSection | und
 
 /**
  * The Shop's sections, as the design's tabs bar: Overview, the running event, Collectibles, LAND (for a visitor with
- * the Marketplace, whose page it is), My Items and My Store (for a creator, as upstream). `set: "marketplace"` is the
- * Marketplace pages' own row.
+ * the Marketplace, whose page it is), My Items and My Store (signed in, while the store dashboard's rollout is on).
+ * `set: "marketplace"` is the Marketplace pages' own row.
  */
 export function shopTabs({
   iap,
   eventLabel,
+  eventAccent,
   set = "shop",
   marketplace = false,
   myStore = false,
 }: {
   iap: boolean;
   eventLabel: string | null;
+  /** The campaign's own two colours for its tab's gradient. */
+  eventAccent?: readonly [string, string];
   set?: ShopNavSet;
   marketplace?: boolean;
-  /** The creator's dashboard: signed in, with its rollout on and something published. */
+  /** The store dashboard: signed in, with its rollout on. */
   myStore?: boolean;
 }): ShopNavTab[] {
   const store: ShopNavTab[] = myStore && !iap ? [{ id: "my-store", label: t("nav.myStore"), href: `${SHOP_BASE}/my-store` }] : [];
   const tabs: ShopNavTab[] = [];
   if (set === "shop" || !iap) tabs.push({ id: "overview", label: t("nav.overview"), href: `${SHOP_BASE}/overview` });
   const label = eventLabel?.trim();
-  if (label && (set === "shop" || !iap)) tabs.push({ id: "event", label, accent: "campaign", href: `${SHOP_BASE}/event` });
+  if (label && (set === "shop" || !iap))
+    tabs.push({ id: "event", label, accent: "campaign", ...(eventAccent ? { accentColors: eventAccent } : {}), href: `${SHOP_BASE}/event` });
   tabs.push({ id: "collectibles", label: t("nav.collectibles"), href: `${SHOP_BASE}/items` });
   if (set === "marketplace") {
     if (!iap) {
@@ -110,7 +112,7 @@ export function shopTabs({
   return tabs;
 }
 
-function ShopSubnav({ tabs, active, iap, signedIn, set }: { tabs: ShopNavTab[]; active: ShopSection | undefined; iap: boolean; signedIn: boolean; set: ShopNavSet }) {
+function ShopSubnav({ tabs, active, iap, signedIn, set, decor }: { tabs: ShopNavTab[]; active: ShopSection | undefined; iap: boolean; signedIn: boolean; set: ShopNavSet; decor?: ReactNode }) {
   const count = useCart((s) => s.lines.reduce((n, l) => n + l.quantity, 0));
   const { pathname } = useLocation();
   const hidesSearch = /^\/shop\/my-items(\/|$)/.test(pathname);
@@ -167,38 +169,48 @@ function ShopSubnav({ tabs, active, iap, signedIn, set }: { tabs: ShopNavTab[]; 
       )}
       {/* Mounted for every nav set: a card adds to the cart (and opens it) on a marketplace page too. */}
       <CartDrawer />
+      {decor}
     </ShopNavigation>
   );
 }
 
-export default function ShopChromeHost({ children, topbar, footer }: { children?: ReactNode; topbar?: ReactNode; footer?: ReactNode | false }) {
+export default function ShopChromeHost({ children, topbar, footer, decorations = true }: { children?: ReactNode; topbar?: ReactNode; footer?: ReactNode | false; decorations?: boolean }) {
   const { pathname } = useLocation();
   const wallet = useShopWallet();
   const iap = isIapMode();
-  const { data: campaign } = useShopQuery(...shopCampaignQuery);
-  const eventLabel = campaign?.mainTag ? (localized(campaign.tabName, toContentfulLocale("en"))?.trim() || campaign.name?.trim() || null) : null;
+  const { data: campaign } = useActiveCampaign();
+  const eventLabel = campaignLabel(campaign, useCampaignLocale());
+  const eventAccent = useMemo(() => (campaign?.accent ? ([campaign.accent.from, campaign.accent.to] as const) : undefined), [campaign?.accent]);
   // The Marketplace's tabs (LAND, ...) only for a visitor who has it (market/access.tsx): anyone else stays on the
   // Shop's, and its pages send them to the overview anyway.
   const marketplace = useMarketplace();
   const set = marketplace ? navSetFor(pathname) : "shop";
   const signedIn = wallet.session.kind !== "signedOut";
-  // The creator's own dashboard, behind its rollout and behind having published something: to a buyer the page is
-  // an empty room, and a tab that leads to one is worse than none.
+  // The store dashboard's way in is its tab, as the design's tabs bar draws it: signed in, behind its rollout.
   const storeAccess = useMyStoreAccess(wallet.account, wallet.resolving);
-  const creator = useIsCreator(signedIn && storeAccess === "on" ? wallet.account : null);
-  const myStore = signedIn && storeAccess === "on" && creator;
-  const tabs = useMemo(() => shopTabs({ iap, eventLabel, set, marketplace, myStore }), [iap, eventLabel, set, marketplace, myStore]);
+  const myStore = signedIn && storeAccess === "on";
+  const tabs = useMemo(() => shopTabs({ iap, eventLabel, eventAccent, set, marketplace, myStore }), [iap, eventLabel, eventAccent, set, marketplace, myStore]);
+  // The holiday campaign's decorations: lights under the bar, snow behind and over the page. The store dashboard is a
+  // working page, so it keeps a plain field. The Explorer's native Shop turns them off: its snow would animate beside the
+  // engine's own rendering.
+  const holidays = decorations && campaign?.theme === "holidays" && !/^\/shop\/my-store(\/|$)/.test(pathname);
 
   return (
     <ShopChrome
       topbar={topbar}
       tools={
         <>
-          <ShopSubnav tabs={tabs} active={sectionFor(pathname, signedIn)} iap={iap} signedIn={signedIn} set={set} />
+          <ShopSubnav tabs={tabs} active={sectionFor(pathname, signedIn)} iap={iap} signedIn={signedIn} set={set} decor={holidays ? <HolidayLights /> : null} />
         </>
       }
       footer={footer === undefined ? set === "marketplace" ? <MarketFooter /> : <ShopFooter /> : footer}
     >
+      {holidays ? (
+        <>
+          <Snowfall depth="back" />
+          <Snowfall depth="front" />
+        </>
+      ) : null}
       {children}
     </ShopChrome>
   );

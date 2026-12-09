@@ -18,7 +18,8 @@ import { marketplaceOn } from "../market/testing-flags";
 import { CHAIN } from "@shop/model/chain";
 import { controllerAbi, NAME_PRICE_WEI, registrarAbi, useCreditsAbi } from "./names";
 import NamesHub from "./NamesHub";
-import { interimNameOffer } from "./offer";
+import NamesPage from "./NamesPage";
+import { interimNameOffer, NameAlreadyRegisteredError } from "./offer";
 import { RESUME_NAME_KEY } from "./resume";
 import type { EvmAddress } from "@shop/model/address";
 import type { PurchaseOffer } from "@shop/model/purchase";
@@ -100,6 +101,47 @@ beforeEach(() => {
 });
 afterEach(() => undoSplit());
 
+describe("the NAMEs page's pills and nametag", () => {
+  it("offers RESALE NAME only to a web3 session with the Marketplace, and switches the section in the URL", async () => {
+    onTestFinished(marketplaceOn());
+    setup({ session: "web3", extra: { "GET /shop-api/v1/nfts": { body: { data: [], total: 0 } } } });
+    const pills = screen.getByRole("tablist", { name: "NAMEs" });
+    expect(within(pills).getByRole("tab", { name: "Unique NAME" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(within(pills).getByRole("tab", { name: "Resale NAME" }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/shop/names?section=resale");
+    expect(await screen.findByTestId("names-filters")).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("tablist", { name: "NAMEs" })).getByRole("tab", { name: "Unique NAME" }));
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/);
+  });
+
+  it("without the Marketplace shows UNIQUE NAME alone, and a resale link lands on it with the section dropped", async () => {
+    onTestFinished(marketplaceOn());
+    setup({ session: "web2", path: "/shop/names?section=resale" });
+    const pills = screen.getByRole("tablist", { name: "NAMEs" });
+    expect(within(pills).getAllByRole("tab").map((b) => b.textContent)).toEqual(["Unique NAME"]);
+    expect(screen.getByTestId("names-hero")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/));
+  });
+
+  it("mirrors the typed NAME in the nametag over the avatar, and reads the placeholder while it is empty", async () => {
+    setup({ session: "web2" });
+    const tag = screen.getByTestId("names-nametag");
+    expect(tag).toHaveTextContent("YourName");
+    type("Nacho");
+    expect(tag).toHaveTextContent("Nacho");
+    expect(screen.getByText("5/15")).toBeInTheDocument();
+  });
+
+  it("draws the visitor's full-body render under the nametag", () => {
+    render(
+      <ShopHarness session="web2" path="/shop/names" route="/shop/names">
+        <NamesPage avatar="https://example.com/body.png" loadBanned={async () => []} />
+      </ShopHarness>,
+    );
+    expect(screen.getByTestId("names-hero").querySelector("img[src='https://example.com/body.png']")).not.toBeNull();
+  });
+});
+
 describe("NAME registration search", () => {
   it("sanitizes input and explains invalid, banned and taken NAMEs; a taken one points to the resale browse", async () => {
     setup({ session: "web2" });
@@ -116,7 +158,12 @@ describe("NAME registration search", () => {
     setup({ session: "web3", available: false });
     type("taken");
     expect(await screen.findByRole("link", { name: "Make offer" })).toHaveAttribute("href", "/shop/names?section=resale&search=taken");
-    expect(screen.getByRole("button", { name: "Claim name" })).toBeDisabled();
+    expect(screen.getByText("This NAME is taken. Choose another NAME or make an offer to the owner.")).toBeInTheDocument();
+    expect(screen.queryByText("5/15")).toBeNull();
+    // As the design draws it: disabled, still showing the registration price, which it reads out too.
+    const claim = screen.getByRole("button", { name: "Claim name for 500 Credits" });
+    expect(claim).toBeDisabled();
+    expect(claim).toHaveTextContent("500");
   });
 
   it("without the Marketplace (a web2 session), a taken NAME only asks for another: an offer is a Marketplace bid", async () => {
@@ -135,7 +182,7 @@ describe("NAME registration search", () => {
     expect(screen.queryByText(/MANA from your wallet/)).toBeNull();
   });
 
-  it("an offer the rule judges a resale is a taken NAME: no credit price, no credits wording, a link to the resale browse", async () => {
+  it("an offer the rule judges a resale is a taken NAME: no credits wording, a link to the resale browse", async () => {
     onTestFinished(marketplaceOn());
     const resale: PurchaseOffer = { ...nameRegistration({ kind: "web3", wallet: BUYER as EvmAddress }), sale: "secondary" };
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -146,15 +193,47 @@ describe("NAME registration search", () => {
     );
     type("Nacho");
     expect(await screen.findByRole("link", { name: "Make offer" })).toHaveAttribute("href", "/shop/names?section=resale&search=Nacho");
-    expect(screen.getByRole("button", { name: "Claim name" })).toBeDisabled();
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
     expect(screen.queryByText(/Credits/)).toBeNull();
+  });
+
+  it("shows a NAME it couldn't check as an error with TRY AGAIN in place of the counter, and checks it again", async () => {
+    let down = true;
+    const offerSource = vi.fn(async (label: string): Promise<PurchaseOffer> => {
+      throw down ? new Error("down") : new NameAlreadyRegisteredError(label);
+    });
+    render(
+      <ShopHarness session="web2" path="/shop/names" route="/shop/names">
+        <NamesHub offerSource={offerSource} loadBanned={async () => []} debounceMs={0} />
+      </ShopHarness>,
+    );
+    type("Nacho");
+    expect(await screen.findByText("We couldn’t check that NAME right now.")).toBeInTheDocument();
+    expect(screen.queryByText("5/15")).toBeNull();
+    // TRY AGAIN sits between the field and CLAIM NAME, which can't be reached while it shows.
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
+    down = false;
+    const calls = offerSource.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("This NAME is taken. Choose another NAME.")).toBeInTheDocument();
+    expect(offerSource.mock.calls.length).toBeGreaterThan(calls);
+  });
+
+  it("shows a banned NAME as an error with no action", async () => {
+    setup({ session: "web2" });
+    type("banned");
+    expect(await screen.findByText("This NAME is not available.")).toBeInTheDocument();
+    expect(screen.queryByText("6/15")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Make offer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("sends a signed-out visitor to sign in", async () => {
     const onSignIn = vi.fn();
     setup({ session: "signedOut", host: { onSignIn } });
     type("Nacho");
-    fireEvent.click(await screen.findByRole("button", { name: "Claim name for 500 Credits" }));
+    await screen.findByText("Nacho is available!");
+    fireEvent.click(screen.getByRole("button", { name: "Claim name for 500 Credits" }));
     expect(onSignIn).toHaveBeenCalled();
   });
 
@@ -506,11 +585,29 @@ describe("NAMEs being resold", () => {
     );
     const card = await screen.findByRole("link", { name: "Nacho.dcl.eth, 250 MANA" });
     expect(card).toHaveAttribute("href", `/shop/token/${NET.nameRegistrar}/1`);
-    expect(screen.getByText("Decentraland Name · Ethereum")).toBeVisible();
+    expect(within(card.closest("article")!).getByText("Decentraland Name")).toBeVisible();
+    expect(within(card.closest("article")!).getByText("250")).toBeVisible();
     const q = new URL(client.requests[0]!.url).searchParams;
     expect([q.get("category"), q.get("isOnSale")]).toEqual(["ens", "true"]);
-    expect(screen.getByText(/This is a resale: the seller is paid in MANA\./)).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/credit/i);
+  });
+
+  it("lists every NAME, on sale or not, once On Sale is switched off, and links the other categories", async () => {
+    const client = stubClient({ "GET /shop-api/v1/nfts": { body: { data: [nameResult("Nacho", { price: (250n * MANA).toString() })], total: 1 } } });
+    render(
+      <ShopHarness session="web3" path="/shop/names?section=resale" route="/shop/names">
+        <NamesHub client={client} />
+      </ShopHarness>,
+    );
+    await screen.findByRole("link", { name: "Nacho.dcl.eth, 250 MANA" });
+    const filters = screen.getByTestId("names-filters");
+    expect(within(filters).getByRole("link", { name: "Wearables" })).toHaveAttribute("href", "/shop/items?category=wearable");
+    expect(within(filters).getByRole("link", { name: "Lands" })).toHaveAttribute("href", "/shop/lands");
+    const onSale = within(filters).getByRole("switch", { name: "Only NAMEs on sale" });
+    expect(onSale).toBeChecked();
+    fireEvent.click(onSale);
+    await waitFor(() => expect(client.requests).toHaveLength(2));
+    expect(new URL(client.requests[1]!.url).searchParams.get("isOnSale")).toBeNull();
   });
 
   it("says the index is catching up instead of an empty market", async () => {
@@ -521,6 +618,50 @@ describe("NAMEs being resold", () => {
       </ShopHarness>,
     );
     expect(await screen.findByText(/nft-indexer is catching up.*not an empty market/)).toBeInTheDocument();
+  });
+
+  describe("the NAME search, from an applied search in the URL", () => {
+    const Search = () => <output data-testid="url">{useLocation().search}</output>;
+    const browse = async () => {
+      const client = stubClient({ "GET /shop-api/v1/nfts": { body: { data: [nameResult("Nacho", { price: (5n * MANA).toString() })], total: 1 } } });
+      render(
+        <ShopHarness session="web3" path="/shop/names?section=resale&search=nacho&page=2" route="/shop/names">
+          <NamesHub client={client} />
+          <Search />
+        </ShopHarness>,
+      );
+      await screen.findByRole("link", { name: "Nacho.dcl.eth, 5 MANA" });
+      const url = () => new URLSearchParams(screen.getByTestId("url").textContent ?? "");
+      const field = screen.getByRole("textbox", { name: "Search NAMEs" });
+      return { client, url, field };
+    };
+
+    it("draws the search at Figma's lg on a desktop and md/mobile on a phone", async () => {
+      const { field } = await browse();
+      const box = field.closest("label")!.parentElement!;
+      expect([box.getAttribute("data-size"), box.getAttribute("data-viewport")]).toEqual(["lg", "responsive"]);
+    });
+
+    it("keeps the applied search and its page when Escape is pressed in an edited box", async () => {
+      const user = userEvent.setup();
+      const { client, url, field } = await browse();
+      const sent = client.requests.length;
+      await user.clear(field);
+      await user.type(field, "mojo{Escape}");
+      expect([url().get("search"), url().get("page")]).toEqual(["nacho", "2"]);
+      expect(client.requests).toHaveLength(sent);
+    });
+
+    it("applies the edited box on Enter, and drops the search from the URL on Clear", async () => {
+      const user = userEvent.setup();
+      const { url, field } = await browse();
+      await user.clear(field);
+      await user.type(field, " mojo {Enter}");
+      await waitFor(() => expect(url().get("search")).toBe("mojo"));
+      await user.click(screen.getByRole("button", { name: "Clear search" }));
+      await waitFor(() => expect(url().get("search")).toBeNull());
+      expect(field).toHaveValue("");
+    });
   });
 
   describe("the MANA price range", () => {
