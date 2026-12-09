@@ -55,6 +55,8 @@ jobs:
       # truthy `'1'` has to be the selected branch.
       BEVY_SEGMENT_WRITE_KEY: ${{ vars.BEVY_SEGMENT_WRITE_KEY }}
       BEVY_ANALYTICS_DEV: ${{ (github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/')) && '1' || '' }}
+      # The Sentry project the build reports errors to (crates/analytics, `error_reports`); unset, the build reports none.
+      BEVY_SENTRY_DSN: ${{ vars.BEVY_SENTRY_DSN }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Clone repo

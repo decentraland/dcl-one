@@ -63,6 +63,32 @@ and boot.js's crash watchdog calls `engine_crash_event` on the page thread, whic
 wasm memory, to build the request and post it with `keepalive`. Nothing before the terms are
 accepted. Natively the next run reports the previous one's log (`crash_report.rs`).
 
+## Error reports (Sentry)
+
+The desktop build also reports its panics to Sentry (`src/error_reports`), beside Segment, which
+keeps the `Explorer Error` crash event above unchanged; the web build reports none. The DSN is the
+build-time value `BEVY_SENTRY_DSN` (the desktop workflow takes it from the repository variable of
+that name). A build without it never starts the client, keeps no breadcrumbs and sends nothing.
+
+- Only a panic is an event, with its backtrace. No log line is an event: the engine's error-level
+  logging is not yet a reliable signal. Every `error!`, `warn!` and `info!` line is a breadcrumb
+  (but the one a panic logs, which is the event itself), the last 100 kept in memory and sent only
+  attached to a panic. With no panic nothing is sent but the session updates below. `release` is
+  the Explorer's version string and `environment` is `prod` or `dev` as in the Segment events.
+- Nothing leaves before the terms are accepted (`terms_accepted()`, read at launch and on every
+  change): a panic before then is dropped, and the transport refuses every envelope, session
+  updates included. A first run that crashes before the terms is therefore reported only through
+  Segment, on the next run. Breadcrumbs stay in memory meanwhile and go out with the first panic
+  after the terms.
+- Tags: `category` (`panic`), `session_id` (the Segment session), `wallet`, `current_scene.base_parcel`, `current_scene.name`,
+  `current_scene.sdk_version` (the scene the player stands in), `base_catalyst_url`,
+  `base_content_url` and `base_lambda_url`. The machine's host name is removed.
+- Credentials are scrubbed from breadcrumbs and panic messages as in the session log.
+- A session starts with the client and ends, with a flush of at most 2 s, when the app exits. A panic
+  marks it crashed.
+- Not covered: a crash outside Rust code (a driver or C library) sends no Sentry event, and the
+  scene host's own process reports none; Segment still reports the first through the crash marker.
+
 The engine reads the session's rollout flags (`common::feature_flags`: Unleash's `explorer.json`
 under the `--ff` / `?ff=` overrides) and reports them once the read settles as `Feature Flags
 Resolved`: `feature_flags`, the flags that are on as an `ff` value that runs a session with the same

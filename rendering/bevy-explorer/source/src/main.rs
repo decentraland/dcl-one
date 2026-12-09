@@ -221,7 +221,8 @@ fn main() {
                 .with_writer(non_blocking)
                 .with_ansi(false)
                 .and_then(PerfLogLayer::new(&BENCHMARK_LOG))
-                .and_then(LogRingLayer::new());
+                .and_then(LogRingLayer::new())
+                .and_then(analytics::error_reports::layer());
             #[cfg(feature = "performance-profiler")]
             let layer =
                 layer.and_then(webgpu_build::perf::profiled_scopes::profiled_scopes_layer());
@@ -246,6 +247,8 @@ fn main() {
     // args first, so --help and a bad flag answer without spawning the scene runtime
     let exit_code = match decentraland_app_config() {
         Ok(decentraland_app_config) => {
+            // after the panic hook above, which the reporter wraps
+            let error_reports = start_error_reports(&decentraland_app_config);
             // start the scene host, running scenes in V8 where asked to
             dcl_deno_ipc::SCENES_IN_V8.store(
                 decentraland_app_config.arguments.v8,
@@ -254,6 +257,9 @@ fn main() {
             init_runtime().unwrap();
             // the autopilot ends its run with a code, success or failure
             let exit = decentraland_app.build(decentraland_app_config).run();
+            if let Some(error_reports) = error_reports {
+                error_reports.finish();
+            }
             // the app is gone, so its av threads are leaving: let them, rather than have
             // process teardown kill one inside ffmpeg
             #[cfg(feature = "ffmpeg")]
@@ -276,6 +282,27 @@ fn main() {
     if exit_code != 0 {
         std::process::exit(exit_code);
     }
+}
+
+/// Error reports to Sentry, when the build has a DSN; `finish` ends the session and sends what is
+/// queued.
+fn start_error_reports(config: &DecentralandAppConfig) -> Option<analytics::error_reports::Guard> {
+    use common::base_domain::{service, Service};
+    let catalyst_url = service(Service::Catalyst);
+    analytics::error_reports::init(analytics::error_reports::Settings {
+        release: webgpu_build::version(),
+        environment: analytics::segment_system::environment(),
+        session_id: config
+            .arguments
+            .client
+            .session_id
+            .clone()
+            .unwrap_or_default(),
+        consent: config.app_config.terms_accepted(),
+        content_url: format!("{catalyst_url}/content"),
+        lambda_url: format!("{catalyst_url}/lambdas"),
+        catalyst_url,
+    })
 }
 
 fn decentraland_app_config() -> Result<DecentralandAppConfig, UserError> {
