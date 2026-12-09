@@ -353,6 +353,7 @@ mod tests {
         ("explore/src/api/world_manifest.rs", "mirror"),
         ("explore/src/api/world_manifest/native.rs", "derived"),
         ("explore/src/events/posters.rs", "data"),
+        ("shop/src/campaigns/images.rs", "data"),
         ("shop/src/outfits/store.rs", "data"),
         ("social/src/communities/fed_content.rs", "social"),
         ("social/src/communities/thumbnail.rs", "social"),

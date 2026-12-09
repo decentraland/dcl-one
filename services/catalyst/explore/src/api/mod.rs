@@ -864,7 +864,7 @@ pub fn service_routers(state: Shared) -> Vec<(&'static str, Router)> {
             realm_provider::routes().with_state(state.clone()),
         ),
         ("auth-api", auth_api::routes().with_state(state.clone())),
-        ("onboarding", onboarding::routes().with_state(state.clone())),
+        ("onboarding", onboarding::routes(state.clone())),
         (REGISTRY_PREFIX, registry::routes(state.clone())),
         ("dcl-lists", lists::routes().with_state(state.clone())),
         ("config", denylist::routes().with_state(state.clone())),

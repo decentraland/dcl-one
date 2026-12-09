@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { hydrateRoot } from 'react-dom/client'
@@ -432,6 +432,28 @@ describe('when the layout is titled (the web modal with its title bar)', () => {
       <Modal title="Leave?" subtitle={<span>Not here</span>} onClose={() => undefined} />
     )
     expect(screen.queryByText('Not here')).toBeNull()
+  })
+
+  it('draws no subtitle line for a subtitle React renders as nothing, and keeps 0', () => {
+    const titled = (subtitle: ReactNode) => (
+      <Modal layout="titled" title="Buy NAME" subtitle={subtitle} onClose={() => undefined} />
+    )
+    const view = render(titled(false))
+    const heading = screen.getByRole('heading', { name: 'Buy NAME' })
+    const bar = screen.getByRole('button', { name: 'Close' }).parentElement
+    // With nothing to show, the heading sits in the bar itself, as without the prop.
+    expect(heading.parentElement).toBe(bar)
+    for (const nothing of [true, '']) {
+      view.rerender(titled(nothing))
+      expect(screen.getByRole('heading', { name: 'Buy NAME' }).parentElement).toBe(
+        screen.getByRole('button', { name: 'Close' }).parentElement
+      )
+    }
+    view.rerender(titled(0))
+    expect(screen.getByText('0')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Buy NAME' }).parentElement).not.toBe(
+      screen.getByRole('button', { name: 'Close' }).parentElement
+    )
   })
 
   it('keeps the bar without a close button when the caller hides it', () => {
