@@ -49,13 +49,20 @@ describe("the campaign reads", () => {
     await expect(readCampaignRail(campaign, client({}).opts)).rejects.toThrow();
   });
 
-  it("reads only the single items a rail can show", async () => {
-    const items = Array.from({ length: CAMPAIGN_RAIL_SIZE + 5 }, (_, i) => ({ network: "matic", contractAddress: C, itemId: String(i) }));
+  it("reads only the single items a rail can show, with room for ones the catalogue no longer returns", async () => {
+    const items = Array.from({ length: CAMPAIGN_RAIL_SIZE * 3 }, (_, i) => ({ network: "matic", contractAddress: C, itemId: String(i) }));
     const { asked, opts } = client({ "/v3/catalog/items": { data: items.map((i) => row(C, i.itemId)) } });
     const rail = await readCampaignRail({ items, collections: [] }, opts);
     expect(rail).toHaveLength(CAMPAIGN_RAIL_SIZE);
     const ids = asked.filter((u) => u.startsWith("/shop-api/v3/catalog/items")).flatMap((u) => new URL(u, "http://node.test").searchParams.getAll("id"));
-    expect(ids).toEqual(items.slice(0, CAMPAIGN_RAIL_SIZE).map((i) => `${C}-${i.itemId}`));
+    expect(ids).toEqual(items.slice(0, CAMPAIGN_RAIL_SIZE * 2).map((i) => `${C}-${i.itemId}`));
+  });
+
+  it("fills a curated item the catalogue no longer returns with a later curated one", async () => {
+    const items = Array.from({ length: CAMPAIGN_RAIL_SIZE + 1 }, (_, i) => ({ network: "matic", contractAddress: C, itemId: String(i) }));
+    const { opts } = client({ "/v3/catalog/items": { data: items.slice(1).map((i) => row(C, i.itemId)) } });
+    const rail = await readCampaignRail({ items, collections: [] }, opts);
+    expect(rail.map((i) => i.id)).toEqual(items.slice(1).map((i) => `${C}-${i.itemId}`));
   });
 
   it("reads nothing for a campaign that selects nothing", async () => {

@@ -34,7 +34,8 @@ export async function readCampaignItems(campaign: Pick<Campaign, "items">, opts:
 export async function readCampaignRail(campaign: Pick<Campaign, "items" | "collections">, opts: Opts): Promise<CatalogItem[]> {
   const contracts = campaignContracts(campaign);
   const [single, newest] = await Promise.allSettled([
-    readCampaignItems(campaign, opts, CAMPAIGN_RAIL_SIZE),
+    // Twice the rail: a curated item the catalogue no longer returns gives its place to a later curated one.
+    readCampaignItems(campaign, opts, CAMPAIGN_RAIL_SIZE * 2),
     contracts.length
       ? fetchShopItems({ first: CAMPAIGN_RAIL_SIZE, sortBy: "newest", listingType: "primary", contractAddresses: contracts }, opts).then((page) => page.items)
       : Promise.resolve([] as CatalogItem[]),

@@ -410,9 +410,11 @@ describe('in-world shop campaign', () => {
     serve({ campaign: CAMPAIGN, byIds: [catalogueRow()], listings: [[listingRow()]], trending: [] })
     renderShop()
     await openScope()
+    // Top-level on both events, as Shop Searched carries it.
     const applied = (): Record<string, unknown>[] =>
-      track.mock.calls.filter(([name]) => name === 'Shop Applied Filter').map(([, props]) => (props as { filters: Record<string, unknown> }).filters)
-    await waitFor(() => expect(applied().at(-1)).toEqual(expect.objectContaining({ campaign: 'jollydays-2026', status: 'on_sale' })))
+      track.mock.calls.filter(([name]) => name === 'Shop Applied Filter').map(([, props]) => props as Record<string, unknown>)
+    await waitFor(() => expect(applied().at(-1)).toEqual(expect.objectContaining({ campaign: 'jollydays-2026', filters: expect.objectContaining({ status: 'on_sale' }) })))
+    expect(applied().at(-1)?.filters).not.toHaveProperty('campaign')
 
     fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
     await waitFor(() => expect(track).toHaveBeenCalledWith('Shop Searched', expect.objectContaining({ campaign: 'jollydays-2026' })))

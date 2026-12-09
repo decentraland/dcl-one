@@ -231,7 +231,7 @@
 .shop-chrome *::after { box-sizing: border-box; }
 
 .shop-chrome {
-  /* The holiday lights' depth under the bar, glow included: HolidayLights' HOLIDAY_LIGHTS_HEIGHT_PX, kept equal. */
+  /* The holiday lights' depth under the bar, glow included: HolidayLights' HOLIDAY_LIGHTS_HEIGHT_PX (ShopChrome.test keeps them equal). */
   --shop-holiday-band: 44px;
   color: var(--shop-soft-white);
   font-family: var(--shop-sans);

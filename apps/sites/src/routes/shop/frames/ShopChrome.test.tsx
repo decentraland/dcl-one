@@ -29,6 +29,7 @@ import { campaignFixture, catalogClient, catalogTransport, ShopHarness, type Ses
 import ChromeNavBridge from "@/features/components/chrome/ChromeNavBridge";
 import ShopChrome, { navSetFor, sectionFor, shopTabs } from "./ShopChrome";
 import ShopCreditsChip from "./ShopCreditsChip";
+import shopThemeCss from "./shoptheme.css?raw";
 import { formatCreditsBalance } from "@shop/credits/balance-query";
 
 beforeEach(resetIapModeCache);
@@ -297,6 +298,9 @@ describe("the holiday campaign's decorations", () => {
     const lights = await screen.findByTestId("holiday-lights");
     expect(within(screen.getByTestId("subnav")).getByTestId("holiday-lights")).toBe(lights);
     expect(lights).toHaveAttribute("aria-hidden", "true");
+    // The band the pages clear under the bar is the lights' own height.
+    const band = /--shop-holiday-band:\s*([^;]+);/.exec(shopThemeCss)?.[1].trim();
+    expect(band).toBe(lights.style.getPropertyValue("--holiday-lights-h"));
     expect(screen.getByTestId("snowfall-back")).toHaveAttribute("aria-hidden", "true");
     expect(screen.getByTestId("snowfall-front")).toBeInTheDocument();
   });

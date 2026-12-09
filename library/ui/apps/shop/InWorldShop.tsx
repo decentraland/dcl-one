@@ -185,8 +185,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const campaign = campaignRead.data ?? null
   const campaignId = campaign?.id ?? null
   const campaignScope = campaign != null ? [...campaignContracts(campaign)].sort() : []
-  // A scope belongs to the campaign that set it: once the Shop reads another campaign, or none (reopened after it ended),
-  // the catalogue leaves it. Kept until the campaign is read, so a reopened Shop does not drop it before it knows.
+  // A scope is the running campaign's collections as they were when it was opened: once the Shop reads others (another
+  // campaign, an operator's edit, or none after it ended) the catalogue leaves it. Kept until the campaign is read, so a
+  // reopened Shop does not drop it before it knows.
   if (campaignRead.data !== undefined && filters.contracts.length > 0 && filters.contracts.join() !== campaignScope.join()) {
     setFilters((f) => ({ ...f, contracts: [] }))
     setPage(0)
@@ -358,17 +359,16 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       status: statusOf(filters),
       smart: filters.smart,
       deals: filters.deals,
-      sort: filters.sort,
-      ...scope
+      sort: filters.sort
     }
-    const criteria = JSON.stringify(fields)
+    const criteria = JSON.stringify({ ...fields, ...scope })
     const previous = reportedFilters.current
     reportedFilters.current = { kind: filters.kind, criteria }
     const changed = filters.category !== 'all' || fields.rarities.length > 0 || fields.min_price_credits != null ||
       fields.max_price_credits != null || filters.status != null || fields.smart || fields.deals || fields.sort !== 'newest' ||
       'campaign' in scope
     if (previous?.criteria !== criteria && (changed || previous?.kind === filters.kind)) {
-      trackShop('Shop Applied Filter', { filters: fields, result_count: grid.data.total })
+      trackShop('Shop Applied Filter', { filters: fields, result_count: grid.data.total, ...scope })
     }
   }, [shop.open, section, page, flagsKnown, grid.isPlaceholderData, grid.data, filters, campaignId])
   // RESALE NAME is the Marketplace's: without it the section stays on UNIQUE NAME and the resale feed is never read.

@@ -277,7 +277,7 @@ const CAMPAIGN_PAGES: ReadonlySet<ShopPageId> = new Set<ShopPageId>(["overview",
 /**
  * The active campaign under the page's key, and on the overview its rail, on the event page its single items. The rail
  * or the items wait on the campaign, so both reads share one SSR budget: past it the document goes without them, and the
- * browser reads them.
+ * browser reads them. `none`: the read answered that no campaign is running (never set by a failed read).
  */
 async function campaignQueries(
   ctx: ReadCtx,
@@ -285,14 +285,14 @@ async function campaignQueries(
   page: ShopPageId,
   read: Promise<{ ok: true; value: { value: Campaign | null; at: number } } | { ok: false; error: unknown }>,
   budget: AbortSignal,
-): Promise<PrimedQuery[]> {
+): Promise<{ queries: PrimedQuery[]; none: boolean }> {
   const answer = await read;
   // A failed read paints the Shop's own hero and no tab, as an answer already stale so the browser asks again once it
   // hydrates. Not on the event page, which that "none" would send away: it waits for the browser's read instead.
-  if (!answer.ok) return page === "event" ? [] : [[CAMPAIGN_KEYS.active, null, 0]];
+  if (!answer.ok) return { queries: page === "event" ? [] : [[CAMPAIGN_KEYS.active, null, 0]], none: false };
   const { value: campaign, at } = answer.value;
   const queries: PrimedQuery[] = [[CAMPAIGN_KEYS.active, campaign, at]];
-  if (!campaign) return queries;
+  if (!campaign) return { queries, none: true };
   const opts = (signal: AbortSignal) => ({ client, creatorSales: () => ctx.creatorSales, signal });
   const key = `${campaign.id}|${campaign.updatedAt}`;
   if (page === "overview") {
@@ -302,7 +302,7 @@ async function campaignQueries(
     const items = await settleWithin(publicRead(ctx, `shop-campaign-items|${key}`, (signal) => readCampaignItems(campaign, opts(signal))), budget);
     if (items.ok) queries.push([CAMPAIGN_KEYS.items(campaign), items.value.value, items.value.at]);
   }
-  return queries;
+  return { queries, none: false };
 }
 
 /** Statuses whose response has no body (a Response built with one throws). */
@@ -353,7 +353,7 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
   // private and Marketplace pages keep their reads as they are; their tab arrives with the page's own read.
   // Started beside the page's own reads, so the document waits for the slower of the two rather than for both in turn;
   // the campaign and its rail or items, read one after the other, keep to one read's budget between them.
-  const campaignReads: Promise<PrimedQuery[]> = CAMPAIGN_PAGES.has(page)
+  const campaignReads: Promise<{ queries: PrimedQuery[]; none: boolean }> = CAMPAIGN_PAGES.has(page)
     ? campaignQueries(
         ctx,
         client,
@@ -361,7 +361,7 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
         settle(publicRead(ctx, "shop-campaign", (signal) => readActiveCampaign({ client, creatorSales: () => ctx.creatorSales, signal }))),
         deadline(request),
       )
-    : Promise.resolve([]);
+    : Promise.resolve({ queries: [], none: false });
   let collected: Collected;
   switch (page) {
     case "itemDetail":
@@ -388,10 +388,10 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
   const featureFlags = answer.flags;
   const featureFlagVariants = Object.keys(answer.variants).length > 0 ? answer.variants : undefined;
   // The campaign page without a campaign running goes to the collectibles from the server, as the page would once
-  // hydrated. Only on an answer: a failed read primes nothing there, and the browser reads it again.
-  const noCampaign = page === "event" && campaign.some(([key, value]) => key[0] === CAMPAIGN_KEYS.active[0] && value === null);
+  // hydrated. Only on an answer that none runs: after a failed read the browser reads it again.
+  const noCampaign = page === "event" && campaign.none;
   return {
-    data: { page, seo: collected.seo, queries: [...collected.queries, ...campaign], featureFlags, ...(featureFlagVariants ? { featureFlagVariants } : {}) },
+    data: { page, seo: collected.seo, queries: [...collected.queries, ...campaign.queries], featureFlags, ...(featureFlagVariants ? { featureFlagVariants } : {}) },
     status: collected.status,
     ...(noCampaign ? { redirect: `${SHOP_BASE}/items` } : {}),
   };
