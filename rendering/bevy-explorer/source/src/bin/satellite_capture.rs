@@ -349,6 +349,7 @@ fn add_capture_systems(app: &mut App) {
         Last,
         (
             check_deadline_and_assets,
+            track_avatar_failures,
             check_scene_avatars,
             hide_viewer_attachments.run_if(|capture: Res<Capture>| capture.target.is_some()),
             drive_capture.run_if(visuals::capture_landscape_ready),
@@ -474,15 +475,35 @@ fn hide_viewer_attachments(
     }
 }
 
-// Selection can wait on collectible URNs before a render child even exists.
+#[derive(Component)]
+struct CaptureAvatarFailed;
+
+#[derive(Component)]
+struct CaptureFailureReported;
+
 // Terminal body failures emit a report instead of creating a processed child.
+fn track_avatar_failures(
+    mut commands: Commands,
+    mut reports: EventReader<avatar::AvatarLoadReport>,
+) {
+    for report in reports.read() {
+        let Ok(mut owner) = commands.get_entity(report.owner) else {
+            continue;
+        };
+        if matches!(report.stage, AvatarLoadStage::Failed { .. }) {
+            owner.try_insert(CaptureAvatarFailed);
+        } else {
+            owner.try_remove::<CaptureAvatarFailed>();
+        }
+    }
+}
+
+// Selection can wait on collectible URNs before a render child even exists.
 fn check_scene_avatars(
     mut capture: ResMut<Capture>,
-    mut reports: EventReader<avatar::AvatarLoadReport>,
-    mut failed: Local<Unique<Entity>>,
     shapes: Query<
         (
-            Entity,
+            Has<CaptureAvatarFailed>,
             &scene_runner::SceneEntity,
             Option<&Children>,
             Has<avatar::RetryRenderAvatar>,
@@ -498,19 +519,12 @@ fn check_scene_avatars(
         With<avatar::AvatarDefinition>,
     >,
 ) {
-    for report in reports.read() {
-        if matches!(report.stage, AvatarLoadStage::Failed { .. }) {
-            failed.insert(report.owner);
-        } else {
-            failed.remove(&report.owner);
-        }
-    }
     capture.avatars_ready = true;
-    for (owner, scene, children, retrying, errors) in &shapes {
+    for (failed, scene, children, retrying, errors) in &shapes {
         if matches!(scene.id, SceneEntityId::PLAYER | SceneEntityId::CAMERA) {
             continue;
         }
-        if failed.contains(&owner) {
+        if failed {
             capture.degraded = true;
             continue;
         }
@@ -540,6 +554,8 @@ fn drive_capture(
     mut images: ResMut<Assets<Image>>,
     realm: Res<CurrentRealm>,
     roots: Query<(
+        Entity,
+        Has<CaptureFailureReported>,
         &SceneHash,
         Option<&SceneLoading>,
         Option<&RendererSceneContext>,
@@ -551,7 +567,6 @@ fn drive_capture(
     assets: Res<AssetServer>,
     materials: Res<Assets<scene_material::SceneMaterial>>,
     mut exit: EventWriter<AppExit>,
-    mut reported: Local<Unique<String>>,
     mut clock: ResMut<Time<Virtual>>,
 ) {
     if capture.index == job.tiles.len() {
@@ -572,7 +587,7 @@ fn drive_capture(
     }
     let mut ready = realm.connected;
     let mut root_count = 0;
-    for (id, loading, context) in &roots {
+    for (root, reported, id, loading, context) in &roots {
         root_count += 1;
         if context.is_some_and(|c| *c.hash != id.0) {
             eprintln!("satellite_capture: scene {} identity mismatch", id.0);
@@ -581,7 +596,8 @@ fn drive_capture(
         }
         if matches!(loading, Some(SceneLoading::Failed)) || context.is_some_and(|c| c.broken()) {
             capture.degraded = true;
-            if reported.insert(id.0.clone()) {
+            if !reported {
+                commands.entity(root).try_insert(CaptureFailureReported);
                 eprintln!(
                     "satellite_capture: scene {} failed, keeping available geometry",
                     id.0
@@ -823,6 +839,23 @@ mod tests {
         app.update();
         let capture = app.world().resource::<Capture>();
         assert!(capture.avatars_ready && capture.degraded);
+        assert!(app.world().entity(owner).contains::<CaptureAvatarFailed>());
+        app.world_mut().send_event(avatar::AvatarLoadReport::now(
+            owner,
+            AvatarLoadStage::Resolving,
+        ));
+        app.update();
+        assert!(!app.world().entity(owner).contains::<CaptureAvatarFailed>());
+        assert!(!app.world().resource::<Capture>().avatars_ready);
+        app.world_mut().despawn(owner);
+        app.world_mut().send_event(avatar::AvatarLoadReport::now(
+            owner,
+            AvatarLoadStage::Failed {
+                body_shape: "late".into(),
+            },
+        ));
+        app.update();
+        assert!(app.world().resource::<Capture>().avatars_ready);
     }
 
     #[test]
