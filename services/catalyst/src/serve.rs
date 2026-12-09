@@ -1342,7 +1342,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         comms_stage.gatekeeper.clone(),
         eip1654,
         &explore,
-        explorer_api.onboarding.clone(),
         analytics,
         referral,
     )?;
