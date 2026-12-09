@@ -17209,7 +17209,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "sha256": "871fb3ae9215979a216d8e2e28efbc6bedb7687f25d8c9e1f551eeb6725b2ad7"
+      "sha256": "dd4da9b4029847053c429fd04c2a00d8d51ada38be62ec322b5f4fdcd7d24df1"
     },
     {
       "path": "library/ui/apps/hud/features/settings/askBeforeLeaving.ts",
