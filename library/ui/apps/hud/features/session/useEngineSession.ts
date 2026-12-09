@@ -5625,8 +5625,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => {
     if (inShell) postToShell({ type: 'bevy-shell:session', live: sessionLive })
   }, [sessionLive])
-  // It asks too while a bound Ctrl or Cmd is held, when Ctrl+W would close the tab: the shell hears the
-  // bound keys and the hold from here, and locks the bound keys in fullscreen (browserKeyGuard.tsx).
+  // It asks too while a bound Ctrl, or Cmd on macOS, is held, when Ctrl+W (Cmd+W) would close the tab:
+  // the shell hears the bound keys and the hold from here, and locks the bound keys in fullscreen
+  // (browserKeyGuard.tsx).
   useEffect(() => (inShell ? startBrowserKeyGuard() : undefined), [])
   // The debug panel holds no input, so the engine cannot see it: while it is open, a Cancel in
   // fullscreen closes it (the Cancel dispatch below) rather than leaving fullscreen.

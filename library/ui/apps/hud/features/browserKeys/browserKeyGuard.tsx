@@ -1,14 +1,17 @@
 // The chords the browser keeps from the page while the player holds a bound modifier: Ctrl+W
 // closes the tab when the walk key (left Ctrl) is down with forward (W). Inside the web shell this
-// page tells the shell which keys are bound and when a bound Ctrl or Cmd is held, so the shell asks
-// before the page goes then (apps/bevy-explorer/src/play/shell/keyGuard.ts) and locks the bound keys
-// in fullscreen. After a kept chord the HUD says what happened, once the player is back on the page.
+// page tells the shell which keys are bound and when a bound modifier that the browser's shortcuts
+// take is held (Ctrl, or Cmd on macOS, where Ctrl+W closes nothing), so the shell asks before the
+// page goes then (apps/bevy-explorer/src/play/shell/keyGuard.ts) and locks the bound keys in
+// fullscreen. After a kept chord the HUD says what happened, once the player is back on the page.
 //
 // A kept chord never reaches the page: Chrome takes the ones it reserves (Chromium
 // chrome/browser/ui/accelerator_table.cc, kReservedCommandIds: close tab or window, new tab or
 // window, next and previous tab) before the page sees the keydown. So the notice follows what the
 // chord did instead. Ctrl+W, Ctrl+Shift+W and Ctrl+F4 go to leave the page: the shell asks first and
-// says so as it asks (bevy-shell:browser-chord), and the notice shows if the player stays. Ctrl+T,
+// says so as it asks (bevy-shell:browser-chord), and the notice shows if the player stays. The shell
+// asks however the page goes with the modifier held (a reload or a mouse close too) and cannot tell
+// how, so that notice names Ctrl+W as one of the modifier's shortcuts, not as the one pressed. Ctrl+T,
 // Ctrl+N and Ctrl+Tab take the player to another tab or window: the page is hidden or loses the focus
 // with the bound modifier held. The shell's word can come after the page has the focus back, so the
 // notice for another tab or window waits one task and gives way to it. In fullscreen Chrome keeps only
@@ -25,6 +28,7 @@ import {
   bindingsForAction,
   getBindingsSnapshot,
   isKeyWire,
+  isMac,
   labelForInput,
   onBindingsChange,
   type BindingsSnapshot
@@ -33,6 +37,7 @@ import { onShellMessage, postToShell } from '@explorer-core/lib/shell'
 
 /** The engine names the OS key Super; a KeyboardEvent's `code` says Meta. */
 export const domCode = (wire: string): string => wire.replace(/^Super(Left|Right)$/, 'Meta$1')
+const wireCode = (code: string): string => code.replace(/^Meta(Left|Right)$/, 'Super$1')
 
 /** Every key bound to an action, as KeyboardEvent codes, sorted. */
 export function boundKeyCodes(snap: BindingsSnapshot): string[] {
@@ -43,30 +48,38 @@ export function boundKeyCodes(snap: BindingsSnapshot): string[] {
 
 const CTRL = new Set(['ControlLeft', 'ControlRight'])
 const META = new Set(['MetaLeft', 'MetaRight'])
-/** The modifiers whose hold arms the shell's question: Ctrl, and Cmd on a Mac. */
-const GUARD_MODIFIERS = new Set([...CTRL, ...META])
+/** The modifiers whose hold arms the shell's question: the one the browser's shortcuts take. */
+const guardModifiers = (): Set<string> => (isMac() ? META : CTRL)
 /** A modifier's key as `getModifierState` names it. */
 const modifierKey = (code: string): string => (CTRL.has(code) ? 'Control' : 'Meta')
 
 export interface BrowserChord {
   /** the bound modifier the player held */
   modifier: string
-  /** the chord went to leave the page (Ctrl+W) and the player stayed, rather than to another tab or window */
+  /** the page went to leave with the modifier held (Ctrl+W, or a reload or a mouse close: which, the page cannot
+   *  tell) and the player stayed, rather than to another tab or window */
   leave: boolean
 }
-
-const MODIFIER_LABELS: Record<string, string> = { ControlLeft: 'Ctrl', ControlRight: 'Ctrl', MetaLeft: 'Cmd', MetaRight: 'Cmd' }
 
 /** The notice after a kept chord: what the browser did, and how to walk without the chord. */
 export function showBrowserChordToast(chord: BrowserChord): void {
   const snap = getBindingsSnapshot()
-  const modifier = MODIFIER_LABELS[chord.modifier] ?? labelForInput(snap, chord.modifier)
+  const modifier = labelForInput(snap, wireCode(chord.modifier))
   const walks = bindingsForAction(snap, { Scene: 'IaWalk' }).map(domCode).includes(chord.modifier)
+  // on macOS F11 shows the desktop: Chrome goes fullscreen on Ctrl+Cmd+F there
+  const fullscreen = isMac() ? (
+    <>
+      <KeyCap label="Ctrl" />+<KeyCap label="Cmd" />+<KeyCap label="F" />
+    </>
+  ) : (
+    <KeyCap label="F11" />
+  )
   showToast(
     <span>
       {chord.leave ? (
         <>
-          The browser catches <KeyCap label={modifier} />+<KeyCap label="W" />.{' '}
+          The page asks before it goes while <KeyCap label={modifier} /> is held: the browser catches{' '}
+          <KeyCap label={modifier} />+<KeyCap label="W" /> and other <KeyCap label={modifier} /> shortcuts.{' '}
         </>
       ) : (
         <>
@@ -75,11 +88,11 @@ export function showBrowserChordToast(chord: BrowserChord): void {
       )}
       {walks ? (
         <>
-          Tap <KeyCap label={modifier} /> to toggle walk, or press <KeyCap label="F11" /> for fullscreen to hold it.
+          Tap <KeyCap label={modifier} /> to toggle walk, or press {fullscreen} for fullscreen to hold it.
         </>
       ) : (
         <>
-          Press <KeyCap label="F11" /> for fullscreen to use it.
+          Press {fullscreen} for fullscreen to use it.
         </>
       )}
     </span>,
@@ -99,12 +112,13 @@ export function startBrowserKeyGuard({
   listen = onShellMessage,
   toast = showBrowserChordToast
 }: BrowserKeyGuardOptions = {}): () => void {
+  const modifiers = guardModifiers()
   let codes = ''
   let bound = new Set<string>()
   const held = new Set<string>()
   let armed = false
   // the bound modifier last held: the shell's word can come after the question's blur let it go
-  let lastModifier = 'ControlLeft'
+  let lastModifier = [...modifiers][0]
   let waiting: BrowserChord | null = null
   // the bound modifier held when the shell asked, until the page sees it let go
   let asked: string | null = null
@@ -158,7 +172,7 @@ export function startBrowserKeyGuard({
 
   const onKey = (e: KeyboardEvent): void => {
     // the press first, so a new press that ends the question's hold leaves the modifier held
-    if (GUARD_MODIFIERS.has(e.code)) {
+    if (modifiers.has(e.code)) {
       if (e.type === 'keydown') held.add(e.code)
       else held.delete(e.code)
     }

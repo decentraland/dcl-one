@@ -22,8 +22,9 @@ function rig(lockResult: Promise<void> = Promise.resolve()) {
   const doc = new FakeDocument()
   const keyboard = { lock: vi.fn((_codes?: string[]) => lockResult), unlock: vi.fn() } satisfies KeyboardLock
   const post = vi.fn()
-  const guard = createShellKeyGuard({ post, doc: doc as unknown as Document, keyboard })
-  return { doc, keyboard, post, guard }
+  const win = new EventTarget()
+  const guard = createShellKeyGuard({ post, doc: doc as unknown as Document, win, keyboard })
+  return { doc, win, keyboard, post, guard }
 }
 
 afterEach(() => {
@@ -44,6 +45,29 @@ describe('the question before the page goes', () => {
     const { guard } = rig()
     guard.modifier('yes')
     expect(guard.armed()).toBe(false)
+  })
+
+  it('is not armed after a press on the shell’s own page with no modifier: a crashed frame never says the hold ended', () => {
+    const { guard, win } = rig()
+    guard.modifier(true)
+    win.dispatchEvent(new MouseEvent('pointerdown'))
+    expect(guard.armed()).toBe(false)
+  })
+
+  it('stays armed after a press on the shell’s own page with Ctrl or Cmd held', () => {
+    const { guard, win } = rig()
+    guard.modifier(true)
+    win.dispatchEvent(new MouseEvent('pointerdown', { ctrlKey: true }))
+    expect(guard.armed()).toBe(true)
+    win.dispatchEvent(new MouseEvent('pointerdown', { metaKey: true }))
+    expect(guard.armed()).toBe(true)
+  })
+
+  it('stays armed when the shell’s page gets the focus: it comes back after the question with the modifier still held', () => {
+    const { guard, win } = rig()
+    guard.modifier(true)
+    win.dispatchEvent(new Event('focus'))
+    expect(guard.armed()).toBe(true)
   })
 
   it('tells the app as it asks: if the tab closes, the app goes with it', () => {

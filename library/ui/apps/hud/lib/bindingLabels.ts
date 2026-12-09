@@ -79,6 +79,11 @@ const KEY_LABELS: Record<string, string> = {
   ArrowLeft: '←',
   ArrowRight: '→'
 }
+/** The engine's Super is Cmd on a Mac. */
+const MAC_KEY_LABELS: Record<string, string> = { SuperLeft: 'Cmd', SuperRight: 'R-Cmd' }
+
+/** The page runs on macOS, where the browser's shortcuts take Cmd, not Ctrl. */
+export const isMac = (): boolean => /^Mac/.test(navigator.platform)
 
 /** Human label for an InputIdentifier wire string ('KeyZ' | 'Mouse Left' | 'Gamepad South' |
  *  'MouseWheel Down' …), layout-aware for plain keys. */
@@ -93,6 +98,8 @@ export function labelForInput(snap: BindingsSnapshot, input: InputIdentifierWire
   // the code name (strip Key/Digit prefixes, split camelCase, shorten modifiers/arrows).
   const fromLayout = snap.layout?.get(input)
   if (fromLayout) return fromLayout.length === 1 ? fromLayout.toUpperCase() : fromLayout
+  const mac = MAC_KEY_LABELS[input]
+  if (mac && isMac()) return mac
   if (KEY_LABELS[input]) return KEY_LABELS[input]
   const numpad = input.match(/^Numpad(.+)$/)
   if (numpad) return `Num ${numpad[1]}`

@@ -853,43 +853,55 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   D-pad up and down and cycles it with the right stick pressed down. Here the D-pad is the scene's
   actions 1 and 3 and the right stick turns the camera, so the bumpers step the level, as they
   zoomed before, and the cycle is the V key only.
-- **A tap of the walk key toggles walking.** unity-explorer walks only while the key is held.
-  Here, on every platform, a tap of the walk key (left Ctrl, `IaWalk`; let go within 0.25 s, as a
+- **A tap of the walk key toggles walking.** unity-explorer walks only while the key is held. Here,
+  on every platform, a tap of the walk key (left Ctrl, `IaWalk`; let go within 0.25 s, as a
   right-button tap toggles the camera lock) turns walking on until the next tap, and a hold walks
-  while the key is down. The reason is the web: forward is W, and Ctrl+W closes the browser tab,
-  so a player who taps Ctrl and then holds W never forms the chord. Scenes see the result as the
-  key: the engine reports `IaWalk` down when walking starts and up when it stops, so a scene reads
-  it held while walking is toggled on. The toggle reads the key where scenes do: while a HUD
-  surface (a menu, photo mode) or a text field holds input, a tap toggles nothing and scenes hear
-  nothing of it; walking toggled on before stays on. Photo mode's camera slows only while the key
-  is held, so walking toggled on before photo mode does not keep the camera slow. Any short press
-  toggles, including one that starts a chord meant for something else (Ctrl+wheel, Ctrl+click,
-  Ctrl+Tab), and a press that starts in the world and ends under a HUD surface; nothing beyond the
-  avatar's pace shows the state.
+  while the key is down. The reason is the web: forward is W, and Ctrl+W closes the browser tab, so
+  a player who taps Ctrl and then holds W never forms the chord. Scenes see the result as the key
+  at their root: the engine reports `IaWalk` down to the scene roots when walking starts and up
+  when it stops, so a scene's root events show it held while walking is toggled on. An entity's
+  pointer events hear the key itself: its down and up go with the key, and a drag or drag lock that
+  the press starts ends when the key is let go, not at the next tap. Unbinding the key stops
+  walking toggled on. With two inputs bound, a hold lasts until the last is let go. The toggle
+  reads the key where scenes do: while a HUD surface (a menu, photo mode) or a text field holds
+  input, a tap toggles nothing and scenes hear nothing of it; walking toggled on before stays on.
+  Photo mode's camera slows only while the key is held, so walking toggled on before photo mode
+  does not keep the camera slow. Any short press toggles, including one that starts a chord meant
+  for something else (Ctrl+wheel, Ctrl+click, Ctrl+Tab), and a press that starts in the world and
+  ends under a HUD surface; nothing beyond the avatar's pace and `/movement_state` shows the state.
   Known limits of reporting the toggle as the key: the engine sends a scene's root input events
   only to the scenes around the player, so a scene the player enters while walking is toggled on
   does not see `IaWalk` held, and a scene left behind does not get its up. A scene that reads
-  `IA_WALK` as a button (its down events) sees a down only on every second tap.
-  The toggle alone does not remove the hazard: a tap of Ctrl to stop walking while W is held is
-  still Ctrl+W. So on the web, while a bound Ctrl or Cmd is held, the shell asks before the page
-  goes (the browser's own dialog, whose words a page cannot change). A chord the browser keeps
-  (close or open a tab or window, restore a tab, step through tabs) never reaches the page, so the
-  HUD tells the player what happened from what the chord did: the shell asked and the player stayed
-  (the shell tells the HUD as it asks), or the page was hidden or lost the focus with the bound
-  modifier held. It says so once the player is back on the page. The question takes the focus, so
-  after it the hold counts until the page sees the modifier let go or pressed anew (its keyup or
-  keydown, or a key or mouse event without it). The notice follows the hold, not the chord: a
-  mouse close, reload or Back while Ctrl is still held after Cancel gets the Ctrl+W hint, and a
-  focus loss with Ctrl held (another
-  window clicked, Ctrl+Shift+Esc) the Ctrl+T one. In fullscreen (F11) the browser keeps only its
-  fullscreen keys, so those chords already reach the engine. There the shell locks the bound keys
-  and Escape (`navigator.keyboard.lock`, Chromium only) so that Escape reaches it too: Escape no
-  longer leaves fullscreen by itself, a first Cancel frees a locked cursor, a second leaves
-  fullscreen, and holding Escape or pressing F11 always leaves it. Escape is locked whatever Cancel
-  is bound to, so with Cancel moved to another key, that key, F11 or a held Escape leaves
-  fullscreen. A Cancel that only ends a scene text field's focus or closes a HUD surface (the
-  debug panel too) does not leave fullscreen. A browser that refuses the list of bound keys gets
-  Escape alone locked.
+  `IA_WALK` at its root as a button (its down events) sees a down only on every second tap. The
+  SDK's `isPressed` takes the latest down or up from the scene's root and its entities together, so
+  in a scene with an entity that listens for the up of `IA_WALK` (or of any button), the up of a
+  tap reads the key let go while walking stays toggled on. The scene roots get the toggle's down
+  and up whatever entity took the key, so in such a scene a hold's down and up each come twice,
+  once at the root and once at the entity. The toggle alone does not remove the hazard: a tap of
+  Ctrl to stop walking while W is held is still Ctrl+W. So on the web, while a bound Ctrl is held
+  (a bound Cmd on macOS, where Cmd+W closes the tab and Ctrl+W closes nothing), the shell asks
+  before the page goes (the browser's own dialog, whose words a page cannot change). A chord the
+  browser keeps (close or open a tab or window, restore a tab, step through tabs) never reaches the
+  page, so the HUD tells the player what happened from what the chord did: the shell asked and the
+  player stayed (the shell tells the HUD as it asks), or the page was hidden or lost the focus with
+  the bound modifier held. It says so once the player is back on the page. The question takes the
+  focus, so after it the hold counts until the page sees the modifier let go or pressed anew (its
+  keyup or keydown, or a key or mouse event without it). The notice follows the hold, not the
+  chord. The shell asks however the page goes with the modifier held (Ctrl+W, a mouse close, a
+  reload, Back) and cannot tell which, so after its question the notice names Ctrl+W as one of the
+  modifier's shortcuts, not as the chord pressed; a focus loss with Ctrl held (another window
+  clicked, Ctrl+Shift+Esc) gets the Ctrl+T one. In fullscreen (F11, Ctrl+Cmd+F on macOS) the
+  browser keeps only its fullscreen keys, so those chords already reach the engine.
+- **In fullscreen on the web, a single Escape does not leave fullscreen.** The browser leaves
+  fullscreen on Escape before the page hears it. Here the shell locks the bound keys and Escape
+  while the page is fullscreen (`navigator.keyboard.lock`, Chromium only), for every player in
+  fullscreen whatever they bind, so that Escape reaches the engine as Cancel: a Cancel that frees a
+  locked cursor, ends a scene text field's focus or closes a HUD surface (the debug panel too) does
+  only that, and a Cancel with none of those to do leaves fullscreen. So from a locked cursor the
+  first Escape frees it and the second leaves. Holding Escape, or pressing the fullscreen key (F11,
+  Ctrl+Cmd+F on macOS), always leaves fullscreen. Escape is locked whatever Cancel is bound to, so
+  with Cancel moved to another key, that key, the fullscreen key or a held Escape leaves
+  fullscreen. A browser that refuses the list of bound keys gets Escape alone locked.
 - **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
   first-person camera then comes back with the aim it had when the player last left first person.
   Here the camera has one aim, so first person looks along the heading and pitch the drone had.

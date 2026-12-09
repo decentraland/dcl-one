@@ -47,6 +47,11 @@ function start(): Rig {
 
 const modifierPosts = (rig: Rig): unknown[] => rig.posted.filter((m) => m.type === 'bevy-shell:modifier').map((m) => m.held)
 
+/** The page runs on macOS from here on. */
+const onMac = (): void => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+}
+
 let rig: Rig
 beforeEach(() => {
   vi.useFakeTimers()
@@ -84,6 +89,23 @@ describe('what the shell hears', () => {
     expect(modifierPosts(rig)).toEqual([true, false])
   })
 
+  it('nothing for a bound Cmd off macOS: Cmd+W closes nothing there', () => {
+    key('keydown', 'MetaLeft', { metaKey: true })
+    expect(modifierPosts(rig)).toEqual([])
+  })
+
+  it('on macOS a bound Cmd held and let go, and nothing for the bound Ctrl: Ctrl+W closes nothing there', () => {
+    rig.stop()
+    onMac()
+    rig = start()
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    key('keyup', 'ControlLeft')
+    expect(modifierPosts(rig)).toEqual([])
+    key('keydown', 'MetaLeft', { metaKey: true })
+    key('keyup', 'MetaLeft')
+    expect(modifierPosts(rig)).toEqual([true, false])
+  })
+
   it('nothing for a Ctrl no action is bound to: Ctrl+W closes the tab as usual', () => {
     setBindingsSnapshot(WALK_ON_C)
     key('keydown', 'ControlLeft', { ctrlKey: true })
@@ -91,7 +113,7 @@ describe('what the shell hears', () => {
   })
 
   it('the hold over when the page loses the focus, which the keyup may never reach', () => {
-    key('keydown', 'MetaLeft', { metaKey: true })
+    key('keydown', 'ControlLeft', { ctrlKey: true })
     window.dispatchEvent(new Event('blur'))
     expect(modifierPosts(rig)).toEqual([true, false])
   })
@@ -274,11 +296,12 @@ describe('the notice’s words', () => {
     act(() => dismissToast('browser-chord'))
   })
 
-  it('tells how to walk without the chord when the modifier is the walk key', () => {
+  it('names Ctrl+W among the held modifier’s shortcuts after the question, which a reload or a mouse close brings too, and how to walk without the chord', () => {
     render(<ToastHost />)
     act(() => showBrowserChordToast({ modifier: 'ControlLeft', leave: true }))
     expect(screen.getByRole('status').textContent).toBe(
-      'The browser catches Ctrl+W. Tap Ctrl to toggle walk, or press F11 for fullscreen to hold it.'
+      'The page asks before it goes while Ctrl is held: the browser catches Ctrl+W and other Ctrl shortcuts. ' +
+        'Tap Ctrl to toggle walk, or press F11 for fullscreen to hold it.'
     )
   })
 
@@ -290,9 +313,33 @@ describe('the notice’s words', () => {
     )
   })
 
-  it('points to fullscreen alone for another modifier', () => {
+  it('points to fullscreen alone for another modifier, with macOS’s own fullscreen keys there', () => {
+    onMac()
     render(<ToastHost />)
     act(() => showBrowserChordToast({ modifier: 'MetaLeft', leave: true }))
-    expect(screen.getByRole('status').textContent).toBe('The browser catches Cmd+W. Press F11 for fullscreen to use it.')
+    expect(screen.getByRole('status').textContent).toBe(
+      'The page asks before it goes while Cmd is held: the browser catches Cmd+W and other Cmd shortcuts. Press Ctrl+Cmd+F for fullscreen to use it.'
+    )
+  })
+
+  it('names macOS’s fullscreen keys for a walk key on Cmd', () => {
+    onMac()
+    setBindingsSnapshot(
+      WALK_ON_CTRL.map(([action, inputs]) => ('Scene' in action && action.Scene === 'IaWalk' ? [action, ['SuperLeft']] : [action, inputs]))
+    )
+    render(<ToastHost />)
+    act(() => showBrowserChordToast({ modifier: 'MetaLeft', leave: false }))
+    expect(screen.getByRole('status').textContent).toBe(
+      'The browser catches Cmd+T and other Cmd shortcuts. Tap Cmd to toggle walk, or press Ctrl+Cmd+F for fullscreen to hold it.'
+    )
+  })
+
+  it('names the modifier as the binding labels do', () => {
+    render(<ToastHost />)
+    act(() => showBrowserChordToast({ modifier: 'ControlRight', leave: true }))
+    expect(screen.getByRole('status').textContent).toBe(
+      'The page asks before it goes while R-Ctrl is held: the browser catches R-Ctrl+W and other R-Ctrl shortcuts. ' +
+        'Press F11 for fullscreen to use it.'
+    )
   })
 })

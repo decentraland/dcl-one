@@ -37,6 +37,8 @@ export interface ShellKeyGuardOptions {
   /** Posts to the app's frame. */
   post: (message: { type: string }) => void
   doc?: Document
+  /** The shell's own window: its presses are outside the app's frame. */
+  win?: EventTarget
   keyboard?: KeyboardLock | undefined
 }
 
@@ -47,6 +49,7 @@ const MAX_CODES = 256
 export function createShellKeyGuard({
   post,
   doc = document,
+  win = window,
   keyboard = (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard
 }: ShellKeyGuardOptions): ShellKeyGuard {
   let codes: string[] = []
@@ -75,6 +78,16 @@ export function createShellKeyGuard({
     })
   }
   doc.addEventListener('fullscreenchange', relock)
+
+  // A press on the shell's own page takes the keys from the app's frame, which says the hold ended
+  // as it loses the focus. A frame that crashed says nothing, and its hold would ask before every
+  // exit: the shell drops it itself on a press that shows neither Ctrl nor Cmd held. The focus
+  // drops nothing: it also comes back after the question, with the modifier still held.
+  const drop = (event: Event): void => {
+    const { ctrlKey, metaKey } = event as MouseEvent
+    if (!ctrlKey && !metaKey) held = false
+  }
+  win.addEventListener('pointerdown', drop, true)
 
   return {
     bindings(list) {
