@@ -68,7 +68,7 @@ impl Runner {
             StatusCode::SERVICE_UNAVAILABLE,
             json!({
                 "error": "place-derive-not-running", "leaseHeld": false, "worker": derive::JOB_NAME,
-                "message": "No process holds the places-derive lease and this process does not run the job, so nothing would answer the request. Nothing is queued; ask again once a process that runs fleet jobs holds the lease.",
+                "message": "No process holds the places-derive lease and this process does not run the job, so nothing would answer the request. Nothing is queued; ask again once a process that runs fleet jobs holds the lease. During a deploy the next process takes it within about one lease poll (JOB_LEASE_POLL_MS, 15 s by default): retry in a few seconds.",
             }),
         )
     }
@@ -586,6 +586,8 @@ mod tests {
                 "{path}"
             );
             assert_eq!(answer["body"]["leaseHeld"], false);
+            let message = answer["body"]["message"].as_str().unwrap_or_default();
+            assert!(message.contains("retry in a few seconds"), "{message}");
         }
         let (_, answer) = call(&app, "GET", REBUILD_PATH, &cookie, None).await;
         assert_eq!(answer["body"]["leaseHeld"], false, "{answer}");
