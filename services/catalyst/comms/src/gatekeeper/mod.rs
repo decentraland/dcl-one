@@ -934,6 +934,26 @@ impl CommsState {
         Ok(())
     }
 
+    /// Moves rooms LiveKit lists but no node answers for onto a live node. A LiveKit node killed
+    /// before its rooms close leaves them in the shared store, and only a join or `CreateRoom`
+    /// re-homes one; a join never comes while admission waits on the room's roster. A name-only
+    /// `CreateRoom` keeps a live room's SID, metadata and timeouts.
+    pub(crate) async fn rehome_rooms(&self, rooms: Vec<String>) {
+        use futures::StreamExt;
+        let service = self.room_service();
+        futures::stream::iter(rooms)
+            .for_each_concurrent(3, |room| {
+                let service = &service;
+                async move {
+                    match service.create_or_get_room_info(&room).await {
+                        Ok(_) => tracing::info!(room, "re-homed a LiveKit room no node answered for"),
+                        Err(error) => tracing::warn!(room, %error, "re-homing a LiveKit room no node answered for"),
+                    }
+                }
+            })
+            .await;
+    }
+
     /// RoomService uses the shared unguarded client for the operator's LiveKit API host.
     pub fn room_service(&self) -> livekit::RoomServiceClient<'_> {
         livekit::RoomServiceClient::new(

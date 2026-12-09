@@ -1,15 +1,18 @@
-//! Read-only recovery through the gatekeeper-owned adapter. No event replay.
+//! Read-only recovery through the gatekeeper-owned adapter. No event replay. The worker hands the
+//! rooms no LiveKit node answered for to the gatekeeper, which re-homes them.
 use crate::metrics::declarations;
 
 use super::*;
 use crate::gatekeeper::CommsState;
 use crate::rooms::RoomClassification;
 use crate::shared::livekit::{OccupancyRoom, RoomServiceClient, RoomServiceError};
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 
 const OPERATION: Duration = Duration::from_secs(2);
 const SCAN: Duration = Duration::from_secs(20);
 const MAX_ROOMS: usize = 4096;
+/// The most unanswered rooms one pass hands to the gatekeeper to re-home; later passes find the rest.
+const MAX_UNANSWERED: usize = 64;
 const MAX_RECORDS: usize = 100_000;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -281,7 +284,17 @@ impl Presence {
                                     _ => RecoveryFailure::Source,
                                 })
                         })
-                        .await?;
+                        .await
+                        .inspect_err(|error| {
+                            if background
+                                && matches!(
+                                    error,
+                                    RecoveryFailure::Source | RecoveryFailure::Deadline
+                                )
+                            {
+                                self.note_unanswered(&room.source.name);
+                            }
+                        })?;
                     Ok::<_, RecoveryFailure>(RecoveredRoom {
                         name: room.source.name.clone(),
                         sid: room.source.sid.clone(),
@@ -300,7 +313,19 @@ impl Presence {
             futures::stream::iter(tasks).buffer_unordered(if background { 3 } else { 1 });
         let mut rooms = Vec::new();
         let mut participant_sids = HashSet::new();
-        while let Some(room) = reads.try_next().await? {
+        // The complete read goes on past an unanswered room, so one pass finds every room to re-home.
+        let mut unanswered = None;
+        while let Some(read) = reads.next().await {
+            let room = match read {
+                Ok(room) => room,
+                Err(error @ (RecoveryFailure::Source | RecoveryFailure::Deadline))
+                    if background =>
+                {
+                    unanswered.get_or_insert(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if room
                 .participants
                 .iter()
@@ -324,6 +349,9 @@ impl Presence {
             rooms.push(room);
         }
         drop(reads);
+        if let Some(error) = unanswered {
+            return Err(error);
+        }
         let (after, _) = self
             .inventory(&source, state.scenes.as_ref(), background, scope)
             .await?;
@@ -643,6 +671,13 @@ impl Presence {
         Ok(roster)
     }
 
+    fn note_unanswered(&self, room: &str) {
+        let mut rooms = self.unanswered.lock();
+        if rooms.len() < MAX_UNANSWERED && !rooms.iter().any(|known| known == room) {
+            rooms.push(room.to_owned());
+        }
+    }
+
     pub(crate) fn spawn_recovery(
         self: &Arc<Self>,
         state: Arc<CommsState>,
@@ -664,6 +699,11 @@ impl Presence {
                     Ok(()) => { ctx.progress("complete LiveKit occupancy observation"); retry = Duration::from_secs(1); Duration::from_secs(30) },
                     Err(error) => { ctx.error(error.to_string()); let delay = retry + Duration::from_millis(rand::random::<u64>() % 1001); retry = retry.saturating_mul(2).min(Duration::from_secs(5)); delay },
                 };
+                let unanswered = std::mem::take(&mut *presence.unanswered.lock());
+                tokio::select! {
+                    _ = ctx.cancel.cancelled() => return Ok(()),
+                    _ = tokio::time::timeout(SCAN, state.rehome_rooms(unanswered)) => {},
+                }
                 ctx.pass_done();
                 // Coalesced hints never cause a tight loop. A pending hint can
                 // shorten a successful poll to the bounded retry cadence.
