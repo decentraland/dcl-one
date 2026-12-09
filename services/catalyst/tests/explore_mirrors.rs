@@ -90,6 +90,8 @@ fn json_eq(a: &Value, b: &Value) -> bool {
 #[derive(serde::Deserialize)]
 struct Q {
     offset: Option<i64>,
+    order_by: Option<String>,
+    order: Option<String>,
 }
 
 /// One canned answer of the stub upstream's detail endpoint for an unlisted id.
@@ -128,6 +130,12 @@ async fn serve_upstream(
             let (seen, hold, held, pages) =
                 (seen.clone(), hold.clone(), held.clone(), pages.clone());
             async move {
+                if route == "/api/worlds"
+                    && (q.order_by.as_deref() != Some("created_at")
+                        || q.order.as_deref() != Some("asc"))
+                {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
                 let offset = q.offset.unwrap_or(0);
                 seen.lock().unwrap().push(offset);
                 if hold_at == Some(offset) && held.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -529,6 +537,69 @@ async fn worlds_pass_fails_open_never_sweeps_and_reports_incomplete() {
             .as_deref()
             .is_some_and(|e| e.contains("failed pages")),
         "{worlds:?}"
+    );
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn worlds_pass_with_a_repeated_id_across_pages_keeps_unseen_rows() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    sqlx::query(
+        "INSERT INTO explore.place (id, base_position, raw, fetched_at) \
+         VALUES ('unseen.dcl.eth', '0,0', '{\"world\": true, \"world_name\": \"unseen.dcl.eth\"}', timezone('UTC', now()) - interval '3 days')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let example = &fixture_worlds()[0];
+    let first_page: Vec<_> = (0..100)
+        .map(|index| {
+            let mut row = example.clone();
+            let name = json!(format!("world-{index:03}.dcl.eth"));
+            row["world_name"] = name.clone();
+            row["id"] = name;
+            row
+        })
+        .collect();
+    let repeated = first_page[99].clone();
+    let up = serve_upstream(
+        "/api/worlds",
+        vec![first_page, vec![repeated]],
+        100,
+        false,
+        vec![],
+        None,
+    )
+    .await;
+    let out = places_mirror::run_worlds_pass(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(up.offsets(), vec![0, 100]);
+    assert!(!out.complete);
+    assert_eq!(out.swept, 0);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM explore.place WHERE world").await,
+        101
+    );
+    let status = mirror_state::status(&pool).await.unwrap();
+    let worlds = status.iter().find(|m| m.mirror == "worlds").unwrap();
+    assert_eq!(worlds.last_pass_complete, Some(false));
+    assert!(
+        worlds
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("1 duplicate world IDs"))
     );
     db.teardown().await;
 }

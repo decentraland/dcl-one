@@ -20,7 +20,7 @@
 //! ([`crate::jobs::Fence`]): a pass another process replaced ends at its next
 //! write, so a page it read earlier never lands over that process's newer one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -649,6 +649,8 @@ pub async fn run_worlds_pass_fenced(
     };
     let mut offset = start.offset;
     let mut consecutive_failures = 0u32;
+    let mut seen_ids = HashSet::new();
+    let mut duplicate_ids = 0;
     loop {
         if cancel.is_cancelled() {
             out.cancelled = true;
@@ -661,7 +663,9 @@ pub async fn run_worlds_pass_fenced(
             out.fetched_all = false;
             break;
         }
-        let url = format!("{base}/api/worlds?limit={PAGE}&offset={offset}");
+        // New worlds append in creation order. Popularity can move existing worlds across pages.
+        let url =
+            format!("{base}/api/worlds?limit={PAGE}&offset={offset}&order_by=created_at&order=asc");
         let fetched = tokio::select! {
             _ = cancel.cancelled() => {
                 out.cancelled = true;
@@ -675,6 +679,11 @@ pub async fn run_worlds_pass_fenced(
                 consecutive_failures = 0;
                 if worlds.is_empty() {
                     break;
+                }
+                for id in worlds.iter().filter_map(|world| world.get("id")?.as_str()) {
+                    if !seen_ids.insert(id.to_owned()) {
+                        duplicate_ids += 1;
+                    }
                 }
                 let count = casts::len_i64(worlds.len());
                 upsert_page_fail_open(pool, &worlds, extract_world, fence, &mut out).await?;
@@ -717,6 +726,13 @@ pub async fn run_worlds_pass_fenced(
             }
         }
     }
+    if duplicate_ids > 0 {
+        out.complete = false;
+        tracing::warn!(
+            duplicate_ids,
+            "worlds mirror: repeated IDs across the catalogue pass"
+        );
+    }
     if out.complete && out.upserted > 0 {
         out.swept = sweep_after_pass(pool, Leg::Worlds, start.started_at, interval, fence).await?;
     }
@@ -735,6 +751,9 @@ pub async fn run_worlds_pass_fenced(
                 );
                 if let Some(offset) = out.resumed_from {
                     reason.push_str(&format!("; resumed at offset {offset}"));
+                }
+                if duplicate_ids > 0 {
+                    reason.push_str(&format!("; {duplicate_ids} duplicate world IDs"));
                 }
                 reason
             }),
