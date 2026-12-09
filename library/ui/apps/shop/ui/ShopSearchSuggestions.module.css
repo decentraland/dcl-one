@@ -45,10 +45,16 @@
   text-align: left;
   cursor: pointer;
 }
-.row:hover,
+.row:hover:not(:disabled),
 .row:focus-visible {
   outline: none;
   background: var(--row-hover);
+}
+/* Rows from an earlier text, until the current one's answer replaces them. */
+.row:disabled,
+.seeAll:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .thumb {
   display: flex;
@@ -107,7 +113,7 @@
   line-height: 1.5;
   cursor: pointer;
 }
-.seeAll:hover,
+.seeAll:hover:not(:disabled),
 .seeAll:focus-visible {
   outline: none;
   text-decoration: underline;

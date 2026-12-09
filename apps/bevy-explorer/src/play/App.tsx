@@ -51,6 +51,7 @@ function Shop({ session, onNavigate, mock, modal }: HudShopProps): React.JSX.Ele
         modal={modal}
         previewReady={session.avatarPreviewReady}
         jumpIn={session.map.teleportToPlace}
+        forceRender={session.backpack.forceRender}
       />
     </Suspense>
   )

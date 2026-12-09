@@ -5,12 +5,11 @@
 // goes into them; Escape closes them first, before the press reaches the HUD; typing opens them again.
 
 import { useEffect, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
 import { SearchField } from '@hud/design'
 import { shortAddr } from '@explorer-core/lib/identity'
 import { highlightMatches } from '@shop/discovery/lib/highlight'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
-import { suggestedItemWithSale, useCollectionCovers, useSearchSuggestions } from './searchSuggestions'
+import { useCollectionCovers, useSearchSuggestions } from './searchSuggestions'
 import { ShopSearchSuggestions, type ShopSearchSuggestionsHandle, type ShopSuggestion } from './ui'
 
 /** How long the typing settles before the suggestions are read. */
@@ -21,16 +20,19 @@ export function InWorldSearch({
   onChange,
   placeholder,
   onPickItem,
+  resultsCount,
   className
 }: {
   value: string
   onChange: (value: string) => void
   placeholder: string
-  /** An item picked in the suggestions, with its running sale. */
+  /** An item picked in the suggestions, as the suggestion has it (the host reads its running sale). */
   onPickItem: (item: CatalogItem) => void
+  /** How many results the grid shows for the current text, under its section and filters, once it has them: See all's
+   *  number. Null while unknown (See all then has none): the suggestions' own total counts every category. */
+  resultsCount: number | null
   className?: string
 }): React.JSX.Element {
-  const queryClient = useQueryClient()
   const wrap = useRef<HTMLDivElement>(null)
   const panel = useRef<ShopSearchSuggestionsHandle>(null)
   const [open, setOpen] = useState(false)
@@ -42,7 +44,9 @@ export function InWorldSearch({
   }, [query])
   const shown = open && query !== ''
   const suggestions = useSearchSuggestions(settled, shown)
+  // An answer for an earlier text (kept while the next is read) is shown, but can't be picked.
   const data = suggestions.data
+  const stale = suggestions.isPlaceholderData || settled !== query
   const covers = useCollectionCovers(shown ? (data?.collections.map((c) => c.contractAddress) ?? []) : [])
 
   const focusField = (): void => wrap.current?.querySelector('input')?.focus()
@@ -59,7 +63,7 @@ export function InWorldSearch({
     rarity: item.rarity ?? undefined,
     onPick: () => {
       setOpen(false)
-      void suggestedItemWithSale(queryClient, item).then(onPickItem)
+      onPickItem(item)
     }
   }))
   const collections: ShopSuggestion[] = (data?.collections ?? []).map((collection, i) => ({
@@ -115,8 +119,9 @@ export function InWorldSearch({
           query={settled}
           items={items}
           collections={collections}
-          total={data?.total ?? 0}
-          loading={suggestions.isFetching || settled !== query}
+          total={(data?.total ?? 0) === 0 ? 0 : resultsCount}
+          loading={suggestions.isFetching}
+          stale={stale}
           failed={suggestions.isError}
           onSeeAll={() => {
             setOpen(false)
@@ -124,6 +129,10 @@ export function InWorldSearch({
           }}
           onRetry={() => void suggestions.refetch()}
           onLeave={focusField}
+          onClose={() => {
+            setOpen(false)
+            focusField()
+          }}
         />
       )}
     </div>

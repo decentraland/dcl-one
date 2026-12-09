@@ -1,9 +1,10 @@
 // The search box's suggestions (DS searchbar-white, product=explorer, state=results-shop): a light panel under the field
 // with the first items and the first collections that match, each row a thumbnail on its rarity's Light colour, the name
 // with the typed words in bold (the host marks them) and "By {creator}", then "See all N results". While nothing has
-// answered yet it says so, and with no match it says that (state=not-found). Rows are buttons: the host sends ArrowDown
-// from the field to the first one (`focusFirst`), the arrows move between them, and ArrowUp off the first or Escape goes
-// back to the field (`onLeave`).
+// answered yet it says so, and with no match it says that (state=not-found). Rows left from an earlier text (`stale`)
+// stay in place, disabled, until the current text's answer replaces them. Rows are buttons: the host sends ArrowDown
+// from the field to the first one (`focusFirst`), the arrows move between them, ArrowUp off the first goes back to the
+// field (`onLeave`) and Escape closes the panel (`onClose`).
 
 import { forwardRef, useImperativeHandle, useRef, type ReactNode } from 'react'
 import styles from './ShopSearchSuggestions.module.css'
@@ -33,19 +34,23 @@ export const ShopSearchSuggestions = forwardRef<
     query: string
     items: readonly ShopSuggestion[]
     collections: readonly ShopSuggestion[]
-    /** How many items match in all, for See all. */
-    total: number
+    /** How many results See all leads to; null when that isn't known yet (See all then has no number). */
+    total: number | null
     loading: boolean
+    /** The rows answer an earlier text: shown disabled. */
+    stale: boolean
     failed: boolean
     onSeeAll: () => void
     onRetry: () => void
-    /** The focus goes back to the field. */
+    /** ArrowUp off the first row: the focus goes back to the field. */
     onLeave: () => void
+    /** Escape: the panel closes (the focus back to the field). */
+    onClose: () => void
     className?: string
   }
->(function ShopSearchSuggestions({ query, items, collections, total, loading, failed, onSeeAll, onRetry, onLeave, className }, ref) {
+>(function ShopSearchSuggestions({ query, items, collections, total, loading, stale, failed, onSeeAll, onRetry, onLeave, onClose, className }, ref) {
   const panel = useRef<HTMLDivElement>(null)
-  const rows = (): HTMLButtonElement[] => [...(panel.current?.querySelectorAll<HTMLButtonElement>('button[data-row]') ?? [])]
+  const rows = (): HTMLButtonElement[] => [...(panel.current?.querySelectorAll<HTMLButtonElement>('button[data-row]:not(:disabled)') ?? [])]
   useImperativeHandle(ref, () => ({
     focusFirst: () => {
       const first = rows()[0]
@@ -57,7 +62,7 @@ export const ShopSearchSuggestions = forwardRef<
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Escape') return
     e.preventDefault()
     e.stopPropagation()
-    if (e.key === 'Escape') return onLeave()
+    if (e.key === 'Escape') return onClose()
     const all = rows()
     const at = all.indexOf(document.activeElement as HTMLButtonElement)
     const next = at + (e.key === 'ArrowDown' ? 1 : -1)
@@ -75,7 +80,7 @@ export const ShopSearchSuggestions = forwardRef<
               Retry
             </button>
           </p>
-        ) : loading ? (
+        ) : loading || stale ? (
           <p className={styles.note} role="status">
             Searching…
           </p>
@@ -86,11 +91,11 @@ export const ShopSearchSuggestions = forwardRef<
         )
       ) : (
         <>
-          <Section title="Items" rows={items} />
-          <Section title="Collections" rows={collections} />
-          {total > 0 && (
-            <button type="button" data-row className={styles.seeAll} onClick={onSeeAll}>
-              See all {total.toLocaleString('en-US')} {total === 1 ? 'result' : 'results'}
+          <Section title="Items" rows={items} stale={stale} />
+          <Section title="Collections" rows={collections} stale={stale} />
+          {total !== 0 && (
+            <button type="button" data-row className={styles.seeAll} disabled={stale} onClick={onSeeAll}>
+              {total == null ? 'See all results' : `See all ${total.toLocaleString('en-US')} ${total === 1 ? 'result' : 'results'}`}
             </button>
           )}
         </>
@@ -99,14 +104,14 @@ export const ShopSearchSuggestions = forwardRef<
   )
 })
 
-function Section({ title, rows }: { title: string; rows: readonly ShopSuggestion[] }): React.JSX.Element | null {
+function Section({ title, rows, stale }: { title: string; rows: readonly ShopSuggestion[]; stale: boolean }): React.JSX.Element | null {
   if (rows.length === 0) return null
   return (
     <section className={styles.section} aria-label={title}>
       <h3 className={styles.header}>{title}</h3>
       {rows.map((row) => (
         // Named in words, not from its parts: the bold match would split the name where it is read out.
-        <button key={row.id} type="button" data-row className={styles.row} title={row.title} aria-label={row.sub != null ? `${row.title}, ${row.sub}` : row.title} onClick={row.onPick}>
+        <button key={row.id} type="button" data-row className={styles.row} title={row.title} aria-label={row.sub != null ? `${row.title}, ${row.sub}` : row.title} disabled={stale} onClick={row.onPick}>
           <span className={styles.thumb} data-rarity={row.rarity ?? 'base'} aria-hidden="true">
             {row.thumbnail != null && <img src={row.thumbnail} alt="" loading="lazy" />}
           </span>

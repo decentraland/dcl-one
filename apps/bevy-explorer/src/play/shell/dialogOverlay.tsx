@@ -35,12 +35,15 @@ export interface ShellDialogProps {
   view: unknown
   /** The first focus of a dialog opened by a pointer press in the app's frame stays unringed. */
   quiet: boolean
-  /** Escape's action, and a press outside the dialog's own box; none while the dialog may not be closed. */
+  /** Escape's action; none while the dialog may not be closed. */
   onEscape?: () => void
+  /** A press outside the dialog's own box, for the step that closes that way (the Shop's Insufficient Funds); none
+   *  elsewhere, so a stray press never ends a checkout under way. */
+  onOutside?: () => void
   children: ReactNode
 }
 
-export function ShellDialog({ step, view, quiet, onEscape, children }: ShellDialogProps): React.JSX.Element {
+export function ShellDialog({ step, view, quiet, onEscape, onOutside, children }: ShellDialogProps): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const first = useRef(true)
   const shownStep = useRef<string | null>(null)
@@ -72,15 +75,15 @@ export function ShellDialog({ step, view, quiet, onEscape, children }: ShellDial
     const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : at === items.length - 1 ? 0 : at + 1
     items[next].focus()
   }
-  // A press on the dimmed page around the dialog closes it, as Escape does (and never while it may not be closed): the
-  // stage spans the screen to centre the dialog, so a press that lands on it, not inside the dialog, is outside.
-  const onOutside = (e: React.MouseEvent): void => {
-    if (e.target === e.currentTarget) onEscape?.()
+  // A press on the dimmed page around the dialog, where the step allows it: the stage spans the screen to centre the
+  // dialog, so a press that lands on it, not inside the dialog, is outside.
+  const pressOutside = (e: React.MouseEvent): void => {
+    if (e.target === e.currentTarget) onOutside?.()
   }
   return (
     <div ref={ref} className={styles.overlay} tabIndex={-1} onKeyDown={onKeyDown}>
-      <div className={styles.scrim} aria-hidden="true" onClick={onOutside} />
-      <div className={styles.stage} onClick={onOutside}>
+      <div className={styles.scrim} aria-hidden="true" onClick={pressOutside} />
+      <div className={styles.stage} onClick={pressOutside}>
         {children}
       </div>
     </div>

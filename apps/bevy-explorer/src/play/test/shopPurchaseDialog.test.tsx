@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { ShopPurchaseDialog, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
 import { ARM_MS } from '@dcl/one-ui/apps/hud/design'
 import { createShopOverlay } from '../shell/shop/overlay'
+import { createTopUpOverlay } from '../shell/credits/overlay'
 
 const item = { name: 'Golden Armor', creator: 'Aurora', rarity: 'epic', credits: 500 }
 const name = { kind: 'name' as const, name: 'Mojito', creator: '', rarity: '', credits: 94 }
@@ -793,6 +794,17 @@ describe('the purchase dialog over the app', () => {
     await act(async () => ui.show({ step: 'processing', balance: 20 }, { onClose }))
     fireEvent.click(screen.getByRole('dialog').parentElement as HTMLElement)
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('keeps a press outside from closing Buy Credits while its payment is being created, which Escape still closes', async () => {
+    const ui = createTopUpOverlay(vi.fn())
+    const onClose = vi.fn()
+    await act(async () => ui.show({ step: 'creating', pack: { id: 'pack_5', usd: 5.99, credits: 40, artUrl: 'https://img.test/pack5.webp' } }, { onClose }))
+    const overlay = document.querySelector<HTMLElement>('[tabindex="-1"]')!
+    for (const layer of overlay.children) fireEvent.click(layer)
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(overlay, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
   })
 
   it('keeps Escape from closing a purchase that is processing', async () => {

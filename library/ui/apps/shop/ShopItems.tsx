@@ -107,7 +107,9 @@ export function ShopCard({
       price={<PriceTag price={price} size={16} network={manaNetwork(item)} />}
       discount={tag}
       categoryIcon={item.category === 'emote' || item.wearableCategory != null ? itemIcon(item, 16) : undefined}
-      selected={selected || triedOn}
+      // The ring and aria-pressed are the panel's selection alone: a wearable tried on and an emote playing can both be on
+      // while one card is open. Being tried on shows in the action (TAKE OFF, STOP).
+      selected={selected}
       onSelect={onSelect}
       actions={
         <ShopCardActions

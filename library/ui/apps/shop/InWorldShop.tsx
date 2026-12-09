@@ -22,7 +22,7 @@ import { BASE_FEMALE, BASE_MALE, type BodyShapeUrn } from '@shop/detail/lib/body
 import { hostOr, shopClient } from '@shop-host'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
 import { NAME_MAX_LENGTH, NAME_MIN_LENGTH, sanitizeNameInput, validateName } from '@shop/names/name'
-import { Chip, ChevronDown, ChevronLeft, OptionMenu, Pager, SearchField, showConfirm, showDialog, showToast, Tabs, type TabItem } from '@hud/design'
+import { Chip, ChevronDown, ChevronLeft, OptionMenu, openPopup, Pager, SearchField, showToast, Tabs, type TabItem } from '@hud/design'
 import { addressSuffix } from '@explorer-core/engine/profileEdit'
 import type { EngineViewportRegion, PreviewFocus, PreviewNametag, PreviewStageFraming, Wearable } from '@explorer-core/engine/protocol'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
@@ -51,10 +51,12 @@ import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredi
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { LANDS_KEY, landPageCount, useLands, type ShopLand } from './landsQuery'
+import { hiddenBy } from '@explorer-core/engine/avatarHides'
 import { InWorldSearch } from './InWorldSearch'
+import { sameListing, suggestedItemWithSale } from './searchSuggestions'
 import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
 import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
-import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
+import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopConfirm, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopConfirmChoice, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import styles from './InWorldShop.module.css'
 import { inShell } from '@explorer-core/lib/shell'
 import { trackCreditsFallback, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
@@ -126,7 +128,41 @@ export interface InWorldShopProps {
   emoteTryOn?: boolean
   /** Takes the player to a parcel (the map's teleport): JUMP IN on a LAND card. Absent, LAND cards offer none. */
   jumpIn?: (x: number, y: number) => TravelOutcome
+  /** The categories the Backpack forces to show over what would hide them (the engine draws them anyway). */
+  forceRender?: readonly string[]
 }
+
+/**
+ * Asks in the design system's Explorer modal (ui/ShopConfirm), on the HUD's popup layer: its scrim, focus trap and the
+ * Cancel key. Resolves the choice's id, or null when dismissed (a click outside it, the Cancel key).
+ */
+function askShop(title: string, body: React.ReactNode, choices: readonly ShopConfirmChoice[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    let settled = false
+    const settle = (value: string | null): void => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    openPopup(
+      (close) => (
+        <ShopConfirm
+          title={title}
+          choices={choices}
+          onChoose={(id) => {
+            settle(id)
+            close()
+          }}
+        >
+          {body}
+        </ShopConfirm>
+      ),
+      { onClose: () => settle(null) }
+    )
+  })
+}
+
+const NO_FORCE_RENDER: readonly string[] = []
 
 /** Asks first, then opens the item on the web Shop in the browser. */
 async function openOnWeb(item: CatalogItem): Promise<void> {
@@ -142,22 +178,25 @@ async function openWebShop(
   copy?: { title: string; body: React.ReactNode }
 ): Promise<void> {
   if (url == null) return
-  const go = await showConfirm({
-    title: copy?.title ?? `You will be redirected to the web ${where}`,
-    body: copy?.body ?? (
-      <>
-        Continuing will open the link in your browser.
-        <br />
-        <span className={styles.link}>{url.split('?')[0]}</span>
-      </>
-    ),
-    confirmLabel: 'CONTINUE',
-    cancelLabel: 'CANCEL'
-  })
+  const go =
+    (await askShop(
+      copy?.title ?? `You will be redirected to the web ${where}`,
+      copy?.body ?? (
+        <>
+          Continuing will open the link in your browser.
+          <br />
+          <span className={styles.link}>{url.split('?')[0]}</span>
+        </>
+      ),
+      [
+        { id: 'cancel', label: 'CANCEL' },
+        { id: 'confirm', label: 'CONTINUE' }
+      ]
+    )) === 'confirm'
   if (go && (!beforeLeaving || await beforeLeaving())) window.open(url, '_blank', 'noopener')
 }
 
-export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false, jumpIn }: InWorldShopProps): React.JSX.Element | null {
+export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false, jumpIn, forceRender = NO_FORCE_RENDER }: InWorldShopProps): React.JSX.Element | null {
   // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
   const queryClient = useQueryClient()
@@ -473,7 +512,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [toast])
   // The panel shows the selected item as the listings now read it (its stock after a purchase), and its
   // own copy only while no listing holds it.
-  const shown = selected == null ? null : ([...items, ...(trending.data ?? []), ...(newest.data ?? []), ...favourites.items].find((i) => i.id === selected.id) ?? selected)
+  const shown = selected == null ? null : ([...items, ...(trending.data ?? []), ...(newest.data ?? []), ...favourites.items].find((i) => sameListing(i, selected)) ?? selected)
 
   // Only a preview this page made is undone: the Backpack shares the preview avatar.
   const previewing = useRef(false)
@@ -598,9 +637,19 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setTryingOn(item.id)
     previewing.current = true
     // Off with what it replaces, and with what would hide it (a skin, a one-piece that hides the legs): kept on, the
-    // tried item would be worn but not seen, its card saying TAKE OFF over an avatar that doesn't show it.
+    // tried item would be worn but not seen, its card saying TAKE OFF over an avatar that doesn't show it. "Would hide"
+    // as the engine draws it (hiddenBy): a category the Backpack forces to show is never hidden, so its hider stays on.
     const category = item.wearableCategory
-    preview([...equipped.filter((w) => w.category !== category && !(category != null && (w.hides ?? []).includes(category))).map((w) => w.urn), urn])
+    let look = equipped.filter((w) => w.category !== category)
+    if (category != null) {
+      const forced = [...forceRender]
+      // Each pass takes one hider off (it is worn, so the look shrinks), until nothing left hides the category.
+      for (let hider = hiddenBy(look, forced).get(category); hider != null; hider = hiddenBy(look, forced).get(category)) {
+        const off = hider
+        look = look.filter((w) => w.category !== off)
+      }
+    }
+    preview([...look.map((w) => w.urn), urn])
   }
   const takeOff = (): void => {
     setTryingOn(null)
@@ -735,6 +784,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (item.category === 'emote') playEmote(item)
     else wearOn(item)
   }
+  // A suggested item opens at once, as the suggestion has it, then takes its running sale once that read answers: only
+  // while it is still the one selected (not after another pick, nor once the Shop has closed and cleared the panel).
+  const pickSuggestion = (item: CatalogItem): void => {
+    select(item)
+    void suggestedItemWithSale(queryClient, item).then((read) => setSelected((now) => (now != null && sameListing(now, item) ? read : now)))
+  }
   const closePanel = (): void => {
     setSelected(null)
     takeOff()
@@ -865,21 +920,19 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       return
     }
     const url = webNameUrl(name)
-    const choice = await showDialog({
-      title: 'You will be redirected to the web Shop',
-      body: (
-        <>
-          Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.
-          <br />
-          <span className={styles.link}>{url.split('?')[0]}</span>
-        </>
-      ),
-      actions: [
-        { id: 'cancel', label: 'CANCEL', variant: 'ghost' },
-        { id: 'check', label: 'CHECK EARLIER REQUEST', variant: 'ghost' },
-        { id: 'confirm', label: 'CONTINUE', variant: 'primary' }
+    const choice = await askShop(
+      'You will be redirected to the web Shop',
+      <>
+        Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.
+        <br />
+        <span className={styles.link}>{url.split('?')[0]}</span>
+      </>,
+      [
+        { id: 'cancel', label: 'CANCEL' },
+        { id: 'check', label: 'CHECK EARLIER REQUEST' },
+        { id: 'confirm', label: 'CONTINUE' }
       ]
-    })
+    )
     if (choice === 'check') void purchase.buyName(name, 'live', input, { operation: earlier })
     else if (choice === 'confirm' && await clear()) window.open(url, '_blank', 'noopener')
   }
@@ -1040,7 +1093,15 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             )}
             {searchPlaceholder != null &&
               (isCatalogue(section) || section === 'all' ? (
-                <InWorldSearch className={styles.searchWrap} value={draft} onChange={setDraft} placeholder={searchPlaceholder} onPickItem={select} />
+                <InWorldSearch
+                  className={styles.searchWrap}
+                  value={draft}
+                  onChange={setDraft}
+                  placeholder={searchPlaceholder}
+                  onPickItem={pickSuggestion}
+                  // The grid's count once it answers this very text, in this section with its filters, as "Results for" says.
+                  resultsCount={isCatalogue(section) && filters.search !== '' && filters.search === draft.trim().toLowerCase() && grid.data != null && !stale ? total : null}
+                />
               ) : (
                 <div className={styles.searchWrap}>
                   <SearchField variant="light" value={draft} onChange={setDraft} placeholder={searchPlaceholder} />
@@ -1205,7 +1266,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     renderCard={(item: CatalogItem) => (
                       <ShopCard
                         item={item}
-                        selected={selected?.id === item.id}
+                        selected={selected != null && sameListing(selected, item)}
                         triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
                         lookKnown={lookKnown}
                         onSelect={() => select(item)}
@@ -1297,7 +1358,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                             <ShopCard
                               key={item.id}
                               item={item}
-                              selected={selected?.id === item.id}
+                              selected={selected != null && sameListing(selected, item)}
                               triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
                               lookKnown={lookKnown}
                               onSelect={() => select(item)}
@@ -1376,7 +1437,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       <ShopCard
                         key={item.id}
                         item={item}
-                        selected={selected?.id === item.id}
+                        selected={selected != null && sameListing(selected, item)}
                         triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
                         lookKnown={lookKnown}
                         onSelect={() => select(item)}

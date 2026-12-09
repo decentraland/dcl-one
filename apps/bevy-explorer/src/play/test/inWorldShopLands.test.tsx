@@ -247,6 +247,24 @@ describe('in-world shop lands', () => {
     expect(open).toHaveBeenCalledWith(webTokenUrl(LAND, '42'), '_blank', 'noopener')
   })
 
+  it('asks in the Explorer modal, which a click inside keeps and a click outside dismisses', async () => {
+    serve({ flags: MARKETPLACE_ON })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderShop()
+    await openLands()
+    await userEvent.click(await screen.findByRole('button', { name: 'Parcel 23,-14' }, { timeout: 5000 }))
+    const dialog = await screen.findByRole('dialog', { name: 'You’ll Be Redirected to Your Browser' })
+    expect(within(dialog).getByRole('heading', { name: 'You’ll Be Redirected to Your Browser' })).toBeInTheDocument()
+    // No close button: the design's two-button modal has none
+    expect(within(dialog).queryByRole('button', { name: 'Close' })).toBeNull()
+    await userEvent.click(within(dialog).getByText('LAND purchases require MANA and can only be completed in the web Shop.'))
+    expect(screen.getByRole('dialog', { name: 'You’ll Be Redirected to Your Browser' })).toBeInTheDocument()
+    // The popup layer's scrim, around the card
+    await userEvent.click(dialog.parentElement!.parentElement!)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'You’ll Be Redirected to Your Browser' })).toBeNull())
+    expect(open).not.toHaveBeenCalled()
+  })
+
   it('offers VIEW in place of BUY on a LAND with no open order', async () => {
     serve({ flags: MARKETPLACE_ON, lands: [{ ...parcelRow(), order: null }] })
     renderShop()

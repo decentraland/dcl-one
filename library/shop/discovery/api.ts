@@ -329,6 +329,14 @@ export async function fetchCatalogByIdsWithSales(ids: string[], opts: Opts): Pro
   return withRunningSales(await fetchCatalogByIds(ids, opts), {}, opts);
 }
 
+/**
+ * Every catalogue row for these ids, each network's own (`fetchCatalogRowsByIds`), with its creator's running sale: for
+ * a caller that has to keep an item on its network, as the in-world Shop's search suggestions do.
+ */
+export async function fetchCatalogRowsByIdsWithSales(ids: string[], opts: Opts): Promise<CatalogItem[]> {
+  return withRunningSales(await fetchCatalogRowsByIds(ids, opts), {}, opts);
+}
+
 export type CatalogItemsFilters = {
   first?: number;
   skip?: number;

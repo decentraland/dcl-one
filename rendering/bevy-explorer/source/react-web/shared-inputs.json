@@ -7674,6 +7674,14 @@
           "kind": "regular"
         },
         {
+          "name": "ShopConfirm.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopConfirm.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopFilters.module.css",
           "kind": "regular"
         },

@@ -1015,7 +1015,9 @@ describe('in-world shop', () => {
     expect(within(item).getByText('By Smith')).toBeInTheDocument()
     const collections = within(panel).getByRole('region', { name: 'Collections' })
     expect(within(collections).getByRole('button', { name: /Armory Set/ })).toHaveTextContent('By 0x2222')
-    expect(within(panel).getByRole('button', { name: 'See all 7 results' })).toBeInTheDocument()
+    // See all counts what the grid shows for this text (one row), not the suggestions' own total across categories
+    expect(await within(panel).findByRole('button', { name: 'See all 1 result' })).toBeInTheDocument()
+    expect(within(panel).queryByRole('button', { name: /See all 7/ })).toBeNull()
     await userEvent.click(item)
     expect(await screen.findByRole('complementary', { name: 'Golden Armor' })).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Search suggestions' })).toBeNull()
@@ -1045,13 +1047,151 @@ describe('in-world shop', () => {
     expect(within(panel).getByRole('button', { name: /Armory Set/ })).toHaveFocus()
     await userEvent.keyboard('{ArrowUp}{ArrowUp}')
     expect(field).toHaveFocus()
-    await userEvent.keyboard('{Escape}')
+    expect(screen.getByRole('region', { name: 'Search suggestions' })).toBeInTheDocument()
+    // Escape from a row closes the panel at once and hands the field the focus
+    await userEvent.keyboard('{ArrowDown}{Escape}')
     expect(screen.queryByRole('region', { name: 'Search suggestions' })).toBeNull()
+    expect(field).toHaveFocus()
     // Typing opens them again; a collection picked searches by its name
     await userEvent.type(field, 'o')
-    await userEvent.click(await within(await screen.findByRole('region', { name: 'Search suggestions' })).findByRole('button', { name: /Armory Set/ }))
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('region', { name: 'Search suggestions' })).toBeNull()
+    await userEvent.type(field, 'r')
+    const armory = await within(await screen.findByRole('region', { name: 'Search suggestions' })).findByRole('button', { name: /Armory Set/ })
+    await waitFor(() => expect(armory).toBeEnabled())
+    await userEvent.click(armory)
     expect(field).toHaveValue('Armory Set')
     expect(screen.queryByRole('region', { name: 'Search suggestions' })).toBeNull()
+  })
+
+  it('keeps a suggested item on its own network when another network has the same contract and item id', async () => {
+    const polygon = { ...catalogueRow(), creatorName: 'Smith' }
+    const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })
+    const cases: { suggested: Record<string, unknown>; name: string; other: string; byIds: Record<string, unknown>[]; expected: string }[] = [
+      { suggested: polygon, name: 'Golden Armor', other: 'Ethereum Armor', byIds: [ethereum, { ...catalogueRow(), name: 'Golden Armor Read' }], expected: 'Golden Armor Read' },
+      {
+        suggested: { ...ethereum, creatorName: null },
+        name: 'Ethereum Armor',
+        other: 'Golden Armor',
+        byIds: [{ ...catalogueRow(), name: 'Golden Armor Read' }, { ...ethereum, name: 'Ethereum Armor Read' }],
+        expected: 'Ethereum Armor Read'
+      }
+    ]
+    for (const { suggested, name, other, byIds, expected } of cases) {
+      // The grid lists the other network's row under the same id (and the feed under it, an item of its own)
+      serve({
+        listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+        catalogue: [[suggested === polygon ? ethereum : catalogueRow()]],
+        byIds,
+        suggest: { items: { data: [suggested], total: 1 }, collections: { data: [] } }
+      })
+      const view = renderShop()
+      await openTab('Wearables')
+      await findCard('Other Item')
+      await userEvent.type(screen.getByPlaceholderText('Search'), 'armor')
+      const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
+      const row = await within(panel).findByRole('button', { name: new RegExp(name) })
+      await waitFor(() => expect(row).toBeEnabled())
+      await userEvent.click(row)
+      await waitFor(() => expect(screen.getByRole('complementary').getAttribute('aria-label')).toBe(expected))
+      expect(screen.queryByRole('complementary', { name: other })).toBeNull()
+      view.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('opens a suggested item at once and lets a late sale read change nothing once the Shop closed or another item opened', async () => {
+    const held: (() => void)[] = []
+    const base = serve({
+      listings: [[listingRow(), listingRow({ itemId: '2', name: 'Silver Helm', wearableCategory: 'helmet' })]],
+      catalogue: [[catalogueRow()]],
+      byIds: [
+        { ...catalogueRow(), name: 'Golden Armor Read' },
+        catalogueRow({ id: `${CONTRACT}-2`, itemId: '2', name: 'Silver Helm Read' }),
+        catalogueRow({ id: `${CONTRACT}-3`, itemId: '3', name: 'Bronze Boots Read', data: { wearable: { category: 'feet', bodyShapes: [], isSmart: false } } })
+      ],
+      suggest: {
+        items: {
+          data: [
+            catalogueRow(),
+            catalogueRow({ id: `${CONTRACT}-2`, itemId: '2', name: 'Silver Helm' }),
+            catalogueRow({ id: `${CONTRACT}-3`, itemId: '3', name: 'Bronze Boots', data: { wearable: { category: 'feet', bodyShapes: [], isSmart: false } } })
+          ],
+          total: 3
+        },
+        collections: { data: [] }
+      }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/items') && url.searchParams.has('id')) await new Promise<void>((release) => held.push(release))
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    const { props, rerender } = renderShop()
+    await openTab('Wearables')
+    await findCard()
+    const field = screen.getByPlaceholderText('Search')
+    const pick = async (name: string): Promise<void> => {
+      await userEvent.type(field, 'e')
+      const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
+      const row = await within(panel).findByRole('button', { name: new RegExp(name) })
+      await waitFor(() => expect(row).toBeEnabled())
+      await userEvent.click(row)
+    }
+    // Two picks whose reads answer in the reverse order: the later pick stays open
+    await pick('Golden Armor')
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' })).toBeInTheDocument()
+    await pick('Silver Helm')
+    expect(await screen.findByRole('complementary', { name: 'Silver Helm' })).toBeInTheDocument()
+    await waitFor(() => expect(held).toHaveLength(2))
+    await act(async () => held[0]!())
+    expect(screen.getByRole('complementary', { name: 'Silver Helm' })).toBeInTheDocument()
+    await act(async () => held[1]!())
+    expect(await screen.findByRole('complementary', { name: 'Silver Helm Read' })).toBeInTheDocument()
+    // A pick whose read answers after the Shop closed: nothing is worn or opened then
+    const BOOTS_URN = `urn:decentraland:matic:collections-v2:${CONTRACT}:3`
+    await pick('Bronze Boots')
+    await waitFor(() => expect(held).toHaveLength(3))
+    rerender({ shop: { ...props.shop, open: false } })
+    const previews = (props.preview as ReturnType<typeof vi.fn>).mock.calls.length
+    await act(async () => held[2]!())
+    expect((props.preview as ReturnType<typeof vi.fn>).mock.calls.slice(previews).some(([urns]) => Array.isArray(urns) && urns.includes(BOOTS_URN))).toBe(false)
+    rerender({ shop: { ...props.shop, open: true } })
+    expect(screen.queryByRole('complementary')).toBeNull()
+  })
+
+  it('shows rows left from an earlier text disabled until the current text answers', async () => {
+    let answer: (() => void) | null = null
+    const base = serve({
+      listings: [[listingRow()]],
+      catalogue: [[catalogueRow()]],
+      suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+        if (url.pathname.endsWith('/v3/catalog/suggest') && url.searchParams.get('search') === 'goldx') await new Promise<void>((release) => (answer = release))
+        return (base as unknown as typeof fetch)(input, init)
+      })
+    )
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
+    const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
+    await waitFor(() => expect(within(panel).getByRole('button', { name: /Golden Armor/ })).toBeEnabled())
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'x')
+    // While "goldx" is read, the "gold" row stays, disabled, and the arrows can't reach it
+    expect(within(panel).getByRole('button', { name: /Golden Armor/ })).toBeDisabled()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(screen.getByPlaceholderText('Search')).toHaveFocus()
+    await waitFor(() => expect(answer).not.toBeNull())
+    await act(async () => answer!())
+    await waitFor(() => expect(within(panel).getByRole('button', { name: /Golden Armor/ })).toBeEnabled())
   })
 
   it('says when no suggestion matches', async () => {
@@ -1243,6 +1383,39 @@ describe('in-world shop', () => {
     expect(props.emote).toHaveBeenLastCalledWith(`urn:decentraland:matic:collections-v2:${CONTRACT}:3`)
     expect(screen.getByRole('button', { name: 'Moonwalk' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('button', { name: 'Robot' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('keeps a hider on when the Backpack forces the tried category to show, and takes it off when it does not', async () => {
+    const HAIR_URN = `urn:decentraland:matic:collections-v2:${CONTRACT}:6`
+    serve({ listings: [[listingRow({ itemId: '6', name: 'Blue Hair', wearableCategory: 'hair' })]] })
+    const look = [{ urn: BODY, category: 'body_shape' }, { urn: 'urn:hat', category: 'hat', hides: ['hair'] }, { urn: 'urn:old-hair', category: 'hair' }] as Wearable[]
+    const forced = renderShop({ equipped: look, forceRender: ['hair'] })
+    await openTab('Wearables')
+    await findCard('Blue Hair')
+    await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
+    // Hair forced to show: the hat doesn't hide it, so it stays on
+    expect(forced.props.preview).toHaveBeenLastCalledWith([BODY, 'urn:hat', HAIR_URN])
+    forced.unmount()
+    const plain = renderShop({ equipped: look })
+    await openTab('Wearables')
+    await findCard('Blue Hair')
+    await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
+    expect(plain.props.preview).toHaveBeenLastCalledWith([BODY, HAIR_URN])
+  })
+
+  it('rings only the open card in a mixed row: a wearable tried on stays on, unpressed, when an emote is tried after it', async () => {
+    serve({ listings: [[listingRow(), listingRow({ itemId: '2', category: 'emote', wearableCategory: null, name: 'Moonwalk' })]], trending: [] })
+    const { props } = renderShop()
+    await openTab('All')
+    const armor = (await findCard()).closest('article') as HTMLElement
+    await userEvent.click(within(armor).getByRole('button', { name: 'TRY ON' }))
+    const moonwalk = (await findCard('Moonwalk')).closest('article') as HTMLElement
+    await userEvent.click(within(moonwalk).getByRole('button', { name: 'TRY ON' }))
+    expect(props.emote).toHaveBeenLastCalledWith(`urn:decentraland:matic:collections-v2:${CONTRACT}:2`)
+    expect(within(armor).getByRole('button', { name: 'Golden Armor' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(moonwalk).getByRole('button', { name: 'Moonwalk' })).toHaveAttribute('aria-pressed', 'true')
+    // the wearable is still on: its action still takes it off
+    expect(within(armor).getByRole('button', { name: 'TAKE OFF' })).toBeInTheDocument()
   })
 
   it('waits for the look before trying anything on', async () => {
