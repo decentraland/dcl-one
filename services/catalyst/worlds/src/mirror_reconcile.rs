@@ -300,6 +300,25 @@ async fn check_fence(
     Ok(crate::jobs::check_fence(fence, tx).await?)
 }
 
+async fn upstream_about(
+    client: &crate::http::Outbound,
+    source: &str,
+    name: &str,
+) -> Result<Option<Value>> {
+    let url = world_url(source, name, "about")?;
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .with_context(|| format!("GET {url}"))?;
+    if !response.status().is_success() {
+        return Ok(None);
+    }
+    let about = serde_json::from_slice(&read_body_capped(response, MAX_ABOUT_BYTES).await?)
+        .with_context(|| format!("parsing {url}"))?;
+    Ok(Some(about))
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the mirror pass takes its client, stores, policy and catalogue"
@@ -330,6 +349,30 @@ pub(super) async fn mirror_world(
     if verify.is_some() && kept_here(pool, name).await? {
         return Ok(Outcome::RefusedLocalPublish { retired: 0 });
     }
+
+    let public_about = if settings.public_only {
+        if !matches!(
+            upstream_access(client, source, name).await?,
+            AccessSetting::Unrestricted
+        ) {
+            return Ok(Outcome::NothingUpstream(
+                "upstream world access is restricted",
+            ));
+        }
+        // The source can report unrestricted permissions for an absent or blocked name.
+        // Check /about before any scene files or settings thumbnail are fetched.
+        let Some(about) = upstream_about(client, source, name).await? else {
+            return Ok(Outcome::NothingUpstream(
+                "upstream /about did not answer 2xx",
+            ));
+        };
+        if scene_refs(&about).is_empty() {
+            return Ok(Outcome::NothingUpstream("upstream world has no scenes"));
+        }
+        Some(about)
+    } else {
+        None
+    };
 
     let held: Vec<String> = sqlx::query_scalar(
         "SELECT entity_id FROM worlds.world_scenes WHERE world_name = lower($1) AND mirror_source IS NOT NULL",
@@ -365,12 +408,16 @@ pub(super) async fn mirror_world(
             // without a deployment, and the listing carries what rows written before it was kept
             // (or while it gave none) lack: the deploy times, size, chain and deployer.
             // An unreadable access setting keeps the stored one and the rest of the sync.
-            let access = upstream_access(client, source, name)
-                .await
-                .inspect_err(|e| {
-                    tracing::warn!(world = %name, error = %e, "keeping the stored access setting");
-                })
-                .ok();
+            let access = if public_about.is_some() {
+                Some(AccessSetting::Unrestricted)
+            } else {
+                upstream_access(client, source, name)
+                    .await
+                    .inspect_err(|e| {
+                        tracing::warn!(world = %name, error = %e, "keeping the stored access setting");
+                    })
+                    .ok()
+            };
             let listed = listed_scenes(client, source, name).await?;
             let world_settings = upstream_settings(client, pool, storage, source, name).await;
             let world = WorldName::parse(name)?;
@@ -395,19 +442,15 @@ pub(super) async fn mirror_world(
         }
     }
 
-    let url = world_url(source, name, "about")?;
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .with_context(|| format!("GET {url}"))?;
-    if !resp.status().is_success() {
+    let access_checked = public_about.is_some();
+    let Some(about) = (match public_about {
+        Some(about) => Some(about),
+        None => upstream_about(client, source, name).await?,
+    }) else {
         return Ok(Outcome::NothingUpstream(
             "upstream /about did not answer 2xx",
         ));
-    }
-    let about: Value = serde_json::from_slice(&read_body_capped(resp, MAX_ABOUT_BYTES).await?)
-        .with_context(|| format!("parsing {url}"))?;
+    };
     let Some((_, base)) = scene_refs(&about).first().cloned() else {
         return Ok(Outcome::NothingUpstream("upstream world has no scenes"));
     };
@@ -490,7 +533,11 @@ pub(super) async fn mirror_world(
         scenes.push((listed, file, entity, signed));
     }
     // Asked once the scenes check, so a refused read-through asks nothing more.
-    let access = upstream_access(client, source, name).await?;
+    let access = if access_checked {
+        AccessSetting::Unrestricted
+    } else {
+        upstream_access(client, source, name).await?
+    };
 
     let mut new_blobs = 0usize;
     // Every blob the rows written below name, re-checked under the store lock.
