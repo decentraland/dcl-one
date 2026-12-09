@@ -158,12 +158,20 @@ describe('when the product page draws its tags responsive', () => {
 
   it('should draw the desktop item and rarity tags from 768px: 26px, a 16px icon, 14px capitals at radius 8', async () => {
     await open(1440)
-    expect(await measure()).toEqual({ item: [26, 16], mobile: [24, 14], rarity: [26, '8px', '14px', '8px'] })
+    expect(await measure()).toEqual({
+      item: [26, 16],
+      mobile: [24, 14],
+      rarity: [26, '8px', '14px', '8px']
+    })
   })
 
   it('should draw the mobile item and rarity tags below 768px: 24px, a 14px icon, 12px capitals at radius 6', async () => {
     await open(390)
-    expect(await measure()).toEqual({ item: [24, 14], mobile: [24, 14], rarity: [24, '6px', '12px', '4px'] })
+    expect(await measure()).toEqual({
+      item: [24, 14],
+      mobile: [24, 14],
+      rarity: [24, '6px', '12px', '4px']
+    })
   })
 })
 

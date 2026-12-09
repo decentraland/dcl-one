@@ -375,7 +375,7 @@ describe("talking to the iframe", () => {
     const posted = vi.spyOn(frame()!.contentWindow!, "postMessage");
     fromPreview({ type: "ready" });
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    fireEvent.click(screen.getByRole("button", { name: "Item" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
     const updates = () => posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update");
     expect(updates()).toHaveLength(1);
 
@@ -401,14 +401,14 @@ describe("talking to the iframe", () => {
     const first = frame();
     fromPreview({ type: "ready" });
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    fireEvent.click(screen.getByRole("button", { name: "Item" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
     fromPreview({ type: "error", payload: { message: "no item alone" } });
 
     expect(frame()).not.toBe(first);
     expect(params().get("type")).toBe("avatar");
     expect(thumb()).not.toBeNull();
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    expect(screen.getByRole("button", { name: "On avatar" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("radio", { name: "On avatar" }).getAttribute("aria-checked")).toBe("true");
   });
 
   test("signing in with the preview open mounts a new frame for the shopper, covered until it draws", async () => {
@@ -474,7 +474,7 @@ describe("talking to the iframe", () => {
     expect(params().get("unity")).toBe("true");
     fromPreview({ type: "ready" });
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    fireEvent.click(screen.getByRole("button", { name: "Item" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
     fromPreview({ type: "error", payload: { message: "no item alone" } });
 
     expect(params().get("type")).toBe("avatar");
@@ -500,7 +500,7 @@ describe("talking to the iframe", () => {
     fromPreview({ type: "ready" });
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "Item" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
     expect(frame()!.contentWindow).toBe(win);
     const [message, origin] = posted.mock.calls.at(-1)!;
     expect(origin).toBe(PREVIEW);

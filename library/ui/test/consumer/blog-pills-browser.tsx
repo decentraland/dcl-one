@@ -60,7 +60,12 @@ createRoot(document.getElementById('root')!).render(
       Upper body
     </Tag>
     {/* The product page's tags: the desktop ones from 768px with a fine pointer, the mobile ones otherwise. */}
-    <Tag id="tag-item-responsive" variant="item" viewport="responsive" icon={<svg viewBox="0 0 16 16" />}>
+    <Tag
+      id="tag-item-responsive"
+      variant="item"
+      viewport="responsive"
+      icon={<svg viewBox="0 0 16 16" />}
+    >
       Eyewear
     </Tag>
     <Tag id="tag-item-mobile" variant="item" viewport="mobile" icon={<svg viewBox="0 0 16 16" />}>
