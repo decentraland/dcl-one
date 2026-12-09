@@ -997,7 +997,8 @@ class InventoryTests(unittest.TestCase):
         shards = [cut_lines(rows, f"{index}/3", real_table) for index in (1, 2, 3)]
         self.assertEqual([c for c, _, _ in shards], [0, 0, 0])
         shop_slices = [line for _, lines, _ in shards for line in lines if line.startswith("/deps/catalyst_shop\tslice=")]
-        self.assertEqual(len(shop_slices), 6)
+        self.assertEqual(sorted(shop_slices), [f"/deps/catalyst_shop\tslice={p}/3" for p in range(1, 4)])
+        self.assertEqual([sum(line.startswith("/deps/catalyst_shop\tslice=") for line in lines) for _, lines, _ in shards], [1, 1, 1])
 
     def test_binary_runner_slices_partition_all_tests_disjointly_and_fail_closed(self):
         with tempfile.TemporaryDirectory(prefix="sliced-binary-") as temporary:
