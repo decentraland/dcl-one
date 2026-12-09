@@ -1783,7 +1783,9 @@ admitted under advisory locks (deployer, world, node budget); the per-world
 count and byte sums read `pending_scenes (world_name, created_at)`. The blob
 collector keeps every file a pending row names, and a leased job reclaims
 expired uploads under the exclusive store lock, unlinking only files a
-batch of that upload wrote (`pending_scene_files.written`). Local content
+batch of that upload wrote (`pending_scene_files.written`); an upload whose
+files one hold did not all settle keeps its row and clears `written` on those
+it settled, so the next run starts from the rest. Local content
 deploys (`POST /entities` and partial publication) and world scene deploys
 take that lock's shared side in their write transaction and re-check every
 file they name, so an unlink batch never removes a file such a deployment
@@ -1813,7 +1815,9 @@ floor never remove a file a content deployment commits: the history prune
 and content's partial-upload cleanup, which deletes up to 20 expired
 uploads' `content.pending_deployments` rows and unlinks the files they wrote
 (`pending_deployment_files.written`) that no reference names in one
-transaction under the exclusive lock. It reads the world scenes' content
+transaction under the exclusive lock; an upload whose files one hold did not
+all settle keeps its row and clears `written` on those it settled, so the next
+run starts from the rest. It reads the world scenes' content
 lists before taking the lock and, under it, only the rows written since; a
 lock still busy after 30 s ends the run, and uploads that wrote no file go
 without it. An upload a newer deployment overtook is released the same way

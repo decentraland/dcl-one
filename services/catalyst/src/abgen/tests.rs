@@ -2397,7 +2397,7 @@ async fn a_result_retired_during_its_publication_stays_retired() {
         .await
         .unwrap();
     cdn.publish_listing(&entity, "mac", &[("late_mac", "late")]);
-    cdn.delay("v1/assets/late_mac", Duration::from_millis(500));
+    cdn.delay("v1/assets/late_mac", Duration::from_secs(2));
     let task = {
         let (published, reader, key, entity, pool) = (
             published.clone(),

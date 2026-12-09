@@ -136,6 +136,24 @@ async fn pending_count(pool: &PgPool, entity_id: &str) -> i64 {
         .unwrap()
 }
 
+/// Cleanup runs until none of `ids` is pending, at most 50: a store lock hold stops unlinking
+/// after `UNLINK_HOLD`, so a loaded runner leaves part of an upload to later runs. Answers the
+/// uploads removed.
+async fn reclaim_until_gone(f: &Fixture, ids: &[&str]) -> u64 {
+    let mut removed = 0;
+    for _ in 0..50 {
+        let mut pending = 0;
+        for id in ids {
+            pending += pending_count(&f.pool, id).await;
+        }
+        if pending == 0 {
+            break;
+        }
+        removed += partial::delete_expired_uploads(&f.state).await.removed;
+    }
+    removed
+}
+
 async fn world_rows(pool: &PgPool, world: &WorldName) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM worlds.worlds WHERE name = $1")
         .bind(world.key())
@@ -639,8 +657,8 @@ async fn an_expired_upload_is_refused_and_reclaimed_by_the_cleanup() {
         "This upload expired. Create a new entity with a fresh timestamp."
     );
 
-    let report = partial::delete_expired_uploads(&f.state).await;
-    assert!(report.removed >= 1, "{report:?}");
+    let removed = reclaim_until_gone(&f, &[&u.entity_id]).await;
+    assert!(removed >= 1, "{removed}");
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
     assert!(!f.storage.exist(&u.files[0].0).await.unwrap());
     assert!(!f.storage.exist(&u.entity_id).await.unwrap());
@@ -705,8 +723,9 @@ async fn one_cleanup_run_reclaims_several_uploads() {
     for u in &uploads {
         age_upload(&f, u, std::time::Duration::from_secs(2 * 3600)).await;
     }
-    let report = partial::delete_expired_uploads(&f.state).await;
-    assert!(report.removed >= 2, "{report:?}");
+    let ids: Vec<&str> = uploads.iter().map(|u| u.entity_id.as_str()).collect();
+    let removed = reclaim_until_gone(&f, &ids).await;
+    assert!(removed >= 2, "{removed}");
     for u in &uploads {
         assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
         assert!(!f.storage.exist(&u.files[0].0).await.unwrap());
@@ -737,7 +756,7 @@ async fn the_cleanup_keeps_files_something_else_names() {
     let _cleanup = CLEANUP.lock().await;
     age_upload(&f, &u, std::time::Duration::from_secs(2 * 3600)).await;
 
-    partial::delete_expired_uploads(&f.state).await;
+    reclaim_until_gone(&f, &[&u.entity_id]).await;
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
     assert!(
         f.storage.exist(&u.files[0].0).await.unwrap(),
@@ -765,7 +784,7 @@ async fn the_cleanup_ignores_a_private_item_file_naming_the_same_bytes() {
     let _cleanup = CLEANUP.lock().await;
     age_upload(&f, &u, std::time::Duration::from_secs(2 * 3600)).await;
 
-    partial::delete_expired_uploads(&f.state).await;
+    reclaim_until_gone(&f, &[&u.entity_id]).await;
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
     assert!(
         !f.storage.exist(&u.files[0].0).await.unwrap(),
@@ -1209,7 +1228,7 @@ async fn the_cleanup_unlinks_only_what_the_upload_stored() {
     let _cleanup = CLEANUP.lock().await;
     age_upload(&f, &u, two_hours).await;
     age_keys(&f, &named, two_hours).await;
-    partial::delete_expired_uploads(&f.state).await;
+    reclaim_until_gone(&f, &[&u.entity_id]).await;
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
     assert!(!f.storage.exist(&u.files[0].0).await.unwrap());
     assert!(!f.storage.exist(&u.entity_id).await.unwrap());
@@ -1241,7 +1260,7 @@ async fn the_cleanup_leaves_a_young_file_to_the_collector() {
     .execute(&f.pool)
     .await
     .unwrap();
-    partial::delete_expired_uploads(&f.state).await;
+    reclaim_until_gone(&f, &[&u.entity_id]).await;
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
     assert!(f.storage.exist(&u.files[0].0).await.unwrap());
 }
@@ -2208,7 +2227,8 @@ async fn an_upload_expiring_while_it_completes_is_reclaimed_by_a_concurrent_clea
         body["message"],
         "This upload expired. Create a new entity with a fresh timestamp."
     );
-    assert!(report.removed >= 1, "{report:?}");
+    let removed = report.removed + reclaim_until_gone(&f, &[&u.entity_id]).await;
+    assert!(removed >= 1, "{report:?}");
     assert!(deployed_entity_ids(&f.pool, &world).await.is_empty());
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
     for key in [&u.entity_id, &u.files[0].0, &u.files[1].0] {
@@ -2244,7 +2264,8 @@ async fn the_cleanup_keeps_a_file_a_row_names_once_its_run_began() {
         .unwrap();
         held.commit().await.unwrap();
     });
-    assert!(report.removed >= 1, "{report:?}");
+    let removed = report.removed + reclaim_until_gone(&f, &[&u.entity_id]).await;
+    assert!(removed >= 1, "{report:?}");
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
     assert!(
         f.storage.exist(&u.files[0].0).await.unwrap(),

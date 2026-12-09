@@ -1754,12 +1754,14 @@ async fn reclaim(
     let mut unlinked: HashMap<String, bool> = HashMap::new();
     let mut broken: HashSet<String> = HashSet::new();
     let mut unreached: HashSet<String> = HashSet::new();
+    let mut reached_keys: HashSet<&String> = HashSet::new();
     for (entity_id, key) in &candidates {
         if !unlinked.contains_key(key) && catalyst_storage::gc::hold_spent(started, unlinked.len())
         {
             unreached.insert(entity_id.clone());
             continue;
         }
+        reached_keys.insert(key);
         if referenced.contains(key) {
             continue;
         }
@@ -1805,6 +1807,22 @@ async fn reclaim(
             .fetch_all(&mut *lock)
             .await
             .map_err(|e| failed(&e))?;
+        // The keys this hold settled are done: the next run starts from the ones it did not reach.
+        let settled: Vec<&String> = reached_keys
+            .iter()
+            .filter(|k| unlinked.get(**k).copied().unwrap_or(true))
+            .copied()
+            .collect();
+        let left: Vec<&String> = unreached.iter().chain(&broken).collect();
+        sqlx::query(
+            "UPDATE worlds.pending_scene_files SET written = false \
+             WHERE entity_id = ANY($1::text[]) AND hash = ANY($2::text[])",
+        )
+        .bind(left)
+        .bind(settled)
+        .execute(&mut *lock)
+        .await
+        .map_err(|e| failed(&e))?;
     }
     lock.commit().await.map_err(|e| failed(&e))?;
     let failed_count = broken.len() as u64;

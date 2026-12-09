@@ -159,7 +159,9 @@ fn client() -> reqwest::Client {
 }
 
 fn tail(log: &Path) -> String {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let text = std::fs::read(log)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(20)..].join("\n")
 }
@@ -259,7 +261,8 @@ async fn start(
                 "serve {name} exited during startup: {}",
                 tail(&log)
             );
-            let own = std::fs::read_to_string(&log)
+            let own = std::fs::read(&log)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 .is_ok_and(|text| text.contains("catalyst listening") && text.contains(&listening));
             if own
                 && let Ok(resp) = probe.get(format!("{url}/health")).send().await

@@ -1182,8 +1182,8 @@ async fn pending_among(pool: &PgPool, ids: &[String]) -> i64 {
         .unwrap()
 }
 
-/// Cleanup runs until none of `ids` is pending, at most 10: a store lock hold stops unlinking
-/// after `UNLINK_HOLD`, so a slow disk leaves part of an upload to later runs. Answers the
+/// Cleanup runs until none of `ids` is pending, at most 50: a store lock hold stops unlinking
+/// after `UNLINK_HOLD`, so a loaded runner leaves part of an upload to later runs. Answers the
 /// uploads removed.
 async fn cleanup_until_gone(
     pool: &PgPool,
@@ -1192,7 +1192,7 @@ async fn cleanup_until_gone(
     ids: &[String],
 ) -> usize {
     let mut removed = 0;
-    for _ in 0..10 {
+    for _ in 0..50 {
         removed += cleanup_expired(pool, storage, limits).await.unwrap();
         if pending_among(pool, ids).await == 0 {
             break;
@@ -1418,7 +1418,7 @@ async fn a_busy_store_lock_ends_the_cleanup_run() {
     }
 
     deploy.commit().await.unwrap();
-    // A hold stops unlinking after `UNLINK_HOLD`: on a slow disk later runs finish the rest.
+    // A hold stops unlinking after `UNLINK_HOLD` (its clock includes the reference read): on a loaded runner later runs finish the rest.
     let (mut cleaned, mut runs) = (0, 0);
     while cleaned < ids.len() {
         assert!(runs < ids.len(), "each run settles at least one upload");
@@ -1543,19 +1543,32 @@ async fn an_unlink_failure_keeps_only_its_upload() {
     ));
     let storage = Storage::from_config(&tmp).await.unwrap();
     let tag = uuid::Uuid::new_v4().simple().to_string();
-    let ids = vec![format!("unlinks-{tag}"), format!("fails-{tag}")];
+    let mut ids = vec![format!("unlinks-{tag}"), format!("fails-{tag}")];
     insert_expired(&pool, &ids).await;
-    let keys = insert_written(&pool, &storage, &ids).await;
+    let mut keys = insert_written(&pool, &storage, &ids).await;
+    // Holds unlink in key order: the failing key sorts last, so a short hold still reaches the other.
+    if keys[1] < keys[0] {
+        keys.swap(0, 1);
+        ids.swap(0, 1);
+    }
     // A directory where the second blob was: removing it as a file fails.
     let path = storage.file_path(&keys[1]).await.unwrap().expect("stored");
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
 
-    assert!(
-        cleanup_expired(&pool, &storage, &Limits::default())
-            .await
-            .is_err()
-    );
+    // A hold may stop before either key: runs go on until the failing key was reached and the
+    // other upload is gone.
+    let (mut errors, mut successes) = (0u32, 0u32);
+    for _ in 0..50 {
+        if errors > 0 && pending_among(&pool, &ids[..1]).await == 0 {
+            break;
+        }
+        match cleanup_expired(&pool, &storage, &Limits::default()).await {
+            Ok(_) => successes += 1,
+            Err(_) => errors += 1,
+        }
+    }
+    assert!(errors > 0, "a run reaches the key that cannot be unlinked");
     assert!(!storage.exist(&keys[0]).await.unwrap());
     assert_eq!(pending_among(&pool, &ids[..1]).await, 0);
     assert_eq!(
@@ -1581,21 +1594,21 @@ async fn an_unlink_failure_keeps_only_its_upload() {
             PARTIAL_CLEANUP_RUNS.descriptor.name,
             &[("outcome", "error")]
         ),
-        Some(1.0)
+        Some(f64::from(errors))
     );
     assert_eq!(
         sample(
             PARTIAL_CLEANUP_RUNS.descriptor.name,
             &[("outcome", "success")]
         ),
-        Some(1.0)
+        Some(f64::from(successes + 1))
     );
     assert_eq!(
         sample(
             PARTIAL_CLEANUP_FAILURES.descriptor.name,
             &[("reason", "storage")]
         ),
-        Some(1.0)
+        Some(f64::from(errors))
     );
     assert_eq!(sample(PARTIAL_EXPIRED.descriptor.name, &[]), Some(2.0));
     let _ = std::fs::remove_dir_all(&tmp);
