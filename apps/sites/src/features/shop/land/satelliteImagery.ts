@@ -2,7 +2,7 @@
 // the node at `/satellite-maps`, one image per tile of the pyramid. explorer-core's atlas plans the tiles a
 // view needs and names their paths; this module places them on the Shop's grid for `InteractiveParcelMap`.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { focusManager, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   DETAIL_BASE_LEVEL,
   levelFor,
@@ -111,7 +111,9 @@ const manifestKey = (base: string) => ["satellite-maps", "manifest", base] as co
 
 /**
  * One timer per query client and node re-reads the manifest every MANIFEST_POLL_MS while anything shows it. TanStack's
- * `refetchInterval` would run a timer for each map and card, each from when it mounted.
+ * `refetchInterval` would run a timer for each map and card, each from when it mounted. Like it, the timer reads nothing
+ * while the page is in the background (the next focus reads a stale manifest again), and lets a slow read finish rather
+ * than start it over.
  */
 const polls = new WeakMap<QueryClient, Map<string, { readers: number; timer: ReturnType<typeof setInterval> }>>();
 
@@ -119,7 +121,10 @@ function usePollManifest(client: QueryClient, base: string): void {
   useEffect(() => {
     const byBase = polls.get(client) ?? new Map<string, { readers: number; timer: ReturnType<typeof setInterval> }>();
     polls.set(client, byBase);
-    const poll = byBase.get(base) ?? { readers: 0, timer: setInterval(() => void client.refetchQueries({ queryKey: manifestKey(base), type: "active" }), MANIFEST_POLL_MS) };
+    const read = () => {
+      if (focusManager.isFocused()) void client.refetchQueries({ queryKey: manifestKey(base), type: "active" }, { cancelRefetch: false });
+    };
+    const poll = byBase.get(base) ?? { readers: 0, timer: setInterval(read, MANIFEST_POLL_MS) };
     byBase.set(base, poll);
     poll.readers++;
     return () => {

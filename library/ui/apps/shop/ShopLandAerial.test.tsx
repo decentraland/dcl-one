@@ -421,6 +421,85 @@ describe('ShopLandAerial', () => {
     }
   })
 
+  it('loads the shot again at once for a card that comes back into view still focused, and not for an idle one', () => {
+    const seen: ((entries: { isIntersecting: boolean }[]) => void)[] = []
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+          seen.push(callback)
+        }
+        observe() {}
+        disconnect() {}
+      }
+    )
+    try {
+      const focused = renderInCard()
+      act(() => focused.getByText('LAND').focus())
+      focused.loadAll()
+      act(() => seen[0]?.([{ isIntersecting: false }]))
+      expect(focused.tiles()).toHaveLength(0)
+      // scrolled back with the link still focused: no new focusin comes
+      act(() => seen[0]?.([{ isIntersecting: true }]))
+      expect(focused.tiles()).toHaveLength(2)
+      focused.loadAll()
+      expect(focused.layer().dataset.active).toBe('true')
+      focused.unmount()
+
+      const idle = renderInCard()
+      act(() => seen[1]?.([{ isIntersecting: false }]))
+      act(() => seen[1]?.([{ isIntersecting: true }]))
+      expect(idle.tiles()).toHaveLength(0)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('measures the tiles that load after the shot came back, and hides a capture that now comes out black', () => {
+    let seen: ((entries: { isIntersecting: boolean }[]) => void) | undefined
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+          seen = callback
+        }
+        observe() {}
+        disconnect() {}
+      }
+    )
+    let pixels = { data: new Uint8ClampedArray(4 * 64).fill(255) }
+    const read = vi.fn(() => pixels)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn(), getImageData: read } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1024)
+    try {
+      const { card, layer, tiles } = renderInCard()
+      fireEvent.pointerEnter(card)
+      // the light tile loads, the other fails
+      act(() => {
+        fireEvent.load(tiles()[0]!)
+        fireEvent.error(tiles()[1]!)
+      })
+      expect(layer().dataset.state).toBe('ready')
+      act(() => seen?.([{ isIntersecting: false }]))
+      fireEvent.pointerLeave(card)
+
+      // back: this time only the black tile loads
+      pixels = { data: opaqueBlack() }
+      act(() => seen?.([{ isIntersecting: true }]))
+      fireEvent.pointerEnter(card)
+      const reads = read.mock.calls.length
+      act(() => {
+        fireEvent.error(tiles()[0]!)
+        fireEvent.load(tiles()[1]!)
+      })
+      expect(read.mock.calls.length).toBeGreaterThan(reads)
+      expect(layer().dataset.state).toBe('dark')
+      expect(layer().dataset.active).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('writes the coordinates and a call to buy when asked', () => {
     const { getByText } = renderInCard({ label: '-37, -108', buy: true })
     expect(getByText('-37, -108')).toBeTruthy()

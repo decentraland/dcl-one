@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createElement, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -24,6 +24,7 @@ beforeEach(() => {
   client = new QueryClient();
 });
 afterEach(() => {
+  focusManager.setFocused(undefined);
   client.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -60,6 +61,42 @@ describe("useSatelliteManifest", () => {
     for (const card of cards) card.unmount();
     await after(20 * MINUTE);
     expect(read).toHaveBeenCalledTimes(4);
+  });
+
+  it("reads nothing while the page is in the background, and reads the stale manifest again on the next focus", async () => {
+    const read = vi.fn(async () => answer({ "2,6": "v1" }));
+    vi.stubGlobal("fetch", read);
+    renderHook(() => useSatelliteManifest(), { wrapper });
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => focusManager.setFocused(false));
+    await after(12 * MINUTE);
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => focusManager.setFocused(true));
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a slow read finish rather than start it over at the next poll", async () => {
+    const signals: AbortSignal[] = [];
+    const read = vi.fn((_url: string, init?: { signal?: AbortSignal }) => {
+      if (init?.signal) signals.push(init.signal);
+      // the second read takes 7 minutes
+      const wait = signals.length === 2 ? 7 * MINUTE : 0;
+      return new Promise((resolve) => setTimeout(() => resolve(answer({ "2,6": `v${signals.length}` })), wait));
+    });
+    vi.stubGlobal("fetch", read);
+    const { result } = renderHook(() => useSatelliteManifest(), { wrapper });
+    await flush();
+    await after(5 * MINUTE);
+    expect(read).toHaveBeenCalledTimes(2);
+    // the next poll comes while it is still out
+    await after(5 * MINUTE);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(signals[1]!.aborted).toBe(false);
+    await after(2 * MINUTE);
+    await flush();
+    expect(result.current?.manifest.get("2,6")).toBe("v2");
   });
 
   it("keeps the manifest it had when a poll finds the same sections, and takes a new one when they change", async () => {

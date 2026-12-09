@@ -140,13 +140,24 @@ export function ShopLandAerial({
   }, [])
 
   // a card scrolled well out of view unmounts its tiles, and their bitmaps go with them: a grid hovered across keeps
-  // only the shots near the screen. Its next hover loads them again, from the browser's cache if they are still in it
+  // only the shots near the screen. Its next hover loads them again, from the browser's cache if they are still in it;
+  // a card that comes back still focused or under the pointer, which no new focusin or pointerenter will tell, at once
   useEffect(() => {
     const el = root.current
     if (!el || typeof IntersectionObserver === 'undefined') return
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.at(-1)?.isIntersecting === false) setArmed(false)
+        const entry = entries.at(-1)
+        if (!entry) return
+        if (!entry.isIntersecting) {
+          setArmed(false)
+          return
+        }
+        const card = el.closest('article')
+        if (card && (card.matches(':hover') || card.contains(document.activeElement))) {
+          setArmed(true)
+          setActive(true)
+        }
       },
       { rootMargin: KEEP_MARGIN }
     )
@@ -194,6 +205,9 @@ export function ShopLandAerial({
   // the old answers
   if (!mounted && settled.size > 0) setSettled(new Set())
   if (!mounted && failed.size > 0) setFailed(new Set())
+  // and a measurement that let the shot show goes with them: the tiles that load next time may not be the same ones (a
+  // tile that failed may load, one that loaded may fail), so their pixels are measured again. A black result stays
+  if (!mounted && darkFor && !darkFor.dark) setDarkFor(null)
   // a black shot stays black once its tiles are gone; another one waits for all of its tiles, and one whose every tile
   // failed is never shown (the map stays)
   const state = dark ? 'dark' : !allIn ? 'loading' : !anyLoaded ? 'failed' : !checked ? 'loading' : 'ready'
