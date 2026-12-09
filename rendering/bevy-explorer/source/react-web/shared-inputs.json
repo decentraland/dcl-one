@@ -7021,6 +7021,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopSaleTag.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopSaleTag.tsx",
           "kind": "regular"
         },
@@ -9689,6 +9693,10 @@
           "kind": "directory"
         },
         {
+          "name": "ButtonSplit",
+          "kind": "directory"
+        },
+        {
           "name": "CampaignBanner",
           "kind": "directory"
         },
@@ -10017,10 +10025,6 @@
           "kind": "directory"
         },
         {
-          "name": "TextArrow",
-          "kind": "directory"
-        },
-        {
           "name": "TitleBar",
           "kind": "directory"
         },
@@ -10292,6 +10296,27 @@
       "entries": [
         {
           "name": "ButtonFrame.module.css",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ButtonSplit",
+      "entries": [
+        {
+          "name": "ButtonSplit.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.tsx",
           "kind": "regular"
         }
       ]
@@ -12090,27 +12115,6 @@
         },
         {
           "name": "Tag.tsx",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/components/TextArrow",
-      "entries": [
-        {
-          "name": "TextArrow.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "TextArrow.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "TextArrow.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "TextArrow.tsx",
           "kind": "regular"
         }
       ]
@@ -18711,11 +18715,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSaleTag.module.css",
-      "sha256": "e24890ce8ee924ec0a2425300812ac4c6593493a4adcc1313b2613d0f301f1be"
+      "sha256": "4cac93dae85a7be3f1fe0c2ef81f2fb7af414d0f879f3586144fb67d36dd26fa"
     },
     {
       "path": "library/ui/apps/shop/ShopSaleTag.tsx",
-      "sha256": "7e2fefe3aab3a3d54b9c2b231763653df74c492f40989b0da55db4530107e721"
+      "sha256": "699e030e7dc4f364c3a757a052f89dcd94ea5450ee7d95ac14e3a94c63abf8ed"
     },
     {
       "path": "library/ui/apps/shop/ShopSearch.module.css",
@@ -19691,11 +19695,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.module.css",
-      "sha256": "d09cff09a42e339eaf68b5bec660add307505249f2d21bf1505de586d1224a01"
+      "sha256": "8a41ea7e7bcf81e64d5e61d9627d66256adc7cd7acb0246e23fb651ffe9abfe1"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "sha256": "bbe0449d5292a521671f83025916ada65bb0a8e5629a838a32dbda0fe33987d1"
+      "sha256": "01ca46401c60f4b9f1335329d8cd92f37d6facb1a4e2285cf440f44ba16279dd"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogBadge.tsx",
@@ -19723,11 +19727,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.module.css",
-      "sha256": "4f000d2d53e00645588c7ad09d27ef53c5c2b280e7923682ab18bc9edd9d9b36"
+      "sha256": "d250f1df978074343853dafce72226b8d9020a8c4d0dba9ccfa75f09c7c6da7f"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "sha256": "29e536779e029416b9d11810efb9f3cf623553a3a5c42af0c627f5983c2a7457"
+      "sha256": "1a0b5b8752898b1b5c95f366fd8ece6cd91f8201d52cba1ab4864d1633780b74"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogPostCard.tsx",
@@ -20439,11 +20443,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "a1c0df1df7bea111b76f769c77c4e579609229f73db58b3d9008e31dbd782045"
+      "sha256": "1d5b9ecebc7a01c2b91151b84cf43b24204865dd14aea54012ca6780db1186f1"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "af382a9690ea7325d518cb0ec5f7d162dc7103f4a6d70c9e578fe2c8b9a19489"
+      "sha256": "94c889f7181fb561e5029602bbef423aebd798eb735d94fafed2ddaa73300c54"
     },
     {
       "path": "library/ui/apps/sites/profile/reveal-tab.ts",
@@ -20702,6 +20706,14 @@
       "sha256": "7ce53b9ea5181158e77cced021b7a24f76985b42b00b18264ff4dae037dc9021"
     },
     {
+      "path": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "sha256": "1b81cbd93c5162f0bbf53da8019ab0d20fd27150a7fc1dc1bef2c1a0f250170a"
+    },
+    {
+      "path": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "sha256": "4b7db569e926d3737ec6e5b831b509be62650f3058c5fd4087ef9cafb83f549d"
+    },
+    {
       "path": "library/ui/components/CampaignBanner/CampaignBanner.module.css",
       "sha256": "20e0159cd372a863299d4f8817c370deba179558c2dc32fe28b382c77381cfc9"
     },
@@ -20819,7 +20831,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
-      "sha256": "ec39ee3aef1a194cbba694c7e740ed9b6f6b22d281203c58c08a0ad1bf674f73"
+      "sha256": "59592bc3ad9d0f4cfacd830d7b9d47cd6e53e6c01eb519d82b65b6785c38df15"
     },
     {
       "path": "library/ui/components/ContextMenu/MenuHeader.module.css",
@@ -21323,11 +21335,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "bd0a21b674b3b6b12c025e48b2b1ff31a9533536bd522d85c3de970a7a22190e"
+      "sha256": "879f204ded89e66eb3de85af070821f9c80e1a684bc0fe075d3486d9209dd289"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "e989de252a4fc437dca059e0ff1f93e4001130ec5b7ec15e8799daaab98cb0a6"
+      "sha256": "6960078eb7ffb0cc7f320d96f256441fe95f5535e0e6ea2fcbb1d0f38f1d46e9"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -21432,14 +21444,6 @@
     {
       "path": "library/ui/components/Tag/Tag.tsx",
       "sha256": "135715ce043c015f851d27779c040eca187e238a81c25e023fb29012136ab0b4"
-    },
-    {
-      "path": "library/ui/components/TextArrow/TextArrow.module.css",
-      "sha256": "e7ea1d1dedcc44c96a7d45cb526edec59e57430c8259a993c2943480321cb776"
-    },
-    {
-      "path": "library/ui/components/TextArrow/TextArrow.tsx",
-      "sha256": "43dcbe2b018b7256a578e05c81226e919415608826c1122ea6e4cafcde1bdd4d"
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.module.css",
@@ -21627,7 +21631,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "91673ef20eea796a8c9e86a4271a6521d789a5f4d3db70d488a61c2fca694971"
+      "sha256": "e030eafa3cc4379f305916b5fd01f50785adb827e5ce3addc05fbb2a375a3925"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -65667,6 +65671,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopSaleTag.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSaleTag.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSaleTag.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopSearch.tsx",
       "to": "library/shop/discovery/intl.ts",
       "kind": "native:runtime"
@@ -67933,17 +67952,17 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -68248,17 +68267,17 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -76603,21 +76622,6 @@
     },
     {
       "from": "library/ui/apps/sites/profile/collectibles.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/collectibles.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/collectibles.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/collectibles.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -77514,6 +77518,51 @@
     {
       "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
       "to": "library/ui/link.helpers.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81117,36 +81166,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/components/TextArrow/TextArrow.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/TextArrow/TextArrow.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/TitleBar/TitleBar.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -81988,6 +82007,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "kind": "native:runtime"
     },
@@ -83289,21 +83323,6 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Tag/Tag.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -89003,6 +89022,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CampaignBanner/CampaignBanner.tsx",
       "kind": "type"
     },
@@ -89489,11 +89513,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Tag/Tag.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "type"
     },
     {
