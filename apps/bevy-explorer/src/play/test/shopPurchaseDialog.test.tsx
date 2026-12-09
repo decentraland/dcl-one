@@ -781,9 +781,15 @@ describe('the purchase dialog over the app', () => {
     const ui = createShopOverlay(vi.fn())
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'insufficient', items: [item], balance: 0, need: 20 }, { onClose, onBuyCredits: vi.fn() }))
+    fireEvent.pointerDown(screen.getByRole('dialog'))
     fireEvent.click(screen.getByRole('dialog'))
     expect(onClose).not.toHaveBeenCalled()
     const stage = screen.getByRole('dialog').parentElement as HTMLElement
+    // A drag begun in the dialog (selecting its text) and released on the stage clicks the stage, but isn't outside
+    fireEvent.pointerDown(screen.getByRole('dialog'))
+    fireEvent.click(stage)
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.pointerDown(stage)
     fireEvent.click(stage)
     expect(onClose).toHaveBeenCalledOnce()
   })
@@ -792,6 +798,7 @@ describe('the purchase dialog over the app', () => {
     const ui = createShopOverlay(vi.fn())
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'processing', balance: 20 }, { onClose }))
+    fireEvent.pointerDown(screen.getByRole('dialog').parentElement as HTMLElement)
     fireEvent.click(screen.getByRole('dialog').parentElement as HTMLElement)
     expect(onClose).not.toHaveBeenCalled()
   })
@@ -801,7 +808,10 @@ describe('the purchase dialog over the app', () => {
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'creating', pack: { id: 'pack_5', usd: 5.99, credits: 40, artUrl: 'https://img.test/pack5.webp' } }, { onClose }))
     const overlay = document.querySelector<HTMLElement>('[tabindex="-1"]')!
-    for (const layer of overlay.children) fireEvent.click(layer)
+    for (const layer of overlay.children) {
+      fireEvent.pointerDown(layer)
+      fireEvent.click(layer)
+    }
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.keyDown(overlay, { key: 'Escape' })
     expect(onClose).toHaveBeenCalledOnce()

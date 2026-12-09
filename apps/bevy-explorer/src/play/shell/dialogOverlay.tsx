@@ -76,14 +76,20 @@ export function ShellDialog({ step, view, quiet, onEscape, onOutside, children }
     items[next].focus()
   }
   // A press on the dimmed page around the dialog, where the step allows it: the stage spans the screen to centre the
-  // dialog, so a press that lands on it, not inside the dialog, is outside.
+  // dialog, so a press that lands on it, not inside the dialog, is outside. Both its ends must: a drag begun in the
+  // dialog (selecting its text) and released outside clicks on the stage too, and isn't a press outside.
+  const downOutside = useRef(false)
+  const pointerDown = (e: React.PointerEvent): void => {
+    downOutside.current = e.target === e.currentTarget
+  }
   const pressOutside = (e: React.MouseEvent): void => {
-    if (e.target === e.currentTarget) onOutside?.()
+    if (e.target === e.currentTarget && downOutside.current) onOutside?.()
+    downOutside.current = false
   }
   return (
     <div ref={ref} className={styles.overlay} tabIndex={-1} onKeyDown={onKeyDown}>
-      <div className={styles.scrim} aria-hidden="true" onClick={pressOutside} />
-      <div className={styles.stage} onClick={pressOutside}>
+      <div className={styles.scrim} aria-hidden="true" onPointerDown={pointerDown} onClick={pressOutside} />
+      <div className={styles.stage} onPointerDown={pointerDown} onClick={pressOutside}>
         {children}
       </div>
     </div>

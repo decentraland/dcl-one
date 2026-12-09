@@ -6,11 +6,12 @@
 
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query'
 import { fetchCatalogRowsByIdsWithSales, fetchCollectionItems, fetchSuggestions } from '@shop/discovery/api'
-import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
+import { catalogNetwork, type CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { sameListing } from './listingKey'
 import { shopReads } from '@shop-host'
 
-/** As many as the design's panel lists: five items, three collections (no creators in-world). */
+/** As many as the design's panel lists: five items and three collections. The in-world panel shows no creators; one is
+ *  asked for, the fewest the endpoint takes, and left unused. */
 const SIZES = { items: 5, collections: 3, creators: 1 }
 
 /** The suggestions for `query` (trimmed), read while `enabled`; the last answer stays while the next is read. */
@@ -42,10 +43,12 @@ export function useCollectionCovers(contracts: readonly string[]): (CatalogItem 
  * Null when the price can't be confirmed: the read failed (its sale's read included), or answered without that
  * network's row.
  */
-export async function suggestedItemWithSale(item: CatalogItem): Promise<{ item: CatalogItem; at: number } | null> {
+export async function suggestedItemWithSale(item: CatalogItem, signal?: AbortSignal): Promise<{ item: CatalogItem; at: number } | null> {
   try {
-    const rows = await fetchCatalogRowsByIdsWithSales([item.id], shopReads())
-    const row = rows.find((r) => sameListing(r, item))
+    const rows = await fetchCatalogRowsByIdsWithSales([item.id], shopReads(signal))
+    // The suggest rows name their network (chainId and network, as the catalogue's do); one that didn't could still be
+    // matched when the read answers a single row.
+    const row = rows.find((r) => sameListing(r, item)) ?? (catalogNetwork(item) == null && rows.length === 1 ? rows[0] : undefined)
     return row == null ? null : { item: row, at: Date.now() }
   } catch {
     return null

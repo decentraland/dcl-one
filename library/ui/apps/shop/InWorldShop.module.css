@@ -256,7 +256,7 @@
   height: 40px;
   padding: 0;
   border: none;
-  border-radius: 10px;
+  border-radius: var(--r-control);
   background: var(--black-40);
   color: var(--text);
   cursor: pointer;

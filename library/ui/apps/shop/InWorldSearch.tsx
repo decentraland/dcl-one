@@ -1,16 +1,22 @@
 // The in-world Shop's search box on the catalogue (All, Wearables, Emotes): the field, and under it, while the field has
 // the focus and some text, its suggestions (ui/ShopSearchSuggestions, DS searchbar-white). The field still searches the
 // grid as it is typed into (InWorldShop's debounce), so the suggestions only add shortcuts: an item opens its panel, a
-// collection searches by its name, and See all or Enter close them over the results the grid already shows. ArrowDown
-// goes into them; Escape closes them first, before the press reaches the HUD; typing opens them again.
+// collection searches by its name, and See all or Enter close them over the results the grid already shows.
+//
+// An ARIA combobox: the focus stays in the field, whose own keydown moves the active option with the arrows and picks
+// it with Enter (a focused text field may take its keys; the engine leaves them to it). Closing is the HUD's: the open
+// panel is a cancel layer (as the Shop's filters and cart are), so the session's Cancel, from a key or a gamepad, closes
+// it before anything under it. Typing opens it again.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
+import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { SearchField } from '@hud/design'
 import { shortAddr } from '@explorer-core/lib/identity'
 import { highlightMatches } from '@shop/discovery/lib/highlight'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
+import { listingKey } from './listingKey'
 import { useCollectionCovers, useSearchSuggestions } from './searchSuggestions'
-import { ShopSearchSuggestions, type ShopSearchSuggestionsHandle, type ShopSuggestion } from './ui'
+import { ShopSearchSuggestions, suggestionOptionIds, type ShopSuggestion } from './ui'
 
 /** How long the typing settles before the suggestions are read. */
 const SUGGEST_DEBOUNCE_MS = 200
@@ -33,9 +39,9 @@ export function InWorldSearch({
   resultsCount: number | null
   className?: string
 }): React.JSX.Element {
-  const wrap = useRef<HTMLDivElement>(null)
-  const panel = useRef<ShopSearchSuggestionsHandle>(null)
+  const listbox = useId()
   const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(-1)
   const query = value.trim()
   const [settled, setSettled] = useState(query)
   useEffect(() => {
@@ -48,14 +54,18 @@ export function InWorldSearch({
   const data = suggestions.data
   const stale = suggestions.isPlaceholderData || settled !== query
   const covers = useCollectionCovers(shown ? (data?.collections.map((c) => c.contractAddress) ?? []) : [])
+  // The open panel is a cancel layer: the session's Cancel closes it first.
+  useEffect(() => (shown ? registerCancelLayer(() => setOpen(false)) : undefined), [shown])
+  // A new answer, or a new text, starts with no option active.
+  useEffect(() => setActive(-1), [data, settled, shown])
 
-  const focusField = (): void => wrap.current?.querySelector('input')?.focus()
   const label = (name: string): React.ReactNode =>
     highlightMatches(name, settled).map((seg, i) => (seg.match ? <strong key={i}>{seg.text}</strong> : <span key={i}>{seg.text}</span>))
   const by = (address: string, name: string | null): string | undefined => (address || name ? `By ${name || shortAddr(address)}` : undefined)
 
   const items: ShopSuggestion[] = (data?.items ?? []).map((item) => ({
-    id: item.id,
+    // An item is its id on its network: the twins on Ethereum and Polygon are two rows.
+    id: listingKey(item),
     label: label(item.name),
     title: item.name,
     sub: by(item.creator, item.creatorName),
@@ -67,7 +77,8 @@ export function InWorldSearch({
     }
   }))
   const collections: ShopSuggestion[] = (data?.collections ?? []).map((collection, i) => ({
-    id: collection.contractAddress,
+    // An address can name a collection on each network: the row's place keeps the twins apart.
+    id: `${i}:${collection.contractAddress}`,
     label: label(collection.name),
     title: collection.name,
     sub: by(collection.creator, collection.creatorName),
@@ -76,29 +87,37 @@ export function InWorldSearch({
     onPick: () => {
       setOpen(false)
       onChange(collection.name)
-      focusField()
     }
   }))
+  const total = (data?.total ?? 0) === 0 ? 0 : resultsCount
+  const options = suggestionOptionIds(listbox, items, collections, total)
+  const seeAll = (): void => setOpen(false)
+  const pick = (index: number): void => {
+    if (index < items.length) items[index]!.onPick()
+    else if (index < items.length + collections.length) collections[index - items.length]!.onPick()
+    else seeAll()
+  }
 
+  // The field's keys, while its panel shows: the arrows move the active option (none can be active on stale rows),
+  // Enter picks it, or with none active closes the panel over the grid's results.
   const onKeyDownCapture = (e: React.KeyboardEvent): void => {
     if (!(e.target instanceof HTMLInputElement) || !shown || e.nativeEvent.isComposing) return
-    if (e.key === 'ArrowDown' && panel.current?.focusFirst()) e.preventDefault()
-    else if (e.key === 'Enter') setOpen(false)
-    else if (e.key === 'Escape') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
-      e.stopPropagation()
-      setOpen(false)
+      if (stale || options.length === 0) return
+      setActive((at) => (e.key === 'ArrowDown' ? Math.min(at + 1, options.length - 1) : Math.max(at - 1, -1)))
+    } else if (e.key === 'Enter') {
+      if (active >= 0 && !stale) {
+        e.preventDefault()
+        pick(active)
+      } else setOpen(false)
     }
   }
 
   return (
     <div
-      ref={wrap}
       className={className}
-      // Focus coming in opens them; focus handed back from a row (a pick, See all, Escape) leaves them as they are.
-      onFocus={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(true)
-      }}
+      onFocus={() => setOpen(true)}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false)
       }}
@@ -112,27 +131,21 @@ export function InWorldSearch({
           setOpen(true)
         }}
         placeholder={placeholder}
+        combobox={{ controls: listbox, expanded: shown, activeDescendant: shown && active >= 0 && !stale ? options[active] : undefined }}
       />
       {shown && (
         <ShopSearchSuggestions
-          ref={panel}
+          id={listbox}
           query={settled}
           items={items}
           collections={collections}
-          total={(data?.total ?? 0) === 0 ? 0 : resultsCount}
+          total={total}
+          active={stale ? -1 : active}
           loading={suggestions.isFetching}
           stale={stale}
           failed={suggestions.isError}
-          onSeeAll={() => {
-            setOpen(false)
-            focusField()
-          }}
+          onSeeAll={seeAll}
           onRetry={() => void suggestions.refetch()}
-          onLeave={focusField}
-          onClose={() => {
-            setOpen(false)
-            focusField()
-          }}
         />
       )}
     </div>

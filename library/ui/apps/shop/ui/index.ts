@@ -33,4 +33,4 @@ export {
 } from './ShopPurchaseDialog'
 export { CreditsIcon } from './CreditsIcon'
 export { ShopCart, ShopCartBadge, ShopCartToast, type ShopCartLine, type ShopCartProps } from './ShopCart'
-export { ShopSearchSuggestions, type ShopSearchSuggestionsHandle, type ShopSuggestion } from './ShopSearchSuggestions'
+export { ShopSearchSuggestions, hasSeeAll, suggestionOptionIds, type ShopSuggestion } from './ShopSearchSuggestions'

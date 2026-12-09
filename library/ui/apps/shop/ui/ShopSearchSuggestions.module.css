@@ -33,26 +33,27 @@
 }
 .row {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 16px;
   height: 72px;
   padding: 8px;
-  border: none;
   border-radius: var(--r-sm);
-  background: none;
   color: inherit;
-  font-family: inherit;
-  text-align: left;
   cursor: pointer;
 }
-.row:hover:not(:disabled),
-.row:focus-visible {
-  outline: none;
+/* The option the field's arrows point at, and the one under the pointer. */
+.row[data-active] {
   background: var(--row-hover);
 }
+@media (hover: hover) {
+  .row:hover:not([aria-disabled='true']) {
+    background: var(--row-hover);
+  }
+}
 /* Rows from an earlier text, until the current one's answer replaces them. */
-.row:disabled,
-.seeAll:disabled {
+.row[aria-disabled='true'],
+.seeAll[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -101,22 +102,24 @@
 }
 /* See all: under a hairline, body/md-strong in the accent, centred. */
 .seeAll {
+  flex: none;
   margin-top: 4px;
   padding: 12px 0 8px;
-  border: none;
   border-top: 1px solid var(--row-hover);
-  background: none;
   color: var(--accent);
-  font-family: inherit;
   font-size: var(--type-16);
   font-weight: var(--fw-semibold);
   line-height: 1.5;
+  text-align: center;
   cursor: pointer;
 }
-.seeAll:hover:not(:disabled),
-.seeAll:focus-visible {
-  outline: none;
+.seeAll[data-active] {
   text-decoration: underline;
+}
+@media (hover: hover) {
+  .seeAll:hover:not([aria-disabled='true']) {
+    text-decoration: underline;
+  }
 }
 .note {
   margin: 0;

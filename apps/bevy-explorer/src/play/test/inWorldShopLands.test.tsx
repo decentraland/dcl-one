@@ -384,6 +384,15 @@ describe('in-world shop lands', () => {
     expect(open).not.toHaveBeenCalled()
   })
 
+  it('offers no JUMP IN on an estate with no parcels listed', async () => {
+    serve({ flags: MARKETPLACE_ON, lands: [estateRow({ name: 'Empty Estate', size: 0, tokenId: '11' })] })
+    renderShop({ jumpIn: vi.fn(() => 'sent' as const) })
+    await openLands()
+    const card = (await screen.findByText('Empty Estate', {}, { timeout: 5000 })).closest('[data-rarity]') as HTMLElement
+    expect(within(card).queryByRole('button', { name: 'JUMP IN' })).toBeNull()
+    expect(within(card).getByRole('button', { name: 'BUY' })).toBeInTheDocument()
+  })
+
   it('offers VIEW in place of BUY on a LAND with no open order', async () => {
     serve({ flags: MARKETPLACE_ON, lands: [{ ...parcelRow(), order: null }] })
     renderShop()

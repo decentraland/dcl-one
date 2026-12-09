@@ -567,10 +567,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // the strict read decides, once per such copy, the confirmed row shown and BUY held until it answers.
   const confirmPriceLatest = useRef<((item: CatalogItem) => void) | null>(null)
   const confirmRun = useRef(0)
+  // The read of the confirmation on its way, aborted once it is retired: its answer would be dropped anyway.
+  const confirmRead = useRef<AbortController | null>(null)
   // Leaving or replacing the selection (another pick, a card, closing the panel, another section) retires any
   // confirmation on its way: its answer, success or failure, then belongs to no panel.
   const retireConfirmation = (): void => {
     confirmRun.current++
+    confirmRead.current?.abort()
+    confirmRead.current = null
     setPricing(null)
     setConfirmed(null)
   }
@@ -612,6 +616,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setTryingOn(null)
     // a confirmation on its way belongs to no panel once the Shop closed
     confirmRun.current++
+    confirmRead.current?.abort()
+    confirmRead.current = null
     setPricing(null)
     setConfirmed(null)
     // an item asked for and not opened yet is not wanted by the next opening
@@ -908,8 +914,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const confirmPrice = (item: CatalogItem): void => {
     const key = listingKey(item)
     const run = ++confirmRun.current
+    confirmRead.current?.abort()
+    const reading = new AbortController()
+    confirmRead.current = reading
     setPricing(key)
-    void suggestedItemWithSale(item).then((read) => {
+    void suggestedItemWithSale(item, reading.signal).then((read) => {
       // A later confirmation (another pick, this item picked again, a recheck) owns the panel now: this answer is not its.
       if (run !== confirmRun.current) return
       setPricing(null)
@@ -1150,7 +1159,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const itemPanel =
     shown != null ? (
       <SelectedItemPanel
-        key={shown.id}
+        key={listingKey(shown)}
         item={shown}
         showMana={capabilities?.mana === true}
         onClose={closePanel}
@@ -1544,7 +1553,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                         <CardGrid stale={favourites.isPlaceholderData}>
                           {favourites.items.map((item) => (
                             <ShopCard
-                              key={item.id}
+                              key={listingKey(item)}
                               item={item}
                               selected={selected != null && sameListing(selected, item)}
                               triedOn={item.category === 'emote' ? playing === listingKey(item) : tryingOn === listingKey(item)}
@@ -1623,7 +1632,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   <CardGrid stale={stale}>
                     {items.map((item) => (
                       <ShopCard
-                        key={item.id}
+                        key={listingKey(item)}
                         item={item}
                         selected={selected != null && sameListing(selected, item)}
                         triedOn={item.category === 'emote' ? playing === listingKey(item) : tryingOn === listingKey(item)}

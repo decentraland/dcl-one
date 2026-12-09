@@ -14,6 +14,7 @@ import type { Wearable } from '@explorer-core/engine/protocol'
 import * as commerce from '@explorer-core/features/shop/commerceAnalytics'
 import { fakeProfileState, fakeSession } from '@hud/test/harness'
 import { SessionProvider } from '@hud/features/session/SessionContext'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 const CONTRACT = '0x1111111111111111111111111111111111111111'
 const CREATOR = '0x2222222222222222222222222222222222222222'
@@ -1007,29 +1008,30 @@ describe('in-world shop', () => {
     await openTab('Wearables')
     await findCard()
     await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
-    const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
     await waitFor(() => expect(calls(f, '/v3/catalog/suggest').at(-1)?.searchParams.get('search')).toBe('gold'))
-    const items = within(panel).getByRole('region', { name: 'Items' })
-    const item = await within(items).findByRole('button', { name: /Golden Armor/ })
+    const items = within(panel).getByRole('group', { name: 'Items' })
+    const item = await within(items).findByRole('option', { name: /Golden Armor/ })
     // The typed word in bold, and the creator's name
     expect(within(item).getByText('Gold', { selector: 'strong' })).toBeInTheDocument()
     expect(within(item).getByText('By Smith')).toBeInTheDocument()
-    const collections = within(panel).getByRole('region', { name: 'Collections' })
-    expect(within(collections).getByRole('button', { name: /Armory Set/ })).toHaveTextContent('By 0x2222')
+    const collections = within(panel).getByRole('group', { name: 'Collections' })
+    expect(within(collections).getByRole('option', { name: /Armory Set/ })).toHaveTextContent('By 0x2222')
     // See all counts what the grid shows for this text (one row), not the suggestions' own total across categories
-    expect(await within(panel).findByRole('button', { name: 'See all 1 result' })).toBeInTheDocument()
-    expect(within(panel).queryByRole('button', { name: /See all 7/ })).toBeNull()
+    expect(await within(panel).findByRole('option', { name: 'See all 1 result' })).toBeInTheDocument()
+    expect(within(panel).queryByRole('option', { name: /See all 7/ })).toBeNull()
     await userEvent.click(item)
     expect(await screen.findByRole('complementary', { name: 'Golden Armor' })).toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'Search suggestions' })).toBeNull()
+    expect(screen.queryByRole('listbox', { name: 'Search suggestions' })).toBeNull()
     // Read again with its running sale before it is shown
     expect(calls(f, '/v3/catalog/items').some((u) => u.searchParams.has('id'))).toBe(true)
   })
 
-  it('moves through the suggestions with the arrows, closes them with Escape, and a collection searches by its name', async () => {
+  it('drives the suggestions as a combobox: the arrows mark an option with the focus kept in the field, Enter picks it, and Cancel closes them', async () => {
     serve({
       listings: [[listingRow()]],
       catalogue: [[catalogueRow()]],
+      byIds: [catalogueRow()],
       suggest: {
         items: { data: [catalogueRow()], total: 1 },
         collections: { data: [{ contractAddress: CONTRACT, name: 'Armory Set', creator: CREATOR, creatorName: 'Smith' }] }
@@ -1040,29 +1042,74 @@ describe('in-world shop', () => {
     await findCard()
     const field = screen.getByPlaceholderText('Search')
     await userEvent.type(field, 'arm')
-    const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
-    const item = await within(panel).findByRole('button', { name: /Golden Armor/ })
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+    const item = await within(panel).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(item).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(field).toHaveAttribute('role', 'combobox')
+    expect(field).toHaveAttribute('aria-expanded', 'true')
+    expect(field).toHaveAttribute('aria-controls', panel.id)
     await userEvent.keyboard('{ArrowDown}')
-    expect(item).toHaveFocus()
+    expect(field).toHaveFocus()
+    expect(field).toHaveAttribute('aria-activedescendant', item.id)
+    expect(item).toHaveAttribute('aria-selected', 'true')
     await userEvent.keyboard('{ArrowDown}')
-    expect(within(panel).getByRole('button', { name: /Armory Set/ })).toHaveFocus()
+    const armory = within(panel).getByRole('option', { name: /Armory Set/ })
+    expect(field).toHaveAttribute('aria-activedescendant', armory.id)
     await userEvent.keyboard('{ArrowUp}{ArrowUp}')
+    expect(field).not.toHaveAttribute('aria-activedescendant')
+    // The session's Cancel (a key or a gamepad) closes the open panel first, as its own cancel layer
+    act(() => void expect(dispatchCancelLayer()).toBe(true))
+    expect(screen.queryByRole('listbox', { name: 'Search suggestions' })).toBeNull()
+    expect(field).toHaveAttribute('aria-expanded', 'false')
     expect(field).toHaveFocus()
-    expect(screen.getByRole('region', { name: 'Search suggestions' })).toBeInTheDocument()
-    // Escape from a row closes the panel at once and hands the field the focus
-    await userEvent.keyboard('{ArrowDown}{Escape}')
-    expect(screen.queryByRole('region', { name: 'Search suggestions' })).toBeNull()
-    expect(field).toHaveFocus()
-    // Typing opens them again; a collection picked searches by its name
+    // Typing opens them again; Enter on the active collection searches by its name
     await userEvent.type(field, 'o')
-    await userEvent.keyboard('{Escape}')
-    expect(screen.queryByRole('region', { name: 'Search suggestions' })).toBeNull()
-    await userEvent.type(field, 'r')
-    const armory = await within(await screen.findByRole('region', { name: 'Search suggestions' })).findByRole('button', { name: /Armory Set/ })
-    await waitFor(() => expect(armory).toBeEnabled())
-    await userEvent.click(armory)
+    const again = await within(await screen.findByRole('listbox', { name: 'Search suggestions' })).findByRole('option', { name: /Armory Set/ })
+    await waitFor(() => expect(again).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}')
     expect(field).toHaveValue('Armory Set')
-    expect(screen.queryByRole('region', { name: 'Search suggestions' })).toBeNull()
+    expect(screen.queryByRole('listbox', { name: 'Search suggestions' })).toBeNull()
+  })
+
+  it('picks a row with the pointer without the field losing its focus, and closes the suggestions on Enter with none marked', async () => {
+    serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]], byIds: [catalogueRow()], suggest: { items: { data: [catalogueRow()], total: 1 }, collections: { data: [] } } })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    const field = screen.getByPlaceholderText('Search')
+    await userEvent.type(field, 'gold')
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+    // A press on the panel's padding or a header leaves the focus in the field and the panel open
+    fireEvent.mouseDown(panel)
+    expect(field).toHaveFocus()
+    expect(screen.getByRole('listbox', { name: 'Search suggestions' })).toBeInTheDocument()
+    await userEvent.keyboard('{Enter}')
+    expect(screen.queryByRole('listbox', { name: 'Search suggestions' })).toBeNull()
+    await userEvent.type(field, 'e')
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(option)
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' })).toBeInTheDocument()
+  })
+
+  it('lists both network twins of one id as two suggestions, each opening its own item', async () => {
+    const ethereum = catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })
+    serve({
+      listings: [[listingRow({ itemId: '9', name: 'Other Item' })]],
+      catalogue: [[catalogueRow({ id: `${CONTRACT}-9`, itemId: '9', name: 'Other Item' })]],
+      byIds: [ethereum, catalogueRow()],
+      suggest: { items: { data: [catalogueRow(), ethereum], total: 2 }, collections: { data: [] } }
+    })
+    renderShop()
+    await openTab('Wearables')
+    await findCard('Other Item')
+    await userEvent.type(screen.getByPlaceholderText('Search'), 'armor')
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+    const golden = await within(panel).findByRole('option', { name: /Golden Armor/ })
+    expect(within(panel).getByRole('option', { name: /Ethereum Armor/ })).toBeInTheDocument()
+    await waitFor(() => expect(golden).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(within(panel).getByRole('option', { name: /Ethereum Armor/ }))
+    expect(await screen.findByRole('complementary', { name: 'Ethereum Armor' })).toBeInTheDocument()
   })
 
   it('keeps a suggested item on its own network when another network has the same contract and item id', async () => {
@@ -1090,9 +1137,9 @@ describe('in-world shop', () => {
       await openTab('Wearables')
       await findCard('Other Item')
       await userEvent.type(screen.getByPlaceholderText('Search'), 'armor')
-      const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
-      const row = await within(panel).findByRole('button', { name: new RegExp(name) })
-      await waitFor(() => expect(row).toBeEnabled())
+      const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+      const row = await within(panel).findByRole('option', { name: new RegExp(name) })
+      await waitFor(() => expect(row).not.toHaveAttribute('aria-disabled', 'true'))
       await userEvent.click(row)
       await waitFor(() => expect(screen.getByRole('complementary').getAttribute('aria-label')).toBe(expected))
       expect(screen.queryByRole('complementary', { name: other })).toBeNull()
@@ -1137,9 +1184,9 @@ describe('in-world shop', () => {
     const field = screen.getByPlaceholderText('Search')
     const pick = async (name: string): Promise<void> => {
       await userEvent.type(field, 'e')
-      const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
-      const row = await within(panel).findByRole('button', { name: new RegExp(name) })
-      await waitFor(() => expect(row).toBeEnabled())
+      const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+      const row = await within(panel).findByRole('option', { name: new RegExp(name) })
+      await waitFor(() => expect(row).not.toHaveAttribute('aria-disabled', 'true'))
       await userEvent.click(row)
     }
     // Two picks whose reads answer in the order asked: the older read lands while the newer one is pending, and the
@@ -1188,9 +1235,9 @@ describe('in-world shop', () => {
     const field = screen.getByPlaceholderText('Search')
     const pick = async (name: string): Promise<void> => {
       await userEvent.type(field, 'c')
-      const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
-      const option = await within(panel).findByRole('button', { name: new RegExp(name) })
-      await waitFor(() => expect(option).toBeEnabled())
+      const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+      const option = await within(panel).findByRole('option', { name: new RegExp(name) })
+      await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
       await userEvent.click(option)
     }
     await pick('Red Cape')
@@ -1223,8 +1270,8 @@ describe('in-world shop', () => {
     await openTab('Wearables')
     await findCard('Other Item')
     await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
-    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
-    await waitFor(() => expect(option).toBeEnabled())
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
     await userEvent.click(option)
     const panel = await screen.findByRole('complementary', { name: 'Golden Armor' })
     // Tried on at once; the price it shows (the suggestion's) can't be bought until the read confirms it
@@ -1250,8 +1297,8 @@ describe('in-world shop', () => {
     await openTab('Wearables')
     await findCard('Other Item')
     await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
-    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
-    await waitFor(() => expect(option).toBeEnabled())
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
     await userEvent.click(option)
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
   })
@@ -1278,8 +1325,8 @@ describe('in-world shop', () => {
     await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
     // The grid lists the item at 500 before the pick
     expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
-    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
-    await waitFor(() => expect(option).toBeEnabled())
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
     await userEvent.click(option)
     await waitFor(() => expect(release).not.toBeNull())
     await act(async () => release!())
@@ -1313,8 +1360,8 @@ describe('in-world shop', () => {
     await userEvent.type(field, 'gold')
     expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
     const pick = async (): Promise<void> => {
-      const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
-      await waitFor(() => expect(option).toBeEnabled())
+      const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
       await userEvent.click(option)
     }
     const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
@@ -1356,8 +1403,8 @@ describe('in-world shop', () => {
     await findCard()
     await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
     expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
-    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
-    await waitFor(() => expect(option).toBeEnabled())
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
     await userEvent.click(option)
     await waitFor(() => expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByRole('button', { name: 'Buy item' })).toBeEnabled())
     expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByText('250')).toBeInTheDocument()
@@ -1389,8 +1436,8 @@ describe('in-world shop', () => {
     await findCard()
     await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
     expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
-    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
-    await waitFor(() => expect(option).toBeEnabled())
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
     await userEvent.click(option)
     await waitFor(() => expect(within(screen.getByRole('complementary', { name: 'Golden Armor' })).getByRole('button', { name: 'Buy item' })).toBeEnabled())
     const strictReads = (): number => calls(f, '/v3/catalog/items').filter((u) => u.searchParams.has('id')).length
@@ -1427,8 +1474,8 @@ describe('in-world shop', () => {
     const field = screen.getByPlaceholderText('Search')
     await userEvent.type(field, 'gold')
     const pick = async (): Promise<void> => {
-      const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
-      await waitFor(() => expect(option).toBeEnabled())
+      const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
       await userEvent.click(option)
     }
     const panel = (): HTMLElement => screen.getByRole('complementary', { name: 'Golden Armor' })
@@ -1470,8 +1517,8 @@ describe('in-world shop', () => {
       await findCard()
       await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
       expect(await screen.findByText('Results for ‘gold’ (1)')).toBeInTheDocument()
-      const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
-      await waitFor(() => expect(option).toBeEnabled())
+      const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
       await userEvent.click(option)
       await waitFor(() => expect(release).not.toBeNull())
       // Closed while its read is on its way, then opened from its card in the grid, at 350
@@ -1503,8 +1550,8 @@ describe('in-world shop', () => {
       await openTab('Wearables')
       await findCard('Other Item')
       await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
-      const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
-      await waitFor(() => expect(option).toBeEnabled())
+      const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+      await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
       await userEvent.click(option)
       await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull())
       view.unmount()
@@ -1530,8 +1577,8 @@ describe('in-world shop', () => {
     await openTab('Wearables')
     await findCard('Other Item')
     await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
-    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
-    await waitFor(() => expect(option).toBeEnabled())
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
     await userEvent.click(option)
     // The sale was asked for, failed, and the panel closed rather than sell at the list price
     await waitFor(() => expect(calls(f, '/v3/catalog/unified').some((u) => u.searchParams.has('items'))).toBe(true))
@@ -1551,8 +1598,8 @@ describe('in-world shop', () => {
     await openTab('Wearables')
     await findCard('Other Item')
     await userEvent.type(screen.getByPlaceholderText('Search'), 'armor')
-    const option = await within(await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('button', { name: /Golden Armor/ })
-    await waitFor(() => expect(option).toBeEnabled())
+    const option = await within(await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })).findByRole('option', { name: /Golden Armor/ })
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled', 'true'))
     await userEvent.click(option)
     expect(props.preview).toHaveBeenLastCalledWith(expect.arrayContaining([ARMOR_URN]))
     const twin = (await findCard('Ethereum Armor')).closest('article') as HTMLElement
@@ -1580,16 +1627,16 @@ describe('in-world shop', () => {
     await openTab('Wearables')
     await findCard()
     await userEvent.type(screen.getByPlaceholderText('Search'), 'gold')
-    const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
-    await waitFor(() => expect(within(panel).getByRole('button', { name: /Golden Armor/ })).toBeEnabled())
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
+    await waitFor(() => expect(within(panel).getByRole('option', { name: /Golden Armor/ })).not.toHaveAttribute('aria-disabled', 'true'))
     await userEvent.type(screen.getByPlaceholderText('Search'), 'x')
-    // While "goldx" is read, the "gold" row stays, disabled, and the arrows can't reach it
-    expect(within(panel).getByRole('button', { name: /Golden Armor/ })).toBeDisabled()
+    // While "goldx" is read, the "gold" row stays, disabled, and the arrows can't mark it
+    expect(within(panel).getByRole('option', { name: /Golden Armor/ })).toHaveAttribute('aria-disabled', 'true')
     await userEvent.keyboard('{ArrowDown}')
-    expect(screen.getByPlaceholderText('Search')).toHaveFocus()
+    expect(screen.getByPlaceholderText('Search')).not.toHaveAttribute('aria-activedescendant')
     await waitFor(() => expect(answer).not.toBeNull())
     await act(async () => answer!())
-    await waitFor(() => expect(within(panel).getByRole('button', { name: /Golden Armor/ })).toBeEnabled())
+    await waitFor(() => expect(within(panel).getByRole('option', { name: /Golden Armor/ })).not.toHaveAttribute('aria-disabled', 'true'))
   })
 
   it('says when no suggestion matches', async () => {
@@ -1607,7 +1654,7 @@ describe('in-world shop', () => {
     await openTab('Wearables')
     await findCard()
     await userEvent.type(screen.getByPlaceholderText('Search'), 'zzz')
-    const panel = await screen.findByRole('region', { name: 'Search suggestions' }, { timeout: 3000 })
+    const panel = await screen.findByRole('listbox', { name: 'Search suggestions' }, { timeout: 3000 })
     expect(await within(panel).findByText(/Couldn’t load suggestions/)).toBeInTheDocument()
     const asked = calls(f, '/v3/catalog/suggest').length
     await userEvent.click(within(panel).getByRole('button', { name: 'Retry' }))
@@ -1781,6 +1828,24 @@ describe('in-world shop', () => {
     expect(props.emote).toHaveBeenLastCalledWith(`urn:decentraland:matic:collections-v2:${CONTRACT}:3`)
     expect(screen.getByRole('button', { name: 'Moonwalk' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('button', { name: 'Robot' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('takes off every worn item that hides the tried category, when two do', async () => {
+    const PANTS_URN = `urn:decentraland:matic:collections-v2:${CONTRACT}:7`
+    serve({ listings: [[listingRow({ itemId: '7', name: 'Cargo Pants', wearableCategory: 'lower_body' })]] })
+    // a skin and a long coat both hide the legs
+    const look = [
+      { urn: BODY, category: 'body_shape' },
+      { urn: 'urn:coat', category: 'upper_body', hides: ['lower_body'] },
+      { urn: 'urn:skin', category: 'skin', hides: ['lower_body', 'upper_body', 'feet'] },
+      { urn: 'urn:old-pants', category: 'lower_body' },
+      { urn: 'urn:hat', category: 'hat' }
+    ] as Wearable[]
+    const { props } = renderShop({ equipped: look })
+    await openTab('Wearables')
+    await findCard('Cargo Pants')
+    await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
+    expect(props.preview).toHaveBeenLastCalledWith([BODY, 'urn:hat', PANTS_URN])
   })
 
   it('keeps a hider on when the Backpack forces the tried category to show, and takes it off when it does not', async () => {
