@@ -1396,8 +1396,7 @@ mod test {
 
     /// A blended material's emission is scaled by its alpha once, by the blend, for a glTF
     /// material and an SDK one alike: a black quad of alpha 0.1 with an emissive of 0.2 in blue
-    /// (1.0 after the shader's x5) draws 0.1 in blue over black. Needs a GPU, so `#[ignore]`d
-    /// and skipped by CI:
+    /// (1.0 after the shader's x5) draws 0.1 in blue over black. Needs a GPU, so `#[ignore]`d:
     ///
     /// ```text
     /// cargo test -p scene_material blended_emission_takes_the_alpha_once -- --ignored --nocapture
