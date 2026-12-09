@@ -58,6 +58,10 @@ the data and its operations.
    records it in `meta.schema_steps`; `services/catalyst/tests/`). A step
    that drops, renames, retypes or deletes is refused: that change is its own
    reviewed release (record the data-safe release procedure and evidence in the task report).
+   `DROP CONSTRAINT IF EXISTS` and `DROP INDEX IF EXISTS` are steps, but
+   never with `CASCADE`: what a cascade drops on other tables (a foreign key
+   that depends on a unique index or key, say) is outside the step's table
+   locks.
    A step may also set or reset a table's autovacuum storage parameters
    (`SET (autovacuum_… = …)`, `RESET (…)`; a SHARE UPDATE EXCLUSIVE lock, no
    row touched) to what the table's `WITH (…)` declares; any other storage
@@ -6854,7 +6858,7 @@ Each side of a wallet walks its own partial index, newest first, until it has 50
 
 The nft walk records each log's transaction hash. Rows indexed before this change keep NULL until their log is read again. A replay fills a missing hash only from the same log (same emitter, token, parties and payload) and never replaces one.
 
-LAND and Estate rows walk the same way: `authz_event_transfer_from_idx` and `authz_event_transfer_to_idx`, on `(from_address | account, block_time DESC, block_number DESC, log_index DESC) WHERE kind = 'transfer'`. Each candidate is checked against the ledger's sales of the token in its block, with the registry as the contract. `authz_event_transfer_unrepaired_idx`, on `(block_number)` over the transfers without a sender or transaction, gives the repair its next row and the read its readiness probe. It empties once the repair is done.
+LAND and Estate rows walk the same way: `authz_event_transfer_from_idx` and `authz_event_transfer_to_idx`, on `(from_address | account, block_time DESC, block_number DESC, log_index DESC) WHERE kind = 'transfer'`. Each candidate is checked against the ledger's sales of the token in its block, with the registry as the contract. `authz_event_transfer_unrepaired_idx`, on `(block_number)` over the transfers without a sender or transaction, gives the repair its next row and the read its readiness probe. It empties once the repair is done. The probe reads the index's first entry (`ORDER BY block_number LIMIT 1`), not an `EXISTS`. The planner takes the other kinds' NULL sender and hash as independent of the kind and expects about two fifths of the log to match. It would plan an `EXISTS` for an early hit and scan the table, and it drops an `ORDER BY` and `LIMIT` inside one.
 
 On a populated deployment, the schema object pass creates both indexes. To keep writes available during the build, run these statements outside a transaction before `catalyst schema migrate`.
 
@@ -12492,7 +12496,11 @@ transaction:
 3. It recomputes the touched rows from current sources.
 4. Under a shared collection, a commit adds the absent catalogue keys its rows reference to `shop.account_listing_missing`. Under an exclusive one, it recomputes them: exactly at READ COMMITTED; at REPEATABLE READ or SERIALIZABLE an absent key keeps its entry.
 
-A cursor move or the passage of time writes no row.
+A cursor move or the passage of time writes no row. An update of
+`land_authz.token_right` that leaves `token_address`, `token_id`, `owner` and
+`updated_block` as they were captures nothing, since the rows read no other
+column of it, so a backfill of another column never overflows. Its trigger
+still fires on each row.
 
 **Bounds of a commit phase.** A source transaction that touches a whole
 network (a trade verdict rewind and its refold, a full NFT fold) would
