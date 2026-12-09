@@ -5,6 +5,12 @@
 //! store withholds (`content::Denylist`) is 404 before any source: the store
 //! refuses its snapshot bytes itself, and the check here keeps a stored
 //! image, a fresh render and the origin's copy off the wire.
+//!
+//! A 404 is `no-store`, as a 503 is: it is only "no image yet", since the
+//! worker stores a profile's pictures a minute or so after its deployment,
+//! and clients ask for them right away and then retry. A CDN in front of the
+//! node (Cloudflare caches `.png` by extension) would otherwise keep that 404
+//! and hand it to every retry, and tell browsers to keep it for hours.
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -34,7 +40,7 @@ async fn serve(state: &SharedState, entity: &str, kind: ImageKind) -> Response {
         .contains_authoritative(entity)
         .await
     {
-        Ok(true) => return (StatusCode::NOT_FOUND, "image not available").into_response(),
+        Ok(true) => return not_found(),
         Err(_) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -50,7 +56,7 @@ async fn serve(state: &SharedState, entity: &str, kind: ImageKind) -> Response {
     }
     match state.image(entity, kind).await {
         Answer::Image(bytes) => png_response(bytes),
-        Answer::NotFound => (StatusCode::NOT_FOUND, "image not available").into_response(),
+        Answer::NotFound => not_found(),
         Answer::Unavailable => (
             StatusCode::SERVICE_UNAVAILABLE,
             [
@@ -61,6 +67,15 @@ async fn serve(state: &SharedState, entity: &str, kind: ImageKind) -> Response {
         )
             .into_response(),
     }
+}
+
+fn not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        "image not available",
+    )
+        .into_response()
 }
 
 fn png_response(bytes: Bytes) -> Response {
