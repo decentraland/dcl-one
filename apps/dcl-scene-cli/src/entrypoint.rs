@@ -8,8 +8,13 @@ pub struct Generated {
     pub dir: PathBuf,
     pub entrypoint: PathBuf,
     pub max_composite_entity: u32,
+    /// Whether the generated entrypoint starts scripts of the scene's composites
+    /// (false with `--ignoreComposite` or `--customEntryPoint`).
     pub has_scripts: bool,
+    /// Whether the scene is an editor scene (false with `--customEntryPoint`).
     pub editor_scene: bool,
+    /// Whether the build uses `--customEntryPoint`.
+    pub custom_entry: bool,
     pub script_paths: Vec<String>,
     pub skipped: Vec<String>,
 }
@@ -24,13 +29,11 @@ pub fn generate(
     project: &Project,
     ignore_composite: bool,
     custom_entry: bool,
-    split: bool,
 ) -> Result<Generated> {
     let dir = crate::scene::work_dir(&project.root)
         .map_err(|e| write_error(&project.root.join(".dcl-one"), e))?;
 
-    let user_entry = project.root.join("src/index.ts");
-    let safe_entry = serde_json::to_string(&user_entry.display().to_string().replace('\\', "/"))?;
+    let user_entry = project.root.join("src/index.ts").display().to_string();
 
     let walked_scene =
         (!ignore_composite).then(|| crate::scene_files::SceneDir::walk(&project.root));
@@ -40,6 +43,10 @@ pub fn generate(
         .unwrap_or_default();
 
     let (content, has_scripts, editor_scene, script_paths, skipped) = if custom_entry {
+        // A custom entry starts what it imports: the build reads no script of the composites
+        // for it. The smart-item chunk is installed when its code asks for
+        // `~sdk/script-utils` or `@dcl/asset-packs` (`prebuilt::scene_needs_smart_chunk`).
+        let safe_entry = dcl_scene_authoring::module_literal(&user_entry);
         (
             format!(";\"use strict\";export * from {safe_entry}"),
             false,
@@ -62,7 +69,7 @@ pub fn generate(
         write_in(&dir, "script-utils.js", script_utils)?;
         write_in(&dir, "sdk-boot.js", SDK_BOOT)?;
         (
-            entrypoint_code(&safe_entry, editor_scene, split, &scripts),
+            entrypoint_code(&user_entry, editor_scene, &scripts),
             has_scripts,
             editor_scene,
             scripts.script_paths,
@@ -82,6 +89,7 @@ pub fn generate(
         max_composite_entity,
         has_scripts,
         editor_scene,
+        custom_entry,
         script_paths,
         skipped,
     })
@@ -312,7 +320,7 @@ fn top_level_require(line: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        SCRIPT_UTILS_STUB, entrypoint_code, rewrite_requires, scan_max_composite_entity,
+        SCRIPT_UTILS_STUB, entrypoint_code, generate, rewrite_requires, scan_max_composite_entity,
         script_utils_content, scripts, strip_cjs,
     };
     use crate::scene::{Project, Tmp};
@@ -324,7 +332,7 @@ mod tests {
             "assets/scene/main.composite",
             r#"{"version":1,"components":[{"name":"asset-packs::Script","jsonSchema":{"type":"object"},"data":{"512":{"json":{"value":[{"path":"src/counter.ts","priority":0}]}}}}]}"#,
         );
-        let code = entrypoint_code("\"index.ts\"", false, true, &scripts(&t.0, false));
+        let code = entrypoint_code("index.ts", false, &scripts(&t.0, false));
         let file = t.0.join("src/counter.ts");
         assert!(code.contains(&format!(
             "import * as script_0_src_counter from {}\n",
@@ -338,12 +346,59 @@ mod tests {
         // Scripts run even when the scene exports no main(); only main() itself is guarded.
         assert!(code.contains("\nengine.addSystem(_INTERNAL_startup_system, Infinity)\n"));
         assert!(code.contains("if ((entrypoint as any).main !== undefined) {\n      const maybePromise = (entrypoint as any).main()"));
-        let ignored = entrypoint_code("\"index.ts\"", false, true, &scripts(&t.0, true));
+        let ignored = entrypoint_code("index.ts", false, &scripts(&t.0, true));
         assert!(
             ignored.contains("_initializeScripts(engine)\n")
                 && !ignored.contains("script_0_src")
                 && ignored.contains("if ((entrypoint as any).main !== undefined) {\n  function _INTERNAL_startup_system()")
         );
+    }
+
+    #[test]
+    fn entrypoint_starts_the_scripts_unless_composites_are_ignored() {
+        let t = Tmp::new("scripts-generate");
+        t.write(
+            "assets/scene/main.composite",
+            r#"{"version":1,"components":[{"name":"asset-packs::Script","jsonSchema":{"type":"object"},"data":{"512":{"json":{"value":[{"path":"src/counter.ts","priority":0}]}}}}]}"#,
+        );
+        let project = Project {
+            root: t.0.clone(),
+            scene_json: serde_json::json!({"main": "bin/index.js"}),
+        };
+        let import = format!(
+            "import * as script_0_src_counter from {}\n",
+            serde_json::to_string(
+                &t.0.join("src/counter.ts")
+                    .display()
+                    .to_string()
+                    .replace('\\', "/")
+            )
+            .unwrap()
+        );
+        for ignore in [false, true] {
+            let made = generate(&project, ignore, false).unwrap();
+            let code = std::fs::read_to_string(made.entrypoint).unwrap();
+            assert_eq!(made.has_scripts, !ignore);
+            assert_eq!(code.contains(&import), !ignore);
+            assert_eq!(code.contains("_initializeScripts(engine)\n"), ignore);
+            assert_eq!(
+                code.contains("\nengine.addSystem(_INTERNAL_startup_system, Infinity)\n"),
+                !ignore
+            );
+            assert_eq!(
+                code.contains(
+                    "if ((entrypoint as any).main !== undefined) {\n  function _INTERNAL_startup_system()"
+                ),
+                ignore
+            );
+        }
+        // A custom entry reads no script of the composites, with or without them.
+        for ignore in [false, true] {
+            let custom = generate(&project, ignore, true).unwrap();
+            assert!(custom.custom_entry && !custom.has_scripts && !custom.editor_scene);
+            let code = std::fs::read_to_string(custom.entrypoint).unwrap();
+            assert!(!code.contains("script_0_"), "{code}");
+        }
     }
 
     #[test]
@@ -460,13 +515,13 @@ mod tests {
         };
         assert!(project.is_editor_scene());
 
-        let normal = super::generate(&project, false, false, true).unwrap();
+        let normal = super::generate(&project, false, false).unwrap();
         assert!(normal.has_scripts);
         assert!(normal.editor_scene);
 
         // Matches `@dcl/sdk-commands`: `--ignoreComposite` drops composite scripts
         // while keeping `initAssetPacks` for editor scenes.
-        let generated = super::generate(&project, true, false, true).unwrap();
+        let generated = super::generate(&project, true, false).unwrap();
         assert!(!generated.has_scripts);
         assert!(generated.editor_scene);
         let entry = std::fs::read_to_string(&generated.entrypoint).unwrap();
@@ -479,7 +534,7 @@ mod tests {
             "assets/scene/main.composite",
             r#"{"version":1,"components":[{"name":"asset-packs::Script","jsonSchema":{"type":"object"},"data":{"512":{"json":{"value":[{"path":"src/counter.ts","priority":0}]}}}}]}"#,
         );
-        let script_only = super::generate(&project, true, false, true).unwrap();
+        let script_only = super::generate(&project, true, false).unwrap();
         assert!(!script_only.has_scripts);
         assert!(!script_only.editor_scene);
         let entry_plain = std::fs::read_to_string(&script_only.entrypoint).unwrap();
@@ -519,6 +574,9 @@ mod tests {
         assert!(found.skipped[0].contains("escapes the scene directory"));
         assert!(!found.imports.contains("escape.ts"));
         assert!(found.imports.contains("Counter.ts"));
+        let entry = entrypoint_code("index.ts", false, &found);
+        assert!(entry.contains("import * as entrypoint from \"index.ts\"\n"));
+        assert!(entry.contains("export * from \"index.ts\"\n"));
     }
 
     #[test]
@@ -531,7 +589,7 @@ mod tests {
             scene_json: serde_json::json!({"main": "bin/index.js"}),
         };
         // Non-root composite parse failure is reported in `skipped` without stopping generation.
-        let non_root = super::generate(&project, false, false, true).unwrap();
+        let non_root = super::generate(&project, false, false).unwrap();
         assert!(!non_root.has_scripts && !non_root.editor_scene);
         assert_eq!(non_root.skipped.len(), 1, "{:?}", non_root.skipped);
         assert!(
@@ -543,7 +601,7 @@ mod tests {
         // Root `main.composite` parse failure still stops generation unless `--ignoreComposite`.
         std::fs::remove_file(t.0.join(".dcl-one/entrypoint.ts")).unwrap();
         t.write("main.composite", "{ not valid json");
-        let err = super::generate(&project, false, false, true)
+        let err = super::generate(&project, false, false)
             .err()
             .expect("broken root main.composite must stop generation");
         let rendered = crate::ux::render(&err, false, false);
@@ -555,7 +613,7 @@ mod tests {
             !t.0.join(".dcl-one/entrypoint.ts").exists(),
             "failed generation must not overwrite entrypoint.ts"
         );
-        let ignored = super::generate(&project, true, false, true).unwrap();
+        let ignored = super::generate(&project, true, false).unwrap();
         assert!(!ignored.has_scripts && !ignored.editor_scene);
     }
 
