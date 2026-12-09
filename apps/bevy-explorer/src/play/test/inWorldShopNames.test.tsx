@@ -664,6 +664,25 @@ describe('the in-world Shop’s Names', () => {
     expect(seen.some((text) => text.includes('No NAMEs on resale right now'))).toBe(false)
   })
 
+  it('keeps the resale page the player went to when the search box is typed into and emptied again', async () => {
+    const page = (prefix: string) => Array.from({ length: 24 }, (_, i) => ({ name: `${prefix}${i}`, priceWei: '1000000000000000000' }))
+    serve({ flags: MARKETPLACE_ON, resales: (skip) => (skip === 0 ? { names: page('First'), total: 48 } : { names: page('Second'), total: 48 }) })
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await screen.findByRole('button', { name: 'First0.dcl.eth' })
+    await userEvent.click(screen.getByRole('button', { name: '2' }))
+    await screen.findByRole('button', { name: 'Second0.dcl.eth' })
+    // a letter typed and taken back within the debounce: the search the list is read with has not changed
+    const box = screen.getByPlaceholderText('Search NAMEs')
+    await userEvent.type(box, 'x')
+    await userEvent.clear(box)
+    // past the debounce, the player is still on page 2
+    await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    expect(screen.getByRole('button', { name: 'Second0.dcl.eth' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'First0.dcl.eth' })).toBeNull()
+  })
+
   it('reads an emptied page anew once NAMEs listed later bring it back', async () => {
     // Page 2's one NAME sells, then another is listed: page 2's old answer (none, 24 in all) must not send the
     // player back again.
