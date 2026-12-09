@@ -67,8 +67,9 @@
     color: #1a1206;
   }
 
+  /* After .hud and .hudArea, so the light field's placeholder wins over their white one. */
   .hudLight::placeholder {
-    color: rgba(255, 255, 255, 0.45);
+    color: var(--dcl-neutrals-silver);
   }
 
   .hud:focus {
