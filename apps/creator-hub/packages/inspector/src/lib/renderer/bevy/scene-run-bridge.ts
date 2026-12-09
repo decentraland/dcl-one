@@ -38,8 +38,9 @@ export interface SceneRunBridge {
   markRunPending(): void;
   /** Stop/reset (#1376): ask the agent to restart the inspected scene to its
    * initial state (via the engine's scene-scoped `reload`). Fast — no engine
-   * reboot. The caller re-asserts freeze afterwards. */
-  reset(): void;
+   * reboot. The caller re-asserts freeze afterwards. `paused`: a hot reload of a
+   * paused scene, which restarts it but leaves it paused, not stopped. */
+  reset(options?: { paused?: boolean }): void;
   disconnect(): void;
 }
 
@@ -94,11 +95,13 @@ export function createSceneRunBridge(options: SceneRunBridgeOptions = {}): Scene
     if (next) setStopped(false);
   };
 
-  const reset = (): void => {
-    const msg: PageToScene = { kind: 'reset-scene' };
+  const reset = (options: { paused?: boolean } = {}): void => {
+    const msg: PageToScene = options.paused
+      ? { kind: 'reset-scene', paused: true }
+      : { kind: 'reset-scene' };
     const envelope: BusEnvelope = { to: 'scene', msg };
     channel.postMessage(envelope);
-    setStopped(true);
+    if (!options.paused) setStopped(true);
   };
 
   return {

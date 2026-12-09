@@ -582,18 +582,30 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     instantiated.delete(entity);
     hiddenCameraAttachments.delete(entity);
     runtimeVisibility.delete(entity);
+    missingFromBundle.delete(entity);
   };
 
   // An entity removed in the inspector loses its components but keeps its id, and an
   // undo or redo puts them back at that id. `delete_entity` ages the id in the engine
   // for good: its allocator refuses it (`new_entity --ids` fails) and writes to it land
   // nowhere, so the restored entity would stay invisible. Only a scene reload clears
-  // that. `deletedInEngine` holds the entities this bridge deleted; when one comes back
-  // it moves to `awaitingReload` and the bridge asks for a reload, which instantiates it
-  // (reconcileAfterReload). Changes to either set's entities are not forwarded meanwhile:
-  // the engine can't take them, and the reload forwards their values as they are then.
-  const deletedInEngine = new Set<Entity>();
-  const awaitingReload = new Set<Entity>();
+  // that. `deletedInEngine` holds the entities this bridge deleted, each with the serial
+  // of its delete; when one comes back it moves to `awaitingReload` and the bridge asks
+  // for a reload, which instantiates it (reconcileAfterReload). Changes to either map's
+  // entities are not forwarded meanwhile: the engine can't take them, and the reload
+  // forwards their values as they are then. A delete made while a reload runs may age
+  // the id in the reloaded scene too, so that entity waits for the next reload.
+  const deletedInEngine = new Map<Entity, number>();
+  const awaitingReload = new Map<Entity, number>();
+  let engineDeleteSerial = 0;
+  // The serial at the start of each reload still running, oldest first: a reload can
+  // start before the previous one completes, and they complete in order.
+  const deleteReloadStarts: number[] = [];
+  // Restored entities the bridge instantiated in a reloaded scene whose bundle lacked
+  // them. A later reload may load a bundle built before the restore was saved, so each
+  // reconcile instantiates them again, until `new_entity` collides: the bundle then
+  // holds the entity, and every newer one will too.
+  const missingFromBundle = new Set<Entity>();
 
   // Scene lighting (SCENE_LIGHTING_COMPONENTS on the root entity): while the scene
   // is stopped the viewport keeps the editor's lighting, so a night scene stays
@@ -747,6 +759,11 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     return btoa(binary);
   };
 
+  // `new_entity --ids` refused the id because it is taken: the engine answers
+  // `could not allocate: [Collision(…)]`.
+  const isIdCollision = (error: unknown): boolean =>
+    /\bCollision\b/.test(error instanceof Error ? error.message : String(error));
+
   const newEntityArgs = (entity: Entity, name: unknown): string[] => [
     String(context.Name.componentId),
     encodeName(name),
@@ -812,12 +829,14 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       // Suppress the initial load burst; forward only once armed.
       if (!shouldForward()) return;
       if (deletedInEngine.has(entity) || awaitingReload.has(entity)) {
+        const deletedAt = deletedInEngine.get(entity);
         if (
+          deletedAt !== undefined &&
           op === CrdtMessageType.PUT_COMPONENT &&
-          component?.componentName === NAME_COMPONENT &&
-          deletedInEngine.delete(entity)
+          component?.componentName === NAME_COMPONENT
         ) {
-          awaitingReload.add(entity);
+          deletedInEngine.delete(entity);
+          awaitingReload.set(entity, deletedAt);
           options.requestReload?.(`entity ${entity} was restored after being deleted`);
         }
         return;
@@ -844,7 +863,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         op === CrdtMessageType.DELETE_COMPONENT && component.componentName === NAME_COMPONENT;
       if (isEntityTeardown) {
         forgetEntity(entity);
-        deletedInEngine.add(entity);
+        deletedInEngine.set(entity, ++engineDeleteSerial);
         fire(`delete_entity ${entity}`, 'delete_entity', [String(entity)]);
         return;
       }
@@ -1123,15 +1142,22 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     for (const entity of hiddenCameraAttachments) {
       if (!isEditorEntity(entity)) hiddenCameraAttachments.delete(entity);
     }
-    // The reloaded scene has a fresh allocator, so no id this bridge deleted is aged
-    // in it any more.
-    deletedInEngine.clear();
-    const restored = [...awaitingReload];
-    awaitingReload.clear();
-    for (const [entity] of context.engine.getEntitiesWith(context.Name)) {
-      if (!restored.includes(entity)) instantiated.add(entity);
+    // The reloaded scene has a fresh allocator, so no id deleted before the reload
+    // started is aged in it. One deleted since may be, and waits for the next reload.
+    const deletedUpTo = deleteReloadStarts.shift() ?? engineDeleteSerial;
+    for (const [entity, serial] of deletedInEngine) {
+      if (serial <= deletedUpTo) deletedInEngine.delete(entity);
     }
-    for (const entity of restored) reinstantiateRestored(entity);
+    const restore = new Set(missingFromBundle);
+    for (const [entity, serial] of awaitingReload) {
+      if (serial > deletedUpTo) continue;
+      awaitingReload.delete(entity);
+      restore.add(entity);
+    }
+    for (const [entity] of context.engine.getEntitiesWith(context.Name)) {
+      if (!restore.has(entity) && !awaitingReload.has(entity)) instantiated.add(entity);
+    }
+    for (const entity of restore) reinstantiateRestored(entity);
     reconcileEditorOverridesOnArm();
   };
 
@@ -1140,18 +1166,26 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   // `new_entity` creates it in the first case and collides in the second, and either
   // way the engine has it afterwards.
   const reinstantiateRestored = (entity: Entity) => {
+    missingFromBundle.delete(entity);
     const name = context.Name.getOrNull(entity);
     if (name == null) {
       // Deleted again before the reload landed, but the bundle may hold it.
-      deletedInEngine.add(entity);
+      deletedInEngine.set(entity, ++engineDeleteSerial);
       void send('delete_entity', [String(entity)]).catch(() => {});
       return;
     }
     enqueue(entity, async () => {
       try {
         await send('new_entity', newEntityArgs(entity, name));
-      } catch {
-        // Already live: the reloaded bundle holds it.
+        missingFromBundle.add(entity);
+      } catch (error) {
+        if (!isIdCollision(error)) {
+          // Not in the engine: later writes retry `new_entity` (ensureInstantiated),
+          // and the next reload tries again.
+          missingFromBundle.add(entity);
+          onError(`new_entity ${entity}`, error);
+          return;
+        }
       }
       instantiated.add(entity);
     });
@@ -1179,6 +1213,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     },
     noteReloadStarted: () => {
       reloadStartSerial = lightingEditSerial;
+      deleteReloadStarts.push(engineDeleteSerial);
     },
     reconcileAfterReload,
   };

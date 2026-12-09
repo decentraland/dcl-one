@@ -31,6 +31,12 @@ const EDITOR_OUTPUT_FILES = ['assets/scene/main.composite', 'assets/scene/entity
 /** Bundle-saved events closer together than this are one reload (a burst of autosaves). */
 const QUIET_MS = 300;
 
+/**
+ * How long a requested reload waits for the bundle of a rebuild under way. A build that
+ * fails prints no `Bundle saved` line, so the reload then loads the last bundle built.
+ */
+const BUILD_WAIT_MS = 5000;
+
 export function isEditorOutput(file: string): boolean {
   const normalized = file.replace(/\\/g, '/').replace(/^\.\//, '');
   return EDITOR_OUTPUT_FILES.includes(normalized);
@@ -67,6 +73,8 @@ export interface BuildReloadBridgeOptions {
   isRunning: () => boolean;
   /** Test seam. */
   quietMs?: number;
+  /** Test seam. */
+  buildWaitMs?: number;
 }
 
 export interface BuildReloadBridge {
@@ -80,8 +88,11 @@ export interface BuildReloadBridge {
   takeDeferredReload(): boolean;
   /**
    * Reload now, whether or not the scene runs: an edit the engine can only take on a
-   * fresh scene. If a rebuild is under way, wait for its bundle, so the reload does not
-   * load one that is about to be replaced.
+   * fresh scene. If a rebuild is under way, or one starts within the quiet window (the
+   * edit's own autosave), wait for its bundle, so the reload does not load one that is
+   * about to be replaced; a rebuild that starts later is not waited for. The wait ends
+   * after `BUILD_WAIT_MS` without a bundle (a failed build). A requested reload is no
+   * decision of a bundle, so a bundle queued behind it does not repeat it.
    */
   requestReload(reason: string): void;
   disconnect(): void;
@@ -90,20 +101,37 @@ export interface BuildReloadBridge {
 export function createBuildReloadBridge(options: BuildReloadBridgeOptions): BuildReloadBridge {
   const { subscribe, isOwnWrite, reload, isRunning } = options;
   const quietMs = options.quietMs ?? QUIET_MS;
+  const buildWaitMs = options.buildWaitMs ?? BUILD_WAIT_MS;
 
   let triggers: string[] = [];
   let scriptStale = false;
   // A reload was due but a new cycle started first: reload on THAT cycle's bundle instead,
   // so a burst never loads a bundle that is about to be superseded.
   let reloadCarried = false;
-  // Why a reload asked for while a cycle was running is due (see requestReload).
+  // Why a reload asked for while a cycle was running is due (see requestReload), and
+  // the timer that stops waiting for that cycle's bundle.
   let requestedReason: string | null = null;
+  let buildWaitTimer: ReturnType<typeof setTimeout> | null = null;
   let deferredReload = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // Why `timer` reloads when requestReload set it, rather than a bundle's decision.
+  let timerRequest: string | null = null;
   // What the last bundle decided, so a bundle that follows it with no trigger of its
   // own can inherit the decision (see the empty-trigger branch below).
   let lastDecision: 'none' | 'reload' | 'deferred' = 'none';
   let lastScriptOnly = false;
+
+  const scheduleReload = (reason: string, request: string | null) => {
+    // An immediate reload also covers any reload that was waiting for Play.
+    deferredReload = false;
+    timerRequest = request;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      timerRequest = null;
+      reload(reason);
+    }, quietMs);
+  };
 
   const decide = (scriptOnly: boolean, reason: string) => {
     lastScriptOnly = scriptOnly;
@@ -112,35 +140,21 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       lastDecision = 'deferred';
       return;
     }
-    // An immediate reload also covers any reload that was waiting for Play.
-    deferredReload = false;
     lastDecision = 'reload';
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      reload(reason);
-    }, quietMs);
+    scheduleReload(reason, null);
   };
 
-  const unsubscribe = subscribe(event => {
-    if (event.kind === 'rebuild') {
-      triggers.push(event.file);
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-        reloadCarried = true;
-      }
-      return;
-    }
-    if (requestedReason !== null) {
-      const reason = requestedReason;
+  const awaitBundle = (reason: string) => {
+    requestedReason = reason;
+    if (buildWaitTimer !== null) clearTimeout(buildWaitTimer);
+    buildWaitTimer = setTimeout(() => {
+      buildWaitTimer = null;
       requestedReason = null;
-      triggers = [];
-      scriptStale = false;
-      reloadCarried = false;
-      decide(false, reason);
-      return;
-    }
+      if (timer === null) scheduleReload(reason, reason);
+    }, buildWaitMs);
+  };
+
+  const onBundleSaved = () => {
     if (triggers.length === 0 && !scriptStale && !reloadCarried) {
       // A bundle with no trigger of its own is a rebuild that was already queued when
       // the previous bundle landed — the bundler serialises overlapping rebuilds, and
@@ -169,6 +183,27 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
     scriptStale = false;
     reloadCarried = false;
     decide(scriptOnly, reason);
+  };
+
+  const unsubscribe = subscribe(event => {
+    if (event.kind === 'rebuild') {
+      triggers.push(event.file);
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+        if (timerRequest !== null) awaitBundle(timerRequest);
+        else reloadCarried = true;
+        timerRequest = null;
+      }
+      return;
+    }
+    const requested = requestedReason;
+    requestedReason = null;
+    if (buildWaitTimer !== null) clearTimeout(buildWaitTimer);
+    buildWaitTimer = null;
+    onBundleSaved();
+    // The bundle decided no reload of its own: the requested one loads it.
+    if (requested !== null && timer === null) scheduleReload(requested, requested);
   });
 
   return {
@@ -183,16 +218,15 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
     requestReload: reason => {
       // A reload already scheduled covers this one.
       if (timer !== null || requestedReason !== null) return;
-      if (triggers.length > 0) {
-        requestedReason = reason;
-        return;
-      }
-      decide(false, reason);
+      if (triggers.length > 0) awaitBundle(reason);
+      else scheduleReload(reason, reason);
     },
     disconnect: () => {
       unsubscribe();
       if (timer !== null) clearTimeout(timer);
       timer = null;
+      if (buildWaitTimer !== null) clearTimeout(buildWaitTimer);
+      buildWaitTimer = null;
     },
   };
 }

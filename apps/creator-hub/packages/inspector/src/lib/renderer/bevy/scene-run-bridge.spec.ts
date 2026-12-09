@@ -68,6 +68,28 @@ describe('createSceneRunBridge', () => {
     });
   });
 
+  describe('when a paused scene is reloaded', () => {
+    beforeEach(() => {
+      bridge.setRunning(true);
+      bridge.setRunning(false);
+      posted.length = 0;
+    });
+
+    it('should stay paused rather than stopped', () => {
+      const changes: boolean[] = [];
+      bridge.onStoppedChange(stopped => changes.push(stopped));
+      bridge.reset({ paused: true });
+
+      expect(bridge.isStopped()).toBe(false);
+      expect(changes).toEqual([]);
+    });
+
+    it('should tell the agent the scene stays paused', () => {
+      bridge.reset({ paused: true });
+      expect(posted).toEqual([{ to: 'scene', msg: { kind: 'reset-scene', paused: true } }]);
+    });
+  });
+
   describe('when a Play waits on a reset', () => {
     it('should not be stopped once the reset completes', () => {
       bridge.reset();

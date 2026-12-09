@@ -527,6 +527,8 @@ export function registerBevyRenderer(): void {
       // Hot-reload on code changes (#1419) — decided from the bundler's own per-file
       // build events the host relays, so the editor's autosave rebuilds never reload
       // (#1391). See build-reload-bridge.ts.
+      // Set while a hot reload of a paused scene calls the resetter below.
+      let resetKeepsPause = false;
       const buildReload = createBuildReloadBridge({
         subscribe: onSceneBuildEvent,
         isOwnWrite,
@@ -539,7 +541,12 @@ export function registerBevyRenderer(): void {
           // whether it was playing BEFORE reset flips it, then re-request Play —
           // reset() defers it (#resetting guard) and applies it on reset-complete.
           const wasRunning = bevy.sceneRun.isRunning();
+          // A paused scene stays paused: the reload restarts it, frozen, without
+          // the editor's stopped-only look (placeholders, lighting, hidden avatar).
+          // reset() calls the resetter synchronously.
+          resetKeepsPause = !wasRunning && !sceneRunBridge.isStopped();
           void bevy.sceneRun.reset();
+          resetKeepsPause = false;
           if (wasRunning) bevy.sceneRun.setRunning(true);
         },
       });
@@ -653,7 +660,7 @@ export function registerBevyRenderer(): void {
         // reloaded and is momentarily unpinned, so the forward would fail; the
         // reconcile at reset-complete does it once the scene is pinned again.)
         sceneRunBridge.setRunning(false);
-        sceneRunBridge.reset();
+        sceneRunBridge.reset({ paused: resetKeepsPause });
         avatarHitboxes?.refresh();
         // Edits from here until reset-complete are not in the bundle it reloads.
         forwardBridge?.noteReloadStarted();
