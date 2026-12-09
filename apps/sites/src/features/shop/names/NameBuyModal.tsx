@@ -91,26 +91,36 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
 
   // After a Credits purchase, or a 402 that found the Credits short, the balance shown is stale until a load started
   // after it settles: `useResource` keeps the old figure "ready" until its reload effect runs (and while it loads), so
-  // its status alone would paint the old balance for a frame. A reload aborts the load in flight, so only that load
-  // settles it: "fresh" when it answers, "failed" when it can't. A first read that fails stays "fresh": with no figure
-  // shown, the server decides.
+  // its status alone would paint the old balance for a frame. Only a load started after it settles it: "fresh" when it
+  // answers, "failed" when it can't. A reload aborts the load in flight only once its effect runs, so a load from before
+  // can still answer in between: each read again bumps `balanceReads`, and a load settles nothing unless it was started
+  // after the latest one. A first read that fails stays "fresh": with no figure shown, the server decides.
   const [balanceRead, setBalanceRead] = useState<"fresh" | "stale" | "failed">("fresh");
+  const balanceReads = useRef(0);
   const credits = useResource(
     wallet.account
-      ? (signal) =>
-          client.credits.balance(wallet.account!, { signal }).then(
+      ? (signal) => {
+          const read = balanceReads.current;
+          const latest = () => !signal.aborted && read === balanceReads.current;
+          return client.credits.balance(wallet.account!, { signal }).then(
             (r) => {
-              if (!signal.aborted) setBalanceRead("fresh");
+              if (latest()) setBalanceRead("fresh");
               return usdCents(Number(r.usd?.balanceCents ?? 0));
             },
             (e: unknown) => {
-              if (!signal.aborted) setBalanceRead((read) => (read === "stale" ? "failed" : read));
+              if (latest()) setBalanceRead((was) => (was === "stale" ? "failed" : was));
               throw e;
             },
-          )
+          );
+        }
       : null,
     [wallet.account, client],
   );
+  const readBalanceAgain = () => {
+    balanceReads.current += 1;
+    setBalanceRead("stale");
+    credits.reload();
+  };
   const ethMana = useResource<bigint>(
     wallet.session.kind === "web3" && wallet.account ? (signal) => readContract<bigint>(reader(ethChain), landNetwork(ethChain).mana, erc20Abi, "balanceOf", [wallet.account], signal) : null,
     [wallet.account, wallet.session.kind, ethChain],
@@ -276,8 +286,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         });
         setTxHash(out.originTxHash);
         setPhase(out.status === "registered" ? "success" : "pending");
-        setBalanceRead("stale");
-        credits.reload();
+        readBalanceAgain();
       }
     } catch (e) {
       if (e instanceof TxPendingError) {
@@ -290,8 +299,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         // so it offers what can pay (the other row, or Not enough funds and its BUY CREDITS) instead of the same BUY.
         const creditsShort = isShopApiError(e) && e.status === 402;
         if (creditsShort) {
-          setBalanceRead("stale");
-          credits.reload();
+          readBalanceAgain();
         }
         const text =
           e instanceof NameRouteCostTooHighError

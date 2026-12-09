@@ -892,14 +892,19 @@ describe("the NAME buy dialog", () => {
   describe("when the server finds the Credits short (402): the balance shown was stale", () => {
     const balance = (cents: number) => ({ body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: cents, credits: cents / 10 } } });
     // The balance reads 1,000 Credits until the authorization answers 402; from then on it reads 0. `reread` holds the
-    // read after the 402 (it answers when the promise does) or fails it; `first: "fails"` fails the reads before it.
-    const stale = (reread?: Promise<void> | "fails", first?: "fails") => {
+    // read after the 402 (it answers when the promise does) or fails it; `first` fails the reads before it ("fails") or
+    // holds them until it answers.
+    const stale = (reread?: Promise<void> | "fails", first?: "fails" | Promise<void>) => {
       let spent = false;
       const { extra } = creditRoute();
       return {
         ...extra,
         "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": async () => {
-          if (!spent) return first === "fails" ? { status: 503, body: { error: "unavailable" } } : balance(10_000);
+          if (!spent) {
+            if (first === "fails") return { status: 503, body: { error: "unavailable" } };
+            if (first) await first;
+            return balance(10_000);
+          }
           if (reread === "fails") return { status: 503, body: { error: "unavailable" } };
           await reread;
           return balance(0);
@@ -949,6 +954,38 @@ describe("the NAME buy dialog", () => {
       fireEvent.click(tryAgain);
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(within(dialog).getByRole("alert")).toBeInTheDocument();
+      expect(busy(tryAgain)).toBe(true);
+      answer();
+      await waitFor(() => expect(busy(tryAgain)).toBe(false));
+      fireEvent.click(tryAgain);
+      const [credits, mana] = await rows(dialog);
+      expect(credits).toBeDisabled();
+      expect(mana).toBeChecked();
+    });
+
+    it("a balance read from before the 402 that answers late can't stop TRY AGAIN waiting", async () => {
+      let first!: () => void;
+      let answer!: () => void;
+      const held = new Promise<void>((resolve) => (first = resolve));
+      setup({ session: "web3", chainId: 137, extra: stale(new Promise<void>((resolve) => (answer = resolve)), held) });
+      const dialog = await open();
+      await waitFor(async () => expect((await rows(dialog))[0]).toBeChecked());
+      // The first read is still loading when the 402 answers. It answers with the old figure in the frame that shows TRY
+      // AGAIN: after the 402 asked for the balance again, before the reload's effect aborts it (a MutationObserver runs
+      // before that effect can).
+      const seen: boolean[] = [];
+      const observer = new MutationObserver(() => {
+        const button = within(dialog).queryByRole("button", { name: "Try again" });
+        if (!button) return;
+        first();
+        seen.push(busy(button));
+      });
+      observer.observe(dialog, { subtree: true, childList: true, attributes: true });
+      const tryAgain = await shortAlert(dialog);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      observer.disconnect();
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every(Boolean)).toBe(true);
       expect(busy(tryAgain)).toBe(true);
       answer();
       await waitFor(() => expect(busy(tryAgain)).toBe(false));
