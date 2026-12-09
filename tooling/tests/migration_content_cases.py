@@ -1329,6 +1329,36 @@ class ContentMigrationCases:
         self.assertIn('1 posters named by events and not served here', out)
         self.assertIn('not an image 1', out)
 
+    def test_when_copying_event_posters_into_a_named_content_dir_it_should_store_and_verify_them_there(self):
+        from tooling.tests import migration_harness as harness
+        db = self.content_db('event_posters_direct')
+        upstream, root, content = self.tmp / 'event-bucket-direct', self.tmp / 'event-node-legacy', self.tmp / 'event-content'
+        for d in (upstream, root, content):
+            self.addCleanup(shutil.rmtree, d, True)
+        content.mkdir()
+        patcher = patch.dict(os.environ, {'TARGET_DATABASE_URL': self.url(db)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop('STORAGE_CONTENT_DIR', None)
+        os.environ.pop('STORAGE_ROOT_FOLDER', None)
+        self.sql(db, """INSERT INTO explore.event(id,name,raw,origin,approved) VALUES
+            ('a','A','{"image":"/poster/a.png"}','local',true);""")
+        png = harness.blobs.PNG_MAGIC + b'direct poster'
+        (upstream / 'poster').mkdir(parents=True)
+        (upstream / 'poster' / 'a.png').write_bytes(png)
+        cid = harness.blobs.hash_bytes_v1(png)
+        code, out = self.migrate('blobs', 'events', '--from-dir', str(upstream), '--content-dir', str(content),
+                                 sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((content / harness.blobs.shard(cid) / cid).read_bytes(), png)
+        self.assertFalse((content / 'contents').exists())
+        code, out = self.migrate('blobs', 'events', '--verify', '--content-dir', str(content),
+                                 sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        code, out = self.migrate('blobs', 'events', '--verify', '--to', str(root), sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        self.assertIn('poster/a.png: indexed, blob missing', out)
+
     def test_when_an_upstream_posters_blob_is_gone_it_should_copy_it_again_and_repoint_the_row(self):
         db = self.content_db('event_poster_repair')
         patcher = patch.dict(os.environ, {'TARGET_DATABASE_URL': self.url(db)})
