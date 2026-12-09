@@ -10025,6 +10025,10 @@
           "kind": "directory"
         },
         {
+          "name": "TextArrow",
+          "kind": "directory"
+        },
+        {
           "name": "TitleBar",
           "kind": "directory"
         },
@@ -12123,6 +12127,27 @@
         },
         {
           "name": "Tag.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/TextArrow",
+      "entries": [
+        {
+          "name": "TextArrow.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "TextArrow.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "TextArrow.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "TextArrow.tsx",
           "kind": "regular"
         }
       ]
@@ -19724,11 +19749,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.module.css",
-      "sha256": "8a41ea7e7bcf81e64d5e61d9627d66256adc7cd7acb0246e23fb651ffe9abfe1"
+      "sha256": "d09cff09a42e339eaf68b5bec660add307505249f2d21bf1505de586d1224a01"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "sha256": "01ca46401c60f4b9f1335329d8cd92f37d6facb1a4e2285cf440f44ba16279dd"
+      "sha256": "bbe0449d5292a521671f83025916ada65bb0a8e5629a838a32dbda0fe33987d1"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogBadge.tsx",
@@ -19756,11 +19781,11 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.module.css",
-      "sha256": "d250f1df978074343853dafce72226b8d9020a8c4d0dba9ccfa75f09c7c6da7f"
+      "sha256": "4f000d2d53e00645588c7ad09d27ef53c5c2b280e7923682ab18bc9edd9d9b36"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "sha256": "1a0b5b8752898b1b5c95f366fd8ece6cd91f8201d52cba1ab4864d1633780b74"
+      "sha256": "29e536779e029416b9d11810efb9f3cf623553a3a5c42af0c627f5983c2a7457"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogPostCard.tsx",
@@ -20472,11 +20497,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "1d5b9ecebc7a01c2b91151b84cf43b24204865dd14aea54012ca6780db1186f1"
+      "sha256": "a1c0df1df7bea111b76f769c77c4e579609229f73db58b3d9008e31dbd782045"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "94c889f7181fb561e5029602bbef423aebd798eb735d94fafed2ddaa73300c54"
+      "sha256": "af382a9690ea7325d518cb0ec5f7d162dc7103f4a6d70c9e578fe2c8b9a19489"
     },
     {
       "path": "library/ui/apps/sites/profile/reveal-tab.ts",
@@ -21479,6 +21504,14 @@
       "sha256": "135715ce043c015f851d27779c040eca187e238a81c25e023fb29012136ab0b4"
     },
     {
+      "path": "library/ui/components/TextArrow/TextArrow.module.css",
+      "sha256": "e7ea1d1dedcc44c96a7d45cb526edec59e57430c8259a993c2943480321cb776"
+    },
+    {
+      "path": "library/ui/components/TextArrow/TextArrow.tsx",
+      "sha256": "43dcbe2b018b7256a578e05c81226e919415608826c1122ea6e4cafcde1bdd4d"
+    },
+    {
       "path": "library/ui/components/TitleBar/TitleBar.module.css",
       "sha256": "d7756ac1c9564ea5a9bb8d70de65e3d0226a2ebe63127ca08879e25df6f4c10e"
     },
@@ -21672,7 +21705,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "1ad13b534f5f0d8812360708c55be81447d2a50610d8fbc49741d67676c5d3dd"
+      "sha256": "53244dece1db21cc3c63fbcda1c7137e64d34a45e14f93fc036d80f253bc7c3f"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -67993,17 +68026,17 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -68308,17 +68341,17 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogNotFound.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -76663,6 +76696,21 @@
     },
     {
       "from": "library/ui/apps/sites/profile/collectibles.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/collectibles.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/collectibles.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/collectibles.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -81222,6 +81270,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/components/TextArrow/TextArrow.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/TextArrow/TextArrow.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/TitleBar/TitleBar.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -83409,6 +83487,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -89614,6 +89707,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/TextArrow/TextArrow.tsx",
       "kind": "type"
     },
     {
