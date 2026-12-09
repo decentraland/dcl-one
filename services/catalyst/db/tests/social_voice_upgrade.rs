@@ -819,11 +819,17 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0117_land_authz_token_rank",
             "0118_builder_terms_forward_claim",
             "0119_shop_trade_item_contract",
+            "0120_stripe_dispute_identity",
             "0121_shop_land_listing_map_mana",
             "0122_shop_nft_autovacuum",
             "0123_shop_land_listing_geography",
             "0124_player_report_evidence_namespace",
             "0125_shop_land_listing_minted_at",
+            "0126_credits_card_admission",
+            "0127_credits_card_evidence",
+            "0128_shop_account_listing_legacy_price",
+            "0129_content_deleter_queue_any_status",
+            "0130_shop_campaign_content",
             "0133_blob_handoff_pins_expiry_index",
         ])
         .collect();

@@ -3,6 +3,22 @@
 version = 4
 
 [[package]]
+name = "ab_glyph"
+version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "owned_ttf_parser",
+]
+
+[[package]]
+name = "ab_glyph_rasterizer"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
+
+[[package]]
 name = "accesskit"
 version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1621,7 +1637,7 @@ dependencies = [
 [[package]]
 name = "bevy"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_internal",
  "tracing",
@@ -1630,7 +1646,7 @@ dependencies = [
 [[package]]
 name = "bevy_a11y"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "accesskit",
  "bevy_app",
@@ -1643,7 +1659,7 @@ dependencies = [
 [[package]]
 name = "bevy_animation"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -1676,7 +1692,7 @@ dependencies = [
 [[package]]
 name = "bevy_app"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_derive",
  "bevy_ecs",
@@ -1699,7 +1715,7 @@ dependencies = [
 [[package]]
 name = "bevy_asset"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "async-broadcast",
  "async-fs",
@@ -1741,9 +1757,9 @@ dependencies = [
 [[package]]
 name = "bevy_asset_macros"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
- "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca)",
+ "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0)",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -1774,7 +1790,7 @@ dependencies = [
 [[package]]
 name = "bevy_color"
 version = "0.16.2"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_math",
  "bevy_reflect",
@@ -1814,7 +1830,7 @@ dependencies = [
 [[package]]
 name = "bevy_core_pipeline"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -1843,9 +1859,9 @@ dependencies = [
 [[package]]
 name = "bevy_derive"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
- "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca)",
+ "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0)",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -1854,7 +1870,7 @@ dependencies = [
 [[package]]
 name = "bevy_diagnostic"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -1881,7 +1897,7 @@ dependencies = [
 [[package]]
 name = "bevy_ecs"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "arrayvec",
  "bevy_ecs_macros",
@@ -1909,9 +1925,9 @@ dependencies = [
 [[package]]
 name = "bevy_ecs_macros"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
- "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca)",
+ "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0)",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -1933,16 +1949,16 @@ dependencies = [
 [[package]]
 name = "bevy_encase_derive"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
- "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca)",
+ "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0)",
  "encase_derive_impl",
 ]
 
 [[package]]
 name = "bevy_gilrs"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -1958,7 +1974,7 @@ dependencies = [
 [[package]]
 name = "bevy_gizmos"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -1982,9 +1998,9 @@ dependencies = [
 [[package]]
 name = "bevy_gizmos_macros"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
- "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca)",
+ "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0)",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -1993,7 +2009,7 @@ dependencies = [
 [[package]]
 name = "bevy_gltf"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "base64 0.22.1",
  "bevy_animation",
@@ -2028,7 +2044,7 @@ dependencies = [
 [[package]]
 name = "bevy_image"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -2056,7 +2072,7 @@ dependencies = [
 [[package]]
 name = "bevy_input"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -2074,7 +2090,7 @@ dependencies = [
 [[package]]
 name = "bevy_input_focus"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -2089,7 +2105,7 @@ dependencies = [
 [[package]]
 name = "bevy_internal"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_a11y",
  "bevy_animation",
@@ -2150,7 +2166,7 @@ dependencies = [
 [[package]]
 name = "bevy_log"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "android_log-sys",
  "bevy_app",
@@ -2181,7 +2197,7 @@ dependencies = [
 [[package]]
 name = "bevy_macro_utils"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "parking_lot",
  "proc-macro2",
@@ -2193,7 +2209,7 @@ dependencies = [
 [[package]]
 name = "bevy_math"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "approx",
  "bevy_reflect",
@@ -2212,7 +2228,7 @@ dependencies = [
 [[package]]
 name = "bevy_mesh"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_asset",
  "bevy_derive",
@@ -2236,7 +2252,7 @@ dependencies = [
 [[package]]
 name = "bevy_mikktspace"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "glam 0.29.3",
 ]
@@ -2244,7 +2260,7 @@ dependencies = [
 [[package]]
 name = "bevy_pbr"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -2277,7 +2293,7 @@ dependencies = [
 [[package]]
 name = "bevy_picking"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -2301,7 +2317,7 @@ dependencies = [
 [[package]]
 name = "bevy_platform"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "cfg-if",
  "critical-section",
@@ -2318,12 +2334,12 @@ dependencies = [
 [[package]]
 name = "bevy_ptr"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 
 [[package]]
 name = "bevy_reflect"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "assert_type_match",
  "bevy_platform",
@@ -2349,9 +2365,9 @@ dependencies = [
 [[package]]
 name = "bevy_reflect_derive"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
- "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca)",
+ "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0)",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -2361,7 +2377,7 @@ dependencies = [
 [[package]]
 name = "bevy_remote"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -2383,7 +2399,7 @@ dependencies = [
 [[package]]
 name = "bevy_render"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "async-channel 2.5.0",
  "bevy_app",
@@ -2438,9 +2454,9 @@ dependencies = [
 [[package]]
 name = "bevy_render_macros"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
- "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca)",
+ "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0)",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -2449,7 +2465,7 @@ dependencies = [
 [[package]]
 name = "bevy_scene"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -2480,7 +2496,7 @@ dependencies = [
 [[package]]
 name = "bevy_sprite"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -2507,7 +2523,7 @@ dependencies = [
 [[package]]
 name = "bevy_state"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -2522,9 +2538,9 @@ dependencies = [
 [[package]]
 name = "bevy_state_macros"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
- "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca)",
+ "bevy_macro_utils 0.16.1 (git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0)",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -2533,7 +2549,7 @@ dependencies = [
 [[package]]
 name = "bevy_tasks"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "async-channel 2.5.0",
  "async-executor",
@@ -2556,7 +2572,7 @@ dependencies = [
 [[package]]
 name = "bevy_text"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -2585,7 +2601,7 @@ dependencies = [
 [[package]]
 name = "bevy_time"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -2599,7 +2615,7 @@ dependencies = [
 [[package]]
 name = "bevy_transform"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -2616,7 +2632,7 @@ dependencies = [
 [[package]]
 name = "bevy_ui"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "accesskit",
  "bevy_a11y",
@@ -2651,7 +2667,7 @@ dependencies = [
 [[package]]
 name = "bevy_utils"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "bevy_platform",
  "thread_local",
@@ -2660,7 +2676,7 @@ dependencies = [
 [[package]]
 name = "bevy_window"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "android-activity",
  "bevy_app",
@@ -2679,7 +2695,7 @@ dependencies = [
 [[package]]
 name = "bevy_winit"
 version = "0.16.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=75d9cd7ec4f817df918185e498b7c27ac74aa1ca#75d9cd7ec4f817df918185e498b7c27ac74aa1ca"
+source = "git+https://github.com/decentraland/dcl-one?rev=3268b47984e24df7b545ac1f2fd281acfbc83cc0#3268b47984e24df7b545ac1f2fd281acfbc83cc0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -3223,6 +3239,18 @@ dependencies = [
  "rustix 1.1.4",
  "slab",
  "tracing",
+]
+
+[[package]]
+name = "calloop-wayland-source"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95a66a987056935f7efce4ab5668920b5d0dac4a7c99991a67395f13702ddd20"
+dependencies = [
+ "calloop 0.13.0",
+ "rustix 0.38.44",
+ "wayland-backend",
+ "wayland-client",
 ]
 
 [[package]]
@@ -3862,7 +3890,7 @@ dependencies = [
 [[package]]
 name = "copypwasmta"
 version = "0.1.0"
-source = "git+https://github.com/decentraland/dcl-one?rev=b56757323a5f73eb4a373fef69c4e840f76f98f2#b56757323a5f73eb4a373fef69c4e840f76f98f2"
+source = "git+https://github.com/decentraland/dcl-one?rev=b12a199f1848ee22054d4e0aa7b5dd33a3c60cf7#b12a199f1848ee22054d4e0aa7b5dd33a3c60cf7"
 dependencies = [
  "async-trait",
  "clipboard-win",
@@ -4624,6 +4652,7 @@ dependencies = [
  "futures-util",
  "http 1.5.0",
  "interprocess",
+ "libc",
  "mimalloc",
  "multihash-codetable",
  "once_cell",
@@ -4863,11 +4892,13 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "wayland-client",
  "web-fs",
  "web-sys",
  "web-time",
  "wgpu",
  "windows 0.58.0",
+ "winit",
  "world_ui",
  "zip",
 ]
@@ -9161,10 +9192,15 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 name = "nft"
 version = "0.1.0"
 dependencies = [
+ "av",
  "bevy",
+ "bevy_console",
+ "clap",
  "common",
+ "console 0.1.0",
  "dcl_component",
  "dcl_types",
+ "image",
  "ipfs",
  "num",
  "once_cell",
@@ -10019,6 +10055,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
+name = "owned_ttf_parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+dependencies = [
+ "ttf-parser 0.25.1",
+]
+
+[[package]]
 name = "oxc"
 version = "0.158.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10387,6 +10432,8 @@ dependencies = [
  "common",
  "console 0.1.0",
  "dcl_component",
+ "naga_oil",
+ "pipeline_test",
  "rand 0.8.8",
  "scene_runner",
  "serde_json",
@@ -12295,6 +12342,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d68f2ec51b097e4c1a75b681a8bec621909b5e91f15bb7b840c4f2f7b01148b2"
 
 [[package]]
+name = "sctk-adwaita"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6277f0217056f77f1d8f49f2950ac6c278c0d607c45f5ee99328d792ede24ec"
+dependencies = [
+ "ab_glyph",
+ "log",
+ "memmap2",
+ "smithay-client-toolkit 0.19.2",
+ "tiny-skia",
+]
+
+[[package]]
 name = "sec1"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12762,13 +12822,38 @@ checksum = "e8e2fb0f499abb4d162f2bedad68f5ef91a1682b5a03596ddb67efd37768d100"
 
 [[package]]
 name = "smithay-client-toolkit"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3457dea1f0eb631b4034d61d4d8c32074caa6cd1ab2d59f2327bd8461e2c0016"
+dependencies = [
+ "bitflags 2.13.1",
+ "calloop 0.13.0",
+ "calloop-wayland-source 0.3.0",
+ "cursor-icon",
+ "libc",
+ "log",
+ "memmap2",
+ "rustix 0.38.44",
+ "thiserror 1.0.69",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-csd-frame",
+ "wayland-cursor",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "wayland-scanner",
+ "xkeysym",
+]
+
+[[package]]
+name = "smithay-client-toolkit"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0512da38f5e2b31201a93524adb8d3136276fa4fe4aafab4e1f727a82b534cc0"
 dependencies = [
  "bitflags 2.13.1",
  "calloop 0.14.4",
- "calloop-wayland-source",
+ "calloop-wayland-source 0.4.1",
  "cursor-icon",
  "libc",
  "log",
@@ -12794,7 +12879,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71704c03f739f7745053bde45fa203a46c58d25bc5c4efba1d9a60e9dba81226"
 dependencies = [
  "libc",
- "smithay-client-toolkit",
+ "smithay-client-toolkit 0.20.0",
  "wayland-backend",
 ]
 
@@ -14125,6 +14210,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
+
+[[package]]
 name = "tungstenite"
 version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15243,6 +15334,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wayland-protocols-plasma"
+version = "0.3.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d392fc283a87774afc9beefcd6f931582bb97fe0e6ced0b306a62cb1d026527c"
+dependencies = [
+ "bitflags 2.13.1",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-scanner",
+]
+
+[[package]]
 name = "wayland-protocols-wlr"
 version = "0.3.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15950,6 +16054,7 @@ name = "winit"
 version = "0.30.12"
 source = "git+https://github.com/decentraland/dcl-one?rev=ee0414e120eb9837c1f5892a325791dddb586cc2#ee0414e120eb9837c1f5892a325791dddb586cc2"
 dependencies = [
+ "ahash",
  "android-activity",
  "atomic-waker",
  "bitflags 2.13.1",
@@ -15964,6 +16069,7 @@ dependencies = [
  "dpi",
  "js-sys",
  "libc",
+ "memmap2",
  "ndk 0.9.0",
  "objc2 0.5.2",
  "objc2-app-kit 0.2.2",
@@ -15975,11 +16081,17 @@ dependencies = [
  "raw-window-handle",
  "redox_syscall 0.4.1",
  "rustix 0.38.44",
+ "sctk-adwaita",
+ "smithay-client-toolkit 0.19.2",
  "smol_str",
  "tracing",
  "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
  "web-sys",
  "web-time",
  "windows-sys 0.52.0",

@@ -1,6 +1,5 @@
-//! Write confinement for generator child processes, such as the avatar
-//! renderer and the imposter baker (ADR `2026-11-24-node-volume-layout`,
-//! "Local work").
+//! Write confinement for generator child processes, such as the imposter
+//! baker (ADR `2026-11-24-node-volume-layout`, "Local work").
 //!
 //! [`GeneratorWorkVolume::verify`] refuses unless `/proc/self/mountinfo` and
 //! `statx` show the trusted work root on its own block-backed ext4 or xfs
@@ -1136,7 +1135,7 @@ mod imp {
 
         const MOUNTINFO: &str = "\
 22 1 259:1 / / rw,relatime shared:1 - xfs /dev/nvme0n1p1 rw
-30 22 259:5 / /local/scratch/avatar-renders rw,relatime - ext4 /dev/nvme1n1 rw
+30 22 259:5 / /local/scratch/imposter-bakes rw,relatime - ext4 /dev/nvme1n1 rw
 31 22 259:6 / /local/scratch/entity-uploads rw,relatime shared:7 master:2 - ext4 /dev/nvme2n1 rw
 32 22 259:6 /uploads /local/alias rw,relatime - ext4 /dev/nvme2n1 rw
 33 22 0:50 / /local/overlay rw - overlay overlay rw,lowerdir=/a,upperdir=/b,workdir=/c

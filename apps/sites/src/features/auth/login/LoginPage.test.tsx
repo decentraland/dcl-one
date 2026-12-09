@@ -39,6 +39,11 @@ vi.mock("./magic", async (original) => ({
   ...(await original<typeof import("./magic")>()),
   startMagicSignIn: magic.start,
 }));
+const attribute = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("@/data/lib/catalyst/social/referrals", async (original) => ({
+  ...(await original<typeof import("@/data/lib/catalyst/social/referrals")>()),
+  attributeInvitedSignIn: attribute,
+}));
 
 const SIGNER = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const assign = vi.fn();
@@ -78,6 +83,7 @@ beforeEach(() => {
     replace,
   });
   localStorage.clear();
+  sessionStorage.clear();
   setIdentity(null);
 });
 afterEach(() => {
@@ -1077,5 +1083,39 @@ describe("a device clock the sign-in relay disagrees with", () => {
       fireEvent.click(within(modal).getByRole("button", { name: "Continue" }));
     });
     expect(onSignedIn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not attribute an already-signed-in visitor who opens /auth/login with a referrer", async () => {
+    const inviter = "0xabcdef0123456789abcdef0123456789abcdef01";
+    setIdentity({
+      signer: SIGNER,
+      ephemeral: { address: `0x${"c".repeat(40)}`, privateKey: `0x${"12".repeat(32)}` },
+      expiration: new Date(Date.now() + 86_400_000).toISOString(),
+      authChain: [],
+    });
+    await act(async () => {
+      render(<LoginPage redirectTo="/download" layoutVariant="two-options" magicApiKey={MAGIC_KEY} referrer={inviter} />);
+    });
+    expect(replace).toHaveBeenCalledWith("/download");
+    expect(attribute).not.toHaveBeenCalled();
+  });
+
+  it("attributes a fresh sign-in completed on LoginPage with the invite referrer before navigating", async () => {
+    const inviter = "0xabcdef0123456789abcdef0123456789abcdef01";
+    const freshIdentity: AuthIdentity = {
+      signer: SIGNER,
+      ephemeral: { address: `0x${"c".repeat(40)}`, privateKey: `0x${"12".repeat(32)}` },
+      expiration: new Date(Date.now() + 86_400_000).toISOString(),
+      authChain: [],
+    };
+    auth.verifyEmailSignIn.mockResolvedValueOnce(freshIdentity);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ timestamp: Date.now() }), { status: 200 })));
+    render(<LoginPage redirectTo="/download" layoutVariant="two-options" magicApiKey={MAGIC_KEY} referrer={inviter} />);
+    await openCodeModal();
+    await act(async () => {
+      fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "123456" } });
+    });
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/download"));
+    expect(attribute).toHaveBeenCalledWith(freshIdentity, inviter);
   });
 });

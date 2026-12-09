@@ -37,8 +37,6 @@ pub enum Namespace {
     ItemVideoUploads,
     /// Peer snapshot downloads in progress.
     PeerSnapshots,
-    /// Avatar renderer intermediate files.
-    AvatarRenders,
     /// In-flight imposter bakes, their markers and locks.
     ImposterBakes,
     /// Pulse's handshake replay journal, its lock and compaction files.
@@ -326,18 +324,6 @@ pub const REGISTRY: &[NamespaceSpec] = &[
         fs_ops: CLAIMED_WORK_OPS,
     },
     NamespaceSpec {
-        namespace: Namespace::AvatarRenders,
-        name: "avatar-renders",
-        placement: Placement::LocalScratch,
-        owner: "social",
-        readers: &["social"],
-        writers: &["social"],
-        key: KeyFormat::WorkDir,
-        cleanup: Cleanup::LocalOwner,
-        backing: BackingStore::PodLocal,
-        fs_ops: CLAIMED_WORK_OPS,
-    },
-    NamespaceSpec {
         namespace: Namespace::ImposterBakes,
         name: "imposter-bakes",
         placement: Placement::LocalScratch,
@@ -375,7 +361,7 @@ pub const REGISTRY: &[NamespaceSpec] = &[
 ];
 
 impl Namespace {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 12] = [
         Self::Content,
         Self::ItemFiles,
         Self::BadgeArt,
@@ -386,7 +372,6 @@ impl Namespace {
         Self::WorldSceneUploads,
         Self::ItemVideoUploads,
         Self::PeerSnapshots,
-        Self::AvatarRenders,
         Self::ImposterBakes,
         Self::PulseReplay,
     ];
