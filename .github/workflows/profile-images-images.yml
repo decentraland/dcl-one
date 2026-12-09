@@ -14,7 +14,9 @@ name: Profile images / Images
 # Caches, all keyed by exact Nix derivations: the renderer, and its third-party crates
 # (`avatar-render.deps`), which an Explorer source change leaves as they are, so such a change
 # recompiles the workspace's own crates alone. The `catalyst` is the APIs image's: this workflow reads
-# apis-sites-images.yml's entries for it and its dependencies and writes none.
+# apis-sites-images.yml's entries for it and its dependencies and writes none of them. While `build`
+# compiles the renderer, the `catalyst` job compiles a `catalyst` that no APIs entry holds on a
+# runner of its own, and hands it over through an entry keyed by the run and the derivation.
 on:
   push:
     branches: [main]
@@ -89,10 +91,89 @@ concurrency:
   group: profile-images-images-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # The `catalyst` for `build` when `build` compiles the renderer: compiled on one runner, the two
+  # share four cores and take nearly twice as long. With the renderer cached `build` compiles the
+  # `catalyst` at once, sooner than a hand-over, and with an APIs entry nobody compiles it, so this
+  # job then stops after its lookups. `build` waits for it by its job name, `catalyst`.
+  catalyst:
+    runs-on: ${{ vars.RUNNER_LINUX_ARM || 'ubuntu-26.04-arm' }}
+    # A cold catalyst and its dependencies.
+    timeout-minutes: 60
+    steps:
+      - name: Preserve disk headroom on small runners
+        run: |
+          available=$(df --output=avail -B1 / | tail -n 1)
+          if [ "$available" -lt "$((50 * 1024 * 1024 * 1024))" ]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup
+          fi
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/install-nix
+      # The same identities as `build`'s.
+      - name: Identify the cached derivations
+        id: cache-keys
+        run: |
+          renderer=$(nix eval --raw .#avatar-render.drvPath)
+          catalyst=$(nix eval --raw .#catalyst.drvPath)
+          store_hash() { local name=${1#/nix/store/}; echo "${name%%-*}"; }
+          echo "renderer=$(store_hash "$renderer")" | tee -a "$GITHUB_OUTPUT"
+          echo "catalyst=$(store_hash "$catalyst")" | tee -a "$GITHUB_OUTPUT"
+          python3 tooling/image-cache.py keys --arch arm64 --group apis --group catalyst
+      - name: Look for the compiled renderer
+        id: renderer-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/renderer-nix
+          lookup-only: true
+          key: profile-images-renderer-arm64-${{ steps.cache-keys.outputs.renderer }}
+      - name: Look for the APIs image's compiled catalyst
+        id: apis-cache
+        if: steps.renderer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/apis-nix
+          lookup-only: true
+          key: ${{ steps.cache-keys.outputs.apis-key }}
+          restore-keys: ${{ steps.cache-keys.outputs.apis-main-key }}
+      - name: Restore the catalyst's compiled dependencies
+        if: steps.apis-cache.outcome == 'success' && steps.apis-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/catalyst-nix
+          key: ${{ steps.cache-keys.outputs.catalyst-key }}
+          restore-keys: ${{ steps.cache-keys.outputs.catalyst-main-key }}
+      - name: Compile the catalyst
+        id: compile
+        if: steps.apis-cache.outcome == 'success' && steps.apis-cache.outputs.cache-matched-key == ''
+        run: |
+          shopt -s nullglob
+          narinfo=(.cache/catalyst-nix/*.narinfo)
+          if [ ${#narinfo[@]} -gt 0 ]; then
+            mapfile -t paths < <(sed -n 's/^StorePath: //p' "${narinfo[@]}")
+            nix copy --no-check-sigs --from "file://$PWD/.cache/catalyst-nix" "${paths[@]}"
+          fi
+          rm -rf .cache/catalyst-nix
+          nix build .#catalyst --no-link -L
+          # Its runtime closure, which `build` imports.
+          nix copy --to "file://$PWD/.cache/catalyst-handoff-nix?compression=zstd&compression-level=3" .#catalyst
+          du -sh .cache/catalyst-handoff-nix
+      # Saved by every run, pull requests' and branches' included, for this run's `build` alone: the
+      # key names the run. Outside `main`, GitHub keeps it to the run's ref. closed-pr-cache.yml
+      # deletes it hours after the run.
+      - name: Hand the catalyst over to the image build
+        if: steps.compile.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/catalyst-handoff-nix
+          key: profile-images-handoff-catalyst-arm64-${{ github.run_id }}-${{ steps.cache-keys.outputs.catalyst }}
   build:
     runs-on: ${{ vars.RUNNER_LINUX_ARM || 'ubuntu-26.04-arm' }}
-    # A cold renderer and catalyst on four ARM cores; a cached renderer leaves the catalyst.
+    # A cold renderer, then the catalyst job's wait or a catalyst compiled here.
     timeout-minutes: 120
+    permissions:
+      contents: read
+      # The wait for the catalyst job reads this run's jobs.
+      actions: read
     env:
       IMAGE: foundation-profile-images:nix
       # The runs that write this workflow's caches: first attempts of `main` pushes and manual runs on
@@ -122,9 +203,11 @@ jobs:
           drvs=$(nix eval --raw .#avatar-render --apply 'renderer: "${renderer.drvPath} ${renderer.deps.drvPath}"')
           read -r renderer deps <<< "$drvs"
           test -n "$deps"
+          catalyst=$(nix eval --raw .#catalyst.drvPath)
           store_hash() { local name=${1#/nix/store/}; echo "${name%%-*}"; }
           echo "renderer=$(store_hash "$renderer")" | tee -a "$GITHUB_OUTPUT"
           echo "deps=$(store_hash "$deps")" | tee -a "$GITHUB_OUTPUT"
+          echo "catalyst=$(store_hash "$catalyst")" | tee -a "$GITHUB_OUTPUT"
           python3 tooling/image-cache.py keys --arch arm64 --group apis --group catalyst
       - name: Restore the compiled renderer
         id: renderer-cache
@@ -147,21 +230,76 @@ jobs:
           path: .cache/apis-nix
           key: ${{ steps.cache-keys.outputs.apis-key }}
           restore-keys: ${{ steps.cache-keys.outputs.apis-main-key }}
-      - name: Restore the catalyst's compiled dependencies
-        if: steps.apis-cache.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/catalyst-nix
-          key: ${{ steps.cache-keys.outputs.catalyst-key }}
-          restore-keys: ${{ steps.cache-keys.outputs.catalyst-main-key }}
       # Unsigned: only first attempts of `main` pushes and of manual runs on `main` save these, after
       # their smoke tests, here or in apis-sites-images.yml (a pull request's entries, and a branch's,
       # stay scoped to it). So what `main` restores was built and tested on `main`.
       - name: Import the cached store paths
         run: |
           shopt -s nullglob
-          for cache in .cache/renderer-nix .cache/renderer-deps-nix .cache/apis-nix .cache/catalyst-nix; do
+          for cache in .cache/renderer-nix .cache/renderer-deps-nix .cache/apis-nix; do
             # Import canonical names; --all can enumerate hash-x aliases.
+            narinfo=("$cache"/*.narinfo)
+            if [ ${#narinfo[@]} -gt 0 ]; then
+              mapfile -t paths < <(sed -n 's/^StorePath: //p' "${narinfo[@]}")
+              nix copy --no-check-sigs --from "file://$PWD/$cache" "${paths[@]}"
+            fi
+            rm -rf "$cache"
+          done
+          df -h /
+      # On all four cores: the catalyst job compiles the `catalyst` meanwhile.
+      - name: Compile the renderer
+        if: steps.renderer-cache.outputs.cache-hit != 'true'
+        run: nix build .#avatar-render --no-link -L
+      # The catalyst job usually ends minutes before the renderer, unless its runner came late or its
+      # dependencies were cold. Waiting for a running job beats compiling the `catalyst` again here;
+      # one that has not started, has failed or is still running after 25 minutes of waiting is not
+      # waited for, and the `catalyst` is compiled here from its dependency entry.
+      - name: Wait for the catalyst job
+        if: steps.renderer-cache.outputs.cache-hit != 'true' && steps.apis-cache.outputs.cache-matched-key == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deadline=$(( $(date +%s) + 25 * 60 ))
+          failures=0
+          while :; do
+            if state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest" \
+                --jq '[.jobs[] | select(.name == "catalyst") | "\(.status) \(.conclusion)"] | first // "missing"'); then
+              failures=0
+              case $state in
+                'completed success') echo 'The catalyst job has ended'; break ;;
+                'in_progress '*) ;;
+                *) echo "::warning::The catalyst job is $state: compiling the catalyst here"; break ;;
+              esac
+            elif [ "$(( failures += 1 ))" -ge 3 ]; then
+              echo "::warning::Cannot read this run's jobs: compiling the catalyst here"
+              break
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo '::warning::The catalyst job is still running after 25 minutes: compiling the catalyst here'
+              break
+            fi
+            sleep 20
+          done
+      # Keyed by the derivation this job evaluated as well, so it holds this `catalyst` or nothing.
+      - name: Restore the catalyst the catalyst job compiled
+        id: handoff-cache
+        if: steps.renderer-cache.outputs.cache-hit != 'true' && steps.apis-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/catalyst-handoff-nix
+          key: profile-images-handoff-catalyst-arm64-${{ github.run_id }}-${{ steps.cache-keys.outputs.catalyst }}
+      - name: Restore the catalyst's compiled dependencies
+        if: steps.apis-cache.outputs.cache-matched-key == '' && steps.handoff-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/catalyst-nix
+          key: ${{ steps.cache-keys.outputs.catalyst-key }}
+          restore-keys: ${{ steps.cache-keys.outputs.catalyst-main-key }}
+      # The hand-over is unsigned too: this run's own catalyst job saved it.
+      - name: Import the catalyst's cached store paths
+        run: |
+          shopt -s nullglob
+          for cache in .cache/catalyst-handoff-nix .cache/catalyst-nix; do
             narinfo=("$cache"/*.narinfo)
             if [ ${#narinfo[@]} -gt 0 ]; then
               mapfile -t paths < <(sed -n 's/^StorePath: //p' "${narinfo[@]}")

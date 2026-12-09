@@ -1,4 +1,5 @@
 """Cache identity and runner setup must not weaken image publication."""
+import datetime
 import importlib.util
 import io
 import json
@@ -625,7 +626,10 @@ class ImageRetentionTest(unittest.TestCase):
         # Each key names one derivation; only main's are swept, and a branch's expire on their own.
         workflow = (Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml').read_text()
         prefixes = sorted(set(re.findall(r'key: (profile-images-[a-z0-9-]+-)\$\{\{', workflow)))
-        self.assertEqual(prefixes, ['profile-images-renderer-arm64-', 'profile-images-renderer-deps-arm64-'])
+        # Every prefix the workflow writes; the catalyst hand-over has its own test below.
+        self.assertEqual(prefixes, ['profile-images-handoff-catalyst-arm64-', 'profile-images-renderer-arm64-',
+                                    'profile-images-renderer-deps-arm64-'])
+        prefixes = prefixes[1:]
         rows = []
         for ref in ('refs/heads/main', 'refs/heads/ci/profile-images-measure'):
             for prefix in prefixes:
@@ -636,6 +640,30 @@ class ImageRetentionTest(unittest.TestCase):
         rows.append(dict(id=len(rows) + 1, ref='refs/heads/main', key=prefixes[0] + 'c' * 31,
                          created_at='2026-12-08T00:00:00Z'))
         self.assertEqual(self.sweep(rows), {1, 3})
+
+    def test_a_catalyst_handover_goes_hours_after_its_run_on_every_ref(self):
+        # Only the run that saved it restores it, so a branch's goes too; a closed pull request's goes at once.
+        workflow = (Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml').read_text()
+        key = 'key: profile-images-handoff-catalyst-arm64-${{ github.run_id }}-${{ steps.cache-keys.outputs.catalyst }}'
+        self.assertEqual(workflow.count(key), 2, 'saved by the catalyst job, restored by build')
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+        def stamp(hours):
+            return (now - datetime.timedelta(hours=hours)).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+        rows = []
+        for ref in ('refs/heads/main', 'refs/pull/93/merge', 'refs/heads/ci/profile-images-measure',
+                    'refs/pull/94/merge'):
+            for hours in (7, 1):
+                rows.append(dict(id=len(rows) + 1, ref=ref, created_at=stamp(hours),
+                                 key=f'profile-images-handoff-catalyst-arm64-4833615455{len(rows)}-' + 'a' * 32))
+        # Not a run and a derivation hash, or no readable creation time: left alone.
+        rows.append(dict(id=9, ref='refs/heads/main', created_at=stamp(7),
+                         key='profile-images-handoff-catalyst-arm64-48336154550-' + 'a' * 31))
+        rows.append(dict(id=10, ref='refs/heads/main', created_at='',
+                         key='profile-images-handoff-catalyst-arm64-48336154550-' + 'b' * 32))
+        self.assertEqual(self.sweep(rows, closed=('94',)), {1, 3, 5, 7, 8})
+        self.assertEqual(self.sweep(rows, event='pull_request', number='93'), {3, 4})
 
     def test_creation_time_then_id_not_listing_order_or_access_time(self):
         rows = [self.entry(i) for i in (1, 2, 3, 4)]
