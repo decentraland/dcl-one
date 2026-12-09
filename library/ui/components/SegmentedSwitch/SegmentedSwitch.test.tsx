@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { useState } from 'react'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -168,6 +170,103 @@ describe('SegmentedSwitchIcon', () => {
       await userEvent.tab()
       await userEvent.keyboard('{ArrowLeft}')
       expect(onChange).toHaveBeenCalledWith('usd')
+    })
+  })
+})
+
+// Vitest runs from library/ui (its config's root), where jsdom gives no file URL for this module.
+const css = readFileSync(join(process.cwd(), 'components/SegmentedSwitch/SegmentedSwitch.module.css'), 'utf8')
+const blockOf = (selector: string): string => {
+  const start = css.indexOf(`${selector} {`)
+  if (start < 0) throw new Error(`no rule ${selector}`)
+  return css.slice(start, css.indexOf('}', start))
+}
+const mediaOf = (query: string): string => {
+  const start = css.indexOf(`@media (${query}) {`)
+  if (start < 0) throw new Error(`no @media (${query})`)
+  return css.slice(start, css.indexOf('\n  }\n', start))
+}
+const indicatorOf = (container: HTMLElement) => container.querySelector<HTMLElement>('[role="radiogroup"] > span[aria-hidden="true"]')
+
+describe('SegmentedSwitch indicator', () => {
+  describe('when an option is selected', () => {
+    it('should draw one pill at the selected index, for the text and the icon variant alike', () => {
+      const { container, rerender } = render(<Density />)
+      expect(container.querySelectorAll('[role="radiogroup"] > span[aria-hidden="true"]')).toHaveLength(1)
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('0')
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-count')).toBe('2')
+      rerender(
+        <SegmentedSwitchIcon
+          aria-label="Currency"
+          options={[
+            { value: 'mana', label: 'MANA', icon: <svg /> },
+            { value: 'usd', label: 'USD', icon: <svg /> }
+          ]}
+          value="usd"
+          onChange={() => {}}
+        />
+      )
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('1')
+    })
+  })
+
+  describe('when the other option is clicked', () => {
+    it('should move the pill to it', async () => {
+      const { container } = render(<Density />)
+      await userEvent.click(screen.getByRole('radio', { name: 'x3' }))
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('1')
+    })
+  })
+
+  describe('when the selection moves with the keyboard', () => {
+    it('should move the pill with it, including the wrap back to the first option', async () => {
+      const { container } = render(<Density />)
+      await userEvent.tab()
+      await userEvent.keyboard('{ArrowRight}')
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('1')
+      await userEvent.keyboard('{ArrowRight}')
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('0')
+    })
+  })
+
+  describe('when the value matches no option', () => {
+    it('should draw no pill, and draw it once a value is chosen', async () => {
+      function Unselected() {
+        const [value, setValue] = useState<'x2' | 'x3'>('x4' as 'x2')
+        return <SegmentedSwitchText aria-label="Grid density" options={density} value={value} onChange={setValue} />
+      }
+      const { container } = render(<Unselected />)
+      expect(indicatorOf(container)).toBeNull()
+      await userEvent.click(screen.getByRole('radio', { name: 'x3' }))
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('1')
+    })
+  })
+
+  describe('when given a single option', () => {
+    it('should size the pill for one column', () => {
+      const { container } = render(
+        <SegmentedSwitchText aria-label="Grid density" options={[density[0]] as never} value="x2" onChange={() => {}} />
+      )
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('0')
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-count')).toBe('1')
+    })
+  })
+
+  describe('the stylesheet', () => {
+    it('should register the index so the pill slides, and transition only the index', () => {
+      expect(css).toMatch(/@property --ss-index \{\s*syntax: '<number>';/)
+      expect(blockOf('  .indicator')).toContain('transition: --ss-index 200ms ease-out')
+      expect(blockOf('  .indicator')).toContain('inset-inline-start: calc(var(--ss-pad) + var(--ss-index) *')
+      expect(blockOf('  .option')).toContain('transition: color 200ms ease-out')
+    })
+
+    it('should not paint the selected option itself, so the pill is the only background that moves', () => {
+      expect(blockOf("  .option[aria-checked='true']")).not.toContain('background')
+    })
+
+    it('should turn every transition off when the user prefers reduced motion', () => {
+      const reduced = mediaOf('prefers-reduced-motion: reduce')
+      expect(reduced).toContain('.indicator,\n    .option {\n      transition: none;')
     })
   })
 })
