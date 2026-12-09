@@ -14,6 +14,10 @@ import {
   DateRangeTrigger,
   NotificationsPanel,
   SpecialNotification,
+  QuantityButton,
+  QuantityStepper,
+  PaymentOption,
+  type PaymentOptionProps,
   Radio,
   RadioLabel,
   SearchBar,
@@ -21,8 +25,15 @@ import {
   StepConnector,
   StepIndicator,
   Stepper,
+  SegmentedSwitchIcon,
+  SegmentedSwitchText,
   Switch,
   WebSelect,
+  GeneralGrid,
+  GeneralMapPin,
+  GeneralMana,
+  BackpackGenderMale,
+  BackpackGenderFemale,
   WebTextarea,
   type InputWebCreatorToolsProps,
   CharCounter,
@@ -37,6 +48,17 @@ import {
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
 import layout from './layout.module.css'
+
+function QuantityExamples({ size }: { size: 'md' | 'sm' }) {
+  const [value, setValue] = useState(2)
+  const labels = { label: 'Quantity', decreaseLabel: 'Fewer items', increaseLabel: 'More items' }
+  return (
+    <div className={layout.row}>
+      <QuantityStepper {...labels} size={size} value={value} max={5} onChange={setValue} />
+      <QuantityStepper {...labels} size={size} value={2} onChange={() => {}} disabled />
+    </div>
+  )
+}
 
 function SearchBarDemo({ initial }: { initial: string }) {
   const [value, setValue] = useState(initial)
@@ -273,7 +295,137 @@ function DateRangeDemo() {
   )
 }
 
+type SegmentedSize = 'lg' | 'md' | 'sm' | 'xs' | 'xxs'
+const segmentedSizes: SegmentedSize[] = ['lg', 'md', 'sm', 'xs', 'xxs']
+
+function DensityDemo({ size, disabled }: { size: SegmentedSize; disabled?: boolean }) {
+  const [value, setValue] = useState<'x2' | 'x3'>('x2')
+  return (
+    <SegmentedSwitchText
+      aria-label={`Grid density, ${size}`}
+      options={[
+        { value: 'x2', label: 'x2' },
+        { value: 'x3', label: 'x3' }
+      ]}
+      value={value}
+      onChange={setValue}
+      size={size}
+      device={size === 'xs' || size === 'xxs' ? undefined : 'desktop'}
+      disabled={disabled}
+    />
+  )
+}
+
+function ViewDemo({ size, display }: { size: SegmentedSize; display?: 'icon' | 'label' | 'both' }) {
+  const [value, setValue] = useState<'grid' | 'map'>('grid')
+  return (
+    <SegmentedSwitchIcon
+      aria-label={`View, ${size}`}
+      options={[
+        { value: 'grid', label: 'Grid', icon: <GeneralGrid /> },
+        { value: 'map', label: 'Map', icon: <GeneralMapPin /> }
+      ]}
+      value={value}
+      onChange={setValue}
+      size={size}
+      display={display}
+    />
+  )
+}
+
+function CurrencyDemo() {
+  const [value, setValue] = useState<'mana' | 'usd'>('mana')
+  return (
+    <SegmentedSwitchIcon
+      aria-label="Currency"
+      options={[
+        { value: 'mana', label: 'MANA', icon: <GeneralMana /> },
+        { value: 'usd', label: 'USD', icon: <span>$</span> }
+      ]}
+      value={value}
+      onChange={setValue}
+      display="both"
+    />
+  )
+}
+
+function BodyShapeDemo({ device }: { device: 'mobile' | 'desktop' }) {
+  const [value, setValue] = useState<'a' | 'b'>('a')
+  return (
+    <SegmentedSwitchIcon
+      aria-label={`Body shape, ${device}`}
+      options={[
+        { value: 'a', label: 'Body shape A', icon: <BackpackGenderMale /> },
+        { value: 'b', label: 'Body shape B', icon: <BackpackGenderFemale /> }
+      ]}
+      value={value}
+      onChange={setValue}
+      device={device}
+    />
+  )
+}
+
+type PaymentRow = Omit<PaymentOptionProps, 'name' | 'checked' | 'onSelect'>
+
+const paymentRows: PaymentRow[] = [
+  {
+    value: 'credits',
+    currency: 'credits',
+    label: 'Credits',
+    balanceLabel: 'Credits Balance:',
+    balance: '30',
+    price: '97',
+    disabled: true,
+    unavailableText: 'Not enough Credits'
+  },
+  {
+    value: 'mana',
+    currency: 'mana',
+    label: 'Ethereum MANA',
+    balanceLabel: 'MANA Balance:',
+    balance: '1,000',
+    price: '970',
+    rate: '1 Credit = 10 MANA'
+  }
+]
+
+// The rows are one choice: the arrow keys move it, and the disabled row can't be picked.
+function PaymentChoice() {
+  const [picked, setPicked] = useState('mana')
+  return (
+    <fieldset
+      aria-label="Payment method"
+      className={layout.purchaseSurface}
+      style={{ border: 0, margin: 0 }}
+    >
+      {paymentRows.map((row) => (
+        <PaymentOption
+          key={row.value}
+          {...row}
+          name="payment-gallery"
+          checked={picked === row.value}
+          onSelect={setPicked}
+        />
+      ))}
+    </fieldset>
+  )
+}
+
 export const formEntries: GalleryEntry[] = [
+  {
+    name: 'PaymentOption',
+    group: 'Forms',
+    summary:
+      'One way to pay in a checkout, as a radio worn as a checkbox; the rows are one choice. Desktop, and the mobile layout below 600px.',
+    components: ['PaymentOption'],
+    examples: [
+      {
+        id: 'choice',
+        title: 'Credits (not enough) and Ethereum MANA (picked)',
+        render: () => <PaymentChoice />
+      }
+    ]
+  },
   {
     name: 'Checkbox',
     group: 'Forms',
@@ -366,6 +518,36 @@ export const formEntries: GalleryEntry[] = [
             <Radio aria-label="Unavailable" size="lg" disabled />
           </div>
         )
+      },
+      {
+        id: 'check-look',
+        title: 'The check look: a single choice drawn with checkboxes (payment-option)',
+        render: () => (
+          <div className={layout.row} role="radiogroup" aria-label="Payment method">
+            <Radio
+              aria-label="Credits"
+              name="look-gallery"
+              look="check"
+              variant="filled"
+              defaultChecked
+            />
+            <Radio aria-label="MANA" name="look-gallery" look="check" variant="filled" />
+            <Radio
+              aria-label="Outline"
+              name="look-gallery-2"
+              look="check"
+              size="sm"
+              defaultChecked
+            />
+            <Radio
+              aria-label="Unavailable"
+              name="look-gallery"
+              look="check"
+              variant="filled"
+              disabled
+            />
+          </div>
+        )
       }
     ]
   },
@@ -391,6 +573,53 @@ export const formEntries: GalleryEntry[] = [
         )
       }
     ]
+  },
+  {
+    name: 'QuantityButton',
+    group: 'Forms',
+    summary: 'An increment or decrement button for a quantity.',
+    components: ['QuantityButton'],
+    examples: (['md', 'sm'] as const).map((size) => ({
+      id: size,
+      title: size === 'md' ? 'Medium' : 'Small',
+      render: () => (
+        <div className={layout.row}>
+          <QuantityButton size={size} direction="increase" label="Increase" onClick={() => {}} />
+          <QuantityButton
+            size={size}
+            direction="increase"
+            label="Increase, hover"
+            forceState="hover"
+            onClick={() => {}}
+          />
+          <QuantityButton
+            size={size}
+            direction="increase"
+            label="Increase, pressed"
+            forceState="pressed"
+            onClick={() => {}}
+          />
+          <QuantityButton
+            size={size}
+            direction="increase"
+            label="Increase, disabled"
+            disabled
+            onClick={() => {}}
+          />
+        </div>
+      )
+    }))
+  },
+  {
+    name: 'QuantityStepper',
+    group: 'Forms',
+    summary: 'Changes a controlled quantity within bounds.',
+    components: ['QuantityStepper'],
+    examples: (['md', 'sm'] as const).map((size) => ({
+      id: size,
+      title: size === 'md' ? 'Medium' : 'Small',
+      render: () => <QuantityExamples size={size} />
+    }))
   },
   {
     name: 'Stepper',
@@ -538,6 +767,57 @@ export const formEntries: GalleryEntry[] = [
               title="Weekly goal completed!"
               description="Claim your Credits to unlock them"
             />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'SegmentedSwitch',
+    group: 'Forms',
+    summary: 'A two-option switch, as a radio group: text labels, or icons and/or labels.',
+    components: ['SegmentedSwitchText', 'SegmentedSwitchIcon'],
+    examples: [
+      {
+        id: 'text-sizes',
+        title: 'Text: lg, md, sm, xs, xxs and disabled',
+        render: () => (
+          <div className={layout.row}>
+            {segmentedSizes.map((size) => (
+              <DensityDemo key={size} size={size} />
+            ))}
+            <DensityDemo size="lg" disabled />
+          </div>
+        )
+      },
+      {
+        id: 'icon-sizes',
+        title: 'Icon: lg, md, sm, xs, xxs',
+        render: () => (
+          <div className={layout.row}>
+            {segmentedSizes.map((size) => (
+              <ViewDemo key={size} size={size} />
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'icon-display',
+        title: 'Icon with labels: label only, icon and label',
+        render: () => (
+          <div className={layout.row}>
+            <ViewDemo size="lg" display="label" />
+            <CurrencyDemo />
+          </div>
+        )
+      },
+      {
+        id: 'mobile',
+        title: 'Desktop and mobile heights (lg 48 and 52)',
+        render: () => (
+          <div className={layout.row}>
+            <BodyShapeDemo device="desktop" />
+            <BodyShapeDemo device="mobile" />
           </div>
         )
       }

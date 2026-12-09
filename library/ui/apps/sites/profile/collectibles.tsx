@@ -300,7 +300,7 @@ export function CollectiblesPanel({
             {state.action}
           </div>
         ) : null}
-        {state.kind === 'empty' ? state.children : null}
+        {state.kind === 'empty' ? <div className={styles.empty}>{state.children}</div> : null}
         {list ? (
           <ul ref={list.listRef} className={styles[list.layout ?? 'grid']}>
             {list.children}
