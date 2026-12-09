@@ -269,6 +269,11 @@ export type {
 } from './components/PaymentOption/PaymentOption'
 
 export { Dropdown } from './components/Dropdown/Dropdown'
+export { LanguageDropdown } from './components/LanguageDropdown/LanguageDropdown'
+export type {
+  LanguageDropdownProps,
+  LanguageOption
+} from './components/LanguageDropdown/LanguageDropdown'
 export type {
   HudDropdownOption,
   HudDropdownProps,

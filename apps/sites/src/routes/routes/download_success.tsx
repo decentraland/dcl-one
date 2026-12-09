@@ -165,7 +165,6 @@ export default function DownloadSuccessRoute({
           },
         ]}
         language={{
-          listLabel: "Languages",
           triggerLabel: (label) => `Change language: ${label}`,
           locales: SITES_LANGUAGES,
           current: locale,

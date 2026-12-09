@@ -3,6 +3,7 @@ import {
   Checkbox,
   CheckboxLabel,
   Dropdown,
+  LanguageDropdown,
   GeneralSearch,
   InputExplorerNames,
   InputWebCreatorTools,
@@ -49,6 +50,12 @@ import {
   Slider
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
+import flagEn from '../../../apps/sites/assets/flags/1f1ec-1f1e7.svg'
+import flagEs from '../../../apps/sites/assets/flags/1f1ea-1f1f8.svg'
+import flagFr from '../../../apps/sites/assets/flags/1f1eb-1f1f7.svg'
+import flagZh from '../../../apps/sites/assets/flags/1f1e8-1f1f3.svg'
+import flagKo from '../../../apps/sites/assets/flags/1f1f0-1f1f7.svg'
+import flagJa from '../../../apps/sites/assets/flags/1f1ef-1f1f5.svg'
 import layout from './layout.module.css'
 
 function QuantityExamples({ size }: { size: 'md' | 'sm' }) {
@@ -167,6 +174,29 @@ function SingleDropdownDemo({
         value={value}
         onChange={setValue}
         help="Where the purchase is paid."
+      />
+    </div>
+  )
+}
+
+const languages = [
+  { code: 'en', label: 'English', flag: flagEn },
+  { code: 'es', label: 'Español', flag: flagEs },
+  { code: 'fr', label: 'Français', flag: flagFr },
+  { code: 'zh', label: '中文', flag: flagZh },
+  { code: 'ko', label: '한국어', flag: flagKo },
+  { code: 'ja', label: '日本語', flag: flagJa }
+]
+
+function LanguageDropdownDemo() {
+  const [value, setValue] = useState('en')
+  return (
+    <div className={layout.languageRoom}>
+      <LanguageDropdown
+        languages={languages}
+        value={value}
+        onChange={setValue}
+        label={(current) => `Change language: ${current}`}
       />
     </div>
   )
@@ -1112,6 +1142,17 @@ export const formEntries: GalleryEntry[] = [
           </div>
         )
       }
+    ]
+  },
+  {
+    name: 'LanguageDropdown',
+    group: 'Forms',
+    summary:
+      'The Sites footer language selector: the current flag and name, opening the supported languages above it.',
+    components: ['LanguageDropdown'],
+    minHeight: 360,
+    examples: [
+      { id: 'footer', title: 'Footer language selector', render: () => <LanguageDropdownDemo /> }
     ]
   },
   {

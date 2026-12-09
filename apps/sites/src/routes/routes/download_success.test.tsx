@@ -110,10 +110,10 @@ describe("Download success", () => {
       const user = userEvent.setup();
       show();
       await user.click(
-        screen.getByRole("button", { name: "Change language: English" }),
+        screen.getByRole("combobox", { name: "Change language: English" }),
       );
       await user.click(screen.getByRole("option", { name: "Español" }));
-      await screen.findByRole("button", { name: "Change language: Español" });
+      await screen.findByRole("combobox", { name: "Change language: Español" });
       expect(requests).toHaveLength(1);
     });
   });

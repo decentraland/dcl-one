@@ -9845,6 +9845,10 @@
           "kind": "directory"
         },
         {
+          "name": "LanguageDropdown",
+          "kind": "directory"
+        },
+        {
           "name": "MaskIcon",
           "kind": "directory"
         },
@@ -11120,6 +11124,19 @@
         },
         {
           "name": "JumpInCTA.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/LanguageDropdown",
+      "entries": [
+        {
+          "name": "LanguageDropdown.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "LanguageDropdown.tsx",
           "kind": "regular"
         }
       ]
@@ -19909,11 +19926,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.module.css",
-      "sha256": "296a540e3432c168ac994f9437857bd038a61bc64bfdee79ae64f6022e2455b6"
+      "sha256": "5a90d7e72ef34e9ffacf0e73a1644dea341e3f7ecacd16ddec389830c18dddcc"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "sha256": "96272fb88771a373565af1f7818d5c8cb9fce918acf31bc5133d39436905e2af"
+      "sha256": "ef51582ad4252fccda0d56dfed02e99646dfc5a12e413ce634e26643dd327349"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
@@ -20017,11 +20034,11 @@
     },
     {
       "path": "library/ui/apps/sites/download/DownloadSuccessFooter.module.css",
-      "sha256": "98661f6af8923a73965bb81cf1b88a58b330f27adaf6292396b1ea1399d680b6"
+      "sha256": "496fb601704a407f547200cdd3c4b1c87ad38eade2ca3c6c22cbadd992f1d2f1"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "sha256": "14c7d78b3c75a12b6e7138c4aecc546660b0d0ab5535f21ca77c802fb852c369"
+      "sha256": "80720b0d184ff24b1c84f03f2e96636b24bfbea02844375865d0ddb74455b379"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadSuccessSocialIcons.tsx",
@@ -20977,11 +20994,11 @@
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.module.css",
-      "sha256": "f2d1649fc272f083b24192acedbc98ccdcac8f93ee8323704e717f65908f7c6b"
+      "sha256": "688eec2432934ead596a29b3ad3cd45b14da6e8a61aa526046709f7721c8f469"
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.tsx",
-      "sha256": "b3b10b2651561c543feb707c48fa61e33ba2d144f2816ade2c5b4e7341ff9321"
+      "sha256": "8b36fd7d421008009bfb6505085185f9155be15319f61a1802e9d4c616aec48a"
     },
     {
       "path": "library/ui/components/Dropdown/HudDropdown.tsx",
@@ -21098,6 +21115,10 @@
     {
       "path": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
       "sha256": "d4a4646eae1eea462ca89c83ba64503a83d3c0d90b51f12fc1630349a736992a"
+    },
+    {
+      "path": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "sha256": "51bb8db362f3912bdd8ba2bf36203b9a5f62b9a3e08349d4041beffc087cd3d0"
     },
     {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
@@ -21725,7 +21746,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "53244dece1db21cc3c63fbcda1c7137e64d34a45e14f93fc036d80f253bc7c3f"
+      "sha256": "7840d611f7c8b70fe17afff31e7ff61a92084fae51fe2f9e1080640e542cb75a"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -69305,6 +69326,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/apps/sites/assets/dcl-logo.svg",
       "kind": "native:runtime"
@@ -70592,6 +70628,21 @@
     {
       "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
       "to": "library/ui/apps/sites/download/DownloadSuccessSocialIcons.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
       "kind": "test:runtime"
     },
     {
@@ -79595,6 +79646,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "to": "library/ui/components/Dropdown/Dropdown.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "to": "library/ui/components/Dropdown/Dropdown.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "to": "library/ui/components/Dropdown/Dropdown.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/MaskIcon/MaskIcon.tsx",
       "to": "library/ui/components/MaskIcon/MaskIcon.module.css",
       "kind": "native:runtime"
@@ -82952,6 +83018,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
       "kind": "test:runtime"
     },
     {
@@ -89657,6 +89738,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
       "kind": "type"
     },
     {

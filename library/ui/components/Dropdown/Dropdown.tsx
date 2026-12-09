@@ -14,6 +14,8 @@ export type DropdownOption<T extends string = string> = {
   value: T
   label: string
   disabled?: boolean
+  /** A decorative 16px picture before the label, in the option and in the trigger once chosen, such as a flag. */
+  icon?: string
 }
 
 type DropdownCommon<T extends string> = Omit<
@@ -40,8 +42,10 @@ type DropdownCommon<T extends string> = Omit<
    * `secondary` is Figma's dropdown-secondary, a secondary filter such as the Shop's "Sort by Newest": the label
    * inside the trigger before the value, no container until hovered or open, and its dropdown-panel (a blurred dark
    * panel whose chosen option has a check) under it.
+   * `language` is the Sites footer's language selector (use `LanguageDropdown`): the chosen option's flag and label
+   * on the page with no field, and a list that opens above it.
    */
-  variant?: 'light' | 'dark' | 'secondary'
+  variant?: 'light' | 'dark' | 'secondary' | 'language'
 }
 
 export type DropdownSingleProps<T extends string> = DropdownCommon<T> & {
@@ -215,6 +219,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
 
   const chosen: readonly T[] = multiple ? value : value === null ? [] : [value]
   const chosenOptions = options.filter((option) => chosen.includes(option.value))
+  const icon = multiple ? undefined : chosenOptions[0]?.icon
   const text = multiple
     ? (valueText?.(chosenOptions) ?? chosenOptions.map((option) => option.label).join(', '))
     : (chosenOptions[0]?.label ?? '')
@@ -349,9 +354,14 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
           </span>
         )}
         <span className={styles.value} data-placeholder={text === '' || undefined}>
+          {icon && <img className={styles.icon} src={icon} alt="" width={16} height={16} />}
           {text === '' ? placeholder : text}
         </span>
-        {variant === 'dark' ? (
+        {variant === 'language' ? (
+          <svg className={styles.languageChevron} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41Z" />
+          </svg>
+        ) : variant === 'dark' ? (
           <svg className={styles.caret} viewBox="0 0 10 5" aria-hidden="true" focusable="false">
             <path d="M0 0h10L5 5z" />
           </svg>
@@ -390,6 +400,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
             onPointerMove={() => enabled(index) && index !== active && setActive(index)}
             onClick={() => choose(index)}
           >
+            {option.icon && <img className={styles.icon} src={option.icon} alt="" width={16} height={16} />}
             <span className={styles.optionLabel}>{option.label}</span>
             {variant === 'secondary' ? (
               <svg className={styles.secondaryCheck} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
