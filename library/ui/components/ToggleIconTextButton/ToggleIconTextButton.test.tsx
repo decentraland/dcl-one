@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
@@ -90,6 +92,22 @@ describe('ToggleIconTextButton', () => {
       expect(() => render(<ToggleIconTextButton label={label} icon={icon} selected={false} />)).toThrow(
         'ToggleIconTextButton requires a non-empty label'
       )
+    })
+  })
+
+  describe('when its stylesheet is read', () => {
+    const css = readFileSync(
+      join(process.cwd(), 'components/ToggleIconTextButton/ToggleIconTextButton.module.css'),
+      'utf8'
+    )
+    const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
+
+    it('should animate the fill and the label colour between states', () => {
+      expect(css).toMatch(/transition:\s*background-color 100ms ease-out,\s*color 100ms ease-out;/)
+    })
+
+    it('should turn the animation off under reduced motion', () => {
+      expect(reduced).toMatch(/\.root \{\s*transition: none;/)
     })
   })
 })
