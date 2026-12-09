@@ -11416,6 +11416,64 @@
       ]
     },
     {
+      "setId": "16872:385",
+      "name": "price-range",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "product": {
+          "type": "VARIANT",
+          "default": "web",
+          "options": [
+            "web",
+            "explorer"
+          ]
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "16872:383",
+          "name": "product=web, viewport=desktop",
+          "props": {
+            "product": "web",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16872:384",
+          "name": "product=explorer, viewport=desktop",
+          "props": {
+            "product": "explorer",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16894:203",
+          "name": "product=web, viewport=mobile",
+          "props": {
+            "product": "web",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16894:298",
+          "name": "product=explorer, viewport=mobile",
+          "props": {
+            "product": "explorer",
+            "viewport": "mobile"
+          }
+        }
+      ]
+    },
+    {
       "setId": "17102:3656",
       "name": "rarity-tag",
       "page": "",
