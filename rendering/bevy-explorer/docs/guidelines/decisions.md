@@ -887,7 +887,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   longer leaves fullscreen by itself, a first Cancel frees a locked cursor, a second leaves
   fullscreen, and holding Escape or pressing F11 always leaves it. Escape is locked whatever Cancel
   is bound to, so with Cancel moved to another key, that key, F11 or a held Escape leaves
-  fullscreen. A Cancel that only ends a scene text field's focus does not leave fullscreen.
+  fullscreen. A Cancel that only ends a scene text field's focus or closes a HUD surface (the
+  debug panel too) does not leave fullscreen. A browser that refuses the list of bound keys gets
+  Escape alone locked.
 - **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
   first-person camera then comes back with the aim it had when the player last left first person.
   Here the camera has one aim, so first person looks along the heading and pitch the drone had.

@@ -7,7 +7,7 @@
 //
 // In fullscreen Chrome keeps only its own fullscreen keys, so Ctrl+W and the rest already reach the
 // engine. There the bound keys and Escape are locked (navigator.keyboard.lock, which only the
-// top-level page may call) so that Escape does too: the browser no longer leaves fullscreen on a
+// top-level page may call; Escape alone if the browser refuses the list) so that Escape does too: the browser no longer leaves fullscreen on a
 // single Escape (holding it does), and the engine asks for it (bevy-shell:exit-fullscreen) when the
 // player's Cancel found nothing to close. Escape is locked whatever Cancel is bound to: the engine
 // decides what it does, and F11 leaves fullscreen as well. The app
@@ -50,17 +50,27 @@ export function createShellKeyGuard({
 }: ShellKeyGuardOptions): ShellKeyGuard {
   let codes: string[] = []
   let held = false
+  // the latest lock or unlock: a refusal that comes after a newer one is stale
+  let attempt = 0
 
   // Locks the bound keys and Escape while the page is fullscreen. No codes would lock every key, so
   // the lock waits for the app's list.
   const relock = (): void => {
     if (!keyboard) return
+    const mine = ++attempt
     if (doc.fullscreenElement == null || codes.length === 0) {
       keyboard.unlock()
       return
     }
-    keyboard.lock(codes.includes('Escape') ? codes : [...codes, 'Escape']).catch((error: unknown) => {
+    const list = codes.includes('Escape') ? codes : [...codes, 'Escape']
+    keyboard.lock(list).catch((error: unknown) => {
       console.warn('[shell] the keyboard lock was refused:', error)
+      // Chromium refuses the whole list for one code it does not know: Escape alone still keeps a
+      // single Escape from leaving fullscreen
+      if (mine !== attempt || doc.fullscreenElement == null || list.length === 1) return
+      keyboard.lock(['Escape']).catch((retry: unknown) => {
+        console.warn('[shell] the Escape lock was refused:', retry)
+      })
     })
   }
   doc.addEventListener('fullscreenchange', relock)

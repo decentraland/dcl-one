@@ -151,6 +151,9 @@ import type {
 // press-a-key capture, or the HUD's own declared `text` focus. Engine fields live on the
 // canvas, so document.activeElement can't see them.
 type EngineFocusWindow = Window & { __engineTextFocus?: boolean }
+// The page leaves fullscreen on a Cancel that finds the cursor free and nothing the engine sees to
+// close (deploy/web/engine/boot.js __bevyExitFullscreen): this tells it the HUD closes something there.
+type HudCancelWindow = Window & { __hudTakesCancel?: () => boolean }
 
 // Unity's wording (CommunityCardController *_ERROR_MESSAGE); the raw HTTP error only goes to the log.
 // The screen the mock holds (`?mock=1&mockhold=…`): a property of the entry link, read once as the
@@ -5625,6 +5628,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // It asks too while a bound Ctrl or Cmd is held, when Ctrl+W would close the tab: the shell hears the
   // bound keys and the hold from here, and locks the bound keys in fullscreen (browserKeyGuard.tsx).
   useEffect(() => (inShell ? startBrowserKeyGuard() : undefined), [])
+  // The debug panel holds no input, so the engine cannot see it: while it is open, a Cancel in
+  // fullscreen closes it (the Cancel dispatch below) rather than leaving fullscreen.
+  useEffect(() => {
+    const page = window as HudCancelWindow
+    page.__hudTakesCancel = isDebugPanelOpen
+    return () => {
+      delete page.__hudTakesCancel
+    }
+  }, [])
 
   // The screens a phase shows (the loading screen's own are the engine's: LOADING_START / END /
   // TIMEOUT come from `crates/analytics/src/loading.rs`).

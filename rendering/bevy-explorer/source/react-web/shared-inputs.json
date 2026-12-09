@@ -11988,7 +11988,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "052afa0cbf200945ebfcf9187280462f459e4c433a85a61ce3a8f5bacf616c69"
+      "sha256": "3d70e897735979e0dba49e5aa8f703c5609a69cf3189f60688395194ec470dc7"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -12356,7 +12356,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootExitFullscreen.test.ts",
-      "sha256": "4d8c65ed418db5f2a3a873f7778b76b176abf1c007b22d7ac6c9c840406c3e4a"
+      "sha256": "b93b02acd3c19d2a20d21e75a7bdcfdb22bbce7f1d46be9e392a97490b0b584b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
@@ -15426,7 +15426,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
-      "sha256": "87fa5d8b6f610beef9e40d0c4758e3a11e814858b2fe972676fa029a230c7102"
+      "sha256": "438d84b239615058facd5e30ea6c2849d176314ec882af9a152f2ca815cc6afa"
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.module.css",
@@ -16510,7 +16510,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "83ad5b0bcc302099d7984f78b02e9639dd3a9cbedfa4a10ea5b2fd365996f039"
+      "sha256": "73bcab20f143b45a07df32bdb8ccd870fa60b9a0f2416b051ceeb551f7e3a256"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -16850,7 +16850,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
-      "sha256": "0c99c25f921385553e98f83fe7a5902527d928fc280ccd51672c97ed4e5933a1"
+      "sha256": "c0a03f878e43f6595741f13046a6e6d5dd5041a3814e4a4a76619fe0c6f7ee47"
     },
     {
       "path": "library/ui/apps/hud/test/cancelKey.test.ts",
@@ -17434,7 +17434,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/systemActionShortcuts.test.tsx",
-      "sha256": "aff834f2327ebf802090840f6be5285f8e302c0ba9793ca9f9eb18940e11d29f"
+      "sha256": "f05c7081cfc4d232ff6ca7e29f420263e948cd2e162620079845790983178748"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/systemPanel.test.tsx",

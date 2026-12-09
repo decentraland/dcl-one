@@ -46,6 +46,8 @@
 //       __setEngineTextFocus); HUD hotkeys must not fire while set
 //     __bevyExitFullscreen — the engine's Cancel with the cursor free: leaves fullscreen, through the
 //       web shell (bevy-shell:exit-fullscreen) when the page is its frame
+//     __hudTakesCancel() — OPTIONAL, set by the HUD: true while the player's Cancel closes a HUD
+//       surface the engine cannot see (one that holds no input), so __bevyExitFullscreen stays
 //     __onEngineCrash(message, source) — OPTIONAL host callback; the watchdog calls it instead of
 //       rendering any overlay (React owns the error UI). The watchdog also posts the engine's
 //       Explorer Error itself (engine_crash_event): the engine can no longer.
@@ -471,9 +473,11 @@ window.addEventListener('keydown', (event) => {
 
 // CALLED BY THE WASM (src/web.rs page_exit_fullscreen): the player's Cancel found the cursor free and
 // nothing to close. With the keys locked the browser no longer leaves fullscreen on Escape, so the
-// engine asks; inside the web shell the shell leaves it, since it holds the lock.
+// engine asks; inside the web shell the shell leaves it, since it holds the lock. The engine sees only
+// the HUD surfaces that hold input: one that holds none (the debug panel) says through
+// __hudTakesCancel that this Cancel closes it.
 window.__bevyExitFullscreen = () => {
-  if (!document.fullscreenElement) return
+  if (!document.fullscreenElement || window.__hudTakesCancel?.()) return
   if (window.parent !== window && !window.credentialless) {
     window.parent.postMessage({ type: 'bevy-shell:exit-fullscreen' }, window.location.origin)
   } else {

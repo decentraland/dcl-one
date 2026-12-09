@@ -196,6 +196,11 @@ export function startBrowserKeyGuard({
   document.addEventListener('visibilitychange', onVisibility)
   return () => {
     clearTimeout(later)
+    // the keyup of a hold still on would never be relayed: the shell would ask before every exit
+    if (armed) {
+      armed = false
+      post({ type: 'bevy-shell:modifier', held: false })
+    }
     offBindings()
     offLeave()
     window.removeEventListener('keydown', onKey, true)

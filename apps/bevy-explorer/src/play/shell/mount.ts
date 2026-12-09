@@ -140,7 +140,11 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
     f.src = 'app.html' + (q.size > 0 ? '?' + q.toString() : '') + location.hash
     f.title = 'Decentraland'
     f.allow = 'fullscreen; microphone; clipboard-read; clipboard-write; autoplay; gamepad'
-    f.addEventListener('load', () => f.focus())
+    f.addEventListener('load', () => {
+      // a reloaded app starts with no modifier held: the one it said was held let go unheard
+      keys.modifier(false)
+      f.focus()
+    })
     document.body.appendChild(f)
     frame = f
     addEventListener('beforeunload', confirmLeave)

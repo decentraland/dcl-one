@@ -78,6 +78,12 @@ describe('what the shell hears', () => {
     expect(modifierPosts(rig)).toEqual([true, false])
   })
 
+  it('the hold over when the guard stops with the bound Ctrl still held: its keyup would never be relayed', () => {
+    key('keydown', 'ControlLeft', { ctrlKey: true })
+    rig.stop()
+    expect(modifierPosts(rig)).toEqual([true, false])
+  })
+
   it('nothing for a Ctrl no action is bound to: Ctrl+W closes the tab as usual', () => {
     setBindingsSnapshot(WALK_ON_C)
     key('keydown', 'ControlLeft', { ctrlKey: true })

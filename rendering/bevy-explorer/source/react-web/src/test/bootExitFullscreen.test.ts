@@ -40,6 +40,7 @@ afterEach(() => {
   // jsdom has no fullscreen: the tests define it
   Reflect.deleteProperty(document, 'fullscreenElement')
   Reflect.deleteProperty(document, 'exitFullscreen')
+  Reflect.deleteProperty(window, '__hudTakesCancel')
 })
 
 /** The page fullscreen or not; returns its exitFullscreen. */
@@ -54,6 +55,15 @@ describe('the engine’s way out of fullscreen', () => {
   it('does nothing outside fullscreen', () => {
     const leave = fullscreen(false)
     const post = vi.spyOn(window, 'postMessage')
+    exit()
+    expect(leave).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('stays while the HUD says the Cancel closes a surface of its own that holds no input (the debug panel)', () => {
+    const leave = fullscreen(true)
+    const post = vi.spyOn(window, 'postMessage')
+    Object.assign(window, { __hudTakesCancel: () => true })
     exit()
     expect(leave).not.toHaveBeenCalled()
     expect(post).not.toHaveBeenCalled()

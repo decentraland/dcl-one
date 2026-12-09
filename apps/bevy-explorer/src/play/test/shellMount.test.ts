@@ -164,6 +164,13 @@ describe('the question before the page goes', () => {
     expect(asks()).toBe(false)
   })
 
+  it('does not come after the app reloads with the hold it said on: the keyup went unheard', () => {
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:modifier', held: true }, origin: location.origin, source: app }))
+    expect(asks()).toBe(true)
+    document.querySelector('iframe')?.dispatchEvent(new Event('load'))
+    expect(asks()).toBe(false)
+  })
+
   it('tells the app as it asks after a question the held Ctrl armed, and not after a session’s', () => {
     const posted = vi.spyOn(app, 'postMessage').mockImplementation(() => {})
     const told = (): unknown[] => posted.mock.calls.filter(([m]) => (m as { type?: string }).type === 'bevy-shell:browser-chord')

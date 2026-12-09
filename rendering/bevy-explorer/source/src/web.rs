@@ -214,7 +214,7 @@ extern "C" {
 
     /// The player's Cancel found nothing to close (`ExitFullscreenRequest`): boot.js leaves
     /// fullscreen, through the web shell when the page runs inside it, and does nothing when the
-    /// page is not fullscreen.
+    /// page is not fullscreen or the HUD closes a surface the engine cannot see (the debug panel).
     #[wasm_bindgen(js_name = "__bevyExitFullscreen")]
     fn page_exit_fullscreen();
 }
