@@ -24,8 +24,15 @@ import {
   StepConnector,
   StepIndicator,
   Stepper,
+  SegmentedSwitchIcon,
+  SegmentedSwitchText,
   Switch,
   WebSelect,
+  GeneralGrid,
+  GeneralMapPin,
+  GeneralMana,
+  BackpackGenderMale,
+  BackpackGenderFemale,
   WebTextarea,
   type InputWebCreatorToolsProps,
   CharCounter,
@@ -284,6 +291,76 @@ function DateRangeDemo() {
       presets={rangePresets}
       onApply={setRange}
       onCancel={() => undefined}
+    />
+  )
+}
+
+type SegmentedSize = 'lg' | 'md' | 'sm' | 'xs' | 'xxs'
+const segmentedSizes: SegmentedSize[] = ['lg', 'md', 'sm', 'xs', 'xxs']
+
+function DensityDemo({ size, disabled }: { size: SegmentedSize; disabled?: boolean }) {
+  const [value, setValue] = useState<'x2' | 'x3'>('x2')
+  return (
+    <SegmentedSwitchText
+      aria-label={`Grid density, ${size}`}
+      options={[
+        { value: 'x2', label: 'x2' },
+        { value: 'x3', label: 'x3' }
+      ]}
+      value={value}
+      onChange={setValue}
+      size={size}
+      device={size === 'xs' || size === 'xxs' ? undefined : 'desktop'}
+      disabled={disabled}
+    />
+  )
+}
+
+function ViewDemo({ size, display }: { size: SegmentedSize; display?: 'icon' | 'label' | 'both' }) {
+  const [value, setValue] = useState<'grid' | 'map'>('grid')
+  return (
+    <SegmentedSwitchIcon
+      aria-label={`View, ${size}`}
+      options={[
+        { value: 'grid', label: 'Grid', icon: <GeneralGrid /> },
+        { value: 'map', label: 'Map', icon: <GeneralMapPin /> }
+      ]}
+      value={value}
+      onChange={setValue}
+      size={size}
+      display={display}
+    />
+  )
+}
+
+function CurrencyDemo() {
+  const [value, setValue] = useState<'mana' | 'usd'>('mana')
+  return (
+    <SegmentedSwitchIcon
+      aria-label="Currency"
+      options={[
+        { value: 'mana', label: 'MANA', icon: <GeneralMana /> },
+        { value: 'usd', label: 'USD', icon: <span>$</span> }
+      ]}
+      value={value}
+      onChange={setValue}
+      display="both"
+    />
+  )
+}
+
+function BodyShapeDemo({ device }: { device: 'mobile' | 'desktop' }) {
+  const [value, setValue] = useState<'a' | 'b'>('a')
+  return (
+    <SegmentedSwitchIcon
+      aria-label={`Body shape, ${device}`}
+      options={[
+        { value: 'a', label: 'Body shape A', icon: <BackpackGenderMale /> },
+        { value: 'b', label: 'Body shape B', icon: <BackpackGenderFemale /> }
+      ]}
+      value={value}
+      onChange={setValue}
+      device={device}
     />
   )
 }
@@ -600,6 +677,57 @@ export const formEntries: GalleryEntry[] = [
               title="Weekly goal completed!"
               description="Claim your Credits to unlock them"
             />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'SegmentedSwitch',
+    group: 'Forms',
+    summary: 'A two-option switch, as a radio group: text labels, or icons and/or labels.',
+    components: ['SegmentedSwitchText', 'SegmentedSwitchIcon'],
+    examples: [
+      {
+        id: 'text-sizes',
+        title: 'Text: lg, md, sm, xs, xxs and disabled',
+        render: () => (
+          <div className={layout.row}>
+            {segmentedSizes.map((size) => (
+              <DensityDemo key={size} size={size} />
+            ))}
+            <DensityDemo size="lg" disabled />
+          </div>
+        )
+      },
+      {
+        id: 'icon-sizes',
+        title: 'Icon: lg, md, sm, xs, xxs',
+        render: () => (
+          <div className={layout.row}>
+            {segmentedSizes.map((size) => (
+              <ViewDemo key={size} size={size} />
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'icon-display',
+        title: 'Icon with labels: label only, icon and label',
+        render: () => (
+          <div className={layout.row}>
+            <ViewDemo size="lg" display="label" />
+            <CurrencyDemo />
+          </div>
+        )
+      },
+      {
+        id: 'mobile',
+        title: 'Desktop and mobile heights (lg 48 and 52)',
+        render: () => (
+          <div className={layout.row}>
+            <BodyShapeDemo device="desktop" />
+            <BodyShapeDemo device="mobile" />
           </div>
         )
       }
