@@ -114,7 +114,7 @@ button.debugLauncher {
   transform-origin: top left;
 }
 /* The "..." menu, as unity-explorer's: 245 wide, its top level with the handle's and its left 44px
-   from the handle's, one 45px row. The debug row, which unity-explorer has not, follows it. */
+   from the handle's, one 45px row. The debug row, which unity-explorer has not, follows it as the sidebar panels' rows. */
 div.config {
   position: fixed;
   left: calc(57px * var(--ui-scale));
@@ -165,21 +165,9 @@ div.config {
   inset: 0;
   z-index: calc(var(--z-hud) + 1);
 }
-/* The debug row. */
+/* The debug row, a menu row whose label lines up with the one above, 12px in. */
 .configExtra {
-  height: 36px;
-  margin: 0 2px 2px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.configExtra:hover {
-  background: var(--fill-3);
+  margin: 0 4px 4px;
 }
 
 /* Nearby Voice while the player hears nobody: the glyph steps back. */

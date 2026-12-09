@@ -540,10 +540,12 @@ export function Sidebar({
             <Switch appearance="hud" size="sm" checked={autoHide.enabled} onCheckedChange={autoHide.setEnabled} label="Hide Sidebar Automatically" labelHidden />
           </div>
           {/* `/debug` in the chat opens the same panel. */}
-          <button type="button" className={styles.configExtra} onClick={() => {
-            setConfigOpen(false)
-            toggleDebugPanel()
-          }}>Debug panel</button>
+          <MenuList className={styles.configExtra}>
+            <MenuRow label="Debug panel" onClick={() => {
+              setConfigOpen(false)
+              toggleDebugPanel()
+            }} />
+          </MenuList>
         </Panel>
       )}
     </>
