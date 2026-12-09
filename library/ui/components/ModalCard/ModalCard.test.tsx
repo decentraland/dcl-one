@@ -1,5 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { ModalPortalContext } from '../Tooltip/ModalPortalContext'
 import { ModalActions, ModalBackdrop, ModalCard, ModalShell, ModalTitle } from './ModalCard'
@@ -103,6 +105,11 @@ describe('ModalTitle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(onBack).toHaveBeenCalledTimes(1)
+  })
+
+  it("should close with the design's thick cross", () => {
+    render(<ModalTitle title="Report" onClose={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveAttribute('data-variant', 'thick')
   })
 
   it('should hide its icon from assistive technology', () => {
@@ -296,5 +303,18 @@ describe('ModalBackdrop', () => {
     const backdrop = screen.getByTestId('backdrop')
     expect(backdrop.children).toHaveLength(1)
     expect(backdrop.firstElementChild).toHaveTextContent(long.trim())
+  })
+})
+
+describe('the ModalCard surface', () => {
+  const sheet = readFileSync(join(__dirname, 'ModalCard.module.css'), 'utf8')
+  const card = /\n {2}\.card \{([^}]*)\}/.exec(sheet)?.[1] ?? ''
+
+  it("should be the Explorer modal's glow on Brand/Purple Dark for every look, with 24px corners", () => {
+    expect(card).toMatch(/radial-gradient\(\s*62% 45% at 92% -12%/)
+    expect(card).toMatch(/radial-gradient\(\s*85% 30% at 50% 112%/)
+    expect(card).toContain('var(--dcl-bg-surface-brand)')
+    expect(card).toContain('border-radius: var(--dcl-radius-xl)')
+    expect(card).not.toContain('linear-gradient')
   })
 })

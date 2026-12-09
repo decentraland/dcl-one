@@ -89,7 +89,7 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
             <p className={styles.hint}>Gifting an item cannot be undone.</p>
           </div>
           <ModalActions align="center">
-            <Button appearance="hud" variant="secondary" onClick={handlers.onClose}>
+            <Button appearance="hud" variant="dark" onClick={handlers.onClose}>
               CANCEL
             </Button>
             {/* Opened by a press in the app (the picker's SEND GIFT): a second click of that press must not send. */}
@@ -152,7 +152,7 @@ export function GiftTransferPanel({ view, handlers }: { view: GiftTransferView; 
             </button>
           </p>
           <ModalActions align="center">
-            <Button appearance="hud" variant="secondary" onClick={handlers.onClose}>
+            <Button appearance="hud" variant="dark" onClick={handlers.onClose}>
               CLOSE
             </Button>
             <Button appearance="hud" onClick={handlers.onRetry}>TRY AGAIN</Button>

@@ -149,7 +149,7 @@ function Form({ view, handlers }: { view: Extract<DonateView, { step: 'form' }>;
         )}
       </div>
       <ModalActions align="center">
-        <Button appearance="hud" variant="secondary" onClick={handlers.onClose}>
+        <Button appearance="hud" variant="dark" onClick={handlers.onClose}>
           Cancel
         </Button>
         {/* The first suggestion is already picked, so the form opens ready to send: a second click of the press
@@ -198,7 +198,7 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
           </div>
           {/* Closing while sending cancels before the wallet signs; after, the tip goes on and is watched. */}
           <ModalActions align="center">
-            <Button appearance="hud" variant="secondary" onClick={handlers.onClose}>
+            <Button appearance="hud" variant="dark" onClick={handlers.onClose}>
               CLOSE
             </Button>
           </ModalActions>
@@ -226,7 +226,7 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
             <span className={styles.note}>This panel continues once it finishes. You can close it meanwhile.</span>
           </div>
           <ModalActions align="center">
-            <Button appearance="hud" variant="secondary" onClick={handlers.onClose}>
+            <Button appearance="hud" variant="dark" onClick={handlers.onClose}>
               CLOSE
             </Button>
           </ModalActions>
@@ -243,7 +243,7 @@ export function DonatePanel({ view, handlers }: { view: DonateView; handlers: Do
             </button>
           </div>
           <ModalActions align="center">
-            <Button appearance="hud" variant="secondary" onClick={handlers.onClose}>
+            <Button appearance="hud" variant="dark" onClick={handlers.onClose}>
               CLOSE
             </Button>
             <Button appearance="hud" onClick={handlers.onRetry}>TRY AGAIN</Button>
