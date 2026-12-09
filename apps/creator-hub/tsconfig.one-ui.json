@@ -70,6 +70,8 @@
     "../../library/ui/apps/shop/ShopSearch.tsx",
     "../../library/ui/apps/shop/ShopSellForm.tsx",
     "../../library/ui/apps/shop/ShopThumbnailImage.tsx",
+    "../../library/ui/apps/shop/holiday/HolidayLights.tsx",
+    "../../library/ui/apps/shop/holiday/Snowfall.tsx",
     "../../library/ui/apps/shop/index.ts",
     "../../library/ui/apps/shop/names",
     "../../library/ui/apps/shop/ui/ShopNameCard.tsx",
