@@ -61,8 +61,6 @@
     gap: var(--dcl-space-4);
   }
 
-
-
   .item {
     display: flex;
     box-sizing: border-box;
@@ -126,19 +124,6 @@
     flex-direction: column;
     gap: 2px;
   }
-
-
-
-
-
-
-
-
-
-
-
-
-
 
   /* switch, size sm: a 28x18 track of White 10 (action/primary when on) and a 14px Snow knob. */
   .switch {
