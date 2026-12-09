@@ -1623,12 +1623,23 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     velocity 0). The lumps of one burst show one side, as unity-explorer's do from one camera.
   - unity-explorer's lumps are lit meshes, which darken and warm with the scene's light. This
     engine draws particles unlit, so the scene tints its lumps by the time of day the sky shows
-    (`movement-scene/src/sky-tint.ts`): at each of the sky preset's phases, the colour the sky's
-    light gives a grey ground over its colour at noon, white at noon. The tint follows the time
+    (`movement-scene/src/sky-tint.ts`). The tint at each of the sky preset's phases is fitted to
+    unity-explorer's lumps in the test scene (sdk7-test-scenes, parcel 20,40) at 00:00, 06:30,
+    12:00 and 18:30, by the p50 colour of the lumps' bodies; the ring takes the dust's tint, as
+    its own fit differs by at most 0.05 on a channel. The tint follows the time
     alone: a scene that relights its parcels (a root light, an ambient override) leaves it as it
     is, and a lump keeps the tint it left its emitter with. Lighting particles in the engine is the
     next step and would replace the tint; the particle system component would need a way to ask
     for it, which this change leaves alone.
+  - Known divergence: at sunrise and sunset unity-explorer's lumps are redder than ours, by about
+    25 to 50 of 255 on the red channel of the p50 (06:30: 184 against 134; 18:30: 161 against 136),
+    while green and blue match within 5. The baked sheet is bluish, and that red would take a tint
+    channel above 1, which the engine clamps for a particle's colour. It is left as it is; lit
+    particles or a warmer sheet would close it.
+  - From 04:00 to 04:30 and from 20:30 to 21:00 the sky's direct light is near zero and the ground
+    darker than at night, while the tint stays near the night's. unity-explorer's lumps keep their
+    night colour there (at 04:15 and 20:45 their p50 is within 3 of 255 of 00:00's, and ours within
+    4 of theirs), so the tint takes no keys of its own for these windows.
   - The ring's lumps hold whole for most of their life on sheets of their own and melt quickly at
     its end, where unity-explorer's shrink over lives drawn from 0.1 to 0.3 s: with one lifetime for
     the burst, a ring that shrank as unity-explorer's does would fall to specks all at once. Its

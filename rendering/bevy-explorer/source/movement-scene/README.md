@@ -133,15 +133,21 @@ every hour: at night it would glow against the dark ground, and at sunrise and s
 pale lump on warm ground. The scene tints the lumps by the time of day the sky shows
 (`src/sky-tint.ts`). Once a second it reads that time with `getWorldTime` (`~system/Runtime`): the
 player's clock, the fixed time of the scene the player stands in, or a time forced with
-`/time --force`, and the skip between them. The tint at each of the sky's phases (night, sunrise,
-day, sunset) is the colour the sky's light gives a grey ground at that phase over its colour at
-noon, as the web build draws the locomotion test track's ground, linear between the phases as the
-engine's light ramps are; noon is white. A lump tinted so keeps its brightness against the ground at
-every hour. Once the sky's time moves into another 10 minute step, every dust and ring emitter
-takes the new tint as its particles' initial colour: lumps already in the air keep theirs, and no
-emitter plays or stops for it. A scene's own light (a root light, an ambient override) does not
-change the tint. Lighting the particles in the engine, as it lights meshes, is the next step, and
-it would replace the tint.
+`/time --force`, and the skip between them. It passes over reads until the engine first sends the
+scene a time, and logs a read that fails. The tint at each of the sky's phases (night, sunrise, day,
+sunset) is fitted to frames of the reference client in the test scene (sdk7-test-scenes, parcel
+20,40) at 00:00, 06:30, 12:00 and 18:30: per channel, the tint that brings the p50 colour of the
+lumps' bodies in footstep, jump and landing puffs to the reference's at that hour. Noon is white,
+night a little darker and bluish, sunrise and sunset warm; between the phases the tint is linear, as
+the engine's light ramps are, and the ring takes the same tint. A channel stops at 1, where the
+engine clamps a particle's colour, so at sunrise and sunset the lumps stay less red than the
+reference's. From 04:00 to 04:30 and from 20:30 to 21:00 the sky's direct light is near zero and the
+ground darker than at night, while the tint stays near the night's, as the reference client's lumps
+keep their night colour there. Once the sky's time moves into another 10 minute step, every dust and
+ring emitter takes the new tint as its particles' initial colour: lumps already in the air keep
+theirs, and no emitter plays or stops for it. A scene's own light (a root light, an ambient
+override) does not change the tint. Lighting the particles in the engine, as it lights meshes, is
+the next step, and it would replace the tint.
 
 Each burst effect has a fixed pool of emitters, sized so that no event is dropped on ticks up to
 the longest each allows (`slotsFor`). The ring and its sound play on the press of an air jump, also
