@@ -9,7 +9,7 @@ import { ChromeAuthContext, type ChromeAuth } from "@dcl/one-ui";
 import { ShopHarness } from "../land/testkit-react";
 import { stubClient } from "../land/testkit";
 import NamesHub from "./NamesHub";
-import NamesLiveAvatar from "./NamesLiveAvatar";
+import NamesLiveAvatar, { LIVE_AVATAR_WAIT_MS } from "./NamesLiveAvatar";
 
 const PREVIEW = "https://wearable-preview.decentraland.org";
 const ACCOUNT = "0x0000000000000000000000000000000000000b0b";
@@ -220,6 +220,36 @@ describe("the box", () => {
     expect(snapshot()).toBeNull();
     expect(concealed()).toBe(true);
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    expect(snapshot()).toBeNull();
+    expect(concealed()).toBe(false);
+  });
+
+  it("gets the picture if the preview hasn't drawn 10 seconds after it started, and drops the preview", () => {
+    expect(LIVE_AVATAR_WAIT_MS).toBe(10_000);
+    live();
+    idle();
+    act(() => {
+      vi.advanceTimersByTime(LIVE_AVATAR_WAIT_MS - 1);
+    });
+    expect(snapshot()).toBeNull();
+    expect(concealed()).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(snapshot()).not.toBeNull();
+    expect(frame()).toBeNull();
+  });
+
+  it("keeps a preview that drew in time past the 10 seconds", () => {
+    live();
+    idle();
+    act(() => {
+      vi.advanceTimersByTime(LIVE_AVATAR_WAIT_MS - 1);
+    });
+    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    act(() => {
+      vi.advanceTimersByTime(LIVE_AVATAR_WAIT_MS);
+    });
     expect(snapshot()).toBeNull();
     expect(concealed()).toBe(false);
   });

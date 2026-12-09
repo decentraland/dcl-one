@@ -151,6 +151,18 @@ describe("a stage hidden until it has drawn", () => {
     expect(hidden()).toBe(false);
   });
 
+  test("Babylon given a timeout gives way to the unavailable picture when it hasn't drawn in time", () => {
+    vi.useFakeTimers();
+    primeRemoteFlags({ "dapps-unity-wearable-preview": false });
+    render(<AvatarStage options={OUTFIT} hiddenUntilDrawn babylonTimeoutMs={3_000} unavailable={<span data-testid="unavailable" />} />);
+    act(() => vi.advanceTimersByTime(2_999));
+    expect(frame()).not.toBeNull();
+    expect(screen.queryByTestId("unavailable")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+  });
+
   test("a stage with a cover shows the preview at once, under the cover", () => {
     stage();
     expect(hidden()).toBe(false);

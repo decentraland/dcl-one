@@ -29,6 +29,12 @@ export type AvatarStageProps = {
    * which would otherwise show the preview's own loading.
    */
   hiddenUntilDrawn?: boolean
+  /**
+   * How long Babylon may go without drawing before the stage gives way to `unavailable`, counted from its start and only
+   * while the page is visible. None by default: Babylon is the last renderer, so a preview that never answers stays as
+   * it is, covered or hidden.
+   */
+  babylonTimeoutMs?: number
 }
 
 export function AvatarStage({
@@ -39,7 +45,8 @@ export function AvatarStage({
   unityMode = 'builder',
   cover = null,
   unavailable,
-  hiddenUntilDrawn = false
+  hiddenUntilDrawn = false,
+  babylonTimeoutMs
 }: AvatarStageProps) {
   const full = device === 'full'
   // A renderer failing sends the stage to the next one for the rest of its life.
@@ -76,7 +83,7 @@ export function AvatarStage({
         <PreviewFrame
           key={frame}
           options={{ ...options, ...rendererOptions(renderer, unityMode) }}
-          loadTimeoutMs={renderer === 'babylon' ? undefined : UNITY_LOAD_TIMEOUT_MS}
+          loadTimeoutMs={renderer === 'babylon' ? babylonTimeoutMs : UNITY_LOAD_TIMEOUT_MS}
           concealed={hiddenUntilDrawn && !ready}
           onLoad={() => answer({ drawn: true })}
           // A fresh iframe has drawn nothing yet, even for the same items (Unity booting again).

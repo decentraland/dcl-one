@@ -4,7 +4,8 @@
 // if it hasn't fired) and an idle callback, so it doesn't compete with the page's own loading, and not at all without
 // WebGL, with Data Saver on or on a 2G/3G connection: those visits get the snapshot as soon as the page runs. The others
 // see an empty box until the preview has drawn, and the avatar fades in then: the still picture never shows first only
-// to be swapped for the live one. If the preview fails, the snapshot takes its place.
+// to be swapped for the live one. If the preview fails, or hasn't drawn within `LIVE_AVATAR_WAIT_MS` of its start, the
+// snapshot takes its place.
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AvatarStage } from "@dcl/one-ui/apps/shop/preview";
@@ -22,6 +23,12 @@ type Connection = { saveData?: boolean; effectiveType?: string };
  * new calibration.
  */
 const NAMES_HERO_CAMERA = { disableAutoCenter: true, offsetY: 0.95, zoomScale: 0.676 } as const;
+
+/**
+ * How long the preview may take to draw before the snapshot takes its place, counted from its start and only while the
+ * page is visible: an empty box for longer reads as broken. A preview that draws later is not shown.
+ */
+export const LIVE_AVATAR_WAIT_MS = 10_000;
 
 /** The connections that keep the snapshot (Network Information API `effectiveType`). */
 const SLOW_CONNECTIONS = new Set(["slow-2g", "2g", "3g"]);
@@ -60,5 +67,15 @@ export default function NamesLiveAvatar({ account, snapshot }: { account: string
     }),
     [account],
   );
-  return <AvatarStage device={device} unityFlag={false} bevyFlag={false} options={options} unavailable={snapshot} hiddenUntilDrawn />;
+  return (
+    <AvatarStage
+      device={device}
+      unityFlag={false}
+      bevyFlag={false}
+      options={options}
+      unavailable={snapshot}
+      hiddenUntilDrawn
+      babylonTimeoutMs={LIVE_AVATAR_WAIT_MS}
+    />
+  );
 }
