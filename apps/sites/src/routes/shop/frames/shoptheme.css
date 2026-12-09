@@ -262,10 +262,10 @@ html [data-site-layout]:has([data-holiday-lights]) {
 .shop-chrome:has([data-holiday-lights]) > .cs__body:not(:has(.shop-campaign, .shop-overview, .acct-banner)) {
   padding-top: 44px;
 }
-/* A catalogue page (`.shop-page`, always its page's root) keeps the web Shop's 52px under the bar: the band's 44px
-   plus 8px of its own, in place of its 28px. */
-.shop-chrome:has([data-holiday-lights]) > .cs__body:not(:has(.shop-campaign, .shop-overview, .acct-banner)) .shop-page {
-  padding-top: 8px;
+/* A catalogue page (`.shop-page`, always its page's root, and LAND's browser, drawn in its frame) keeps the web Shop's
+   52px under the bar: the band's 44px plus 8px of its own, in place of its 28px. */
+.shop-chrome:has([data-holiday-lights]) > .cs__body:not(:has(.shop-campaign, .shop-overview, .acct-banner)) :is(.shop-page, .shop-lb) {
+  padding-top: var(--dcl-space-8);
 }
 /* Up to 768px a campaign's art (the overview's hero, the event's banner) is the phone one, its lettering at the very
    top, where the bulbs would cut into it. There those pages take the band too, and the overview's hero gives back the

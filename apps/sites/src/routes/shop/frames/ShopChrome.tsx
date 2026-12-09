@@ -174,7 +174,7 @@ function ShopSubnav({ tabs, active, iap, signedIn, set, decor }: { tabs: ShopNav
   );
 }
 
-export default function ShopChromeHost({ children, topbar, footer }: { children?: ReactNode; topbar?: ReactNode; footer?: ReactNode | false }) {
+export default function ShopChromeHost({ children, topbar, footer, decorations = true }: { children?: ReactNode; topbar?: ReactNode; footer?: ReactNode | false; decorations?: boolean }) {
   const { pathname } = useLocation();
   const wallet = useShopWallet();
   const iap = isIapMode();
@@ -191,8 +191,9 @@ export default function ShopChromeHost({ children, topbar, footer }: { children?
   const myStore = signedIn && storeAccess === "on";
   const tabs = useMemo(() => shopTabs({ iap, eventLabel, eventAccent, set, marketplace, myStore }), [iap, eventLabel, eventAccent, set, marketplace, myStore]);
   // The holiday campaign's decorations: lights under the bar, snow behind and over the page. The store dashboard is a
-  // working page, so it keeps a plain field.
-  const holidays = campaign?.theme === "holidays" && !/^\/shop\/my-store(\/|$)/.test(pathname);
+  // working page, so it keeps a plain field. The Explorer's native Shop turns them off: its snow would animate beside the
+  // engine's own rendering.
+  const holidays = decorations && campaign?.theme === "holidays" && !/^\/shop\/my-store(\/|$)/.test(pathname);
 
   return (
     <ShopChrome
