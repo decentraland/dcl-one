@@ -20297,11 +20297,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "8e3765a69f0ce3faf90c314e74252fcfbd60e6893ba542a62de85616b1bc84cb"
+      "sha256": "a7f7c7854a7550aa373487e462eaa53cb4a955877e21cbc5a37073388b70a6a2"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "9e4f7ef1b38a4b890c4864c522f5495d5e648af3ece70a290b4726ae93180702"
+      "sha256": "badd2baae0bec03cb2214a3fd204536fcd73b9cb8a2485f9060fd8e56ae93583"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -76509,21 +76509,6 @@
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -76535,21 +76520,6 @@
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
       "to": "library/ui/foundations/icons/index.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/hooks/useMediaQuery.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/hooks/useMediaQuery.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/hooks/useMediaQuery.ts",
       "kind": "test:runtime"
     },
     {
