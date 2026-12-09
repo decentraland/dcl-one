@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useContext, useId, useState } from 'react'
 import {
   Button,
   CheckboxLabel,
@@ -8,6 +8,7 @@ import {
   ShopFilters,
   ShopFiltersSheet
 } from '@dcl/one-ui'
+import { EmbeddedCanvas } from '../embedded'
 import type { GalleryEntry } from '../registry'
 import styles from './layout.module.css'
 
@@ -82,8 +83,10 @@ function FiltersExample({
   )
 }
 
+// Opens on load like the Modal page's first example, except inside the Showcase, where it would take the focus.
 function SheetExample() {
-  const [open, setOpen] = useState(false)
+  const embedded = useContext(EmbeddedCanvas)
+  const [open, setOpen] = useState(!embedded)
   return (
     <>
       <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
