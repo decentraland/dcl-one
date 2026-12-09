@@ -824,9 +824,13 @@ async fn an_expired_upload_is_refused_and_reclaimed() {
     );
 
     let storage = &node.state.storage;
-    cleanup_expired(&node.state.pool, storage, &Limits::default())
-        .await
-        .unwrap();
+    cleanup_until_gone(
+        &node.state.pool,
+        storage,
+        &Limits::default(),
+        std::slice::from_ref(&scene.id),
+    )
+    .await;
     assert_eq!(pending_rows(&node.state.pool, &scene.id).await, 0);
     for key in [&scene.files[0].0, &scene.id] {
         assert!(!storage.exist(key).await.unwrap(), "{key} is unlinked");
@@ -901,9 +905,13 @@ async fn cleanup_keeps_staged_blobs_a_deployment_or_another_upload_names() {
 
     let _reclaim = RECLAIM.lock().await;
     expire(pool, &expiring.id).await;
-    cleanup_expired(pool, storage, &Limits::default())
-        .await
-        .unwrap();
+    cleanup_until_gone(
+        pool,
+        storage,
+        &Limits::default(),
+        std::slice::from_ref(&expiring.id),
+    )
+    .await;
     assert_eq!(pending_rows(pool, &expiring.id).await, 0);
     assert!(
         !storage.exist(&expiring.files[0].0).await.unwrap(),
@@ -963,9 +971,13 @@ async fn cleanup_waits_for_a_sync_hold_and_tolerates_a_missing_blob() {
     assert!(storage.exist(&scene.files[0].0).await.unwrap());
 
     drop(hold);
-    cleanup_expired(pool, storage, &Limits::default())
-        .await
-        .unwrap();
+    cleanup_until_gone(
+        pool,
+        storage,
+        &Limits::default(),
+        std::slice::from_ref(&scene.id),
+    )
+    .await;
     assert_eq!(pending_rows(pool, &scene.id).await, 0);
     assert!(!storage.exist(&scene.files[0].0).await.unwrap());
     assert!(!storage.exist(&scene.id).await.unwrap());
@@ -1033,6 +1045,7 @@ async fn cleanup_reads_references_under_the_store_lock() {
         deploy.commit().await.unwrap();
     });
     cleaned.unwrap();
+    cleanup_until_gone(pool, storage, &limits, std::slice::from_ref(&expiring.id)).await;
     assert_eq!(pending_rows(pool, &expiring.id).await, 0);
     assert!(
         storage.exist(&expiring.files[0].0).await.unwrap(),
@@ -1106,6 +1119,7 @@ async fn cleanup_keeps_staged_blobs_a_world_scene_names() {
         deploy.commit().await.unwrap();
     });
     cleaned.unwrap();
+    cleanup_until_gone(pool, storage, &limits, std::slice::from_ref(&expiring.id)).await;
     assert_eq!(pending_rows(pool, &expiring.id).await, 0);
     assert!(
         storage.exist(&expiring.files[0].0).await.unwrap(),
@@ -1166,6 +1180,25 @@ async fn pending_among(pool: &PgPool, ids: &[String]) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+/// Cleanup runs until none of `ids` is pending, at most 10: a store lock hold stops unlinking
+/// after `UNLINK_HOLD`, so a slow disk leaves part of an upload to later runs. Answers the
+/// uploads removed.
+async fn cleanup_until_gone(
+    pool: &PgPool,
+    storage: &Storage,
+    limits: &Limits,
+    ids: &[String],
+) -> usize {
+    let mut removed = 0;
+    for _ in 0..10 {
+        removed += cleanup_expired(pool, storage, limits).await.unwrap();
+        if pending_among(pool, ids).await == 0 {
+            break;
+        }
+    }
+    removed
 }
 
 /// Uploads that wrote no blob go without the store lock: deploys holding its
@@ -1295,9 +1328,13 @@ async fn a_superseded_upload_is_left_to_the_cleanup_job_and_refused_as_overtaken
     assert_eq!(body, overtaken, "a retry is refused as overtaken");
 
     deploy.commit().await.unwrap();
-    cleanup_expired(pool, storage, &Limits::default())
-        .await
-        .unwrap();
+    cleanup_until_gone(
+        pool,
+        storage,
+        &Limits::default(),
+        std::slice::from_ref(&scene.id),
+    )
+    .await;
     assert_eq!(pending_rows(pool, &scene.id).await, 0);
     assert!(
         !storage.exist(&scene.id).await.unwrap(),
@@ -1485,10 +1522,9 @@ async fn an_unreadable_content_list_ends_the_cleanup_run() {
         .execute(&pool)
         .await
         .unwrap();
+    let every: Vec<String> = first.iter().chain(&later).cloned().collect();
     assert_eq!(
-        cleanup_expired(&pool, &storage, &Limits::default())
-            .await
-            .unwrap(),
+        cleanup_until_gone(&pool, &storage, &Limits::default(), &every).await,
         first.len() + 1
     );
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1621,7 +1657,7 @@ async fn cleanup_leaves_blobs_the_upload_did_not_write_and_the_collectors_fixed_
         assert_eq!(*written, ours, "{hash}");
     }
     expire(pool, &scene.id).await;
-    cleanup_expired(pool, storage, &limits).await.unwrap();
+    cleanup_until_gone(pool, storage, &limits, std::slice::from_ref(&scene.id)).await;
     assert_eq!(pending_rows(pool, &scene.id).await, 0);
     assert!(
         !storage.exist(&scene.files[0].0).await.unwrap(),
@@ -1652,7 +1688,7 @@ async fn cleanup_leaves_blobs_the_upload_did_not_write_and_the_collectors_fixed_
         .await
         .unwrap();
     expire(pool, &scene.id).await;
-    cleanup_expired(pool, storage, &limits).await.unwrap();
+    cleanup_until_gone(pool, storage, &limits, std::slice::from_ref(&scene.id)).await;
     assert_eq!(pending_rows(pool, &scene.id).await, 0);
     assert!(!storage.exist(&scene.files[0].0).await.unwrap());
     assert!(
@@ -1704,9 +1740,13 @@ async fn cleanup_skips_an_upload_whose_lock_is_held() {
     assert!(storage.exist(&scene.files[0].0).await.unwrap());
 
     lock.release().await;
-    cleanup_expired(pool, storage, &Limits::default())
-        .await
-        .unwrap();
+    cleanup_until_gone(
+        pool,
+        storage,
+        &Limits::default(),
+        std::slice::from_ref(&scene.id),
+    )
+    .await;
     assert_eq!(pending_rows(pool, &scene.id).await, 0);
     assert!(!storage.exist(&scene.files[0].0).await.unwrap());
 }
