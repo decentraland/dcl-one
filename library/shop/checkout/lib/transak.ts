@@ -150,7 +150,7 @@ function plainDecimal(amount: number): string {
  * The MANA an order bought, as the buyer receives it: grouped and floored to the cent, never rounded up ("12.341" reads
  * "12.34", "29.9999997" reads "29.99", and "12.35" stays "12.35"). The amount goes through its shortest decimal text,
  * cut and never rounded, so neither a binary float nor a rounding step can add or drop a cent. Null for anything that
- * isn't a positive finite amount.
+ * isn't a positive finite amount of at least one wei (1e-18 MANA): less than that is no MANA, so it has no figure.
  */
 export function transakManaFigure(amount: number): string | null {
   if (!Number.isFinite(amount) || amount <= 0) return null;
