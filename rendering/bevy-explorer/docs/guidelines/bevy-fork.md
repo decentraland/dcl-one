@@ -4,7 +4,7 @@ bevy-explorer builds bevy from upstream bevy 0.16.1 plus our changes. The reposi
 upstream commit and one patch file per change in `rendering/bevy-explorer/patches/bevy`, and
 Cargo takes the patched source as a commit of this repository (ADRs:
 [patches](../../../../docs/adr/2026-11-14-explorer-sources-as-patches.md),
-[commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Seventeen
+[commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Sixteen
 other sources are tracked the same way; this page is only about bevy, because that is where
 behaviour differs from stock and where a reader who knows bevy will otherwise be wrong.
 
@@ -65,6 +65,10 @@ across workers:
 - The DoF gather weights each sample by the ratio of its circle of confusion to the gathering
   pixel's, so sharp neighbours don't smear into a blurred pixel. Earlier: distant-only blur and
   alpha blending in the DoF shader.
+- `DepthOfField::linear_ramp` mixes the thin-lens circle of confusion (0) with a linear ramp (1)
+  from no blur at `focal_distance` to `max_circle_of_confusion_diameter` at `max_depth`. The lens
+  reaches most of its blur within a few focal distances, so a far `max_depth` barely changes it;
+  scenes' `PBPostProcessing` focus end needs the ramp to mean where the blur is reached.
 - Per-asset write ticks in `RenderAssets` so entities respecialize when a prepared asset is
   swapped render-world-only (fallback material to real, deferred mesh re-upload).
 - `Transparent3d` sorts by euclidean distance from the camera rather than view-space z.
@@ -90,6 +94,21 @@ across workers:
   `alpha_mode` receives the base as input.
 - Pipeline cache: `PipelineCompilationMode::async_with_handler` with a
   `PipelineCompilationHandler` that is notified as pipelines compile.
+- **Skinning, where skins use storage buffers**: the joint matrix buffer holds one world matrix
+  per joint entity, shared by every skin that names the joint and written once a frame when
+  the joint moves; slot 0 is the identity. A second buffer, `SkinUniforms::skin_joints_buffer`,
+  holds each skin's inverse bindposes with the joint's slot in the bottom row's first
+  component; a skin's entries are uploaded when the skin is added. A joint with no transform
+  when its skin is added renders at the identity until it has one. Once a frame, before any
+  camera renders, a compute pass (`SkinMatricesNode`, `skin_matrices.wgsl`) multiplies the two
+  into `SkinUniforms::skin_matrices_buffer`, one finished matrix per skin and joint, which
+  the mesh bind group binds as `joint_matrices`; the vertex shaders and bind group layouts
+  are stock, and the previous frame's buffer serves motion vectors.
+  `SkinUniforms::skinning_buffers` returns the pair a mesh bind group takes. An avatar's
+  body and wearables name the same joint entities, so their joints cost the CPU one matrix
+  each a frame however many meshes the avatar has. Stock bevy computes and uploads a
+  finished matrix per skin and joint from the CPU each frame, and still does where skins use
+  uniform buffers.
 - **Throwaway**: `RenderMeshInstances` and `RenderMaterialInstances` mirrored into render-entity
   components with component-first lookups (`MeshInstanceLookup`, `MaterialInstanceLookup`,
   `validate_instance_mirror` feature); upstream #22966 removes the need.
@@ -98,8 +117,9 @@ across workers:
 
 ## Shader and uniform hooks
 
-- `UserGlobal(f32)` resource surfaces as `globals.user_global`; `ViewUserValue(f32)` on a
-  camera surfaces as `view.user_value`.
+- `UserGlobal(f32)` resource surfaces as `globals.user_global`; `ViewUserValue(Vec4)` on a
+  camera surfaces as `view.user_value`, zero on a camera without it. The explorer puts the
+  player's camera focus there (xyz, with w 1) for the camera-to-player fade.
 - Light textures (upstream #18031): `PointLightTexture`, `SpotLightTexture`,
   `DirectionalLightTexture`, extended to multicolour cookies.
 - Unclipped-depth emulation is forced on WebGPU, where the feature may be declared but not work.
@@ -109,11 +129,37 @@ across workers:
 - `sectional_color_grading` fades the shadows section into the midtones over the level margin.
   Stock bevy gives that fade to the highlights, so the shadows section ends at a hard step, and a
   shadows gain darkens the pixels just above it: a dark rim along every shadow edge.
+- `ColorGradingGlobal::untonemapped_mix` blends the color before the curve into the curve's
+  output (0 is the curve alone, 1 no curve), so a camera can fade between a curve and
+  `Tonemapping::None`. With `Tonemapping::None` the tonemapping pass still runs while the color
+  grading is not the identity (`ColorGrading::is_identity`); stock bevy skips the pass, and with
+  it exposure and grading. The explorer uses both for scenes' `PBPostProcessing`.
+- A view keeps drawing with its last ready tonemapping pipeline, and that pipeline's curve's
+  lookup table, while the variant for a new key (curve, dither, or a grading flag such as
+  `HUE_ROTATE`) compiles. Stock bevy skips the pass until then, so the first hue shift or white
+  balance showed a few frames with no curve and no grading.
+- `rgb_to_hsv` gives a grey hue 0. Stock bevy divides by a chroma of 0, and the NaN reaches the
+  image wherever a GPU's `min`/`max` keep it.
+- The lit PBR shader can't give NaN from a two-component normal map (BC5, the texture variants'
+  normal maps) whose texel has x² + y² over 1, nor from the Schlick fresnel when `VdotH` rounds
+  past 1 (upstream #26473; the other sites it guards are not in 0.16). Depth of field and bloom
+  spread such a pixel into a block.
+- The vertex shader leaves a tangent with a zero direction unnormalized whatever its sign.
+  Stock bevy skips only an all-zero tangent, but mikktspace writes `(0, 0, 0, 1)` for a vertex
+  whose triangles give it no direction, and normalizing it made every triangle at that vertex
+  NaN.
 
 ## glTF and images
 
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
+- `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
+  the asset path of each image a glTF references by uri, from the settings the glTF loads it
+  with (`GltfImageSettings`: colour space, sampler, asset usage). An asset path holds one asset
+  with the settings of its first load, so the explorer gives each set of settings a path of its
+  own (`ipfs::ipfs_path::gltf_image_path`): two glTFs that use one image file with different
+  samplers draw each with its own. Loading the image and naming it for a material take the path
+  from one function (`GltfUris::image`). Without the hook the resolved path is used.
 - `KHR_texture_basisu`, `EXT_texture_webp` and `MSFT_texture_dds` are supported: `gltf`'s
   `allow_empty_texture` feature lets a file that requires basisu or dds (and textures with no
   `source`) through, and the loader tolerates a required webp, the one validation error `gltf`
@@ -137,13 +183,15 @@ across workers:
   bytes reads back from the same path.
 - Every compressed decode (basis, dds, ktx2) gets the caller's asset usage, which upstream
   leaves at the default: a cached dds loads with `RENDER_WORLD` as its first load did.
-- The patched crates' tests (`bevy_image`, `bevy_gltf`) run in the explorer's CI ("Test the
-  patched Bevy crates"): they are git dependencies, so `cargo test --all` never runs them. Write
-  the tree with `python3 tooling/patched-sources.py materialise bevy`. Then, from `source`, seed
-  its workspace with this lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then
-  `cargo test --manifest-path ../bevy/Cargo.toml -p
-  bevy_image -p bevy_gltf --lib --features
-  bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`.
+- The patched crates' tests (`bevy_image`, `bevy_gltf`, `bevy_animation`, `bevy_transform`,
+  `bevy_pbr`) run in the explorer's CI ("Test the patched Bevy crates"): they are git
+  dependencies, so `cargo test --all` never runs them. Write the tree with `python3
+  tooling/patched-sources.py materialise bevy`. Then, from `source`, seed its workspace with this
+  lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
+  --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p
+  bevy_transform --lib --features
+  bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
+  --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
   data (its indices or an attribute), the load fails with an error naming the extension, so
@@ -183,6 +231,12 @@ across workers:
 - `HierarchyPropagatePlugin`, `Propagate<C>`, `PropagateStop<C>`, `PropagateOver<C>` (upstream
   #17575): propagate a component down the hierarchy.
 - `children!` accepts more than twelve children (upstream #18865, #21099).
+- The multi-threaded executor decides which systems conflict once, when a schedule is built,
+  from their component access, and only tests bits while it runs (upstream #16885,
+  **throwaway**). Stock 0.16 compares archetype-level access for every waiting system on every
+  pass; in Genesis Plaza on the web that took about 5.4 ms a frame over the main schedules, and
+  takes about 2.5 ms with this. Two systems that could conflict on some archetype no longer run
+  together even when no entity has that archetype: add a `Without` filter to let them.
 - Ignored command errors build no `BevyError` (upstream #19718: `HandleError::ignore_error`,
   `queue_silenced`): the `try_*` entity commands and the relationship hooks drop their error
   instead of handing it to `ignore`. Building a `BevyError` captures a backtrace whenever
@@ -218,8 +272,23 @@ across workers:
   - The explorer sets the deadline each frame (`scene_runner::scene_spawn_slice`) and spawns glTF
     containers hidden until `update_ready_gltfs` has processed them, a node at a time within the
     same slice.
-- `mark_dirty_trees` keys its early-out on this run's tick, so transform propagation can run
-  twice per frame (the explorer's early pass plus bevy's own).
+- Transform propagation (`mark_dirty_trees`, `propagate_parent_transforms`,
+  `sync_simple_transforms`) is its own schedule, `PropagateTransforms`, which
+  `TransformPropagate` runs with `propagate_transforms`. The explorer's early pass runs the same
+  schedule, so each run walks only the trees changed since the previous one; two instances of
+  the systems would each walk every tree the other had already walked. Tests in
+  `bevy_transform`'s `plugins.rs` run both passes and check the globals and which trees each
+  pass writes.
+- `mark_dirty_trees` keys its early-out on this run's tick. With the single
+  `PropagateTransforms` instance this behaves like upstream's `is_changed() && !is_added()`; it
+  stays as a guard, because with a second instance of the systems upstream's check stops each
+  instance at the other's marks, and a subtree changed between the passes is never propagated.
+- `propagate_parent_transforms` (parallel) writes a dirty root's `GlobalTransform` with
+  `set_if_neq`, as it already writes descendants. Upstream writes the root unconditionally, which
+  marks it changed and makes every direct child recompute whenever anything in the tree moves; a
+  scene root has hundreds of direct children. A just-added global still reads as changed, so its
+  children still propagate. The `plugins.rs` tests fail a pass that marks a hierarchy global
+  changed without changing its value.
 - `GlobalTransform::from(Transform)` and `mul_transform` sanitise the affine: a zero scale
   component becomes `f32::EPSILON` and non-finite parts fall back to identity. A singular
   affine decomposes to a NaN rotation, which reached colliders as NaN AABBs and crashed parry's
@@ -229,6 +298,10 @@ across workers:
   global.
 - `bevy_animation`: newly added graphs are threaded the same frame (no one-frame T-pose);
   evaluator hash maps replaced with dense index lists; the evaluator stack is cleared.
+  `AnimationTransitions` fades a new clip in linearly over the current pose, also over a
+  transition that is still running, so the pose does not jump. A paused main clip leaves the
+  blend at once: its weight drops to 0 and it stays in the player at its position, so the
+  weights still sum to 1. The tests in `transition.rs` cover each case.
 - `bevy_text`: faces of removed `Font` assets are evicted from the cosmic font system;
   `TextFont` is `PartialEq`.
 - `bevy_winit`: modifier transitions reported only via `ModifiersChanged` are synthesised as key
@@ -246,12 +319,26 @@ across workers:
 - `CameraCursorPosition` on a camera gives UI picking a per-camera cursor, for render-to-texture
   UI; cursor positions are in physical coordinates.
 - `Interaction::Pressed` is dropped when the pointer leaves the node.
+- Layout runs on taffy 0.7.7 plus the series in `rendering/bevy-explorer/patches/taffy`, a
+  backport of upstream DioxusLabs/taffy#1152: a flex container sized by its content counts a
+  non-shrinking child's negative main-axis margin as a negative length, so its width is the sum
+  of its children's outer widths. Drop the series when bevy moves to taffy >= 0.14.
 
 ## Visibility and small changes
 
 - `ComputedCameraValues` fields, `RenderMaterialInstance` fields public; `Projection` is
   `PartialEq`.
 - Web screenshots blit through the sRGB swapchain view (upstream #22090).
+- **Throwaway**: a skinned mesh marked `DynamicSkinnedMeshBounds` is culled by its joints
+  (upstream #21837). `Mesh::generate_skinned_mesh_bounds` stores one box per joint, and
+  `update_skinned_mesh_bounds` (`bevy_render::view::visibility`, after `calculate_bounds`)
+  rebuilds the entity's `Aabb` from the joints' transforms each frame. The glTF loader adds
+  neither: the explorer marks the meshes it wants (an avatar's body, wearables and ghost, an
+  emote's prop). Morph targets are not covered, and a mesh with a joint that no longer exists
+  keeps the box it had. A marked mesh's `Aabb` changes every frame, so a system that reacts
+  to `Changed<Aabb>` runs for it every frame: leave marked meshes out of one that does work
+  (`update_bias` in `scene_runner` does). Generate the boxes while the mesh still has its
+  vertices: `Mesh::attribute` panics on a mesh kept for the render world alone.
 - A web window with `fit_canvas_to_parent` takes its canvas's size when it is created
   (`bevy_winit` `create_windows`): winit's first resize arrives before the window is registered
   and is dropped, and an app-side resize would be written back as a fixed CSS size, so the canvas
@@ -314,7 +401,8 @@ repository root.
   `commit`, run `nix build .#bevy-explorer.sources`, which fails with the hash to record.
 - `.gitattributes` sets `-text -whitespace` on `patches/**`, so patch bytes stay exact on every
   platform. Never reformat a patch file.
-- The `git` + `rev` entries are in the patch tables of `source/Cargo.toml`. `[patch.crates-io]`
+- The `git` + `rev` entries are in the patch tables of `source/Cargo.toml`, except `boimp`: it is
+  not on crates.io, so `[workspace.dependencies]` names it by `git` + `rev`. `[patch.crates-io]`
   lists the crates that the workspace or an ecosystem crate names by crates.io version (five of
   bevy); the other crates of a source follow from the same checkout. Three
   `[patch."https://github.com/robtfm/..."]` tables catch the manifests that name a former fork by
@@ -333,6 +421,8 @@ repository root.
   dependency after every checkout, since a checkout makes every file new.
   `tooling/bevy-mtimes.py` records the engine, in-tree crate and protocol files' blob ids and
   times with the cache and gives unchanged files, and directories that hold the same names, their
-  times back; every job that caches the explorer's target runs it.
+  times back; every job that caches the explorer's target runs it. A job that builds several
+  targets restores them in one call, or an older manifest can give a changed input a time older
+  than the other target's build.
 - The lockfile is edited by hand, never with `cargo update`: see the dependencies section of
   [contributing](contributing.md).

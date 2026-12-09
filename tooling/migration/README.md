@@ -12,14 +12,16 @@ It reads from the sources (sessions are read-only) and writes only to the
 target. It needs `psql` and libpq 16 or later (`sslrootcert=system`) and Python 3.11 or later
 (`tomllib`), nothing else; `blobs --from-s3` also needs `boto3`.
 
-Out of scope: the Catalyst content servers (`content.*` comes from peer sync),
+Out of scope: the Catalyst content servers (`content.*` comes from peer sync;
+their operator denylist file has its own import, below),
 transactions-server (its relay history has no chain or contract, which
 `economy.transactions` requires), chain-derived tables the node's indexers
 rebuild, and rows the upstream mirrors fill. Each `MAPPING.md` names the
 tables it leaves to the node. `blobs` copies the blobs of the sources it knows
-(`worlds-content-server` and `camera-reel-service`), and `blobs badges` the badge art into the node's
-`BADGES_ASSETS_DIR`; the others need an external copy that fills the same
-records.
+(`worlds-content-server` and `camera-reel-service`), `blobs badges` the badge art into the node's
+`BADGES_ASSETS_DIR`, and `blobs social-service-ea` the imported communities' thumbnails, and
+`blobs events` the imported events' posters; the others need an external copy
+that fills the same records.
 
 Known limitations after a cutover: MANA-denominated credits stay spendable
 on-chain until they expire but are in no node balance, and credits from Apple
@@ -41,11 +43,32 @@ in-app purchases cannot be clawed back by a later Apple refund
   checking the store holds every blob its imported rows name, and fails when
   one is missing. `blobs worlds-content-server` also goes before `run places`
   (world images are rewritten to the copied thumbnails' CIDs).
+- **Badge processor.** Capture the node's deployment and client-event positions
+  when the upstream badge processor stops, and seed the processor's cursors at
+  that boundary before enabling it (`sources/badges/cutover_positions.sql`,
+  `sources/badges/cutover.sql`; [Processor cutover](sources/badges/MAPPING.md#processor-cutover)).
 - **Badge art.** The node embeds the art of its seed badges only. After
   `run badges`, `migrate.py blobs badges --to "$BADGES_ASSETS_DIR"` copies
   every texture the imported catalog's `assets` name from upstream's CDN (or
   `--from-dir`, a local copy laid out by path) into the node's badge art
   directory; `--verify` lists the ones it lacks (`sources/badges/MAPPING.md`).
+  It writes with the node's upload rules: the directory must already exist,
+  no link beneath it is followed, and a texture counts as copied only once
+  its directory is synced and it reads back whole.
+- **Community thumbnails.** After `run social-service-ea`, `migrate.py blobs social-service-ea
+  --to "$STORAGE_ROOT_FOLDER"` reads each imported community's picture from upstream's CDN
+  (`social/communities/<id>/raw-thumbnail.png` under `https://assets-cdn.decentraland.org/`, or
+  `--from-url`, or `--from-dir` laid out by path) into the store and records it
+  in `social.community_thumbnails`, as the node's own upload does. Communities upstream has no
+  picture for keep none, and a thumbnail the node already holds stays. A re-run retries only the
+  communities still without one (`sources/social-service-ea/MAPPING.md`).
+- **Event posters.** After `run events`, `migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"`
+  reads each poster the node's events name (`/poster[-vertical]/<file>`) from upstream's bucket
+  (`https://events-assets-099ac00.decentraland.org/`, or `--from-url`, or `--from-dir` laid out
+  by path) into the store and indexes it in `explore.poster`. The node's poster read-through
+  stops with `EVENTS_MIRROR_UPSTREAM`, so run it before events API traffic switches to the node,
+  then `blobs events --verify` (`services/catalyst/docs/events.md`, "Cutover by import";
+  `sources/events/MAPPING.md`).
 - **Badge schema.** The badges steps need the badge catalog schema
   (publication columns, `criteria_steps`, the progress document,
   `social.presence_badges`) and stop without it.
@@ -53,7 +76,10 @@ in-app purchases cannot be clawed back by a later Apple refund
   (`PLACES_MIRROR_UPSTREAM`, `EVENTS_MIRROR_UPSTREAM`,
   `COMMUNITIES_MIRROR_UPSTREAM`, `WORLDS_MIRROR_UPSTREAM`, ...) before its
   import, or the next mirror pass turns imported rows back into mirrored ones.
-  The per-source `MAPPING.md` says which mirror applies.
+  The per-source `MAPPING.md` says which mirror applies. The events import is
+  the exception: the mirror never overwrites the imported (local) rows, so it
+  can stay on while the import repeats, and goes off at cutover
+  (`services/catalyst/docs/events.md`, "Cutover by import").
 - **Freeze writers and scheduled jobs before the authoritative snapshot.**
   Re-runs do not see upstream deletes (except the `whole` reconcile steps a
   manifest declares). Freezing only before `run --since last` does not remove
@@ -66,6 +92,58 @@ in-app purchases cannot be clawed back by a later Apple refund
   media need its documented external transfer; Camera uses the offline filename
   copy described in `sources/camera-reel-service/MAPPING.md`. Database
   rows alone are not a complete service migration.
+- **Content denylist file.** An old content server also hides the ids listed
+  in `<STORAGE_ROOT_FOLDER>/<DENYLIST_FILE_NAME>` on its host (`denylist.txt`
+  by default); the node reads only `content.denylist`. Copy that file and
+  import it, with `DATABASE_URL` set, before the node serves content:
+
+  ```sh
+  catalyst content import-denylist --file denylist.txt --added-by 0x<operator wallet>
+  ```
+
+  The old server matched those ids only as entity ids and content hashes,
+  so only lines that are one (an IPFS CIDv0 `Qm...` or CIDv1 `ba...`) are
+  imported. Any other line, a pointer such as `0,0` included, is skipped
+  and counted in `skipped_not_a_hash`, with the first 50 line numbers in
+  `skipped_not_a_hash_lines`. Each new id becomes a console row with that
+  wallet as `added_by`, and a `content`/`denylist.add` audit row whose actor
+  is `cli:<wallet>`, since the wallet is not a signed-in session. An id
+  already listed is left alone, so a re-run imports nothing. A line that is
+  not an id (not UTF-8, longer than 512 bytes, or holding whitespace or a
+  control character, such as `id # note`, after the same trim as JS
+  `String.prototype.trim`) imports nothing; the first 50 are named by number:
+  fix the copy and run again. A file larger than 60 MB, or one that would
+  take the table past 100,000 ids, imports nothing.
+
+  Imported ids are public, as console entries are: the Registry
+  `GET /denylist` lists every `content.denylist` row, with the importing
+  wallet as its `created_by`. As a console entry does, an imported content
+  hash also refuses a local deploy that references it.
+
+  The command prints `lines`, `blank`, `comments`, `duplicates`,
+  `skipped_not_a_hash`, `skipped_not_a_hash_lines`, `distinct`, `imported`
+  and `already_present`, where `distinct` counts the file's distinct entity
+  ids and hashes. Verify that `imported + already_present = distinct`, and
+  that none of the ids the command reads from the file is missing from the
+  table. `--print-ids` prints those ids, one a line, and writes nothing:
+
+  ```sh
+  catalyst content import-denylist --file denylist.txt --print-ids > denylist.ids
+  wc -l < denylist.ids    # = distinct
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+    -c 'CREATE TEMP TABLE f (id text)' -c '\copy f FROM denylist.ids' \
+    -c 'SELECT count(*) AS missing FROM f WHERE id NOT IN (SELECT id FROM content.denylist)'   # 0
+  ```
+
+  A running `serve` hides the new ids within about 65 seconds (its 60-second
+  denylist reload, then up to 5 seconds while cached `/pointer-changes` and
+  `/deployments` answers expire), a starting one at boot. The remote lists
+  (`DENYLIST_URLS`) are not imported: the node fetches them itself.
+- **Events moderators.** The events import brings no admins: the old
+  service read them from its `ADMIN_ADDRESSES` setting. Seed
+  `explore.moderators` from that value with `catalyst explore moderators-add`
+  (`services/catalyst/docs/events.md`, "Events moderators"); the node's own
+  `ADMIN_ADDRESSES` is the console's list, not this one.
 - **Same secrets.** Values the upstream encrypted (world env variables) are
   copied as ciphertext; the node must run with the upstream key.
 
@@ -86,6 +164,8 @@ python3 tooling/migration/migrate.py run places --since last
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"   # after `run badges`
+python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"  # after `run events`
+python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --content-dir "$STORAGE_CONTENT_DIR"
 python3 tooling/migration/migrate.py worlds-limits whitelist.json --max-size-mb 100
 python3 tooling/migration/migrate.py worlds-unban-quota-blocks --dry-run   # one-off, see the worlds MAPPING.md
 ```
@@ -95,6 +175,22 @@ python3 tooling/migration/migrate.py worlds-unban-quota-blocks --dry-run   # one
 runs and incremental imports. `--step` cannot opt them back into `all`.
 `list`, `check` and `status` continue to include them. Explicitly naming a
 source is reserved for its separately planned service handover.
+
+The `builder-server` import's `collection` step also requires `FORUM_URL`,
+the forum origin builder-server is deployed with; see
+`sources/builder-server/MAPPING.md`. Run it while the node keeps creator
+writes closed, as often as you need (each run refreshes the node from
+upstream), then open them. It writes only into a node whose builder rows
+are exactly what it left there: each step refuses, before writing, a node
+that holds a builder row the import didn't write or changed or deleted one
+it did. Once writes are open, upstream is frozen for the node, the import
+refuses, and edits made upstream later are not carried over. A run doesn't
+carry upstream deletions or URN swaps: make the final sync a start-over
+(`sources/builder-server/start_over.sql`, which refuses a node that took
+builder writes and empties the builder tables, the import's ledger and its
+checkpoints in one transaction) followed by a run, with no storage GC in
+between (the run doesn't check the item-files tree for the copied files); see
+MAPPING.md "Start over".
 
 A configured `worlds-content-server` import also requires
 `--worlds-blocked-names blocked-names.json`: export its effective
@@ -128,6 +224,23 @@ or `STORAGE_ROOT_FOLDER`). `worlds-limits` seeds `worlds.world_limit_overrides` 
 the old worlds service's whitelist document. Both are described in
 `sources/worlds-content-server/MAPPING.md`.
 
+Every command that opens the node's content tree selects it the same way: the
+blob copies and their `--verify`, Camera's publication check, the check at the
+end of `run`, and the community thumbnail and event poster copies.
+`--content-dir DIR`, else the `STORAGE_CONTENT_DIR` variable, names the tree
+itself (`<dir>/<sha1 shard>/<cid>`). The directory must be absolute and
+already exist: the copy creates only shard directories inside it, and a
+missing directory stops the command instead of falling back to
+`STORAGE_ROOT_FOLDER` or creating it. Without either, the tree is
+`<root>/contents` under `--to` (`blobs`) or `--storage-root` (`run`), else
+`STORAGE_ROOT_FOLDER`, created when absent, as before. A root flag is refused
+alongside `--content-dir` or a set `STORAGE_CONTENT_DIR`, so the copy and the
+node cannot open different trees. Shards and keys are the same in both layouts.
+Neither layout checks what backs the directory (a mount, its durability or
+sharing between replicas); verify the mount before copying into it. Badge art
+keeps its own directory (`--to` or `BADGES_ASSETS_DIR`): `blobs badges` refuses
+`--content-dir` and an art directory that overlaps the content tree.
+
 Camera uses `blobs camera-reel-service --from-dir --object-metadata` against an
 offline source snapshot and original-object MIME JSONL inventory. It requires
 `CAMERA_REEL_IMPORT_API_URL` and the target's filename/MIME schema capabilities. It copies exact original/thumbnail bytes, refuses changed
@@ -153,7 +266,8 @@ Options of `run`:
 | `--statement-timeout DURATION` | Cancels a target statement after this long (default `30m`, `0s` never). The source extract stays open for the whole walk, so it runs with no statement, idle-in-transaction or transaction timeout, whatever the role or database sets. |
 | `--work-dir DIR` | Where batches, and a dry run's whole extracts, are staged (default: the system temp directory). |
 | `--skip-unconfigured` | Skips sources whose database variable is unset (with `all`). |
-| `--storage-root DIR` | The node's storage root (default `STORAGE_ROOT_FOLDER`), required by runs of steps whose rows name blobs. |
+| `--storage-root DIR` | The node's storage root (default `STORAGE_ROOT_FOLDER`), whose `contents` tree runs of steps whose rows name blobs check. |
+| `--content-dir DIR` | The node's content tree itself (default `STORAGE_CONTENT_DIR`), in place of `--storage-root`; an existing absolute directory. |
 
 A manifest that does not validate blocks only the runs that select it or run
 after it. `check` validates every manifest; with a source's variable set it compares
@@ -252,6 +366,7 @@ load = "place.load.sql"                           # SQL on the target, reads `st
 key = ["id"]                                      # unique, non-null in the extract
 watermark = "updated_at"                          # optional non-null timestamptz
 whole = false                                     # optional: true loads the full extract in one batch
+requires = "places"                               # optional: a source relation; without it the step reads nothing
 columns = [                                       # the extract's output, in order,
   { name = "id", type = "uuid" },                 # typed for the target
   { name = "updated_at", type = "timestamptz" },

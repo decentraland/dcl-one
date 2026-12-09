@@ -76,8 +76,8 @@ impl LegacyProducer {
         candidates.sort_by(|a, b| a.address.cmp(&b.address));
         self.published.retain(|address, old| {
             if candidates
-                .iter()
-                .any(|c| &c.address == address && c.link.id == old.link.id)
+                .binary_search_by(|c| c.address.as_str().cmp(address.as_str()))
+                .is_ok_and(|i| candidates[i].link.id == old.link.id)
             {
                 return true;
             }
@@ -102,6 +102,7 @@ impl LegacyProducer {
             }
             false
         });
+        let mut allocated = false;
         // One bounded batch belongs to the feed job; no allocation spawns a task.
         // Lost nextval responses consume ordering metadata, never room authority.
         let missing: Vec<_> = candidates
@@ -109,6 +110,7 @@ impl LegacyProducer {
             .filter(|candidate| !self.published.contains_key(&candidate.address))
             .collect();
         if state.outbox.is_linked() && !missing.is_empty() {
+            allocated = true;
             use futures::StreamExt;
             self.cursor %= missing.len();
             let count = missing.len().min(
@@ -129,25 +131,30 @@ impl LegacyProducer {
             }
             self.cursor = (self.cursor + count) % missing.len();
             while let Some((candidate, result)) = allocations.next().await {
-                if let Ok(Ok(epoch)) = result {
-                    if !state.restart.is_cancelled()
-                        && state.registry.bind_legacy_candidate(&candidate, epoch)
-                    {
-                        self.published.insert(
-                            candidate.address.clone(),
-                            PublishedCandidate {
-                                link: candidate.link.clone(),
-                                epoch,
-                                sequence: 0,
-                                updated: None,
-                            },
-                        );
-                    }
+                if let Ok(Ok(epoch)) = result
+                    && !state.restart.is_cancelled()
+                    && state.registry.bind_legacy_candidate(&candidate, epoch)
+                {
+                    self.published.insert(
+                        candidate.address.clone(),
+                        PublishedCandidate {
+                            link: candidate.link.clone(),
+                            epoch,
+                            sequence: 0,
+                            updated: None,
+                        },
+                    );
                 }
             }
         }
+        drop(missing);
         // Allocation may have awaited while a newer heartbeat replaced the retained sample.
-        for candidate in state.registry.legacy_candidates() {
+        let candidates = if allocated {
+            state.registry.legacy_candidates()
+        } else {
+            candidates
+        };
+        for candidate in candidates {
             let Some(current) = self.published.get_mut(&candidate.address) else {
                 continue;
             };
@@ -180,10 +187,9 @@ impl LegacyProducer {
                     record,
                     current.link.id,
                 )
+                && state.outbox.publish_control_position(announcement)
             {
-                if state.outbox.publish_control_position(announcement) {
-                    current.updated = Some(candidate.updated);
-                }
+                current.updated = Some(candidate.updated);
             }
         }
     }
@@ -211,6 +217,7 @@ mod tests {
         let state = crate::archipelago::build_state(
             Settings::for_tests(),
             shared,
+            std::sync::Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
             &crate::jobs::Jobs::new(),
         )
         .await

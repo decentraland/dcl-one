@@ -18,16 +18,17 @@ import {
 } from '@explorer-core/features/map/mapApi'
 import type { EventData } from '@explorer-core/engine/protocol'
 import type { DiscoverPlace } from '@explorer-core/features/places/placesApi'
+import { donatePlaceOfListing } from '@explorer-core/features/donate/place'
 import { parcelKey, parseParcel, type Vec2 } from '@explorer-core/features/map/mapCoords'
 import type { PlaceView } from '@explorer-core/features/map/navmap'
 import { eventSchedule, eventShareLinks, placeShareLinks } from '@explorer-core/features/map/shareLinks'
-import { MaskIcon } from '../../../design/MaskIcon'
 import tipIcon from '../../../assets/donate/tip.png'
 import { useDonate } from '../../donate/useDonate'
 import { CAT_ICONS, PANEL_ART } from '../mapArt'
-import { ShareMenu } from './ShareMenu'
+import { ShareMenu, useShareMenu } from './ShareMenu'
 import { TextWithLinks } from './TextWithLinks'
 import styles from './MapPanel.module.css'
+import { CardActionButton, MaskIcon } from '@dcl/one-ui'
 
 type Tab = 'overview' | 'photos' | 'events'
 
@@ -46,15 +47,13 @@ function ActionButton({ label, on, icon, iconOn, disabled, size, flipped, onClic
   onClick: () => void
 }): React.JSX.Element {
   return (
-    <button type="button" className={`${styles.action} ${on ? styles.actionOn : ''}`.trim()} aria-label={label} aria-pressed={on} disabled={disabled} onClick={onClick}>
-      <MaskIcon className={flipped && on ? styles.flipped : undefined} src={on && iconOn != null ? iconOn : icon} size={size} />
-    </button>
+    <CardActionButton className={`${styles.action} ${on ? styles.actionOn : ''}`.trim()} aria-label={label} aria-pressed={on} disabled={disabled} onClick={onClick} icon={<MaskIcon className={flipped && on ? styles.flipped : undefined} src={on && iconOn != null ? iconOn : icon} size={size} />} />
   )
 }
 
 function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; placeUsers: number; referrer: string | undefined; onOpen: () => void }): React.JSX.Element {
   const [attending, setAttending] = useState(event.attending === true)
-  const [sharing, setSharing] = useState(false)
+  const share = useShareMenu()
   const reminds = useRef(0)
   const remind = (): void => {
     const run = ++reminds.current
@@ -91,10 +90,8 @@ function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; p
             remind me
           </button>
           <span className={styles.shareAnchor}>
-            <button type="button" className={styles.eventShare} aria-label="Share" aria-haspopup="menu" aria-expanded={sharing} onClick={() => setSharing(true)}>
-              <MaskIcon src={PANEL_ART.share} size={22} />
-            </button>
-            {sharing && <ShareMenu links={eventShareLinks(event, referrer)} onClose={() => setSharing(false)} />}
+            <CardActionButton className={styles.eventShare} aria-label="Share" aria-haspopup="menu" aria-expanded={share.openedWith != null} onClick={share.press} icon={<MaskIcon src={PANEL_ART.share} size={22} />} />
+            {share.openedWith != null && <ShareMenu links={eventShareLinks(event, referrer)} openedWith={share.openedWith} onClose={share.close} />}
           </span>
         </span>
       </span>
@@ -204,8 +201,8 @@ export interface PlaceInfoProps {
   /** The route the player follows ends at this place. */
   navigating: boolean
   onPlaceChange: (place: DiscoverPlace) => void
-  /** Make this place home; it stays home until another place is set. */
-  onHome: () => void
+  /** Make this place home, or take the home back when it is this place. */
+  onHome?: () => void
   onStartNavigation: () => void
   onStopNavigation: () => void
   onJumpIn: () => void
@@ -217,7 +214,7 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
   const { place, origin, liveEvent } = view
   const [tab, setTab] = useState<Tab>('overview')
   const [photoCount, setPhotoCount] = useState<number | null>(null)
-  const [sharing, setSharing] = useState(false)
+  const share = useShareMenu()
   const [imageFailed, setImageFailed] = useState(false)
   // the latest place, for a write that lands after another has changed it
   const current = useRef(place)
@@ -228,9 +225,8 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
   // what the services last held, which a toggle that fails goes back to
   const heldVote = useRef({ user_like: place.user_like, user_dislike: place.user_dislike })
   const heldFavourite = useRef(place.user_favorite)
-  const base = parseParcel(place.base_position)
   // Shown where the host can sign a tip and the place has a creator to tip.
-  const donate = useDonate(isWorldPlace(place) || isEmptyPlace(place) || base == null ? null : { parcel: base })
+  const donate = useDonate(isEmptyPlace(place) ? null : donatePlaceOfListing(place))
 
   const world = isWorldPlace(place)
   const empty = isEmptyPlace(place)
@@ -335,17 +331,15 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
             size={26}
             onClick={favourite}
           />
-          <ActionButton label="Set as Home" on={isHome} icon={PANEL_ART.homeOutline} iconOn={PANEL_ART.homeSolid} size={26} onClick={() => !isHome && onHome()} />
+          {onHome != null && <ActionButton label="Set as Home" on={isHome} icon={PANEL_ART.homeOutline} iconOn={PANEL_ART.homeSolid} size={26} onClick={onHome} />}
           {donate.visible && (
             <button type="button" className={styles.action} aria-label="Donate" onClick={(e) => donate.open(e.detail === 0 ? 'keyboard' : 'pointer')}>
               <MaskIcon src={tipIcon} size={26} />
             </button>
           )}
           <span className={styles.shareAnchor}>
-            <button type="button" className={styles.action} aria-label="Share" aria-haspopup="menu" aria-expanded={sharing} onClick={() => setSharing(true)}>
-              <MaskIcon src={PANEL_ART.share} size={24} />
-            </button>
-            {sharing && <ShareMenu links={placeShareLinks(place, referrer)} onClose={() => setSharing(false)} />}
+            <CardActionButton className={styles.action} aria-label="Share" aria-haspopup="menu" aria-expanded={share.openedWith != null} onClick={share.press} icon={<MaskIcon src={PANEL_ART.share} size={24} />} />
+            {share.openedWith != null && <ShareMenu links={placeShareLinks(place, referrer)} openedWith={share.openedWith} onClose={share.close} />}
           </span>
         </div>
         <div className={styles.tabs} role="tablist">

@@ -18,6 +18,11 @@
 //!   (wkc `withAuth`): highlight, rating and `PUT .../disable` (400 "Invalid
 //!   Auth Chain" without one, 403 "Only admin allowed to update {what}").
 //!
+//! The highlight body also takes an optional `highlighted_image` (an
+//! `https://` URL or a root-relative path, at most 2048 characters; `null`
+//! clears it, an absent key leaves it), which the old routes did not accept;
+//! the answer carries the requested image.
+//!
 //! Every route checks in the old order: its credential, then the path params
 //! (a place id must be a uuid, `Place/schemas.ts:5-11`), then the body
 //! (`createWkcValidator`, `shared/validate.ts:17-36`: the gatsby ajv 400
@@ -302,11 +307,42 @@ fn body_disabled(body: &Value) -> Result<bool, ApiError> {
     Ok(body["disabled"].as_bool().unwrap_or_default())
 }
 
+/// A highlight body: the flag and, when the body names it, the image to
+/// set (`Some(Some(url))`) or clear (`Some(None)`).
+type Highlight = (bool, Option<Option<String>>);
+
 /// `updateHighlightBodySchema` (`Place/schemas.ts:367-378`,
-/// `World/schemas.ts:295-306`).
-fn body_highlighted(body: &Value) -> Result<bool, ApiError> {
+/// `World/schemas.ts:295-306`) plus the optional `highlighted_image`.
+fn body_highlighted(body: &Value) -> Result<Highlight, ApiError> {
     validate_body(&validate::UPDATE_HIGHLIGHT_BODY, body)?;
-    Ok(body["highlighted"].as_bool().unwrap_or_default())
+    let image = body
+        .get("highlighted_image")
+        .map(|v| v.as_str().map(str::to_string));
+    Ok((body["highlighted"].as_bool().unwrap_or_default(), image))
+}
+
+/// Records a highlight, and its image when the body named one.
+async fn highlight(
+    state: &SharedState,
+    target: Target<'_>,
+    (highlighted, image): &Highlight,
+    actor: &str,
+    not_found: impl FnOnce() -> ApiError,
+) -> Result<(), ApiError> {
+    let ctx = moderation::Context {
+        highlighted_image: image.as_ref().map(Option::as_deref),
+        ..Default::default()
+    };
+    moderation::apply_with(
+        &state.pool,
+        target,
+        &Decision::Highlighted(*highlighted),
+        actor,
+        ctx,
+    )
+    .await?
+    .map(|_| ())
+    .ok_or_else(not_found)
 }
 
 /// `updateRatingBodySchema` (`Place/schemas.ts:334-350`,
@@ -414,6 +450,7 @@ pub async fn put_place_rating(
     let ctx = moderation::Context {
         comment: comment.as_deref(),
         notify: notify(&state),
+        highlighted_image: None,
     };
     moderation::apply_with(
         &state.pool,
@@ -450,6 +487,7 @@ pub async fn put_world_rating(
     let ctx = moderation::Context {
         comment: comment.as_deref(),
         notify: notify(&state),
+        highlighted_image: None,
     };
     moderation::apply_with(
         &state.pool,
@@ -480,18 +518,18 @@ pub async fn put_place_highlight(
         .wkc_signer(&headers, method.as_str(), uri.path())
         .await?;
     validate_place_params(&place_id)?;
-    let highlighted = body_highlighted(&body_object(body))?;
+    let body = body_highlighted(&body_object(body))?;
     let actor = require_admin_wallet(&state, user, "highlight")?;
     let mut place = fetch_place(&state, &place_id, Some(&actor)).await?;
-    decide(
-        &state,
-        Target::Place(&place.id),
-        &Decision::Highlighted(highlighted),
-        &actor,
-        || ApiError::not_found(format!("Not found place \"{place_id}\"")),
-    )
+    highlight(&state, Target::Place(&place.id), &body, &actor, || {
+        ApiError::not_found(format!("Not found place \"{place_id}\""))
+    })
     .await?;
+    let (highlighted, image) = body;
     place.highlighted = highlighted;
+    if let Some(image) = image {
+        place.highlighted_image = image;
+    }
     Ok(place_answer(place))
 }
 
@@ -509,18 +547,18 @@ pub async fn put_world_highlight(
         .wkc_signer(&headers, method.as_str(), uri.path())
         .await?;
     validate_world_params(&world_id)?;
-    let highlighted = body_highlighted(&body_object(body))?;
+    let body = body_highlighted(&body_object(body))?;
     let actor = require_admin_wallet(&state, user, "highlight")?;
     let mut world = fetch_world(&state, &world_id, Some(&actor)).await?;
-    decide(
-        &state,
-        Target::World(&world.id),
-        &Decision::Highlighted(highlighted),
-        &actor,
-        || ApiError::not_found(format!("Not found world \"{world_id}\"")),
-    )
+    highlight(&state, Target::World(&world.id), &body, &actor, || {
+        ApiError::not_found(format!("Not found world \"{world_id}\""))
+    })
     .await?;
+    let (highlighted, image) = body;
     world.highlighted = highlighted;
+    if let Some(image) = image {
+        world.highlighted_image = image;
+    }
     Ok(world_answer(world))
 }
 
@@ -551,6 +589,7 @@ pub async fn put_place_disable(
     let ctx = moderation::Context {
         comment: None,
         notify: notify(&state),
+        highlighted_image: None,
     };
     let applied = moderation::apply_with(
         &state.pool,
@@ -594,6 +633,7 @@ pub async fn patch_place_disable(
     let ctx = moderation::Context {
         comment: None,
         notify: notify(&state),
+        highlighted_image: None,
     };
     moderation::apply_with(
         &state.pool,
@@ -715,7 +755,10 @@ async fn set_ranking(
         return Ok(());
     }
     if is_admin_token(headers, admin) {
-        if ranking::set_ranking(&state.pool, &row.id, ranking, actor).await? == 0 {
+        // A world-scene place has no catalogue row: the overlay is the write.
+        if ranking::set_ranking(&state.pool, &row.id, ranking, actor).await? == 0
+            && !row.scene_place
+        {
             return Err(ApiError::service_unavailable(RANKING_NOT_WRITABLE));
         }
     } else {
@@ -796,8 +839,10 @@ async fn set_exclusion(
     places_route: bool,
 ) -> Result<(), ApiError> {
     // `rankingExclusion.ts:46-57` through `updatePlace`: silent on a disabled place.
+    // The scene check stays last: the call is the write for a world-scene place.
     if !silently_skipped(row, places_route)
         && ranking::set_exclusion(&state.pool, &row.id, exclude, ADMIN_TOKEN_ACTOR).await? == 0
+        && !row.scene_place
     {
         return Err(ApiError::service_unavailable(EXCLUSION_NOT_WRITABLE));
     }
@@ -1034,13 +1079,11 @@ pub struct PoiRow {
     pub updated_at: chrono::DateTime<Utc>,
 }
 
-const POIS_LIST: &str = "pois";
-
 async fn poi_row(state: &SharedState, position: &str) -> Result<Option<PoiRow>, ApiError> {
     let row: Option<(bool, chrono::NaiveDateTime)> = sqlx::query_as(
         "SELECT present, updated_at FROM explore_api.lists_local WHERE list = $1 AND value = $2",
     )
-    .bind(POIS_LIST)
+    .bind(crate::api::lists::POIS)
     .bind(position)
     .fetch_optional(&state.pool)
     .await?;
@@ -1061,7 +1104,7 @@ pub async fn get_pois(
     _admin: RequireAdmin,
 ) -> Result<Json<ApiData<Vec<PoiRow>>>, ApiError> {
     let rows: Vec<(String, bool, chrono::NaiveDateTime)> = sqlx::query_as("SELECT value, present, updated_at FROM explore_api.lists_local WHERE list = $1 ORDER BY value ASC")
-        .bind(POIS_LIST)
+        .bind(crate::api::lists::POIS)
         .fetch_all(&state.pool)
         .await?;
     Ok(Json(ApiData::ok(
@@ -1099,7 +1142,7 @@ pub async fn post_poi(
     }
     crate::api::lists::set_local(
         &state.pool,
-        POIS_LIST,
+        crate::api::lists::POIS,
         position,
         body.enabled.unwrap_or(true),
     )
@@ -1127,7 +1170,8 @@ pub async fn patch_poi(
         return Err(ApiError::not_found(format!("POI \"{position}\" not found")));
     };
     if let Some(enabled) = body.enabled {
-        crate::api::lists::set_local(&state.pool, POIS_LIST, &position, enabled).await?;
+        crate::api::lists::set_local(&state.pool, crate::api::lists::POIS, &position, enabled)
+            .await?;
         return Ok(Json(ApiData::ok(
             poi_row(&state, &position).await?.unwrap_or(current),
         )));
@@ -1144,7 +1188,7 @@ pub async fn delete_poi(
     if poi_row(&state, &position).await?.is_none() {
         return Err(ApiError::not_found(format!("POI \"{position}\" not found")));
     }
-    crate::api::lists::set_local(&state.pool, POIS_LIST, &position, false).await?;
+    crate::api::lists::set_local(&state.pool, crate::api::lists::POIS, &position, false).await?;
     Ok(Json(
         json!({ "ok": true, "data": { "position": position } }),
     ))
@@ -1532,7 +1576,61 @@ mod tests {
             refusal(body_disabled(&json!({ "disabled": null })).unwrap_err()).2["messages"],
             json!(["disabled must be boolean {\"type\":\"boolean\"}"])
         );
-        assert!(body_highlighted(&json!({ "highlighted": false })).is_ok_and(|h| !h));
+        assert_eq!(
+            body_highlighted(&json!({ "highlighted": false })).unwrap(),
+            (false, None)
+        );
+        for image in [
+            "https://images.example.org/banner.jpg",
+            "https://images.example.org/caf%C3%A9.jpg?w=1&h=2",
+            "/images/places/banner.jpg",
+        ] {
+            assert_eq!(
+                body_highlighted(&json!({ "highlighted": true, "highlighted_image": image }))
+                    .unwrap(),
+                (true, Some(Some(image.to_string())))
+            );
+        }
+        assert_eq!(
+            body_highlighted(&json!({ "highlighted": true, "highlighted_image": null })).unwrap(),
+            (true, Some(None)),
+            "null clears"
+        );
+        let too_long = format!("https://example.org/{}", "a".repeat(2048));
+        for image in [
+            json!(""),
+            json!("http://example.org/a.jpg"),
+            json!("//example.org/a.jpg"),
+            json!("/\\evil.example/a.jpg"),
+            json!("https://\\evil.example/a.jpg"),
+            json!("/\u{0}a.jpg"),
+            json!("/images/a\u{0}.jpg"),
+            json!("/images/a\tb.jpg"),
+            json!("/images/caf\u{e9}.jpg"),
+            json!("images/a.jpg"),
+            json!("/images/a b.jpg"),
+            json!("https://"),
+            json!(1),
+            json!(too_long),
+        ] {
+            let (status, message, data) = refusal(
+                body_highlighted(&json!({ "highlighted": true, "highlighted_image": image }))
+                    .unwrap_err(),
+            );
+            assert_eq!(
+                (
+                    status,
+                    message.as_str(),
+                    data["errors"][0]["instancePath"].clone()
+                ),
+                (
+                    400,
+                    validate::GATSBY_INVALID_DATA,
+                    json!("/highlighted_image")
+                ),
+                "{image}"
+            );
+        }
         assert_eq!(
             refusal(body_highlighted(&json!({})).unwrap_err()).2["messages"],
             json!([
@@ -1667,7 +1765,7 @@ mod tests {
     /// queue round trip.
     #[tokio::test]
     async fn the_admin_routes_decide_with_their_credentials_and_outlive_a_pass() {
-        let Some(pool) = crate::db::scratch::pool(4).await else {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
         };
         let (place, other, plain) = (
@@ -2474,6 +2572,160 @@ mod tests {
             .unwrap()
     }
 
+    /// An admin wallet's highlight sets, keeps (key absent) or clears
+    /// (`null`) the row's `highlighted_image`; the image outlives a mirror
+    /// pass carrying upstream's and the ranking replace, and a disabled
+    /// place records nothing but echoes it.
+    #[tokio::test]
+    async fn the_highlight_routes_set_keep_and_clear_the_highlighted_image() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let (place, disabled) = (
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        );
+        let upstream = |id: &str| {
+            let mut row = mirror_row(id, None);
+            row.raw["highlighted_image"] = json!("https://upstream.example.org/u.jpg");
+            row
+        };
+        super::super::mirror::upsert_rows(&pool, &[upstream(&place), upstream(&disabled)])
+            .await
+            .unwrap();
+        sqlx::query("UPDATE explore.place SET disabled = true WHERE id = $1")
+            .bind(&disabled)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let world = format!(
+            "img-{}.dcl.eth",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
+        sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, '0,0', 'lit world', $2)")
+            .bind(&world)
+            .bind(json!({ "world": true, "world_name": world }))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let app = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings {
+                operator_writes_enabled: true,
+                user_writes_enabled: true,
+                places_admin_token: Some("admin".into()),
+                data_team_token: Some("data".into()),
+                places_admin_addresses: vec![address()],
+                ..Settings::for_tests()
+            },
+            None,
+        )));
+        let highlight = |path: String, body: Value| {
+            let app = app.clone();
+            async move {
+                let (status, body) = call(&app, "PUT", &path, Some("signed"), Some(body)).await;
+                assert_eq!(status, StatusCode::CREATED, "{path}: {body}");
+                (
+                    body["data"]["highlighted"].clone(),
+                    body["data"]["highlighted_image"].clone(),
+                )
+            }
+        };
+        let served = |id: String| {
+            let app = app.clone();
+            async move {
+                let (_, body) = call(&app, "GET", &format!("/api/places/{id}"), None, None).await;
+                body["data"]["highlighted_image"].clone()
+            }
+        };
+        let route = format!("/api/places/{place}/highlight");
+
+        let set = "/images/places/operator.jpg";
+        assert_eq!(
+            highlight(
+                route.clone(),
+                json!({ "highlighted": true, "highlighted_image": set })
+            )
+            .await,
+            (json!(true), json!(set))
+        );
+        assert_eq!(served(place.clone()).await, json!(set));
+        super::super::mirror::upsert_rows(&pool, &[upstream(&place)])
+            .await
+            .unwrap();
+        assert_eq!(served(place.clone()).await, json!(set), "a pass keeps it");
+        let (status, body) = call(
+            &app,
+            "PUT",
+            "/api/destinations/ranking",
+            Some("data"),
+            Some(json!({ "entries": [{ "entity_type": "place", "id": place, "ranking": 3 }] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(
+            served(place.clone()).await,
+            json!(set),
+            "so does the replace"
+        );
+
+        assert_eq!(
+            highlight(route.clone(), json!({ "highlighted": false })).await,
+            (json!(false), json!(set)),
+            "absent: the image stays"
+        );
+        assert_eq!(
+            highlight(
+                route.clone(),
+                json!({ "highlighted": true, "highlighted_image": null })
+            )
+            .await,
+            (json!(true), Value::Null)
+        );
+        super::super::mirror::upsert_rows(&pool, &[upstream(&place)])
+            .await
+            .unwrap();
+        assert_eq!(
+            served(place.clone()).await,
+            Value::Null,
+            "a clear outlives upstream's image"
+        );
+
+        let https = "https://images.example.org/world.jpg";
+        assert_eq!(
+            highlight(
+                format!("/api/worlds/{world}/highlight"),
+                json!({ "highlighted": true, "highlighted_image": https })
+            )
+            .await,
+            (json!(true), json!(https))
+        );
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT raw->>'highlighted_image' FROM explore.place WHERE id = $1")
+                .bind(&world)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.as_deref(), Some(https));
+
+        assert_eq!(
+            highlight(
+                format!("/api/places/{disabled}/highlight"),
+                json!({ "highlighted": true, "highlighted_image": set })
+            )
+            .await,
+            (json!(true), json!(set)),
+            "a disabled place echoes the request"
+        );
+        let recorded: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM explore.place_ranking WHERE place_id = $1")
+                .bind(&disabled)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(recorded, 0, "and records nothing");
+    }
+
     /// The old order on every admin route (`updateRating.ts:35-44`,
     /// `updateRanking.ts:32-35`, `featured.ts:21-33`, `rankingExclusion.ts:21-31`,
     /// `replaceRanking.ts:36-38`, `Report/routes.ts:29`): credential, params,
@@ -2575,6 +2827,824 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    /// A world-scene place takes every admin write through its overlays; once disabled, only `PATCH` reaches it.
+    #[tokio::test]
+    async fn world_scene_places_take_every_admin_write() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO worlds.worlds (name, content_rating) VALUES ('scenes.dcl.eth', 'E')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ('scenes.dcl.eth', 'scene', '[]', $1, '0xaa', ARRAY['1,1'], 1)")
+            .bind(json!({"metadata": {"scene": {"base": "1,1"}, "display": {"title": "Harbour"}}}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id) VALUES ('scenes.dcl.eth', $1::uuid, ARRAY['1,1'], 'scene')")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let app = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings {
+                operator_writes_enabled: true,
+                user_writes_enabled: true,
+                places_admin_token: Some("admin".into()),
+                data_team_token: Some("data".into()),
+                places_admin_addresses: vec![address()],
+                ..Settings::for_tests()
+            },
+            None,
+        )));
+        let place = format!("/api/places/{id}");
+        let ranking_by = |token: &'static str| {
+            let app = app.clone();
+            let path = format!("{place}/ranking");
+            async move {
+                call(
+                    &app,
+                    "PUT",
+                    &path,
+                    Some(token),
+                    Some(json!({ "ranking": 3 })),
+                )
+                .await
+            }
+        };
+        let (status, body) = ranking_by("data").await;
+        assert_eq!(status, StatusCode::CREATED, "uncurated: {body}");
+        for (method, path, auth, body) in [
+            (
+                "PUT",
+                "rating",
+                "signed",
+                Some(json!({ "content_rating": "T" })),
+            ),
+            (
+                "PUT",
+                "highlight",
+                "signed",
+                Some(json!({ "highlighted": true })),
+            ),
+            ("PUT", "featured", "admin", None),
+            ("PUT", "ranking", "admin", Some(json!({ "ranking": 7 }))),
+            ("PUT", "ranking-exclusion", "admin", None),
+            (
+                "PUT",
+                "disable",
+                "signed",
+                Some(json!({ "disabled": true })),
+            ),
+        ] {
+            let (status, body) =
+                call(&app, method, &format!("{place}/{path}"), Some(auth), body).await;
+            assert_eq!(status, StatusCode::CREATED, "{path}: {body}");
+            assert_eq!(body["data"]["id"], id, "{path}");
+            if path == "highlight" {
+                let (status, body) = ranking_by("data").await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "highlighted: {body}");
+            }
+        }
+        let overlay = moderation::overlay(&pool, &id).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                overlay["content_rating"].clone(),
+                overlay["highlighted"].clone(),
+                overlay["disabled"].clone()
+            ),
+            (json!("T"), json!(true), json!(true))
+        );
+        let ranking: Value =
+            sqlx::query_scalar("SELECT overlay FROM explore.place_ranking WHERE place_id = $1")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            (
+                ranking["exclude_from_ranking"].clone(),
+                ranking["ranking"].clone()
+            ),
+            (json!(true), json!(0))
+        );
+        let (status, _) = call(&app, "GET", &place, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "a disabled scene is hidden");
+        let (status, _) = call(
+            &app,
+            "PUT",
+            &format!("{place}/rating"),
+            Some("signed"),
+            Some(json!({ "content_rating": "A" })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "the signed routes read it first"
+        );
+        let (status, body) = call(
+            &app,
+            "PATCH",
+            &format!("{place}/disable"),
+            Some("admin"),
+            Some(json!({ "disabled": false })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = call(&app, "GET", &place, None, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            (
+                body["data"]["content_rating"].clone(),
+                body["data"]["highlighted"].clone()
+            ),
+            (json!("T"), json!(true))
+        );
+        // `updatePlace`'s predicate: a disabled world row takes a highlight
+        // only when the disable is `opt_out`.
+        for (reason, written) in [("moderation", false), ("opt_out", true)] {
+            let (status, body) = call(
+                &app,
+                "PATCH",
+                &format!("{place}/disable"),
+                Some("admin"),
+                Some(json!({ "disabled": true, "reason": reason })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let applied = moderation::apply_with(
+                &pool,
+                Target::Place(&id),
+                &Decision::Highlighted(false),
+                ADMIN_TOKEN_ACTOR,
+                moderation::Context::default(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(applied.written, written, "{reason}");
+        }
+    }
+
+    /// A world-scene place shows its world's operator image while its own
+    /// overlay has none; its own image, or its own clear, wins.
+    #[tokio::test]
+    async fn a_world_scene_falls_back_to_its_worlds_highlight_image() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        // Leaked so the targets below borrow them for 'static.
+        let world: &'static str = format!(
+            "imgscene-{}.dcl.eth",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        )
+        .leak();
+        let scene: &'static str = uuid::Uuid::new_v4().to_string().leak();
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+            .bind(world)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ($1, 'scene', '[]', $2, '0xaa', ARRAY['1,1'], 1)")
+            .bind(world)
+            .bind(json!({"metadata": {"scene": {"base": "1,1"}}}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id, active) VALUES ($1, $2::uuid, ARRAY['1,1'], 'scene', true)")
+            .bind(world)
+            .bind(scene)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, '0,0', 'lit world', $2)")
+            .bind(world)
+            .bind(json!({ "world": true, "world_name": world }))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let app = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings::for_tests(),
+            None,
+        )));
+        let decide = |target: Target<'static>, image: Option<&'static str>| {
+            let pool = pool.clone();
+            async move {
+                moderation::apply_with(
+                    &pool,
+                    target,
+                    &Decision::Highlighted(true),
+                    "0xoperator",
+                    moderation::Context {
+                        highlighted_image: Some(image),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            }
+        };
+        let served = || {
+            let app = app.clone();
+            let path = format!("/api/places/{scene}");
+            async move {
+                let (status, body) = call(&app, "GET", &path, None, None).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                (
+                    body["data"]["highlighted"].clone(),
+                    body["data"]["highlighted_image"].clone(),
+                )
+            }
+        };
+        let world_image = "https://images.example.org/world.jpg";
+        decide(Target::World(world), Some(world_image)).await;
+        assert_eq!(
+            served().await,
+            (json!(true), json!(world_image)),
+            "the world's highlight and image"
+        );
+        let own = "/images/places/scene.jpg";
+        decide(Target::Place(scene), Some(own)).await;
+        assert_eq!(served().await, (json!(true), json!(own)), "its own wins");
+        decide(Target::Place(scene), None).await;
+        assert_eq!(
+            served().await,
+            (json!(true), Value::Null),
+            "so does its own clear"
+        );
+    }
+
+    /// The data team cannot rank an excluded world-scene place, and a retired
+    /// identity takes a decision without a notice.
+    #[tokio::test]
+    async fn world_scene_curation_holds_for_the_data_team_and_retired_ids_stay_quiet() {
+        let _outbox = crate::moderation_hooks::TEST_LOCK.lock().await;
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let (active, retired) = (
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        );
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('curated.dcl.eth')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ('curated.dcl.eth', 'scene', '[]', $1, '0xaa', ARRAY['1,1'], 1)")
+            .bind(json!({"metadata": {"scene": {"base": "1,1"}}}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id, active) VALUES ('curated.dcl.eth', $1::uuid, ARRAY['1,1'], 'scene', true), ('curated.dcl.eth', $2::uuid, ARRAY['2,2'], NULL, false)")
+            .bind(&active)
+            .bind(&retired)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let app = router(Arc::new(ExploreState::new(
+            pool.clone(),
+            Settings {
+                operator_writes_enabled: true,
+                places_admin_token: Some("admin".into()),
+                data_team_token: Some("data".into()),
+                ..Settings::for_tests()
+            },
+            None,
+        )));
+        let place = format!("/api/places/{active}");
+        let (status, body) = call(
+            &app,
+            "PUT",
+            &format!("{place}/ranking-exclusion"),
+            Some("admin"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let (status, body) = call(
+            &app,
+            "PUT",
+            &format!("{place}/ranking"),
+            Some("data"),
+            Some(json!({ "ranking": 3 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let ranking: Value = sqlx::query_scalar(
+            "SELECT overlay->'ranking' FROM explore.place_ranking WHERE place_id = $1",
+        )
+        .bind(&active)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ranking, json!(0), "the pinned ranking stays");
+        // The score path re-reads the scene's curation under its lock.
+        assert_eq!(
+            ranking::set_ranking_from_score(&pool, &active, Some(3.0), "data")
+                .await
+                .unwrap(),
+            ScoreRankingOutcome::RefusedCurated
+        );
+
+        for (id, notices) in [(&active, 1), (&retired, 0)] {
+            let disable = Decision::Disabled {
+                disabled: true,
+                reason: Some("moderation".into()),
+            };
+            let ctx = moderation::Context {
+                comment: None,
+                notify: Some("https://places.example.org"),
+                highlighted_image: None,
+            };
+            moderation::apply_with(&pool, Target::Place(id), &disable, ADMIN_TOKEN_ACTOR, ctx)
+                .await
+                .unwrap()
+                .unwrap();
+            let queued: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM explore.moderation_hooks WHERE subject = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(queued, notices, "{id}");
+        }
+    }
+
+    /// A scene identity that is also a catalogue id: the score path waits on
+    /// the scene lock before it locks the catalogue row, as moderation does.
+    #[tokio::test]
+    async fn the_score_path_locks_the_scene_before_its_catalogue_row() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('order.dcl.eth')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id, active) VALUES ('order.dcl.eth', $1::uuid, ARRAY['1,1'], NULL, false)")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, '0,0', 'shared id', '{}')")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM explore.world_scene_place WHERE identity = $1::uuid FOR UPDATE")
+            .bind(&id)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let score = tokio::spawn({
+            let (pool, id) = (pool.clone(), id.clone());
+            async move { ranking::set_ranking_from_score(&pool, &id, Some(3.0), "data").await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the score path waits on the scene lock");
+        sqlx::query("SELECT 1 FROM explore.place WHERE id = $1 FOR UPDATE NOWAIT")
+            .bind(&id)
+            .execute(&mut *held)
+            .await
+            .expect("the catalogue row is still free");
+        held.commit().await.unwrap();
+        assert_eq!(score.await.unwrap().unwrap(), ScoreRankingOutcome::Stored);
+    }
+
+    /// The places leg clears a stale scene ranking; a scene it names (in any
+    /// UUID spelling) is reported world-backed and kept, as are curated ones
+    /// (its own or its world's highlight, or an exclusion). A scene wins over
+    /// a catalogue row with its id, as on read. A worlds-only run leaves scene
+    /// rankings alone.
+    #[tokio::test]
+    async fn the_replace_clears_world_scene_rankings_with_the_places_leg() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let [
+            named,
+            urn,
+            dropped,
+            curated,
+            lit,
+            excluded,
+            shared,
+            twin,
+            plain,
+        ] = [(); 9].map(|_| uuid::Uuid::new_v4().to_string());
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('bulk.dcl.eth'), ('lit.dcl.eth')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (index, id) in [
+            &named, &urn, &dropped, &curated, &lit, &excluded, &shared, &twin,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let world = if id == &lit {
+                "lit.dcl.eth"
+            } else {
+                "bulk.dcl.eth"
+            };
+            sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id, active) VALUES ($3, $1::uuid, ARRAY[$2], NULL, false)")
+                .bind(id)
+                .bind(format!("{index},{index}"))
+                .bind(world)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for (id, raw) in [
+            (
+                &"bulk.dcl.eth".to_string(),
+                json!({"world": true, "world_name": "bulk.dcl.eth"}),
+            ),
+            (&plain, json!({})),
+            (&twin, json!({})),
+            (&dropped.to_uppercase(), json!({})),
+            (
+                &shared,
+                json!({"world": true, "world_name": "bulk.dcl.eth"}),
+            ),
+        ] {
+            sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, '0,0', 'row', $2)")
+                .bind(id)
+                .bind(raw)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        ranking::set_exclusion(&pool, &excluded, true, "admin")
+            .await
+            .unwrap();
+        for (id, value) in [
+            (&named, 5.0),
+            (&urn, 5.5),
+            (&dropped, 6.0),
+            (&curated, 4.0),
+            (&lit, 7.0),
+            (&excluded, 8.0),
+            (&shared, 3.0),
+            (&twin, 2.5),
+            (&dropped.to_uppercase(), 4.4),
+        ] {
+            ranking::set_ranking(&pool, id, Some(value), "data")
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO explore.place_moderation (place_id, highlighted, set_by) VALUES ($1, true, 'admin'), ('lit.dcl.eth', true, 'admin')")
+            .bind(&curated)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stored = |id: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Value>(
+                    "SELECT overlay->'ranking' FROM explore.place_ranking WHERE place_id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+
+        let worlds_only = ranking::replace_ranking(
+            &pool,
+            &[],
+            &[
+                RankingEntry {
+                    id: "bulk.dcl.eth".into(),
+                    ranking: 1.5,
+                },
+                RankingEntry {
+                    id: shared.clone(),
+                    ranking: 9.0,
+                },
+            ],
+            ranking::ReplaceScope {
+                places: false,
+                worlds: true,
+            },
+            "data",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                worlds_only.worlds.applied,
+                worlds_only.worlds.cleared,
+                worlds_only.worlds.skipped_missing.clone(),
+                worlds_only.places.cleared
+            ),
+            (1, 0, vec![shared.clone()], 0),
+            "a world twin a scene shadows is the scene's"
+        );
+        assert_eq!(stored(dropped.clone()).await, json!(6.0), "worlds only");
+        assert_eq!(stored(shared.clone()).await, json!(3.0), "worlds only");
+
+        let (upper_form, urn_form) = (named.to_uppercase(), format!("urn:uuid:{urn}"));
+        let result = ranking::replace_ranking(
+            &pool,
+            &[
+                RankingEntry {
+                    id: plain.clone(),
+                    ranking: 2.0,
+                },
+                RankingEntry {
+                    id: upper_form.clone(),
+                    ranking: 9.0,
+                },
+                RankingEntry {
+                    id: urn_form.clone(),
+                    ranking: 9.0,
+                },
+                RankingEntry {
+                    id: twin.clone(),
+                    ranking: 9.0,
+                },
+            ],
+            &[],
+            ranking::ReplaceScope {
+                places: true,
+                worlds: false,
+            },
+            "data",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                result.places.applied,
+                result.places.cleared,
+                result.places.skipped_world_backed.clone()
+            ),
+            (1, 2, vec![upper_form.clone(), urn_form, twin.clone()])
+        );
+        for (id, expected) in [
+            (&named, json!(5.0)),
+            (&urn, json!(5.5)),
+            (&dropped, json!(0)),
+            (&curated, json!(4.0)),
+            (&lit, json!(7.0)),
+            (&excluded, json!(8.0)),
+            (&shared, json!(0)),
+            (&twin, json!(2.5)),
+            // A catalogue row a scene shadows in another spelling is the scene's.
+            (&dropped.to_uppercase(), json!(4.4)),
+        ] {
+            assert_eq!(stored(id.clone()).await, expected, "{id}");
+        }
+        // The score path reads the scene's curation, not its catalogue twin's.
+        sqlx::query("UPDATE explore.place SET highlighted = true WHERE id = $1")
+            .bind(&shared)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            ranking::set_ranking_from_score(&pool, &shared, Some(1.0), "data")
+                .await
+                .unwrap(),
+            ScoreRankingOutcome::Stored
+        );
+        assert_eq!(stored(shared.clone()).await, json!(1.0));
+        // A scene's ranking lands under its canonical id, whatever the spelling.
+        assert_eq!(
+            ranking::set_ranking_from_score(&pool, &upper_form, Some(2.0), "data")
+                .await
+                .unwrap(),
+            ScoreRankingOutcome::Stored
+        );
+        assert_eq!(stored(named.clone()).await, json!(2.0));
+        let orphans: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM explore.place_ranking WHERE place_id = $1")
+                .bind(&upper_form)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(orphans, 0);
+    }
+
+    /// The replace re-reads a scene's curation once it holds the scene's lock:
+    /// a scene highlighted while the replace waited keeps its ranking.
+    #[tokio::test]
+    async fn the_replace_rereads_scene_curation_under_its_lock() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let (scene, plain) = (
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        );
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('race.dcl.eth')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id, active) VALUES ('race.dcl.eth', $1::uuid, ARRAY['1,1'], NULL, false)")
+            .bind(&scene)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, '0,0', 'plain', '{}')")
+            .bind(&plain)
+            .execute(&pool)
+            .await
+            .unwrap();
+        ranking::set_ranking(&pool, &scene, Some(6.0), "data")
+            .await
+            .unwrap();
+        let mut held = pool.begin().await.unwrap();
+        ranking::lock_world_scenes(&mut held, std::slice::from_ref(&scene))
+            .await
+            .unwrap();
+        let replace = tokio::spawn({
+            let (pool, plain) = (pool.clone(), plain.clone());
+            async move {
+                ranking::replace_ranking(
+                    &pool,
+                    &[RankingEntry {
+                        id: plain,
+                        ranking: 2.0,
+                    }],
+                    &[],
+                    ranking::ReplaceScope {
+                        places: true,
+                        worlds: false,
+                    },
+                    "data",
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the replace waits on the scene lock");
+        sqlx::query("INSERT INTO explore.place_moderation (place_id, highlighted, set_by) VALUES ($1, true, 'admin')")
+            .bind(&scene)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        held.commit().await.unwrap();
+        let result = replace.await.unwrap().unwrap();
+        assert_eq!(result.places.cleared, 0);
+        let stored: Value = sqlx::query_scalar(
+            "SELECT overlay->'ranking' FROM explore.place_ranking WHERE place_id = $1",
+        )
+        .bind(&scene)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, json!(6.0));
+    }
+
+    /// `lock_world_scenes` takes its locks in identity order: held the lower,
+    /// it waits before taking the higher.
+    #[tokio::test]
+    async fn world_scene_locks_are_taken_in_identity_order() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let (mut low, mut high) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        if high < low {
+            std::mem::swap(&mut low, &mut high);
+        }
+        // The higher identity first, so a heap-order scan would reach it first.
+        for (identity, parcel) in [(high, "2,2"), (low, "1,1")] {
+            sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id, active) VALUES ('locks.dcl.eth', $1, ARRAY[$2], NULL, false)")
+                .bind(identity)
+                .bind(parcel)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let mut held = pool.begin().await.unwrap();
+        ranking::lock_world_scenes(&mut held, &[low.to_string()])
+            .await
+            .unwrap();
+        let both = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                let mut tx = pool.begin().await.unwrap();
+                ranking::lock_world_scenes(&mut tx, &[high.to_string(), low.to_string()])
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the second locker waits on the lower identity");
+        sqlx::query(
+            "SELECT 1 FROM explore.world_scene_place WHERE identity = $1 FOR UPDATE NOWAIT",
+        )
+        .bind(high)
+        .execute(&mut *held)
+        .await
+        .expect("the higher identity is still free");
+        held.commit().await.unwrap();
+        both.await.unwrap();
+    }
+
+    /// Orphan retirement locks a world's identities in identity order, the
+    /// ranking writes' order: held the lower, it waits before taking the higher.
+    #[tokio::test]
+    async fn scene_retirement_locks_identities_in_identity_order() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let (mut low, mut high) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        if high < low {
+            std::mem::swap(&mut low, &mut high);
+        }
+        // The higher identity first in heap and deployment-index order.
+        for (identity, parcel, entity) in [(high, "2,2", "gone-a"), (low, "1,1", "gone-b")] {
+            sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, parcels, entity_id) VALUES ('order.dcl.eth', $1, ARRAY[$2], $3)")
+                .bind(identity)
+                .bind(parcel)
+                .bind(entity)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let mut held = pool.begin().await.unwrap();
+        ranking::lock_world_scenes(&mut held, &[low.to_string()])
+            .await
+            .unwrap();
+        let retire = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                let mut conn = pool.acquire().await.unwrap();
+                super::super::scene_identity::retire_orphans(
+                    &mut conn,
+                    &["order.dcl.eth".to_string()],
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("retirement waits on the held identity");
+        sqlx::query(
+            "SELECT 1 FROM explore.world_scene_place WHERE identity = $1 FOR UPDATE NOWAIT",
+        )
+        .bind(high)
+        .execute(&mut *held)
+        .await
+        .expect("the higher identity is still free");
+        held.commit().await.unwrap();
+        assert_eq!(retire.await.unwrap().unwrap(), 2);
     }
 
     #[tokio::test]
@@ -2680,6 +3750,50 @@ mod tests {
             ),
             "isAdmin after a valid body, before the row"
         );
+        for (image, expected) in [
+            (
+                json!("/\\cdn.example.org/a.jpg"),
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!(validate::GATSBY_INVALID_DATA),
+                ),
+            ),
+            (
+                json!("/images/a\u{0}.jpg"),
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!(validate::GATSBY_INVALID_DATA),
+                ),
+            ),
+            (
+                json!("//cdn.example.org/a.jpg"),
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!(validate::GATSBY_INVALID_DATA),
+                ),
+            ),
+            (
+                json!("/images/places/a.jpg"),
+                (
+                    StatusCode::FORBIDDEN,
+                    json!("Only admin allowed to update highlight"),
+                ),
+            ),
+        ] {
+            let (status, answer) = call(
+                &app,
+                "PUT",
+                &format!("{place}/highlight"),
+                Some("signed"),
+                Some(json!({ "highlighted": true, "highlighted_image": image })),
+            )
+            .await;
+            assert_eq!(
+                (status, answer["error"].clone()),
+                expected,
+                "a highlight image is checked with the body, before isAdmin: {image}"
+            );
+        }
         let (status, answer) = call(
             &app,
             "PUT",

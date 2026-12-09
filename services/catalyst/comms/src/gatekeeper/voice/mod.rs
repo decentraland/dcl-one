@@ -92,6 +92,9 @@ async fn refuse_deny_listed(state: &CommsState, addresses: &[Address]) -> Result
     Ok(())
 }
 
+mod webhook;
+pub(in crate::gatekeeper) use webhook::{apply_webhook_plan, prepare_webhook_on};
+
 mod private;
 pub(super) use private::pending_private_voice_chat_room_credentials;
 pub use private::{
@@ -102,6 +105,8 @@ pub use private::{
 };
 mod community;
 use community::community_status;
+#[cfg(test)]
+pub(super) use community::community_voice_action;
 pub use community::{
     BulkCommunityStatusBody, CommunityVoiceChatBody, CommunityVoiceChatStatusResponse,
     EndCommunityVoiceChatBody, MuteSpeakerBody, check_user_community_status,

@@ -38,6 +38,10 @@ pub const DEFAULT_DWELL_PASSES: u32 = 3;
 
 pub const DEFAULT_ID_PREFIX: &str = "C";
 
+pub(super) fn format_cluster_id(prefix: &str, boot_id: uuid::Uuid, number: u64) -> String {
+    format!("{prefix}{}-{number}", boot_id.simple())
+}
+
 /// Passes a departed wallet's last published assignment is retained, so a new session arriving
 /// inside the window can name it as displaced. Zero disables the annotation.
 pub const DEFAULT_SESSION_RETENTION_PASSES: u64 = 300;
@@ -253,6 +257,9 @@ pub struct ClusterTracker {
     actual_peer_capacity: usize,
 
     pass_number: u64,
+    /// Existing LiveKit rooms can outlive the tracker and its counter.
+    /// This ID also scopes rooms when no assignment feed or source binding is configured.
+    boot_id: uuid::Uuid,
     next_cluster_number: u64,
     /// Passes in a row that overran their share of the tick; warned from the second.
     consecutive_overruns: u32,
@@ -288,6 +295,7 @@ impl ClusterTracker {
             control: control::ControlSnapshot::default(),
             actual_peer_capacity: max_peers,
             pass_number: 0,
+            boot_id: uuid::Uuid::new_v4(),
             next_cluster_number: 0,
             consecutive_overruns: 0,
         }
@@ -345,8 +353,10 @@ impl ClusterTracker {
 
         self.remember_computed_assignments();
         self.board.publish(pass);
-        self.publisher
-            .publish_topology(self.board.current(), board.active_peers().len() as u32);
+        self.publisher.publish_topology(
+            self.board.current(),
+            u32::try_from(board.active_peers().len()).unwrap_or(u32::MAX),
+        );
 
         let reassignments = self.publish_assignment_changes();
         self.forget_vanished_peers();
@@ -373,7 +383,7 @@ impl ClusterTracker {
     /// and only from the second overrun in a row: one descheduled tick is not a signal.
     fn warn_on_overrun(&mut self, started: std::time::Instant) {
         let budget_us = (self.options.pass_interval_ms * 1_000) / OVERRUN_BUDGET_DIVISOR;
-        let elapsed_us = started.elapsed().as_micros() as u64;
+        let elapsed_us = crate::casts::micros(started.elapsed());
         if self.note_overrun(budget_us > 0 && elapsed_us > budget_us) {
             tracing::warn!(
                 elapsed_us,
@@ -406,7 +416,7 @@ impl ClusterTracker {
             largest = largest.max(component.member_count);
         }
         crate::pulse::metrics::cluster_pass(
-            started.elapsed().as_micros() as u64,
+            crate::casts::micros(started.elapsed()),
             reassignments,
             self.components.len(),
             peers,
@@ -569,8 +579,13 @@ impl ClusterTracker {
         if let Some(seen) = self.assignment_by_wallet.get_mut(&member.wallet) {
             seen.last_seen_pass = self.pass_number;
         }
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "peer < peer_states.len(): max_peers plus the control capacity, a few thousand slots"
+        )]
+        let peer = peer as u32;
         self.members.push(PassMember {
-            peer: peer as u32,
+            peer,
             wallet: member.wallet.clone(),
             session: member.session.clone(),
             owner_epoch: member.epoch,
@@ -757,7 +772,11 @@ impl ClusterTracker {
     /// pass's assignments, so a freshly minted ID cannot be contested within its own pass.
     fn mint_cluster_id(&mut self) -> String {
         self.next_cluster_number += 1;
-        let id = format!("{}{}", self.options.id_prefix, self.next_cluster_number);
+        let id = format_cluster_id(
+            &self.options.id_prefix,
+            self.boot_id,
+            self.next_cluster_number,
+        );
         self.cluster_records.insert(
             id.clone(),
             ClusterRecord {
@@ -799,6 +818,10 @@ impl ClusterTracker {
                 sum.y += position.y;
                 sum.z += position.z;
             }
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "a cluster's member count, far below 2^24"
+            )]
             let centroid = Vector3 {
                 x: sum.x / count as f32,
                 y: sum.y / count as f32,
@@ -955,7 +978,7 @@ impl ClusterTracker {
                     owner_epoch: member.owner_epoch,
                     selected_origin: member.selected_origin,
                     owner_peer: member.peer,
-                    registration: (member.peer < self.actual_peer_capacity as u32)
+                    registration: ((member.peer as usize) < self.actual_peer_capacity)
                         .then(|| identity.registration_guard(member.peer)),
                 })
             })

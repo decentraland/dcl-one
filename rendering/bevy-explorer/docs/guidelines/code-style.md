@@ -22,7 +22,7 @@ takes `#![expect(dead_code, reason = …)]` with the reason that
   `Without<Playing>` split the work across two queries and make the state visible in the
   inspector; `if thing.playing` hides it.
 - One-shot facts are events. State is components. Bevy `States` are reserved for the handful
-  of platform toggles (microphone, transmitter, parcel grass).
+  of platform toggles (microphone, transmitter).
 - Scene data arrives as proto `Pb*` types and becomes an engine component through `TryFrom`.
   Keep the two apart: the proto type is the wire shape, the component is what systems read.
   Never redeclare a type whose shape already exists in the protocol or SDK crates; import it.
@@ -81,7 +81,9 @@ takes `#![expect(dead_code, reason = …)]` with the reason that
 ## Async work
 
 - IO goes on `IoTaskPool`; the result comes back through a channel or a `Task<T>` polled from
-  a system, and lands in a component. Systems never block.
+  a system, and lands in a component. Systems never block. The scene loop is the one exception:
+  it paces the frame, and sleeps for a bounded wait between passes (see
+  [the scene loop](scheduling.md#the-scene-loop)).
 - The worker that knows the outcome reports it, per item and structured: `Vec<Result<T, E>>`
   in request order with a small named error enum. The caller relays; it does not re-derive
   failures by diffing what it asked for against what came back.
@@ -101,6 +103,11 @@ takes `#![expect(dead_code, reason = …)]` with the reason that
   engine invariants and compiles out of release builds unless the `dcl-assert` feature is on.
 - `SceneMeta` is parsed for every scene, so a field added to it parses leniently: a malformed
   value reads as absent and the scene still loads. Add a field only with the code that reads it.
+- A `std::sync` `Mutex` or `RwLock` is acquired through `common::sync::{MutexExt, RwLockExt}`
+  (`lock_ignore_poison`, `read_ignore_poison`, `write_ignore_poison` and their `try_` forms),
+  never `.lock().unwrap()`: a panic while another thread held the lock then does not spread to
+  every later caller. The guard comes back as the panicking thread left the data. Crates that do
+  not depend on `common` recover with `unwrap_or_else(PoisonError::into_inner)`.
 - `anyhow` at boundaries (ops, loaders, fetches). A named error enum where a caller branches
   on the kind.
 - When one variant of a `match` is filtered by a flag, the guard goes inside that arm, not in

@@ -1,8 +1,10 @@
-// SearchField — pill input with a leading magnifier. Controlled (`value`) or
-// uncontrolled (`defaultValue`); design references eordano/dcl-react-ui.
+// SearchField — the shared SearchBar in its HUD look, with a leading magnifier. Controlled (`value`) or
+// uncontrolled (`defaultValue`), with an Enter handler.
 
 import { useState } from 'react'
-import styles from './SearchField.module.css'
+import { MaskIcon, SearchBar } from '@dcl/one-ui'
+import closeIcon from '../assets/backpack/icon-close.webp'
+import { isCancelKey, isComposingKey } from '../lib/bindingLabels'
 
 interface SearchFieldProps {
   /** 'light': off-white field with dark ink and a clear button (menu pages). */
@@ -12,6 +14,10 @@ interface SearchFieldProps {
   value?: string
   defaultValue?: string
   placeholder?: string
+  /** The field's accessible name; unset, the placeholder. */
+  label?: string
+  /** `searchbox`: announce the field as a search field rather than a text box. */
+  role?: 'searchbox'
   onChange?: (value: string) => void
   /** Enter pressed, with the field's text. */
   onSubmit?: (value: string) => void
@@ -19,6 +25,9 @@ interface SearchFieldProps {
   clearable?: boolean
   /** The clear button emptied the field (after `onChange('')`). */
   onClear?: () => void
+  /** The cancel key empties a field with text and takes that press, so the field keeps focus; on an empty field the
+   *  press reaches the session, which blurs it. */
+  clearOnCancel?: boolean
 }
 
 export function SearchField({
@@ -27,10 +36,13 @@ export function SearchField({
   value,
   defaultValue = '',
   placeholder = 'Search',
+  label = placeholder,
+  role,
   onChange,
   onSubmit,
   clearable = false,
-  onClear
+  onClear,
+  clearOnCancel = false
 }: SearchFieldProps): React.JSX.Element {
   const [internal, setInternal] = useState(defaultValue)
   const isControlled = value !== undefined
@@ -40,36 +52,49 @@ export function SearchField({
     if (!isControlled) setInternal(next)
     onChange?.(next)
   }
-  const set = (e: React.ChangeEvent<HTMLInputElement>): void => setValue(e.target.value)
-
+  const clears = variant === 'light' || clearable
   return (
-    <label className={`${styles.search} ${variant === 'light' ? styles.light : ''} ${size === 'sm' ? styles.sm : ''}`.trim()}>
-      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" className={styles.icon}>
-        <circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" strokeWidth="1.6" />
-        <path d="M11 11l3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-      </svg>
-      <input
-        className={styles.input}
-        type="text"
-        aria-label={placeholder}
-        placeholder={placeholder}
-        value={v}
-        onChange={set}
-        onKeyDown={onSubmit != null ? (e) => { if (e.key === 'Enter') onSubmit(e.currentTarget.value) } : undefined}
-      />
-      {(variant === 'light' || clearable) && v !== '' && (
-        <button
-          type="button"
-          className={`${styles.clear} ${variant === 'light' ? '' : styles.clearDark}`.trim()}
-          aria-label="Clear search"
-          onClick={() => {
-            setValue('')
-            onClear?.()
-          }}
-        >
-          <span className={styles.clearGlyph} aria-hidden="true" />
-        </button>
-      )}
-    </label>
+    <SearchBar
+      appearance="hud"
+      variant={variant}
+      fieldSize={size}
+      label={label}
+      role={role}
+      placeholder={placeholder}
+      autoComplete={undefined}
+      value={v}
+      onValueChange={setValue}
+      onKeyDown={
+        onSubmit != null || clearOnCancel
+          ? (e) => {
+              if (isComposingKey(e.nativeEvent)) return
+              // Cancel first: a Cancel rebound to Enter empties the field and never searches for what it cancels.
+              if (clearOnCancel && e.currentTarget.value !== '' && isCancelKey(e.nativeEvent)) {
+                // Clearing takes this press; the next one is the session's, as the map's search does.
+                e.stopPropagation()
+                setValue('')
+                onClear?.()
+                return
+              }
+              if (onSubmit != null && e.key === 'Enter') onSubmit(e.currentTarget.value)
+            }
+          : undefined
+      }
+      leading={
+        <svg viewBox="0 0 16 16" width="15" height="15">
+          <circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <path d="M11 11l3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+      }
+      clearIcon={<MaskIcon src={closeIcon} size={10} />}
+      onClear={
+        clears
+          ? () => {
+              setValue('')
+              onClear?.()
+            }
+          : undefined
+      }
+    />
   )
 }

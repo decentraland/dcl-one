@@ -15,9 +15,10 @@
 //! order for one NFT or item, or a second open bid by one bidder on one
 //! asset, is a 409; every amount, token id and item id is canonical decimal
 //! before it is stored. The RPC calls go through the ONE outbound client
-//! and its SSRF guard. v2's `trades` row has no `trade_digest` column: a v3
-//! cancellation digest is the signing hash, which the `trade_events` fold
-//! recomputes from the stored trade (`trade_chain_state.digest`); `GET
+//! and its SSRF guard. A V3 trade stores its cancellation digest, the
+//! EIP-712 signing hash the signature was verified over (`trade_digest`, as
+//! marketplace-server stores it); the `trade_events` fold verifies it and
+//! keys the trade's V3 cancellation on it (`trade_chain_state.digest`); `GET
 //! /v1/trades/{hash}/accept` is served there. `GET /v1/activity` (a
 //! wallet's sales, bids and orders across the squid tables) answers the
 //! envelope.
@@ -27,17 +28,20 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use catalyst_shared::json_number::{integral_i64, integral_u64};
 use chrono::{DateTime, TimeZone, Utc};
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::str::FromStr;
 
+use super::catalogue::{self, Purpose};
 use super::signed::{
     CREATE_TRADE_INTENT, MARKETPLACE_AUTH_SIGNERS, require_auth_metadata, require_signer,
 };
 use super::wire::ApiError;
 use super::{MarketplaceState, SharedState};
+use crate::shared::fleet_limit::FleetLimiter;
 use crate::shared::limits::{RateLimitDecision, RateLimiter};
 
 use crate::types::{
@@ -100,9 +104,17 @@ pub struct OffChainMarketplace {
 }
 
 pub const ETHEREUM_MAINNET: i64 = 1;
-pub const ETHEREUM_SEPOLIA: i64 = 11155111;
+#[allow(
+    clippy::cast_possible_wrap,
+    reason = "the Sepolia chain id is a small constant"
+)]
+pub const ETHEREUM_SEPOLIA: i64 = crate::types::ChainId::SEPOLIA.0 as i64;
 pub const MATIC_MAINNET: i64 = 137;
-pub const MATIC_AMOY: i64 = 80002;
+#[allow(
+    clippy::cast_possible_wrap,
+    reason = "the Amoy chain id is a small constant"
+)]
+pub const MATIC_AMOY: i64 = crate::types::ChainId::AMOY.0 as i64;
 
 pub fn offchain_marketplace_v2(chain_id: i64) -> Option<OffChainMarketplace> {
     match chain_id {
@@ -249,79 +261,6 @@ pub struct TradeChecksInput {
     pub allowed_proof: Option<Vec<String>>,
     #[serde(rename = "externalChecks", default)]
     pub external_checks: Option<Vec<ExternalCheckInput>>,
-}
-
-/// ajv's `type: 'number'`: `137` and `137.0` are one chain id; a fraction is refused.
-enum JsonNumber {
-    Unsigned(u64),
-    Signed(i64),
-    Float(f64),
-}
-
-impl<'de> Deserialize<'de> for JsonNumber {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let number = serde_json::Number::deserialize(deserializer)?;
-        if let Some(v) = number.as_u64() {
-            Ok(Self::Unsigned(v))
-        } else if let Some(v) = number.as_i64() {
-            Ok(Self::Signed(v))
-        } else {
-            number
-                .as_f64()
-                .map(Self::Float)
-                .ok_or_else(|| serde::de::Error::custom("number is outside the supported range"))
-        }
-    }
-}
-
-impl JsonNumber {
-    fn integral<E: serde::de::Error>(value: f64) -> Result<f64, E> {
-        if value.is_finite() && value.fract() == 0.0 {
-            Ok(value)
-        } else {
-            Err(E::custom(format!("{value} is not an integer")))
-        }
-    }
-    fn into_i64<E: serde::de::Error>(self) -> Result<i64, E> {
-        match self {
-            JsonNumber::Unsigned(v) => {
-                i64::try_from(v).map_err(|_| E::custom(format!("{v} does not fit in an i64")))
-            }
-            JsonNumber::Signed(v) => Ok(v),
-            JsonNumber::Float(v) => {
-                let v = Self::integral(v)?;
-                if v >= -(2f64.powi(63)) && v < 2f64.powi(63) {
-                    Ok(v as i64)
-                } else {
-                    Err(E::custom(format!("{v} does not fit in an i64")))
-                }
-            }
-        }
-    }
-    fn into_u64<E: serde::de::Error>(self) -> Result<u64, E> {
-        match self {
-            JsonNumber::Unsigned(v) => Ok(v),
-            JsonNumber::Signed(v) => {
-                u64::try_from(v).map_err(|_| E::custom(format!("{v} is negative")))
-            }
-            JsonNumber::Float(v) => {
-                let v = Self::integral(v)?;
-                if (0.0..2f64.powi(64)).contains(&v) {
-                    Ok(v as u64)
-                } else {
-                    Err(E::custom(format!("{v} does not fit in a u64")))
-                }
-            }
-        }
-    }
-}
-
-fn integral_i64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
-    JsonNumber::deserialize(d)?.into_i64()
-}
-
-fn integral_u64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    JsonNumber::deserialize(d)?.into_u64()
 }
 
 #[derive(Debug, Deserialize)]
@@ -495,8 +434,8 @@ fn uint_word(value: &str) -> Result<[u8; 32], SignatureError> {
     })?))
 }
 
-fn to_seconds(ms: i64) -> u64 {
-    (ms / 1000).max(0) as u64
+pub(crate) fn to_seconds(ms: i64) -> u64 {
+    u64::try_from(ms / 1000).unwrap_or(0)
 }
 
 fn hash_external_checks(checks: &TradeChecksInput) -> Result<[u8; 32], SignatureError> {
@@ -545,7 +484,9 @@ fn hash_assets(
     let mut members = Vec::with_capacity(assets.len());
     for asset in assets {
         let mut fields = vec![
-            word_u64(asset.asset_type as u64),
+            word_u64(u64::try_from(asset.asset_type).map_err(|_| {
+                SignatureError::Malformed(format!("assetType {} is negative", asset.asset_type))
+            })?),
             address_word(&asset.contract_address)?,
             uint_word(&asset.signed_value()?)?,
             hash_dynamic(&hex_bytes(asset.extra.as_deref().unwrap_or("0x"))?),
@@ -572,7 +513,7 @@ fn trade_domain_separator(
             hash_dynamic(marketplace.name.as_bytes()),
             hash_dynamic(marketplace.version.as_bytes()),
             word_address(parse_address(marketplace.address)?),
-            word_u64(chain_id.max(0) as u64),
+            word_u64(u64::try_from(chain_id).unwrap_or(0)),
         ],
     ))
 }
@@ -801,6 +742,9 @@ pub enum TradeCreationError {
     },
     /// The item is not in the mirrored catalogue (yet).
     ItemUnknown,
+    /// The collections index owns the item's network and cannot authorize
+    /// a read of it: why.
+    CatalogueUnavailable(String),
     NotTheCreator,
     /// The price is not the chain's MANA (nor USD-pegged MANA).
     InvalidPriceAsset,
@@ -850,6 +794,7 @@ impl std::fmt::Display for TradeCreationError {
                 )
             }
             Self::ItemUnknown => write!(f, "the item is not in the catalogue yet; retry later"),
+            Self::CatalogueUnavailable(why) => write!(f, "{why}; retry later"),
             Self::NotTheCreator => {
                 write!(f, "only the item's creator may sell it as a primary sale")
             }
@@ -881,7 +826,19 @@ pub fn served_chain(indexes: &super::chain_walk::IndexSettings, network: &str) -
     }
 }
 
-/// A public item order is a primary sale: only the item's creator may sign it.
+/// The item's creator and its network's catalogue state, in one statement.
+static ITEM_CREATOR_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "SELECT {columns}, i.creator FROM (SELECT lower($1) AS network) AS n {joins} \
+         LEFT JOIN shop.items i ON i.network = n.network AND i.contract_address = lower($2) AND i.item_id = $3::numeric",
+        columns = catalogue::STATE_COLUMNS,
+        joins = *catalogue::STATE_JOINS,
+    )
+});
+
+/// A public item order is a primary sale: only the item's creator may sign
+/// it. On a network the collections index owns, the creator is read under
+/// its authorizing publication, in the statement that reads the verdict.
 async fn verify_item_creator(
     pool: &PgPool,
     network: &str,
@@ -889,15 +846,17 @@ async fn verify_item_creator(
 ) -> Result<(), TradeCreationError> {
     let sent = &trade.sent[0];
     let item_id = sent.item_id.as_deref().unwrap_or_default();
-    let creator: Option<String> = sqlx::query_scalar(
-        "SELECT creator FROM shop.items \
-         WHERE network = lower($1) AND contract_address = lower($2) AND item_id = $3::numeric",
-    )
-    .bind(network)
-    .bind(&sent.contract_address)
-    .bind(item_id)
-    .fetch_optional(pool)
-    .await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(ITEM_CREATOR_SQL.as_str()))
+        .bind(network)
+        .bind(&sent.contract_address)
+        .bind(item_id)
+        .fetch_one(pool)
+        .await?;
+    let state = catalogue::NetworkState::from_row(&row)?;
+    if let Some(Err(why)) = state.owned_verdict(trade.chain_id, Purpose::Authorize, Utc::now()) {
+        return Err(TradeCreationError::CatalogueUnavailable(why));
+    }
+    let creator: Option<String> = row.try_get("creator")?;
     match creator {
         None => Err(TradeCreationError::ItemUnknown),
         Some(c) if c.eq_ignore_ascii_case(&trade.signer) => Ok(()),
@@ -1287,8 +1246,8 @@ pub async fn create_trade(
 }
 
 const CREATE_TRADE_SQL: &str = "WITH t AS (
-        INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, expires_at, effective_since, contract)
-        VALUES ($1, $2, $3, $4, $5, $6, $7::shop.trade_type, $8, $9, $10)
+        INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, expires_at, effective_since, contract, trade_digest)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::shop.trade_type, $8, $9, $10, $12)
         ON CONFLICT (hashed_signature) DO NOTHING
         RETURNING id
      ), input AS MATERIALIZED (
@@ -1307,9 +1266,21 @@ const CREATE_TRADE_SQL: &str = "WITH t AS (
      )
      SELECT id::text FROM t";
 
+/// The V3 cancellation key of `trade` signed on `contract`: its EIP-712
+/// signing hash against that marketplace's domain, `None` on a marketplace
+/// that cancels by signature (V1, V2) or one this node does not know.
+pub(crate) fn cancellation_digest(trade: &TradeCreation, contract: &str) -> Option<String> {
+    offchain_marketplaces(trade.chain_id)
+        .into_iter()
+        .find(|m| m.cancels_by_digest && m.address.eq_ignore_ascii_case(contract))
+        .and_then(|m| signing_hash(trade, &m).ok())
+        .map(|h| format!("{h:#x}"))
+}
+
 /// Head, assets and the typed sub-rows in one statement; a duplicate
 /// signature inserts nothing. The signature is stored lowercase, as the
-/// mirror stores upstream's, so one listing cannot land twice re-cased.
+/// mirror stores upstream's, so one listing cannot land twice re-cased. A
+/// trade on a V3 marketplace stores its [`cancellation_digest`].
 pub(crate) async fn insert_trade<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     trade: &TradeCreation,
@@ -1349,7 +1320,10 @@ pub(crate) async fn insert_trade<'e>(
     let signature = trade.signature.to_lowercase();
     let inserted: Option<(String,)> = sqlx::query_as(CREATE_TRADE_SQL)
         .bind(network)
-        .bind(trade.chain_id as i32)
+        .bind(
+            i32::try_from(trade.chain_id)
+                .map_err(|_| TradeCreationError::UnsupportedChain(trade.chain_id))?,
+        )
         .bind(&signature)
         .bind(hashed_signature(&signature))
         .bind(checks_json(&trade.checks))
@@ -1359,12 +1333,25 @@ pub(crate) async fn insert_trade<'e>(
         .bind(effective_since.naive_utc())
         .bind(contract)
         .bind(serde_json::Value::Array(rows))
+        .bind(cancellation_digest(trade, contract))
         .fetch_optional(executor)
         .await?;
     let Some((trade_id,)) = inserted else {
         return Err(TradeCreationError::Duplicate);
     };
     Ok(trade_id)
+}
+
+/// The 503 of a trade the catalogue cannot judge yet, with `Retry-After`: the
+/// mirror catches up within a pass, and the collections index publishes
+/// within one.
+fn retryable_creation_error(e: TradeCreationError) -> Response {
+    let mut response = creation_error_to_api(e).into_response();
+    response.headers_mut().insert(
+        axum::http::header::RETRY_AFTER,
+        axum::http::HeaderValue::from_static("60"),
+    );
+    response
 }
 
 fn creation_error_to_api(e: TradeCreationError) -> ApiError {
@@ -1378,7 +1365,8 @@ fn creation_error_to_api(e: TradeCreationError) -> ApiError {
         }
         TradeCreationError::OwnershipUnverifiable(_)
         | TradeCreationError::OwnershipLookupFailed(_)
-        | TradeCreationError::ItemUnknown => ApiError::http(503, message),
+        | TradeCreationError::ItemUnknown
+        | TradeCreationError::CatalogueUnavailable(_) => ApiError::http(503, message),
         TradeCreationError::Duplicate | TradeCreationError::DuplicateOpen(_) => {
             ApiError::http(409, message)
         }
@@ -1387,17 +1375,31 @@ fn creation_error_to_api(e: TradeCreationError) -> ApiError {
     }
 }
 
-/// Trades one signer may post per minute; the map holds enough signers that a
-/// burst of fresh wallets does not force the sweep that resets every bucket.
-static TRADE_LIMITER: std::sync::LazyLock<RateLimiter> = std::sync::LazyLock::new(|| {
-    RateLimiter::new(30, std::time::Duration::from_secs(60)).with_max_buckets(200_000)
+/// Trades one signer may post per minute, one budget for the node. The larger
+/// cap keeps more signers on individual buckets of the process's own tier
+/// before routing new signers to shared overflow.
+static TRADE_LIMITER: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
+    FleetLimiter::new(TRADE_SCOPE, TRADES_PER_MINUTE, TRADE_WINDOW).with_max_buckets(200_000)
 });
+const TRADE_SCOPE: &str = "shop.trades_signer";
+const TRADES_PER_MINUTE: u32 = 30;
+const TRADE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Trades one client address may post per minute, across the wallets it signs
 /// with (fresh wallets cost nothing); a request whose address is unknown or
-/// shared (a gateway) is not counted here.
-static TRADE_IP_LIMITER: std::sync::LazyLock<RateLimiter> = std::sync::LazyLock::new(|| {
-    RateLimiter::new(120, std::time::Duration::from_secs(60)).with_max_buckets(200_000)
+/// shared (a gateway) is not counted here. One budget for the node, spent
+/// once the request's signature has verified.
+static TRADE_IP_LIMITER: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
+    FleetLimiter::new(TRADE_SOURCE_SCOPE, TRADES_PER_SOURCE, TRADE_WINDOW).with_max_buckets(200_000)
+});
+const TRADE_SOURCE_SCOPE: &str = "shop.trades_source";
+const TRADES_PER_SOURCE: u32 = 120;
+
+/// Trade posts one client address may attempt per minute on this process,
+/// signed or not. It is counted in memory before the signature is read, so a
+/// request that proves no signer takes no connection and writes no bucket.
+static TRADE_ATTEMPTS: std::sync::LazyLock<RateLimiter> = std::sync::LazyLock::new(|| {
+    RateLimiter::new(TRADES_PER_SOURCE, TRADE_WINDOW).with_max_buckets(200_000)
 });
 
 async fn post_trade_inner(
@@ -1406,19 +1408,38 @@ async fn post_trade_inner(
     peer: Option<std::net::SocketAddr>,
     body: &str,
 ) -> Result<Response, ApiError> {
-    if let Some(ip) = crate::shared::client_ip::distinct_client_ip(
+    let source = crate::shared::client_ip::distinct_client_ip(
         headers,
         peer,
         &state.settings.market.trusted_proxy_cidrs,
-    ) && TRADE_IP_LIMITER.check(&crate::shared::client_ip::source_key(&ip))
-        == RateLimitDecision::Deny
+    )
+    .map(|ip| crate::shared::client_ip::source_key(&ip));
+    let refused = || ApiError::http(429, "rate limit exceeded".to_string());
+    if let Some(source) = &source
+        && TRADE_ATTEMPTS.check(source) == RateLimitDecision::Deny
     {
-        return Err(ApiError::http(429, "rate limit exceeded".to_string()));
+        return Err(refused());
     }
     require_auth_metadata(headers, MARKETPLACE_AUTH_SIGNERS, Some(CREATE_TRADE_INTENT))?;
-    let recovered = require_signer(headers, "post", "/v1/trades").await?;
-    if TRADE_LIMITER.check(&recovered.to_ascii_lowercase()) == RateLimitDecision::Deny {
-        return Err(ApiError::http(429, "rate limit exceeded".to_string()));
+    let recovered = require_signer(
+        super::signed::fresh(state.eip1654.as_deref()),
+        headers,
+        "post",
+        "/v1/trades",
+    )
+    .await?;
+    // The node's budgets are spent only for a verified signer: each spend
+    // takes a connection and writes a bucket row.
+    if let Some(source) = &source
+        && !TRADE_IP_LIMITER.allow(&state.pool, source).await
+    {
+        return Err(refused());
+    }
+    if !TRADE_LIMITER
+        .allow(&state.pool, &recovered.to_ascii_lowercase())
+        .await
+    {
+        return Err(refused());
     }
     let trade: TradeCreation = serde_json::from_str(body)
         .map_err(|e| ApiError::bad_request(format!("invalid trade body: {e}")))?;
@@ -1437,15 +1458,10 @@ async fn post_trade_inner(
     .await
     {
         Ok(id) => id,
-        // The mirror catches up within a pass: tell the client when to retry.
-        Err(TradeCreationError::ItemUnknown) => {
-            let mut response =
-                creation_error_to_api(TradeCreationError::ItemUnknown).into_response();
-            response.headers_mut().insert(
-                axum::http::header::RETRY_AFTER,
-                axum::http::HeaderValue::from_static("60"),
-            );
-            return Ok(response);
+        Err(
+            e @ (TradeCreationError::ItemUnknown | TradeCreationError::CatalogueUnavailable(_)),
+        ) => {
+            return Ok(retryable_creation_error(e));
         }
         Err(e) => return Err(creation_error_to_api(e)),
     };
@@ -1558,8 +1574,37 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
+        clippy::cast_precision_loss,
+        reason = "test fixtures use small literal values"
+    )]
+
     use super::test_support::*;
     use super::*;
+
+    /// A trade the catalogue cannot judge yet answers 503 with `Retry-After`:
+    /// an item the mirror has not brought, or an owned network the
+    /// collections index refuses.
+    #[test]
+    fn a_trade_the_catalogue_cannot_judge_yet_says_when_to_retry() {
+        for e in [
+            TradeCreationError::ItemUnknown,
+            TradeCreationError::CatalogueUnavailable("the index is rewinding".into()),
+        ] {
+            let response = retryable_creation_error(e);
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(axum::http::header::RETRY_AFTER)
+                    .unwrap(),
+                "60"
+            );
+        }
+    }
 
     #[test]
     fn endpoints_parse_per_chain_and_owner_words_decode() {
@@ -1756,7 +1801,8 @@ mod tests {
     }
 
     /// The post limit is per client address: one address flooding the route
-    /// is refused, and another client is not.
+    /// is refused, and another client is not. These posts carry no signature,
+    /// so the process's own count refuses them without a database.
     #[tokio::test]
     async fn one_client_address_cannot_exhaust_trade_posts_for_others() {
         let state = crate::market::tests::support::state_without_db();
@@ -2114,5 +2160,66 @@ mod tests {
                 chain.0
             );
         }
+    }
+
+    /// Posts that prove no signer spend no shared bucket: a flood of them
+    /// from one client address is refused in memory and writes no row.
+    #[tokio::test]
+    async fn unsigned_trade_posts_write_no_bucket() {
+        let Some(state) =
+            crate::market::tests::support::state_with_db(crate::market::Settings::for_tests())
+                .await
+        else {
+            return;
+        };
+        let peer: std::net::SocketAddr = "203.0.113.93:443".parse().unwrap();
+        let mut refused = 0;
+        for _ in 0..TRADES_PER_SOURCE + 5 {
+            let status = match post_trade_inner(&state, &HeaderMap::new(), Some(peer), "{}").await {
+                Ok(r) => r.status().as_u16(),
+                Err(e) => e.into_response().status().as_u16(),
+            };
+            refused += u32::from(status == 429);
+        }
+        assert_eq!(refused, 5, "the process's own count refuses the flood");
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ops.rate_limit_buckets WHERE scope = $1 AND key = $2",
+        )
+        .bind(TRADE_SOURCE_SCOPE)
+        .bind(crate::shared::client_ip::source_key(&peer.ip().to_string()))
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, 0, "no shared bucket was written");
+    }
+
+    /// Two processes over one database give a signer one budget of trade
+    /// posts between them: each limiter here stands for a process's own.
+    #[tokio::test]
+    async fn two_processes_share_one_trade_budget() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let signer = format!("0x{}", uuid::Uuid::new_v4().simple());
+        // An hour's window, so no trade refills while the loop runs and the
+        // count is exact.
+        let window = std::time::Duration::from_secs(3600);
+        let processes = [
+            FleetLimiter::new(TRADE_SCOPE, TRADES_PER_MINUTE, window),
+            FleetLimiter::new(TRADE_SCOPE, TRADES_PER_MINUTE, window),
+        ];
+        let mut admitted = 0;
+        for attempt in 0..50 {
+            if processes[attempt % 2].allow(&pool, &signer).await {
+                admitted += 1;
+            }
+        }
+        // Neither process's own bucket (25 of its 30) refuses here, so the
+        // bound is the shared one. A spend that misses the store's deadline is
+        // admitted by its process and would show as a count above the budget.
+        assert_eq!(
+            admitted, TRADES_PER_MINUTE,
+            "one budget, not one per process"
+        );
     }
 }

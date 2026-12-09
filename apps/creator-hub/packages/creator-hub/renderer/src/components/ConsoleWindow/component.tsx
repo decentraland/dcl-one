@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ClearAllIcon, OpenInNewIcon } from '@ui/atoms/icons-material';
+import { ClearAllIcon, OpenInNewIcon } from '/@/atoms/icons-material';
 import { AnsiLine } from '@dcl/inspector/dist/ansi-entrypoint';
-import IconButton from '@ui/atoms/IconButton';
-import Tooltip from '@ui/atoms/Tooltip';
+import IconButton from '/@/atoms/IconButton';
+import { Tooltip } from '@dcl/one-ui';
 
 import { consoleWindow as consolePreload, editor } from '#preload';
 import { useDispatch } from '#store';

@@ -9,6 +9,7 @@ import { EditorComponentNames, type SceneSpawnPoint } from '../../sdk/components
 import { resolveActiveSceneComponent } from '../../sdk/components/scene-metadata-version';
 import { BevySceneContext } from '../../renderer/bevy/BevySceneContext';
 import { onSceneBuildEvent, type SceneBuildEvent } from '../../logic/scene-build-events';
+import { onRiggedModelsForgotten } from '../../logic/rigged-model-cache';
 import { SceneClient } from './client';
 import { SceneServer } from './server';
 import { getSceneClient } from './index';
@@ -25,7 +26,9 @@ vi.mock('../../../redux/data-layer', () => ({
   getDataLayerInterface: vi.fn(),
   refreshUndoRedoState: vi.fn(() => ({ type: 'data-layer/refreshUndoRedoState' })),
 }));
-vi.mock('../../../redux/store', () => ({ store: { dispatch: vi.fn() } }));
+vi.mock('../../../redux/store', () => ({
+  store: { dispatch: vi.fn(), getState: () => ({ app: {} }) },
+}));
 vi.mock('./index', () => ({ getSceneClient: vi.fn() }));
 vi.mock('../../logic/config', async orig => ({
   ...(await (orig as () => Promise<Record<string, unknown>>)()),
@@ -343,6 +346,33 @@ describe('SceneServer RPC without a renderer (non-Babylon path)', () => {
 
     expect(getAssetCatalog).toHaveBeenCalled();
     expect(store.dispatch).toHaveBeenCalledWith({ type: 'data-layer/getAssetCatalog' });
+  });
+
+  describe('notify_assets_changed: what was read from the changed files', () => {
+    let forgotten: (readonly string[] | undefined)[];
+    let unsubscribe: () => void;
+
+    beforeEach(() => {
+      vi.mocked(getAssetCatalog).mockReturnValue({ type: 'data-layer/getAssetCatalog' } as never);
+      forgotten = [];
+      unsubscribe = onRiggedModelsForgotten(paths => forgotten.push(paths));
+    });
+
+    afterEach(() => {
+      unsubscribe();
+    });
+
+    it('should be dropped for the files the host names', async () => {
+      await host.request('notify_assets_changed', { paths: ['assets/Models/suit.glb'] });
+
+      expect(forgotten).toEqual([['assets/Models/suit.glb']]);
+    });
+
+    it('should be dropped for every file when the host names none', async () => {
+      await host.request('notify_assets_changed', {});
+
+      expect(forgotten).toEqual([undefined]);
+    });
   });
 
   it('get_scene_metrics: returns the scene budget, limits and out-of-bounds from the store', async () => {
@@ -1034,5 +1064,92 @@ describe('SceneServer RPC scene settings spawn points', () => {
         z: { $case: 'range', value: closeTo([1.6, 2.4]) },
       });
     });
+  });
+});
+
+describe('SceneServer RPC set_recording', () => {
+  let parent: InMemoryTransport;
+  let iframe: InMemoryTransport;
+  let host: RPC<string, any, any>;
+  let store: Store;
+
+  beforeEach(() => {
+    parent = new InMemoryTransport();
+    iframe = new InMemoryTransport();
+    parent.connect(iframe);
+    iframe.connect(parent);
+    store = { dispatch: vi.fn(), getState: vi.fn(), subscribe: vi.fn() } as any as Store;
+    host = new RPC('SceneRpcInbound', parent);
+  });
+
+  afterEach(() => vi.resetAllMocks());
+
+  describe('when the server has a session recorder', () => {
+    let calls: string[];
+    let setEnabled: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      calls = [];
+      setEnabled = vi.fn(async (enabled: boolean) => {
+        await Promise.resolve();
+        calls.push(enabled ? 'started' : 'flushed and stopped');
+      });
+      new SceneServer(
+        iframe,
+        store,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { setEnabled },
+      );
+    });
+
+    it('should switch recording on', async () => {
+      await expect(host.request('set_recording', { enabled: true })).resolves.toEqual({
+        ok: true,
+      });
+      expect(setEnabled).toHaveBeenCalledWith(true);
+    });
+
+    it('should resolve a stop only after the recorder has flushed', async () => {
+      const result = await host.request('set_recording', { enabled: false });
+      expect(calls).toEqual(['flushed and stopped']);
+      expect(result).toEqual({ ok: true });
+    });
+  });
+
+  describe('when the server has no session recorder (standalone)', () => {
+    beforeEach(() => {
+      new SceneServer(iframe, store);
+    });
+
+    it('should still acknowledge', async () => {
+      await expect(host.request('set_recording', { enabled: true })).resolves.toEqual({
+        ok: true,
+      });
+    });
+  });
+});
+
+describe('SceneClient recordEvents', () => {
+  let parent: InMemoryTransport;
+  let client: SceneClient;
+
+  beforeEach(() => {
+    parent = new InMemoryTransport();
+    const iframe = new InMemoryTransport();
+    parent.connect(iframe);
+    iframe.connect(parent);
+    client = new SceneClient(parent);
+  });
+
+  it('should send the batch as a record_events request', async () => {
+    const events = [{ t: 1, kind: 'click', text: 'Clicked "Play" in the Toolbar' }];
+    const spy = vi.spyOn(client, 'request').mockResolvedValueOnce(undefined);
+    await client.recordEvents(events);
+    expect(spy).toHaveBeenCalledWith('record_events', { events });
   });
 });

@@ -14,12 +14,14 @@ use bevy::{
     diagnostic::FrameCount,
     ecs::system::SystemParam,
     platform::collections::{HashMap, HashSet},
+    platform::time::Instant,
     prelude::*,
 };
 
-use common::util::TaskExt;
+use common::{runtime_analytics::RuntimeAnalytics, util::TaskExt};
 pub use emotes::*;
 use ipfs::{
+    bevy_variants::VariantEntityKind,
     ipfs_path::{IpfsPath, IpfsType},
     ActiveEntityTask, ContentMap, IpfsAssetServer, IpfsModifier,
 };
@@ -46,6 +48,7 @@ impl<T: CollectibleType> Default for CollectiblesTypePlugin<T> {
 impl<T: CollectibleType> Plugin for CollectiblesTypePlugin<T> {
     fn build(&self, app: &mut App) {
         app.init_resource::<Collectibles<T>>()
+            .add_event::<RuntimeAnalytics>()
             .init_asset::<Collectible<T>>()
             .init_asset::<CollectibleData<T>>()
             .add_systems(Update, request_collectibles::<T>);
@@ -61,6 +64,8 @@ pub trait CollectibleType: std::fmt::Debug + TypePath + Send + Sync + 'static {
     /// by the unknown-source urn then work, and `CollectibleManager::source_urn` gives the real one.
     fn source_collections() -> &'static [&'static str];
     fn extension() -> &'static str;
+    /// The Bevy variant content type of this collectible's entities.
+    fn variant_entity_kind() -> VariantEntityKind;
     fn data_extension() -> &'static str;
     /// Extra content-path aliases a collectible's collection carries, beside `collectible.{ext}`.
     fn with_content_aliases(content: ContentMap) -> ContentMap {
@@ -176,7 +181,11 @@ pub struct CollectibleManager<'w, 's, T: CollectibleType> {
 pub enum CollectibleError {
     Loading,
     Missing,
-    Failed,
+    /// its file failed to load; `may_pass` when it could not be downloaded for a reason that may
+    /// pass on a retry (`ipfs::may_pass_on_retry`)
+    Failed {
+        may_pass: bool,
+    },
     NoRepresentation,
 }
 
@@ -234,10 +243,12 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
                         Some(collectible) => Ok(collectible),
                         None => Err(CollectibleError::NoRepresentation),
                     }
-                } else if let bevy::asset::LoadState::Failed(_) =
+                } else if let bevy::asset::LoadState::Failed(error) =
                     self.ipfas.asset_server().load_state(handle.id())
                 {
-                    Err(CollectibleError::Failed)
+                    Err(CollectibleError::Failed {
+                        may_pass: ipfs::may_pass_on_retry(&error),
+                    })
                 } else {
                     Err(CollectibleError::Loading)
                 }
@@ -288,10 +299,12 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
 
                 if let Some(reps) = self.datas.get(handle.id()) {
                     Ok(reps)
-                } else if let bevy::asset::LoadState::Failed(_) =
+                } else if let bevy::asset::LoadState::Failed(error) =
                     self.ipfas.asset_server().load_state(handle.id())
                 {
-                    Err(CollectibleError::Failed)
+                    Err(CollectibleError::Failed {
+                        may_pass: ipfs::may_pass_on_retry(&error),
+                    })
                 } else {
                     Err(CollectibleError::Loading)
                 }
@@ -330,12 +343,14 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
 
 pub fn request_collectibles<T: CollectibleType>(
     mut collectibles: ResMut<Collectibles<T>>,
-    mut active_task: Local<Option<(ActiveEntityTask, HashSet<CollectibleUrn<T>>)>>,
+    mut active_task: Local<Option<(ActiveEntityTask, HashSet<CollectibleUrn<T>>, Instant, usize)>>,
     ipfas: IpfsAssetServer,
+    mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
-    if let Some((mut task, mut requested_entities)) = active_task.take() {
+    if let Some((mut task, mut requested_entities, started, count)) = active_task.take() {
         match task.complete() {
             Some(Ok(entities)) => {
+                let elapsed = started.elapsed();
                 ipfas.ipfs().record_attachment_batch(entities.len());
                 debug!("got results: {:?}", entities.len());
 
@@ -357,7 +372,9 @@ pub fn request_collectibles<T: CollectibleType>(
                     );
                     // abgen's variants of the wearable's or emote's files, as for a scene: its
                     // models and textures read as their variants once the manifest is in
-                    ipfas.ipfs().request_bevy_variants(&entity.id);
+                    ipfas
+                        .ipfs()
+                        .request_bevy_variants(&entity.id, T::variant_entity_kind());
 
                     let Some(metadata) = entity.metadata else {
                         warn!("no metadata on wearable");
@@ -379,6 +396,16 @@ pub fn request_collectibles<T: CollectibleType>(
                 }
 
                 // any urns left in the hashset were requested but not returned
+                let failed_count = requested_entities
+                    .iter()
+                    .filter(|urn| urn.unknown_source_name().is_none())
+                    .count();
+                analytics.write(RuntimeAnalytics::AvatarAttachmentRetrieved {
+                    count,
+                    failed_count,
+                    elapsed,
+                    success: true,
+                });
                 for urn in &requested_entities {
                     debug!("missing {urn}");
                     collectibles
@@ -405,11 +432,17 @@ pub fn request_collectibles<T: CollectibleType>(
                 }
             }
             Some(Err(e)) => {
+                analytics.write(RuntimeAnalytics::AvatarAttachmentRetrieved {
+                    count,
+                    failed_count: count,
+                    elapsed: started.elapsed(),
+                    success: false,
+                });
                 warn!("failed to resolve entities: {e}");
             }
             None => {
                 debug!("waiting for collectible resolve");
-                *active_task = Some((task, requested_entities));
+                *active_task = Some((task, requested_entities, started, count));
             }
         }
     } else {
@@ -437,6 +470,7 @@ pub fn request_collectibles<T: CollectibleType>(
             .collect::<Vec<_>>();
 
         if !pointers.is_empty() {
+            let count = pointers.len();
             debug!("requesting: {:?} ({:?})", requested, pointers);
             // ask the catalyst the entities' files are fetched from (`base_url` above), not the
             // realm's content server: a realm on another environment resolves the same pointer
@@ -447,6 +481,8 @@ pub fn request_collectibles<T: CollectibleType>(
                     Some(base_wearables::base_url().as_str()),
                 ),
                 requested,
+                Instant::now(),
+                count,
             ));
         }
     }

@@ -99,7 +99,7 @@ token or an operator role, is listed as not capturable.
 | POST | `/v1/private-voice-chats`; PATCH/DELETE `/v1/private-voice-chats/{callId}` | `{calleeAddress}`, `{intention: accepted\|rejected}`; signed | no: write | local `social/src/rpc/http.rs:70`, `:75`, `:749`, `:795`, `:827` |
 | GET | `/v1/private-voice-chats/incoming` | signed | no capture (#507) | local `social/src/rpc/http.rs:71`, `:775` |
 | POST | `/v1/community-voice-chats`; DELETE `/v1/community-voice-chats/{communityId}`; POST `.../participants`, DELETE `.../participants/{address}`; PUT/PATCH/DELETE `.../speakers/{address}`; POST `.../speak-requests`, DELETE `.../speak-requests/{address}` | signed | no: write | local `social/src/rpc/http.rs:79-108`, `:845-1015` |
-| GET | `/health/live`, `/health/ready`, `/health/startup` | `@dcl/http-server` status checks (`src/components.ts`) | yes | `health-live` (200 `alive`, `text/plain`), `health-ready`, `health-startup` (200 `{"details":{"httpServer":{"status":"pass"}},"status":"pass"}`, `application/health+json`) |
+| GET | `/health/live`, `/health/ready`, `/health/startup` | `@dcl/http-server` status checks (`src/components.ts`); not carried: the node answers 404, and the service's readiness is the `social-rpc` check of the root `/health` | yes | `health-live` (200 `alive`, `text/plain`), `health-ready`, `health-startup` (200 `{"details":{"httpServer":{"status":"pass"}},"status":"pass"}`, `application/health+json`) |
 | GET | unknown path | | yes | `unknown-path-404` |
 
 Local routes with no production counterpart on this host, not captured:
@@ -146,8 +146,11 @@ and the `SignedFetch` scheme from upstream `docs/openapi.yaml`
   `Slow consumer` trigger counts the writer task's queue, not uWS's buffered
   amount, so a very small `WS_MAX_BACKPRESSURE` can trip on scheduling delay
   (local `social/src/rpc/stream.rs:311-356`, `:846-850`).
-- `WS_IDLE_TIMEOUT_IN_SECONDS` is not read, and one `AUTH_WINDOW_SECS` stands
-  for `WS_AUTH_TIMEOUT_IN_MS` and `WS_AUTH_SIGNATURE_EXPIRATION_IN_MS`.
+- The socket signature window (`WS_AUTH_SIGNATURE_EXPIRATION_IN_MS`) falls
+  back to `AUTH_WINDOW_SECS` (300 s, upstream's default) and bounds the
+  timestamp on both sides of now as upstream's, and the signed timestamp is
+  digits only, where upstream reads a JavaScript Number
+  (`docs/comms/comms-crate.md`).
 
 ### Community writes and notifications (read at `social-service-ea` @ `b6b2cef`)
 
@@ -159,15 +162,15 @@ upstream source (paths below are in `decentraland/social-service-ea` at
 
 | behaviour | upstream | local | tests |
 | --- | --- | --- | --- |
-| `PUT /v1/communities/{id}` `placeIds`: a JSON array of strings replaces the places, `[]` clears, an empty field changes nothing, anything else 400 "placeIds must be a valid JSON array"; only ids the community does not hold are ownership-checked (401 "The user {address} doesn't own all the places"); the answer carries `message: "Community updated successfully"` | `src/logic/community/communities.ts` `updateCommunity`, `fields-validator.ts`, `places.ts` `updatePlaces` | `social/src/communities/communities.rs:754`, `:822`, `write_support.rs:94` | `place_ids_replace_the_places_checking_only_the_new_ones`, `write_support.rs` `multipart_hands_the_validator_the_raw_case` |
-| private to public accepts every pending request to join of a wallet the community does not ban, in the update's transaction | `communities.ts` `updateCommunity`, `src/adapters/communities-db.ts` `acceptAllRequestsToJoin` | `communities.rs:845` | `going_public_accepts_the_pending_requests_to_join_of_unbanned_wallets` |
+| `PUT /v1/communities/{id}` `placeIds`: a JSON array of strings replaces the places, `[]` clears, an empty field changes nothing, anything else 400 "placeIds must be a valid JSON array"; only ids the community does not hold are ownership-checked (401 "The user {address} doesn't own all the places"); the answer carries `message: "Community updated successfully"` | `src/logic/community/communities.ts` `updateCommunity`, `fields-validator.ts`, `places.ts` `updatePlaces` | `social/src/communities/communities.rs:768`, `:822`, `write_support.rs:94` | `place_ids_replace_the_places_checking_only_the_new_ones`, `write_support.rs` `multipart_hands_the_validator_the_raw_case` |
+| private to public accepts every pending request to join of a wallet the community does not ban, in the update's transaction | `communities.ts` `updateCommunity`, `src/adapters/communities-db.ts` `acceptAllRequestsToJoin` | `communities.rs:859` | `going_public_accepts_the_pending_requests_to_join_of_unbanned_wallets` |
 | `PATCH /v1/communities/{id}/members/{address}` `role: "owner"` transfers ownership: owner only (401 "...doesn't have permission to transfer ownership in community {id}"), target a member (401 "The target user {address} is not a member of community {id}") holding a NAME (400 "The user {address} doesn't have any names"); the old owner becomes moderator | `src/logic/community/members.ts` `transferOwnership`, `roles.ts` `validatePermissionToTransferOwnership`, `communities-db.ts` `transferCommunityOwnership` | `social/src/communities/members.rs:709`, `:748` | `the_owner_role_transfers_ownership_to_a_named_member`, `tests.rs` `every_route_answers_its_contract` |
 | `onlyMemberOf=true` lists by role (owner, moderator, the rest), then name; every other listing by rank | `src/logic/queries.ts` `withSearchAndPagination` (`sortBy: 'role'`) | `social/src/communities/queries.rs:351` | `only_member_of_lists_by_role_then_name` |
 | `COMMUNITIES_PLACES_OWNERSHIP_CHECK` defaults to true: upstream always asks the places API (`PLACES_API_URL` is required); here the in-process catalogue and LAND authority answer | `src/logic/community/places.ts` `validateOwnership`, `src/adapters/places-api.ts` | `config/src/social.rs:31`, `social/src/communities/mod.rs:456` | `place_ids_replace_the_places_checking_only_the_new_ones` |
 | `GET /v1/community-voice-chats/active`: a non-member's room carries the positions and worlds of the community's places and is listed only when it has one; a member's carries none; a community that bans the caller is not listed | `src/logic/community-voice/community-voice.ts` `getActiveCommunityVoiceChatsForUser`, `src/utils/places.ts` | `social/src/communities/voice.rs:55`, `queries.rs:1225`, `places.rs:126` | `a_non_member_sees_a_room_only_through_its_places_and_never_when_banned`, `tests.rs` `voice_status_derives_from_the_presence_rows` |
 | bans rows: `bannedAt` with milliseconds and `Z`; v1 and v2 carry the caller's `friendshipStatus` | `communities-db.ts` `getBannedMembers`, `src/logic/community/utils.ts` `mapMembersWithProfiles` | `social/src/communities/dto.rs:266`, `members.rs:318` | `ban_rows_carry_millisecond_banned_at_and_the_friendship_status` |
-| `isHostingLiveEvent` on the signed `GET /v1/communities/{id}` and `/v2/communities/{id}` (absent from the public read), `false` on create; read from explore's events (`community_id`, live list) in process | `src/logic/community/events.ts` `isCurrentlyHostingEvents`, `communities.ts` `getCommunity` | `social/src/communities/communities.rs:369`, `:458`, `:467` | `a_signed_detail_says_whether_the_community_hosts_a_live_event` |
-| notification rows (`social.notifications`, an opted-out recipient skipped, one row per type, recipient and event key): `community_request_to_join_received` (owner and moderators), `_request_to_join_accepted`, `_invite_received`, `_post_added` (members but the author), `_member_removed` (kick), `_member_banned` (a member only, keyed per wallet), `_renamed` (every member), `_deleted` (members but the owner), `_deleted_content_violation` (the owner, when a global moderator deletes), `_ownership_transferred` (the new owner), `_voice_chat_started` (online members but the opener) | `src/logic/community/broadcaster.ts`, `requests.ts`, `posts.ts`, `members.ts`, `bans.ts`, `communities.ts`, `src/logic/community-voice/community-voice.ts`; `processor/src/logic/event-parser.ts` | `social/src/notifications/community.rs:108`, `communities/mod.rs:407`, `requests.rs:634`, `posts.rs:260`, `members.rs:660`, `:911`, `communities.rs:894`, `:1043`, `rpc/service/community_voice.rs:168` | `community_events_write_the_notification_rows_upstream_publishes`, `a_global_moderators_deletion_tells_the_owner_of_the_violation`, `the_owner_role_transfers_ownership_to_a_named_member`, `rpc/tests.rs` `community_voice_start_join_and_ban_semantics`, `a_started_room_carries_the_places_and_the_thumbnail` |
+| `isHostingLiveEvent` on the signed `GET /v1/communities/{id}` and `/v2/communities/{id}` (absent from the public read), `false` on create; read from explore's events (`community_id`, live list) in process | `src/logic/community/events.ts` `isCurrentlyHostingEvents`, `communities.ts` `getCommunity` | `social/src/communities/communities.rs:387`, `:458`, `:467` | `a_signed_detail_says_whether_the_community_hosts_a_live_event` |
+| notification rows (`social.notifications`, an opted-out recipient skipped, one row per type, recipient and event key): `community_request_to_join_received` (owner and moderators), `_request_to_join_accepted`, `_invite_received`, `_post_added` (members but the author), `_member_removed` (kick), `_member_banned` (a member only, keyed per wallet), `_renamed` (every member), `_deleted` (members but the owner), `_deleted_content_violation` (the owner, when a global moderator deletes), `_ownership_transferred` (the new owner), `_voice_chat_started` (online members but the opener) | `src/logic/community/broadcaster.ts`, `requests.ts`, `posts.ts`, `members.ts`, `bans.ts`, `communities.ts`, `src/logic/community-voice/community-voice.ts`; `processor/src/logic/event-parser.ts` | `social/src/notifications/community.rs:108`, `communities/mod.rs:407`, `requests.rs:634`, `posts.rs:260`, `members.rs:660`, `:911`, `communities.rs:908`, `:1043`, `rpc/service/community_voice.rs:168` | `community_events_write_the_notification_rows_upstream_publishes`, `a_global_moderators_deletion_tells_the_owner_of_the_violation`, `the_owner_role_transfers_ownership_to_a_named_member`, `rpc/tests.rs` `community_voice_start_join_and_ban_semantics`, `a_started_room_carries_the_places_and_the_thumbnail` |
 | `POST /v1/referral-email`: signed; 400 "You must have at least 100 accepted invites to set an email", "Email is required", "Email is too long", "Email contains invalid characters", "Invalid email format", then once per 24 hours ("Email can only be updated once per day. Last update was less than 24 hours ago for user: {address}"); 204, the lower-cased email kept in `social.referral_emails` | `src/logic/referral/referral.ts` `setReferralEmail`, `src/controllers/handlers/http/add-referral-email-handler.ts` | `social/src/communities/referral.rs:249`, `:270`, `schemas/40_social.sql:746` | `referral_email_is_checked_and_kept_once_a_day`, `referral.rs` `referral_emails_are_checked_in_upstreams_order` |
 
 Remaining differences, with their reason:
@@ -240,7 +243,7 @@ the moderator role.
 | POST | `/get-server-scene-adapter` | signed, authoritative server | error shape only | `get-server-scene-adapter-unauth` |
 | GET | `/scene-participants` | `pointer`, `realm_name` (default `main` with a pointer) | yes | `scene-participants`, `-default-realm`, `-world`, `-400-no-params` |
 | POST | `/mute` | | no: write | |
-| GET | `/scene-admin` | `admin`; signed as scene | yes (signed) | `scene-admin-unauth` (400 `{"ok":false,"message":"Invalid Auth Chain"}`), `-signed-wrong-signer` (400 "Invalid metadata content"), `-signed-scene` (200: the place's admin list for the Genesis Plaza scene) |
+| GET | `/scene-admin` | `admin`; signed as scene or as the server: the signed scene names the place, a scene that is not deployed answers 400. Here a `place_id` (upstream reads none) must name the signed scene, by its entity id or by its place, else 400 | yes (signed) | `scene-admin-unauth` (400 `{"ok":false,"message":"Invalid Auth Chain"}`), `-signed-wrong-signer` (400 "Invalid metadata content"), `-signed-scene` (200: the place's admin list for the Genesis Plaza scene) |
 | POST/DELETE | `/scene-admin` | | no: write | |
 | GET | `/scene-bans` | `limit` (default 20), `offset`; signed as scene, admin | shape only | `scene-bans-unauth`, `-signed-wrong-signer`, `-signed-scene` (401 "User does not have permission to list scene bans") |
 | GET | `/scene-bans/addresses` | signed as scene, admin | shape only | `scene-bans-addresses-unauth`, `-signed-scene` |
@@ -297,6 +300,11 @@ replayed in process: `preflight-notifications` (200 with `*` for methods and
 headers, no `max-age` or `vary`, against 204), `-expired-timestamp` and
 `-bad-signature` (the recorded chains) and `unsubscribe-address-no-signature`.
 
+Not carried: the service's own health probes (`/health/*`). The node answers
+one health endpoint, its root `/health`; notifications registers no check
+there, as its routes need only the database, which the `postgres` check
+reports.
+
 ## badges.decentraland.org (Catalyst: `/badges`)
 
 | method | path | params | capturable | fixtures |
@@ -309,6 +317,11 @@ headers, no `max-age` or `vary`, against 204), `-expired-timestamp` and
 | GET | badge art: `https://assets-cdn.decentraland.org/<badgeId>[/<tier>]/{2d,3d}/{normal,hrm,basecolor}.png` (the URLs the `assets` object carries) | | yes | `asset-2d`, `asset-3d`, `asset-404` |
 | OPTIONS | any | CORS preflight | yes | `preflight-categories` |
 | GET | unknown path | | yes | `unknown-path-404` |
+
+Not carried: the badge processor's `/status`. The processor runs as leased
+jobs inside `serve` and has no listener of its own; their state is on
+`/admin/api/jobs`, and the node's root `/health` is its one health endpoint.
+`GET /badges/status` stays the API's status document, not a probe.
 
 ## profile-images.decentraland.org (Catalyst: `/profile-images`)
 

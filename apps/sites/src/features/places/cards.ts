@@ -1,21 +1,16 @@
-import type { PlaceCardData } from "@dcl/one-ui/apps/sites/places/cards/types";
-import type { JumpInModalPlace } from "@dcl/one-ui/apps/sites/places/JumpInModal";
+import type { PlaceCardData, JumpInModalPlace } from "@dcl/one-ui";
 
 import { FOUNDATION_CONTACT_NAME } from "@/data/lib/catalyst/jump/jump";
 import type { Destination } from "@/data/lib/catalyst/places/destinations";
 import { placeCreatorAddress, type PlaceCreatorProfile } from "@/data/lib/catalyst/places/discover";
+import { placeHref } from "@/data/lib/catalyst/places/place-path";
 import { sceneTravelHref } from "@/data/lib/catalyst/places/world-scenes";
-import { getAvatarBackgroundColor, getDisplayName, syntheticAvatar } from "@ui/shop/discovery/lib/avatarColor";
+import { getAvatarBackgroundColor, getDisplayName, syntheticAvatar } from "@web-core/profile/avatarColor";
 
 import type { DetectedPlatform } from "../download/options";
 import { jumpInFor, mobileLaunch } from "../jump/mobileLaunch";
 
 export type CreatorProfiles = Record<string, PlaceCreatorProfile>;
-
-/** The page a card opens. */
-export function placeHref(place: Pick<Destination, "id">): string {
-  return `/places/${encodeURIComponent(place.id)}`;
-}
 
 /** "SDK" is what sdk-commands writes into every scene it scaffolds: a default, not an author. */
 function declaredAuthor(place: Destination): string | undefined {
@@ -32,10 +27,11 @@ function namedCreator(name: string): NonNullable<PlaceCardData["creator"]> {
 }
 
 /**
- * Who the card credits, as source: the scene's declared author, with the face of the wallet that
- * deployed it on the wallet's ADR-292 colour (white until the profile is read); the Foundation gets
- * its logo; a scene with no author credits its own title and links no wallet. A missing face shows
- * the name's initial.
+ * Who the card credits, as source: the scene's declared author, with the face of the place's served
+ * creator wallet (`placeCreatorAddress`: its `creator_address`, else its `owner`; for a derived place
+ * the one its scene names, else the deployment's signer) on the wallet's ADR-292 colour (white until
+ * the profile is read); the Foundation gets its logo; a scene with no author credits its own title
+ * and links no wallet. A missing face shows the name's initial.
  */
 export function placeCreator(place: Destination, profiles: CreatorProfiles = {}): PlaceCardData["creator"] {
   const author = declaredAuthor(place);
@@ -102,8 +98,8 @@ export function placeCard(place: Destination, platform: DetectedPlatform, profil
     ...(users > 0 ? { users, usersLabel: usersLabel(users) } : {}),
     ...(creator ? { creator } : {}),
     ...(coords ? { coords } : {}),
-    world: place.world,
     featured: place.highlighted,
+    ...(place.like_rate == null ? {} : { rating: Math.round(place.like_rate * 100) }),
     live: place.live,
     ...(place.live_event_name ? { liveEventName: place.live_event_name } : {}),
     ...(jumpInHref ? { jumpHref: jumpInHref } : {}),

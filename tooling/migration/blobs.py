@@ -1,9 +1,14 @@
 """Copies the blobs a source's imported rows name into the node's blob store (`migrate.py blobs`),
-and the badge art the imported catalog names into the node's `BADGES_ASSETS_DIR`.
+the badge art the imported catalog names into the node's `BADGES_ASSETS_DIR`, the imported
+communities' thumbnails into the store (`blobs social-service-ea`), and the imported events' posters
+(`blobs events`).
 
 The store layout is `services/catalyst/storage`'s: `<STORAGE_ROOT_FOLDER>/contents/<shard>/<cid>`,
+or `<STORAGE_CONTENT_DIR>/<shard>/<cid>` when that setting names the content tree,
 shard = the first four hex digits of sha1(cid), written through a `<name>.<pid>.<seq>.tmp` staging
-file and a rename (the node's startup sweep removes a staging file a crash leaves behind). Every
+file and a rename. The node's staging sweep does not remove such a file a crash leaves behind: it
+takes only staging files with an owner file (services/catalyst/docs/storage.md, "Collection and
+file use", says how an operator removes these). Every
 object's bytes are re-hashed before they are stored; the CID functions reproduce
 `library/dcl-auth/src/hash.rs`.
 """
@@ -15,6 +20,7 @@ import dataclasses
 import errno
 import gzip
 import hashlib
+import http.client
 import itertools
 import os
 import re
@@ -23,6 +29,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -194,7 +201,6 @@ class Hasher:
         if SHA256_HEX.fullmatch(key):
             return self.v1() if self.sha256_hex() == key else None
         if key.startswith('Qm'):
-            # Upstream stored both CIDv0 spellings (builder catalog.rs accepts both too).
             return key if key in (self.v0(), self.v0_unixfs() if self.unixfs_v0 else None) else None
         return key if self.v1() == key else None
 
@@ -342,8 +348,31 @@ class S3Source:
 # ── the node's store ────────────────────────────────────────────────────────
 
 class Store:
-    def __init__(self, storage_root):
-        self.contents = Path(storage_root) / 'contents'
+    """The node's content tree (`<shard>/<cid>`). Given a storage root it is `<root>/contents`, the
+    legacy layout, created on the first write. Given `content_dir` (the node's
+    `STORAGE_CONTENT_DIR`) it is that directory itself, which must be absolute and already exist:
+    a write creates only shard directories inside it, so a missing mount fails the copy instead of
+    leaving the blobs in a new local directory. Neither checks what backs the directory."""
+
+    def __init__(self, storage_root=None, *, content_dir=None):
+        if (storage_root is None) == (content_dir is None):
+            raise ValueError('pass exactly one of a storage root or a content directory')
+        self.direct = content_dir is not None
+        if self.direct:
+            contents = Path(content_dir)
+            if not contents.is_absolute():
+                raise ValueError(f'the content directory {str(content_dir)!r} is not an absolute path')
+            if not contents.is_dir():
+                raise ValueError(f'the content directory {str(content_dir)!r} does not exist or is not a directory')
+            self.contents = contents
+        else:
+            self.contents = Path(storage_root) / 'contents'
+
+    def verify_args(self):
+        """`blobs.py verify-publication`'s arguments that open this same tree."""
+        if self.direct:
+            return ['--content-dir', str(self.contents.resolve())]
+        return [str(self.contents.parent.resolve())]
 
     def path(self, cid):
         return self.contents / shard(cid) / cid
@@ -371,7 +400,7 @@ class Store:
     def staging(self, key):
         """A new staging file (path, open binary file), never an existing file or a symlink."""
         directory = self.contents / shard(key)
-        directory.mkdir(parents=True, exist_ok=True)
+        directory.mkdir(parents=not self.direct, exist_ok=True)
         path = directory / f'{key}.{os.getpid()}.{next(_seq)}.tmp'
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
         return path, os.fdopen(fd, 'wb')
@@ -381,7 +410,7 @@ class Store:
         if final.exists() and not replace:
             staged.unlink()
             return
-        final.parent.mkdir(parents=True, exist_ok=True)
+        final.parent.mkdir(parents=not self.direct, exist_ok=True)
         os.replace(staged, final)
         fd = os.open(final.parent, os.O_RDONLY)
         try:
@@ -397,6 +426,7 @@ class Outcome:
     cid: str | None = None
     size: int = 0
     reason: str | None = None
+    content_type: str | None = None
 
 
 REASONS = {'corrupt': 'bytes do not hash to the key', 'invalid': 'not a content id'}
@@ -518,9 +548,13 @@ def copy_all(source, store, keys, workers, window=None, copy=copy_one):
 #
 # Badge art is addressed by path, not by hash: the catalog's `assets` documents hold
 # `<badge>[/<tier slot>]/{2d,3d}/<texture>.png`, relative to upstream's CDN_HOST, and the node
-# serves `BADGES_ASSETS_DIR/<same path>`. Each file is written through a staging file and a rename.
+# serves `BADGES_ASSETS_DIR/<same path>`. `ArtDir` publishes with the node's own rules
+# (`services/catalyst/social/src/badges/assets.rs`, `BadgeArt`): the directory must already exist,
+# no link beneath it is followed, each file goes through a unique synced staging sibling renamed
+# over the target, and the directory sync must succeed before the file counts as copied.
 
-# Upstream's production CDN_HOST, the node's default asset base.
+# Upstream's production CDN_HOST: where the art is copied from, and the node's asset base while it has no
+# BADGES_ASSETS_DIR.
 BADGE_ART_BASE = 'https://assets-cdn.decentraland.org/'
 ART_PATH = re.compile(r'[a-z0-9_-]+(/[a-z0-9_-]+)*/(2d|3d)/[a-z0-9_-]+\.png')
 PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
@@ -582,18 +616,79 @@ class FolderArtSource:
 class ArtDir:
     """The node's `BADGES_ASSETS_DIR`."""
 
-    def __init__(self, root, refresh=False):
+    def __init__(self, root, refresh=False, sync_dir=None):
         self.root = Path(root)
         self.refresh = refresh
+        self.sync_dir = sync_dir or fsync_dir
 
     def path(self, path):
         return self.root / path
 
+    def _beneath(self, path, create=False):
+        """The directory holding `path`, every directory beneath the root a real one (a link
+        raises); `create` makes the missing ones and syncs each new entry into its parent."""
+        parent = self.root
+        for segment in Path(path).parts[:-1]:
+            child = parent / segment
+            if create:
+                try:
+                    child.mkdir()
+                    self.sync_dir(parent)
+                except FileExistsError:
+                    pass
+            mode = child.lstat().st_mode
+            if not stat.S_ISDIR(mode):
+                raise NotADirectoryError(f'{child} is a link or not a directory')
+            parent = child
+        return parent
+
+    def read(self, path):
+        """The bytes of the regular file at `path`, opened without following a link."""
+        final = self._beneath(path) / Path(path).name
+        fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise IsADirectoryError(f'{final} is not a regular file')
+            return fh.read()
+
     def has(self, path):
         try:
-            return self.path(path).stat().st_size > 0
+            final = self._beneath(path) / Path(path).name
+            info = final.lstat()
         except (FileNotFoundError, NotADirectoryError):
             return False
+        return stat.S_ISREG(info.st_mode) and info.st_size > 0
+
+    def publish(self, path, data):
+        """Writes `data` at `path` whole, through a synced staging sibling renamed over the target,
+        and syncs the directory; then reads it back. Raises when any step, including either sync
+        or the read-back, fails, so a file is never reported copied before it is durable."""
+        if not self.root.is_dir():
+            raise FileNotFoundError(f'{self.root} is missing: mount or create it first')
+        parent = self._beneath(path, create=True)
+        final = parent / Path(path).name
+        staged = parent / f'.{final.name}.{os.getpid()}.{next(_seq)}.{uuid.uuid4().hex}.tmp'
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        try:
+            with os.fdopen(fd, 'wb') as out:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(staged, final)
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+        self.sync_dir(parent)
+        if self.read(path) != data:
+            raise OSError(f'{final} reads back different bytes')
+
+
+def fsync_dir(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def copy_art(source, art_dir, path):
@@ -617,19 +712,155 @@ def copy_art(source, art_dir, path):
             time.sleep(RETRY_DELAY * 2 ** attempt)
     if not data.startswith(PNG_MAGIC):
         return Outcome(path, 'corrupt', reason='not a PNG')
-    final.parent.mkdir(parents=True, exist_ok=True)
-    staged = final.parent / f'.{final.name}.{os.getpid()}.{next(_seq)}.tmp'
-    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     try:
-        with os.fdopen(fd, 'wb') as out:
+        art_dir.publish(path, data)
+    except OSError as e:
+        return Outcome(path, 'failed', reason=f'not stored: {e}')
+    return Outcome(path, 'copied', path, len(data))
+
+
+# ── community thumbnails (social-service-ea) ────────────────────────────────
+
+# Upstream keeps a community's picture outside its database, at this path on its CDN bucket (unity-explorer
+# reads `https://assets-cdn.<domain>/social/communities/<id>/raw-thumbnail.png`).
+COMMUNITY_THUMBNAIL_BASE = 'https://assets-cdn.decentraland.org/'
+COMMUNITY_ID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+# Upstream accepts at most 500 KiB; anything far over that is not one of its thumbnails.
+MAX_THUMBNAIL_BYTES = 4 << 20
+
+
+def community_thumbnail_path(community_id):
+    return f'social/communities/{community_id}/raw-thumbnail.png'
+
+
+def image_type(data):
+    """The image type the leading bytes announce, as the node's `detect_image_mime_type`; else None."""
+    if data.startswith(PNG_MAGIC):
+        return 'png'
+    if data.startswith(b'\xff\xd8\xff'):
+        return 'jpeg'
+    if data.startswith((b'GIF87a', b'GIF89a')):
+        return 'gif'
+    if len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'webp'
+    return None
+
+
+def hash_bytes_v0(data):
+    """`hash.rs::hash_bytes`: the CIDv0 of the bytes' SHA-256, the key the node stores thumbnails under."""
+    return _base58(_multihash(hashlib.sha256(data).digest()))
+
+
+def _read_capped(source, key, path, cap):
+    """Reads at most `cap` + 1 bytes of `path`, retrying transient failures: (bytes, None), or (None, the
+    `missing`/`failed` Outcome)."""
+    for attempt in range(READ_ATTEMPTS):
+        try:
+            stream = source.open(path)
+            with contextlib.closing(stream):
+                data = stream.read(cap + 1)
+                # a bounded read returns short, without raising, when the connection drops mid-body;
+                # the response still counts the bytes it was promised (a capped read leaves some too)
+                left = getattr(stream, 'length', None)
+                if isinstance(left, int) and left > 0 and len(data) <= cap:
+                    raise ReadError(f'body cut short: {left} of its Content-Length bytes missing')
+            return data, None
+        except Missing as e:
+            return None, Outcome(key, 'missing', reason=str(e))
+        except (ReadError, OSError, http.client.HTTPException) as e:
+            if attempt + 1 == READ_ATTEMPTS:
+                return None, Outcome(key, 'failed', reason=f'read failed {READ_ATTEMPTS} times: {e}')
+            time.sleep(RETRY_DELAY * 2 ** attempt)
+
+
+def _store_bytes(store, cid, data):
+    """Stores `data` under `cid` through a staging file: 'present' when the store already holds those bytes."""
+    final = store.path(cid)
+    try:
+        if final.read_bytes() == data:
+            return 'present'
+        replace = True  # a truncated or foreign file under this name
+    except FileNotFoundError:
+        replace = False
+    staged, out = store.staging(cid)
+    try:
+        with out:
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(staged, final)
+        store.commit(staged, cid, replace=replace)
     except BaseException:
         staged.unlink(missing_ok=True)
         raise
-    return Outcome(path, 'copied', path, len(data))
+    return 'copied'
+
+
+def copy_community_thumbnail(source, store, community_id):
+    """Copies one community's upstream thumbnail into the store. `cid` is its key there; `missing` when
+    upstream has none (most communities), which is not an error."""
+    if not COMMUNITY_ID.fullmatch(community_id):
+        return Outcome(community_id, 'invalid', reason='not a community id')
+    data, failure = _read_capped(source, community_id, community_thumbnail_path(community_id), MAX_THUMBNAIL_BYTES)
+    if failure:
+        return failure
+    if len(data) > MAX_THUMBNAIL_BYTES or image_type(data) is None:
+        return Outcome(community_id, 'corrupt', reason='not a PNG, JPEG, GIF or WebP image')
+    cid = hash_bytes_v0(data)
+    return Outcome(community_id, _store_bytes(store, cid, data), cid, len(data))
+
+
+# ── event posters (events) ──────────────────────────────────────────────────
+#
+# Imported events name upstream's poster bucket as `/poster[-vertical]/<file>`; the node serves those
+# from `explore.poster`, reading the bucket through only while `EVENTS_MIRROR_UPSTREAM` is on
+# (`explore/src/api/posters.rs`). This copy fills the same index ahead of turning the mirror off.
+
+EVENT_POSTER_BASE = 'https://events-assets-099ac00.decentraland.org/'
+EVENT_POSTER_KEY = re.compile(r'(poster|poster-vertical)/([A-Za-z0-9][A-Za-z0-9._-]{0,199})')
+# The read-through's body cap.
+MAX_POSTER_BYTES = 16 << 20
+POSTER_TYPES = {'png': 'image/png', 'jpeg': 'image/jpeg', 'gif': 'image/gif', 'webp': 'image/webp'}
+
+
+def avif_file_type(data):
+    """`posters.rs::avif_file_type`: a complete leading ISO-BMFF `ftyp` box naming `avif` or `avis`."""
+    if len(data) < 8 or data[4:8] != b'ftyp':
+        return False
+    size, offset = int.from_bytes(data[:4], 'big'), 8
+    if size == 1:
+        if len(data) < 16:
+            return False
+        size, offset = int.from_bytes(data[8:16], 'big'), 16
+    if size < offset or size > len(data):
+        return False
+    payload = data[offset:size]
+    if len(payload) < 8 or (len(payload) - 8) % 4:
+        return False
+    brands = [payload[:4]] + [payload[i:i + 4] for i in range(8, len(payload), 4)]
+    return any(b in (b'avif', b'avis') for b in brands)
+
+
+def poster_type(data):
+    """The media type the read-through records for these bytes; else None."""
+    kind = image_type(data)
+    if kind:
+        return POSTER_TYPES[kind]
+    return 'image/avif' if avif_file_type(data) else None
+
+
+def copy_event_poster(source, store, key):
+    """Copies one poster (`poster/<file>` or `poster-vertical/<file>`) into the store under its CIDv1, the key
+    the read-through stores it by; `content_type` is what it records."""
+    if not EVENT_POSTER_KEY.fullmatch(key):
+        return Outcome(key, 'invalid', reason='not a poster path')
+    data, failure = _read_capped(source, key, key, MAX_POSTER_BYTES)
+    if failure:
+        return failure
+    content_type = poster_type(data) if 0 < len(data) <= MAX_POSTER_BYTES else None
+    if content_type is None:
+        return Outcome(key, 'corrupt', reason='not a PNG, JPEG, GIF, WebP or AVIF image')
+    cid = hash_bytes_v1(data)
+    return Outcome(key, _store_bytes(store, cid, data), cid, len(data), content_type=content_type)
 
 
 # Camera object keys are immutable UUID filenames, not content hashes. Only
@@ -644,13 +875,13 @@ def copy_filename(source, store, key):
     return copy_one(source, store, key, filename=True)
 
 
-def verify_publication(inventory, storage_root):
+def verify_publication(inventory, storage_root=None, *, content_dir=None):
     """Client-side psql backslash-copy helper. The parent psql holds the GC shared lock.
 
     Fail before emitting any verification receipt if a staged CID vanished or
     changed. No source access, image transformation, SQL, or network I/O.
     """
-    store = Store(storage_root)
+    store = Store(storage_root, content_dir=content_dir)
     checked = []
     with open(inventory, newline='') as stream:
         for cid, size in csv.reader(stream):
@@ -661,6 +892,10 @@ def verify_publication(inventory, storage_root):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 4 or sys.argv[1] != 'verify-publication':
-        raise SystemExit('usage: blobs.py verify-publication INVENTORY STORAGE_ROOT')
-    verify_publication(sys.argv[2], sys.argv[3])
+    usage = 'usage: blobs.py verify-publication INVENTORY (STORAGE_ROOT | --content-dir CONTENT_DIR)'
+    if len(sys.argv) == 4 and sys.argv[1] == 'verify-publication' and not sys.argv[3].startswith('-'):
+        verify_publication(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 5 and sys.argv[1] == 'verify-publication' and sys.argv[3] == '--content-dir':
+        verify_publication(sys.argv[2], content_dir=sys.argv[4])
+    else:
+        raise SystemExit(usage)

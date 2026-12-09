@@ -38,8 +38,7 @@ use catalyst::worlds::fed::poll::{
 use catalyst::worlds::fed::store::{RemoteWorld, RemoteWorldsComponent, Revocation, SweptBecause};
 use catalyst::worlds::fed::{FedState, handlers, router};
 
-#[path = "support/db.rs"]
-mod db;
+use crate::db;
 
 const ADMIN_TOKEN: &str = "fed-routes-admin";
 const PEER: &str = "worlds.peer-operator.org";
@@ -1588,6 +1587,71 @@ async fn an_unknown_peer_filter_is_a_404_not_an_empty_listing() {
 }
 
 // ══ the closed audit holes ══════════════════════════════════════════════════
+
+/// The poller and an admin refresh can poll one peer at once, from two processes. The
+/// poll that began last holds the newest listing: only it replaces the rows and
+/// writes the status, whichever of the two finishes first.
+#[tokio::test]
+async fn only_the_latest_attempt_of_a_peer_writes() {
+    let scratch = db_or_skip!("two polls of one peer end with the later one's listing");
+    let pool = scratch.pool.clone();
+    let store = RemoteWorldsComponent::new(pool.clone());
+    let peer = admit("raced-peer.org", "http://127.0.0.1:1/");
+    let id = peer.peer_id();
+    let listed = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT world_name FROM worlds.federation_worlds WHERE peer_id = $1 ORDER BY world_name",
+        )
+        .bind(id.as_str())
+        .fetch_all(&pool)
+        .await
+        .expect("read the mirror")
+    };
+
+    let first = store.begin_attempt(id).await.expect("first attempt");
+    let second = store.begin_attempt(id).await.expect("second attempt");
+    assert!(second > first, "attempts of a peer are strictly ordered");
+
+    // The earlier poll finishes first: it writes neither rows nor a failure.
+    assert!(
+        !store
+            .apply_poll(id, first, &[row(id, "older.dcl.eth")], 0, false)
+            .await
+            .expect("apply the older listing")
+    );
+    assert!(
+        !store
+            .record_failure_of(id, first, "older poll failed")
+            .await
+            .expect("record the older failure")
+    );
+    assert!(listed().await.is_empty());
+
+    assert!(
+        store
+            .apply_poll(id, second, &[row(id, "newer.dcl.eth")], 3, true)
+            .await
+            .expect("apply the newer listing")
+    );
+    // The earlier poll finishes last: the newer rows stay.
+    assert!(
+        !store
+            .apply_poll(id, first, &[row(id, "older.dcl.eth")], 0, false)
+            .await
+            .expect("apply the older listing late")
+    );
+    assert_eq!(listed().await, vec!["newer.dcl.eth".to_string()]);
+    let status: (Option<NaiveDateTime>, Option<NaiveDateTime>, Option<String>, i64, i64, bool) =
+        sqlx::query_as(
+            "SELECT last_attempt_at, last_success_at, last_error, worlds_observed, entries_skipped, truncated \
+             FROM worlds.federation_peer_status WHERE peer_id = $1",
+        )
+        .bind(id.as_str())
+        .fetch_one(&pool)
+        .await
+        .expect("read the status");
+    assert_eq!(status, (Some(second), Some(second), None, 1, 3, true));
+}
 
 /// A peer removed from the file is unlisted, unaddressable, **and unpublished**, and
 /// the two federation routes agree about it.

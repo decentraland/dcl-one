@@ -6,6 +6,7 @@
 // (or the legacy alias in legacy mode). Money arrives as integer cents and leaves as whole credits:
 // a balance rounds down (model/money creditsFloor), never up.
 
+import { assertReviewLive, type ReviewToken } from "../model/review";
 import { isShopApiError, type ShopApiError } from "../api/client";
 import { type ShopClient } from "../api/shop";
 import type { CreditAuthorization, CreditBatchAuthorization, CreditLineRequest } from "../api/types";
@@ -120,32 +121,96 @@ export async function getUsdBalance(address: string, client: ShopClient, signal?
 /** One checkout line: what is bought and what it is quoted at. The credit that pays for it is shared. */
 export type CheckoutLine = CreditLineRequest;
 
+/** The session a Credits part is judged on, signed with its request as the quote's was (`walletKind`). */
+export type SignedSession = { walletKind: "web3" | "web2" };
+
 /**
  * ONE credit for ONE settlement group (POST /shop-api/v1/credit-authorizations/batch). useCredits
  * consumes a list of credits in order until the call is covered, so per-line credits leave an
  * unreachable tail; one credit per transaction has none. Call once per group, never per item.
+ * A group of ONE line of one unit may carry that line's `creditsCents` (the Credits part, the rest
+ * paid in MANA), with `session` signed beside it: the node authorizes a part only for a signed web3
+ * session, and refuses it beside any other line.
  */
 export async function authorizeUsdCreditGroup(
   lines: CheckoutLine[],
   source: "website" | "client",
   client: ShopClient,
+  /** The buyer's confirmation these credits are for: read right before the node is asked; ended, nothing is reserved. */
+  review: ReviewToken,
+  session?: SignedSession,
+  /**
+   * The purchase the request names (see CreditBatchRequest), sent at the top level of the body beside `items`, and the
+   * caller's last check once it is signed (`beforeSend`: a throw keeps it from being sent). An id that isn't a UUID is
+   * refused before anything is signed.
+   */
+  named?: NamedAuthorization,
 ): Promise<CreditBatchAuthorization> {
-  return client.authorizations.authorizeGroup({ items: lines, source });
+  assertReviewLive(review);
+  if (named) assertOperationId(named.operationId);
+  const beforeSend = named ? lastCheck(named, review) : undefined;
+  return client.authorizations.authorizeGroup(
+    { items: lines, source, ...(named ? { operationId: named.operationId } : {}) },
+    { ...(session ? { metadata: session } : {}), ...(beforeSend ? { beforeSend } : {}), review },
+  );
 }
 
-/** One line's credit (POST /shop-api/v1/credit-authorizations): single purchases and NAME registrations. */
+/**
+ * A named authorization's check once it is signed, right before it is sent: the caller's own, then the confirmation it is
+ * for, still live (else it is never sent, whoever called the helper).
+ */
+function lastCheck(named: NamedAuthorization, review: ReviewToken): () => void {
+  return () => {
+    named.beforeSend?.();
+    assertReviewLive(review);
+  };
+}
+
+/** A credit authorization that names its purchase: the id, and the caller's last check before it is sent. */
+export type NamedAuthorization = { operationId: string; beforeSend?: () => void };
+
+const OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A purchase's id as the node takes one (a UUID), or a throw before anything is signed or sent. */
+function assertOperationId(id: unknown): asserts id is string {
+  if (typeof id !== "string" || !OPERATION_ID.test(id)) throw new Error("A credit authorization's operationId must be a UUID.");
+}
+
+/**
+ * One line's credit (POST /shop-api/v1/credit-authorizations): single purchases and NAME registrations. `usdPriceCents`
+ * is the line's whole quoted price; `creditsCents` asks for a credit for that part of it alone, the rest paid in MANA
+ * (the node reserves and signs only the part), with `session` signed beside it: the node authorizes a part only for a
+ * signed web3 session. A whole-price request needs no session.
+ */
 export async function authorizeUsdCredit(
   usdPriceCents: number,
-  opts: { tradeId?: string; item?: { contractAddress: string; itemId: string }; registeredName?: string; source?: "website" | "client" } = {},
+  opts: {
+    tradeId?: string;
+    item?: { contractAddress: string; itemId: string };
+    registeredName?: string;
+    creditsCents?: number;
+    session?: SignedSession;
+    source?: "website" | "client";
+    /** The purchase the request names, and the caller's last check before it is sent (authorizeUsdCreditGroup's `named`). */
+    named?: NamedAuthorization;
+  } = {},
   client: ShopClient,
+  /** The buyer's confirmation this credit is for: read right before the node is asked; ended, nothing is reserved. */
+  review: ReviewToken,
 ): Promise<CreditAuthorization> {
+  assertReviewLive(review);
+  if (opts.named) assertOperationId(opts.named.operationId);
+  const beforeSend = opts.named ? lastCheck(opts.named, review) : undefined;
+  const signed = { ...(opts.session ? { metadata: opts.session } : {}), ...(beforeSend ? { beforeSend } : {}), review };
   return client.authorizations.authorize({
     usdPriceCents,
     ...(opts.tradeId ? { tradeId: opts.tradeId } : {}),
     ...(opts.item ?? {}),
     ...(opts.registeredName ? { name: opts.registeredName } : {}),
+    ...(opts.creditsCents !== undefined ? { creditsCents: opts.creditsCents } : {}),
     source: opts.source ?? "website",
-  });
+    ...(opts.named ? { operationId: opts.named.operationId } : {}),
+  }, signed);
 }
 
 /** One row of the purchase history: SETTLED on chain, PENDING reserved, EXPIRED released. */
@@ -200,12 +265,15 @@ function pageTotal(json: Json, skip: number, first: number | undefined, count: n
   return skip + count + (size > 0 && count >= size ? 1 : 0);
 }
 
-/** The buyer's purchase history, paginated; `all` includes pending and expired intents. */
+/**
+ * The buyer's purchase history, paginated; `all` includes pending and expired intents. `returned`: the rows the server
+ * sent, the ones the decoder drops (a status it does not know) included, which is where its next page starts.
+ */
 export async function fetchUserPurchases(
   address: string,
   opts: { all?: boolean; first?: number; skip?: number } = {},
   client: ShopClient,
-): Promise<{ items: PurchaseRecord[]; total: number }> {
+): Promise<{ items: PurchaseRecord[]; total: number; returned: number }> {
   const json =
     obj(
       await client.credits.purchases<unknown>(address, {
@@ -214,14 +282,16 @@ export async function fetchUserPurchases(
         ...(opts.skip != null ? { offset: opts.skip } : {}),
       }),
     ) ?? {};
-  const items = (Array.isArray(json.purchases) ? json.purchases : []).map(decodePurchaseRecord).filter((p): p is PurchaseRecord => p !== null);
-  return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length) };
+  const rows = Array.isArray(json.purchases) ? json.purchases : [];
+  const items = rows.map(decodePurchaseRecord).filter((p): p is PurchaseRecord => p !== null);
+  return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, rows.length), returned: rows.length };
 }
 
 /**
- * credits-server's own pack-order vocabulary: `initiated` (checkout opened, nobody paid, still
- * payable), `processing`/`crediting` (money in, credits not yet in the balance), `credited`, `failed`,
- * `abandoned` (retired unpaid).
+ * Pack-order statuses accepted by Shop. In order status reads, Catalyst uses `processing`
+ * for unsettled orders, including unpaid ones. `initiated` remains payable. A provider returning
+ * `crediting` has confirmed payment and is still granting Credits. `credited`, `failed`, and
+ * `abandoned` end the order.
  */
 export type CreditOrderStatus = "initiated" | "processing" | "crediting" | "credited" | "failed" | "abandoned";
 
@@ -290,7 +360,9 @@ export async function resumeCreditOrder(orderId: string, client: ShopClient): Pr
   } catch (e) {
     if (!isShopApiError(e) || (e as ShopApiError).status !== 409) return { kind: "unavailable" };
     const status = obj((e as ShopApiError).body)?.status;
-    if (status === "processing" || status === "crediting" || status === "credited") return { kind: "paid" };
+    if (status === "crediting" || status === "credited") return { kind: "paid" };
+    // A provider can complete the checkout while its payment is still processing.
+    if (status === "processing") return { kind: "unavailable" };
     return typeof status === "string" && status ? { kind: "expired" } : { kind: "unavailable" };
   }
 }

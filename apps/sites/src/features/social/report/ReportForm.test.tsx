@@ -6,7 +6,7 @@ import { Link, MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { safeRedirectTarget } from "../../auth/login/redirect";
-import { closeSignIn, installHostSignIn, openSignIn } from "../../components/auth/signin-store";
+import { installHostSignIn, openSignIn } from "../../components/auth/signin-store";
 import ReportForm from "./ReportForm";
 
 const auth = vi.hoisted(() => ({ identity: null, address: null as string | null, isConnected: false }));
@@ -21,14 +21,29 @@ vi.hoisted(() =>
 vi.mock("@/data/lib/auth/context", () => ({
   useAuth: () => auth,
 }));
-vi.mock("@ui/web/frames/SitesChrome", () => ({
+vi.mock("../../components/chrome/SitesLayout", () => ({
   default: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
-vi.mock("@dcl/one-ui/apps/sites/shared/AnimatedBackground/AnimatedBackground", () => ({ AnimatedBackground: () => null }));
+vi.mock("@dcl/one-ui", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@dcl/one-ui")>()),
+  AnimatedBackground: () => null,
+}));
+
+/** How an error message is drawn: its row, the row's surface, the message's own class and the warning icon. */
+function errorLine(message: string) {
+  const text = screen.getByText(message);
+  const row = text.parentElement!;
+  const icon = row.querySelector("svg");
+  return {
+    row: row.className,
+    surface: row.getAttribute("data-surface"),
+    message: text.className,
+    icon: icon && [icon.getAttribute("class"), icon.getAttribute("width"), icon.getAttribute("height"), icon.getAttribute("aria-hidden")],
+  };
+}
 
 afterEach(() => {
   cleanup();
-  closeSignIn();
   auth.address = null;
   auth.isConnected = false;
   delete (window as { __DCL_SHELL__?: unknown }).__DCL_SHELL__;
@@ -46,7 +61,7 @@ describe("when a signed-out visitor fills the report form", () => {
   function openReport(path: string) {
     const { pathname, search, hash } = new URL(path, "http://192.0.2.1:5231");
     vi.stubGlobal("location", { pathname, search, hash, assign });
-    return render(
+    const content = () => (
       <StrictMode>
         <MemoryRouter initialEntries={[path]}>
           <ReportForm trackCtx={{ sid: "sid", story: "report" } as never} />
@@ -55,8 +70,10 @@ describe("when a signed-out visitor fills the report form", () => {
           </button>
           <Link to={returnTo}>Original report</Link>
         </MemoryRouter>
-      </StrictMode>,
+      </StrictMode>
     );
+    const view = render(content());
+    return { ...view, refreshSession: () => view.rerender(content()) };
   }
 
   beforeEach(() => {
@@ -70,6 +87,7 @@ describe("when a signed-out visitor fills the report form", () => {
     await user.selectOptions(screen.getByRole("combobox", { name: "Reason for Report" }), "scam_phishing");
     await user.upload(screen.getByLabelText("Evidence", { selector: "input" }), new File(["image"], "evidence.png", { type: "image/png" }));
     await user.click(screen.getByRole("button", { name: "Sign In" }));
+    await user.click(screen.getByRole("button", { name: "Continue to sign in" }));
     expect(assign).toHaveBeenCalledWith("/auth/login?redirectTo=" + encodeURIComponent(returnTo));
     report.unmount();
 
@@ -164,18 +182,18 @@ describe("when a signed-out visitor fills the report form", () => {
     }
   });
 
-  it("should keep the live draft without persisting it for desktop shell sign-in", async () => {
+  it("should restore the draft after the desktop shell redirects to sign-in", async () => {
     (window as { __DCL_SHELL__?: unknown }).__DCL_SHELL__ = { shell: "tauri" };
     const report = openReport(returnTo);
     const field = screen.getByRole("textbox", { name: "Description" });
     await user.type(field, description);
     await user.click(screen.getByRole("button", { name: "Sign In" }));
-    expect(assign).not.toHaveBeenCalled();
+    expect(assign).toHaveBeenCalledWith("/auth/login?redirectTo=" + encodeURIComponent(returnTo));
     expect(field).toHaveProperty("value", description);
     report.unmount();
 
     openReport(returnTo);
-    expect(screen.getByRole("textbox", { name: "Description" })).toHaveProperty("value", "");
+    expect(screen.getByRole("textbox", { name: "Description" })).toHaveProperty("value", description);
   });
 
   it("should discard an expired draft on return", async () => {
@@ -187,6 +205,41 @@ describe("when a signed-out visitor fills the report form", () => {
 
     openReport(returnTo);
     expect(screen.getByRole("textbox", { name: "Description" })).toHaveProperty("value", "");
+  });
+
+  describe.each(["Sign In", "Header Sign In"])("and %s is used", (entry) => {
+    it("should keep written text on the page when the draft cannot be stored", async () => {
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Storage unavailable"); });
+      openReport(returnTo);
+      const field = screen.getByRole("textbox", { name: "Description" });
+      await user.type(field, description);
+      await user.click(screen.getByRole("button", { name: entry }));
+      expect(assign).not.toHaveBeenCalled();
+      expect(field).toHaveProperty("value", description);
+      expect(screen.getByRole("alert").textContent).toMatch(/save your draft/);
+    });
+
+    it("should keep attached evidence after logout until the visitor confirms leaving", async () => {
+      auth.isConnected = true;
+      auth.address = "0x1111111111111111111111111111111111111111";
+      const report = openReport(returnTo);
+      const attachment = new File(["image"], "evidence.png", { type: "image/png" });
+      await user.upload(screen.getByLabelText("Evidence", { selector: "input" }), attachment);
+      auth.isConnected = false;
+      auth.address = null;
+      report.refreshSession();
+      const trigger = screen.getByRole("button", { name: entry });
+      await user.click(trigger);
+      expect(assign).not.toHaveBeenCalled();
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      expect(document.activeElement).toBe(cancel);
+      await user.click(cancel);
+      expect(screen.getByRole("button", { name: "Remove evidence.png" })).toBeTruthy();
+      expect(document.activeElement).toBe(trigger);
+      await user.click(trigger);
+      await user.click(screen.getByRole("button", { name: "Continue to sign in" }));
+      expect(assign).toHaveBeenCalledExactlyOnceWith("/auth/login?redirectTo=" + encodeURIComponent(returnTo));
+    });
   });
 
   it("should still open sign-in when tab storage is unavailable", async () => {
@@ -218,6 +271,58 @@ describe("when a signed-in visitor submits an incomplete report", () => {
     await user.click(screen.getByRole("button", { name: "Submit Report" }));
     expect(document.activeElement).toBe(target);
     expect(screen.getByRole("textbox", { name: "Reported User Wallet", description: /Please enter a valid wallet address/ })).toBe(target);
+  });
+
+  it("should name each field by its label text alone and describe it with its helper and error", async () => {
+    await user.click(screen.getByRole("button", { name: "Submit Report" }));
+    const reason = screen.getByRole("combobox", {
+      name: "Reason for Report",
+      description: "Select the option that best describes the issue. Please choose a reason",
+    });
+    expect(reason.getAttribute("aria-invalid")).toBe("true");
+    expect(reason.getAttribute("aria-required")).toBe("true");
+    const description = screen.getByRole("textbox", {
+      name: "Description",
+      description: /^The more detail you provide.*Describe what happened\..*Please include a description/,
+    });
+    expect(description.getAttribute("aria-invalid")).toBe("true");
+    const comments = screen.getByRole("textbox", { name: "Additional Comments", description: "Provide any extra information that might help moderators investigate." });
+    expect(comments.hasAttribute("aria-invalid")).toBe(false);
+    expect(screen.getByRole("textbox", { name: "Your Wallet Address", description: /Reports are tied to your wallet/ })).toBeTruthy();
+  });
+
+  it("should draw the evidence and confirmation errors as the shared error line the description error uses", async () => {
+    await user.click(screen.getByRole("button", { name: "Submit Report" }));
+    const description = errorLine("Please include a description of your report");
+    expect(description.icon).toEqual([expect.any(String), "16", "16", "true"]);
+    expect(errorLine("Please upload the evidence of your issue")).toEqual(description);
+    expect(errorLine("You must confirm this information is accurate")).toEqual(description);
+    expect(document.getElementById("report-field-5-error")?.textContent).toBe("Please upload the evidence of your issue");
+    expect(screen.getByRole("button", { name: "Add File", description: /Please upload the evidence of your issue$/ })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "I confirm this report is accurate.", description: "You must confirm this information is accurate" })).toBeTruthy();
+  });
+
+  it("should show no evidence or confirmation error before the first submit", () => {
+    expect(document.getElementById("report-field-5-error")).toBeNull();
+    expect(document.getElementById("report-confirm-error")).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "I confirm this report is accurate." }).hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("should remove the confirmation error and its description once the box is checked", async () => {
+    await user.click(screen.getByRole("button", { name: "Submit Report" }));
+    const confirm = screen.getByRole("checkbox", { name: "I confirm this report is accurate." });
+    await user.click(confirm);
+    expect(document.getElementById("report-confirm-error")).toBeNull();
+    expect(screen.queryByText("You must confirm this information is accurate")).toBeNull();
+    expect(confirm.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("should clear a field's error once its value is valid", async () => {
+    await user.click(screen.getByRole("button", { name: "Submit Report" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Reason for Report" }), "harassment");
+    const reason = screen.getByRole("combobox", { name: "Reason for Report", description: "Select the option that best describes the issue." });
+    expect(reason.hasAttribute("aria-invalid")).toBe(false);
+    expect(screen.queryByText("Please choose a reason")).toBeNull();
   });
 
   it("should focus Add File and describe the missing evidence after earlier fields are completed", async () => {
@@ -354,6 +459,12 @@ describe("when evidence files are selected", () => {
       expect(screen.getByRole("alert").textContent).toBe(
         "notes.txt is not a supported file type. empty.png is empty. large.png exceeded the 5MB limit.",
       );
+      expect(errorLine("notes.txt is not a supported file type. empty.png is empty. large.png exceeded the 5MB limit.").icon).toEqual([
+        expect.any(String),
+        "16",
+        "16",
+        "true",
+      ]);
       expect(screen.getAllByRole("button", { name: /^Remove / })).toHaveLength(1);
       expect(screen.getByRole("button", { name: "Remove evidence-0.png" })).toBeTruthy();
     });

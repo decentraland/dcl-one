@@ -8,6 +8,8 @@ import type {
   EditorCameraMode,
   GroundPlane,
   IRenderer,
+  RendererActivity,
+  RendererActivityTracking,
   RendererAnimation,
   RendererAudio,
   RendererCamera,
@@ -78,6 +80,7 @@ export class BevyRenderer implements IRenderer {
   readonly sceneRun: RendererSceneRun;
   readonly interaction: RendererInteraction;
   readonly audio: RendererAudio;
+  readonly activity: RendererActivityTracking;
 
   // In-memory camera pose. No wasm camera yet; this exists so the pose getters
   // are coherent (setPose → getPose) as the contract requires.
@@ -143,6 +146,9 @@ export class BevyRenderer implements IRenderer {
   #muted = true;
   #postMuted: ((muted: boolean) => void) | null = null;
   #muteHandlers = new Set<(muted: boolean) => void>();
+  // Session-recorder activity, reported by the agent over the bus. Injected by
+  // `register`; null in the conformance path (tracking then reports nothing).
+  #activitySource: RendererActivityTracking | null = null;
   // True from a Stop/reset until the agent signals `reset-complete` (the reloaded
   // scene is re-pinned + re-frozen). While resetting, Play is deferred: unfreezing
   // an unpinned scene silently no-ops, which is the "hit Play right after Stop and
@@ -150,6 +156,7 @@ export class BevyRenderer implements IRenderer {
   // `#pendingRun` and applied once the reset completes.
   #resetting = false;
   #pendingRun = false;
+  #pendingRunHandlers = new Set<() => void>();
   // Resets the scene to its initial state (reboot the engine + re-freeze).
   // Injected by `register`; null in the conformance path (reset is then a no-op).
   #sceneResetter: (() => Promise<void>) | null = null;
@@ -186,6 +193,12 @@ export class BevyRenderer implements IRenderer {
     this.sceneRun = this.#createSceneRun();
     this.interaction = this.#createInteraction();
     this.audio = this.#createAudio();
+    this.activity = {
+      track: (cb: (activity: RendererActivity) => void): Unsubscribe =>
+        this.#activitySource?.track(cb) ?? (() => {}),
+      describeEntity: async entity =>
+        (await this.#activitySource?.describeEntity?.(entity)) ?? null,
+    };
     this.gizmos = this.#createGizmos();
     this.metrics = this.#createMetrics();
     this.viewport = this.#createViewport();
@@ -212,6 +225,7 @@ export class BevyRenderer implements IRenderer {
     );
     this.#offSceneChange = this.context.onChange((_entity, _op, component) => {
       if (component === undefined || !sceneComponentIds.has(component.componentId)) return;
+      this.#spawnPointController.dropMissingSelection();
       this.#spawnPointController.refreshHandle();
       // The Scene layout drives the minimap's ground planes; the layout can land
       // AFTER the minimap has mounted (the scene loads async), so notify metrics
@@ -379,6 +393,11 @@ export class BevyRenderer implements IRenderer {
     this.#postMuted = post;
   }
 
+  /** Wire the session-recorder activity source (the agent's reports over the bus). */
+  setActivitySource(source: RendererActivityTracking): void {
+    this.#activitySource = source;
+  }
+
   /** Wire the scene resetter (Stop = reboot the engine to the scene's initial
    * state + re-freeze). Injected by `register`. */
   setSceneResetter(reset: () => Promise<void>): void {
@@ -457,7 +476,9 @@ export class BevyRenderer implements IRenderer {
         // unfreeze would no-op and leave Play in a false "running" state (#1420).
         // Remember the request and apply it when `reset-complete` arrives.
         if (this.#resetting) {
-          this.#pendingRun = running;
+          this.#updatePendingRun(() => {
+            this.#pendingRun = running;
+          });
           return;
         }
         if (running === this.#sceneRunning) return;
@@ -476,8 +497,11 @@ export class BevyRenderer implements IRenderer {
         // is re-pinned (`notifyResetComplete`), so a fast Stop→Play doesn't target
         // an unpinned scene (#1420).
         if (!this.#sceneResetter) return;
-        this.#resetting = true;
-        this.#pendingRun = false;
+        // A Stop during a hot reload drops the Play that reload was waiting on.
+        this.#updatePendingRun(() => {
+          this.#resetting = true;
+          this.#pendingRun = false;
+        });
         // Land on frozen locally + reflect it in the toolbar right away (the button
         // should read Play immediately on Stop, even while the reload settles).
         if (this.#sceneRunning) {
@@ -521,17 +545,36 @@ export class BevyRenderer implements IRenderer {
     };
   }
 
+  /** Whether a Play is waiting for the reset in flight to complete. */
+  hasPendingRun(): boolean {
+    return this.#resetting && this.#pendingRun;
+  }
+
+  /** Called after `hasPendingRun()` changes. */
+  onPendingRunChange(cb: () => void): Unsubscribe {
+    this.#pendingRunHandlers.add(cb);
+    return () => this.#pendingRunHandlers.delete(cb);
+  }
+
+  #updatePendingRun(change: () => void): void {
+    const before = this.hasPendingRun();
+    change();
+    if (this.hasPendingRun() === before) return;
+    for (const cb of [...this.#pendingRunHandlers]) cb();
+  }
+
   /** Called by `register` when the agent posts `reset-complete`: the reloaded
    * scene is re-pinned + re-frozen (or the agent gave up). Clears the reset guard
    * and applies any Play the user requested while the reset was in flight (#1420). */
   notifyResetComplete(): void {
     if (!this.#resetting) return;
-    this.#resetting = false;
-    if (this.#pendingRun) {
+    const run = this.#pendingRun;
+    this.#updatePendingRun(() => {
+      this.#resetting = false;
       this.#pendingRun = false;
-      // Apply the deferred Play now that the scene is pinned.
-      this.sceneRun.setRunning(true);
-    }
+    });
+    // Apply the deferred Play now that the scene is pinned.
+    if (run) this.sceneRun.setRunning(true);
   }
 
   async getPointerWorldPoint(ndc?: { x: number; y: number }): Promise<Vector3 | null> {
@@ -597,6 +640,7 @@ export class BevyRenderer implements IRenderer {
     this.#engineWindow = null;
     this.#gizmoChangeHandlers.clear();
     this.#metricsChangeHandlers.clear();
+    this.#pendingRunHandlers.clear();
     this.#offSceneChange?.();
     this.#offSceneChange = null;
     this.context.dispose();

@@ -1,3 +1,11 @@
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use alloy::signers::SignerSync;
 use alloy::signers::local::PrivateKeySigner;
 use alloy_primitives::B256;
@@ -514,8 +522,52 @@ fn a_row_naming_a_manager_no_longer_deployed_has_no_slot_to_read() {
 /// The instant the database tests validate at.
 pub(crate) const NOW_FOR_DB: i64 = NOW;
 
+/// A coupon signed by the wallet of `seed` for `collection`, `discount` ppm,
+/// effective at `effective` (unix ms) until a week after [`NOW_FOR_DB`]: what
+/// the coupon import's tests carry in their upstream's listings.
+pub(crate) fn signed_for(
+    seed: u8,
+    collection: &str,
+    discount: i64,
+    effective: i64,
+) -> (CouponCreation, String) {
+    let mut value = body("");
+    value["collections"] = json!([collection]);
+    value["discount"] = json!(discount);
+    value["checks"]["effective"] = json!(effective);
+    signed(value, seed)
+}
+
+/// [`signed_for`] with its `checks.salt` set to `salt` (a full 32-byte hex).
+pub(crate) fn signed_with_salt(seed: u8, collection: &str, salt: &str) -> (CouponCreation, String) {
+    let mut value = body("");
+    value["collections"] = json!([collection]);
+    value["checks"]["salt"] = json!(salt);
+    signed(value, seed)
+}
+
 /// A coupon whose signature verifies against the current manager, and its
 /// signer, for the database tests of the component.
 pub(crate) fn fixture_for_db() -> (CouponCreation, String) {
     signed(body("0x0000000000000000000000000000000000000000"), 77)
+}
+
+/// A coupon an owned network's collections index cannot authorize yet
+/// answers 503 with `Retry-After`, as the catalogue's other refusals do.
+#[test]
+fn a_coupon_the_index_cannot_authorize_yet_says_when_to_retry() {
+    let response = super::coupon_error_response(CouponError::CatalogueUnavailable(
+        "the index is rewinding".into(),
+    ));
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::RETRY_AFTER)
+            .unwrap(),
+        "60"
+    );
 }

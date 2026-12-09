@@ -11,6 +11,8 @@ pub mod audio_sink;
 pub mod video_stream;
 
 // audio source (non-streaming audio)
+#[cfg(any(feature = "html", test))]
+mod audio_buffer_changes;
 #[cfg(feature = "html")]
 pub mod audio_host_wasm;
 pub mod audio_loader;
@@ -45,8 +47,6 @@ use tokio::sync::watch;
 use crate::audio_sink::AudioSink;
 #[cfg(any(feature = "ffmpeg", feature = "html"))]
 use crate::video_stream::VideoSink;
-
-const LIVEKIT_VIDEO_STREAM: &str = "livekit-video://current-stream";
 
 pub trait AVPlayer: Component {
     type Source: Component + Deref<Target = str> + PartialEq;
@@ -96,7 +96,7 @@ pub struct AVSinks<T: AVPlayer> {
     #[cfg(feature = "ffmpeg")]
     pub audio: Option<AudioSink>,
     pub video: Option<VideoSink>,
-    pub command_sender: tokio::sync::mpsc::UnboundedSender<AVCommand>,
+    pub command_sender: Option<tokio::sync::mpsc::UnboundedSender<AVCommand>>,
     /// Frame rate reported with video metadata. HTML provides dimensions but reports zero here.
     pub rate: Option<f64>,
     pub state: watch::Receiver<VideoState>,
@@ -108,6 +108,22 @@ pub struct AVSinks<T: AVPlayer> {
     #[cfg(feature = "html")]
     pub retry: watch::Receiver<media::MediaRetryStatus>,
     pub _phantom: PhantomData<T>,
+}
+
+#[cfg(any(feature = "ffmpeg", feature = "html"))]
+impl<T: AVPlayer> AVSinks<T> {
+    fn send_command(
+        &self,
+        command: AVCommand,
+    ) -> Result<(), tokio::sync::mpsc::error::SendError<AVCommand>> {
+        match &self.command_sender {
+            Some(sender) => match sender.send(command) {
+                Err(tokio::sync::mpsc::error::SendError(AVCommand::Dispose)) => Ok(()),
+                result => result,
+            },
+            None => Ok(()),
+        }
+    }
 }
 
 #[cfg(any(feature = "ffmpeg", feature = "html"))]
@@ -366,6 +382,15 @@ pub struct InScene;
 
 #[derive(Debug, Component)]
 pub struct Stream;
+
+/// A [`VideoPlayer`] the engine spawns for itself, such as an NFT frame's video. Its scene
+/// never hears its state, and it plays under [`MAX_ENGINE_VIDEOS`], never taking a slot of
+/// `AppConfig::max_videos`, which the scenes' own players share.
+#[derive(Debug, Component, Default)]
+pub struct EngineVideo;
+
+/// How many [`EngineVideo`]s play at once, nearest to the player first.
+pub const MAX_ENGINE_VIDEOS: usize = 2;
 
 #[cfg(test)]
 mod tests {

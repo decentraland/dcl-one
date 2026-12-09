@@ -2,15 +2,18 @@
 //! pointer is served by any more (superseded by a newer entity over the
 //! same pointers, or unpublished), their `content_files` rows and the blobs
 //! nothing else names, once they have been out of `active_pointers` for the
-//! grace period. `failed_deployments`, `processed_snapshots`, the cursors
-//! and `local_entities` are never touched, and a row `local_entities` names
-//! (this node's own scene, tombstoned or not) is never pruned, nor is a row
-//! such a scene superseded.
+//! grace period. `failed_deployments`, `processed_snapshots` and the cursors
+//! are never touched, and a scene `local_entities` names (this node's own
+//! scene, tombstoned or not) is never pruned, nor is a row such a scene
+//! superseded. A wearable or an emote this node accepted itself also has a
+//! `local_entities` row; it is pruned as a peer's is once superseded, and its
+//! provenance row goes with it in the same transaction, so `local_entities`
+//! names scenes and the wearables and emotes that still have a deployment.
 //!
 //! Peer sync does not need the history rows to stay correct. Its only
-//! already-known probe is `sync_deployer::is_entity_deployed` (the bloom
-//! filter in front of it is seeded from the same table), so a pruned entity
-//! a peer offers again is fetched once more and lands as a superseded row:
+//! already-known probe is `sync_deployer::is_entity_deployed` (and its
+//! batched form, `deployed_entity_ids`), a read of the same table, so a pruned
+//! entity a peer offers again is fetched once more and lands as a superseded row:
 //! the pointer succession in `sync_deployer::flush_batch` never moves a
 //! pointer back to an older entity, and the next pass prunes the row again.
 //! A peer's snapshots list only its active entities and the pointer-changes
@@ -33,7 +36,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use metrics::counter;
+use dcl_metrics::counter;
 use serde::Serialize;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
@@ -90,6 +93,9 @@ pub struct PruneOptions {
     pub interval: Duration,
     /// `GLOBAL_SCENES_URN`: scenes whose files are never unlinked.
     pub global_scenes_urn: Vec<String>,
+    /// How long an unlink batch waits for the exclusive store lock before the
+    /// pass defers ([`gc::STORE_LOCK_TIMEOUT`]).
+    pub store_lock_wait: Duration,
 }
 
 impl PruneOptions {
@@ -117,6 +123,7 @@ impl PruneOptions {
                 .as_deref()
                 .map(|r| r.split_whitespace().map(str::to_string).collect())
                 .unwrap_or_default(),
+            store_lock_wait: gc::STORE_LOCK_TIMEOUT,
         }
     }
 
@@ -148,7 +155,7 @@ pub struct PruneReport {
 }
 
 /// The candidates of one batch: not the active entity of any pointer, not
-/// this node's own nor superseded by it, and out of `active_pointers` for longer than the grace;
+/// this node's own scene nor superseded by one, and out of `active_pointers` for longer than the grace;
 /// keyset-paged on id inside one `ID_WINDOW`, rows a concurrent flush holds
 /// are left for the next pass. `$1` last id seen, `$2` grace in seconds,
 /// `$3` batch, `$4` the window's last id.
@@ -157,8 +164,9 @@ const SELECT_CANDIDATES_SQL: &str = "SELECT d.id, d.entity_id \
      LEFT JOIN content.deployments newer ON newer.id = d.deleter_deployment \
      WHERE d.id > $1 AND d.id <= $4 \
        AND NOT EXISTS (SELECT 1 FROM content.active_pointers ap WHERE ap.entity_id = d.entity_id) \
-       AND NOT EXISTS (SELECT 1 FROM content.local_entities le WHERE le.entity_id = d.entity_id) \
-       AND NOT EXISTS (SELECT 1 FROM content.local_entities le WHERE le.entity_id = newer.entity_id) \
+       AND (d.entity_type <> 'scene' \
+            OR (NOT EXISTS (SELECT 1 FROM content.local_entities le WHERE le.entity_id = d.entity_id) \
+                AND NOT EXISTS (SELECT 1 FROM content.local_entities le WHERE le.entity_id = newer.entity_id))) \
        AND GREATEST(d.local_timestamp, COALESCE(newer.local_timestamp, d.local_timestamp)) \
            < timezone('UTC', now()) - ($2::bigint * interval '1 second') \
      ORDER BY d.id \
@@ -176,7 +184,9 @@ struct Batch {
 }
 
 /// One transaction: the batch's `content_files` rows go (their hashes
-/// collected), then the deployment rows.
+/// collected), then the deployment rows and the provenance rows of the same
+/// entities. A candidate with a provenance row is never a scene
+/// ([`SELECT_CANDIDATES_SQL`]), so no scene's row, tombstone included, is deleted.
 async fn prune_batch(
     pool: &PgPool,
     after_id: i32,
@@ -214,6 +224,14 @@ async fn prune_batch(
         .execute(&mut *tx)
         .await?
         .rows_affected();
+    let entity_ids: Vec<&str> = rows
+        .iter()
+        .map(|(_, entity_id)| entity_id.as_str())
+        .collect();
+    sqlx::query("DELETE FROM content.local_entities WHERE entity_id = ANY($1)")
+        .bind(&entity_ids)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     let content_files = hashes.len() as u64;
     let mut keys: Vec<String> = hashes;
@@ -231,9 +249,13 @@ async fn prune_batch(
 
 /// Unlinks `key`, answering the bytes it held (0 when the size could not be
 /// read; a missing file is not an error).
-async fn unlink(storage: &Storage, key: &str) -> Result<u64, crate::storage::StorageError> {
+async fn unlink(
+    storage: &Storage,
+    conn: &mut sqlx::PgConnection,
+    key: &str,
+) -> Result<u64, crate::storage::StorageError> {
     let size = storage
-        .file_info(key)
+        .file_info_on(conn, key)
         .await?
         .map(|info| info.size)
         .unwrap_or(0);
@@ -242,37 +264,59 @@ async fn unlink(storage: &Storage, key: &str) -> Result<u64, crate::storage::Sto
 }
 
 /// The keys of a pruned batch that no domain names any more are unlinked;
-/// the reference check runs right before the unlink, after the rows are gone.
+/// the reference check runs right before the unlink, after the rows are gone,
+/// under the exclusive store lock, in holds bounded as the collector's
+/// ([`gc::hold_spent`]). Every content writer that commits a
+/// deployment (local deploys, the peer-sync and read-through flush) takes its
+/// shared side and checks there that the files it names are stored, so a
+/// blob such a writer reuses is either named by its committed rows here or
+/// found gone by that writer, which then does not commit it.
 async fn unlink_unreferenced(
     pool: &PgPool,
     storage: &Storage,
     global_scenes_urn: &[String],
+    store_lock_wait: Duration,
     keys: &[String],
     report: &mut PruneReport,
 ) -> anyhow::Result<()> {
     if keys.is_empty() {
         return Ok(());
     }
-    let mut lock = gc::lock_store_exclusive(pool).await?;
-    let referenced: HashSet<String> =
-        gc::referenced_among_on(&mut lock, gc::Pins::new(storage, global_scenes_urn), keys).await?;
-    for key in keys {
-        if referenced.contains(key) {
-            report.blobs_kept += 1;
-            continue;
-        }
-        match unlink(storage, key).await {
-            Ok(bytes) => {
-                report.blobs += 1;
-                report.bytes += bytes;
+    // Holds as the collector's: each ends once spent and takes at most twice what the last settled.
+    let (mut rest, mut size) = (keys, gc::UNLINK_BATCH);
+    while !rest.is_empty() {
+        let mut lock = gc::lock_store_exclusive_within(pool, store_lock_wait).await?;
+        let started = std::time::Instant::now();
+        let held = &rest[..rest.len().min(size)];
+        let referenced: HashSet<String> =
+            gc::referenced_among_on(&mut lock, gc::Pins::new(storage, global_scenes_urn), held)
+                .await?;
+        let mut settled = 0;
+        for key in held {
+            if gc::hold_spent(started, settled) {
+                break;
             }
-            Err(e) => {
-                report.blob_failures += 1;
-                tracing::warn!(key = %key, error = %e, "content history prune: could not unlink a blob");
+            settled += 1;
+            if referenced.contains(key) {
+                report.blobs_kept += 1;
+                continue;
+            }
+            match unlink(storage, &mut lock, key).await {
+                Err(crate::storage::StorageError::Authority(error)) => return Err(error.into()),
+                Ok(bytes) => {
+                    report.blobs += 1;
+                    report.bytes += bytes;
+                }
+                Err(e) => {
+                    report.blob_failures += 1;
+                    tracing::warn!(key = %key, error = %e, "content history prune: could not unlink a blob");
+                }
             }
         }
+        lock.commit().await?;
+        rest = &rest[settled..];
+        size = (settled * 2).min(gc::UNLINK_BATCH);
     }
-    lock.commit().await?;
     Ok(())
 }
 
@@ -280,6 +324,7 @@ async fn unlink_unreferenced(
 /// the start, each select bounded to its window; a full batch continues
 /// inside the window, a short one moves on. The token fires and the report
 /// covers what ran. `Ok` with `skipped` set when the options refuse the run.
+/// A pass that ran counts as a collection run (`dcl_content_garbage_collection_*`).
 async fn run(
     pool: &PgPool,
     storage: &Storage,
@@ -287,6 +332,32 @@ async fn run(
     cancel: Option<&CancellationToken>,
 ) -> anyhow::Result<PruneReport> {
     let started = Instant::now();
+    let result = pass(pool, storage, opts, cancel, started).await;
+    let cancelled = cancel.is_some_and(CancellationToken::is_cancelled);
+    if let Some(outcome) = run_outcome(&result, cancelled) {
+        crate::series::gc_run(outcome);
+    }
+    result
+}
+
+/// How a pass counts: `success`, `deferred` when the exclusive store lock stayed busy, `error`
+/// on any other failure; a pass the options refused or that stopped for shutdown, not at all.
+fn run_outcome(result: &anyhow::Result<PruneReport>, cancelled: bool) -> Option<&'static str> {
+    match result {
+        Ok(report) if report.skipped.is_some() || cancelled => None,
+        Ok(_) => Some("success"),
+        Err(e) if matches!(e.downcast_ref(), Some(gc::GcError::LockTimeout)) => Some("deferred"),
+        Err(_) => Some("error"),
+    }
+}
+
+async fn pass(
+    pool: &PgPool,
+    storage: &Storage,
+    opts: &PruneOptions,
+    cancel: Option<&CancellationToken>,
+    started: Instant,
+) -> anyhow::Result<PruneReport> {
     let mut report = PruneReport::default();
     if let Some(reason) = opts.skip_reason() {
         report.skipped = Some(reason.to_string());
@@ -321,6 +392,7 @@ async fn run(
             pool,
             storage,
             &opts.global_scenes_urn,
+            opts.store_lock_wait,
             &pruned.keys,
             &mut report,
         )
@@ -350,7 +422,7 @@ async fn run(
     counter!(BLOBS_KEPT).increment(report.blobs_kept);
     counter!(BLOB_FAILURES).increment(report.blob_failures);
     counter!(BYTES_FREED).increment(report.bytes);
-    report.elapsed_ms = started.elapsed().as_millis() as u64;
+    report.elapsed_ms = crate::shared::casts::millis(started.elapsed());
     tracing::info!(
         deployments = report.deployments,
         content_files = report.content_files,
@@ -416,6 +488,33 @@ mod tests {
     use bytes::Bytes;
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
+    #[test]
+    fn a_pass_counts_by_how_it_ended() {
+        let ran = || Ok(PruneReport::default());
+        assert_eq!(run_outcome(&ran(), false), Some("success"));
+        assert_eq!(run_outcome(&ran(), true), None, "stopped for shutdown");
+        let refused = Ok(PruneReport {
+            skipped: Some("off".into()),
+            ..PruneReport::default()
+        });
+        assert_eq!(run_outcome(&refused, false), None);
+        let busy = Err(anyhow::Error::from(gc::GcError::LockTimeout));
+        assert_eq!(run_outcome(&busy, false), Some("deferred"));
+        let failed = Err(anyhow::anyhow!("database gone"));
+        assert_eq!(run_outcome(&failed, true), Some("error"));
+
+        let recorder = crate::series::test_support::recorder();
+        dcl_metrics::with_local_recorder(&recorder, || crate::series::gc_run("deferred"));
+        assert_eq!(
+            crate::series::test_support::sample(
+                &recorder.handle().render(),
+                crate::series::GC_RUNS.descriptor.name,
+                &[("outcome", "deferred")]
+            ),
+            Some(1.0)
+        );
+    }
+
     /// A pass prunes the whole table, so the per-process scratch database the
     /// other lib tests share is off limits: a database of its own on the
     /// `CATALYST_TEST_DATABASE_URL` cluster, as the collector test does.
@@ -441,6 +540,7 @@ mod tests {
             pause_between_batches: Duration::ZERO,
             interval: Duration::from_secs(3600),
             global_scenes_urn: Vec::new(),
+            store_lock_wait: gc::STORE_LOCK_TIMEOUT,
         }
     }
 
@@ -588,6 +688,8 @@ mod tests {
         assert_eq!(rows, 7);
 
         let grace = Duration::from_secs(86_400);
+        let recorder = crate::series::test_support::recorder();
+        let metrics_guard = dcl_metrics::set_default_local_recorder(&recorder);
         let off = run_once(
             &pool,
             &storage,
@@ -621,6 +723,25 @@ mod tests {
             (4, 1, 0),
             "{report:?}"
         );
+        drop(metrics_guard);
+        {
+            use crate::series::{GC_RUNS, test_support::sample};
+            let rendered = recorder.handle().render();
+            assert_eq!(
+                sample(&rendered, BLOBS_UNLINKED, &[]),
+                Some(4.0),
+                "{rendered}"
+            );
+            assert_eq!(
+                sample(
+                    &rendered,
+                    GC_RUNS.descriptor.name,
+                    &[("outcome", "success")]
+                ),
+                Some(1.0),
+                "the refused pass is not a run"
+            );
+        }
         let freed = [&exclusive, &orphan_file, &superseded_entity, &orphan_entity];
         let expected_bytes: u64 = [
             format!("exclusive {tag}").len(),
@@ -719,12 +840,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Only local scenes carry provenance: a local profile superseded by a
+    /// A local profile carries no provenance: a local profile superseded by a
     /// newer local profile is pruned like a peer row, and the active one stays.
     #[tokio::test]
     async fn a_superseded_local_profile_is_pruned_and_the_active_one_stays() {
         use crate::write_deployer::WriteDeployer;
-        use alloy::signers::{Signer, local::PrivateKeySigner};
+        use catalyst_shared::test_keys::{ENTITY_KEY, address_of, signed_chain};
 
         let Some((pool, admin, name)) = own_database().await else {
             return;
@@ -734,11 +855,7 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         let storage = Arc::new(Storage::from_config(&dir).await.unwrap());
-        let key: PrivateKeySigner =
-            "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
-                .parse()
-                .unwrap();
-        let signer = format!("{:#x}", key.address());
+        let signer = address_of(ENTITY_KEY);
         let now_ms = chrono::Utc::now().timestamp_millis();
 
         let mut ids = Vec::new();
@@ -753,13 +870,10 @@ mod tests {
             });
             let bytes = Bytes::from(serde_json::to_vec(&entity).unwrap());
             let id = crate::auth::hash::hash_bytes_v1(&bytes);
-            let signature = key.sign_message(id.as_bytes()).await.unwrap().to_string();
-            let chain = serde_json::json!([
-                {"type": "SIGNER", "payload": signer},
-                {"type": "ECDSA_SIGNED_ENTITY", "payload": id, "signature": signature}
-            ]);
-            // A fresh deployer per deploy: the profile rate limit is per instance.
+            let chain = serde_json::to_value(signed_chain(ENTITY_KEY, &id).await).unwrap();
+            // A fresh deployer per deploy, each with its rate limit to itself.
             WriteDeployer::with_partial_validation_for_tests(pool.clone(), storage.clone(), None)
+                .with_own_rate_limits_only()
                 .deploy_entity(vec![bytes], &id, chain, "LOCAL")
                 .await
                 .unwrap();
@@ -837,6 +951,150 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(active, None, "the predecessor is not restored");
+
+        pool.close().await;
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE \"{name}\" WITH (FORCE)"
+        )))
+        .execute(&admin)
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A wearable this node accepted has a provenance row and is pruned once superseded, as a
+    /// peer's is: its deployment, its provenance row and its entity file go, and so does the
+    /// older wearable it superseded. The active one keeps its row, and so does a superseded
+    /// local scene the same pass keeps as history.
+    #[tokio::test]
+    async fn a_superseded_local_wearable_is_pruned_with_its_provenance_row() {
+        let Some((pool, admin, name)) = own_database().await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "catalyst-history-prune-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let p = format!("urn:decentraland:test:{tag}");
+        let active_entity = format!("bafyactive{tag}");
+        let local_entity = put(&storage, format!("entity local wearable {tag}").as_bytes()).await;
+        let older_entity = format!("bafyolder{tag}");
+        let active = deployment(&pool, &active_entity, &p, 172_800, None).await;
+        activate(&pool, &p, &active_entity).await;
+        let local = deployment(&pool, &local_entity, &p, 172_800, Some(active)).await;
+        deployment(&pool, &older_entity, &p, 172_800, Some(local)).await;
+        sqlx::query("UPDATE content.deployments SET entity_type = 'wearable'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let scene_p = format!("{tag},0");
+        let active_scene = format!("bafyactivescene{tag}");
+        let local_scene = format!("bafylocalscene{tag}");
+        let newer_scene = deployment(&pool, &active_scene, &scene_p, 172_800, None).await;
+        activate(&pool, &scene_p, &active_scene).await;
+        deployment(&pool, &local_scene, &scene_p, 172_800, Some(newer_scene)).await;
+        let provenance =
+            "INSERT INTO content.local_entities (entity_id, signer) VALUES ($1, '0xabc')";
+        for entity in [&active_entity, &local_entity, &local_scene] {
+            sqlx::query(provenance)
+                .bind(entity)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        let report = run_once(&pool, &storage, &options(Duration::from_secs(86_400), 10))
+            .await
+            .unwrap();
+        assert_eq!(
+            (report.skipped.as_deref(), report.deployments),
+            (None, 2),
+            "{report:?}"
+        );
+        assert!(entity_exists(&pool, &active_entity).await);
+        assert!(!entity_exists(&pool, &local_entity).await);
+        assert!(!entity_exists(&pool, &older_entity).await);
+        assert!(entity_exists(&pool, &local_scene).await);
+        let provenance: Vec<String> =
+            sqlx::query_scalar("SELECT entity_id FROM content.local_entities ORDER BY entity_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(provenance, vec![active_entity, local_scene]);
+        assert!(
+            !storage.exist(&local_entity).await.unwrap(),
+            "no provenance row keeps the pruned wearable's entity file"
+        );
+
+        pool.close().await;
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE \"{name}\" WITH (FORCE)"
+        )))
+        .execute(&admin)
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pass whose unlink batch finds the exclusive store lock held past its wait (a
+    /// deployment holds the shared side) fails with `LockTimeout` and counts as `deferred`.
+    #[tokio::test]
+    async fn a_pass_behind_a_held_store_lock_counts_as_deferred() {
+        let Some((pool, admin, name)) = own_database().await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "catalyst-history-prune-deferred-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let blob = put(&storage, format!("deferred {tag}").as_bytes()).await;
+        let entity = crate::auth::hash::hash_bytes_v1(format!("entity deferred {tag}").as_bytes());
+        let orphan = deployment(&pool, &entity, &format!("{tag}:0,0"), 172_800, None).await;
+        content_file(&pool, orphan, &blob, "d.glb").await;
+
+        let mut deploying = pool.begin().await.unwrap();
+        gc::lock_store_shared(&mut deploying).await.unwrap();
+        let recorder = crate::series::test_support::recorder();
+        let metrics_guard = dcl_metrics::set_default_local_recorder(&recorder);
+        let result = run_once(
+            &pool,
+            &storage,
+            &PruneOptions {
+                store_lock_wait: Duration::from_millis(100),
+                ..options(Duration::from_secs(86_400), 10)
+            },
+        )
+        .await;
+        drop(metrics_guard);
+        deploying.rollback().await.unwrap();
+        let err = result.expect_err("the unlink batch cannot take the store lock");
+        assert!(
+            matches!(err.downcast_ref(), Some(gc::GcError::LockTimeout)),
+            "{err:?}"
+        );
+        assert!(storage.exist(&blob).await.unwrap(), "nothing is unlinked");
+        {
+            use crate::series::{GC_RUNS, test_support::sample};
+            let rendered = recorder.handle().render();
+            assert_eq!(
+                sample(
+                    &rendered,
+                    GC_RUNS.descriptor.name,
+                    &[("outcome", "deferred")]
+                ),
+                Some(1.0),
+                "{rendered}"
+            );
+            for outcome in ["success", "error"] {
+                assert_eq!(
+                    sample(&rendered, GC_RUNS.descriptor.name, &[("outcome", outcome)]),
+                    None,
+                    "{rendered}"
+                );
+            }
+        }
 
         pool.close().await;
         let _ = sqlx::query(sqlx::AssertSqlSafe(format!(

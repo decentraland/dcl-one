@@ -44,7 +44,7 @@ pub use feeds::{ChangesQuery, changes, changes_view, snapshot, snapshot_view};
 #[path = "fed_content.rs"]
 mod content;
 #[cfg(test)]
-use content::collect;
+use content::{collect, collect_within};
 pub use content::{gc_content, get_content, put_content, spawn_job};
 use content::{lock_uploads, upload_lock_err, uploaded_body};
 
@@ -72,10 +72,10 @@ use super::standing::{
 };
 use super::write_support::refusal_response;
 use super::{SharedState, State as CommunitiesState, validate};
-use crate::comms::limits::{RateLimitDecision, RateLimiter};
 use crate::fed::{FedError, Signed, TypedMessage};
 use crate::identity::{can_act_on_member, can_delete_post, can_like_post};
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::shared::fleet_limit::FleetLimiter;
 use crate::{
     Address, AuthorityNotEstablished, CommunityId, CommunityPermission, CommunityRole,
     CommunityStanding,
@@ -99,13 +99,13 @@ const MAX_CHANGES: i64 = 5000;
 const SNAPSHOT_COMMUNITIES: i64 = 1000;
 const GC_CHUNK: i64 = 1000;
 
-/// The old `RateLimiter::new(60, 60 s)`, per signer, process-wide.
-static LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::new(60, Duration::from_secs(60)));
+/// Federation calls per signer: 60 a minute, one budget for the node.
+static LIMITER: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("social.fed_calls", 60, Duration::from_secs(60)));
 
-/// Content uploads per signer.
-static CONTENT_LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::new(30, Duration::from_secs(600)));
+/// Content uploads per signer, one budget for the node.
+static CONTENT_LIMITER: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("social.fed_content", 30, Duration::from_secs(600)));
 
 fn ec(buf: &mut Vec<u8>, s: &str) {
     buf.extend_from_slice(s.as_bytes());
@@ -514,7 +514,7 @@ async fn preflight<T: TypedMessage + DeserializeOwned>(
             other => err_json(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
         }));
     }
-    if LIMITER.check(signer.as_str()) == RateLimitDecision::Deny {
+    if !LIMITER.allow(&ctx.state.pool, signer.as_str()).await {
         return Err(Box::new(err_json(
             StatusCode::TOO_MANY_REQUESTS,
             "rate limit exceeded",
@@ -630,7 +630,10 @@ struct Entry {
     content_hash: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per recorded entry field"
+)]
 async fn record(
     conn: &mut PgConnection,
     signature_hash: &str,
@@ -696,6 +699,13 @@ fn payload<T: Serialize>(message: &T) -> Value {
     serde_json::to_value(message).unwrap_or(Value::Null)
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -804,19 +814,12 @@ mod tests {
     }
 
     async fn claimed_name(pool: &PgPool, state: &CommunitiesState, w: &PrivateKeySigner) {
-        state.set_chain_index(std::sync::Arc::new(crate::chain_index::ChainIndex::new(
-            crate::http::Outbound::for_tests(),
-            crate::chain_index::IndexSettings::for_tests(),
-        )));
-        state.chain_index.get().unwrap().graph.names.insert(
-            address(w),
-            std::sync::Arc::new(vec![crate::chain_index::graph::OwnedName {
-                name: "Named".to_string(),
-                contract_address: "0x0000000000000000000000000000000000000001".to_string(),
-                token_id: "1".to_string(),
-                price: None,
-            }]),
-        );
+        // One source shared by every federated test (their wallets are
+        // fresh), so a test's second named wallet joins its first.
+        static NAMES: std::sync::LazyLock<std::sync::Arc<super::super::test_names::Held>> =
+            std::sync::LazyLock::new(Default::default);
+        NAMES.grant(&address(w), "Named");
+        state.set_name_authority(NAMES.clone());
         let metadata = json!({ "v": { "avatars": [{ "name": "fed", "hasClaimedName": true, "avatar": { "snapshots": { "face256": "bafkface" } } }] } });
         sqlx::query(
             "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
@@ -1198,6 +1201,106 @@ mod tests {
             !active().await,
             "the future join cannot suppress unbanning either"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Before the place id release, a stored row may be in another case: a
+    /// federated add of it writes no second row and a federated removal in
+    /// any spelling reaches it.
+    #[tokio::test]
+    async fn federated_place_writes_match_rows_stored_in_another_case() {
+        let Some(database) = crate::db::scratch::OwnedDatabase::new(
+            "fed_place_ids",
+            crate::db::scratch::Schema::Full,
+            4,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = database.pool.clone();
+        sqlx::query("ALTER TABLE social.community_places DROP CONSTRAINT community_places_place_id_lowercase")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("catalyst-fed-place-ids-{}", Uuid::new_v4()));
+        let storage =
+            std::sync::Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap());
+        let settings = super::super::Settings {
+            places_ownership_check: false,
+            ..super::super::Settings::for_tests()
+        };
+        let state = std::sync::Arc::new(CommunitiesState::new(
+            pool.clone(),
+            storage,
+            settings,
+            None,
+            &crate::http::Outbound::for_tests(),
+            CommunitiesState::explore_for_tests(&pool),
+        ));
+        let app = super::super::router(state.clone());
+        let owner = PrivateKeySigner::random();
+        let id = CommunityId::new();
+        let hex_id = id.as_uuid().simple().to_string();
+        let base = format!("/v1/communities/{id}");
+        sqlx::query("INSERT INTO social.communities (id, name, description, owner_address, private, unlisted) VALUES ($1, 'Cased', 'd', $2, FALSE, FALSE)")
+            .bind(id)
+            .bind(address(&owner))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.community_members (community_id, member_address, role) VALUES ($1, $2, 'owner')")
+            .bind(id)
+            .bind(address(&owner))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.community_places (place_id, community_id, added_by) VALUES ('Kept.DCL.eth', $1, $2), ('Gone.DCL.eth', $1, $2)")
+            .bind(id)
+            .bind(address(&owner))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, body) = send(
+            &app,
+            &owner,
+            "POST",
+            &format!("{base}/places"),
+            &env(
+                &owner,
+                CommunityPlacesAdd {
+                    community_id: hex_id.clone(),
+                    place_ids: vec!["kept.dcl.eth".into()],
+                },
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = send(
+            &app,
+            &owner,
+            "DELETE",
+            &format!("{base}/places/gone.dcl.eth"),
+            &env(
+                &owner,
+                CommunityPlaceRemove {
+                    community_id: hex_id.clone(),
+                    place_id: "gone.dcl.eth".into(),
+                },
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let places: Vec<String> = sqlx::query_scalar(
+            "SELECT place_id FROM social.community_places WHERE community_id = $1",
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(places, ["Kept.DCL.eth"]);
+        drop((app, state));
+        database.drop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2341,7 +2444,8 @@ mod tests {
                 &member,
                 CommunityPlacesAdd {
                     community_id: hex_id.clone(),
-                    place_ids: vec!["p-1".into(), "p-2".into()],
+                    // stored lowercased, case variants once
+                    place_ids: vec!["P-1".into(), "p-2".into(), "p-1".into()],
                 },
             ),
         )
@@ -2351,12 +2455,12 @@ mod tests {
             &app,
             &owner,
             "DELETE",
-            &format!("{base}/places/p-2"),
+            &format!("{base}/places/P-2"),
             &env(
                 &owner,
                 CommunityPlaceRemove {
                     community_id: hex_id.clone(),
-                    place_id: "p-2".into(),
+                    place_id: "P-2".into(),
                 },
             ),
         )
@@ -3229,7 +3333,19 @@ mod tests {
             .await
             .unwrap();
         }
-        collect(&state).await.unwrap();
+        // An in-flight store writer holds the collector off, and the body stays.
+        let mut writer = pool.begin().await.unwrap();
+        crate::storage::gc::lock_store_shared(&mut writer)
+            .await
+            .unwrap();
+        let report = collect_within(&state, Duration::from_millis(200))
+            .await
+            .unwrap();
+        assert_eq!(report["deferred"], true, "{report}");
+        assert_eq!(report["removed"], 0, "{report}");
+        writer.rollback().await.unwrap();
+        let report = collect(&state).await.unwrap();
+        assert_eq!(report["deferred"], false, "{report}");
         let left: i64 = sqlx::query_scalar(
             "SELECT (SELECT count(*) FROM social.community_contents WHERE content_hash = $1) \
                   + (SELECT count(*) FROM social.community_content_uploads WHERE content_hash = $1)",

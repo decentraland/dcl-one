@@ -110,11 +110,11 @@ pub fn run(canvas: &str, base_domain: Option<&str>, flags: &str) {
             })
             .set(
                 bevy::gltf::GltfPlugin::default()
-                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                    .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
             )
             .add_before::<AssetPlugin>(IpfsIoPlugin {
                 preview: false,
-                assets_root: None,
                 starting_realm: None,
                 content_server_override: None,
                 num_slots: 8,
@@ -144,7 +144,7 @@ pub fn run(canvas: &str, base_domain: Option<&str>, flags: &str) {
         .insert_resource(request)
         .insert_resource(stage);
     app.add_systems(Startup, (point_at_catalyst, setup_stage));
-    app.add_systems(Update, spawn_avatar_on_first_outfit);
+    app.add_systems(Update, (spawn_avatar_on_first_outfit, size_bloom_to_view));
     app.run();
 }
 
@@ -200,29 +200,45 @@ pub fn dress_camera(camera: &mut EntityCommands, flags: &StageFlags) {
     if flags.no_bloom {
         camera.remove::<bevy::core_pipeline::bloom::Bloom>();
     } else {
-        // only what is brighter than white blooms (emissive parts), as in the Unity preview: the
-        // Explorer's thresholdless bloom haloes the whole avatar on a transparent page
-        camera.insert(bevy::core_pipeline::bloom::Bloom {
-            intensity: 0.15,
-            prefilter: bevy::core_pipeline::bloom::BloomPrefilter {
-                threshold: 1.0,
-                threshold_softness: 0.5,
-            },
-            ..bevy::core_pipeline::bloom::Bloom::OLD_SCHOOL
-        });
+        // the Unity preview's bloom: threshold 1, so only what is brighter than white blooms
+        // (emissive parts), intensity 1 and scatter 0.6. That is the Explorer's bloom with
+        // a wider scatter; `size_bloom_to_view` sets how far it reaches
+        camera.insert(platform::scatter_bloom(0.6));
     }
     if flags.no_msaa {
         camera.insert(Msaa::Off);
     }
     // WebGL2 can neither read a depth prepass back in a shader nor make multisampled textures:
-    // no prepasses (so no avatar outline, which edges on them) and FXAA in place of MSAA
+    // no prepasses (so no avatar outline, which edges on them) and FXAA in place of MSAA.
+    // Hardware 2x2 shadow filtering in place of the Gaussian 13-tap: Chrome on Windows compiles
+    // WebGL2 shaders with Direct3D's HLSL compiler, which inlines the 13-tap filter at every call
+    // site, a large part of each lit shader's compile time on a cold start
     if cfg!(feature = "webgl2") {
         camera
             .remove::<(
                 bevy::core_pipeline::prepass::DepthPrepass,
                 bevy::core_pipeline::prepass::NormalPrepass,
             )>()
-            .insert((Msaa::Off, bevy::core_pipeline::fxaa::Fxaa::default()));
+            .insert((
+                Msaa::Off,
+                bevy::core_pipeline::fxaa::Fxaa::default(),
+                bevy::pbr::ShadowFilteringMethod::Hardware2x2,
+            ));
+    }
+}
+
+/// Unity's bloom blurs down from half the view's size, bevy's from a fixed height (512): sized
+/// by the view, the glow reaches as far as the Unity preview's at any canvas or screenshot size.
+fn size_bloom_to_view(mut cameras: Query<(&Camera, &mut bevy::core_pipeline::bloom::Bloom)>) {
+    for (camera, mut bloom) in &mut cameras {
+        let Some(view) = camera.physical_viewport_size() else {
+            continue;
+        };
+        // bevy's mip count needs a first mip of 4 pixels or more
+        let half = (view.y / 2).max(4);
+        if bloom.max_mip_dimension != half {
+            bloom.max_mip_dimension = half;
+        }
     }
 }
 

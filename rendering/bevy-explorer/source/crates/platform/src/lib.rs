@@ -17,10 +17,38 @@ mod wasm;
 pub use wasm::*;
 
 use bevy::{
-    core_pipeline::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
+    core_pipeline::{
+        bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
+        dof::DepthOfField,
+        tonemapping::Tonemapping,
+    },
+    ecs::component::Component,
     render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection},
 };
 use std::ops::Range;
+
+/// A camera's own look, as the explorer sets it: the camera's spawn, the player's settings, the
+/// console and the auto-focus. They edit this, not the camera's `Tonemapping`, `ColorGrading`,
+/// `Bloom` and `DepthOfField`: `visuals::post_processing` writes those from it, with a scene's
+/// settings over it.
+#[derive(Component, Clone)]
+pub struct CameraLook {
+    pub tonemapping: Tonemapping,
+    pub grading: ColorGrading,
+    pub bloom: Option<Bloom>,
+    pub dof: Option<DepthOfField>,
+}
+
+impl Default for CameraLook {
+    fn default() -> Self {
+        Self {
+            tonemapping: Tonemapping::AcesFitted,
+            grading: default_color_grading(),
+            bloom: Some(scatter_bloom(BLOOM_SCATTER)),
+            dof: None,
+        }
+    }
+}
 
 /// The shadows weight `w` of the grading: dark pixels are multiplied by `1 + 4w`, weighted by
 /// `1 - smoothstep(0, 0.3, luma)`. It is a gain on dark pixels, not an additive lift.
@@ -46,24 +74,31 @@ pub fn default_color_grading() -> ColorGrading {
     }
 }
 
-/// The bloom's scatter setting, 0.3, as the lerp factor towards the coarser mip on each
-/// upsample: `lerp(0.05, 0.95, scatter)`.
-pub const BLOOM_SCATTER: f32 = 0.05 + 0.9 * 0.3;
+/// The Explorer's bloom scatter setting, the one the Bloom setting turns on.
+pub const BLOOM_SCATTER: f32 = 0.5;
 
-/// The bloom of the High setting: threshold 1, intensity 1, scatter 0.3.
+/// A scatter setting as the lerp factor towards the coarser mip on each upsample:
+/// `lerp(0.05, 0.95, scatter)`.
+pub fn scatter_lerp(scatter: f32) -> f32 {
+    0.05 + 0.9 * scatter
+}
+
+/// A bloom with threshold 1, intensity 1 and the given scatter setting.
 ///
-/// A scatter bloom upsamples with `lerp(fine, coarse, SCATTER)` folded over the mip chain and
-/// adds the result once, so mip `i` weighs `(1 - s) s^i`. bevy's `Additive` mode adds each mip
-/// with its own blend constant (`compute_blend_factor`): `intensity` for mip 0 and
-/// `intensity + low_frequency_boost` for the rest (the boost curve is a near-step at mip 1 with
-/// curvature 0.99), and the weights multiply down the chain. So intensity is `1 - s` and the
-/// boost brings the other mips to `s`; bevy's intensity 1 would instead sum eight mips at
-/// weights above 1 and wash the frame out. The prefilter knee is `threshold * 0.5`.
-pub fn scatter_bloom() -> Bloom {
-    let intensity = 1.0 - BLOOM_SCATTER;
+/// A scatter bloom upsamples with `lerp(fine, coarse, s)` folded over the mip chain, where `s`
+/// is `scatter_lerp(scatter)`, and adds the result once, so mip `i` weighs `(1 - s) s^i`. bevy's
+/// `Additive` mode adds each mip with its own blend constant (`compute_blend_factor`):
+/// `intensity` for mip 0 and `intensity + low_frequency_boost` for the rest (the boost curve is
+/// a near-step at mip 1 with curvature 0.99), and the weights multiply down the chain. So
+/// intensity is `1 - s` and the boost brings the other mips to `s`; bevy's intensity 1 would
+/// instead sum eight mips at weights above 1 and wash the frame out. The prefilter knee is
+/// `threshold * 0.5`.
+pub fn scatter_bloom(scatter: f32) -> Bloom {
+    let s = scatter_lerp(scatter);
+    let intensity = 1.0 - s;
     Bloom {
         intensity,
-        low_frequency_boost: BLOOM_SCATTER - intensity,
+        low_frequency_boost: s - intensity,
         low_frequency_boost_curvature: 0.99,
         high_pass_frequency: 1.0,
         prefilter: BloomPrefilter {
@@ -72,6 +107,20 @@ pub fn scatter_bloom() -> Bloom {
         },
         composite_mode: BloomCompositeMode::Additive,
         ..Bloom::NATURAL
+    }
+}
+
+/// `bloom` with its whole glow multiplied by `scale`, capped where the composite reaches full
+/// weight (or at `bloom` itself, if it is past that). bevy multiplies the blend factors down the
+/// mip chain, so the scale goes on the composite (mip 0, which the low-frequency boost never
+/// reaches) and the boost keeps every other mip's factor. For an additive bloom.
+pub fn scaled_bloom(bloom: &Bloom, scale: f32) -> Bloom {
+    let cap = bloom.intensity.recip().max(1.0);
+    let intensity = bloom.intensity * scale.min(cap).max(0.0);
+    Bloom {
+        intensity,
+        low_frequency_boost: bloom.intensity + bloom.low_frequency_boost - intensity,
+        ..bloom.clone()
     }
 }
 

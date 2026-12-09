@@ -47,13 +47,19 @@ pub mod partial;
 pub mod permissions;
 pub mod quota;
 pub mod reprocess;
+pub mod rewards;
 pub mod scenes;
 pub mod settings;
 pub mod settings_policy;
 pub mod store;
 pub mod upload_limits;
-pub mod upload_spool;
 pub mod wallet;
+
+/// Where every worlds upload request's spool directory lives: beside the blob
+/// store, so storing a part is a hard link.
+pub fn spool_root(storage: &catalyst_storage::Storage) -> std::path::PathBuf {
+    storage.scratch_dir().join("worlds-uploads")
+}
 
 #[cfg(test)]
 mod tests;
@@ -116,6 +122,8 @@ pub struct Settings {
     pub owner_reconcile_interval: std::time::Duration,
     /// `ACCESS_MAX_WALLETS`, `ACCESS_MAX_COMMUNITIES`: the access allow-list caps.
     pub access_caps: store::AccessCaps,
+    /// `REALM_NAME`: this node's Genesis City realm (default `main`).
+    pub realm_name: String,
 }
 
 impl std::fmt::Debug for Settings {
@@ -144,6 +152,7 @@ impl Settings {
             partial_uploads: PartialUploadLimits::default(),
             owner_reconcile_interval: DEFAULT_OWNER_RECONCILE_INTERVAL,
             access_caps: store::AccessCaps::default(),
+            realm_name: crate::comms::world_identity::GENESIS_CITY_REALM.to_string(),
         })
     }
 
@@ -176,6 +185,11 @@ impl Settings {
         self
     }
 
+    pub fn with_realm_name(mut self, realm_name: String) -> Self {
+        self.realm_name = realm_name;
+        self
+    }
+
     pub fn with_max_file_count(mut self, max_file_count: u32) -> Self {
         self.max_file_count = max_file_count as usize;
         self
@@ -199,6 +213,7 @@ impl Settings {
             partial_uploads: PartialUploadLimits::default(),
             owner_reconcile_interval: DEFAULT_OWNER_RECONCILE_INTERVAL,
             access_caps: store::AccessCaps::default(),
+            realm_name: crate::comms::world_identity::GENESIS_CITY_REALM.to_string(),
         }
     }
 }
@@ -207,8 +222,8 @@ impl Settings {
 /// the moment the row changed (DATABASE.md: "Permission revocation must
 /// also take effect in the running room"). The scene host closes the
 /// sockets and comms evicts the LiveKit participants; the periodic
-/// `scene-host-sweep` remains the safety net for changes made outside these
-/// routes (comms' scene bans, an operator's SQL).
+/// `scene-host-authority` remains mandatory recovery for changes made outside
+/// these routes (Comms scene bans or direct SQL), even with scene maintenance off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Revocation {
     /// One wallet lost its admission to the world (`DELETE
@@ -332,7 +347,7 @@ impl CoreState {
             .max_concurrent_uploads
             .min(u64::from((pool.options().get_max_connections() / 4).max(1)));
         let partial_sessions = Arc::new(tokio::sync::Semaphore::new(
-            partial_session_capacity as usize,
+            crate::shared::casts::to_usize(partial_session_capacity),
         ));
         Self {
             pool,
@@ -436,28 +451,24 @@ impl CoreState {
     /// `community` was deleted, suspended or deactivated: each allow-list
     /// world listing it re-decides every participant.
     pub async fn community_closed(&self, community: uuid::Uuid) {
-        // Persist the entire affected set before advisory wakeups. Preserve an
+        // Persist the entire affected set before advisory wakeups. The queue keeps an
         // earlier edit's cutoff/revision so delayed closures cannot revoke fresh
         // secret admissions or erase newer edit obligations.
-        let names: Vec<String> = match sqlx::query_scalar(
-            "INSERT INTO social.world_access_rechecks AS q(world_name) \
-             SELECT wac.world_name FROM worlds.world_access_communities wac \
-             JOIN worlds.worlds w ON w.name=wac.world_name \
-             WHERE wac.community_id=$1 AND w.access_type='allow-list' \
-             ON CONFLICT(world_name) DO UPDATE SET next_attempt_at=LEAST(q.next_attempt_at,timezone('UTC',now())) \
-             RETURNING world_name",
-        ).bind(community).fetch_all(&self.pool).await {
-            Ok(names) => names,
-            Err(error) => {
-                tracing::warn!(%error, %community, "community closure recheck could not be persisted; attempting advisory policy recheck");
-                for world in self.worlds_listing_community(community).await {
-                    self.revoked(Revocation::AccessRecheck { world }).await;
-                }
-                return;
-            }
-        };
-        for world in names.iter().filter_map(|name| WorldName::parse(name).ok()) {
-            self.revoked(Revocation::AccessSetting { world }).await;
+        let worlds = self.worlds_listing_community(community).await;
+        if worlds.is_empty() {
+            return;
+        }
+        let persisted =
+            crate::comms::gatekeeper::revocation::wake_access_rechecks(&self.pool, &worlds).await;
+        if let Err(error) = &persisted {
+            tracing::warn!(%error, %community, "community closure recheck could not be persisted; attempting advisory policy recheck");
+        }
+        for world in worlds {
+            self.revoked(match persisted {
+                Ok(()) => Revocation::AccessSetting { world },
+                Err(_) => Revocation::AccessRecheck { world },
+            })
+            .await;
         }
     }
 
@@ -483,8 +494,7 @@ impl CoreState {
             .collect()
     }
 
-    /// Queues an access-log row for the batched drain (failures were only
-    /// ever logged).
+    /// Queues a best-effort access-log row for the batched drain.
     pub fn record_access(&self, world: &str, address: &str, action: &'static str, room: &str) {
         let entry = store::AccessLogEntry {
             world_name: world.to_lowercase(),
@@ -493,6 +503,7 @@ impl CoreState {
             room: room.to_string(),
         };
         if self.access_log_tx.send(entry).is_err() {
+            metrics::access_log_rows_dropped("queue_closed", 1);
             tracing::warn!("world access log drain is gone; row dropped");
         }
     }
@@ -509,8 +520,16 @@ impl CoreState {
                 }
             }
         }
-        store::insert_access_log(&self.pool, &batch).await?;
+        self.persist_access_log(&batch).await?;
         Ok(batch.len())
+    }
+
+    async fn persist_access_log(&self, batch: &[store::AccessLogEntry]) -> Result<(), sqlx::Error> {
+        store::insert_access_log(&self.pool, batch)
+            .await
+            .inspect_err(|_| {
+                metrics::access_log_rows_dropped("insert_error", batch.len());
+            })
     }
 
     /// The `worlds-access-log` job: drains the queue into `world_access_log`
@@ -577,15 +596,19 @@ impl CoreState {
         );
         let limits = &self.settings.upload_limits;
         metrics::upload_capacity(limits);
-        let spool_root = upload_spool::spool_root(&self.storage);
+        let spool_root = spool_root(&self.storage);
         // Older than any live upload: left by a process that died mid-request.
         let stale_after = catalyst_storage::gc::orphan_age_floor(
             limits.multipart_upload_timeout_ms,
             limits.deployment_processing_timeout_ms,
         );
         tokio::spawn(async move {
-            upload_spool::sweep_stale(&spool_root, stale_after).await;
+            catalyst_storage::upload_spool::sweep_stale(&spool_root, stale_after).await;
         });
+        self.spawn_access_log(jobs);
+    }
+
+    fn spawn_access_log(self: &Arc<Self>, jobs: &Jobs) {
         let Some(mut rx) = self.access_log_rx.lock().take() else {
             return;
         };
@@ -594,23 +617,20 @@ impl CoreState {
             let mut batch = Vec::with_capacity(ACCESS_LOG_BATCH);
             loop {
                 let received = tokio::select! {
-                    n = rx.recv_many(&mut batch, ACCESS_LOG_BATCH) => n,
-                    _ = ctx.cancel.cancelled() => {
-                        while let Ok(entry) = rx.try_recv() {
-                            batch.push(entry);
-                        }
-                        0
+                    biased;
+                    _ = ctx.cancel.cancelled(), if !rx.is_closed() => {
+                        rx.close();
+                        continue;
                     }
+                    n = rx.recv_many(&mut batch, ACCESS_LOG_BATCH) => n,
                 };
-                if !batch.is_empty()
-                    && let Err(e) = store::insert_access_log(&state.pool, &batch).await
-                {
-                    tracing::warn!(error = %e, rows = batch.len(), "failed to persist world access log rows");
-                }
-                batch.clear();
                 if received == 0 {
                     return Ok(());
                 }
+                if let Err(e) = state.persist_access_log(&batch).await {
+                    tracing::warn!(error = %e, rows = batch.len(), "failed to persist world access log rows");
+                }
+                batch.clear();
             }
         });
     }

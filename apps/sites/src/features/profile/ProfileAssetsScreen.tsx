@@ -1,14 +1,5 @@
 import { useState } from "react";
 
-import { Button } from "@dcl/one-ui";
-import {
-  BackpackUpperBody,
-  GeneralGrid,
-  GeneralMapPin,
-  GeneralName,
-  GeneralSecondaryBarEmotes,
-} from "@dcl/one-ui/foundations/icons";
-
 import {
   CollectiblesItem,
   CollectiblesPanel,
@@ -17,9 +8,17 @@ import {
   useFocusNewRows,
   type CategoryOption,
   type CollectiblesState,
-} from "@dcl/one-ui/apps/sites/profile/collectibles";
-import { AssetCard, NameActions } from "@dcl/one-ui/apps/sites/profile/ProfileAssetCard";
-import { EmptyMessage } from "@dcl/one-ui/apps/sites/profile/EmptyMessage";
+  AssetCard,
+  NameActions,
+  EmptyState,
+  BackpackUpperBody,
+  GeneralGrid,
+  GeneralMapPin,
+  GeneralName,
+  GeneralSecondaryBarEmotes,
+  Button,
+} from "@dcl/one-ui";
+
 
 import { assetPage, SHOP_BASE } from "@/core/lib/shop/redirects";
 import {
@@ -107,12 +106,14 @@ export function ProfileAssetsScreen({ profile, own, tabs, onTab }: ProfileAssets
             kind: "empty",
             label: "No assets yet",
             children: (
-              <EmptyMessage
-                icon={<BackpackUpperBody size={56} />}
+              <EmptyState
+                size="lg"
+                iconWash
+                icon={<BackpackUpperBody size={48} />}
                 title="No assets yet"
                 subtitle="Go to the Shop and start creating your unique look"
-                action={
-                  <Button href={SHOP_HREF} onClick={routerClick(SHOP_HREF)} size="md">
+                actions={
+                  <Button href={SHOP_HREF} onClick={routerClick(SHOP_HREF)} size="lg">
                     Go to the Shop
                   </Button>
                 }

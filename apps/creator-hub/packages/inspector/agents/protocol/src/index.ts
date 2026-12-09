@@ -68,7 +68,8 @@ export interface SpawnArea {
   // Babylon editor. Omitted/0 when there's no camera target.
   facingY?: number;
   // The spawn point's camera target (scene-local), drawn as its own marker nested
-  // under the spawn in the tree. Omitted when the spawn has no camera target.
+  // under the spawn in the tree. Sent only for the selected spawn point (the
+  // Babylon editor shows no other), and omitted when it has no camera target.
   cameraTarget?: BusVec3;
   // The spawn point's index in the scene metadata — so a viewport click on this
   // area's avatar/target markers can select the right spawn point / target.
@@ -88,6 +89,33 @@ export interface BrokenAsset {
   // The broken entity's world position, scene-local (the agent adds the scene
   // offset), matching how SpawnArea centers are sent.
   position: BusVec3;
+}
+
+/**
+ * What the user does in the viewport, for the session recorder — the bus form of the
+ * inspector's `RendererActivity`. Positions are scene-local (the agent subtracts the
+ * scene offset); `entity` 0 = nothing pickable. `meshName` is the raycast hit's glTF
+ * mesh name, when the engine reports one.
+ *  - `pointerTarget`: the scene entity under the pointer changed (deduped by the agent).
+ *  - `sceneClick`: a pointer-down that reached the RUNNING scene (editing off).
+ *  - `playerMove`: the player moved while the scene runs (throttled).
+ */
+export type BusActivity =
+  | { kind: 'pointerTarget'; entity: number; point?: BusVec3; meshName?: string }
+  | { kind: 'sceneClick'; entity: number; point?: BusVec3; meshName?: string }
+  | { kind: 'playerMove'; position: BusVec3 };
+
+/**
+ * An NPC (an entity with AvatarShape). The engine gives a scene's avatars no collider, so the
+ * agent puts an invisible pointer box over each one and reports a click on it as a pick of
+ * `entity`. The pose is the entity's world pose, composed down its whole parent chain, and
+ * scene-local (the agent adds the scene offset).
+ */
+export interface AvatarHitbox {
+  entity: number;
+  position: BusVec3;
+  rotation: BusQuat;
+  scale: BusVec3;
 }
 
 /**
@@ -173,7 +201,11 @@ export type AgentToPage =
   // engine's own hover-hint HUD isn't mounted in the editor. `entity` 0 = pointer
   // over nothing / cleared. Only the id is sent; the host reads the hoverText/key
   // from its own ECS (the agent's separate engine can't read the scene's values).
-  | { kind: 'hover'; entity: number };
+  | { kind: 'hover'; entity: number }
+  // Session-recorder activity, sent only while the host has turned reporting on
+  // (`set-activity-reporting`). Wrapped rather than flattened so its own `kind`
+  // can't collide with the bus message kinds.
+  | { kind: 'activity'; activity: BusActivity };
 
 /** One selected entity's world pose, supplied by the inspector (the agent can't
  * read the inspected scene's Transform from its own engine). */
@@ -255,17 +287,31 @@ export type PageToScene =
   // `spawn-gizmo-commit`. Spawn points are scene metadata, so this is a bare
   // move-handle, not tied to a scene entity.
   | { kind: 'set-spawn-gizmo'; position: BusVec3 | null }
-  // Draw the scene's spawn AREAS (#1374): a translucent box per spawn point,
-  // always visible, so the user sees where the avatar can spawn (incl. ranges and
-  // multiple points). The inspector recomputes + resends the full set whenever the
-  // scene's spawnPoints metadata changes; an empty array clears them.
-  | { kind: 'set-spawn-areas'; areas: SpawnArea[] }
+  // The inspected scene's base parcel (`scene.json` `scene.base`). Every
+  // scene-local position on the bus (entity Transforms, spawn points, camera
+  // targets) is relative to this parcel's south-west corner, as the engine places
+  // the scene. The engine's live scene info lists the parcels but not the base,
+  // so the agent needs this to turn scene-local positions into engine-world ones.
+  // Sent when the agent reports `editor-ready` and whenever the base changes.
+  | { kind: 'set-scene-base'; base: { x: number; y: number } }
+  // Draw the scene's spawn AREAS (#1374): a translucent box per spawn point, so
+  // the user sees where the avatar can spawn (incl. ranges and multiple points).
+  // The inspector recomputes + resends the full set whenever the scene's
+  // spawnPoints metadata, the spawn selection or the run state changes; an empty
+  // array clears them. `shown` is false while the scene is not stopped (it plays,
+  // is paused, or a Play waits on a reload): the agent then draws nothing but
+  // keeps the areas, for the Stop teleport to the default spawn.
+  | { kind: 'set-spawn-areas'; areas: SpawnArea[]; shown: boolean }
   // Draw a placeholder marker for each entity whose GltfContainer asset is
   // missing/invalid (#1465), so a broken asset is visible in the viewport even
   // when deselected. The inspector recomputes + resends the full set whenever a
   // GltfContainer, its transform, or the asset catalog changes; an empty array
   // clears the markers.
   | { kind: 'set-broken-assets'; assets: BrokenAsset[] }
+  // Make the scene's NPCs clickable in the viewport (see AvatarHitbox). The inspector resends
+  // the full set when an AvatarShape, a transform or a Hide toggle changes, and sends an empty
+  // one while the scene runs, so a running scene's NPCs are not picked.
+  | { kind: 'set-avatar-hitboxes'; hitboxes: AvatarHitbox[] }
   // Freeze (`frozen: true`) or run (`false`) the inspected scene. Frozen = the
   // scene stops ticking (no SDK7 systems / timers / onUpdate) so it's a static
   // subject to edit; the editor agent keeps running regardless. Editor default is
@@ -299,8 +345,16 @@ export type PageToScene =
   // scene instead (so a button opens its door, etc.) rather than selecting/moving
   // the entity (#1458). The inspector's "Interact" toolbar toggle sends this; scene
   // pointer events are delivered by the engine regardless, so this only turns the
-  // agent's editing interception off.
-  | { kind: 'set-editing-enabled'; enabled: boolean };
+  // agent's editing interception off. While disabled the agent does not draw the
+  // transform gizmo or the spawn-point handle; `set-selection` and
+  // `set-spawn-gizmo` still update its state, and re-enabling draws the latest.
+  // The selection outline stays. The host re-sends it on every `editor-ready`.
+  | { kind: 'set-editing-enabled'; enabled: boolean }
+  // Turn session-recorder activity reporting on/off. Off by default: reporting
+  // costs a hover raycast every few frames even while editing, so the agent only
+  // runs it while the host has a recorder subscribed. Not persisted — an agent
+  // reboot comes back off, so the host re-sends it on `editor-ready`.
+  | { kind: 'set-activity-reporting'; enabled: boolean };
 
 /** Every message is wrapped so a peer ignores its own posts / the wrong direction. */
 export interface BusEnvelope {

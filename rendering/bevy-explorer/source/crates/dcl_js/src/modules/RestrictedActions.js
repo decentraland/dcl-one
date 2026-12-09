@@ -16,6 +16,8 @@ module.exports.ExplorerUi = makeEnum([
     ['EU_PLACES', 5],
     ['EU_EVENTS', 6],
     ['EU_ITEM_PURCHASE', 7],
+    ['EU_SHOP', 8],
+    ['EU_SHOP_NAMES', 9],
     ['UNRECOGNIZED', -1],
 ]);
 
@@ -50,7 +52,13 @@ module.exports.walkPlayerTo = async function (body) {
 
 module.exports.teleportTo = async function (body) {
     const parcel = body.worldCoordinates;
-    await Deno.core.ops.op_teleport_to(parcel ? Number(parcel.x) : null, parcel ? Number(parcel.y) : null, body.realm ?? null);
+    // spawnPoint: the name (compared in lowercase) of the spawn point of the scene landed in to use
+    await Deno.core.ops.op_teleport_to(
+        parcel ? Number(parcel.x) : null,
+        parcel ? Number(parcel.y) : null,
+        body.realm ?? null,
+        body.spawnPoint ?? null,
+    );
     return {} 
 }
 

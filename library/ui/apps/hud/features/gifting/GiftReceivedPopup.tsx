@@ -1,16 +1,21 @@
-// The gift-received popup: a `transfer_received` notification, clicked in the
-// panel or its toast, opens it. It shows who sent the gift and the item (read from the notification's `tokenUri`) on
-// its rarity tile, with rays behind. GO TO BACKPACK opens the Backpack on the item's tab, Emotes for an emote; CLOSE,
-// or a click outside, only closes it.
+// The gift-received popup: the toast of a `transfer_received` notification (./GiftToast) and its row in the
+// notifications panel open it; a gift that arrives opens nothing on its own. It takes its turn with the reward
+// popups (../notifications/arrivalPopups), and a gift on screen or waiting is not opened twice. It shows who sent
+// the gift and the item (read from the notification's `tokenUri`) on its rarity tile, with rays behind. GO TO
+// BACKPACK opens the Backpack on the item's tab, Emotes for an emote; CLOSE, or a click outside, only closes it.
 
 import { useEffect, useState } from 'react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import { loadGiftItem, type GiftableKind, type GiftItem } from '@explorer-core/features/gifting/giftItem'
 import { knownUserColor, useProfile } from '../session/profileStore'
-import { Button, openPopup } from '../../design'
+import { useOptionalSession } from '../session/SessionContext'
 import { nativeProfileImage } from '@hud-host'
+import { openBackpack } from '../backpack/backpackOpener'
 import { ItemTile, RaysPopup } from '../rewards/RewardPopup'
+import { clearArrivalPopups, queueArrivalPopup } from '../notifications/arrivalPopups'
+import { GIFT_SOUND } from './giftTracking'
 import styles from './GiftReceivedPopup.module.css'
+import { Button } from '@dcl/one-ui'
 
 const GIFT_TYPE = 'transfer_received'
 export const GIFT_ON_ITS_WAY = "It's on its way to your Backpack."
@@ -18,6 +23,8 @@ export const GIFT_ON_ITS_WAY = "It's on its way to your Backpack."
 const UNKNOWN_ITEM_NAME = 'Unknown Item'
 
 export interface GiftNotice {
+  /** The notification's id, by which a gift on screen or waiting is told from a new one. */
+  id?: string
   senderAddress: string
   tokenUri?: string
 }
@@ -28,28 +35,32 @@ export function giftOf(n: AppNotification): GiftNotice | null {
   const m = n.metadata ?? {}
   const sender = typeof m.senderAddress === 'string' ? m.senderAddress : ''
   if (!/^0x[0-9a-fA-F]{40}$/.test(sender)) return null
-  return { senderAddress: sender, ...(typeof m.tokenUri === 'string' && m.tokenUri ? { tokenUri: m.tokenUri } : {}) }
+  return { id: n.id, senderAddress: sender, ...(typeof m.tokenUri === 'string' && m.tokenUri ? { tokenUri: m.tokenUri } : {}) }
 }
 
-let openBackpack: ((tab: 'wearables' | 'emotes') => void) | null = null
-
-/** How GO TO BACKPACK opens the Backpack; the app sets it once. */
-export function setGiftBackpackOpener(fn: ((tab: 'wearables' | 'emotes') => void) | null): void {
-  openBackpack = fn
-}
-
-/** Opens the popup for a gift notification. */
+/** Opens the popup for a gift notification, after the popups already on screen or waiting; a gift among those is
+ *  not opened again. */
 export function openGiftReceived(gift: GiftNotice): void {
-  openPopup((close) => (
-    <GiftReceivedPopup
-      gift={gift}
-      onClose={close}
-      onOpenBackpack={(kind) => {
-        close()
-        openBackpack?.(kind === 'emote' ? 'emotes' : 'wearables')
-      }}
-    />
-  ))
+  queueArrivalPopup({
+    kind: 'gift',
+    key: gift.id,
+    render: (close) => (
+      <GiftReceivedPopup
+        gift={gift}
+        onClose={close}
+        onOpenBackpack={(kind) => {
+          close()
+          openBackpack(kind === 'emote' ? 'emotes' : 'wearables')
+        }}
+      />
+    ),
+    backdropClickCloses: true
+  })
+}
+
+/** Close the gift on screen and drop the ones waiting (logout). */
+export function clearGiftPopups(): void {
+  clearArrivalPopups('gift')
 }
 
 type Load = { state: 'loading' } | { state: 'done'; item: GiftItem | null }
@@ -67,6 +78,8 @@ export function GiftReceivedPopup({
 }): React.JSX.Element {
   const [item, setItem] = useState<Load>({ state: 'loading' })
   const sender = useProfile(gift.senderAddress)
+  const playSound = useOptionalSession()?.playSound
+  useEffect(() => playSound?.(GIFT_SOUND), [playSound])
 
   useEffect(() => {
     let live = true
@@ -101,10 +114,10 @@ export function GiftReceivedPopup({
         {name}
       </p>
       <div className={styles.actions}>
-        <Button variant="secondary" size="lg" onClick={onClose}>
+        <Button appearance="hud" variant="secondary" size="lg" onClick={onClose}>
           CLOSE
         </Button>
-        <Button size="lg" onClick={() => onOpenBackpack(kind)}>
+        <Button appearance="hud" size="lg" onClick={() => onOpenBackpack(kind)}>
           GO TO BACKPACK
         </Button>
       </div>

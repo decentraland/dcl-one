@@ -8,6 +8,13 @@
 //! (523) and the item gallery to its (12). No blob is stored: no captured
 //! answer carries image bytes.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use axum::Router;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -254,6 +261,8 @@ async fn the_camera_reel_host_answers_as_its_captures() {
         .to_string();
     let mut settings = Settings::new(api_url);
     settings.bucket_url = Some(bucket_url);
+    // The captures were recorded from a deployment that capped galleries at 500.
+    settings.max_images_per_user = 500;
     let Some(s) = scratch(settings).await else {
         return;
     };

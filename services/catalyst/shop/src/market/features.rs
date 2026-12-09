@@ -1,5 +1,5 @@
 //! The `dapps` rollout flags this node enforces: decentraland.org's feature-flags file, the one sites and the
-//! Shop's pages read (apps/ui3 discovery/lib/remoteFlags.ts), asked as decentraland.org (the service answers by
+//! Shop's pages read (library/shop/discovery/lib/rolloutFlags.ts), asked as decentraland.org (the service answers by
 //! Referer). The fetched document is held in memory only: `explore_api.feature_flags` also has a `dapps` row,
 //! which Social writes asking as its own service, and the two answers may differ. On top of it go this node's
 //! local overrides (`explore_api.feature_flags_local`, app `dapps`). Before the first answer, and when the service
@@ -22,12 +22,18 @@ use crate::shared::feature_flags;
 /// The application the Shop's flags are read under: a key `shop-x` is `dapps-shop-x` in the file.
 pub const APP: &str = "dapps";
 
-/// The Marketplace inside the Shop (apps/ui3 market/access.tsx): resales, bids, LAND, NAME resale, listing an
+/// The Marketplace inside the Shop (apps/sites/src/features/shop/market/access.tsx): resales, bids, LAND, NAME resale, listing an
 /// owned token, favorites lists. Off, this node refuses them: a resale or a rental is not quoted, an NFT order or
 /// a bid is not accepted, a list is not written, a LAND rental is not listed, and the federation log takes no bid
 /// or order. The refusal holds on every mount of these routes, `/marketplace-api` included: scoping it to the
 /// Shop's paths would leave the same writes open one path over.
 pub const MARKETPLACE_FEATURES: &str = "shop-marketplace-features";
+
+/// Credits and MANA paying one line together (the Shop's Credits + MANA split): a Credits part (`creditsCents`) of one
+/// line of one unit, the rest pulled from the buyer's MANA in the same `useCredits`. Off, this node takes no Credits
+/// part on either credits authorize route, a replayed operation included, and its quotes mark no offer `splittable`.
+/// A whole price, and every credit already issued (its status, settlement, expiry and cancellation), are untouched.
+pub const CREDITS_MANA_SPLIT: &str = "shop-credits-mana-split";
 
 /// The outfit authoring allowlist (`shop::outfits`): the variant payload of `dapps-shop-outfit-creators`, the flag
 /// the Shop's pages read to show the studio.
@@ -78,7 +84,7 @@ impl DappsFlags {
     pub(super) fn new() -> Self {
         let on = cfg!(any(test, feature = "test-support"));
         Self {
-            snapshot: feature_flags::Snapshot::from_document(document(on)),
+            snapshot: feature_flags::Snapshot::from_document(document(on), false),
             fetched: Mutex::new(None),
             overrides: Mutex::new(None),
         }
@@ -86,6 +92,64 @@ impl DappsFlags {
 
     fn enabled(&self, feature: &str) -> bool {
         self.snapshot.enabled(APP, feature)
+    }
+
+    /// An enabled flag's variant object, `Null` when the document carries none;
+    /// `None` while the flag is off, unset, or the document is not held.
+    pub fn variant(&self, feature: &str) -> Option<Value> {
+        let key = format!("{APP}-{feature}");
+        let doc = self.snapshot.document();
+        (doc["flags"][&key].as_bool() == Some(true)).then(|| doc["variants"][&key].clone())
+    }
+
+    /// [`Self::variant`]'s payload value, `Null` when it has none.
+    pub fn variant_value(&self, feature: &str) -> Option<Value> {
+        Some(self.variant(feature)?["payload"]["value"].clone())
+    }
+
+    /// Whether this node takes a Credits part (see [`CREDITS_MANA_SPLIT`]).
+    pub fn credits_mana_split(&self) -> bool {
+        self.enabled(CREDITS_MANA_SPLIT)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl DappsFlags {
+    /// Flags as a node holds them after reading `flags` (`dapps-` keys): for a test of a service that reads them.
+    pub fn for_tests(flags: &[(&str, bool)]) -> Arc<Self> {
+        let held = Self::new();
+        held.snapshot
+            .replace_sourced(json!({ "flags": {}, "variants": {} }), false);
+        for (feature, on) in flags {
+            held.set_for_tests(feature, *on);
+        }
+        Arc::new(held)
+    }
+
+    /// Turns one `dapps` flag (`shop-x`) on or off, keeping the rest of the document.
+    pub fn set_for_tests(&self, feature: &str, on: bool) {
+        let (doc, sourced) = self.snapshot.held();
+        let mut doc = (*doc).clone();
+        doc["flags"][format!("{APP}-{feature}")] = json!(on);
+        self.snapshot.replace_sourced(doc, sourced);
+    }
+
+    pub fn set_variant_for_tests(&self, feature: &str, value: Value) {
+        self.set_variant_object_for_tests(
+            feature,
+            true,
+            json!({ "enabled": true, "payload": { "value": value } }),
+        );
+    }
+
+    /// Sets a flag and its whole variant object, as the service answers them.
+    pub fn set_variant_object_for_tests(&self, feature: &str, on: bool, variant: Value) {
+        let (doc, sourced) = self.snapshot.held();
+        let mut doc = (*doc).clone();
+        let key = format!("{APP}-{feature}");
+        doc["flags"][&key] = json!(on);
+        doc["variants"][&key] = variant;
+        self.snapshot.replace_sourced(doc, sourced);
     }
 }
 
@@ -114,15 +178,21 @@ impl MarketplaceState {
         self.dapps_flags.enabled(MARKETPLACE_FEATURES)
     }
 
+    /// Whether this node takes a Credits part (see [`CREDITS_MANA_SPLIT`]).
+    pub fn credits_mana_split(&self) -> bool {
+        self.dapps_flags.credits_mana_split()
+    }
+
+    /// The flags as this node enforces them, for a service that reads them beside the market (the credits routes).
+    pub fn dapps_flags(&self) -> Arc<DappsFlags> {
+        self.dapps_flags.clone()
+    }
+
     /// A `dapps` variant's payload value while its flag is on (`@dcl/features-component` `getFeatureVariant`);
     /// `None` while the flag is off, unset, or the document is not held (see the module doc).
     pub fn dapps_variant(&self, feature: &str) -> Option<String> {
-        let key = format!("{APP}-{feature}");
-        let doc = self.dapps_flags.snapshot.document();
-        if doc["flags"][&key].as_bool() != Some(true) {
-            return None;
-        }
-        doc["variants"][&key]["payload"]["value"]
+        self.dapps_flags
+            .variant_value(feature)?
             .as_str()
             .map(str::to_string)
     }
@@ -161,13 +231,14 @@ impl MarketplaceState {
                 }
             }
         }
-        let base = self
+        let fetched = self
             .dapps_flags
             .fetched
             .lock()
             .as_ref()
-            .map(|(doc, _)| doc.clone())
-            .unwrap_or_else(|| document(false));
+            .map(|(doc, _)| doc.clone());
+        let sourced = fetched.is_some();
+        let base = fetched.unwrap_or_else(|| document(false));
         let read = feature_flags::local_overrides(&self.pool, APP).await;
         let overrides = match &read {
             Ok(overrides) => {
@@ -176,11 +247,14 @@ impl MarketplaceState {
             }
             Err(_) => self.dapps_flags.overrides.lock().clone(),
         };
-        let doc = match overrides {
-            Some(overrides) => feature_flags::apply_local_overrides(base, &overrides),
-            None => document(false),
+        let (doc, sourced) = match overrides {
+            Some(overrides) => (
+                feature_flags::apply_local_overrides(base, &overrides),
+                sourced,
+            ),
+            None => (document(false), false),
         };
-        self.dapps_flags.snapshot.replace(doc);
+        self.dapps_flags.snapshot.replace_sourced(doc, sourced);
         read.map(drop)
             .context("reading the dapps feature flag overrides")
     }
@@ -190,8 +264,12 @@ impl MarketplaceState {
         let url = format!("{}/{APP}.json", source.url.trim_end_matches('/'));
         // The Shop's outbound guard (as its Stripe, captcha and RPC URLs): no private, internal or single-label host.
         if !crate::http::is_safe_http_url(&url) {
+            let host = reqwest::Url::parse(&url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_default();
             anyhow::bail!(
-                "{url}: refused by the SSRF guard (private, internal or single-label host)"
+                "SHOP_FEATURE_FLAGS_URL host {host}: refused by the SSRF guard (private, internal or single-label host)"
             );
         }
         let target = reqwest::Url::parse(&url).context("SHOP_FEATURE_FLAGS_URL is not a URL")?;
@@ -203,11 +281,13 @@ impl MarketplaceState {
 #[cfg(any(test, feature = "test-support"))]
 impl MarketplaceState {
     pub fn set_marketplace_features(&self, on: bool) {
-        self.dapps_flags.snapshot.replace(document(on));
+        self.dapps_flags
+            .snapshot
+            .replace_sourced(document(on), false);
     }
 
     pub fn set_dapps_document(&self, doc: Value) {
-        self.dapps_flags.snapshot.replace(doc);
+        self.dapps_flags.snapshot.replace_sourced(doc, false);
     }
 }
 
@@ -238,12 +318,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_variant_payload_reads_as_before_and_the_whole_variant_is_exposed() {
+        let flags = DappsFlags::for_tests(&[]);
+        assert_eq!(flags.variant("x"), None);
+        flags.set_variant_object_for_tests(
+            "x",
+            true,
+            json!({ "enabled": false, "payload": { "value": "a" } }),
+        );
+        assert_eq!(
+            flags.variant_value("x"),
+            Some(json!("a")),
+            "the payload reader ignores the variant's own switch, as before"
+        );
+        assert_eq!(flags.variant("x").unwrap()["enabled"], false);
+        flags.set_variant_object_for_tests("x", true, Value::Null);
+        assert_eq!(flags.variant("x"), Some(Value::Null));
+        assert_eq!(flags.variant_value("x"), Some(Value::Null));
+        flags.set_variant_object_for_tests("x", false, json!({ "payload": { "value": "a" } }));
+        assert_eq!(flags.variant_value("x"), None);
+    }
+
+    #[test]
     fn the_marketplace_key_is_the_one_the_pages_read() {
-        // apps/ui3 discovery/lib/remoteFlags.ts: REMOTE_FLAG.marketplaceFeatures, read as `dapps-` + key.
+        // library/shop/discovery/lib/rolloutFlags.ts: REMOTE_FLAG.marketplaceFeatures, read as `dapps-` + key.
         assert_eq!(
             format!("{APP}-{MARKETPLACE_FEATURES}"),
             "dapps-shop-marketplace-features"
         );
+    }
+
+    #[test]
+    fn the_split_key_is_the_one_the_pages_read_and_reads_off_until_it_says_true() {
+        // library/shop discovery/lib/rolloutFlags.ts: REMOTE_FLAG.creditsManaSplit, read as `dapps-` + key.
+        assert_eq!(
+            format!("{APP}-{CREDITS_MANA_SPLIT}"),
+            "dapps-shop-credits-mana-split"
+        );
+        // A node starts with it off, the Marketplace's test default notwithstanding; absent and not `true` read off.
+        assert!(!DappsFlags::new().credits_mana_split());
+        let flags = DappsFlags::for_tests(&[]);
+        assert!(!flags.credits_mana_split());
+        flags.snapshot.replace_sourced(
+            json!({ "flags": { "dapps-shop-credits-mana-split": "true" } }),
+            false,
+        );
+        assert!(!flags.credits_mana_split(), "only `true` turns it on");
+        flags.set_for_tests(CREDITS_MANA_SPLIT, true);
+        assert!(flags.credits_mana_split());
     }
 
     #[test]
@@ -295,6 +417,31 @@ mod tests {
         );
     }
 
+    /// A refused source is named by its host: the rest of its URL may hold a token.
+    #[tokio::test]
+    async fn a_refused_flags_source_names_only_its_host() {
+        let unreachable = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy("postgres://postgres@127.0.0.1:1/postgres")
+            .unwrap();
+        let state = MarketplaceState::new(
+            unreachable,
+            crate::http::Outbound::for_tests(),
+            super::super::Settings::for_tests(),
+        )
+        .with_feature_flags(Source {
+            url: "http://user-example:pw-example@10.0.0.5/path-token?key=query-token".into(),
+            ..Source::default()
+        });
+        let err = state.fetch_feature_flags().await.unwrap_err();
+        for text in [format!("{err:#}"), format!("{err:?}")] {
+            assert!(text.contains("host 10.0.0.5"), "{text}");
+            for secret in ["user-example", "pw-example", "path-token", "query-token"] {
+                assert!(!text.contains(secret), "{secret} in {text}");
+            }
+        }
+    }
+
     /// Before the overrides have been read once, a held answer does not apply: a local `false` could be missing.
     #[tokio::test]
     async fn every_flag_stays_off_until_the_overrides_have_been_read_once() {
@@ -323,8 +470,8 @@ mod tests {
 
     #[test]
     fn a_document_names_the_marketplace_only_when_it_is_on() {
-        let on = feature_flags::Snapshot::from_document(document(true));
-        let off = feature_flags::Snapshot::from_document(document(false));
+        let on = feature_flags::Snapshot::from_document(document(true), false);
+        let off = feature_flags::Snapshot::from_document(document(false), false);
         assert!(on.enabled(APP, MARKETPLACE_FEATURES));
         assert!(!off.enabled(APP, MARKETPLACE_FEATURES));
     }

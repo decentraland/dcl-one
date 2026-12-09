@@ -9,8 +9,8 @@ const {
   MissingBinaryError
 } = require('../lib/resolve-binary')
 
-// Exit code 78 (EX_CONFIG) means "permanently unavailable here" — callers use it to
-// fall back to another server implementation instead of retrying.
+// Exit code 78 (EX_CONFIG) reports a configuration failure. If the caller requested
+// required confinement, any fallback must enforce the same policy.
 const EXIT_UNAVAILABLE = 78
 
 const USAGE = `
@@ -25,10 +25,12 @@ const USAGE = `
                            (the multiplayer-server worker contract).
     --tick-hz <n>          Scene tick rate. Default 30.
     --timeout <secs>       Exit cleanly after N seconds.
+    --scene-host-sandbox <mode> off, on or require. Defaults to off.
     --pulse-realm <key>    Pulse realm to announce verbatim (what sdk-commands mints for a
                            local preview). Standalone only; orchestrated scenes carry their own.
     --pulse-server <h:p>   Pulse server to join, host:port. Default: derived from --base-domain.
     --base-domain <domain> Domain every backend host is composed from. Default decentraland.org.
+    --gateway <url>        Route the first-party HTTP APIs through this one origin.
     --<service> <url>      Per-service url override (--catalyst, --preview-gatekeeper, ...);
                            the engine's --help lists them all.
     --version              Print version and exit.
@@ -55,9 +57,11 @@ function translate(argv) {
     '--tick-hz': true,
     '--timeout': true,
     '--scene-threads': true,
+    '--scene-host-sandbox': true,
     '--pulse-realm': true,
     '--pulse-server': true,
     '--base-domain': true,
+    '--gateway': true,
     '--content-server': true,
     // the per-service url overrides (crates/system_api_types/src/services.rs — the
     // Service::field names, kebab-cased); keep in sync when a service is added
@@ -71,6 +75,7 @@ function translate(argv) {
     '--camera-reel': true,
     '--catalyst': true,
     '--comms-gatekeeper': true,
+    '--credits': true,
     '--ethereum-rpc': true,
     '--events': true,
     '--map-api': true,

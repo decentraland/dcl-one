@@ -27,7 +27,10 @@
 //! - Place and world moderation (`places/{place-disable,place-highlight,
 //!   place-rating,world-highlight,world-rating}`): the decision recorded in
 //!   `explore.place_moderation` and projected onto the row
-//!   (`explore::places::moderation`), which the places mirror re-applies.
+//!   (`explore::places::moderation`), which the places mirror re-applies. A
+//!   highlight's optional `highlighted_image` (a URL, `null` or
+//!   `clear_highlighted_image: true` to clear) follows the admin route's rule
+//!   and lands in the same transaction.
 //! - Event moderation and creation (`events/{moderate,create}`): the old admin
 //!   patch rules, and the old admin create (pending approval, created by
 //!   `admin`), each with its `events_local` audit
@@ -35,6 +38,9 @@
 //!   recorded in `explore.event_moderation` and projected onto the row, which
 //!   the events mirror re-applies; a patch of its name or description answers
 //!   409 naming the upstream, whose fields every pass writes back.
+//! - Events moderators (`events/{moderators-list,moderator-add,
+//!   moderator-remove}`): the `explore.moderators` rows the events admin
+//!   gate reads (`explore::events::moderators`), `added_by` the operator.
 //!
 //! The overrides are local authority an operator owns, so the writes are
 //! behind `OPS_WRITES_ENABLED` (the console's own switch); the listings and
@@ -45,8 +51,6 @@
 //! are module calls too; like the relay's allowlist edits they change no
 //! user-authoritative row, so they are audited and not gated by
 //! `OPS_WRITES_ENABLED`.
-
-#![allow(clippy::result_large_err)]
 
 use axum::Json;
 use axum::extract::State;
@@ -63,6 +67,7 @@ use super::console::{
 };
 use crate::explore::api::{denylist, feature_flags, lists};
 use crate::explore::events::moderation::{self as event_moderation, CreateEvent};
+use crate::explore::events::moderators as event_moderators;
 use crate::explore::places::moderation::{self as place_moderation, Decision, Target};
 use crate::explore::places::reports::{self, ReportPatch, ReportQuery};
 
@@ -454,6 +459,10 @@ fn row_id(body: &Value, key: &str, what: &str) -> Result<String, Response> {
     super::console::segment_field(body, key, what)
 }
 
+/// A place or world decision and, with a highlight, the image the body set
+/// (`Some(Some(url))`) or cleared (`Some(None)`).
+type PlaceDecision = (Decision, Option<Option<String>>);
+
 /// One place or world decision: the overlay and its projection, then the row
 /// as the read routes serve it (the disable keeps the old `{id, disabled}`).
 async fn moderate_place(
@@ -461,7 +470,7 @@ async fn moderate_place(
     session: &AdminSession,
     action: &'static str,
     key: &str,
-    decision: Result<Decision, Response>,
+    decision: Result<PlaceDecision, Response>,
     body: &Value,
 ) -> Response {
     let world = key == "world_id";
@@ -469,7 +478,7 @@ async fn moderate_place(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let decision = match decision {
+    let (decision, image) = match decision {
         Ok(d) => d,
         Err(resp) => return resp,
     };
@@ -482,27 +491,37 @@ async fn moderate_place(
     } else {
         Target::Place(&id)
     };
-    let answer =
-        match place_moderation::apply(&explore.pool, target.clone(), &decision, session.address())
-            .await
-        {
-            Ok(None) => crate::shared::errors::ApiError::not_found(format!(
-                "Not found {} \"{id}\"",
-                if world { "world" } else { "place" }
-            ))
-            .into_response(),
-            Ok(Some(row)) => match &decision {
-                Decision::Disabled { disabled, .. } => {
-                    Json(json!({ "ok": true, "data": { "id": row, "disabled": disabled } }))
-                        .into_response()
-                }
-                _ => match place_moderation::answer(&explore.places, &target, &row).await {
-                    Ok(place) => Json(json!({ "ok": true, "data": place })).into_response(),
-                    Err(e) => e.into_response(),
-                },
+    let ctx = place_moderation::Context {
+        highlighted_image: image.as_ref().map(Option::as_deref),
+        ..Default::default()
+    };
+    let answer = match place_moderation::apply_with(
+        &explore.pool,
+        target.clone(),
+        &decision,
+        session.address(),
+        ctx,
+    )
+    .await
+    .map(|applied| applied.map(|a| a.id))
+    {
+        Ok(None) => crate::shared::errors::ApiError::not_found(format!(
+            "Not found {} \"{id}\"",
+            if world { "world" } else { "place" }
+        ))
+        .into_response(),
+        Ok(Some(row)) => match &decision {
+            Decision::Disabled { disabled, .. } => {
+                Json(json!({ "ok": true, "data": { "id": row, "disabled": disabled } }))
+                    .into_response()
+            }
+            _ => match place_moderation::answer(&explore.places, &target, &row).await {
+                Ok(place) => Json(json!({ "ok": true, "data": place })).into_response(),
+                Err(e) => e.into_response(),
             },
-            Err(e) => e.into_response(),
-        };
+        },
+        Err(e) => e.into_response(),
+    };
     let detail = super::console::body_without(body, &[]).unwrap_or_else(|| json!({}));
     finish(
         state,
@@ -519,15 +538,39 @@ fn rating(body: &Value) -> Result<Decision, Response> {
     Decision::rating(&raw).map_err(IntoResponse::into_response)
 }
 
-fn highlighted(body: &Value) -> Result<Decision, Response> {
-    bool_field(body, "highlighted")
-        .map(Decision::Highlighted)
-        .ok_or_else(|| {
-            crate::shared::errors::ApiError::bad_request(
-                "Invalid highlight body. Expected { highlighted: boolean }.",
-            )
-            .into_response()
-        })
+/// `{ highlighted, highlighted_image?, clear_highlighted_image? }`: the image
+/// under the admin route's rule (`validate::HIGHLIGHTED_IMAGE_FIELD`), `null`
+/// to clear it. The console form leaves a blank field out of the body, so it
+/// clears with `clear_highlighted_image: true` instead, which refuses an
+/// image beside it.
+fn highlighted(body: &Value) -> Result<PlaceDecision, Response> {
+    let refused = || {
+        crate::shared::errors::ApiError::bad_request(
+            "Invalid highlight body. Expected { highlighted: boolean, highlighted_image?: string | null, \
+             clear_highlighted_image?: boolean } with highlighted_image an https:// URL or a root-relative \
+             path of printable ASCII, at most 2048 characters, and no image beside a clear.",
+        )
+        .into_response()
+    };
+    let highlighted = bool_field(body, "highlighted").ok_or_else(refused)?;
+    if !crate::explore::validate::errors(&crate::explore::validate::HIGHLIGHTED_IMAGE_FIELD, body)
+        .is_empty()
+    {
+        return Err(refused());
+    }
+    let clear = match body.get("clear_highlighted_image") {
+        None => false,
+        Some(_) => bool_field(body, "clear_highlighted_image").ok_or_else(refused)?,
+    };
+    let image = body
+        .get("highlighted_image")
+        .map(|v| v.as_str().map(str::to_string));
+    let image = match (clear, image) {
+        (false, image) => image,
+        (true, None | Some(None)) => Some(None),
+        (true, Some(Some(_))) => return Err(refused()),
+    };
+    Ok((Decision::Highlighted(highlighted), image))
 }
 
 /// `POST /admin/api/places/place-disable` `{place_id, disabled?, reason?}`
@@ -537,10 +580,13 @@ pub async fn place_disable(
     State(state): State<SharedState>,
     Json(body): Json<Value>,
 ) -> Response {
-    let decision = Ok(Decision::Disabled {
-        disabled: bool_field(&body, "disabled").unwrap_or(true),
-        reason: str_field(&body, "reason").filter(|r| !r.trim().is_empty()),
-    });
+    let decision = Ok((
+        Decision::Disabled {
+            disabled: bool_field(&body, "disabled").unwrap_or(true),
+            reason: str_field(&body, "reason").filter(|r| !r.trim().is_empty()),
+        },
+        None,
+    ));
     moderate_place(
         &state,
         &session,
@@ -619,7 +665,8 @@ pub async fn places_report_resolve(
     .await
 }
 
-/// `POST /admin/api/places/place-highlight` `{place_id, highlighted}`.
+/// `POST /admin/api/places/place-highlight` `{place_id, highlighted,
+/// highlighted_image?, clear_highlighted_image?}`.
 pub async fn place_highlight(
     session: AdminSession,
     State(state): State<SharedState>,
@@ -643,7 +690,7 @@ pub async fn place_rating(
     State(state): State<SharedState>,
     Json(body): Json<Value>,
 ) -> Response {
-    let decision = rating(&body);
+    let decision = rating(&body).map(|d| (d, None));
     moderate_place(
         &state,
         &session,
@@ -655,8 +702,9 @@ pub async fn place_rating(
     .await
 }
 
-/// `POST /admin/api/places/world-highlight` `{world_id, highlighted}` (the
-/// catalogue id or the world name).
+/// `POST /admin/api/places/world-highlight` `{world_id, highlighted,
+/// highlighted_image?, clear_highlighted_image?}` (the catalogue id or the
+/// world name).
 pub async fn world_highlight(
     session: AdminSession,
     State(state): State<SharedState>,
@@ -680,7 +728,7 @@ pub async fn world_rating(
     State(state): State<SharedState>,
     Json(body): Json<Value>,
 ) -> Response {
-    let decision = rating(&body);
+    let decision = rating(&body).map(|d| (d, None));
     moderate_place(
         &state,
         &session,
@@ -825,6 +873,87 @@ pub async fn event_create(
         call = call.target(id);
     }
     finish(&state, call, answer).await
+}
+
+/// `POST /admin/api/events/moderators-list`: the events moderators (a read:
+/// open with writes off).
+pub async fn event_moderators_list(
+    session: AdminSession,
+    State(state): State<SharedState>,
+) -> Response {
+    let Some(explore) = state.domains.explore.clone() else {
+        return not_configured("explore");
+    };
+    let answer = match event_moderators::list(&explore.pool).await {
+        Ok(rows) => Json(json!({ "ok": true, "data": rows })).into_response(),
+        Err(e) => internal(e),
+    };
+    finish(
+        &state,
+        Call::new(&session, DOMAIN, "events.moderators.list"),
+        answer,
+    )
+    .await
+}
+
+async fn set_event_moderator(
+    state: &SharedState,
+    session: &AdminSession,
+    action: &'static str,
+    body: &Value,
+    present: bool,
+) -> Response {
+    let address = match address_field(body, "address", "address") {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    let explore = match explore_for(state) {
+        Ok(e) => e,
+        Err(resp) => return resp,
+    };
+    let one = std::slice::from_ref(&address);
+    let changed = if present {
+        event_moderators::add(&explore.pool, one, session.address()).await
+    } else {
+        event_moderators::remove(&explore.pool, one).await
+    };
+    let (answer, detail) = match changed {
+        Ok(rows) => {
+            let key = if present { "added" } else { "removed" };
+            let mut answer = json!({ "ok": true, "address": address });
+            answer[key] = json!(!rows.is_empty());
+            let detail = json!({ "address": address, "changed": !rows.is_empty() });
+            (Json(answer).into_response(), detail)
+        }
+        Err(e) => (internal(e), json!({ "address": address })),
+    };
+    finish(
+        state,
+        Call::new(session, DOMAIN, action)
+            .target(address.clone())
+            .detail(detail),
+        answer,
+    )
+    .await
+}
+
+/// `POST /admin/api/events/moderator-add` `{address}`: an events moderator
+/// from the next request on.
+pub async fn event_moderator_add(
+    session: AdminSession,
+    State(state): State<SharedState>,
+    Json(body): Json<Value>,
+) -> Response {
+    set_event_moderator(&state, &session, "events.moderator.add", &body, true).await
+}
+
+/// `POST /admin/api/events/moderator-remove` `{address}`.
+pub async fn event_moderator_remove(
+    session: AdminSession,
+    State(state): State<SharedState>,
+    Json(body): Json<Value>,
+) -> Response {
+    set_event_moderator(&state, &session, "events.moderator.remove", &body, false).await
 }
 
 fn id_field(body: &Value) -> Result<String, Response> {

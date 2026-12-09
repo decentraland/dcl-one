@@ -45,7 +45,7 @@ impl From<PackRow> for PackOut {
 }
 
 pub async fn list_packs(State(state): State<SharedState>) -> Result<Json<Vec<PackOut>>, ApiError> {
-    let rows = state.credits.list_active_packs().await?;
+    let rows = state.credits.list_active_packs_display().await?;
     Ok(Json(rows.into_iter().map(PackOut::from).collect()))
 }
 
@@ -66,14 +66,23 @@ pub struct UnityCreditPack {
     pub order: i32,
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "float-to-int `as` saturates; pack credits are operator-set"
+)]
 fn unity_pack(p: &PackRow) -> Option<UnityCreditPack> {
     if !p.currency.eq_ignore_ascii_case("usd") {
         return None;
     }
     let credits = p.credits.parse::<f64>().ok()?.round() as i64;
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "the Unity wire carries USD as a number; operator-set prices are far below 2^53 cents"
+    )]
+    let usd = p.price_cents as f64 / 100.0;
     Some(UnityCreditPack {
         id: p.sku.clone(),
-        usd: p.price_cents as f64 / 100.0,
+        usd,
         credits,
         recommended: false,
         order: p.sort_order,
@@ -83,7 +92,7 @@ fn unity_pack(p: &PackRow) -> Option<UnityCreditPack> {
 pub async fn unity_list_packs(
     State(state): State<SharedState>,
 ) -> Result<Json<UnityCreditPacksResponse>, ApiError> {
-    let rows = state.credits.list_active_packs().await?;
+    let rows = state.credits.list_active_packs_display().await?;
     Ok(Json(UnityCreditPacksResponse {
         packs: rows.iter().filter_map(unity_pack).collect(),
     }))
@@ -105,6 +114,7 @@ fn intent_idempotency_key(signer: &str, pack: &PackRow, auth_ts: &str) -> String
     format!("landiler-intent-{}", hex::encode(h.finalize()))
 }
 
+/// PaymentIntent and its admitted terms to display before confirmation.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "credits/"))]
 pub struct PackIntentOut {
@@ -112,6 +122,11 @@ pub struct PackIntentOut {
     client_secret: String,
     #[serde(rename = "paymentIntentId")]
     payment_intent_id: String,
+    #[serde(rename = "priceCents")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    price_cents: i64,
+    currency: String,
+    credits: String,
 }
 
 pub async fn create_intent(
@@ -142,25 +157,67 @@ pub async fn create_intent(
 
     let idempotency_key = intent_idempotency_key(signer.as_str(), &pack, auth_ts);
 
-    let pi = stripe
-        .create_payment_intent(
-            pack.price_cents,
-            &pack.currency,
+    let order = pack
+        .order(1)
+        .ok_or_else(|| ApiError::bad_request("the order total is out of range"))?;
+    let provider_params = super::super::stripe::StripeClient::intent_body(
+        pack.price_cents,
+        &pack.currency,
+        signer.as_str(),
+        &pack.sku,
+        &pack.credits,
+    );
+    let profile_first = if state.settings.new_account_card_age_days == 0 {
+        None
+    } else {
+        state.card_profiles.first_profile_at(signer.as_str()).await
+    };
+    let reservation = state
+        .credits
+        .reserve_card(
             signer.as_str(),
-            &pack.sku,
-            &pack.credits,
-            &idempotency_key,
+            &order,
+            super::super::card_admission::CardRequest {
+                key: &idempotency_key,
+                order_id: None,
+                provider_params: Some(&provider_params),
+            },
+            &state.settings,
+            profile_first,
         )
         .await?;
-
+    let provider_params = reservation
+        .provider_params
+        .as_deref()
+        .ok_or_else(|| ApiError::conflict("This payment has no saved request; contact support"))?;
     state
         .credits
-        .insert_pending_purchase(signer.as_str(), &pack, &pi.id)
+        .begin_card_provider_attempt(reservation.id)
+        .await?;
+    let pi = stripe
+        .reserved_intent(provider_params, &idempotency_key)
+        .await;
+    let pi = match pi {
+        Ok(pi) => pi,
+        Err(error) => {
+            state
+                .credits
+                .retire_card_failure(reservation.id, &error)
+                .await?;
+            return Err(error);
+        }
+    };
+    state
+        .credits
+        .attach_card_provider(reservation.id, &pi.id, false)
         .await?;
 
     Ok(Json(PackIntentOut {
         client_secret: pi.client_secret,
         payment_intent_id: pi.id,
+        price_cents: pack.price_cents,
+        currency: pack.currency,
+        credits: pack.credits,
     }))
 }
 
@@ -372,10 +429,14 @@ mod tests {
         let out = PackIntentOut {
             client_secret: "pi_3ABC_secret_XYZ".into(),
             payment_intent_id: "pi_3ABC".into(),
+            price_cents: 500,
+            currency: "usd".into(),
+            credits: "1000".into(),
         };
         assert_eq!(
             serde_json::to_value(&out).unwrap(),
-            json!({ "clientSecret": "pi_3ABC_secret_XYZ", "paymentIntentId": "pi_3ABC" })
+            json!({ "clientSecret": "pi_3ABC_secret_XYZ", "paymentIntentId": "pi_3ABC",
+                "priceCents": 500, "currency": "usd", "credits": "1000" })
         );
     }
 

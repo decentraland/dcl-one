@@ -24,7 +24,13 @@
 
 // Production routes go through `shared::routing` (worlds/clippy.toml); test routers may use axum's.
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
-#![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "test routers may use axum's routing"
+    )
+)]
 
 // The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use catalyst_chain_index as chain_index;
@@ -90,6 +96,9 @@ pub struct Settings {
     /// worlds published here so a stock client does not resolve them against
     /// Decentraland's registry. Mirrored worlds keep it either way.
     pub realm_name_strip_ens: bool,
+    /// `REALM_NAME`: this node's Genesis City realm (default `main`), which a
+    /// realm name signed beside the worlds host never stands for a world in.
+    pub realm_name: String,
     pub map_parcel_view_url: String,
     /// `MAP_ESTATE_VIEW_URL`.
     pub map_estate_view_url: String,
@@ -125,12 +134,16 @@ fn non_empty(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// `REALM_NAME`, trimmed, `main` when unset or blank (as the gatekeeper reads it).
+pub fn node_realm_name(config: &Config) -> String {
+    non_empty(config.node.realm_name.as_deref())
+        .unwrap_or_else(|| crate::comms::world_identity::GENESIS_CITY_REALM.to_string())
+}
+
 /// `NETWORK_ID` as the old worlds service read it, derived from `ETH_NETWORK`.
 pub fn network_id_for(eth_network: &str) -> i64 {
-    match eth_network.trim().to_ascii_lowercase().as_str() {
-        "sepolia" => 11_155_111,
-        _ => 1,
-    }
+    crate::shared::network::ChainPair::from_eth_network(eth_network)
+        .map_or(1, |pair| pair.chain_ids().0)
 }
 
 impl Settings {
@@ -157,6 +170,7 @@ impl Settings {
             network_id: network_id_for(&config.node.eth_network),
             global_scenes_urn: Vec::new(),
             realm_name_strip_ens: true,
+            realm_name: node_realm_name(config),
             map_parcel_view_url: content.map_parcel_view_url,
             map_estate_view_url: "http://127.0.0.1:5162/v1/estatemap.png".to_string(),
             commit_hash: content.commit_hash,
@@ -208,6 +222,7 @@ impl Settings {
             network_id: 1,
             global_scenes_urn: Vec::new(),
             realm_name_strip_ens: true,
+            realm_name: crate::comms::world_identity::GENESIS_CITY_REALM.to_string(),
             map_parcel_view_url: "http://127.0.0.1:5162/v1/minimap.png".to_string(),
             map_estate_view_url: "http://127.0.0.1:5162/v1/estatemap.png".to_string(),
             commit_hash: None,
@@ -235,6 +250,7 @@ pub struct WorldsState {
     pub mirror: Option<MirrorSettings>,
     pub http: crate::http::Outbound,
     /// `/world/{name}/preview-wearables`' resolved entities (120 s).
+    pub index: index::IndexState,
     pub preview_memo: crate::shared::cache::TtlMap<String, Arc<Vec<serde_json::Value>>>,
     /// `READ_THROUGH_ENABLED` with the mirror on: a world held with no scene is mirrored on
     /// first read ([`WorldsState::fill_world`]).
@@ -276,6 +292,7 @@ impl WorldsState {
             presence: Arc::new(comms::presence::Presence::new()),
             mirror,
             http,
+            index: index::IndexState::default(),
             preview_memo: preview_wearables::memo(),
             read_through: OnceLock::new(),
             policy: OnceLock::new(),
@@ -347,6 +364,7 @@ impl WorldsState {
     /// resumes from its persisted cursor after a restart. Nothing is spawned
     /// without a mirror source.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        index::spawn_reload(self, jobs);
         let Some(mirror) = self.mirror.clone().filter(|m| m.scheduled) else {
             tracing::info!(
                 read_through = self.mirror.is_some(),

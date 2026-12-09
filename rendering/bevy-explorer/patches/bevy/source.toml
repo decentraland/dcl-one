@@ -9,6 +9,6 @@ license    = "(MIT OR Apache-2.0) AND Zlib"
 paths      = ["."]
 exclude    = [".gitattributes", ".github", "assets", "examples/wasm/assets"]
 base_tree  = "4f1453a1670d25c35dad4580cbdc46e8233638cc"
-tree       = "33147e407448cd9b2966795e7a48261ee5670123"
-rev        = "4f230b98e8f99a5c87b5571f9fd487f222a4faff"
+tree       = "f567be5a16fa164f2f490a52999e151d16975847"
+rev        = "95e17c19f3ebb40a7185fc0873e03a977b1641b7"
 nix_hash   = "sha256-KZ11CKJEIO/fpAJZSnytxaP/X7GSjvPNT0l1RXyg3zU="

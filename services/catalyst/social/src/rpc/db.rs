@@ -222,6 +222,40 @@ fn expiry_bound(now: NaiveDateTime, expiration_ms: i64) -> NaiveDateTime {
     now - ChronoDuration::milliseconds(expiration_ms)
 }
 
+/// Incoming-call lookups and recovery both bind the lifetime in milliseconds at $2.
+pub(super) const INCOMING_PRIVATE_CALL: &str = "
+    EXTRACT(EPOCH FROM ((statement_timestamp() AT TIME ZONE 'UTC') - c.created_at)) * 1000 < $2::bigint
+    AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id = c.id)
+    AND NOT EXISTS (
+        SELECT 1 FROM social.blocks b
+        WHERE (b.blocker_address = c.caller_address AND b.blocked_address = c.callee_address)
+           OR (b.blocker_address = c.callee_address AND b.blocked_address = c.caller_address)
+    )";
+
+fn private_voice_preflight_sql() -> String {
+    format!(
+        r#"SELECT
+                 EXISTS (
+                   SELECT 1 FROM social.blocks
+                   WHERE (blocker_address = $1 AND blocked_address = $2)
+                      OR (blocker_address = $2 AND blocked_address = $1)
+                 ) AS blocked,
+                 (SELECT private_messages_privacy FROM social.user_settings WHERE address = $1) AS caller_privacy,
+                 (SELECT private_messages_privacy FROM social.user_settings WHERE address = $2) AS callee_privacy,
+                 (SELECT is_active FROM social.friendships WHERE {PAIR_COND} LIMIT 1) AS friends,
+                 EXISTS (
+                   SELECT 1 FROM social.private_voice_chats c
+                   WHERE NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=c.id)
+                     AND (caller_address IN ($1, $2) OR callee_address IN ($1, $2))
+                 ) AS busy,
+                 EXISTS (SELECT 1 FROM social.community_voice_chat_users p WHERE p.address = $1 AND {live}) AS caller_in_community_voice,
+                 EXISTS (SELECT 1 FROM social.community_voice_chat_users p WHERE p.address = $2 AND {live}) AS callee_in_community_voice,
+                 EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.address = $1 AND {live}) AS caller_in_voice,
+                 EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.address = $2 AND {live}) AS callee_in_voice"#,
+        live = crate::comms::gatekeeper::voice::db::VoiceDbConfig::connected_sql("p", "$3", "$4"),
+    )
+}
+
 impl Db {
     pub fn new(pool: PgPool) -> Self {
         Self {
@@ -852,28 +886,7 @@ impl Db {
     ) -> Result<PrivateVoicePreflight, DbError> {
         let caller = caller.to_lowercase();
         let callee = callee.to_lowercase();
-        let sql = format!(
-            r#"SELECT
-                 EXISTS (
-                   SELECT 1 FROM social.blocks
-                   WHERE (blocker_address = $1 AND blocked_address = $2)
-                      OR (blocker_address = $2 AND blocked_address = $1)
-                 ) AS blocked,
-                 (SELECT private_messages_privacy FROM social.user_settings WHERE address = $1) AS caller_privacy,
-                 (SELECT private_messages_privacy FROM social.user_settings WHERE address = $2) AS callee_privacy,
-                 (SELECT is_active FROM social.friendships WHERE {PAIR_COND} LIMIT 1) AS friends,
-                 EXISTS (
-                   SELECT 1 FROM social.private_voice_chats c
-                   WHERE NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=c.id)
-                     AND (caller_address IN ($1, $2) OR callee_address IN ($1, $2))
-                 ) AS busy,
-                 EXISTS (SELECT 1 FROM social.community_voice_chat_users p WHERE p.address = $1 AND {live}) AS caller_in_community_voice,
-                 EXISTS (SELECT 1 FROM social.community_voice_chat_users p WHERE p.address = $2 AND {live}) AS callee_in_community_voice,
-                 EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.address = $1 AND {live}) AS caller_in_voice,
-                 EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.address = $2 AND {live}) AS callee_in_voice"#,
-            live =
-                crate::comms::gatekeeper::voice::db::VoiceDbConfig::connected_sql("p", "$3", "$4"),
-        );
+        let sql = private_voice_preflight_sql();
         let (interrupted, initial) = presence.sql_cutoffs();
         let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&caller)
@@ -944,12 +957,15 @@ impl Db {
     pub async fn incoming_private_voice_chat(
         &self,
         callee: &str,
+        expiration_ms: i64,
     ) -> Result<Option<PrivateVoiceChatRow>, DbError> {
-        let row = sqlx::query(
-            "SELECT id, caller_address, callee_address FROM social.private_voice_chats \
-             WHERE callee_address = $1 AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=private_voice_chats.id) ORDER BY created_at DESC LIMIT 1",
-        )
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT id, caller_address, callee_address FROM social.private_voice_chats c
+             WHERE callee_address = $1 AND {INCOMING_PRIVATE_CALL}
+             ORDER BY created_at DESC, id LIMIT 1",
+        )))
         .bind(callee.to_lowercase())
+        .bind(expiration_ms)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.as_ref().map(voice_row))
@@ -1019,17 +1035,6 @@ impl Db {
         Ok(active.unwrap_or(false))
     }
 
-    pub async fn friend_addresses(&self, address: &str) -> Result<Vec<String>, DbError> {
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT CASE WHEN address_requester = $1 THEN address_requested ELSE address_requester END \
-             FROM social.friendships WHERE is_active = TRUE AND ($1 IN (address_requester, address_requested))",
-        )
-        .bind(address.to_lowercase())
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows)
-    }
-
     /// Keyset pages bound recipient allocation before fan-out; the address pair indexes
     /// select one wallet's active relationships. No schema/index change is needed.
     pub async fn connectivity_friends_page(
@@ -1058,7 +1063,7 @@ impl Db {
         recipient: &str,
     ) -> Result<bool, DbError> {
         let query = format!(
-            "SELECT EXISTS(SELECT 1 FROM social.friendships f WHERE f.is_active AND $1 IN (f.address_requester, f.address_requested) AND $2 = CASE WHEN f.address_requester = $1 THEN f.address_requested ELSE f.address_requester END AND ({BLOCKING_CONDITION}))"
+            "SELECT EXISTS(SELECT 1 FROM social.friendships f WHERE f.is_active AND {PAIR_COND} AND ({BLOCKING_CONDITION}))"
         );
         Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(query))
             .bind(actor.to_lowercase())
@@ -1067,14 +1072,24 @@ impl Db {
             .await?)
     }
 
-    pub async fn connectivity_member_allowed(
+    /// The actor's membership, if the recipient is a member of the active community.
+    pub async fn connectivity_community_membership(
         &self,
         actor: &str,
         recipient: &str,
         community: Uuid,
-    ) -> Result<bool, DbError> {
-        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.communities c JOIN social.community_members a ON a.community_id=c.id AND a.member_address=$1 JOIN social.community_members r ON r.community_id=c.id AND r.member_address=$2 WHERE c.id=$3 AND c.active)")
-            .bind(actor.to_lowercase()).bind(recipient.to_lowercase()).bind(community).fetch_one(&self.pool).await?)
+    ) -> Result<Option<bool>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT a.member_address IS NOT NULL FROM social.communities c \
+             JOIN social.community_members r ON r.community_id=c.id AND r.member_address=$2 \
+             LEFT JOIN social.community_members a ON a.community_id=c.id AND a.member_address=$1 \
+             WHERE c.id=$3 AND c.active",
+        )
+        .bind(actor.to_lowercase())
+        .bind(recipient.to_lowercase())
+        .bind(community)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     /// The membership PK (community_id, member_address) is the stable two-column cursor.
@@ -1307,7 +1322,10 @@ where
 /// `now()`. A concurrent insert on the same unordered pair resolves through
 /// `friendships_unordered_pair_uidx`. Answers the friendship id and the
 /// action's time.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per recorded action column"
+)]
 pub(crate) async fn record_friendship_action<'e, E>(
     executor: E,
     action_id: Uuid,
@@ -1525,5 +1543,40 @@ impl Db {
     pub(crate) async fn expire_social_event_payloads(&self) -> Result<u64, DbError> {
         Ok(sqlx::query("DELETE FROM social.event_payloads WHERE id IN (SELECT id FROM social.event_payloads WHERE expires_at<=timezone('UTC',now()) ORDER BY expires_at,id LIMIT 64 FOR UPDATE SKIP LOCKED)")
             .execute(&self.pool).await?.rows_affected())
+    }
+}
+
+#[cfg(test)]
+mod preflight_plan_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wallet_indexes_support_social_voice_preflight() {
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let sql = format!("EXPLAIN {}", private_voice_preflight_sql());
+        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind("caller")
+            .bind("callee")
+            .bind(now_naive())
+            .bind(now_naive())
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+        for index in [
+            "private_voice_chat_participants_address_idx",
+            "community_voice_chat_users_address_idx",
+        ] {
+            assert!(
+                plan.iter().filter(|line| line.contains(index)).count() >= 2,
+                "expected indexed probes for caller and callee: {plan:?}"
+            );
+        }
     }
 }

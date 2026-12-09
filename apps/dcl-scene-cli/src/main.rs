@@ -57,8 +57,10 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// Parsed once, then destructured: the size of `Start` costs nothing.
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "parsed once, then destructured: the size of `Start` costs nothing"
+)]
 enum Command {
     #[command(
         about = "Scaffold a new scene, smart wearable, portable experience or library project"
@@ -209,7 +211,7 @@ enum Command {
         #[arg(
             short = 'b',
             long,
-            help = "Accepted for compatibility; this CLI opens a browser only for --talk, and this keeps it from doing so"
+            help = "Accepted for compatibility; this CLI opens a browser only for --web, and this keeps it from doing so"
         )]
         no_browser: bool,
         #[arg(long, help = CI_HELP)]
@@ -427,18 +429,6 @@ enum Command {
             help = "Do not attach the authoritative-server isolate a scene.json authoritativeMultiplayer flag would auto-start (--no-server is upstream's spelling)"
         )]
         no_host: bool,
-        #[arg(
-            long,
-            help = "Hands-free: open the web explorer with the Scene assistant listening, and let that explorer's origin reach this preview's /api/project without DCL_SCENE_CLI_ALLOWED_ORIGINS"
-        )]
-        talk: bool,
-        #[arg(
-            long,
-            value_name = "URL",
-            requires = "talk",
-            help = "The web explorer --talk opens; DCL_SCENE_CLI_WEB_EXPLORER otherwise, and the build's site player (<DCL_SCENE_CLI_SITE>/play) when neither is set"
-        )]
-        player: Option<String>,
         #[command(flatten)]
         textures: TextureFlags,
     },
@@ -682,13 +672,6 @@ enum Command {
     Storage {
         #[command(subcommand)]
         command: dcl_scene_cli::storage_cli::StorageCommand,
-    },
-    #[command(
-        about = "Mirror this folder with a project on a node, both ways, by content hash; stops on a path both sides changed"
-    )]
-    Sync {
-        #[command(flatten)]
-        opts: dcl_scene_cli::project_sync::SyncOptions,
     },
     /// Generate main.crdt from a scene's composites into an arbitrary file, so
     /// the native generator's bytes can be diffed against a node data-layer dump.
@@ -998,6 +981,7 @@ fn stopped_on_request(e: &anyhow::Error) -> bool {
 }
 
 /// `--json`: the result, as upstream writes it.
+#[allow(clippy::print_stdout, reason = "the CLI writes to the terminal")]
 fn print_json(value: serde_json::Value) {
     println!(
         "{}",
@@ -1005,6 +989,7 @@ fn print_json(value: serde_json::Value) {
     );
 }
 
+#[allow(clippy::print_stdout, reason = "the CLI writes to the terminal")]
 async fn run(command: Command) -> Result<()> {
     match command {
         Command::Init {
@@ -1194,16 +1179,12 @@ async fn run(command: Command) -> Result<()> {
             tunnel_token,
             tunnel_token_file,
             no_host,
-            talk,
-            player,
             textures,
         } => {
             if tunnel.as_deref().map(str::trim) == Some("help") {
                 println!("{}", dcl_scene_cli::tunnel::tunnel_help());
                 return Ok(());
             }
-            // start has no result document: under --json its stdout is a
-            // stream of events and its text goes to stderr.
             if ux::json() {
                 ux::set_events(true);
             }
@@ -1227,8 +1208,8 @@ async fn run(command: Command) -> Result<()> {
             let launch_web = web && !no_browser && !ci && !no_client;
             for (given, note) in [
                 (
-                    no_browser && !talk && !web && !ci,
-                    "--no-browser has no effect without --talk or --web (dcl-scene-cli opens a browser only for those)",
+                    no_browser && !web && !ci,
+                    "--no-browser has no effect without --web (dcl-scene-cli opens a browser only for it)",
                 ),
                 (
                     no_client && !explorer_alpha && !web,
@@ -1239,7 +1220,7 @@ async fn run(command: Command) -> Result<()> {
                     "--explorer-alpha: not launching the desktop Explorer (--ci or --no-client); the deep link still prints",
                 ),
                 (
-                    web && !launch_web && !talk,
+                    web && !launch_web,
                     "--web: not opening a browser (--no-browser, --ci or --no-client); the web link still prints",
                 ),
                 (
@@ -1295,10 +1276,6 @@ async fn run(command: Command) -> Result<()> {
                 public_url,
                 tunnel_token,
                 no_host,
-                talk: talk.then_some(start::Talk {
-                    player,
-                    open_browser: !no_browser && !ci,
-                }),
                 textures: textures.overrides(),
                 dclenv,
                 realm,
@@ -1459,7 +1436,6 @@ async fn run(command: Command) -> Result<()> {
         }),
         Command::World { command } => run_world(command).await,
         Command::Storage { command } => dcl_scene_cli::storage_cli::run(command).await,
-        Command::Sync { opts } => dcl_scene_cli::project_sync::run(opts).await,
     }
 }
 
@@ -1725,14 +1701,6 @@ mod tests {
         }
     }
 
-    /// (talk, player) of a parsed `start`.
-    fn talk_flags(args: &[&str]) -> (bool, Option<String>) {
-        match parse(args) {
-            Command::Start { talk, player, .. } => (talk, player),
-            _ => panic!("not a start command"),
-        }
-    }
-
     /// Every flag `@dcl/sdk-commands` documents parses here under the same
     /// spelling, so a script written for one CLI runs on the other.
     #[test]
@@ -1897,17 +1865,31 @@ mod tests {
     }
 
     #[test]
-    fn talk_is_off_by_default_and_player_rides_on_it() {
-        assert_eq!(talk_flags(&[]), (false, None));
-        assert_eq!(talk_flags(&["--talk"]), (true, None));
-        assert_eq!(
-            talk_flags(&["--talk", "--player", "https://example.org/play/"]),
-            (true, Some("https://example.org/play/".to_string()))
+    fn sync_is_not_a_command() {
+        use clap::CommandFactory;
+        assert!(
+            Cli::command()
+                .get_subcommands()
+                .all(|command| command.get_name() != "sync")
         );
-        assert_eq!(
-            start_err(&["--player", "https://example.org/play/"]).kind(),
-            ErrorKind::MissingRequiredArgument
-        );
+        let error = Cli::try_parse_from(["dcl-scene-cli", "sync"])
+            .err()
+            .expect("sync must not parse");
+        assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
+    }
+
+    #[test]
+    fn talk_and_player_are_unknown_arguments() {
+        for args in [
+            &["--talk"][..],
+            &["--player", "https://example.org/play/"][..],
+        ] {
+            assert_eq!(
+                start_err(args).kind(),
+                ErrorKind::UnknownArgument,
+                "{args:?}"
+            );
+        }
     }
 
     #[test]

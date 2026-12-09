@@ -137,6 +137,29 @@ export interface AudioStreamComponentDefinitionExtended extends LastWriteWinElem
 }
 
 // @public (undocumented)
+export type AuthoritativePutComponentMessage = CrdtMessageHeader & AuthoritativePutComponentMessageBody;
+
+// Warning: (tsdoc-escape-greater-than) The ">" character should be escaped using a backslash to avoid confusion with an HTML tag
+//
+// @public
+export type AuthoritativePutComponentMessageBody = {
+    type: CrdtMessageType.AUTHORITATIVE_PUT_COMPONENT;
+    entityId: Entity;
+    componentId: number;
+    timestamp: number;
+    data: Uint8Array;
+};
+
+// @public (undocumented)
+export namespace AuthoritativePutComponentOperation {
+    const // (undocumented)
+    MESSAGE_HEADER_LENGTH = 16;
+    // (undocumented)
+    export function read(buf: ByteBuffer): AuthoritativePutComponentMessage | null;
+    export function write(entity: Entity, timestamp: number, componentId: number, data: Uint8Array, buf: ByteBuffer): void;
+}
+
+// @public (undocumented)
 export const enum AvatarAnchorPointType {
     // (undocumented)
     AAPT_HEAD = 4,
@@ -193,25 +216,6 @@ export const enum AvatarAnchorPointType {
 }
 
 // @public (undocumented)
-export interface AvatarAnimationState {
-    duration: number;
-    idle: boolean;
-    loop: boolean;
-    loopCount: number;
-    playbackTime: number;
-    speed: number;
-    src: string;
-}
-
-// @public (undocumented)
-export namespace AvatarAnimationState {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): AvatarAnimationState;
-    // (undocumented)
-    export function encode(message: AvatarAnimationState, writer?: _m0.Writer): _m0.Writer;
-}
-
-// @public (undocumented)
 export const AvatarAttach: LastWriteWinElementSetComponentDefinition<PBAvatarAttach>;
 
 // @public (undocumented)
@@ -258,12 +262,6 @@ export const enum AvatarModifierType {
     AMT_HIDE_AVATARS = 0,
     AMT_HIDE_NAMETAGS = 2
 }
-
-// @public (undocumented)
-export const AvatarMovement: LastWriteWinElementSetComponentDefinition<PBAvatarMovement>;
-
-// @public (undocumented)
-export const AvatarMovementInfo: LastWriteWinElementSetComponentDefinition<PBAvatarMovementInfo>;
 
 // @public (undocumented)
 export interface AvatarMovementSettings {
@@ -337,12 +335,19 @@ export interface BaseComponent<T> {
     dumpCrdtStateToBuffer(buffer: ByteBuffer, filterEntity?: (entity: Entity) => boolean): void;
     entityDeleted(entity: Entity, markAsDirty: boolean): void;
     get(entity: Entity): any;
-    getCrdtUpdates(): Iterable<CrdtMessageBody>;
+    getCrdtState?(entity: Entity): {
+        data: Uint8Array;
+        timestamp: number;
+    } | null;
+    getCrdtUpdates(only?: Set<Entity>): Iterable<CrdtMessageBody>;
     has(entity: Entity): boolean;
     onChange(entity: Entity, cb: (value: T | undefined) => void): void;
     // (undocumented)
     readonly schema: ISchema<T>;
     updateFromCrdt(body: CrdtMessageBody): [null | ConflictResolutionMessage, T | undefined];
+    validateBeforeChange?(entity: Entity, cb: ValidateCallback<T>): void;
+    // (undocumented)
+    validateBeforeChange?(cb: ValidateCallback<T>): void;
 }
 
 // @public (undocumented)
@@ -392,6 +397,11 @@ export namespace BorderRect {
     // (undocumented)
     export function encode(message: BorderRect, writer?: _m0.Writer): _m0.Writer;
 }
+
+// @public
+export type BuiltWith = {
+    authoritativePuts?: boolean;
+};
 
 // Warning: (tsdoc-undefined-tag) The TSDoc tag "@category" is not defined in this configuration
 //
@@ -506,7 +516,9 @@ export interface ByteBuffer {
 }
 
 // @public
-export type Callback = () => void;
+export type Callback = {
+    callback(event?: PBPointerEventsResult): void;
+}['callback'];
 
 // @public (undocumented)
 export const CameraLayer: LastWriteWinElementSetComponentDefinition<PBCameraLayer>;
@@ -852,8 +864,6 @@ export const componentDefinitionByName: {
     "core::AvatarEquippedData": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBAvatarEquippedData>>;
     "core::AvatarLocomotionSettings": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBAvatarLocomotionSettings>>;
     "core::AvatarModifierArea": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBAvatarModifierArea>>;
-    "core::AvatarMovement": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBAvatarMovement>>;
-    "core::AvatarMovementInfo": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBAvatarMovementInfo>>;
     "core::AvatarNametag": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBAvatarNametag>>;
     "core::AvatarShape": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBAvatarShape>>;
     "core::Billboard": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBBillboard>>;
@@ -863,15 +873,11 @@ export const componentDefinitionByName: {
     "core::CameraModeArea": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBCameraModeArea>>;
     "core::EngineInfo": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBEngineInfo>>;
     "core::EnvironmentFog": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBEnvironmentFog>>;
-    "core::ExplorerConfiguration": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBExplorerConfiguration>>;
     "core::ExplorerItemPurchaseResult": GSetComponentGetter<GrowOnlyValueSetComponentDefinition<PBExplorerItemPurchaseResult>>;
     "core::ExplorerUiEventsResult": GSetComponentGetter<GrowOnlyValueSetComponentDefinition<PBExplorerUiEventsResult>>;
-    "core::GlobalLight": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBGlobalLight>>;
     "core::GltfContainer": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBGltfContainer>>;
     "core::GltfContainerLoadingState": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBGltfContainerLoadingState>>;
-    "core::GltfNode": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBGltfNode>>;
     "core::GltfNodeModifiers": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBGltfNodeModifiers>>;
-    "core::GltfNodeState": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBGltfNodeState>>;
     "core::InputModifier": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBInputModifier>>;
     "core::LightSource": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBLightSource>>;
     "core::MainCamera": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBMainCamera>>;
@@ -902,15 +908,12 @@ export const componentDefinitionByName: {
     "core::TweenSequence": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBTweenSequence>>;
     "core::TweenState": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBTweenState>>;
     "core::UiBackground": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiBackground>>;
-    "core::UiCanvas": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiCanvas>>;
     "core::UiCanvasInformation": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiCanvasInformation>>;
     "core::UiDropdown": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiDropdown>>;
     "core::UiDropdownResult": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiDropdownResult>>;
     "core::UiInput": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiInput>>;
     "core::UiInputBinding": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiInputBinding>>;
     "core::UiInputResult": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiInputResult>>;
-    "core::UiLayoutFeedback": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiLayoutFeedback>>;
-    "core::UiScrollResult": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiScrollResult>>;
     "core::UiText": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiText>>;
     "core::UiTransform": LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PBUiTransform>>;
     "core::VideoEvent": GSetComponentGetter<GrowOnlyValueSetComponentDefinition<PBVideoEvent>>;
@@ -1052,10 +1055,10 @@ export type Coords = {
 export const CRDT_MESSAGE_HEADER_LENGTH = 8;
 
 // @public (undocumented)
-export type CrdtMessage = PutComponentMessage | DeleteComponentMessage | AppendValueMessage | DeleteEntityMessage | PutNetworkComponentMessage | DeleteComponentNetworkMessage | DeleteEntityNetworkMessage;
+export type CrdtMessage = PutComponentMessage | AuthoritativePutComponentMessage | DeleteComponentMessage | AppendValueMessage | DeleteEntityMessage | PutNetworkComponentMessage | DeleteComponentNetworkMessage | DeleteEntityNetworkMessage;
 
 // @public (undocumented)
-export type CrdtMessageBody = PutComponentMessageBody | DeleteComponentMessageBody | DeleteEntityMessageBody | AppendValueMessageBody | CrdtNetworkMessageBody;
+export type CrdtMessageBody = PutComponentMessageBody | AuthoritativePutComponentMessageBody | DeleteComponentMessageBody | DeleteEntityMessageBody | AppendValueMessageBody | CrdtNetworkMessageBody;
 
 // @public
 export type CrdtMessageHeader = {
@@ -1076,6 +1079,8 @@ export enum CrdtMessageType {
     // (undocumented)
     APPEND_VALUE = 4,
     // (undocumented)
+    AUTHORITATIVE_PUT_COMPONENT = 8,
+    // (undocumented)
     DELETE_COMPONENT = 2,
     // (undocumented)
     DELETE_COMPONENT_NETWORK = 6,
@@ -1084,7 +1089,7 @@ export enum CrdtMessageType {
     // (undocumented)
     DELETE_ENTITY_NETWORK = 7,
     // (undocumented)
-    MAX_MESSAGE_TYPE = 8,
+    MAX_MESSAGE_TYPE = 9,
     // (undocumented)
     PUT_COMPONENT = 1,
     // (undocumented)
@@ -1329,7 +1334,7 @@ export const enum EmoteState {
 }
 
 // @public @deprecated
-export function Engine(options?: IEngineOptions): IEngine;
+export function Engine(options?: IEngineOptions, builtWith?: BuiltWith): IEngine;
 
 // Warning: (tsdoc-at-sign-in-word) The "@" character looks like part of a TSDoc tag; use a backslash to escape it
 // Warning: (tsdoc-escape-right-brace) The "}" character should be escaped using a backslash to avoid confusion with a TSDoc inline tag
@@ -1365,6 +1370,9 @@ export type EntityComponents = {
     onMouseUp: Callback;
     onMouseEnter: Callback;
     onMouseLeave: Callback;
+    onMouseDrag: Callback;
+    onMouseDragLocked: Callback;
+    onMouseDragEnd: Callback;
 };
 
 // @public (undocumented)
@@ -1432,9 +1440,6 @@ export type ExcludeUndefined<T> = {
 export const executeTask: (task: Task<unknown>) => void;
 
 // @public (undocumented)
-export const ExplorerConfiguration: LastWriteWinElementSetComponentDefinition<PBExplorerConfiguration>;
-
-// @public (undocumented)
 export const ExplorerItemPurchaseResult: GrowOnlyValueSetComponentDefinition<PBExplorerItemPurchaseResult>;
 
 // @public (undocumented)
@@ -1453,7 +1458,9 @@ export const enum ExplorerUi {
     // (undocumented)
     EU_PLACES = 5,
     // (undocumented)
-    EU_SETTINGS = 0
+    EU_SETTINGS = 0,
+    EU_SHOP = 8,
+    EU_SHOP_NAMES = 9
 }
 
 // @public (undocumented)
@@ -1561,9 +1568,6 @@ export type GlobalDirectionRaycastSystemOptions = {
     direction?: PBVector3;
 };
 
-// @public (undocumented)
-export const GlobalLight: LastWriteWinElementSetComponentDefinition<PBGlobalLight>;
-
 // Warning: (ae-missing-release-tag) "GlobalTargetRaycastOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)
 //
 // @public (undocumented)
@@ -1583,23 +1587,7 @@ export const GltfContainer: LastWriteWinElementSetComponentDefinition<PBGltfCont
 export const GltfContainerLoadingState: LastWriteWinElementSetComponentDefinition<PBGltfContainerLoadingState>;
 
 // @public (undocumented)
-export const GltfNode: LastWriteWinElementSetComponentDefinition<PBGltfNode>;
-
-// @public (undocumented)
 export const GltfNodeModifiers: LastWriteWinElementSetComponentDefinition<PBGltfNodeModifiers>;
-
-// @public (undocumented)
-export const GltfNodeState: LastWriteWinElementSetComponentDefinition<PBGltfNodeState>;
-
-// @public (undocumented)
-export const enum GltfNodeStateValue {
-    // (undocumented)
-    GNSV_FAILED = 1,
-    // (undocumented)
-    GNSV_PENDING = 0,
-    // (undocumented)
-    GNSV_READY = 2
-}
 
 // @public (undocumented)
 export interface GrowOnlyValueSetComponentDefinition<T> extends BaseComponent<T> {
@@ -1728,6 +1716,7 @@ export type IInputSystem = {
     isTriggered: (inputAction: InputAction, pointerEventType: PointerEventType, entity?: Entity) => boolean;
     isPressed: (inputAction: InputAction) => boolean;
     getInputCommand: (inputAction: InputAction, pointerEventType: PointerEventType, entity?: Entity) => PBPointerEventsResult | null;
+    getInputCommands: () => Generator<PBPointerEventsResult>;
 };
 
 // @public
@@ -2002,6 +1991,9 @@ export type Listeners = {
     onMouseUp?: Callback;
     onMouseEnter?: Callback;
     onMouseLeave?: Callback;
+    onMouseDrag?: Callback;
+    onMouseDragLocked?: Callback;
+    onMouseDragEnd?: Callback;
 };
 
 // @public (undocumented)
@@ -2306,25 +2298,6 @@ export namespace MoveContinuous {
 }
 
 // @public (undocumented)
-export interface MovementAnimation {
-    idle: boolean;
-    loop: boolean;
-    playbackTime?: number | undefined;
-    sounds: string[];
-    speed: number;
-    src: string;
-    transitionSeconds?: number | undefined;
-}
-
-// @public (undocumented)
-export namespace MovementAnimation {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): MovementAnimation;
-    // (undocumented)
-    export function encode(message: MovementAnimation, writer?: _m0.Writer): _m0.Writer;
-}
-
-// @public (undocumented)
 export interface MoveRotateScale {
     // (undocumented)
     positionEnd: PBVector3 | undefined;
@@ -2381,6 +2354,108 @@ export interface NameType {
     // (undocumented)
     value: string;
 }
+
+// @alpha
+export type NativeCore = {
+    sendTouched?: boolean;
+    component(componentId: number, kind: string, data: Map<number, unknown>, dirty: Set<number>, resend: Set<number>): boolean;
+    updates(componentId: number, only?: Set<number>): CrdtMessageBody[];
+    receive(componentId: number, put: boolean, entity: number, timestamp: number, data: Uint8Array | undefined): [number, number?, Uint8Array?];
+    timestamps(componentId: number): [number, number][];
+    notify(componentId: number): void;
+    flush(deleted: number[], extra: Uint8Array): {
+        received: Promise<Uint8Array>;
+        written: number[];
+    };
+    hold?(resume?: boolean, only?: number): number[];
+    pending?(holding?: boolean): number[];
+    bytes(componentId: number, entity: number): Uint8Array | undefined;
+    differs(componentId: number, entity: number, bytes: Uint8Array): boolean;
+    builtWith?(sdk: BuiltWith): void;
+    force?(componentId: number, entity: number, timestamp: number, data: Uint8Array): void;
+    ui?: NativeUi;
+    input?: NativeInput;
+    tween?: NativeTween;
+    store?: NativeStore;
+    receiving?: NativeReceiving;
+};
+
+// @alpha
+export type NativeInput = {
+    asks(system: number): number;
+    result(entity: number, value: unknown): void;
+    deleted(entity?: number): void;
+    frame(asker: number, previous: number): number;
+    has(asker: number, entity?: number, state?: number, button?: number): boolean;
+    deletions(asker: number): number[] | boolean;
+    deleting(asker: number): boolean;
+};
+
+// @alpha
+export type NativeReceiving = {
+    start(networkEntity: number, syncComponents: number): void;
+    decoder(componentId: number, decode: (bytes: Uint8Array) => unknown): void;
+    mark(count: number): void;
+    used(entity: number): void;
+    removed(entity: number): void;
+    next(alone: boolean): number | Uint8Array | undefined;
+};
+
+// @alpha
+export type NativeStore = {
+    absent: unknown;
+    take(componentId: number, kind: string | undefined, data: Map<number, unknown>, dirty: Set<number>, definition: {
+        iterator: unknown;
+        has: unknown;
+        get: unknown;
+    }, copy: (value: any) => unknown): NativeTable | undefined;
+    query(components: unknown[]): Iterable<[number, ...unknown[]]> | undefined;
+    first?(component: unknown, name: string, value: unknown): number | null | undefined;
+};
+
+// @alpha
+export type NativeTable = {
+    written: boolean;
+    data: Map<number, unknown>;
+    dirty: Set<number>;
+    resend: Set<number>;
+    has(entity: number): boolean;
+    get(entity: number): unknown;
+    getOrNull(entity: number): unknown;
+    getMutableOrNull(entity: number): unknown;
+    iterator(): Iterable<[number, unknown]>;
+    dirtyIterator(): Iterable<number>;
+    unchanged?(): boolean;
+};
+
+// @alpha
+export type NativeTween = {
+    asks(tween: number, tweenState: number, tweenSequence: number): number | undefined;
+    look(asker: number): number[] | boolean;
+    completed(asker: number, entity: number, completed: boolean): void;
+    sequences(asker: number): number[] | boolean;
+};
+
+// @alpha
+export type NativeUi = {
+    start(components: number[], host: NativeUiHost, sdk?: unknown[]): number | undefined;
+    render(renderer: number, root: unknown, screen?: number[]): void;
+    mark(what: number): void;
+    callback(entity: number, name: string, of?: string): ((...args: any[]) => void) | undefined;
+    reported(entity: number, value: string | undefined): void;
+};
+
+// @alpha
+export type NativeUiHost = {
+    call(type: (props: unknown) => unknown, props: unknown, id: number): unknown;
+    addEntity(): number;
+    removeEntity(entity: number): void;
+    listen(entity: number, listener: number, on: boolean): void;
+    results(entity: number, dropdown: boolean): void;
+    provide(provider: unknown, value: unknown): unknown;
+    restore(provider: unknown, value: unknown): void;
+    effects(before: number[], after: number[]): void;
+};
 
 // @alpha
 export const NetworkEntity: INetowrkEntity;
@@ -2782,7 +2857,6 @@ export interface PBAvatarBase {
     name: string;
     // (undocumented)
     skinColor: PBColor3 | undefined;
-    // (undocumented)
     talking?: boolean | undefined;
 }
 
@@ -2819,6 +2893,7 @@ export interface PBAvatarEquippedData {
     // (undocumented)
     emoteUrns: string[];
     forceRender: string[];
+    wearables: PBAvatarEquippedData_EquippedWearable[];
     // (undocumented)
     wearableUrns: string[];
 }
@@ -2829,6 +2904,21 @@ export namespace PBAvatarEquippedData {
     export function decode(input: _m0.Reader | Uint8Array, length?: number): PBAvatarEquippedData;
     // (undocumented)
     export function encode(message: PBAvatarEquippedData, writer?: _m0.Writer): _m0.Writer;
+}
+
+// @public (undocumented)
+export interface PBAvatarEquippedData_EquippedWearable {
+    // (undocumented)
+    urn: string;
+    visible?: boolean | undefined;
+}
+
+// @public (undocumented)
+export namespace PBAvatarEquippedData_EquippedWearable {
+    // (undocumented)
+    export function decode(input: _m0.Reader | Uint8Array, length?: number): PBAvatarEquippedData_EquippedWearable;
+    // (undocumented)
+    export function encode(message: PBAvatarEquippedData_EquippedWearable, writer?: _m0.Writer): _m0.Writer;
 }
 
 // @public (undocumented)
@@ -2868,51 +2958,6 @@ export namespace PBAvatarModifierArea {
     export function decode(input: _m0.Reader | Uint8Array, length?: number): PBAvatarModifierArea;
     // (undocumented)
     export function encode(message: PBAvatarModifierArea, writer?: _m0.Writer): _m0.Writer;
-}
-
-// @public (undocumented)
-export interface PBAvatarMovement {
-    animation?: MovementAnimation | undefined;
-    // (undocumented)
-    groundDirection?: PBVector3 | undefined;
-    orientation: number;
-    tiltPitch?: number | undefined;
-    tiltRoll?: number | undefined;
-    // (undocumented)
-    velocity: PBVector3 | undefined;
-    walkSuccess?: boolean | undefined;
-}
-
-// @public (undocumented)
-export namespace PBAvatarMovement {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): PBAvatarMovement;
-    // (undocumented)
-    export function encode(message: PBAvatarMovement, writer?: _m0.Writer): _m0.Writer;
-}
-
-// @public (undocumented)
-export interface PBAvatarMovementInfo {
-    activeAnimationState?: AvatarAnimationState | undefined;
-    // (undocumented)
-    activeAvatarLocomotionSettings: PBAvatarLocomotionSettings | undefined;
-    // (undocumented)
-    activeInputModifier: PBInputModifier | undefined;
-    actualVelocity: PBVector3 | undefined;
-    externalVelocity: PBVector3 | undefined;
-    previousStepTime: number;
-    requestedVelocity: PBVector3 | undefined;
-    stepTime: number;
-    walkTarget?: PBVector3 | undefined;
-    walkThreshold?: number | undefined;
-}
-
-// @public (undocumented)
-export namespace PBAvatarMovementInfo {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): PBAvatarMovementInfo;
-    // (undocumented)
-    export function encode(message: PBAvatarMovementInfo, writer?: _m0.Writer): _m0.Writer;
 }
 
 // @public (undocumented)
@@ -3107,19 +3152,6 @@ export namespace PBEnvironmentFog {
 }
 
 // @public (undocumented)
-export interface PBExplorerConfiguration {
-    locale?: string | undefined;
-}
-
-// @public (undocumented)
-export namespace PBExplorerConfiguration {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): PBExplorerConfiguration;
-    // (undocumented)
-    export function encode(message: PBExplorerConfiguration, writer?: _m0.Writer): _m0.Writer;
-}
-
-// @public (undocumented)
 export interface PBExplorerItemPurchaseResult {
     requestId: number;
     // (undocumented)
@@ -3230,21 +3262,6 @@ export namespace PBExplorerUiEventsResult_UiOpened {
 }
 
 // @public (undocumented)
-export interface PBGlobalLight {
-    ambientBrightness?: number | undefined;
-    ambientColor?: PBColor3 | undefined;
-    direction?: PBVector3 | undefined;
-}
-
-// @public (undocumented)
-export namespace PBGlobalLight {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): PBGlobalLight;
-    // (undocumented)
-    export function encode(message: PBGlobalLight, writer?: _m0.Writer): _m0.Writer;
-}
-
-// @public (undocumented)
 export interface PBGltfContainer {
     invisibleMeshesCollisionMask?: number | undefined;
     src: string;
@@ -3279,19 +3296,6 @@ export namespace PBGltfContainerLoadingState {
 }
 
 // @public (undocumented)
-export interface PBGltfNode {
-    path: string;
-}
-
-// @public (undocumented)
-export namespace PBGltfNode {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): PBGltfNode;
-    // (undocumented)
-    export function encode(message: PBGltfNode, writer?: _m0.Writer): _m0.Writer;
-}
-
-// @public (undocumented)
 export interface PBGltfNodeModifiers {
     // (undocumented)
     modifiers: PBGltfNodeModifiers_GltfNodeModifier[];
@@ -3318,22 +3322,6 @@ export namespace PBGltfNodeModifiers_GltfNodeModifier {
     export function decode(input: _m0.Reader | Uint8Array, length?: number): PBGltfNodeModifiers_GltfNodeModifier;
     // (undocumented)
     export function encode(message: PBGltfNodeModifiers_GltfNodeModifier, writer?: _m0.Writer): _m0.Writer;
-}
-
-// @public (undocumented)
-export interface PBGltfNodeState {
-    // (undocumented)
-    error?: string | undefined;
-    // (undocumented)
-    state: GltfNodeStateValue;
-}
-
-// @public (undocumented)
-export namespace PBGltfNodeState {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): PBGltfNodeState;
-    // (undocumented)
-    export function encode(message: PBGltfNodeState, writer?: _m0.Writer): _m0.Writer;
 }
 
 // @public (undocumented)
@@ -4499,23 +4487,6 @@ export namespace PBUiBackground {
 }
 
 // @public (undocumented)
-export interface PBUiCanvas {
-    color?: PBColor4 | undefined;
-    // (undocumented)
-    height: number;
-    // (undocumented)
-    width: number;
-}
-
-// @public (undocumented)
-export namespace PBUiCanvas {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): PBUiCanvas;
-    // (undocumented)
-    export function encode(message: PBUiCanvas, writer?: _m0.Writer): _m0.Writer;
-}
-
-// @public (undocumented)
 export interface PBUiCanvasInformation {
     devicePixelRatio: number;
     height: number;
@@ -4624,37 +4595,6 @@ export namespace PBUiInputResult {
     export function decode(input: _m0.Reader | Uint8Array, length?: number): PBUiInputResult;
     // (undocumented)
     export function encode(message: PBUiInputResult, writer?: _m0.Writer): _m0.Writer;
-}
-
-// @public (undocumented)
-export interface PBUiLayoutFeedback {
-    drawOrder: number;
-    // (undocumented)
-    rect: UiLayoutRect | undefined;
-    visible: boolean;
-    visibleRect?: UiLayoutRect | undefined;
-}
-
-// @public (undocumented)
-export namespace PBUiLayoutFeedback {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): PBUiLayoutFeedback;
-    // (undocumented)
-    export function encode(message: PBUiLayoutFeedback, writer?: _m0.Writer): _m0.Writer;
-}
-
-// @public (undocumented)
-export interface PBUiScrollResult {
-    // (undocumented)
-    value: PBVector2 | undefined;
-}
-
-// @public (undocumented)
-export namespace PBUiScrollResult {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): PBUiScrollResult;
-    // (undocumented)
-    export function encode(message: PBUiScrollResult, writer?: _m0.Writer): _m0.Writer;
 }
 
 // @public (undocumented)
@@ -4995,6 +4935,18 @@ export interface PointerEventsSystem {
     }, cb: EventSystemCallback): void;
     // @deprecated (undocumented)
     onPointerDown(entity: Entity, cb: EventSystemCallback, opts?: Partial<EventSystemOptions>): void;
+    onPointerDrag(pointerData: {
+        entity: Entity;
+        opts?: Partial<EventSystemOptions>;
+    }, cb: EventSystemCallback): void;
+    onPointerDragEnd(pointerData: {
+        entity: Entity;
+        opts?: Partial<EventSystemOptions>;
+    }, cb: EventSystemCallback): void;
+    onPointerDragLocked(pointerData: {
+        entity: Entity;
+        opts?: Partial<EventSystemOptions>;
+    }, cb: EventSystemCallback): void;
     onPointerHoverEnter(pointerData: {
         entity: Entity;
         opts?: Partial<EventSystemOptions>;
@@ -5026,6 +4978,9 @@ export interface PointerEventsSystem {
         opts?: Partial<EventSystemOptions>;
     }, cb: EventSystemCallback): void;
     removeOnPointerDown(entity: Entity): void;
+    removeOnPointerDrag(entity: Entity): void;
+    removeOnPointerDragEnd(entity: Entity): void;
+    removeOnPointerDragLocked(entity: Entity): void;
     removeOnPointerHoverEnter(entity: Entity): void;
     removeOnPointerHoverLeave(entity: Entity): void;
     removeOnPointerUp(entity: Entity): void;
@@ -5967,6 +5922,7 @@ export interface TouchScreenControlsComponentDefinitionExtended extends LastWrit
     setMainAction(action: InputAction): void;
     showAll(): void;
     showCrosshair(): void;
+    showDefault(): void;
     showJoystick(): void;
 }
 
@@ -6023,6 +5979,8 @@ export type Transport = {
     onmessage?(message: Uint8Array): void;
     filter(message: Omit<TransportMessage, 'messageBuffer'>): boolean;
     type?: string;
+    allowReservedEntities?: boolean;
+    core?: NativeCore;
 };
 
 // @public (undocumented)
@@ -6170,6 +6128,7 @@ export interface UiBackgroundProps {
     textureMode?: TextureMode;
     textureSlices?: BorderRect | undefined;
     uvs?: number[];
+    videoTexture?: UiVideoTexture;
 }
 
 // @public
@@ -6177,9 +6136,6 @@ export interface UiButtonProps extends UiLabelProps, EntityPropTypes {
     disabled?: boolean;
     variant?: 'primary' | 'secondary';
 }
-
-// @public (undocumented)
-export const UiCanvas: LastWriteWinElementSetComponentDefinition<PBUiCanvas>;
 
 // @public (undocumented)
 export const UiCanvasInformation: LastWriteWinElementSetComponentDefinition<PBUiCanvasInformation>;
@@ -6268,29 +6224,6 @@ export interface UiLabelProps {
     value: string;
 }
 
-// @public (undocumented)
-export const UiLayoutFeedback: LastWriteWinElementSetComponentDefinition<PBUiLayoutFeedback>;
-
-// @public (undocumented)
-export interface UiLayoutRect {
-    // (undocumented)
-    height: number;
-    // (undocumented)
-    width: number;
-    // (undocumented)
-    x: number;
-    // (undocumented)
-    y: number;
-}
-
-// @public (undocumented)
-export namespace UiLayoutRect {
-    // (undocumented)
-    export function decode(input: _m0.Reader | Uint8Array, length?: number): UiLayoutRect;
-    // (undocumented)
-    export function encode(message: UiLayoutRect, writer?: _m0.Writer): _m0.Writer;
-}
-
 // @public
 export type uint32 = number;
 
@@ -6309,9 +6242,6 @@ export type UiScreenInset = 'device' | 'interactable' | 'none';
 export type UiScreenInsetAreaProps = Omit<EntityPropTypes, 'uiTransform'> & {
     uiTransform?: Omit<NonNullable<EntityPropTypes['uiTransform']>, 'positionType' | 'position'>;
 };
-
-// @public (undocumented)
-export const UiScrollResult: LastWriteWinElementSetComponentDefinition<PBUiScrollResult>;
 
 // @public (undocumented)
 export const UiText: LastWriteWinElementSetComponentDefinition<PBUiText>;
@@ -6364,8 +6294,27 @@ export interface UiTransformProps {
     zIndex?: number;
 }
 
+// @public
+export interface UiVideoTexture {
+    // (undocumented)
+    filterMode?: TextureFilterType;
+    // (undocumented)
+    videoPlayerEntity: Entity;
+    // (undocumented)
+    wrapMode?: TextureWrapType;
+}
+
 // @public (undocumented)
 export type Unpacked<T> = T extends (infer U)[] ? U : T;
+
+// @public (undocumented)
+export type ValidateCallback<T> = (value: {
+    entity: Entity;
+    currentValue: T | undefined;
+    newValue: T | undefined;
+    senderAddress: string;
+    createdBy: string;
+}) => boolean;
 
 // @public (undocumented)
 export type ValueSetOptions<T> = {

@@ -3,14 +3,16 @@
 // actions; blocked shows an empty placeholder. Data + actions come from the bridge
 // relay of the scene social state (BevyApi.social.*), guest-disabled.
 
+import { Button, FriendEntry, GeneralChat, MaskIcon, Spinner, Tooltip } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Avatar, BlockedUser, Button, ControlButton, Envelope, Kebab, MaskIcon, Spinner, Tabs, Tooltip, VerifiedBadge, hasOpenPopup, type TabItem } from '../../design'
+import { Avatar, BlockedUser, ControlButton, Kebab, Tabs, VerifiedBadge, hasOpenPopup, type TabItem } from '../../design'
 import { shortAddr, splitName, userColor } from '@explorer-core/lib/identity'
 import type { BlockedUser as Blocked, Friend, FriendRequest } from '@explorer-core/engine/protocol'
 import type { FriendLocation } from '@explorer-core/features/friends/friendLocation'
 import type { FriendsState } from '../session/useEngineSession'
 import type { MenuContext } from '../chat/ProfileCardPresentation'
 import { openProfileCard } from '../profileCard/ProfileCard'
+import { track } from '@explorer-core/lib/analytics'
 import { openPassport } from '../profile/Passport'
 import { confirmUnblock } from './friendDialogs'
 import { openFriendRequest } from './FriendRequestPopup'
@@ -22,6 +24,9 @@ import closeIcon from '../../assets/chat/close-thin.png'
 import jumpInIcon from '../../assets/friends/jump-in.png'
 import styles from './FriendsPanel.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
+
+/** The bar's Friends button (Sidebar marks it), whose own press toggles the panel. */
+const FRIENDS_BUTTON = '[data-rail-friends]'
 
 type Tab = 'friends' | 'requests' | 'blocked'
 /** Open the user menu for `address` above the element that was clicked. */
@@ -42,15 +47,14 @@ function colorOf(user: Identity & { name: string }): string {
   return userColor(user.address, user.name, user.claimed, user.nameColor)
 }
 
-function NameLabel({ name, user, message }: { name: string; user: Identity; message?: boolean }): React.JSX.Element {
+function NameLabel({ name, user }: { name: string; user: Identity }): React.JSX.Element {
   const { base, tag } = splitName(label(name, user.address))
   const claimed = user.claimed ?? looksClaimed(name)
   return (
     <span className={styles.name} style={{ color: colorOf({ ...user, name }) }}>
-      {base}
+      <span className={styles.nameText}>{base}</span>
       {!claimed && tag && <span className={styles.tag}>{tag}</span>}
       {claimed && <VerifiedBadge size={14} />}
-      {message && <Envelope className={styles.envelope} />}
     </span>
   )
 }
@@ -58,11 +62,12 @@ function NameLabel({ name, user, message }: { name: string; user: Identity; mess
 /** The row's ⋮ button: opens the user menu anchored under it. */
 function RowMenu({ address, onOpen }: { address: string; onOpen: MenuAt }): React.JSX.Element {
   return (
-    <Tooltip label="Menu" side="top" variant="rail">
+    <Tooltip appearance="hud" label="Menu" side="top" variant="rail">
       <button
         type="button"
         className={styles.menuBtn}
         aria-label="More options"
+        data-ui-sound="menu"
         onClick={(e) => {
           e.stopPropagation()
           onOpen(address, e.currentTarget)
@@ -118,51 +123,6 @@ function useRowIdentity(user: { address: string; name: string; picture?: string 
   return { name: known?.name ?? user.name, picture: known?.picture ?? user.picture }
 }
 
-/** A clickable list row: the row opens its target, the avatar and ⋮ open the user menu, and the
- *  row keeps its hover look while that menu is open. */
-function Row({
-  address,
-  avatar,
-  menuOpen,
-  onOpen,
-  onMenu,
-  children
-}: {
-  address: string
-  avatar: React.ReactNode
-  menuOpen: boolean
-  onOpen: () => void
-  onMenu: MenuAt
-  children: React.ReactNode
-}): React.JSX.Element {
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      className={`${styles.row} ${styles.rowBtn} ${menuOpen ? styles.rowMenuOpen : ''}`.trim()}
-      onClick={onOpen}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
-        e.preventDefault()
-        onOpen()
-      }}
-    >
-      <button
-        type="button"
-        className={styles.avatarBtn}
-        aria-label="Open menu"
-        onClick={(e) => {
-          e.stopPropagation()
-          onMenu(address, e.currentTarget)
-        }}
-      >
-        {avatar}
-      </button>
-      {children}
-    </div>
-  )
-}
-
 interface RowProps {
   menuOpen: boolean
   onMenu: MenuAt
@@ -178,51 +138,48 @@ function FriendRow({
   onJump
 }: { friend: Friend; onMessage: (address: string) => void; onJump?: (address: string) => void } & Omit<RowProps, 'pending'>): React.JSX.Element {
   const { name, picture } = useRowIdentity(friend)
+  const actionLabel = label(name, friend.address)
   return (
-    <Row
-      address={friend.address}
+    <FriendEntry
+      appearance="hud"
+      className={styles.entry}
       menuOpen={menuOpen}
-      onMenu={(a, el) => onMenu(a, el, 'friend')}
-      onOpen={() => openPassport(friend.address)}
-      avatar={<Avatar src={picture} name={label(name, friend.address)} color={colorOf(friend)} size={40} status={friend.status} dotPosition="top" />}
-    >
-      <div className={styles.info}>
-        <NameLabel name={name} user={friend} />
-        <span className={styles.status}>{STATUS_LABEL[friend.status]}</span>
-      </div>
-      <div className={styles.hoverActions}>
-        {/* unity-explorer's row offers it to a friend who is not offline */}
-        {onJump != null && friend.status !== 'offline' && (
-          <Tooltip label="Jump to Location" side="top" variant="rail">
+      onAvatarMenu={(event) => onMenu(friend.address, event.currentTarget, 'friend')}
+      onOpen={() => {
+        if (friend.status !== 'offline') track('online_friend_clicked')
+        openPassport(friend.address)
+      }}
+      avatar={<Avatar src={picture} name={actionLabel} color={colorOf(friend)} size={40} status={friend.status} dotPosition="top" />}
+      name={<NameLabel name={name} user={friend} />}
+      description={STATUS_LABEL[friend.status]}
+      actions={
+        <div className={styles.hoverActions}>
+          <Tooltip appearance="hud" label="Chat" side="top" variant="rail">
             <button
               type="button"
               className={styles.menuBtn}
-              aria-label={`Jump to ${label(name, friend.address)}'s location`}
-              onClick={(e) => {
-                e.stopPropagation()
-                onJump(friend.address)
-              }}
+              aria-label={`Chat with ${actionLabel}`}
+              onClick={() => onMessage(friend.address)}
             >
-              <img src={jumpInIcon} alt="" width={20} height={20} />
+              <GeneralChat size={18} />
             </button>
           </Tooltip>
-        )}
-        <Tooltip label="Chat" side="top" variant="rail">
-          <button
-            type="button"
-            className={styles.menuBtn}
-            aria-label={`Chat with ${label(name, friend.address)}`}
-            onClick={(e) => {
-              e.stopPropagation()
-              onMessage(friend.address)
-            }}
-          >
-            <Envelope size={18} />
-          </button>
-        </Tooltip>
-        <RowMenu address={friend.address} onOpen={(a, el) => onMenu(a, el, 'friend')} />
-      </div>
-    </Row>
+          {onJump != null && friend.status !== 'offline' && (
+            <Tooltip appearance="hud" label="Jump to Location" side="top" variant="rail">
+              <button
+                type="button"
+                className={styles.menuBtn}
+                aria-label={`Jump to ${actionLabel}'s location`}
+                onClick={() => onJump(friend.address)}
+              >
+                <img src={jumpInIcon} alt="" width={20} height={20} />
+              </button>
+            </Tooltip>
+          )}
+          <RowMenu address={friend.address} onOpen={(a, el) => onMenu(a, el, 'friend')} />
+        </div>
+      }
+    />
   )
 }
 
@@ -251,40 +208,38 @@ function RequestRow({
   onCancel?: () => void
 } & RowProps): React.JSX.Element {
   const { name, picture } = useRowIdentity(req)
-  const stop = (fn?: () => void) => (e: React.MouseEvent): void => {
-    e.stopPropagation()
-    fn?.()
-  }
+  const date = reqDate(req.createdAt)
   return (
-    <Row
-      address={req.address}
+    <FriendEntry
+      appearance="hud"
+      className={styles.entry}
       menuOpen={menuOpen}
-      onMenu={(a, el) => onMenu(a, el, 'request')}
+      onAvatarMenu={(event) => onMenu(req.address, event.currentTarget, 'request')}
       onOpen={() => openFriendRequest(mode, { address: req.address, name, picture, message: req.message, createdAt: req.createdAt })}
       avatar={<Avatar src={picture} name={label(name, req.address)} color={colorOf(req)} size={40} />}
-    >
-      <div className={styles.info}>
-        <NameLabel name={name} user={req} message={mode === 'received' && Boolean(req.message)} />
-      </div>
-      <span className={styles.date}>{reqDate(req.createdAt)}</span>
-      <div className={styles.actions}>
-        {mode === 'received' ? (
-          <>
-            <Button variant="secondary" size="row" disabled={isPending(pending, 'reject', req.address)} onClick={stop(onReject)}>
-              Delete
+      name={<NameLabel name={name} user={req} />}
+      description={req.message?.trim()}
+      aside={date ? <span className={styles.date}>{date}</span> : undefined}
+      actions={
+        <div className={styles.actions}>
+          {mode === 'received' ? (
+            <>
+              <Button appearance="hud" variant="secondary" size="row" disabled={isPending(pending, 'reject', req.address)} onClick={onReject}>
+                Delete
+              </Button>
+              <Button appearance="hud" variant="primary" size="row" disabled={isPending(pending, 'accept', req.address)} onClick={onAccept}>
+                Accept
+              </Button>
+            </>
+          ) : (
+            <Button appearance="hud" variant="secondary" size="row" disabled={isPending(pending, 'cancel', req.address)} onClick={onCancel}>
+              Cancel
             </Button>
-            <Button variant="primary" size="row" disabled={isPending(pending, 'accept', req.address)} onClick={stop(onAccept)}>
-              Accept
-            </Button>
-          </>
-        ) : (
-          <Button variant="secondary" size="row" disabled={isPending(pending, 'cancel', req.address)} onClick={stop(onCancel)}>
-            Cancel
-          </Button>
-        )}
-        <RowMenu address={req.address} onOpen={(a, el) => onMenu(a, el, 'request')} />
-      </div>
-    </Row>
+          )}
+          <RowMenu address={req.address} onOpen={(a, el) => onMenu(a, el, 'request')} />
+        </div>
+      }
+    />
   )
 }
 
@@ -298,32 +253,29 @@ const newestFirst = (a: FriendRequest, b: FriendRequest): number => (b.createdAt
 function BlockedRow({ user, menuOpen, onMenu, pending, onUnblock }: { user: Blocked; onUnblock: (name: string) => void } & RowProps): React.JSX.Element {
   const { name, picture } = useRowIdentity(user)
   return (
-    <Row
-      address={user.address}
+    <FriendEntry
+      appearance="hud"
+      className={styles.entry}
       menuOpen={menuOpen}
-      onMenu={(a, el) => onMenu(a, el, 'blocked')}
+      onAvatarMenu={(event) => onMenu(user.address, event.currentTarget, 'blocked')}
       onOpen={() => openPassport(user.address)}
       avatar={<Avatar src={picture} name={label(name, user.address)} color={colorOf(user)} size={40} />}
-    >
-      <div className={styles.info}>
-        <NameLabel name={name} user={user} />
-      </div>
-      <div className={`${styles.actions} ${styles.blockedActions}`}>
-        <Button
-          variant="secondary"
-          size="row"
-          className={styles.unblock}
-          disabled={isPending(pending, 'unblock', user.address)}
-          onClick={(e) => {
-            e.stopPropagation()
-            onUnblock(splitName(label(name, user.address)).base)
-          }}
-        >
-          Unblock
-        </Button>
-        <RowMenu address={user.address} onOpen={(a, el) => onMenu(a, el, 'blocked')} />
-      </div>
-    </Row>
+      name={<NameLabel name={name} user={user} />}
+      actions={
+        <div className={`${styles.actions} ${styles.blockedActions}`}>
+          <Button appearance="hud"
+            variant="secondary"
+            size="row"
+            className={styles.unblock}
+            disabled={isPending(pending, 'unblock', user.address)}
+            onClick={() => onUnblock(splitName(label(name, user.address)).base)}
+          >
+            Unblock
+          </Button>
+          <RowMenu address={user.address} onOpen={(a, el) => onMenu(a, el, 'blocked')} />
+        </div>
+      }
+    />
   )
 }
 
@@ -368,19 +320,21 @@ export function FriendsPanel({
         })
       }
 
-  // Clicking anywhere outside (except the rail's own toggle and popups opened from here) closes it.
-  const toggle = friends.toggle
+  // A press anywhere outside it (and outside popups opened from here) closes it, the bar's other
+  // buttons included, so it leaves the place beside the bar to the panel they open. Its own button
+  // is the exception: that button toggles it.
+  const close = friends.close
   useEffect(() => {
     if (!friends.open) return
     const onDown = (e: PointerEvent): void => {
       const t = e.target as Node | null
       if (t == null || rootRef.current?.contains(t) || hasOpenPopup()) return
-      if (t instanceof Element && t.closest('nav[aria-label="Main navigation"]')) return
-      toggle()
+      if (t instanceof Element && t.closest(FRIENDS_BUTTON)) return
+      close()
     }
     document.addEventListener('pointerdown', onDown, true)
     return () => document.removeEventListener('pointerdown', onDown, true)
-  }, [friends.open, toggle])
+  }, [friends.open, close])
   // Row click opens the shared profile card at the click (same card the chat + world open).
   // The menu opens up from the clicked button (its bottom-left 5px right of and 10px above the
   // button's centre); the row stays highlighted until it closes.
@@ -431,7 +385,7 @@ export function FriendsPanel({
       <div className={styles.body}>
         {friends.loading ? (
           <div className={styles.placeholder}>
-            <Spinner />
+            <Spinner variant="thin" />
           </div>
         ) : !friends.available ? (
           <div className={styles.placeholder}>

@@ -1,3 +1,4 @@
+use catalyst_shared::network::ChainPair;
 use clap::Args;
 
 use crate::posture::Posture::Mirror;
@@ -13,12 +14,18 @@ pub use crate::{
     price::PriceConfig,
     shop::{EconomyConfig, MarketUpstreamsConfig, MarketplaceConfig, ShopConfig},
     social::{MessageRouterConfig, RoomAuthorityConfig, SocialConfig, presence_badges},
+    storage::StorageConfig,
     worlds::{WorldsConfig, WorldsContentConfig, WorldsFedConfig},
 };
 
 /// One 300 s poll, CoinGecko's ~90 s `source_updated_at` lag and one missed
 /// poll (`Config::price_staleness_warning`).
 pub const DEFAULT_MANA_PRICE_MAX_STALENESS_SECS: i64 = 900;
+
+/// Default burst and number of tokens refilled per minute for a Wert signer.
+pub const DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE: std::num::NonZeroU32 =
+    std::num::NonZeroU32::new(10).unwrap();
+
 /// The one fulfilment source the payment rule admits: credits pay for
 /// CollectionStore mints (SHOP.md, "Purchase experience and payment rules").
 /// The legacy `secondary`/`auto` values fulfilled a credits debit from resale
@@ -28,14 +35,14 @@ pub const DEFAULT_CHECKOUT_FULFILLMENT_MODE: &str = "primary";
 /// The L1 and L2 RPCs a node reads unless the operator names others
 /// (`L1_HTTP_PROVIDER_URL` and `L2_HTTP_PROVIDER_URL` in the reference): mainnet
 /// with polygon on mainnet, sepolia with amoy on any other `ETH_NETWORK`.
+/// `project=dcl-one` tells these calls apart from other catalysts' in
+/// rpc.decentraland.org's request logs. It names no node: an operator that
+/// wants its own tag sets both URLs.
 pub fn default_rpc_urls(eth_network: &str) -> (String, String) {
-    let (l1, l2) = if eth_network.trim() == "mainnet" {
-        ("mainnet", "polygon")
-    } else {
-        ("sepolia", "amoy")
-    };
-    let url =
-        |chain: &str| format!("https://rpc.decentraland.org/{chain}?project=catalyst-content");
+    let (l1, l2) = ChainPair::from_eth_network(eth_network)
+        .unwrap_or(ChainPair::Testnet)
+        .names();
+    let url = |chain: &str| format!("https://rpc.decentraland.org/{chain}?project=dcl-one");
     (url(l1), url(l2))
 }
 
@@ -122,6 +129,9 @@ impl Config {
             Self::read_secret_file(name, slot)?;
             Self::refuse_short_operator_secret(name, slot.as_deref())?;
         }
+        if let Some(pair) = ChainPair::from_eth_network(&self.node.eth_network) {
+            self.node.eth_network = pair.names().0.into();
+        }
         self.default_rpc_urls();
         self.derive_trade_rpc_urls();
         crate::posture::refuse_remote_secrets(self)
@@ -160,15 +170,30 @@ impl Config {
         }
     }
 
+    /// The chains the indexes walk, as [`index_chain_ids`] resolves them from
+    /// this node's `ETH_NETWORK` and chain-id settings.
+    pub fn index_chain_ids(&self) -> (i64, i64) {
+        index_chain_ids(
+            &self.node.eth_network,
+            self.marketplace.marketplace_index_chain_id_ethereum,
+            self.marketplace.marketplace_index_chain_id_matic,
+        )
+    }
+
     /// A mirror's `TRADE_RPC_URLS` is this node's own two endpoints,
     /// `1=<ETH_RPC_URL>,137=<RPC_ENDPOINT_POLYGON>`, derived once the secret
     /// files are read so an endpoint held in `RPC_ENDPOINT_POLYGON_FILE` still
     /// makes the list. An explicit value, empty included, wins; off mainnet
     /// the chain ids name other chains, so nothing is derived.
     pub fn derive_trade_rpc_urls(&mut self) {
-        if self.node.node_posture.as_deref() != Some("mirror")
+        let mirror = self
+            .node
+            .node_posture
+            .as_deref()
+            .is_some_and(|p| crate::posture::Posture::parse(p).ok() == Some(Mirror));
+        if !mirror
             || self.marketplace.trade_rpc_urls.is_some()
-            || self.node.eth_network != "mainnet"
+            || ChainPair::from_eth_network(&self.node.eth_network) != Some(ChainPair::Mainnet)
         {
             return;
         }
@@ -200,11 +225,13 @@ impl Config {
         "CATALYRST_BADGES_ADMIN_TOKEN",
         "CATALYRST_EVENTS_ADMIN_TOKEN",
         "CATALYRST_BUILDER_ADMIN_TOKEN",
+        "WEARABLE_VALIDATOR_CALLBACK_SECRET",
         "CATALYRST_CAMERA_REEL_ADMIN_TOKEN",
-        "CAMERA_REEL_METRICS_BEARER_TOKEN",
         "CATALYRST_WORLDS_ADMIN_TOKEN",
         "SCENE_HOST_ADMIN_TOKEN",
         "MARKET_ADMIN_TOKEN",
+        "HISTORICAL_ADMIN_TOKEN",
+        "TRANSAK_REFRESH_ACCESS_TOKEN_AUTH",
         "PRICE_ADMIN_TOKEN",
         "CATALYRST_ECONOMY_ADMIN_TOKEN",
         "CATALYRST_CREDITS_ADMIN_TOKEN",
@@ -216,9 +243,7 @@ impl Config {
         "NOTIFICATION_SERVICE_TOKEN",
         "NOTIFICATIONS_GOVERNANCE_TOKEN",
         "NOTIFICATIONS_REWARDS_TOKEN",
-        "ONBOARDING_API_KEY",
         "DATA_TEAM_AUTH_TOKEN",
-        "WKC_METRICS_BEARER_TOKEN",
     ];
 
     pub fn is_operator_secret(name: &str) -> bool {
@@ -274,7 +299,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 81] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 94] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
@@ -301,10 +326,6 @@ impl Config {
                 "CATALYRST_SOCIAL_RPC_ADMIN_TOKEN",
                 &mut self.social.catalyrst_social_rpc_admin_token,
             ),
-            (
-                "WKC_METRICS_BEARER_TOKEN",
-                &mut self.social.wkc_metrics_bearer_token,
-            ),
             ("MODERATOR_TOKEN", &mut self.social.moderator_token),
             (
                 "COMMS_GATEKEEPER_AUTH_TOKEN",
@@ -324,6 +345,10 @@ impl Config {
             (
                 "PLACES_MODERATION_WEBHOOK",
                 &mut self.explore.places_moderation_webhook,
+            ),
+            (
+                "PLACES_INGESTION_WEBHOOK",
+                &mut self.explore.places_ingestion_webhook,
             ),
             (
                 "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_5",
@@ -378,24 +403,27 @@ impl Config {
                 &mut self.explore.catalyrst_events_admin_token,
             ),
             (
-                "CATALYRST_BUILDER_ADMIN_TOKEN",
-                &mut self.create.catalyrst_builder_admin_token,
+                "EVENTS_FEATURE_FLAGS_USER_ID",
+                &mut self.explore.events_feature_flags_user_id,
             ),
             (
                 "NEWSLETTER_SERVICE_API_KEY",
                 &mut self.create.newsletter_service_api_key,
             ),
             (
-                "BUILDER_POLYGON_RPC_URL",
-                &mut self.create.builder_polygon_rpc_url,
+                "CATALYRST_BUILDER_ADMIN_TOKEN",
+                &mut self.create.catalyrst_builder_admin_token,
+            ),
+            ("WAREHOUSE_URL", &mut self.create.warehouse_url),
+            ("WAREHOUSE_TOKEN", &mut self.create.warehouse_token),
+            ("FORUM_API_KEY", &mut self.create.forum_api_key),
+            (
+                "WEARABLE_VALIDATOR_CALLBACK_SECRET",
+                &mut self.create.wearable_validator_callback_secret,
             ),
             (
                 "CATALYRST_CAMERA_REEL_ADMIN_TOKEN",
                 &mut self.create.catalyrst_camera_reel_admin_token,
-            ),
-            (
-                "CAMERA_REEL_METRICS_BEARER_TOKEN",
-                &mut self.create.camera_reel_metrics_bearer_token,
             ),
             (
                 "CATALYRST_WORLDS_ADMIN_TOKEN",
@@ -434,6 +462,25 @@ impl Config {
                 "MARKET_ADMIN_TOKEN",
                 &mut self.marketplace.market_admin_token,
             ),
+            (
+                "HISTORICAL_ADMIN_TOKEN",
+                &mut self.marketplace.historical_admin_token,
+            ),
+            ("WERT_PRIVATE_KEY", &mut self.marketplace.wert_private_key),
+            (
+                "WERT_PUBLICATION_FEES_PRIVATE_KEY",
+                &mut self.marketplace.wert_publication_fees_private_key,
+            ),
+            ("WERT_API_KEY", &mut self.marketplace.wert_api_key),
+            ("TRANSAK_API_KEY", &mut self.marketplace.transak_api_key),
+            (
+                "TRANSAK_API_SECRET",
+                &mut self.marketplace.transak_api_secret,
+            ),
+            (
+                "TRANSAK_REFRESH_ACCESS_TOKEN_AUTH",
+                &mut self.marketplace.transak_refresh_access_token_auth,
+            ),
             ("PRICE_ADMIN_TOKEN", &mut self.price.price_admin_token),
             ("RELAYER_PRIVATE_KEY", &mut self.economy.relayer_private_key),
             ("OZ_RELAYER_API_KEY", &mut self.economy.oz_relayer_api_key),
@@ -447,12 +494,20 @@ impl Config {
             ),
             ("TRADE_RPC_URLS", &mut self.marketplace.trade_rpc_urls),
             (
+                "CHAIN_LOGS_PORTAL_API_KEY",
+                &mut self.marketplace.chain_logs_portal_api_key,
+            ),
+            (
                 "CATALYRST_CREDITS_ADMIN_TOKEN",
                 &mut self.shop.catalyrst_credits_admin_token,
             ),
             (
                 "CREDITS_CAPTCHA_SECRET",
                 &mut self.shop.credits_captcha_secret,
+            ),
+            (
+                "CREDITS_ALERTS_SLACK_WEBHOOK",
+                &mut self.shop.credits_alerts_slack_webhook,
             ),
             ("STRIPE_SECRET_KEY", &mut self.shop.stripe_secret_key),
             (
@@ -461,6 +516,10 @@ impl Config {
             ),
             ("CREDITS_SIGNER_KEY", &mut self.shop.credits_signer_key),
             ("CREDITS_REVOKER_KEY", &mut self.shop.credits_revoker_key),
+            (
+                "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
+                &mut self.shop.credits_external_call_signer_key,
+            ),
             ("CREDITS_TRIAL_BUYERS", &mut self.shop.credits_trial_buyers),
             (
                 "CATALYRST_RPC_ADMIN_TOKEN",
@@ -498,7 +557,7 @@ impl Config {
                 "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
                 &mut self.validator.third_party_registry_l2_subgraph_url,
             ),
-            ("ONBOARDING_API_KEY", &mut self.node.onboarding_api_key),
+            ("MAGIC_SECRET_KEY", &mut self.node.magic_secret_key),
             (
                 "PLACES_ADMIN_AUTH_TOKEN",
                 &mut self.explore.places_admin_auth_token,
@@ -511,15 +570,19 @@ impl Config {
     }
 
     /// The signing keys: each signs value on this node's behalf (treasury
-    /// credit claims, relayed transactions), so each is
+    /// credit claims, the calls a credit pays for, relayed transactions, Wert
+    /// card purchases), so each is
     /// read from `<NAME>_FILE` alone (a `LoadCredential` or agenix file). A
     /// plain environment variable would sit in `/proc/<pid>/environ`,
     /// `systemctl show` and, set through a unit's `environment`, the unit
     /// file in the world-readable nix store.
-    pub const FILE_ONLY_SECRETS: [&'static str; 3] = [
+    pub const FILE_ONLY_SECRETS: [&'static str; 6] = [
         "CREDITS_SIGNER_KEY",
         "CREDITS_REVOKER_KEY",
+        "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
         "RELAYER_PRIVATE_KEY",
+        "WERT_PRIVATE_KEY",
+        "WERT_PUBLICATION_FEES_PRIVATE_KEY",
     ];
 
     /// Secrets that fall back to a network default when unset
@@ -568,7 +631,8 @@ impl Config {
     /// the snapshot's age reaches one poll interval plus the upstream's own
     /// lag (`PRICE_UPSTREAM_LAG_SECS`) before the next poll lands.
     pub fn price_staleness_warning(&self) -> Option<String> {
-        let floor = self.price.price_poll_interval_secs as i64 + Self::PRICE_UPSTREAM_LAG_SECS;
+        let floor = catalyst_shared::casts::saturating_i64(self.price.price_poll_interval_secs)
+            .saturating_add(Self::PRICE_UPSTREAM_LAG_SECS);
         (self.shop.mana_price_max_staleness_secs < floor).then(|| {
             format!(
                 "MANA_PRICE_MAX_STALENESS_SECS={} is below PRICE_POLL_INTERVAL_SECS={} plus the upstream's {} s lag: credits price reads will answer 503 \"oracle is stale\" for part of every poll cycle; raise it to at least {floor}",
@@ -611,11 +675,82 @@ impl Config {
         }
     }
 
+    /// Upstream's production `CDN_HOST`: the badge asset base of a node that
+    /// holds no badge art of its own.
+    pub const BADGES_UPSTREAM_ASSET_BASE_URL: &str = "https://assets-cdn.decentraland.org";
+
+    /// The base every badge asset path resolves against, without a trailing
+    /// slash: `BADGES_PUBLIC_ASSET_BASE_URL` when set, else this node's
+    /// `/badges/assets` when `BADGES_ASSETS_DIR` holds the art, else
+    /// upstream's CDN. A blank value of either is unset.
+    pub fn badges_asset_base_url(&self) -> String {
+        if let Some(base) = Self::non_empty(&self.social.badges_public_asset_base_url) {
+            return base.trim_end_matches('/').to_string();
+        }
+        if Self::non_empty(&self.social.badges_assets_dir).is_some() {
+            return format!("{}/badges/assets", self.node.own_url());
+        }
+        Self::BADGES_UPSTREAM_ASSET_BASE_URL.to_string()
+    }
+
+    /// Why the badge asset base derived from `BADGES_ASSETS_DIR` (no
+    /// `BADGES_PUBLIC_ASSET_BASE_URL`) may link art clients cannot load: the
+    /// directory is missing or empty, or `PUBLIC_URL` is unset or names a
+    /// loopback host. Empty when the base is set explicitly or not derived.
+    pub fn badges_derived_asset_base_risks(&self) -> Vec<&'static str> {
+        let mut risks = Vec::new();
+        if Self::non_empty(&self.social.badges_public_asset_base_url).is_some() {
+            return risks;
+        }
+        let Some(dir) = Self::non_empty(&self.social.badges_assets_dir) else {
+            return risks;
+        };
+        let holds_art =
+            std::fs::read_dir(dir.trim()).is_ok_and(|mut entries| entries.next().is_some());
+        if !holds_art {
+            risks.push("BADGES_ASSETS_DIR is missing or empty");
+        }
+        match Self::non_empty(&self.node.public_url) {
+            None => risks.push("PUBLIC_URL is unset"),
+            Some(public) => {
+                let loopback = url::Url::parse(public.trim()).is_ok_and(|url| match url.host() {
+                    Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+                    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                    None => false,
+                });
+                if loopback {
+                    risks.push("PUBLIC_URL names a loopback host");
+                }
+            }
+        }
+        risks
+    }
+
     /// The commit `/about` and the `/status` routes report: `COMMIT_HASH` when
     /// set and not blank, else the build's `CATALYST_COMMIT_HASH`.
     pub fn commit_hash(&self) -> Option<String> {
         Self::non_empty(&self.node.commit_hash)
             .or_else(|| option_env!("CATALYST_COMMIT_HASH").map(str::to_string))
+    }
+
+    /// A single Serve process may use local messaging if its configured roles allow it.
+    pub fn validate_serve_messaging(&self) -> anyhow::Result<()> {
+        if Self::non_empty(&self.worlds.nats_url).is_none() {
+            anyhow::ensure!(
+                Self::non_empty(&self.worlds.archipelago_control_v4_audience).is_none(),
+                "ARCHIPELAGO_CONTROL_V4_AUDIENCE requires NATS_URL"
+            );
+            anyhow::ensure!(
+                !self.node.comms_cleanup_standby,
+                "COMMS_CLEANUP_STANDBY requires NATS_URL"
+            );
+            anyhow::ensure!(
+                self.worlds.serve_standalone,
+                "catalyst serve requires NATS_URL. For a single brokerless process, set SERVE_STANDALONE=true"
+            );
+        }
+        Ok(())
     }
 
     /// An optional secret or token as the old binaries read them: blank is unset.
@@ -657,6 +792,15 @@ impl Config {
     pub fn parse_env_for_tests<K: Into<String>, V: Into<String>>(
         vars: impl IntoIterator<Item = (K, V)>,
     ) -> Result<Self, clap::Error> {
+        Self::parse_env_with_flags_for_tests(vars, &[])
+    }
+
+    /// As above, with explicit `--name=value` flags taking precedence.
+    pub(crate) fn parse_env_with_flags_for_tests<K: Into<String>, V: Into<String>>(
+        vars: impl IntoIterator<Item = (K, V)>,
+        flags: &[&str],
+    ) -> Result<Self, clap::Error> {
+        let flags: Vec<String> = flags.iter().map(|flag| flag.to_string()).collect();
         let vars: Vec<(String, String)> = vars
             .into_iter()
             .map(|(k, v)| (k.into(), v.into()))
@@ -670,6 +814,13 @@ impl Config {
                     .find(|a| a.get_env().is_some_and(|e| e == key.as_str()))
                     .unwrap_or_else(|| panic!("{key} is not a serve variable"));
                 let long = arg.get_long().expect("every Config arg has a long flag");
+                if flags.iter().any(|flag| {
+                    flag.strip_prefix("--")
+                        .and_then(|flag| flag.split_once('='))
+                        .is_some_and(|(name, _)| name == long)
+                }) {
+                    continue;
+                }
                 if matches!(arg.get_action(), clap::ArgAction::SetTrue) {
                     if value == "true" {
                         argv.push(format!("--{long}"));
@@ -678,6 +829,7 @@ impl Config {
                     argv.push(format!("--{long}={value}"));
                 }
             }
+            argv.extend(flags);
             argv
         });
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -733,6 +885,21 @@ impl Config {
     }
 }
 
+/// The chains the indexes walk, Ethereum then Polygon: the explicit
+/// `MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM` and `MARKETPLACE_INDEX_CHAIN_ID_MATIC`,
+/// each falling back to the pair `eth_network` names (mainnet's for a network
+/// it does not name). Every reader of those settings, the server and the
+/// operator commands alike, resolves them here.
+pub fn index_chain_ids(eth_network: &str, ethereum: Option<i64>, matic: Option<i64>) -> (i64, i64) {
+    let (default_ethereum, default_matic) = ChainPair::from_eth_network(eth_network)
+        .unwrap_or(ChainPair::Mainnet)
+        .chain_ids();
+    (
+        ethereum.unwrap_or(default_ethereum),
+        matic.unwrap_or(default_matic),
+    )
+}
+
 fn on_a_wide_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
         .stack_size(64 << 20)
@@ -748,6 +915,85 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn standalone_requires_an_explicit_boolean_or_the_bare_flag() {
+        let database = ("DATABASE_URL", "postgres:///catalyst");
+        let with_env = |value| Config::parse_env_for_tests([database, ("SERVE_STANDALONE", value)]);
+        assert!(
+            !Config::parse_env_for_tests([database])
+                .unwrap()
+                .worlds
+                .serve_standalone
+        );
+        assert!(with_env("true").unwrap().worlds.serve_standalone);
+        assert!(!with_env("false").unwrap().worlds.serve_standalone);
+        for invalid in ["", "1", "TRUE", "typo"] {
+            assert!(with_env(invalid).is_err(), "{invalid:?}");
+        }
+        assert!(
+            parse(&[
+                "x",
+                "--database-url=postgres:///catalyst",
+                "--serve-standalone"
+            ])
+            .unwrap()
+            .worlds
+            .serve_standalone
+        );
+    }
+
+    #[test]
+    fn wert_sign_requests_per_minute_defaults_to_ten_and_must_be_positive() {
+        let vars = [("DATABASE_URL", "postgres:///catalyst")];
+        let default = Config::parse_env_for_tests(vars).unwrap();
+        assert_eq!(default.marketplace.wert_sign_requests_per_minute.get(), 10);
+        let with_limit = |limit| {
+            Config::parse_env_for_tests([vars[0], ("WERT_SIGN_REQUESTS_PER_MINUTE", limit)])
+        };
+        let configured = with_limit("3").unwrap();
+        assert_eq!(
+            configured.marketplace.wert_sign_requests_per_minute.get(),
+            3
+        );
+        for bad in ["0", "-1", "invalid", "4294967296"] {
+            assert!(with_limit(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn relay_rate_limit_defaults_to_thirty_a_minute_and_must_be_positive() {
+        let vars = [("DATABASE_URL", "postgres:///catalyst")];
+        let default = Config::parse_env_for_tests(vars).unwrap();
+        assert_eq!(
+            (
+                default.economy.rate_limit_max_requests.get(),
+                default.economy.rate_limit_window_ms.get()
+            ),
+            (30, 60_000)
+        );
+        let configured = Config::parse_env_for_tests([
+            vars[0],
+            ("RATE_LIMIT_MAX_REQUESTS", "5"),
+            ("RATE_LIMIT_WINDOW_MS", "1500"),
+        ])
+        .unwrap();
+        assert_eq!(
+            (
+                configured.economy.rate_limit_max_requests.get(),
+                configured.economy.rate_limit_window_ms.get()
+            ),
+            (5, 1_500)
+        );
+        for name in ["RATE_LIMIT_MAX_REQUESTS", "RATE_LIMIT_WINDOW_MS"] {
+            for bad in ["0", "-1", "invalid", "1.5"] {
+                assert!(
+                    Config::parse_env_for_tests([vars[0], (name, bad)]).is_err(),
+                    "{name}={bad}"
+                );
+            }
+        }
     }
 
     /// `--help` prints the value of an env-backed arg unless it hides it, so
@@ -776,19 +1022,23 @@ mod tests {
     /// Secret slots that are not this node's own inbound operator secrets: credentials it
     /// sends elsewhere, keys and URLs whose shape another party sets.
     const OTHER_SECRETS: &[&str] = &[
-        // Inbound HMAC key, but Segment issues it: its length is Segment's.
         "SEGMENT_SIGNING_KEY",
         "ETH_RPC_URL",
+        "WAREHOUSE_URL",
+        "WAREHOUSE_TOKEN",
+        "FORUM_API_KEY",
+        "EVENTS_FEATURE_FLAGS_USER_ID",
         "LIVEKIT_API_KEY",
         "LIVEKIT_API_SECRET",
         "SLACK_BOT_TOKEN",
         "ANALYTICS_API_TOKEN",
         "OPEN_AI_API_KEY",
         "SENDGRID_API_KEY",
-        // Signs and checks unsubscribe links: rotating a short key breaks links already sent.
+        "MAGIC_SECRET_KEY",
         "SIGNING_KEY",
         "SLACK_WEBHOOK",
         "PLACES_MODERATION_WEBHOOK",
+        "PLACES_INGESTION_WEBHOOK",
         "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_5",
         "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_10",
         "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_20",
@@ -799,7 +1049,6 @@ mod tests {
         "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_75",
         "TURNSTILE_SECRET_KEY",
         "NEWSLETTER_SERVICE_API_KEY",
-        "BUILDER_POLYGON_RPC_URL",
         "ENCRYPTION_KEY",
         "SCENE_HOST_AUTHORITATIVE_KEY",
         "SCENE_HOST_DELEGATION_MINTER_TOKEN",
@@ -811,11 +1060,21 @@ mod tests {
         "OZ_RELAYER_API_KEY",
         "RPC_ENDPOINT_POLYGON",
         "TRADE_RPC_URLS",
+        "CHAIN_LOGS_PORTAL_API_KEY",
         "CREDITS_CAPTCHA_SECRET",
+        "CREDITS_ALERTS_SLACK_WEBHOOK",
+        // Wert's partner keys and API key: their shape is Wert's.
+        "WERT_PRIVATE_KEY",
+        "WERT_PUBLICATION_FEES_PRIVATE_KEY",
+        "WERT_API_KEY",
+        // Transak's partner credentials: their shape is Transak's.
+        "TRANSAK_API_KEY",
+        "TRANSAK_API_SECRET",
         "STRIPE_SECRET_KEY",
         "STRIPE_WEBHOOK_SECRET",
         "CREDITS_SIGNER_KEY",
         "CREDITS_REVOKER_KEY",
+        "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
         "CREDITS_TRIAL_BUYERS",
         "RPC_UPSTREAM_MAINNET",
         "RPC_UPSTREAM_ETHEREUM",
@@ -1200,7 +1459,107 @@ mod tests {
         assert_eq!(map.land_image_base, "https://node.example.org/api");
     }
 
+    /// An explicit badge asset base wins; a node holding its own badge art
+    /// links it from its `/badges/assets`; any other links upstream's CDN.
     #[test]
+    fn badge_assets_link_the_nodes_own_art_route_when_it_holds_the_art() {
+        let resolve = |vars: &[(&str, &str)]| {
+            let mut all = vec![("DATABASE_URL", "postgres:///catalyst")];
+            all.extend_from_slice(vars);
+            Config::parse_env_for_tests(all)
+                .unwrap()
+                .badges_asset_base_url()
+        };
+        let node = ("PUBLIC_URL", "https://node.example.org/");
+        let dir = ("BADGES_ASSETS_DIR", "/shared/badge-art");
+        let cdn = Config::BADGES_UPSTREAM_ASSET_BASE_URL;
+        let explicit = ("BADGES_PUBLIC_ASSET_BASE_URL", "https://art.example.org/");
+        assert_eq!(resolve(&[node, dir, explicit]), "https://art.example.org");
+        assert_eq!(resolve(&[node, explicit]), "https://art.example.org");
+        assert_eq!(
+            resolve(&[node, dir]),
+            "https://node.example.org/badges/assets"
+        );
+        assert_eq!(
+            resolve(&[dir]),
+            "http://127.0.0.1:5210/badges/assets",
+            "no PUBLIC_URL: the bind address"
+        );
+        assert_eq!(
+            resolve(&[node, dir, ("BADGES_PUBLIC_ASSET_BASE_URL", " ")]),
+            "https://node.example.org/badges/assets",
+            "a blank base is unset"
+        );
+        assert_eq!(resolve(&[node]), cdn);
+        assert_eq!(resolve(&[]), cdn);
+        assert_eq!(
+            resolve(&[node, ("BADGES_ASSETS_DIR", " ")]),
+            cdn,
+            "a blank directory mounts no art"
+        );
+    }
+
+    /// The derived base is flagged when its directory holds no art or its
+    /// links would name an unset or loopback `PUBLIC_URL`; an explicit or
+    /// upstream base never is.
+    #[test]
+    fn derived_badge_asset_base_flags_missing_art_and_loopback_links() {
+        let art = std::env::temp_dir().join(format!("badge-art-{}", std::process::id()));
+        let empty = art.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(art.join("normal.png"), b"png").unwrap();
+        let (art_dir, empty_dir) = (art.to_str().unwrap(), empty.to_str().unwrap());
+        let risks = |vars: &[(&str, &str)]| {
+            let mut all = vec![("DATABASE_URL", "postgres:///catalyst")];
+            all.extend_from_slice(vars);
+            Config::parse_env_for_tests(all)
+                .unwrap()
+                .badges_derived_asset_base_risks()
+        };
+        let node = ("PUBLIC_URL", "https://node.example.org");
+        let none: Vec<&str> = Vec::new();
+        assert_eq!(risks(&[node, ("BADGES_ASSETS_DIR", art_dir)]), none);
+        assert_eq!(
+            risks(&[node, ("BADGES_ASSETS_DIR", empty_dir)]),
+            ["BADGES_ASSETS_DIR is missing or empty"]
+        );
+        assert_eq!(
+            risks(&[node, ("BADGES_ASSETS_DIR", "/nonexistent/badge-art")]),
+            ["BADGES_ASSETS_DIR is missing or empty"]
+        );
+        assert_eq!(
+            risks(&[("BADGES_ASSETS_DIR", art_dir)]),
+            ["PUBLIC_URL is unset"]
+        );
+        for loopback in [
+            "http://localhost:5210",
+            "http://127.0.0.1:5210/",
+            "http://[::1]:5210",
+        ] {
+            assert_eq!(
+                risks(&[("PUBLIC_URL", loopback), ("BADGES_ASSETS_DIR", art_dir)]),
+                ["PUBLIC_URL names a loopback host"],
+                "{loopback}"
+            );
+        }
+        assert_eq!(
+            risks(&[("BADGES_ASSETS_DIR", empty_dir)]),
+            [
+                "BADGES_ASSETS_DIR is missing or empty",
+                "PUBLIC_URL is unset"
+            ]
+        );
+        let explicit = ("BADGES_PUBLIC_ASSET_BASE_URL", "https://art.example.org");
+        assert_eq!(risks(&[explicit, ("BADGES_ASSETS_DIR", empty_dir)]), none);
+        assert_eq!(risks(&[]), none, "upstream's CDN");
+        std::fs::remove_dir_all(&art).unwrap();
+    }
+
+    #[test]
+    #[allow(
+        unsafe_code,
+        reason = "the test writes <NAME>_FILE into the process environment"
+    )]
     fn secrets_are_hidden_from_help_and_read_from_files() {
         let help = match parse(&["x", "--help"]) {
             Err(e) => e.to_string(),
@@ -1234,6 +1593,7 @@ mod tests {
             "--rpc-upstream-mainnet",
             "--session-secret",
             "--ab-registry-admin-token",
+            "--wearable-validator-callback-secret",
         ] {
             assert!(help.contains(flag), "{flag} missing from --help");
         }
@@ -1241,10 +1601,7 @@ mod tests {
             !help.contains("[env: LIVEKIT_API_SECRET="),
             "secret env values must be hidden"
         );
-        assert!(
-            !help.contains("[env: BUILDER_POLYGON_RPC_URL=")
-                && !help.contains("[env: NEWSLETTER_SERVICE_API_KEY=")
-        );
+        assert!(!help.contains("[env: NEWSLETTER_SERVICE_API_KEY="));
         assert!(
             !help.contains("[env: ENCRYPTION_KEY=")
                 && !help.contains("[env: SCENE_HOST_AUTHORITATIVE_KEY=")
@@ -1254,22 +1611,32 @@ mod tests {
         for var in [
             "SEGMENT_SIGNING_KEY",
             "MARKET_ADMIN_TOKEN",
+            "HISTORICAL_ADMIN_TOKEN",
+            "WERT_PRIVATE_KEY",
+            "WERT_PUBLICATION_FEES_PRIVATE_KEY",
+            "WERT_API_KEY",
+            "TRANSAK_API_KEY",
+            "TRANSAK_API_SECRET",
+            "TRANSAK_REFRESH_ACCESS_TOKEN_AUTH",
             "PRICE_ADMIN_TOKEN",
             "RELAYER_PRIVATE_KEY",
             "OZ_RELAYER_API_KEY",
             "CATALYRST_ECONOMY_ADMIN_TOKEN",
             "RPC_ENDPOINT_POLYGON",
             "TRADE_RPC_URLS",
+            "CHAIN_LOGS_PORTAL_API_KEY",
             "CATALYRST_CREDITS_ADMIN_TOKEN",
             "CREDITS_CAPTCHA_SECRET",
             "STRIPE_SECRET_KEY",
             "STRIPE_WEBHOOK_SECRET",
             "CREDITS_SIGNER_KEY",
+            "CREDITS_EXTERNAL_CALL_SIGNER_KEY",
             "CATALYRST_RPC_ADMIN_TOKEN",
             "RPC_UPSTREAM_MAINNET",
             "RPC_UPSTREAM_POLYGON",
             "SESSION_SECRET",
             "AB_REGISTRY_ADMIN_TOKEN",
+            "WEARABLE_VALIDATOR_CALLBACK_SECRET",
         ] {
             assert!(
                 !help.contains(&format!("[env: {var}=")),
@@ -1290,6 +1657,7 @@ mod tests {
             "CATALYST_TEST_SECRET_{}",
             uuid::Uuid::new_v4().simple().to_string().to_uppercase()
         );
+        // SAFETY: the name is unique to this test, and this crate reads the environment only through std, which locks it.
         unsafe { std::env::set_var(format!("{name}_FILE"), &file) };
         Config::read_secret_file(&name, &mut slot).unwrap();
         assert_eq!(slot.as_deref(), Some("s3cr3t"));
@@ -1300,6 +1668,7 @@ mod tests {
             .to_string();
         assert!(err.contains("both set"), "{err}");
 
+        // SAFETY: as above.
         unsafe { std::env::set_var(format!("{name}_FILE"), dir.join("missing")) };
         let mut missing = None;
         let err = Config::read_secret_file(&name, &mut missing)
@@ -1309,6 +1678,7 @@ mod tests {
             err.contains(&format!("{name}_FILE")) && !err.contains("s3cr3t"),
             "{err}"
         );
+        // SAFETY: as above.
         unsafe { std::env::remove_var(format!("{name}_FILE")) };
         let _ = std::fs::remove_dir_all(&dir);
     }

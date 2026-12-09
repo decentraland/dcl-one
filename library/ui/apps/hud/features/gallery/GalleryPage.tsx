@@ -1,12 +1,17 @@
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
-import { EmptyState, Icon, Spinner, openPopup } from '../../design'
+import { Button, EmptyState, Spinner } from '@dcl/one-ui'
+import { useEffect, useRef, useState } from 'react'
+import { track } from '@explorer-core/lib/analytics'
+import type { GalleryPhoto } from '@explorer-core/engine/protocol'
+import { Icon, showConfirm } from '../../design'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { MenuBackdrop } from '../menu/MenuBackdrop'
-import { PhotoDetail } from './PhotoDetail'
+import { usePhotoViewer, type PhotoViewerProps } from './usePhotoViewer'
 import { ReelGrid, type ReelGridLayout, type ReelGridMenu } from './ReelGrid'
 import { useReelList } from './useReelList'
 import { useOwnReelActions } from './useOwnReelActions'
+import { ZIP_WARN_OVER, deleteReels, dismissDeleteRetry, downloadOneReel, followReelBatches, downloadReels, useReelBatchBusy } from './reelBatch'
 import type { GalleryState, ProfileState, TravelOutcome } from '../session/useEngineSession'
+import { REEL_MESSAGES, confirmReelDelete, reelToast, type PhotoPlace } from './reelActions'
 import type { ChatUser } from '../chat/ProfileCardPresentation'
 import styles from './GalleryPage.module.css'
 
@@ -19,90 +24,172 @@ const GALLERY_LAYOUT: ReelGridLayout = {
   paddingTop: 30,
   paddingBottom: 30,
   paddingLeft: 30,
-  monthSpacing: 20,
-  optionButtonHeight: 41
+  monthSpacing: 20
 }
 const COMPACT_GALLERY_LAYOUT: ReelGridLayout = { ...GALLERY_LAYOUT, columns: 5, tileWidth: 292, tileHeight: 219 }
-
-type PhotoDetailProps = React.ComponentProps<typeof PhotoDetail>
-
-/** A popup renders once, so the photo over the section modal reads the page's props from here. */
-function photoSource(): {
-  get: () => PhotoDetailProps | null
-  set: (props: PhotoDetailProps | null) => void
-  subscribe: (listener: () => void) => () => void
-} {
-  let props: PhotoDetailProps | null = null
-  const listeners = new Set<() => void>()
-  return {
-    get: () => props,
-    set: (next) => {
-      props = next
-      listeners.forEach((l) => l())
-    },
-    subscribe: (listener) => {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    }
-  }
-}
-
-function LivePhoto({ source }: { source: ReturnType<typeof photoSource> }): React.JSX.Element | null {
-  const props = useSyncExternalStore(source.subscribe, source.get)
-  return props != null ? <PhotoDetail {...props} /> : null
-}
 
 export function GalleryPage({
   gallery,
   profile,
   onNavigate,
-  onTeleport,
+  onJumpIn,
   onViewProfile,
   compact
 }: {
   gallery: GalleryState
   profile: ProfileState
   onNavigate: (page: string) => void
-  /** Jump to a photo's parcel (closes the gallery). */
-  onTeleport: (x: number, y: number) => TravelOutcome
+  /** Travel to where a photo was taken (closes the gallery). */
+  onJumpIn: (place: PhotoPlace) => TravelOutcome
   /** Open a captured person's passport. */
   onViewProfile?: (user: ChatUser) => void
-  /** Hosted in the lobby's section modal; a photo opens over the whole screen. */
+  /** Hosted in the lobby's section modal. */
   compact?: { onTravel: () => void }
 }): React.JSX.Element | null {
   const active = gallery.open || compact != null
+  const reportedOpen = useRef(false)
+  useEffect(() => {
+    if (active && !reportedOpen.current) track('open_camera_reel')
+    reportedOpen.current = active
+  }, [active])
   const [index, setIndex] = useState<number | null>(null)
   // The page stays mounted while closed, so each open resets it and reads the reel from the top:
   // photos taken since the last open show up.
   const [opened, setOpened] = useState(0)
   const [wasOpen, setWasOpen] = useState(active)
+  // null: not selecting. Ids, so the selection survives scrolling (rows unmount) and new pages.
+  const [picked, setPicked] = useState<ReadonlySet<string> | null>(null)
+  const [selectingAll, setSelectingAll] = useState(false)
+  const busy = useReelBatchBusy()
+  // A batch outlives a visit: it only touches the selection while it is still the visit that began it.
+  const openedRef = useRef(opened)
+  openedRef.current = opened
+  // Whether this page is on screen: not closed, not unmounted. A Try again toast outlives a visit, so
+  // leaving takes it down.
+  const onScreen = useRef(false)
+  useEffect(() => {
+    if (!active) return
+    onScreen.current = true
+    return () => {
+      onScreen.current = false
+      dismissDeleteRetry()
+    }
+  }, [active])
   if (active !== wasOpen) {
     setWasOpen(active)
+    setPicked(null)
+    setSelectingAll(false)
     if (active) {
       setOpened((n) => n + 1)
       setIndex(null)
     }
   }
   const list = useReelList(active ? `own:${opened}` : null, gallery.fetchPage)
+  // A batch still deleting from another visit (the lobby's Gallery mounts a new list) keeps its photos
+  // out of this one too, and settles it when it ends.
+  const { removeMany, settleOne, settleRemoved, setStorage } = list
+  useEffect(() => {
+    if (active) followReelBatches({ removeMany, settleOne, settleRemoved, setStorage })
+  }, [active, opened, removeMany, settleOne, settleRemoved, setStorage])
   const actions = useOwnReelActions(gallery, list)
   const menu: ReelGridMenu = { showDelete: true, onSetPublic: actions.setPublic, onDelete: (photo) => void actions.remove(photo) }
 
+  const toggle = (photo: GalleryPhoto): void =>
+    setPicked((cur) => {
+      if (cur == null) return cur
+      const next = new Set(cur)
+      if (!next.delete(photo.id)) next.add(photo.id)
+      return next
+    })
+
+  const selectAll = async (): Promise<void> => {
+    const at = openedRef.current
+    setSelectingAll(true)
+    try {
+      const result = await list.loadAll()
+      // A reset is the Gallery being left or read again, not a failure: nothing to say.
+      if (result === 'reset' || openedRef.current !== at || !onScreen.current) return
+      if (result === 'failed') reelToast(REEL_MESSAGES.loadAllFailed, 'error')
+      else setPicked((cur) => (cur == null ? null : new Set(result.ids)))
+    } finally {
+      setSelectingAll(false)
+    }
+  }
+
+  const chosen = (): GalleryPhoto[] => (picked == null ? [] : list.photos.filter((p) => picked.has(p.id)))
+
+  // Every photo the reel holds is picked and none is left to load: the button then undoes the pick.
+  const allPicked = picked != null && list.done && list.photos.length > 0 && list.photos.every((p) => picked.has(p.id))
+
+  // Also the toast's Try again, with no second question.
+  const runDelete = async (photos: GalleryPhoto[]): Promise<void> => {
+    const at = openedRef.current
+    setPicked((cur) => {
+      if (cur == null) return cur
+      const next = new Set(cur)
+      for (const p of photos) next.delete(p.id)
+      return next
+    })
+    const failed = await deleteReels(photos, {
+      del: gallery.remove,
+      list,
+      retry: (again) => void runDelete(again),
+      current: () => onScreen.current && openedRef.current === at
+    })
+    if (openedRef.current !== at) return
+    // The photos that stayed come back selected. Selecting ends once everything is gone, unless
+    // something else was picked meanwhile; a Cancel pressed during the batch stays cancelled.
+    setPicked((cur) => {
+      if (cur == null) return null
+      if (failed.length > 0) return new Set([...cur, ...failed.map((p) => p.id)])
+      return cur.size === 0 ? null : cur
+    })
+  }
+
+  const deleteChosen = async (): Promise<void> => {
+    const photos = chosen()
+    if (photos.length === 0 || !(await confirmReelDelete(photos.length))) return
+    await runDelete(photos)
+  }
+
+  const downloadChosen = async (): Promise<void> => {
+    const photos = chosen()
+    if (photos.length === 0) return
+    if (photos.length === 1) {
+      await downloadOneReel(photos[0])
+      return
+    }
+    if (
+      photos.length > ZIP_WARN_OVER &&
+      !(await showConfirm({
+        title: REEL_MESSAGES.confirmLargeZip(photos.length),
+        body: REEL_MESSAGES.largeZipBody,
+        cancelLabel: 'CANCEL',
+        confirmLabel: 'DOWNLOAD'
+      }))
+    )
+      return
+    await downloadReels(photos)
+  }
+
   const selected = active && index != null ? (list.photos[index] ?? null) : null
-  const detail: PhotoDetailProps | null =
+  const detail: PhotoViewerProps | null =
     selected != null && index != null
       ? {
           photos: list.photos,
           index,
           meta: gallery.metas[selected.id],
-          isSelf: true,
+          canEdit: true,
           onIndex: (i) => {
             setIndex(i)
             list.loadMore(i)
           },
           onLoadMeta: gallery.loadPhoto,
+          loadWearables: gallery.loadWearables,
           onClose: () => setIndex(null),
-          onTeleport: (x, y) => {
-            const outcome = onTeleport(x, y)
+          onSetPublic: actions.setPublic,
+          onJumpIn: (place) => {
+            const outcome = onJumpIn(place)
             if (outcome === 'refused') return
             setIndex(null)
             if (compact != null) compact.onTravel()
@@ -117,17 +204,7 @@ export function GalleryPage({
         }
       : null
 
-  const [source] = useState(photoSource)
-  useLayoutEffect(() => source.set(detail))
-  const popupPhoto = compact != null && detail != null
-  useEffect(() => {
-    if (!popupPhoto) return
-    return openPopup(() => <LivePhoto source={source} />, {
-      className: styles.photoLayer,
-      backdropClickCloses: false,
-      onClose: () => setIndex(null)
-    })
-  }, [popupPhoto, source])
+  usePhotoViewer(detail)
 
   if (!active) return null
 
@@ -148,11 +225,38 @@ export function GalleryPage({
             </div>
           </div>
         )}
+        {((list.loaded && list.photos.length > 0) || picked != null) && (
+          <div className={styles.actions}>
+            {picked == null ? (
+              <Button appearance="hud" variant="secondary" size="sm" onClick={() => setPicked(new Set())}>
+                SELECT
+              </Button>
+            ) : (
+              <>
+                <span className={styles.storageText} role="status">
+                  {picked.size} selected
+                </span>
+                <Button appearance="hud" variant="secondary" size="sm" disabled={selectingAll || (busy && !allPicked)} onClick={() => (allPicked ? setPicked(new Set()) : void selectAll())}>
+                  {allPicked ? 'DESELECT ALL' : 'SELECT ALL'}
+                </Button>
+                <Button appearance="hud" variant="secondary" size="sm" disabled={picked.size === 0 || busy} onClick={() => void downloadChosen()}>
+                  DOWNLOAD
+                </Button>
+                <Button appearance="hud" variant="primary" size="sm" disabled={picked.size === 0 || busy} onClick={() => void deleteChosen()}>
+                  DELETE
+                </Button>
+                <Button appearance="hud" variant="ghost" size="sm" onClick={() => setPicked(null)}>
+                  CANCEL
+                </Button>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {!list.loaded ? (
         <div className={styles.center}>
-          <Spinner />
+          <Spinner variant="thin" />
         </div>
       ) : list.error && list.photos.length === 0 ? (
         <EmptyState
@@ -182,6 +286,7 @@ export function GalleryPage({
           onOpen={setIndex}
           onVisibleIndex={list.loadMore}
           onRetry={list.error ? list.retry : undefined}
+          selection={picked != null ? { picked, onToggle: toggle } : undefined}
           aria-label="Photos"
         />
       )}
@@ -203,7 +308,6 @@ export function GalleryPage({
         <MenuBackdrop />
         {body}
       </div>
-      {detail != null && <PhotoDetail {...detail} />}
     </MainMenuShell>
   )
 }

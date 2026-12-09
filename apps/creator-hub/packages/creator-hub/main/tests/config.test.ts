@@ -43,6 +43,7 @@ describe('getConfig', () => {
       storedConfig.settings!.aiAssistantPromoted = true;
       storedConfig.settings!.debugConsolePromoted = true;
       storedConfig.settings!.scenesPathPromoted = true;
+      storedConfig.settings!.bevyRendererPromoted = true;
       Object.assign(storedConfig.settings!.previewOptions, { optimizedAssets: true });
       Object.assign(storedConfig.settings!, {
         optimizedAssetsByPath: { '/projects/alive': true },
@@ -88,6 +89,7 @@ describe('when an install from before the visible scenes folder starts', () => {
         scenesPath: path.join(paths.userData, 'Scenes'),
         aiAssistantPromoted: true,
         debugConsolePromoted: true,
+        bevyRendererPromoted: true,
       } as Config['settings'],
     };
   });
@@ -265,6 +267,7 @@ describe('the one-time AI assistant promotion', () => {
       storedConfig.settings!.aiAssistantPromoted = true;
       storedConfig.settings!.debugConsolePromoted = true;
       storedConfig.settings!.scenesPathPromoted = true;
+      storedConfig.settings!.bevyRendererPromoted = true;
 
       const config = await getConfig();
 
@@ -303,11 +306,116 @@ describe('the one-time debug console promotion', () => {
       storedConfig.settings!.aiAssistantPromoted = true;
       storedConfig.settings!.debugConsolePromoted = true;
       storedConfig.settings!.scenesPathPromoted = true;
+      storedConfig.settings!.bevyRendererPromoted = true;
 
       const config = await getConfig();
 
       expect(config.settings.previewOptions.debugger).toBe(false);
       expect(storage.setAll).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('the one-time Bevy renderer promotion', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+  });
+
+  describe('when the stored config predates the promotion', () => {
+    it('should persist Bevy as the renderer, marked, without the retired experimental key', async () => {
+      const { getConfig, getDefaultConfig } = await import('../src/modules/config');
+      const { RENDERER } = await import('/shared/types/settings');
+      storedConfig = getDefaultConfig();
+      storedConfig.settings!.renderer = RENDERER.BABYLON;
+      (storedConfig.settings as Record<string, unknown>).experimental = false;
+
+      await getConfig();
+
+      expect(storage.setAll).toHaveBeenCalledTimes(1);
+      const written = storage.setAll.mock.calls[0][0] as Config;
+      expect(written.settings.renderer).toBe(RENDERER.BEVY);
+      expect(written.settings.bevyRendererPromoted).toBe(true);
+      expect('experimental' in written.settings).toBe(false);
+    });
+  });
+
+  describe('when the creator went back to Babylon after the promotion ran', () => {
+    it('should leave Babylon and write nothing', async () => {
+      const { getConfig, getDefaultConfig } = await import('../src/modules/config');
+      const { RENDERER } = await import('/shared/types/settings');
+      storedConfig = getDefaultConfig();
+      storedConfig.settings!.renderer = RENDERER.BABYLON;
+      storedConfig.settings!.aiAssistantPromoted = true;
+      storedConfig.settings!.debugConsolePromoted = true;
+      storedConfig.settings!.scenesPathPromoted = true;
+      storedConfig.settings!.bevyRendererPromoted = true;
+
+      const config = await getConfig();
+
+      expect(config.settings.renderer).toBe(RENDERER.BABYLON);
+      expect(storage.setAll).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('the Analytics watchlist setting', () => {
+  const WALLET = '0x0000000000000000000000000000000000000001';
+  const WATCHLIST = { [WALLET]: { version: 1, placeIds: ['world:example.dcl.eth@0,0'] } };
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+  });
+
+  const storedWithPromotionsDone = async () => {
+    const { getDefaultConfig } = await import('../src/modules/config');
+    const config = getDefaultConfig();
+    config.settings.aiAssistantPromoted = true;
+    config.settings.debugConsolePromoted = true;
+    config.settings.scenesPathPromoted = true;
+    config.settings.bevyRendererPromoted = true;
+    vi.resetModules();
+    return config;
+  };
+
+  describe('when the stored config has none', () => {
+    it('should start without one and write nothing', async () => {
+      storedConfig = await storedWithPromotionsDone();
+      const { getConfig } = await import('../src/modules/config');
+
+      const config = await getConfig();
+
+      expect('analyticsWatchlist' in config.settings).toBe(false);
+      expect(storage.setAll).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the stored config has one', () => {
+    it('should keep it as stored and write nothing', async () => {
+      storedConfig = await storedWithPromotionsDone();
+      storedConfig.settings!.analyticsWatchlist = structuredClone(WATCHLIST);
+      const { getConfig } = await import('../src/modules/config');
+
+      const config = await getConfig();
+
+      expect(config.settings.analyticsWatchlist).toEqual(WATCHLIST);
+      expect(storage.setAll).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the renderer writes the settings with one', () => {
+    it('should persist it', async () => {
+      storedConfig = await storedWithPromotionsDone();
+      const { getConfig, writeConfig } = await import('../src/modules/config');
+      const stored = await getConfig();
+
+      await writeConfig({
+        ...stored,
+        settings: { ...stored.settings, analyticsWatchlist: WATCHLIST },
+      });
+
+      expect((await getConfig()).settings.analyticsWatchlist).toEqual(WATCHLIST);
     });
   });
 });

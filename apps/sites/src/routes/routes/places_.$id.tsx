@@ -1,29 +1,46 @@
-import { useLocation, useNavigate, useNavigation } from "react-router";
-import { useEffect, useState } from "react";
+import { redirect, useLocation, useNavigate, useNavigation } from "react-router";
+import { useState } from "react";
 
-import { PlaceDetail } from "@dcl/one-ui/apps/sites/places/PlaceDetail";
-import { isPlaceholderThumbnail, type PlaceViewer } from "@ui/data/catalyst/places";
-import SitesChrome from "@ui/web/frames/SitesChrome";
+import { Button, PlaceDetail } from "@dcl/one-ui";
+import { isPlaceholderThumbnail } from "@web-core/place-view";
+import SitesLayout from "@/features/components/chrome/SitesLayout";
 
 import UpstreamUnavailable from "@/features/components/UpstreamUnavailable";
 import { openSignIn } from "@/features/components/auth/signin-store";
 import { useAuth } from "@/data/lib/auth/context";
-import type { AuthIdentity } from "@/data/lib/auth/types";
+import { usePlaceViewer } from "@/features/places/usePlaceViewer";
 import { loadPlace } from "@/data/lib/catalyst/places/index.server";
-import { loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
 import { sceneTravelHref } from "@/data/lib/catalyst/places/world-scenes";
 import { loadPlaceDetail } from "@/features/explorer/place-detail.server";
 import { usePlaceDetailChat, usePlaceDetailCreator } from "@/features/explorer/place-detail-profiles";
+import { placePageView } from "@/features/places/page-view";
 import type { AgentMarkdownHandle } from "@/data/lib/agent/markdown";
 import { track } from "@/core/lib/telemetry/track";
+import { usePageView } from "@/core/lib/telemetry/page-view";
 import { useSceneChat, type SceneChat } from "@/features/explorer/scene-chat/useSceneChat";
 
+import { PLACES_SECTION, placeDetailMeta, sectionCard } from "../lib/destination-meta";
+import { publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/places_.$id";
 
 export const handle = { agentMarkdown: "placeDetail" } satisfies AgentMarkdownHandle;
 
+/**
+ * The place's card, canonical at its own row's page and with its schema.org Place. An unknown place
+ * answers 404 and gets no card; while the catalogue is unreachable the page keeps the section card.
+ */
+export function meta({ loaderData, matches, params }: Route.MetaArgs) {
+  return placeDetailMeta(loaderData, publicBase(matches), sectionCard(PLACES_SECTION), `/places/${encodeURIComponent(params.id)}`);
+}
+
+/** Every place id is a UUID; anything else under `/places/` is a World's name, which cards used to link here. */
+const PLACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function loader({ request, params, context }: Route.LoaderArgs) {
   const { id } = params;
+  if (!PLACE_ID.test(id)) {
+    return redirect(`/places/world/${encodeURIComponent(id.toLowerCase())}${new URL(request.url).search}`, 301);
+  }
   return loadPlaceDetail(request, context, (signal) => loadPlace(id, { signal }), { path: `/places/${encodeURIComponent(id)}`, id });
 }
 
@@ -43,26 +60,11 @@ function signInFirst(): Promise<never> {
 // A world's pane, which never joins a room (see `fetchSceneRoom`).
 const WORLD_CHAT: SceneChat = { status: "unavailable", messages: [] };
 
-// The session lives only in the browser, so the visitor's own like and save are read once it is known.
-function usePlaceViewer(signer: AuthIdentity | null, placeId: string | undefined): PlaceViewer | null {
-  const [read, setRead] = useState<{ signer: AuthIdentity; placeId: string; viewer: PlaceViewer } | null>(null);
-  useEffect(() => {
-    if (!signer || !placeId) return;
-    const controller = new AbortController();
-    loadPlaceViewer(signer, placeId, controller.signal).then(
-      (viewer) => setRead({ signer, placeId, viewer }),
-      () => {},
-    );
-    return () => controller.abort();
-  }, [signer, placeId]);
-  return read && read.signer === signer && read.placeId === placeId ? read.viewer : null;
-}
-
 export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
   const { place, sid, unavailable, travel, livePlayers, scenes, mobile } = loaderData;
   const { identity, isConnected } = useAuth();
   const signer = isConnected ? identity : null;
-  const viewer = usePlaceViewer(signer, place?.id);
+  const { query: viewer, write } = usePlaceViewer(signer, place?.id);
   const [sceneId, setSceneId] = useState<string | null>(null);
   const navigate = useNavigate();
   const navigation = useNavigation();
@@ -76,6 +78,7 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
   const chat = useSceneChat(place && !place.world && place.base_position && !mobile && (livePlayers ?? 0) > 0 ? { location: place.base_position } : null);
   const creator = usePlaceDetailCreator(place);
   const chatView = usePlaceDetailChat(place?.world ? WORLD_CHAT : chat);
+  usePageView(placePageView(place));
 
   function retryTravel() {
     const query = new URLSearchParams(location.search);
@@ -92,7 +95,7 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
 
   if (!place && unavailable) {
     return (
-      <SitesChrome active="explore" overlayNav>
+      <SitesLayout active="explore" overlayNav>
         <main className="place-detail-route">
           <UpstreamUnavailable
             title="Places are temporarily unavailable"
@@ -101,13 +104,13 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
             backLabel="Back to Places"
           />
         </main>
-      </SitesChrome>
+      </SitesLayout>
     );
   }
 
   const launchError = travel?.launchError;
   return (
-    <SitesChrome active="explore" overlayNav>
+    <SitesLayout active="explore" overlayNav>
       <main className="place-detail-route">
         <PlaceDetail
           key={place?.id}
@@ -134,16 +137,18 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
           onCreator={(address) => navigate(`/profile/${address}`)}
           jumpHref={jumpHref}
           chat={chatView}
-          viewer={viewer}
+          viewer={viewer.data ?? null}
+          viewerLoading={viewer.isFetching}
+          onViewerRetry={viewer.isError && !viewer.isFetching ? () => void viewer.refetch() : undefined}
           account={signer?.signer ?? null}
-          onLike={(id, like) => (signer ? savePlaceLike(signer, id, like) : signInFirst())}
-          onFavorite={(id, favorite) => (signer ? savePlaceFavorite(signer, id, favorite) : signInFirst())}
+          onLike={(_, liked) => (signer ? write({ liked }) : signInFirst())}
+          onFavorite={(_, favorite) => (signer ? write({ favorite }) : signInFirst())}
           onJumpIn={() => {
             if (!place) return;
             onTravel(place.id, jumpHref, launchError);
             if (!jumpHref) retryTravel();
           }}
-          detailSlot={launchError ? <div role="alert"><p>{launchError}</p><button type="button" disabled={navigation.state !== "idle"} onClick={() => { retryTravel(); }}>Retry travel</button></div> : undefined}
+          detailSlot={launchError ? <div role="alert"><p>{launchError}</p><Button variant="secondary" size="md" disabled={navigation.state !== "idle"} onClick={() => { retryTravel(); }}>Retry travel</Button></div> : undefined}
           scenePicker={{
             options: scenes.map((s) => ({ value: s.entityId, label: `${s.title} (${s.base})` })),
             value: sceneId ?? scenes[0]?.entityId ?? "",
@@ -151,6 +156,6 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
           }}
         />
       </main>
-    </SitesChrome>
+    </SitesLayout>
   );
 }

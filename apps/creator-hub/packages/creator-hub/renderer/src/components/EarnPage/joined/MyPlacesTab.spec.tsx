@@ -1,5 +1,5 @@
 import { Provider } from 'react-redux';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { flatten } from '/@/modules/store/translation/flatten';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -790,7 +790,9 @@ describe('MyPlacesTab', () => {
 
       await chooseCycle('Oct 1 - Oct 15, 2026');
 
-      expect((await screen.findByRole('status')).textContent).toBe('No places in this cycle.');
+      expect((await screen.findByText('No places in this cycle.')).getAttribute('role')).toBe(
+        'status',
+      );
     });
   });
 

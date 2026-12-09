@@ -28,8 +28,15 @@ pub enum AppError {
     #[error("{0}")]
     PayloadTooLarge(String),
 
+    #[error("{0}")]
+    TooManyRequests(String),
+
     #[error("Service unavailable: {0}")]
     ServiceUnavailable(String),
+
+    /// 503 with `Retry-After: <after_secs>`.
+    #[error("Service unavailable: {message}")]
+    RetryLater { message: String, after_secs: u64 },
 
     #[error("Internal server error: {0}")]
     Internal(String),
@@ -52,7 +59,10 @@ impl AppError {
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg.clone()),
             AppError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
             AppError::PayloadTooLarge(msg) => (StatusCode::PAYLOAD_TOO_LARGE, msg.clone()),
-            AppError::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg.clone()),
+            AppError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg.clone()),
+            AppError::ServiceUnavailable(msg) | AppError::RetryLater { message: msg, .. } => {
+                (StatusCode::SERVICE_UNAVAILABLE, msg.clone())
+            }
             AppError::Internal(detail) => {
                 tracing::error!(detail, "internal error on a content route");
                 (
@@ -67,7 +77,20 @@ impl AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, message) = self.status_and_message();
-        json_error(status, &message)
+        let mut response = json_error(status, &message);
+        if let AppError::RetryLater { after_secs, .. } = self {
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from(after_secs),
+            );
+        }
+        if status.is_server_error() {
+            response.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+        }
+        response
     }
 }
 
@@ -98,7 +121,20 @@ impl From<sqlx::Error> for AppError {
 
 impl From<crate::storage::StorageError> for AppError {
     fn from(e: crate::storage::StorageError) -> Self {
-        AppError::Internal(e.to_string())
+        match e {
+            crate::storage::StorageError::Authority(error) => {
+                tracing::warn!(%error, "blob authority unavailable");
+                AppError::ServiceUnavailable("Content authority temporarily unavailable".into())
+            }
+            crate::storage::StorageError::NotRefreshed(error) => {
+                tracing::warn!(%error, "a stored blob could not be kept; the store is refused for now");
+                AppError::RetryLater {
+                    message: "The content store is busy; retry shortly".into(),
+                    after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+                }
+            }
+            other => AppError::Internal(other.to_string()),
+        }
     }
 }
 
@@ -126,6 +162,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(body.as_ref(), br#"{"error":"Internal Server Error"}"#);
+    }
+
+    #[tokio::test]
+    async fn a_store_that_could_not_keep_its_blob_is_retried_later() {
+        let error =
+            crate::storage::StorageError::NotRefreshed(std::io::ErrorKind::PermissionDenied.into());
+        let response = AppError::from(error).into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[axum::http::header::RETRY_AFTER], "5");
+        assert_eq!(
+            response.headers()[axum::http::header::CACHE_CONTROL],
+            "no-store"
+        );
     }
 
     #[test]

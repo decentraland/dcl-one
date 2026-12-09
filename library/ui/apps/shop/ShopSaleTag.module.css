@@ -1,0 +1,13 @@
+@layer dcl.components {
+  /* The badge is ShopDiscountBadge's; this only places it. In a column it keeps its own width. */
+  .root {
+    align-self: flex-start;
+  }
+  /* Over a card's thumbnail: 6px inside its bottom left, as ShopCard's own discount badge. */
+  :global([data-rarity]) .root {
+    position: absolute;
+    bottom: 6px;
+    left: 6px;
+    z-index: 4;
+  }
+}

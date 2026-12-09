@@ -1,9 +1,15 @@
 export type CreditLineRequest = {
+  /** The line's whole quoted price: the node refuses a price that is not its own quote. */
   usdPriceCents: number;
   tradeId?: string;
   contractAddress?: string;
   itemId?: string;
   name?: string;
+  /**
+   * The part of the price paid with Credits (whole credits below `usdPriceCents`); the buyer's MANA pays the rest in the
+   * same call. Only on a request of one line of one unit, never on a NAME.
+   */
+  creditsCents?: number;
   source?: "website" | "client";
 };
 
@@ -23,7 +29,15 @@ export type CreditAuthorization = {
   oracleRate: string;
 };
 
-export type CreditBatchRequest = { items: CreditLineRequest[]; source?: "website" | "client" };
+/**
+ * One credit for a settlement group. `operationId` (a UUID the caller keeps before posting) names the purchase: the node
+ * then keys the authorization by the signer and that id, so the same request posted again replays the same credit, and the
+ * same id with other lines is refused (`operation_reused`). Absent, the node keys it by the signed request as before.
+ */
+export type CreditBatchRequest = { items: CreditLineRequest[]; source?: "website" | "client"; operationId?: string };
+
+/** One line's credit (the line itself is the body), and the purchase it names, as on a batch (`CreditBatchRequest`). */
+export type CreditAuthorizeRequest = CreditLineRequest & { operationId?: string };
 
 export type CreditBatchLine = {
   usdCents: number;

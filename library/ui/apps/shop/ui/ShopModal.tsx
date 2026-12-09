@@ -1,9 +1,12 @@
-// ShopModal — the New Shop's dialog ("Modals"): a 600px purple card with a pink glow off its top-right
-// corner and another under its bottom edge, a centred 396px column, and its CTA row. Presentational: the
-// host draws the scrim, places the card and owns focus and Escape.
+// ShopModal — the design system's Explorer modal (explorer-modal/no-title-bar/…/desktop), as the Shop's dialogs use it:
+// a 600px Brand/Purple Dark card with a pink glow off its top-right corner and another under its bottom edge, a centred
+// 472px column whose sections stand 32px apart, and its CTA row last (`wide`: an 800px card around a 672px column, for
+// content laid out across, such as the Credits packs). With `onClose`, the design's close-button (filled, 40px) stands
+// 16px in from its top-right corner. The card is at most its container's height less 40px; content past it scrolls inside
+// the card's padding while the close-button stays put. Presentational: the host draws the scrim, places the card and owns
+// focus and Escape.
 
-import glowBottom from '../assets/modal/glow-bottom.svg'
-import glowTop from '../assets/modal/glow-top.svg'
+import { CloseButton } from '@dcl/one-ui'
 import styles from './ShopModal.module.css'
 
 export interface ShopModalProps {
@@ -12,30 +15,36 @@ export interface ShopModalProps {
   children: React.ReactNode
   /** The CTA row under the content. */
   actions?: React.ReactNode
-  /** Work in progress: the content is a spinner (Processing), and the bottom glow sits higher, as drawn. */
+  /** Work in progress (Processing): said to assistive technology. */
   busy?: boolean
+  /** `wide`: the 800px card with a 672px column. */
+  size?: 'md' | 'wide'
+  /** Shows the close-button at the top-right corner, which calls this. */
+  onClose?: () => void
+  /** The close-button's accessible name. */
+  closeLabel?: string
+  /** `alertdialog` for a step that reports a failure. */
+  role?: 'dialog' | 'alertdialog'
 }
 
-export function ShopModal({ label, children, actions, busy = false }: ShopModalProps): React.JSX.Element {
+export function ShopModal({ label, children, actions, busy = false, size = 'md', onClose, closeLabel = 'Close', role = 'dialog' }: ShopModalProps): React.JSX.Element {
   return (
-    <div className={`${styles.modal} ${busy ? styles.busy : ''}`.trim()} role="dialog" aria-modal="true" aria-label={label} aria-busy={busy || undefined}>
-      <div className={styles.content}>
-        {children}
-        {actions != null && <div className={styles.actions}>{actions}</div>}
+    <div className={styles.modal} data-size={size} role={role} aria-modal="true" aria-label={label} aria-busy={busy || undefined}>
+      {onClose != null && <CloseButton variant="filled" className={styles.close} aria-label={closeLabel} onClick={onClose} />}
+      <div className={styles.scroll}>
+        <div className={styles.content}>
+          {children}
+          {actions != null && <div className={styles.actions}>{actions}</div>}
+        </div>
       </div>
-      <img className={styles.glowTop} src={glowTop} alt="" aria-hidden="true" />
-      <img className={styles.glowBottom} src={glowBottom} alt="" aria-hidden="true" />
     </div>
   )
 }
 
-/** The design's invisible separators: each adds one more gap of the column's spacing. */
-export function ShopModalGap({ count = 1 }: { count?: number }): React.JSX.Element {
-  return (
-    <>
-      {Array.from({ length: count }, (_, i) => (
-        <span key={i} className={styles.gap} aria-hidden="true" />
-      ))}
-    </>
-  )
+/**
+ * A section's header: its illustration (if any), its title, and what stands under the title (a balance, a count),
+ * 16px apart.
+ */
+export function ShopModalHeader({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return <div className={styles.header}>{children}</div>
 }

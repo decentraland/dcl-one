@@ -13,10 +13,10 @@ pub struct RoomContext {
 }
 
 impl RoomContext {
-    pub fn from_metadata(metadata: &Value, place_id: &str) -> Self {
+    pub fn from_metadata(metadata: &Value, place_id: &str, node_realm: &str) -> Self {
         Self {
             place_id: place_id.to_string(),
-            realm_name: realm_name_from_metadata(metadata),
+            realm_name: realm_name_from_metadata(metadata, node_realm),
             scene_id: meta_str(metadata, "sceneId"),
             parcel: meta_str(metadata, "parcel"),
         }
@@ -168,47 +168,30 @@ pub async fn resolve_rooms(
     }
 }
 
-#[derive(Clone, Copy)]
-enum Op {
-    Append,
-    Remove,
-}
-
-async fn mutate(state: &CommsState, rooms: &[String], field: &str, address: &Address, op: Op) {
-    if !state.livekit.configured || rooms.is_empty() {
+async fn refresh(state: &CommsState, rooms: &[String], address: &Address) {
+    if !state.livekit.configured {
         return;
     }
-    let client = state.room_service();
     futures::stream::iter(rooms)
-        .for_each_concurrent(KICK_CONCURRENCY, |room| {
-            let client = &client;
-            async move {
-                let result = match op {
-                    Op::Append => client.append_to_room_metadata_array(room, field, address.as_str()).await,
-                    Op::Remove => client.remove_from_room_metadata_array(room, field, address.as_str()).await,
-                };
-                if let Err(error) = result {
-                    tracing::warn!(%error, room = %room, field, address = %address, "failed to sync scene room metadata (best-effort)");
-                }
+        .for_each_concurrent(KICK_CONCURRENCY, |room| async move {
+            if let Err(error) = crate::gatekeeper::room_metadata::project(state, room, None).await {
+                tracing::warn!(%error, room, %address, "scene metadata awaits complete repair");
             }
         })
         .await;
 }
 
 pub async fn add_ban(state: &CommsState, rooms: &[String], address: &Address) {
-    mutate(state, rooms, BANNED_ADDRESSES_FIELD, address, Op::Append).await;
+    refresh(state, rooms, address).await;
 }
-
 pub async fn remove_ban(state: &CommsState, rooms: &[String], address: &Address) {
-    mutate(state, rooms, BANNED_ADDRESSES_FIELD, address, Op::Remove).await;
+    refresh(state, rooms, address).await;
 }
-
 pub async fn add_admin(state: &CommsState, rooms: &[String], address: &Address) {
-    mutate(state, rooms, SCENE_ADMINS_FIELD, address, Op::Append).await;
+    refresh(state, rooms, address).await;
 }
-
 pub async fn remove_admin(state: &CommsState, rooms: &[String], address: &Address) {
-    mutate(state, rooms, SCENE_ADMINS_FIELD, address, Op::Remove).await;
+    refresh(state, rooms, address).await;
 }
 
 /// Revocation takes effect in the running room: the banned wallet is removed

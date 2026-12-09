@@ -13,6 +13,10 @@
 
 import type { SatelliteView } from '../../engine/generated/index'
 import { serviceUrl } from '@hud-host'
+import { GRID, ORIGIN_X, ORIGIN_Y, PARCELS_PER_TILE } from './satellitePyramid'
+
+// The satellite grid and its detail pyramid, which need no host (satellitePyramid.ts), keep their names here.
+export * from './satellitePyramid'
 
 export const PARCEL_METERS = 16
 
@@ -33,13 +37,6 @@ export function isGenesisSatelliteView(view: SatelliteView | null): boolean {
   return view !== null && view.baseUrl === GENESIS_SATELLITE_VIEW.baseUrl
 }
 
-export const GRID = 8 // 8×8 satellite chunks
-export const PARCELS_PER_TILE = 40 // one chunk spans 40 parcels
-export const SPAN = GRID * PARCELS_PER_TILE // 320 parcels across
-// Unity places the top-left chunk's center at parcel (-133, 132); chunks are 40 wide, so the
-// atlas's top-left corner sits at parcel (-153, 152). x increases right, y increases up.
-export const ORIGIN_X = -153 // parcel x at the atlas left edge
-export const ORIGIN_Y = 152 // parcel y at the atlas top edge
 export const SIZE = 8 // px per parcel in the base (untransformed) atlas
 
 /** File {col}%2C{row}.jpg is the chunk at column `col` (left→right), row `row` (top→bottom). */
@@ -150,3 +147,5 @@ export function parcelsChunks(): ParcelsChunk[] {
 export function satelliteChunkCenter(col: number, row: number): { x: number; y: number } {
   return { x: -133 + col * PARCELS_PER_TILE, y: 132 - row * PARCELS_PER_TILE }
 }
+
+export const satelliteManifestUrl = (): string => `${serviceUrl('abgenCdn')}/SatelliteMaps/manifest.json`

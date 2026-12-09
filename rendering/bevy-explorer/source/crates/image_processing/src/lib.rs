@@ -3,11 +3,15 @@
 pub mod engine;
 pub use engine::ImageProcessingPlugin;
 mod ktx2;
+mod satellite_tile;
+pub use satellite_tile::{satellite_tile_jpeg, validate_satellite_tile_path};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
 mod processor;
 
+#[cfg(target_arch = "wasm32")]
+use common::sync::MutexExt;
 #[cfg(target_arch = "wasm32")]
 use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(target_arch = "wasm32")]
@@ -15,7 +19,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use bevy::{asset::AssetPath, prelude::*};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum ProcessingAssetType {
     Gltf,
     // a gltf that failed to load on an extension the loader lacks (draco geometry,
@@ -28,11 +32,28 @@ pub enum ProcessingAssetType {
     Ktx2Cache,
 }
 
-#[derive(Event, Clone)]
+#[derive(Event, Clone, Debug)]
 pub struct AssetForProcessing {
     pub cache_path: String,
     pub base_path: AssetPath<'static>,
     pub ty: ProcessingAssetType,
+}
+
+/// What the image processor thread answers for each asset: the request back, written to its
+/// cache entry (`Ok`) or not (`Err`).
+pub(crate) type ProcessorResponse = Result<AssetForProcessing, AssetForProcessing>;
+
+/// What the image processor thread takes from the engine.
+pub(crate) enum ProcessorRequest {
+    Asset(AssetForProcessing),
+    /// A satellite tile's KTX2 bytes, answered with its JPEG. The web engine has no compute
+    /// threads, so this runs on the processor worker; the native engine converts tiles on its
+    /// compute pool instead.
+    #[cfg(target_arch = "wasm32")]
+    SatelliteTile(
+        Vec<u8>,
+        tokio::sync::oneshot::Sender<Result<Vec<u8>, &'static str>>,
+    ),
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -40,12 +61,12 @@ static CHANNELS: OnceLock<
     Arc<
         Mutex<(
             Option<(
-                UnboundedSender<AssetForProcessing>,
-                UnboundedReceiver<Result<AssetForProcessing, ()>>,
+                UnboundedSender<ProcessorRequest>,
+                UnboundedReceiver<ProcessorResponse>,
             )>,
             Option<(
-                UnboundedReceiver<AssetForProcessing>,
-                UnboundedSender<Result<AssetForProcessing, ()>>,
+                UnboundedReceiver<ProcessorRequest>,
+                UnboundedSender<ProcessorResponse>,
             )>,
         )>,
     >,
@@ -70,6 +91,12 @@ pub fn image_processor_init() {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub async fn image_processor_run() {
-    let (req_rx, resp_sx) = CHANNELS.get().unwrap().lock().unwrap().1.take().unwrap();
+    let (req_rx, resp_sx) = CHANNELS
+        .get()
+        .unwrap()
+        .lock_ignore_poison()
+        .1
+        .take()
+        .unwrap();
     processor::process_events(req_rx, resp_sx).await
 }

@@ -3,7 +3,7 @@ import { VscQuestion as QuestionIcon } from 'react-icons/vsc';
 import { AiOutlineInfoCircle as InfoIcon } from 'react-icons/ai';
 import { FiAlertTriangle as WarningIcon } from 'react-icons/fi';
 import { cx } from '../../../lib/utils/cx';
-import Tooltip from '@ui/atoms/Tooltip';
+import { Tooltip } from '../Tooltip';
 
 import type { Position, Props } from './types';
 
@@ -18,6 +18,7 @@ const getSide = (position: Position): Side => position.split(' ')[0] as Side;
 
 const InfoTooltip: React.FC<Props> = ({
   className,
+  arrow = false,
   text,
   link,
   trigger,
@@ -106,6 +107,7 @@ const InfoTooltip: React.FC<Props> = ({
         maxWidth={MAX_WIDTH}
         gap={GAP}
         keepInViewport
+        arrow={arrow}
       />
     </>
   );

@@ -11,9 +11,8 @@ const mocks = vi.hoisted(() => ({
   stat: vi.fn(),
   openExternal: vi.fn(),
   startMobileDebugServer: vi.fn(),
-  dynamicImport: vi.fn(),
-  runSdkCommand: vi.fn(),
-  getRealm: vi.fn(),
+  ensureWorkerPackage: vi.fn(async () => undefined),
+  realmProvidesServer: vi.fn(),
   ensureEditorFilesNotDeployed: vi.fn(),
   addDependencyOverrides: vi.fn(),
 }));
@@ -37,9 +36,13 @@ vi.mock('../src/modules/download-github-folder', () => ({ downloadGithubRepo: vi
 vi.mock('../src/modules/mobile-debug-server', () => ({
   startMobileDebugServer: mocks.startMobileDebugServer,
 }));
-vi.mock('../src/modules/bevy-realm', () => ({ getRealm: mocks.getRealm }));
+vi.mock('../src/modules/bevy-realm', () => ({
+  realmProvidesServer: mocks.realmProvidesServer,
+}));
 vi.mock('../src/modules/network', () => ({ getLanIp: vi.fn(() => '192.168.0.10') }));
-vi.mock('/shared/dynamic-import', () => ({ dynamicImport: mocks.dynamicImport }));
+vi.mock('../src/modules/downloaded-tools', () => ({
+  ensureWorkerPackage: mocks.ensureWorkerPackage,
+}));
 vi.mock('../src/modules/project-config-files', () => ({
   ensureEditorFilesNotDeployed: mocks.ensureEditorFilesNotDeployed,
   addDependencyOverrides: mocks.addDependencyOverrides,
@@ -56,6 +59,12 @@ import {
   deploy,
   init,
 } from '../src/modules/cli';
+import { previewRunsServer } from '../src/modules/realm-server-logs';
+import {
+  DEPLOY_TOKEN_ENV,
+  formatDeployRunnerFailure,
+  formatDeployRunnerReady,
+} from '../src/modules/deploy-runner-protocol';
 
 const BASE_OPTS: PreviewOptions = {
   debugger: false,
@@ -265,11 +274,11 @@ describe('cli preview start', () => {
     }
 
     beforeEach(() => {
-      mocks.getRealm.mockReturnValue({ url: 'http://localhost:8004' });
+      mocks.realmProvidesServer.mockReturnValue(true);
     });
 
     afterEach(() => {
-      mocks.getRealm.mockReset();
+      mocks.realmProvidesServer.mockReset();
     });
 
     describe('and the scene sdk-commands declares --no-server', () => {
@@ -361,6 +370,83 @@ describe('cli preview start', () => {
       await promise;
 
       expect(spawnedArgs()).not.toContain('--no-server');
+    });
+  });
+
+  describe('when a preview that reuses the realm Multiplayer Server is running', () => {
+    let fake: ReturnType<typeof createFakeChild>;
+
+    beforeEach(async () => {
+      mocks.readFile.mockImplementation(async (file: string) => {
+        if (file.includes('commands/start/index.js')) return "'--no-server': Boolean,";
+        throw new Error('ENOENT');
+      });
+      mocks.realmProvidesServer.mockReturnValue(true);
+      fake = createFakeChild();
+      mocks.run.mockImplementation((_pkg, _bin, { args }) => {
+        (fake.child as { args: string[] }).args = args;
+        return fake.child;
+      });
+      const promise = start(path, BASE_OPTS);
+      fake.printDeeplink('realm=http://127.0.0.1:8000&position=0,0');
+      await promise;
+      mocks.run.mockReset();
+    });
+
+    afterEach(() => {
+      mocks.realmProvidesServer.mockReset();
+    });
+
+    describe('and the realm still provides it, or is restarting', () => {
+      it('should re-focus the client instead of respawning', async () => {
+        await start(path, BASE_OPTS);
+
+        expect(mocks.run).not.toHaveBeenCalled();
+        expect(mocks.dclDeepLink).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('and the realm no longer provides it', () => {
+      let restarted: ReturnType<typeof createFakeChild>;
+
+      beforeEach(async () => {
+        mocks.realmProvidesServer.mockReturnValue(false);
+        restarted = createFakeChild();
+        mocks.run.mockReturnValue(restarted.child);
+        const promise = start(path, BASE_OPTS);
+        restarted.printDeeplink('realm=http://127.0.0.1:8001&position=0,0');
+        await promise;
+      });
+
+      it('should restart the preview with its own Multiplayer Server', () => {
+        expect(fake.child.kill).toHaveBeenCalled();
+        expect(mocks.run).toHaveBeenCalledTimes(1);
+        expect(spawnedArgs()).not.toContain('--no-server');
+      });
+
+      it('should record the preview as the server owner for the editor realm', () => {
+        expect(previewRunsServer(path)).toBe(true);
+      });
+
+      describe('and the preview is stopped', () => {
+        beforeEach(async () => {
+          await stopPreview(path);
+        });
+
+        it('should no longer count it as the server owner', () => {
+          expect(previewRunsServer(path)).toBe(false);
+        });
+      });
+    });
+
+    describe('and a mobile-QR start arrives after the realm lost it', () => {
+      it('should still reuse the running preview', async () => {
+        mocks.realmProvidesServer.mockReturnValue(false);
+
+        await start(path, { ...BASE_OPTS, mobile: true });
+
+        expect(mocks.run).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -1076,10 +1162,43 @@ describe('getDeployCommandSupport', () => {
   });
 });
 
+// Fake deploy runner (src/deploy-runner.ts): prints the given stdout chunks once cli.ts listens,
+// then exits with `exitCode` when `exitAfter` is set. Without it, it runs until killed.
+function createFakeRunner(chunks: string[], opts: { exitAfter?: boolean; exitCode?: number } = {}) {
+  let alive = true;
+  let settle!: (error?: Error) => void;
+  const waitPromise = new Promise<Buffer>((resolve, reject) => {
+    settle = error => (error ? reject(error) : resolve(Buffer.from('')));
+  });
+  waitPromise.catch(() => {});
+  const exit = (code = 0) => {
+    if (!alive) return;
+    alive = false;
+    settle(code === 0 ? undefined : new Error(`exited with code=${code}`));
+  };
+  const child = {
+    on: vi.fn((_pattern: RegExp, handler: (data?: string) => void) => {
+      void Promise.resolve().then(() => {
+        for (const chunk of chunks) handler(chunk);
+        if (opts.exitAfter) exit(opts.exitCode ?? 1);
+      });
+      return 0;
+    }),
+    wait: () => waitPromise,
+    kill: vi.fn(async () => exit(0)),
+    alive: () => alive,
+  } as unknown as Child;
+  return child;
+}
+
+const RUNNER_READY = formatDeployRunnerReady();
+
 describe('deploy', () => {
   let files: Record<string, string>;
   let result: Awaited<ReturnType<typeof deploy>>;
   let args: string[];
+  let env: Record<string, string>;
+  let path: string;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1094,21 +1213,14 @@ describe('deploy', () => {
       find(file);
       return { mtimeMs: 1 };
     });
-    mocks.runSdkCommand.mockResolvedValue({ stop: vi.fn() });
-    mocks.dynamicImport.mockImplementation(async (file: string) =>
-      file.endsWith('run-command.js')
-        ? { runSdkCommand: mocks.runSdkCommand }
-        : { initComponents: vi.fn(async () => ({})) },
-    );
+    mocks.run.mockImplementation(() => createFakeRunner([RUNNER_READY]));
   });
 
   const run = async () => {
-    result = await deploy({
-      path: `/scenes/scene-${++sceneCount}`,
-      chainId: 1,
-      wallet: '0xabc',
-    });
-    args = mocks.runSdkCommand.mock.calls[0][2];
+    path = `/scenes/scene-${++sceneCount}`;
+    result = await deploy({ path, chainId: 1, wallet: '0xabc' });
+    args = mocks.run.mock.calls[0][2].args;
+    env = mocks.run.mock.calls[0][2].env;
   };
 
   describe('when the CLI serves the deploy resource and takes a deploy token', () => {
@@ -1127,11 +1239,13 @@ describe('deploy', () => {
       expect(result.deployToken).toMatch(/^[0-9a-f-]{36}$/);
     });
 
-    it('should pass the token to the CLI', () => {
-      expect(args.slice(args.indexOf('--deploy-token'))).toEqual([
-        '--deploy-token',
-        result.deployToken,
-      ]);
+    it('should hand the token to the runner through its environment', () => {
+      expect(env[DEPLOY_TOKEN_ENV]).toBe(result.deployToken);
+    });
+
+    // The spawned command line goes to the Electron log in full.
+    it('should keep the token off the command line', () => {
+      expect(args.join(' ')).not.toContain(result.deployToken);
     });
 
     it('should return the port the CLI serves', () => {
@@ -1149,6 +1263,103 @@ describe('deploy', () => {
     });
   });
 
+  describe('when the deploy starts', () => {
+    beforeEach(async () => {
+      await run();
+    });
+
+    it('should run the deploy runner in a process of its own, in the scene folder', () => {
+      expect(mocks.run).toHaveBeenCalledWith(
+        '@dcl-creator-hub/deploy-runner',
+        'deploy-runner',
+        expect.objectContaining({ cwd: path }),
+      );
+    });
+
+    it('should copy the runner bundle where the process can run it', () => {
+      expect(mocks.ensureWorkerPackage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pkg: '@dcl-creator-hub/deploy-runner',
+          bundle: 'deploy-runner.js',
+        }),
+      );
+    });
+
+    it('should run the CLI in programmatic mode', () => {
+      expect(args).toContain('--programmatic');
+    });
+  });
+
+  describe('when the scene is published twice', () => {
+    beforeEach(async () => {
+      await run();
+      await run();
+    });
+
+    it('should start a new process for each publish, so each one reads node_modules as it is now', () => {
+      expect(mocks.run).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('when the ready line arrives split across two chunks', () => {
+    beforeEach(async () => {
+      mocks.run.mockImplementation(() =>
+        createFakeRunner(['building…\n[deploy-run', 'ner] ready\n']),
+      );
+      await run();
+    });
+
+    it('should resolve once the line is complete', () => {
+      expect(result.port).toBe(4000);
+    });
+  });
+
+  describe('when the CLI fails before its server listens', () => {
+    let runner: Child;
+    let error: Error;
+
+    beforeEach(async () => {
+      runner = createFakeRunner(
+        [
+          formatDeployRunnerFailure(
+            Object.assign(new Error('Could not rebuild bundle'), { name: 'BUNDLE_REBUILD_FAILED' }),
+          ),
+        ],
+        { exitAfter: true },
+      );
+      mocks.run.mockReturnValue(runner);
+      error = await deploy({ path: `/scenes/scene-${++sceneCount}`, chainId: 1, wallet: '0xabc' })
+        .then(() => {
+          throw new Error('deploy resolved');
+        })
+        .catch(e => e);
+    });
+
+    it('should reject with the CLI error name and message', () => {
+      expect({ name: error.name, message: error.message }).toEqual({
+        name: 'BUNDLE_REBUILD_FAILED',
+        message: 'Could not rebuild bundle',
+      });
+    });
+  });
+
+  describe('when the runner exits without saying why', () => {
+    let error: Error;
+
+    beforeEach(async () => {
+      mocks.run.mockImplementation(() => createFakeRunner([], { exitAfter: true, exitCode: 0 }));
+      error = await deploy({ path: `/scenes/scene-${++sceneCount}`, chainId: 1, wallet: '0xabc' })
+        .then(() => {
+          throw new Error('deploy resolved');
+        })
+        .catch(e => e);
+    });
+
+    it('should reject instead of waiting forever', () => {
+      expect(error.message).toBe('The deploy stopped before it was ready.');
+    });
+  });
+
   describe('when the CLI serves the deploy resource but takes no deploy token', () => {
     beforeEach(async () => {
       files['deploy/routes.js'] = "router.delete('/api/deploy')";
@@ -1159,40 +1370,39 @@ describe('deploy', () => {
       expect(result).toEqual({ port: 4000, supportsDeployResource: true, deployToken: undefined });
     });
 
-    it('should not pass a token to the CLI', () => {
-      expect(args).not.toContain('--deploy-token');
+    it('should not pass a token to the runner', () => {
+      expect(env).not.toHaveProperty(DEPLOY_TOKEN_ENV);
     });
   });
 
   describe('when a deploy starts while the previous one is still starting', () => {
-    let stopFirst: ReturnType<typeof vi.fn>;
-    let stopSecond: ReturnType<typeof vi.fn>;
+    let first: Child;
+    let second: Child;
+    let releaseFirst: () => void;
 
     beforeEach(async () => {
-      stopFirst = vi.fn();
-      stopSecond = vi.fn();
-      let releaseFirst: () => void = () => undefined;
-      mocks.runSdkCommand
-        .mockImplementationOnce(
-          () =>
-            new Promise(resolve => {
-              releaseFirst = () => resolve({ stop: stopFirst });
-            }),
-        )
-        .mockResolvedValueOnce({ stop: stopSecond });
+      let handler: (data?: string) => void = () => undefined;
+      first = createFakeRunner([]);
+      vi.mocked(first.on).mockImplementation((_pattern, onData) => {
+        handler = onData;
+        return 0;
+      });
+      releaseFirst = () => handler(RUNNER_READY);
+      second = createFakeRunner([RUNNER_READY]);
+      mocks.run.mockReturnValueOnce(first).mockReturnValueOnce(second);
       const options = { path: `/scenes/scene-${++sceneCount}`, chainId: 1, wallet: '0xabc' };
-      const first = deploy(options);
-      const second = deploy(options);
-      await vi.waitFor(() => expect(mocks.runSdkCommand).toHaveBeenCalledTimes(1));
+      const firstDeploy = deploy(options);
+      const secondDeploy = deploy(options);
+      await vi.waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(1));
       releaseFirst();
-      await Promise.all([first, second]);
+      await Promise.all([firstDeploy, secondDeploy]);
     });
 
     it('should stop the first CLI before starting the second, leaving none untracked', () => {
       expect({
-        firstStops: stopFirst.mock.calls.length,
-        secondStops: stopSecond.mock.calls.length,
-        starts: mocks.runSdkCommand.mock.calls.length,
+        firstStops: vi.mocked(first.kill).mock.calls.length,
+        secondStops: vi.mocked(second.kill).mock.calls.length,
+        starts: mocks.run.mock.calls.length,
       }).toEqual({ firstStops: 1, secondStops: 0, starts: 2 });
     });
   });
@@ -1206,8 +1416,8 @@ describe('deploy', () => {
       expect(result).toEqual({ port: 4000, supportsDeployResource: false, deployToken: undefined });
     });
 
-    it('should not pass a token to the CLI', () => {
-      expect(args).not.toContain('--deploy-token');
+    it('should not pass a token to the runner', () => {
+      expect(env).not.toHaveProperty(DEPLOY_TOKEN_ENV);
     });
   });
 });

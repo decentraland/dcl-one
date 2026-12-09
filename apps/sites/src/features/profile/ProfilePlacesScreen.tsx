@@ -1,21 +1,25 @@
 import { useState } from "react";
 import { Link } from "react-router";
 
-import { Button, JumpInCTA, type PlaceCardCreator, type PlaceCardLinkProps } from "@dcl/one-ui";
-import { GeneralFavorites } from "@dcl/one-ui/foundations/icons";
-
 import {
   OWNER_EMPTY_TITLE,
   PlacesOwnerEmpty,
   ProfilePlaces,
   type PlacesPanelState,
-} from "@dcl/one-ui/apps/sites/profile/ProfilePlaces";
-import { EmptyMessage } from "@dcl/one-ui/apps/sites/profile/EmptyMessage";
+  EmptyState,
+  GeneralFavorites,
+  Button,
+  JumpInCTA,
+  type PlaceCardCreator,
+  type PlaceCardLinkProps,
+} from "@dcl/one-ui";
+
 
 import { track } from "@/core/lib/telemetry/track";
 import { useAuth } from "@/data/lib/auth/index";
 import { shortAddress } from "@/data/lib/catalyst/format/address";
 import { sceneJumpUrl, worldJumpUrl } from "@/data/lib/catalyst/places/presence";
+import { placeHref } from "@/data/lib/catalyst/places/place-path";
 import { placeLocation, type ProfilePlace } from "@/data/lib/catalyst/places/profile-places";
 import { normalizeAddress, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { openSignIn } from "../components/auth/signin-store";
@@ -126,11 +130,13 @@ export function ProfilePlacesScreen({ profile, profileReady, own, tabs, onTab, s
           kind: "empty",
           title: "Nothing saved yet",
           children: (
-            <EmptyMessage
-              icon={<GeneralFavorites size={56} />}
+            <EmptyState
+              size="lg"
+              iconWash
+              icon={<GeneralFavorites size={48} />}
               title="Nothing saved yet"
               subtitle="Add favorite Places by tapping the heart on a place card or the map in Decentraland. You'll find them all here."
-              action={<JumpInCTA href={EXPLORE_PLACES_HREF} size="md" label="Explore places" />}
+              actions={<JumpInCTA href={EXPLORE_PLACES_HREF} size="lg" label="Explore places" />}
             />
           ),
         }
@@ -155,7 +161,7 @@ export function ProfilePlacesScreen({ profile, profileReady, own, tabs, onTab, s
         id: place.id,
         title: place.title,
         image: place.image,
-        href: `/places/${encodeURIComponent(place.id)}`,
+        href: placeHref({ id: place.id, world: place.world, world_name: place.worldName ?? null }),
         creator: showFavorites ? ownerOf(place) : self,
         coords: location,
         jumpHref: launchUrl,

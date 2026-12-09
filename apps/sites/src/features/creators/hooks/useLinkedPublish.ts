@@ -1,5 +1,7 @@
 import { privateKey, privateDomain } from '@/data/lib/creators/queryKeys'
+import { MANA_BALANCE_QUERY_KEY } from '@shop/credits/mana-balance-query'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { polygon } from 'viem/chains'
 import { errorCode, track } from '@/data/lib/creators/analytics'
 import {
   readTransactionSender,
@@ -21,6 +23,7 @@ import {
   type SlotsCheque
 } from '@/data/lib/creators/builder'
 import type { Collection } from '@/data/lib/creators/collections'
+import { fetchIndexedThirdPartySlots } from '@/data/lib/creators/indexedThirdPartySlots'
 import type { Item } from '@/data/lib/creators/items'
 import { canPushLinkedItem, type ItemCuration } from '@/data/lib/creators/linkedItemStatus'
 import { fetchManaAllowance } from '@/data/lib/creators/mana'
@@ -54,12 +57,20 @@ export function useThirdPartyPrice(enabled = true) {
 }
 
 async function fetchLinkedSlots(address: string, chainId: number, thirdPartyId: string): Promise<LinkedSlots> {
-  const [available, indexed, registry] = await Promise.all([
+  const registryPromise = fetchRegisteredThirdParty(chainId, thirdPartyId)
+  const [available, indexed, registry, indexedRegistry] = await Promise.all([
     fetchThirdPartySlots(address, thirdPartyId),
     fetchThirdParty(address, thirdPartyId),
-    fetchRegisteredThirdParty(chainId, thirdPartyId)
+    registryPromise,
+    // The Catalyst index covers registered Polygon mainnet providers. Builder also handles Amoy and virtual records.
+    chainId === polygon.id
+      ? registryPromise.then(record => (record.registered ? fetchIndexedThirdPartySlots(thirdPartyId) : undefined))
+      : undefined
   ])
-  return getLinkedSlots(available, Number(indexed.maxItems) || 0, registry)
+  const chainCapacity = chainId === polygon.id && registry.registered
+    ? { consumedSlots: registry.consumedSlots, indexed: indexedRegistry }
+    : undefined
+  return getLinkedSlots(available, Number(indexed.maxItems) || 0, registry, chainCapacity)
 }
 
 /** The item slots the third party has free for the publish fee, read against the registry as well. */
@@ -116,6 +127,8 @@ export function usePublishLinkedItems(session: Session, collection: Collection) 
     void queryClient.invalidateQueries({ queryKey: thirdPartySlotsKey(address, variables.thirdParty.id) })
     void queryClient.invalidateQueries(privateDomain('collections'))
     void queryClient.invalidateQueries({ queryKey: privateKey(address, 'mana-balance') })
+    // The site header's MANA balances, which a publish paid in MANA changes too.
+    void queryClient.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] })
     invalidateCollectionItems(queryClient, collection.id)
   }
   return useMutation({

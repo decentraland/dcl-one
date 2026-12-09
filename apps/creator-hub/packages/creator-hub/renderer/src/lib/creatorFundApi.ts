@@ -3,7 +3,6 @@ import type {
   CreatorFundCycles,
   CreatorFundErrorBody,
   CreatorFundNews,
-  CreatorFundPayouts,
   CreatorFundTerms,
   Eligibility,
   EmailVerification,
@@ -11,7 +10,6 @@ import type {
   Enrollment,
   EnrollmentRequest,
   Leaderboard,
-  LeaderboardCycle,
   MyPlaces,
   PayoutWallet,
   PayoutWalletRequest,
@@ -68,7 +66,7 @@ async function send<T>(
   return response as CreatorFundResponse<T>;
 }
 
-const cycleQuery = (cycle?: number | 'all') =>
+const cycleQuery = (cycle?: number) =>
   cycle === undefined ? undefined : new URLSearchParams({ cycle: String(cycle) }).toString();
 
 /** `GET /v3/creator-fund/cycles` (public). */
@@ -94,27 +92,24 @@ export const putEnrollment = (enrollment: EnrollmentRequest) =>
 export const getPlaces = (cycle?: number) =>
   send<MyPlaces>('GET', '/places', { signed: true, query: cycleQuery(cycle) });
 
-/** `GET /v3/creator-fund/leaderboard` (public; served by the mock only in v0). */
-export const getLeaderboard = (cycle: LeaderboardCycle) =>
-  send<Leaderboard>('GET', '/leaderboard', { query: cycleQuery(cycle) });
+/** `GET /v3/creator-fund/cycles/{id}/leaderboard` (public). */
+export const getLeaderboard = (cycle: number) =>
+  send<Leaderboard>('GET', `/cycles/${cycle}/leaderboard`);
 
 /** `GET /v3/creator-fund/banner` (public; hidden in v0). `data` is `null` on its 204. */
 export const getBanner = () => send<CreatorFundBanner>('GET', '/banner');
 
-/** `GET /v3/creator-fund/payouts` (signed; mock only), newest cycle first. */
-export const getPayouts = () => send<CreatorFundPayouts>('GET', '/payouts', { signed: true });
-
-/** `GET /v3/creator-fund/payout-wallet` (signed; mock only); a 404 means none is set. */
+/** `GET /v3/creator-fund/payout-wallet` (signed); a 404 means none is set. */
 export const getPayoutWallet = () => send<PayoutWallet>('GET', '/payout-wallet', { signed: true });
 
-/** `PUT /v3/creator-fund/payout-wallet` (signed; mock only): 201 sets it, 200 changes it. */
+/** `PUT /v3/creator-fund/payout-wallet` (signed): 201 sets it, 200 changes it. */
 export const putPayoutWallet = (wallet: PayoutWalletRequest) =>
   send<PayoutWallet>('PUT', '/payout-wallet', { signed: true, body: wallet });
 
-/** `POST /v3/creator-fund/enrollment/email-verification` (signed; mock only): sends a code. */
+/** `POST /v3/creator-fund/enrollment/email-verification` (signed): sends a code. */
 export const postEmailVerification = () =>
   send<EmailVerification>('POST', '/enrollment/email-verification', { signed: true });
 
-/** `PUT /v3/creator-fund/enrollment/email-verification` (signed; mock only): confirms a code. */
+/** `PUT /v3/creator-fund/enrollment/email-verification` (signed): confirms a code. */
 export const putEmailVerification = (verification: EmailVerificationRequest) =>
   send<Enrollment>('PUT', '/enrollment/email-verification', { signed: true, body: verification });

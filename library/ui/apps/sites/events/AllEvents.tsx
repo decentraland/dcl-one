@@ -1,9 +1,25 @@
-import { useId, type CSSProperties, type MouseEvent } from 'react'
+import {
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type ReactNode,
+  type Ref
+} from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
-import { Button } from '../shared/Button/Button'
+import { Tabs } from '../../../components/Tabs/Tabs'
+import { TabsBar } from '../../../components/TabsBar/TabsBar'
+import { Button } from '../../../components/Button/Button'
+import { ScrollThumb } from '../../../components/ScrollThumb/ScrollThumb'
+import { useArrowFocusHandoff } from '../../../hooks/useArrowFocusHandoff'
+import { pressedWith } from '../../../components/ContextMenu/pressedWith'
+import { Busy } from './Busy'
 import { DayCard, UpcomingCard } from './cards'
+import { MyEvents, type MyEventsProps } from './MyEvents'
 import type { ExperienceCardProps } from './types'
 import { useEventsCopy } from './locale'
+import { Notice } from './Notice'
 import styles from './AllEvents.module.css'
 
 type AllEventsDay = {
@@ -19,7 +35,13 @@ type AllEventsDay = {
 
 type AllEventsTab = 'all' | 'my'
 
+/** Which way the last arrow paged, so the new days slide in from that side. */
+type PageDirection = 'previous' | 'next'
+
 type AllEventsProps = {
+  sectionRef?: Ref<HTMLElement>
+  /** The section's id, so the page can scroll to it. */
+  id?: string
   days: readonly AllEventsDay[]
   /** One column per day from tablet up; one list on phones, as source. */
   layout: 'columns' | 'list'
@@ -35,8 +57,12 @@ type AllEventsProps = {
     /** Runs before a link is followed, so the page can navigate in place. */
     onFollow?: (view: AllEventsTab, event: MouseEvent<HTMLAnchorElement>) => void
   }
+  /** What My Events shows while it is the active view. */
+  mine?: MyEventsProps
   status?: 'ready' | 'loading' | 'unavailable'
   onRetry?: () => void
+  /** Filters beside the title or the views, such as the date range the host owns. */
+  controls?: ReactNode
 }
 
 const VIEWS = [
@@ -44,41 +70,58 @@ const VIEWS = [
   { id: 'my', label: 'My Events' }
 ] as const
 
-/** All Events and My Events are two pages, so they are links, the current one marked. */
-function Views({ active, hrefs, onFollow }: NonNullable<AllEventsProps['views']>) {
+/**
+ * All Events and My Events, source's pill tabs. Each is a link to its URL (so it works without script
+ * and can be shared); the page swaps the panel in place.
+ */
+function Views({
+  active,
+  hrefs,
+  onFollow,
+  panelId
+}: NonNullable<AllEventsProps['views']> & { panelId: string }) {
   const { text } = useEventsCopy()
   return (
-    <nav aria-label={text('Events views')} className={styles.tabs}>
+    <TabsBar label={text('Events views')} variant="pill" className={styles.tabs}>
       {VIEWS.map((view) => (
-        <a
+        <Tabs
           key={view.id}
+          variant="pill"
+          label={text(view.label)}
           href={hrefs[view.id]}
-          aria-current={view.id === active ? 'page' : undefined}
-          className={styles.tab}
-          onClick={onFollow && ((event) => onFollow(view.id, event))}
-        >
-          {text(view.label)}
-        </a>
+          selected={view.id === active}
+          aria-controls={panelId}
+          onClick={onFollow && ((event: MouseEvent<HTMLAnchorElement>) => onFollow(view.id, event))}
+        />
       ))}
-    </nav>
+    </TabsBar>
   )
 }
 
 function DayColumn({ day }: { day: AllEventsDay }) {
   const { text } = useEventsCopy()
+  const scroller = useRef<HTMLUListElement>(null)
   return (
-    <ul className={styles.column} aria-label={text('Events for {day}', { day: day.fullLabel })}>
-      {day.cards.length ? (
-        day.cards.map((card) => (
-          <li key={card.id}>
-            <DayCard {...card} />
-          </li>
-        ))
-      ) : (
-        <li className={styles.empty}>{text('No events this day.')}</li>
-      )}
-      <li className={styles.filler} aria-hidden="true" />
-    </ul>
+    <div className={styles.dayColumn}>
+      <ul
+        ref={scroller}
+        className={styles.column}
+        aria-label={text('Events for {day}', { day: day.fullLabel })}
+        tabIndex={0}
+      >
+        {day.cards.length ? (
+          day.cards.map((card) => (
+            <li key={card.id}>
+              <DayCard {...card} />
+            </li>
+          ))
+        ) : (
+          <li className={styles.empty}>{text('No events this day.')}</li>
+        )}
+        <li className={styles.filler} aria-hidden="true" />
+      </ul>
+      <ScrollThumb target={scroller} tone="web" className={styles.columnThumb} />
+    </div>
   )
 }
 
@@ -91,94 +134,143 @@ function AllEvents({
   onPrevious,
   onNext,
   views,
+  mine,
   status = 'ready',
-  onRetry
+  onRetry,
+  id,
+  sectionRef,
+  controls
 }: AllEventsProps) {
   const { text } = useEventsCopy()
   const titleId = useId()
+  const panelId = useId()
+  const [direction, setDirection] = useState<PageDirection>()
   const list = days.flatMap((day) => day.cards)
+  // An arrow is disabled at its end of the days; if it had the keyboard focus, the focus moves to the other one.
+  const previousArrow = useRef<HTMLButtonElement>(null)
+  const nextArrow = useRef<HTMLButtonElement>(null)
+  const noteArrowFocus = useArrowFocusHandoff(
+    previousArrow,
+    nextArrow,
+    `${days[0]?.key}/${days.length}/${canGoBack}/${canGoForward}`
+  )
+  const panel = views ? { role: 'tabpanel', id: panelId } : {}
   return (
     <section
+      id={id}
+      ref={sectionRef}
       className={styles.root}
       aria-labelledby={views ? undefined : titleId}
       aria-label={views ? text('All Events') : undefined}
     >
-      {views ? (
-        <Views {...views} />
+      <div className={styles.header}>
+        {views ? (
+          <Views {...views} panelId={panelId} />
+        ) : (
+          <h2 id={titleId} className={styles.title}>
+            {text('All Events')}
+          </h2>
+        )}
+        {controls ? <div className={styles.controls}>{controls}</div> : null}
+      </div>
+      {views?.active === 'my' && mine ? (
+        <div {...panel} aria-label={text('My Events')}>
+          <MyEvents {...mine} />
+        </div>
       ) : (
-        <h2 id={titleId} className={styles.title}>
-          {text('All Events')}
-        </h2>
-      )}
-      <div className={styles.panel}>
-        <nav className={styles.dates} aria-label={text('Event days')}>
-          <button
-            type="button"
-            className={styles.dateArrow}
-            aria-label={text('Navigate to previous dates')}
-            disabled={!canGoBack}
-            onClick={onPrevious}
-          >
-            <GeneralLeftArrow size={20} aria-hidden="true" />
-          </button>
-          <ol className={styles.dateLabels}>
-            {days.map((day) => (
-              <li
-                key={day.key}
-                className={styles.dateLabel}
-                aria-current={day.isToday ? 'date' : undefined}
-              >
-                <span aria-hidden="true">{day.label}</span>
-                <span className={styles.visuallyHidden}>{day.fullLabel}</span>
-              </li>
-            ))}
-          </ol>
-          <button
-            type="button"
-            className={styles.dateArrow}
-            aria-label={text('Navigate to next dates')}
-            disabled={!canGoForward}
-            onClick={onNext}
-          >
-            <GeneralRightArrow size={20} aria-hidden="true" />
-          </button>
-        </nav>
-        {status === 'unavailable' ? (
-          <div role="alert" className={styles.message}>
-            <p>{text('Events are temporarily unavailable.')}</p>
-            {onRetry ? (
-              <Button variant="tertiary" size="sm" onClick={onRetry}>
-                {text('Retry')}
-              </Button>
-            ) : null}
-          </div>
-        ) : status === 'loading' ? (
-          <p className={styles.message}>{text('Loading events…')}</p>
-        ) : layout === 'list' ? (
-          list.length ? (
-            <ul
-              className={styles.list}
-              aria-label={
-                days[0] ? text('Events for {day}', { day: days[0].fullLabel }) : undefined
-              }
+        <div
+          {...panel}
+          aria-label={views ? text('All Events') : undefined}
+          className={styles.panel}
+        >
+          <nav className={styles.dates} aria-label={text('Event days')}>
+            <Button
+              variant="text"
+              size="sm"
+              iconOnly
+              aria-label={text('Navigate to previous dates')}
+              ref={previousArrow}
+              disabled={!canGoBack}
+              onClick={(event) => {
+                noteArrowFocus(pressedWith(event) === 'keyboard')
+                setDirection('previous')
+                onPrevious()
+              }}
             >
-              {list.map((card) => (
-                <li key={card.id}>
-                  <UpcomingCard {...card} />
+              <GeneralLeftArrow className={styles.dateIcon} size={20} aria-hidden="true" />
+            </Button>
+            <ol className={styles.dateLabels} data-direction={direction}>
+              {days.map((day) => (
+                <li
+                  key={day.key}
+                  className={styles.dateLabel}
+                  aria-current={day.isToday ? 'date' : undefined}
+                >
+                  <span aria-hidden="true">{day.label}</span>
+                  <span className={styles.visuallyHidden}>{day.fullLabel}</span>
                 </li>
               ))}
-            </ul>
+            </ol>
+            <Button
+              variant="text"
+              size="sm"
+              iconOnly
+              aria-label={text('Navigate to next dates')}
+              ref={nextArrow}
+              disabled={!canGoForward}
+              onClick={(event) => {
+                noteArrowFocus(pressedWith(event) === 'keyboard')
+                setDirection('next')
+                onNext()
+              }}
+            >
+              <GeneralRightArrow className={styles.dateIcon} size={20} aria-hidden="true" />
+            </Button>
+          </nav>
+          {status === 'unavailable' ? (
+            <div className={styles.message}>
+              <Notice tone="error">
+                {text('Events are temporarily unavailable.')}{' '}
+                {onRetry ? (
+                  <Button variant="tertiary" size="md" onClick={onRetry}>
+                    {text('Retry')}
+                  </Button>
+                ) : null}
+              </Notice>
+            </div>
+          ) : status === 'loading' ? (
+            <Busy layout="page">{text('Loading events…')}</Busy>
+          ) : layout === 'list' ? (
+            list.length ? (
+              <ul
+                className={styles.list}
+                data-direction={direction}
+                aria-label={
+                  days[0] ? text('Events for {day}', { day: days[0].fullLabel }) : undefined
+                }
+              >
+                {list.map((card) => (
+                  <li key={card.id}>
+                    <UpcomingCard {...card} />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className={styles.message}>{text('No events this day.')}</p>
+            )
           ) : (
-            <p className={styles.message}>{text('No events this day.')}</p>
-          )
-        ) : (
-          <div className={styles.columns} style={{ '--columns': days.length } as CSSProperties}>
-            {days.map((day) => (
-              <DayColumn key={day.key} day={day} />
-            ))}
-          </div>
-        )}
-      </div>
+            <div
+              className={styles.columns}
+              data-direction={direction}
+              style={{ '--columns': days.length } as CSSProperties}
+            >
+              {days.map((day) => (
+                <DayColumn key={day.key} day={day} />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   )
 }

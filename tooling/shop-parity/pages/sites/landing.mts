@@ -19,7 +19,7 @@ const keys: KeyElement[] = [
   { name: "hero.title", selector: HERO_H1 },
   // dcl-one renders both layouts: the harness keeps the visible matches, so the first "Download for <OS>" link
   // (download/DownloadActions.tsx) or App Store badge is the Hero's, and the last of each Come Hang Out's.
-  { name: "hero.cta", selector: { reference: "xpath=(//main//a[contains(@href,'landing-hero') or contains(@href,'apps.apple.com')])[1]", "dcl-one": "xpath=//main//a[starts-with(normalize-space(),'Download for')] || xpath=//main//a[@aria-label='Download on the App Store']" } },
+  { name: "hero.cta", selector: { reference: "xpath=(//main//a[contains(@href,'landing-hero') or contains(@href,'apps.apple.com')])[1]", "dcl-one": "xpath=//main//a[starts-with(normalize-space(),'Download for')] || xpath=//main//a[contains(@href,'apps.apple.com')]" } },
   // The Epic button is the desktop Hero's only (sites Hero.tsx isDesktop; dcl-one .heroDesktop, hidden under 991px).
   { name: "hero.cta.epic", selector: { reference: "xpath=//main//a[contains(@href,'store.epicgames.com')][1]", "dcl-one": 'main a[href*="store.epicgames.com"]' }, absentOn: "mobile" },
   { name: "whatson.title", selector: heading("Jump Into What's Happening") },
@@ -34,7 +34,7 @@ const keys: KeyElement[] = [
   { name: "rituals.title", selector: heading("Your Weekly Rituals") },
   { name: "rituals.card", selector: { reference: `${after("Your Weekly Rituals", "")}//button[string-length(normalize-space())=0 and not(@aria-label) and .//img]`, "dcl-one": `${after("Your Weekly Rituals", "")}//a[.//img]` }, max: 5 },
   { name: "banner.title", selector: heading("Come Hang Out") },
-  { name: "banner.cta", selector: { reference: "xpath=(//main//a[contains(@href,'place=come-hang-out') or contains(@href,'apps.apple.com')])[last()]", "dcl-one": "xpath=(//main//a[starts-with(normalize-space(),'Download for')])[last()] || xpath=(//main//a[@aria-label='Download on the App Store'])[last()]" } },
+  { name: "banner.cta", selector: { reference: "xpath=(//main//a[contains(@href,'place=come-hang-out') or contains(@href,'apps.apple.com')])[last()]", "dcl-one": "xpath=(//main//a[starts-with(normalize-space(),'Download for')])[last()] || xpath=(//main//a[contains(@href,'apps.apple.com')])[last()]" } },
 ];
 
 /**
@@ -43,7 +43,7 @@ const keys: KeyElement[] = [
  * mounts its lower sections on the first scroll, dcl-one's Carousel starts once half of it is on screen; either way after this
  * setup, so the slide a capture lands on is not a race: both sides hold their first slide.
  * The section backgrounds of Jump Into What's Happening and Come Hang Out are a WebGL <canvas> animated over a
- * static picture (sites: decentraland-ui2 AnimatedBackground; dcl-one: shop/discovery/components/animated-background): both sides hide
+ * static picture (sites: decentraland-ui2 AnimatedBackground; dcl-one: library/ui/components/AnimatedBackground): both sides hide
  * the canvas, so the static fallback and the headings, cards and CTAs over it are compared. The Catch the Vibe
  * clips are preload=metadata posters that play only on hover: they are compared as they are.
  * The lower sections' slides are lazy images (sites: WeeklyRituals.tsx loading="lazy", mounted on the first

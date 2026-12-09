@@ -2,7 +2,7 @@
 // Plain fetch; the pure helpers below derive card fields from a DiscoverPlace and
 // are kept side-effect free so they're unit-testable.
 
-import { serviceUrl } from '@hud-host'
+import { gatewaySignedPath, serviceUrl } from '@hud-host'
 import { inShell, shellRequest } from '../../lib/shell'
 import type { StoredLogin } from '../auth/sso'
 
@@ -57,7 +57,7 @@ async function getPlaces(path: string, params: URLSearchParams, login?: StoredLo
     const sign = inShell
       ? (address: string, message: string) => shellRequest<string>('sign', { signer: address, message })
       : localSigner(login.identity)
-    headers = await signFetch(login.identity, 'GET', url, sign, {})
+    headers = await signFetch(login.identity, 'GET', url, sign, {}, gatewaySignedPath(url) ?? undefined)
   }
   const res = await fetch(url, { headers })
   if (!res.ok) throw new Error(`places API ${path} failed: ${res.status}`)
@@ -150,13 +150,12 @@ export function placeCoords(p: DiscoverPlace): string {
   return p.world ? (p.world_name ?? '') : (p.base_position ?? p.positions?.[0] ?? '')
 }
 
-export function placeRating(p: DiscoverPlace): number {
-  const likes = p.likes
-  const dislikes = p.dislikes
-  if (likes == null || dislikes == null) return 0
-  const total = likes + dislikes
-  if (total === 0) return 0
-  return Math.round((likes / total) * 100)
+/** The catalogue's `like_rate`, as a percentage. Only voters with enough activity weigh in it, so it is
+ *  not `likes / (likes + dislikes)`: the Sites cards and Place Detail show this same share. */
+export function placeRating({ like_rate }: DiscoverPlace): number | undefined {
+  if (like_rate == null || (typeof like_rate === 'string' && !like_rate.trim())) return undefined
+  const rate = Number(like_rate)
+  return Number.isFinite(rate) && rate >= 0 && rate <= 1 ? Math.round(rate * 100) : undefined
 }
 
 export function placePlayers(p: DiscoverPlace): number {

@@ -10,7 +10,15 @@ describe('NavCreditsBalance', () => {
       const link = screen.getByRole('link', { name: '12,345 credits' })
       expect(link).toHaveAttribute('href', '/shop/credits')
       expect(link).toHaveTextContent('12,345')
-      expect(link.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+      expect(link.querySelector('img')).toHaveAttribute('aria-hidden', 'true')
+    })
+  })
+
+  describe('when showing a balance without a purchase link', () => {
+    it('should expose its amount as text', () => {
+      render(<NavCreditsBalance as="span" label="0" />)
+      expect(screen.getByText('0')).toBeVisible()
+      expect(screen.queryByRole('link')).toBeNull()
     })
   })
 

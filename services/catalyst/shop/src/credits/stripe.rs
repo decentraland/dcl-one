@@ -63,10 +63,10 @@ impl StripeClient {
         }
     }
 
-    async fn post_form<T: serde::de::DeserializeOwned>(
+    async fn post_saved_form<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
-        params: &[(&str, &str)],
+        body: String,
         idempotency_key: &str,
         what: &str,
         gateway: bool,
@@ -92,7 +92,7 @@ impl StripeClient {
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
             )
-            .body(form_encode(params))
+            .body(body)
             .send()
             .await
             .map_err(|e| fail(format!("stripe request failed: {e}")))?;
@@ -100,13 +100,75 @@ impl StripeClient {
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            tracing::error!(status, body = %truncate(&body, 500), "stripe {what} create failed");
+            tracing::error!(status, error = %stripe_error(&body), "stripe {what} create failed");
+            if (400..500).contains(&status) && !matches!(status, 409 | 429) {
+                return Err(ApiError::CardProviderRejected);
+            }
             return Err(fail(format!("stripe returned status {status}")));
         }
 
         resp.json()
             .await
             .map_err(|e| fail(format!("stripe response parse failed: {e}")))
+    }
+
+    pub async fn reserved_intent(&self, body: &str, key: &str) -> Result<PaymentIntent, ApiError> {
+        self.post_saved_form(
+            "/v1/payment_intents",
+            body.to_owned(),
+            key,
+            "payment_intent",
+            false,
+        )
+        .await
+    }
+
+    pub async fn reserved_checkout(
+        &self,
+        body: &str,
+        key: &str,
+    ) -> Result<CheckoutSession, ApiError> {
+        self.post_saved_form(
+            "/v1/checkout/sessions",
+            body.to_owned(),
+            key,
+            "checkout session",
+            true,
+        )
+        .await
+    }
+
+    pub fn intent_body(
+        amount: i64,
+        currency: &str,
+        address: &str,
+        sku: &str,
+        credits: &str,
+    ) -> String {
+        form_encode(&[
+            ("amount", &amount.to_string()),
+            ("currency", currency),
+            ("metadata[address]", address),
+            ("metadata[sku]", sku),
+            ("metadata[credits]", credits),
+            ("automatic_payment_methods[enabled]", "true"),
+        ])
+    }
+
+    pub fn checkout_body(
+        order: &PackOrder<'_>,
+        address: &str,
+        order_id: &str,
+        success: &str,
+        cancel: &str,
+    ) -> String {
+        let params = checkout_session_params(order, address, order_id, success, cancel);
+        form_encode(
+            &params
+                .iter()
+                .map(|(k, v)| (*k, v.as_str()))
+                .collect::<Vec<_>>(),
+        )
     }
 
     pub async fn create_payment_intent(
@@ -118,21 +180,9 @@ impl StripeClient {
         credits: &str,
         idempotency_key: &str,
     ) -> Result<PaymentIntent, ApiError> {
-        let amount = amount_cents.to_string();
-        let params = [
-            ("amount", amount.as_str()),
-            ("currency", currency),
-            ("metadata[address]", address),
-            ("metadata[sku]", sku),
-            ("metadata[credits]", credits),
-            ("automatic_payment_methods[enabled]", "true"),
-        ];
-        self.post_form(
-            "/v1/payment_intents",
-            &params,
+        self.reserved_intent(
+            &Self::intent_body(amount_cents, currency, address, sku, credits),
             idempotency_key,
-            "payment_intent",
-            false,
         )
         .await
     }
@@ -166,7 +216,7 @@ impl StripeClient {
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            tracing::error!(status, body = %truncate(&body, 500), "stripe checkout session retrieve failed");
+            tracing::error!(status, error = %stripe_error(&body), "stripe checkout session retrieve failed");
             return Err(ApiError::bad_gateway(format!(
                 "stripe returned status {status}"
             )));
@@ -214,7 +264,7 @@ impl StripeClient {
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            tracing::error!(status, body = %truncate(&body, 500), "stripe checkout session expire failed");
+            tracing::error!(status, error = %stripe_error(&body), "stripe checkout session expire failed");
             return Err(ApiError::bad_gateway(format!(
                 "stripe returned status {status}"
             )));
@@ -238,14 +288,9 @@ impl StripeClient {
         cancel_url: &str,
         idempotency_key: &str,
     ) -> Result<CheckoutSession, ApiError> {
-        let params = checkout_session_params(order, address, order_id, success_url, cancel_url);
-        let params: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        self.post_form(
-            "/v1/checkout/sessions",
-            &params,
+        self.reserved_checkout(
+            &Self::checkout_body(order, address, order_id, success_url, cancel_url),
             idempotency_key,
-            "checkout session",
-            true,
         )
         .await
     }
@@ -310,18 +355,45 @@ fn session_state(v: &serde_json::Value) -> super::orders::SessionState {
                 .map(str::to_string)
                 .or_else(|| p.get("id").and_then(|i| i.as_str()).map(str::to_string))
         }),
+        buyer_email: session_buyer_email(v),
     }
 }
 
-fn truncate(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        s
+/// A Checkout Session's `customer_details.email`, trimmed: the address the
+/// buyer typed into the hosted page. Only a session carries it; a
+/// `payment_intent.succeeded` object has none.
+pub(crate) fn session_buyer_email(session: &serde_json::Value) -> Option<String> {
+    session
+        .pointer("/customer_details/email")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+        .map(str::to_string)
+}
+
+/// What a Stripe error body may say in a log: its `error.type`, `code` and
+/// `param` (the request field it blames), never its message or the raw body,
+/// which can carry a customer's details.
+pub(crate) fn stripe_error(body: &str) -> String {
+    let error = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").cloned());
+    let parts: Vec<String> = ["type", "code", "param"]
+        .iter()
+        .filter_map(|key| {
+            let value = error.as_ref()?.get(*key)?.as_str()?;
+            let safe = !value.is_empty()
+                && value.len() <= 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-[]".contains(&b));
+            safe.then(|| format!("{key}={value}"))
+        })
+        .collect();
+    if parts.is_empty() {
+        "unclassified".to_string()
     } else {
-        let mut end = max;
-        while !s.is_char_boundary(end) && end > 0 {
-            end -= 1;
-        }
-        &s[..end]
+        parts.join(" ")
     }
 }
 

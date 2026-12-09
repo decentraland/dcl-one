@@ -5,7 +5,8 @@ use crate::interfaces::{
 };
 use crate::rooms::{ActiveDeployment, ResolveError, ResolvedRoom, RoomRequest};
 use crate::world_identity::{RealmId, SceneId, SceneNamespace};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 enum Placement {
@@ -50,13 +51,13 @@ impl SceneIdentity for HistoricalScenes {
     async fn resolve(&self, request: RoomRequest<'_>) -> Result<ResolvedRoom, ResolveError> {
         match request {
             RoomRequest::Adapter { .. } => {
-                self.calls.lock().unwrap().push("historical");
+                self.calls.lock().push("historical");
                 // Local unpublish keeps this deployment's deleter NULL. The
                 // Adapter contract intentionally still returns its old footprint.
                 Ok(historical("UnpublishedHash"))
             }
             RoomRequest::Parcel { realm, parcel } => {
-                self.calls.lock().unwrap().push("current");
+                self.calls.lock().push("current");
                 match self.placement {
                     Placement::Unpublished => Err(ResolveError::NoSceneAtParcel {
                         realm: realm.to_string(),
@@ -86,11 +87,16 @@ impl SceneIdentity for HistoricalScenes {
     ) -> Result<Option<ActiveDeployment>, ResolveError> {
         Ok(None)
     }
+    async fn world_scene_count(
+        &self,
+        world: &crate::world_identity::WorldName,
+    ) -> Result<usize, crate::rooms::ResolveError> {
+        Ok(usize::from(self.world_active_scene(world).await?.is_some()))
+    }
 }
 
-async fn state(placement: Placement) -> (Arc<CommsState>, Arc<HistoricalScenes>) {
-    let pool = sqlx::PgPool::connect_lazy("postgres://postgres@127.0.0.1:1/postgres").unwrap();
-    pool.close().await;
+async fn state(placement: Placement) -> Option<(Arc<CommsState>, Arc<HistoricalScenes>)> {
+    let pool = crate::db::scratch::isolated_pool(4).await?;
     let scenes = Arc::new(HistoricalScenes {
         placement,
         calls: Mutex::new(vec![]),
@@ -107,7 +113,7 @@ async fn state(placement: Placement) -> (Arc<CommsState>, Arc<HistoricalScenes>)
         Arc::new(StubDirectory::default()),
     );
     state.livekit.configured = true;
-    (Arc::new(state), scenes)
+    Some((Arc::new(state), scenes))
 }
 
 async fn started(state: Arc<CommsState>, id: &str) -> Result<axum::response::Response, ApiError> {
@@ -134,7 +140,9 @@ async fn started(state: Arc<CommsState>, id: &str) -> Result<axum::response::Res
 #[tokio::test]
 async fn unpublished_or_replaced_genesis_metadata_abstains_on_initial_and_periodic_refresh() {
     for placement in [Placement::Unpublished, Placement::Replaced] {
-        let (mut state, scenes) = state(placement).await;
+        let Some((mut state, scenes)) = state(placement).await else {
+            return;
+        };
         let requests = Arc::new(Mutex::new(Vec::<String>::new()));
         let capture = requests.clone();
         let api = axum::Router::new().route(
@@ -143,8 +151,8 @@ async fn unpublished_or_replaced_genesis_metadata_abstains_on_initial_and_period
                 move |axum::extract::Path(method): axum::extract::Path<String>| {
                     let capture = capture.clone();
                     async move {
-                        capture.lock().unwrap().push(method);
-                        axum::Json(json!({"rooms":[{"name":"scene:main:UnpublishedHash"}]}))
+                        capture.lock().push(method);
+                        axum::Json(json!({"rooms":[{"name":"scene:main:UnpublishedHash","sid":"RM_surviving","metadata":"{}"}]}))
                     }
                 },
             ),
@@ -160,16 +168,15 @@ async fn unpublished_or_replaced_genesis_metadata_abstains_on_initial_and_period
             );
         }
         assert_eq!(
-            scenes.calls.lock().unwrap().as_slice(),
+            scenes.calls.lock().as_slice(),
             ["historical", "current", "historical", "current"],
             "abstention must not install a successful SID cooldown"
         );
         refresh(&state).await.unwrap();
-        assert_eq!(scenes.calls.lock().unwrap().len(), 6);
-        assert_eq!(
-            requests.lock().unwrap().as_slice(),
-            ["ListRooms"],
-            "historical or replacement footprints must never reach role reads or metadata writes"
+        assert_eq!(scenes.calls.lock().len(), 6);
+        assert!(
+            requests.lock().iter().all(|method| method == "ListRooms"),
+            "historical or replacement footprints must never reach metadata writes"
         );
         server.abort();
     }
@@ -177,13 +184,22 @@ async fn unpublished_or_replaced_genesis_metadata_abstains_on_initial_and_period
 
 #[tokio::test]
 async fn current_genesis_placement_failure_remains_retryable_before_metadata_acknowledgement() {
-    let (state, scenes) = state(Placement::Unavailable).await;
+    let Some((state, scenes)) = state(Placement::Unavailable).await else {
+        return;
+    };
     for _ in 0..2 {
         assert_eq!(started(state.clone(), "retry").await.unwrap_err().code, 503);
     }
     assert_eq!(
-        scenes.calls.lock().unwrap().len(),
+        scenes.calls.lock().len(),
+        2,
+        "a duplicate before retry_at does not dispatch authority reads"
+    );
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='retry'").execute(&state.pool).await.unwrap();
+    assert_eq!(started(state.clone(), "retry").await.unwrap_err().code, 503);
+    assert_eq!(
+        scenes.calls.lock().len(),
         4,
-        "the same signed event must retry current authority"
+        "the same signed event retries current authority when due"
     );
 }

@@ -41,7 +41,9 @@ import {
 } from '../../../redux/data-layer';
 import { updateCanSave } from '../../../redux/app';
 import { getConfig } from '../../logic/config';
+import { forgetRiggedModels } from '../../logic/rigged-model-cache';
 import { withAssetDir } from '../../data-layer/host/fs-utils';
+import type { SessionRecorder } from '../../recorder';
 import { isSdkTooOld } from '../../sdk/operations/add-asset/compatibility';
 import { getSdkRequirement } from '../../sdk/operations/add-asset/scene-sdk';
 import {
@@ -96,6 +98,7 @@ enum Method {
   SET_SCENE_SETTINGS = 'set_scene_settings',
   GET_VIEWPORT_RECT = 'get_viewport_rect',
   SAVE_SCENE = 'save_scene',
+  SET_RECORDING = 'set_recording',
 }
 
 // A row in the Smart Items catalog, as returned by search_catalog.
@@ -137,7 +140,8 @@ type Params = {
     }[];
   };
   [Method.NOTIFY_SCENE_BUILD]: SceneBuildEvent;
-  [Method.NOTIFY_ASSETS_CHANGED]: Record<string, never>;
+  /** `paths`: the changed files, relative to the project; omitted when unknown. */
+  [Method.NOTIFY_ASSETS_CHANGED]: { paths?: string[] };
   [Method.CREATE_ENTITY]: { name?: string; parent?: number };
   [Method.REMOVE_ENTITY]: { entity: number };
   [Method.SET_PARENT]: { entity: number; parent: number };
@@ -159,6 +163,7 @@ type Params = {
   [Method.SET_SCENE_SETTINGS]: Record<string, unknown>;
   [Method.GET_VIEWPORT_RECT]: Record<string, never>;
   [Method.SAVE_SCENE]: Record<string, never>;
+  [Method.SET_RECORDING]: { enabled: boolean };
 };
 
 type Result = {
@@ -202,6 +207,7 @@ type Result = {
   [Method.SET_SCENE_SETTINGS]: { settings: Record<string, unknown> };
   [Method.GET_VIEWPORT_RECT]: { rect: ViewportRect | null };
   [Method.SAVE_SCENE]: void;
+  [Method.SET_RECORDING]: { ok: true };
 };
 
 // Validate an AI-supplied entity id before branding it as an Entity. The id comes from the
@@ -281,6 +287,9 @@ export class SceneServer extends RPC<Method, Params, Result> {
     enumEntity?: EnumEntity,
     // Hides the editor's gizmos and helpers for a Babylon capture; returns what puts them back.
     hideEditorHelpers?: () => () => void,
+    // Session recording for the AI assistant. Absent in test/standalone setups, where
+    // set_recording acknowledges without capturing anything.
+    recorder?: Pick<SessionRecorder, 'setEnabled'>,
   ) {
     super('SceneRpcInbound', transport);
 
@@ -398,7 +407,9 @@ export class SceneServer extends RPC<Method, Params, Result> {
     // A file landed in the project's assets/ tree from outside the editor. Re-list the
     // catalog; the saga is takeLatest, so a burst collapses to one fetch. Renderer-agnostic
     // (pure redux dispatch), so it runs under Babylon and Bevy alike.
-    this.handle('notify_assets_changed', async () => {
+    this.handle('notify_assets_changed', async ({ paths }) => {
+      // What was read from those files is stale too; a host that names no files drops it all.
+      forgetRiggedModels(paths);
       store.dispatch(getAssetCatalog());
     });
 
@@ -421,6 +432,13 @@ export class SceneServer extends RPC<Method, Params, Result> {
     // compositor screenshot to just the viewport — the Bevy screenshot fallback (#1526).
     // DOM-only, so it's available for both renderers regardless of the operations layer.
     this.handle('get_viewport_rect', async () => ({ rect: getViewportRect() }));
+
+    // Resolves only after a stop has flushed what was captured, so the host can read its
+    // timeline as complete once this returns.
+    this.handle('set_recording', async ({ enabled }) => {
+      await recorder?.setEnabled(enabled);
+      return { ok: true as const };
+    });
 
     // Scene-graph mutations (AI assistant). Only wired when the operations layer + engine
     // are provided (i.e. embedded in a host). Each mutation runs the inspector's real

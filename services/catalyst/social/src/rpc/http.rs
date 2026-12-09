@@ -206,7 +206,7 @@ pub(crate) async fn instrument_metrics(
         } else {
             handler.unwrap_or("")
         };
-        metrics::histogram!("http_request_size_bytes", "method" => super::metrics::http_method_label(&method), "handler" => handler, "code" => code.as_u16().to_string()).record(size);
+        dcl_metrics::histogram!("http_request_size_bytes", "method" => super::metrics::http_method_label(&method), "handler" => handler, "code" => code.as_u16().to_string()).record(size);
         super::metrics::http_finished(method, handler, code.as_u16(), started);
     }
     response
@@ -296,7 +296,7 @@ async fn signer(
 ) -> Result<String, CommError> {
     let path = signed_path(original, local);
     Ok(
-        auth::require_signer(headers, method, &path, state.eip1654.as_deref())
+        auth::require_signer(headers, method, &path, state.eip1654.as_ref())
             .await?
             .into_string(),
     )
@@ -1137,7 +1137,10 @@ async fn get_incoming_private_voice_chat(
     let chat = state
         .ctx
         .db()
-        .incoming_private_voice_chat(&me)
+        .incoming_private_voice_chat(
+            &me,
+            state.ctx.voice_settings().private_voice_chat_expiration_ms,
+        )
         .await
         .map_err(failed)?
         .ok_or_else(|| CommError::not_found(ops::incoming_not_found(&me)))?;

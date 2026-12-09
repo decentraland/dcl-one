@@ -111,6 +111,30 @@ class Manifests(unittest.TestCase):
         source = migrate.load_source(write_source(self.tmp))
         self.assertEqual([s.cursor for s in source.steps], [['updated_at', 'id'], ['name']])
 
+    def test_when_the_builder_collections_load_it_should_take_the_forum_origin_from_forum_url(self):
+        step = next(s for s in migrate.load_source(migrate.SOURCES / 'builder-server').steps if s.name == 'collection')
+        with unittest.mock.patch.dict(os.environ, FORUM_URL='https://forum.example.test'):
+            self.assertIn("\\set forum_url 'https://forum.example.test'", migrate.step_vars(step, False))
+        for refused in ('', 'forum.example.test', 'ftp://forum.example.test', 'https://forum.example.test/',
+                        'https://forum.example.test/t', 'https://forum.example.test?x', 'https://user@forum.example.test',
+                        'https://forum.example.test#x', "https://forum.example.test'"):
+            with unittest.mock.patch.dict(os.environ, FORUM_URL=refused):
+                with self.assertRaisesRegex(migrate.MigrationError, 'FORUM_URL', msg=refused):
+                    migrate.step_vars(step, False)
+        other = next(s for s in migrate.load_source(migrate.SOURCES / 'builder-server').steps if s.name == 'item')
+        with unittest.mock.patch.dict(os.environ, FORUM_URL=''):
+            self.assertFalse(any('forum_url' in v for v in migrate.step_vars(other, False)))
+
+    def test_when_a_step_requires_a_relation_it_should_name_it_and_read_nothing_without_it(self):
+        write_source(self.tmp, {**FILES, 'source.toml': MANIFEST.replace('key = ["id"]', 'key = ["id"]\nrequires = 1')})
+        with self.assertRaisesRegex(migrate.MigrationError, '`requires` must name a source relation'):
+            migrate.discover(self.tmp)
+        step = migrate.load_source(write_source(self.tmp / 'valid')).steps[0]
+        self.assertIsNone(step.requires)
+        empty = migrate.extract_text(dataclasses.replace(step, extract=None))
+        self.assertTrue(empty.startswith('SELECT ') and empty.endswith(' WHERE false'), empty)
+        self.assertIn(empty, migrate.extract_sql(dataclasses.replace(step, extract=None), None, None))
+
     def test_when_a_cursor_column_is_undeclared_it_should_refuse(self):
         write_source(self.tmp, {**FILES, 'source.toml': MANIFEST.replace('key = ["id"]', 'key = ["uuid"]')})
         with self.assertRaisesRegex(migrate.MigrationError, "cursor column 'uuid'"):
@@ -232,6 +256,7 @@ class CutoverSelection(unittest.TestCase):
 
     def test_when_a_cutover_step_is_explicitly_selected_it_should_include_its_guard_first(self):
         for source, step, guard in [('credits-server', 'ledger', 'cutover_guard'),
+                                    ('credits-server', 'card_dispute', 'cutover_guard'),
                                     ('shop-server', 'treasury_ledger', 'treasury_guard')]:
             with self.subTest(source=source):
                 selected = migrate.run_sources(self.sources, [source], [step])
@@ -815,10 +840,23 @@ class FakeResponse(io.BytesIO):
     pass
 
 
+class ShortResponse(io.BytesIO):
+    """An HTTP body whose connection dropped: `length` still counts what its Content-Length promised."""
+
+    def __init__(self, sent, promised):
+        super().__init__(sent)
+        self.promised = promised
+
+    @property
+    def length(self):
+        return self.promised - self.tell()
+
+
 class BadgeArt(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / 'art').mkdir()
         self.art = blobs.ArtDir(self.tmp / 'art')
         self.calls = []
         self.answers = {}
@@ -870,6 +908,375 @@ class BadgeArt(unittest.TestCase):
         self.answers['https://cdn.example/a/2d/normal.png'] = [b'<html>']
         self.assertEqual(blobs.copy_art(self.source, self.art, 'a/2d/normal.png').status, 'corrupt')
         self.assertFalse((self.tmp / 'art/a').exists())
+
+    def test_when_the_art_directory_is_missing_it_should_store_nothing_and_not_create_it(self):
+        self.answers['https://cdn.example/a/2d/normal.png'] = [blobs.PNG_MAGIC]
+        missing = blobs.ArtDir(self.tmp / 'unmounted')
+        self.assertEqual(blobs.copy_art(self.source, missing, 'a/2d/normal.png').status, 'failed')
+        self.assertFalse((self.tmp / 'unmounted').exists())
+
+    def test_when_a_directory_on_the_path_is_a_link_it_should_write_nothing_outside(self):
+        outside = self.tmp / 'outside'
+        (outside / '2d').mkdir(parents=True)
+        (outside / '2d/normal.png').write_bytes(b'theirs')
+        (self.tmp / 'art/a').symlink_to(outside)
+        self.answers['https://cdn.example/a/2d/normal.png'] = [blobs.PNG_MAGIC + b'x']
+        self.assertFalse(self.art.has('a/2d/normal.png'))
+        outcome = blobs.copy_art(self.source, self.art, 'a/2d/normal.png')
+        self.assertEqual(outcome.status, 'failed')
+        self.assertEqual((outside / '2d/normal.png').read_bytes(), b'theirs')
+        self.assertEqual(sorted(p.name for p in (outside / '2d').iterdir()), ['normal.png'])
+
+    def test_when_the_texture_is_a_link_it_should_replace_the_link_and_not_its_target(self):
+        (self.tmp / 'art/a/2d').mkdir(parents=True)
+        (self.tmp / 'theirs.png').write_bytes(b'theirs')
+        (self.tmp / 'art/a/2d/normal.png').symlink_to(self.tmp / 'theirs.png')
+        self.assertFalse(self.art.has('a/2d/normal.png'))
+        self.answers['https://cdn.example/a/2d/normal.png'] = [blobs.PNG_MAGIC + b'x']
+        self.assertEqual(blobs.copy_art(self.source, self.art, 'a/2d/normal.png').status, 'copied')
+        self.assertEqual((self.tmp / 'theirs.png').read_bytes(), b'theirs')
+        self.assertFalse((self.tmp / 'art/a/2d/normal.png').is_symlink())
+        self.assertEqual(self.art.read('a/2d/normal.png'), blobs.PNG_MAGIC + b'x')
+
+    def test_when_the_directory_sync_fails_it_should_not_report_the_texture_copied(self):
+        def refuse(directory):
+            raise OSError('sync refused')
+        art = blobs.ArtDir(self.tmp / 'art', refresh=True, sync_dir=refuse)
+        (self.tmp / 'art/a/2d').mkdir(parents=True)
+        self.answers['https://cdn.example/a/2d/normal.png'] = [blobs.PNG_MAGIC + b'x']
+        outcome = blobs.copy_art(self.source, art, 'a/2d/normal.png')
+        self.assertEqual((outcome.status, outcome.reason), ('failed', 'not stored: sync refused'))
+
+    def test_when_refreshing_it_should_replace_the_whole_file_and_leave_no_staging(self):
+        art = blobs.ArtDir(self.tmp / 'art', refresh=True)
+        for body in (blobs.PNG_MAGIC + b'old' * 100, blobs.PNG_MAGIC + b'new'):
+            self.answers['https://cdn.example/a/2d/normal.png'] = [body]
+            self.assertEqual(blobs.copy_art(self.source, art, 'a/2d/normal.png').status, 'copied')
+            self.assertEqual(art.read('a/2d/normal.png'), body)
+        self.assertEqual([p.name for p in (self.tmp / 'art/a/2d').iterdir()], ['normal.png'])
+
+
+class BadgeCutoverRule(unittest.TestCase):
+    """cutover.sql repeats names and bounds the badge processor holds in Rust; a drift would seed a cursor no job
+    reads (the job then starts at the head) or check a different readiness than the sales job's."""
+
+    def test_the_badge_cutover_should_seed_the_cursors_and_check_the_indexes_the_processor_reads(self):
+        jobs = ROOT / 'services/catalyst/social/src/badges/jobs'
+        sources = {re.search(r'pub const SOURCE: &str = "([^"]+)"', (jobs / f'{name}.rs').read_text()).group(1)
+                   for name in ('deployments', 'client_events')}
+        sales = (jobs / 'sales.rs').read_text()
+        logs = re.search(r'fn source\(self\).*?\n    }\n', sales, re.S).group(0)
+        indexers = re.search(r'fn indexer\(self\).*?\n    }\n', sales, re.S).group(0)
+        sources |= set(re.findall(r'=> "([^"]+)"', logs))
+        script = (migrate.SOURCES / 'badges' / 'cutover.sql').read_text()
+        self.assertEqual(len(sources), 5)
+        for name in sources:
+            self.assertIn(f"'{name}'", script)
+        for indexer in re.findall(r'=> "([^"]+)"', indexers):
+            self.assertIn(f"('{indexer}')", script)
+
+    def test_the_badge_cutover_should_use_the_publish_markers_bounds_and_chain(self):
+        catalogue = (ROOT / 'services/catalyst/chain-index/src/catalogue.rs').read_text()
+        window = int(re.search(r'READY_WINDOW: ChronoDuration = ChronoDuration::minutes\((\d+)\)', catalogue).group(1))
+        skew = int(re.search(r'MAX_CLOCK_SKEW: ChronoDuration = ChronoDuration::minutes\((\d+)\)', catalogue).group(1))
+        chain = re.search(r'const POLYGON_CHAIN: i64 = (\d+);',
+                          (ROOT / 'services/catalyst/social/src/badges/jobs/mod.rs').read_text()).group(1)
+        script = (migrate.SOURCES / 'badges' / 'cutover.sql').read_text()
+        self.assertIn(f"interval '{window * 60} seconds'", script)
+        self.assertIn(f"interval '{skew * 60} seconds'", script)
+        self.assertIn(f'c.chain_id = {chain}', script)
+        self.assertIn(f'IS DISTINCT FROM {chain}', script)
+
+
+class CommunityThumbnails(unittest.TestCase):
+    ID = '0b0e2c3a-1111-4222-8333-444455556666'
+    URL = f'https://cdn.example/social/communities/{ID}/raw-thumbnail.png'
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.store = blobs.Store(self.tmp / 'node')
+        self.answers = {}
+        self.source = blobs.HttpArtSource('https://cdn.example/', opener=self.open)
+
+    def open(self, request, timeout):
+        answer = self.answers[request.full_url].pop(0)
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(request.full_url, answer, 'x', {}, None)
+        return answer if isinstance(answer, ShortResponse) else FakeResponse(answer)
+
+    def copy(self):
+        return blobs.copy_community_thumbnail(self.source, self.store, self.ID)
+
+    def test_when_hashing_a_thumbnail_it_should_mint_the_nodes_key(self):
+        # hash.rs::hash_bytes, which the node's thumbnail upload keys the blob by
+        self.assertEqual(blobs.hash_bytes_v0(b'hello world'), 'QmaozNR7DZHQK1ZcU9p7QdrshMvXqWK6gpu5rmrkPdT3L4')
+
+    def test_when_upstream_has_a_thumbnail_it_should_store_it_under_its_hash(self):
+        image = blobs.PNG_MAGIC + b'x' * 2000
+        self.answers[self.URL] = [image]
+        outcome = self.copy()
+        cid = blobs.hash_bytes_v0(image)
+        self.assertEqual((outcome.status, outcome.cid, outcome.size), ('copied', cid, len(image)))
+        self.assertEqual(self.store.path(cid).read_bytes(), image)
+        self.assertEqual(list(self.store.contents.rglob('*.tmp')), [])
+        self.answers[self.URL] = [image]
+        self.assertEqual(self.copy().status, 'present')
+
+    def test_when_upstream_has_none_it_should_say_so_and_store_nothing(self):
+        self.answers[self.URL] = [404]
+        self.assertEqual(self.copy().status, 'missing')
+        self.assertFalse(self.store.contents.exists())
+
+    def test_when_upstream_answers_something_else_than_an_image_it_should_store_nothing(self):
+        self.answers[self.URL] = [b'<html>not found</html>']
+        self.assertEqual(self.copy().status, 'corrupt')
+        self.assertFalse(self.store.contents.exists())
+
+    def test_when_upstream_fails_once_it_should_retry(self):
+        self.answers[self.URL] = [503, b'\xff\xd8\xff' + b'j' * 10]
+        with unittest.mock.patch.object(blobs, 'RETRY_DELAY', 0):
+            self.assertEqual(self.copy().status, 'copied')
+
+    def test_when_the_body_is_cut_short_it_should_retry_and_never_store_the_part(self):
+        image = blobs.PNG_MAGIC + b'x' * 2000
+        self.answers[self.URL] = [ShortResponse(image[:100], len(image)), ShortResponse(image[:100], len(image)),
+                                  ShortResponse(image[:100], len(image))]
+        with unittest.mock.patch.object(blobs, 'RETRY_DELAY', 0):
+            outcome = self.copy()
+        self.assertEqual(outcome.status, 'failed', outcome.reason)
+        self.assertIn('cut short', outcome.reason)
+        self.assertFalse(self.store.contents.exists())
+        self.answers[self.URL] = [ShortResponse(image[:100], len(image)), ShortResponse(image, len(image))]
+        with unittest.mock.patch.object(blobs, 'RETRY_DELAY', 0):
+            self.assertEqual(self.copy().status, 'copied')
+
+    def test_when_the_id_is_not_a_community_id_it_should_read_nothing(self):
+        self.assertEqual(blobs.copy_community_thumbnail(self.source, self.store, '../x').status, 'invalid')
+
+
+class EventPosters(unittest.TestCase):
+    KEY = 'poster/1ad0d5dd6a03ac29.png'
+    URL = f'https://bucket.example/{KEY}'
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.store = blobs.Store(self.tmp / 'node')
+        self.answers = {}
+        self.source = blobs.HttpArtSource('https://bucket.example', opener=self.open)
+
+    def open(self, request, timeout):
+        answer = self.answers[request.full_url].pop(0)
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(request.full_url, answer, 'x', {}, None)
+        return FakeResponse(answer)
+
+    def copy(self, key=KEY):
+        return blobs.copy_event_poster(self.source, self.store, key)
+
+    @staticmethod
+    def avif(major=b'avif', compatible=(b'mif1',), size=None):
+        payload = major + b'\0\0\0\0' + b''.join(compatible)
+        return (size if size is not None else 8 + len(payload)).to_bytes(4, 'big') + b'ftyp' + payload
+
+    def test_when_upstream_has_the_poster_it_should_store_it_under_the_read_throughs_key(self):
+        image = blobs.PNG_MAGIC + b'x' * 2000
+        self.answers[self.URL] = [image]
+        outcome = self.copy()
+        cid = blobs.hash_bytes_v1(image)
+        self.assertEqual((outcome.status, outcome.cid, outcome.size, outcome.content_type),
+                         ('copied', cid, len(image), 'image/png'))
+        self.assertEqual(self.store.path(cid).read_bytes(), image)
+        self.answers[self.URL] = [image]
+        self.assertEqual(self.copy().status, 'present')
+
+    def test_when_the_poster_is_avif_it_should_record_its_media_type(self):
+        image = self.avif(major=b'mif1', compatible=(b'avif',)) + b'data'
+        self.answers[self.URL] = [image]
+        self.assertEqual(self.copy().content_type, 'image/avif')
+
+    def test_when_checking_avif_it_should_require_a_complete_file_type_box(self):
+        self.assertTrue(blobs.avif_file_type(self.avif()))
+        self.assertTrue(blobs.avif_file_type(self.avif(major=b'mif1', compatible=(b'avis',))))
+        self.assertFalse(blobs.avif_file_type(self.avif(major=b'mif1')))
+        self.assertFalse(blobs.avif_file_type(self.avif()[:-1]))
+        self.assertFalse(blobs.avif_file_type(self.avif(compatible=(b'mif',))))
+        self.assertFalse(blobs.avif_file_type(self.avif(size=0)))
+
+    def test_when_upstream_has_none_it_should_say_so_and_store_nothing(self):
+        self.answers[self.URL] = [404]
+        self.assertEqual(self.copy().status, 'missing')
+        self.assertFalse(self.store.contents.exists())
+
+    def test_when_upstream_answers_something_else_than_an_image_it_should_store_nothing(self):
+        self.answers[self.URL] = [b'<html>not found</html>']
+        self.assertEqual(self.copy().status, 'corrupt')
+        self.assertFalse(self.store.contents.exists())
+
+    def test_when_the_path_is_not_a_poster_it_should_read_nothing(self):
+        for key in ('poster/../x', 'other/a.png', 'poster/_a.png', 'poster/'):
+            self.assertEqual(self.copy(key).status, 'invalid', key)
+
+
+class ContentTreeSelection(unittest.TestCase):
+    """Every blob copy, check and publication verification opens the tree the node does: the
+    `STORAGE_CONTENT_DIR` directory itself when set, else `<STORAGE_ROOT_FOLDER>/contents`."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        env = unittest.mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ('STORAGE_CONTENT_DIR', 'STORAGE_ROOT_FOLDER', 'BADGES_ASSETS_DIR'):
+            os.environ.pop(name, None)
+        self.content = self.tmp / 'shared' / 'content'
+        self.content.mkdir(parents=True)
+        self.upstream = self.tmp / 'wcs'
+
+    def args(self, **kw):
+        return migrate.argparse.Namespace(**kw)
+
+    def copy(self, store, data):
+        cid = blobs.hash_bytes_v1(data)
+        put_upstream(self.upstream, cid, data)
+        self.assertEqual(blobs.copy_one(blobs.FolderSource(self.upstream), store, cid).status, 'copied')
+        return cid
+
+    def run_cli(self, *argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = migrate.main(list(argv))
+        return code, err.getvalue()
+
+    def test_when_a_content_dir_is_named_it_should_store_shards_directly_in_it_with_the_legacy_keys(self):
+        data = pattern(CHUNK + 10)
+        legacy = blobs.Store(self.tmp / 'node')
+        direct = migrate.content_store(self.args(content_dir=str(self.content)))
+        cid = self.copy(direct, data)
+        self.copy(legacy, data)
+        self.assertEqual((self.content / blobs.shard(cid) / cid).read_bytes(), data)
+        self.assertEqual(direct.path(cid).relative_to(direct.contents), legacy.path(cid).relative_to(legacy.contents))
+        self.assertFalse((self.content / 'contents').exists())
+        self.assertEqual(direct.intact(cid), len(data))
+
+    def test_when_storage_content_dir_is_set_it_should_win_over_the_storage_root_as_the_node_reads_them(self):
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'node')
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.content)
+        for args in (self.args(to=None), self.args(storage_root=None, content_dir=None)):
+            store = migrate.content_store(args)
+            self.assertEqual((store.contents, store.direct), (self.content, True))
+        self.assertEqual(migrate.content_store(self.args(content_dir=str(self.tmp))).contents, self.tmp)
+
+    def test_when_only_a_storage_root_is_named_it_should_keep_the_legacy_layout(self):
+        for args, root in ((self.args(to=str(self.tmp / 'a'), content_dir=None), 'a'),
+                           (self.args(storage_root=str(self.tmp / 'b'), content_dir=None), 'b')):
+            store = migrate.content_store(args)
+            self.assertEqual((store.contents, store.direct), (self.tmp / root / 'contents', False))
+            self.copy(store, root.encode())
+            self.assertTrue(store.contents.is_dir())
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'c')
+        self.assertEqual(migrate.content_store(self.args(to=None)).contents, self.tmp / 'c' / 'contents')
+        os.environ.pop('STORAGE_ROOT_FOLDER')
+        with self.assertRaisesRegex(migrate.MigrationError, 'STORAGE_CONTENT_DIR or STORAGE_ROOT_FOLDER'):
+            migrate.content_store(self.args(to=None))
+
+    def test_when_the_content_dir_is_missing_or_relative_it_should_refuse_without_creating_or_falling_back(self):
+        missing = self.tmp / 'unmounted' / 'content'
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'node')
+        a_file = self.tmp / 'file'
+        a_file.write_bytes(b'')
+        for args in (self.args(content_dir=str(missing)), self.args(content_dir='shared/content'),
+                     self.args(content_dir=str(a_file))):
+            with self.subTest(args=args), self.assertRaisesRegex(migrate.MigrationError, '--content-dir'):
+                migrate.content_store(args)
+        os.environ['STORAGE_CONTENT_DIR'] = str(missing)
+        with self.assertRaisesRegex(migrate.MigrationError, 'STORAGE_CONTENT_DIR'):
+            migrate.content_store(self.args(to=None))
+        self.assertFalse(missing.parent.exists())
+        self.assertFalse((self.tmp / 'node').exists())
+        with self.assertRaises(ValueError):
+            blobs.Store(self.tmp, content_dir=self.content)
+        with self.assertRaises(ValueError):
+            blobs.Store()
+
+    def test_when_the_content_dir_vanishes_after_opening_it_should_fail_the_copy_instead_of_recreating_it(self):
+        store = blobs.Store(content_dir=self.content)
+        self.content.rmdir()
+        data = b'after unmount'
+        put_upstream(self.upstream, blobs.hash_bytes_v1(data), data)
+        with self.assertRaises(FileNotFoundError):
+            blobs.copy_one(blobs.FolderSource(self.upstream), store, blobs.hash_bytes_v1(data))
+        self.assertFalse(self.content.exists())
+
+    def test_when_a_root_flag_meets_a_content_dir_it_should_refuse_both(self):
+        for args, flag in ((self.args(to=str(self.tmp), content_dir=str(self.content)), '--to'),
+                           (self.args(storage_root=str(self.tmp), content_dir=str(self.content)), '--storage-root')):
+            with self.subTest(flag=flag), self.assertRaisesRegex(migrate.MigrationError, f'--content-dir or {flag}'):
+                migrate.content_store(args)
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.content)
+        with self.assertRaisesRegex(migrate.MigrationError, 'STORAGE_CONTENT_DIR names'):
+            migrate.content_store(self.args(to=str(self.tmp)))
+
+    def test_when_a_blobs_command_names_conflicting_trees_it_should_refuse_before_any_database(self):
+        missing = str(self.tmp / 'missing')
+        with unittest.mock.patch.object(migrate, 'psql', side_effect=AssertionError('no database access')):
+            for source in ('worlds-content-server', 'events', 'social-service-ea'):
+                with self.subTest(source=source):
+                    code, err = self.run_cli('blobs', source, '--to', str(self.tmp), '--content-dir', str(self.content))
+                    self.assertEqual((code, 'pass either --content-dir or --to' in err), (1, True), err)
+                    code, err = self.run_cli('blobs', source, '--content-dir', missing)
+                    self.assertEqual((code, 'does not exist' in err), (1, True), err)
+            code, err = self.run_cli('blobs', 'worlds-content-server', '--verify', '--content-dir', missing)
+            self.assertEqual((code, 'does not exist' in err), (1, True), err)
+        self.assertFalse(Path(missing).exists())
+
+    def test_when_badge_art_is_aimed_at_the_content_tree_it_should_refuse(self):
+        code, err = self.run_cli('blobs', 'badges', '--content-dir', str(self.content))
+        self.assertEqual(code, 1)
+        self.assertIn('never to --content-dir', err)
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.content)
+        for art in (self.content, self.content / 'badges', self.content.parent):
+            with self.subTest(art=art):
+                code, err = self.run_cli('blobs', 'badges', '--to', str(art))
+                self.assertEqual(code, 1)
+                self.assertIn('overlaps the node\'s content tree', err)
+        os.environ.pop('STORAGE_CONTENT_DIR')
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'node')
+        os.environ['BADGES_ASSETS_DIR'] = str(self.tmp / 'node' / 'contents' / 'art')
+        code, err = self.run_cli('blobs', 'badges')
+        self.assertIn('overlaps the node\'s content tree', err)
+        # Art beside the content tree is badge art's own directory: the copy goes ahead.
+        os.environ['BADGES_ASSETS_DIR'] = str(self.tmp / 'node' / 'badges')
+        with unittest.mock.patch.object(migrate, 'cmd_badge_art', return_value=0) as badge_art:
+            self.assertEqual(self.run_cli('blobs', 'badges'), (0, ''))
+        badge_art.assert_called_once()
+
+    def test_when_verifying_a_publication_it_should_open_the_same_tree_as_the_copy(self):
+        os.environ['CAMERA_REEL_IMPORT_API_URL'] = 'https://camera.example.test'
+        data = b'published'
+        inventory = self.tmp / 'inventory.csv'
+        for store in (blobs.Store(content_dir=self.content), blobs.Store(self.tmp / 'node')):
+            with self.subTest(direct=store.direct):
+                cid = self.copy(store, data)
+                inventory.write_text(f'{cid},{len(data)}\n')
+                done = subprocess.run([sys.executable, str(migrate.HERE / 'blobs.py'), 'verify-publication',
+                                       str(inventory), *store.verify_args()], capture_output=True, text=True)
+                self.assertEqual((done.returncode, done.stdout.strip()), (0, f'{cid},{len(data)}'), done.stderr)
+                command = next(line for line in migrate.camera_publication(store, inventory) if 'FROM PROGRAM' in line)
+                self.assertIn(migrate.shlex.join(store.verify_args()), command)
+                store.path(cid).unlink()
+                done = subprocess.run([sys.executable, str(migrate.HERE / 'blobs.py'), 'verify-publication',
+                                       str(inventory), *store.verify_args()], capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(done.stdout, '')
+        self.assertEqual(blobs.Store(content_dir=self.content).verify_args(), ['--content-dir', str(self.content.resolve())])
+        self.assertEqual(blobs.Store(self.tmp / 'node').verify_args(), [str((self.tmp / 'node').resolve())])
+        done = subprocess.run([sys.executable, str(migrate.HERE / 'blobs.py'), 'verify-publication', str(inventory),
+                               '--content-dir', str(self.tmp / 'missing')], capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse((self.tmp / 'missing').exists())
 
 
 class MissingThreshold(unittest.TestCase):
@@ -1085,6 +1492,19 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertIn('toy/tags: first walk: 30 rows', out)
         self.assertEqual(self.count(tgt, 'app.tags'), 0)
 
+    def test_when_the_source_lacks_a_steps_required_relation_it_should_read_nothing_dry_or_not(self):
+        _, src, tgt = self.toy()
+        optional = {**FILES, 'source.toml': MANIFEST.replace('name = "tags"', 'name = "tags"\nrequires = "tags"')}
+        opt_dir = self.tmp / 'optional'
+        if not opt_dir.exists():
+            write_source(opt_dir, optional)
+        self.sql(src, 'DROP TABLE tags;\n')
+        for dry in (('--dry-run',), ()):
+            code, out = self.migrate('run', 'toy', *dry, sources_dir=opt_dir)
+            self.assertEqual(code, 0, out)
+            self.assertIn('toy/tags: first walk: 0 rows' if dry else 'tags: done, 0 rows', out)
+        self.assertEqual((self.count(tgt, 'app.things'), self.count(tgt, 'app.tags')), (250, 0))
+
     def test_when_a_batch_fails_it_should_resume_after_the_last_committed_one(self):
         sources, _, tgt = self.toy()
         self.sql(tgt, 'ALTER TABLE app.things ADD CONSTRAINT stop_here CHECK (id <> 150);\n')
@@ -1237,6 +1657,7 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         env = {s.database_env: '' for s in sources.values()}
         env['TARGET_DATABASE_URL'] = self.url(db)
         env['CAMERA_REEL_IMPORT_API_URL'] = 'https://camera.example.test'
+        env['FORUM_URL'] = 'https://forum.example.test'
         # This mapping depends on the additive runtime filename and MIME capabilities.
         self.sql(db, 'ALTER TABLE camera_reel.images ADD COLUMN IF NOT EXISTS original_filename text; '
                      'ALTER TABLE camera_reel.images ADD COLUMN IF NOT EXISTS image_content_type text;')
@@ -1348,7 +1769,23 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         thumbs = self.sql(tgt, 'SELECT name, thumbnail_hash FROM worlds.worlds ORDER BY 1;\n').splitlines()
         self.assertEqual(thumbs, [f'alpha.dcl.eth\t{blobs.hash_bytes_v1(upload)}', f'beta.dcl.eth\t{picture}',
                                   'gamma.dcl.eth\t'])
+        aliases = self.sql(tgt, 'SELECT legacy_sha256, blob_cid FROM worlds.thumbnail_aliases;\n').splitlines()
+        self.assertEqual(aliases, [f'{upload_key}\t{blobs.hash_bytes_v1(upload)}'])
         self.assertEqual(self.count(tgt, 'worlds.world_scenes'), 2)
+
+        # A verified import pins an existing mirror alias, even over newer local settings.
+        self.sql(tgt, "UPDATE worlds.thumbnail_aliases SET mirror_expires_at = now() - interval '1 day';\n"
+                      "UPDATE worlds.worlds SET title = 'local edit', settings_version = settings_version + 1, "
+                      "updated_at = updated_at + interval '1 day' WHERE name = 'alpha.dcl.eth';\n")
+        code, out = self.migrate('run', 'worlds-content-server', '--step', 'world',
+                                 '--since', '2000-01-01T00:00:00Z', '--storage-root', str(node),
+                                 sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, 'SELECT legacy_sha256, blob_cid FROM worlds.thumbnail_aliases '
+                                       'WHERE mirror_expires_at IS NULL;\n').splitlines(), aliases)
+        self.assertEqual(self.sql(tgt, "SELECT title FROM worlds.worlds WHERE name = 'alpha.dcl.eth';\n").strip(),
+                         'local edit')
+
         code, out = self.migrate('blobs', 'worlds-content-server', '--verify', '--to', str(node),
                                  sources_dir=migrate.SOURCES)
         self.assertEqual(code, 1, out)
@@ -1361,6 +1798,64 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         code, out = self.migrate(*steps, sources_dir=migrate.SOURCES)
         self.assertEqual(code, 1, out)
         self.assertIn(f'beta.dcl.eth/{scenes["beta.dcl.eth"]}: 1 missing: {picture}', out)
+
+    def test_when_a_content_dir_is_named_it_should_copy_run_and_verify_worlds_blobs_in_that_tree(self):
+        src, tgt = self.wcs()
+        upstream, root, content = self.tmp / 'wcs-direct', self.tmp / 'node-direct', self.tmp / 'shared-content'
+        for d in (upstream, root, content):
+            self.addCleanup(shutil.rmtree, d, True)
+        env = unittest.mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('STORAGE_CONTENT_DIR', None)
+        os.environ.pop('STORAGE_ROOT_FOLDER', None)
+        keys = []
+        for i in range(2):
+            keys.append(blobs.hash_bytes_v1(f'direct thumbnail {i}'.encode()))
+            put_upstream(upstream, keys[-1], f'direct thumbnail {i}'.encode())
+            self.sql(src, f"INSERT INTO worlds (name, owner, thumbnail_hash, created_at, updated_at) VALUES "
+                          f"('d{i}.dcl.eth', '0x{'1' * 40}', '{keys[-1]}', now(), now());\n")
+        run = ('run', 'worlds-content-server', '--step', 'world')
+
+        # An unmounted content directory stops the run before it loads a row, and nothing creates it.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.migrate(*run, '--content-dir', str(content), sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        self.assertIn('does not exist', err.getvalue())
+        self.assertFalse(content.exists())
+        self.assertEqual(self.count(tgt, 'worlds.worlds'), 0)
+
+        content.mkdir()
+        code, out = self.migrate('blobs', 'worlds-content-server', '--from-dir', str(upstream),
+                                 '--content-dir', str(content), sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        for i, key in enumerate(keys):
+            self.assertEqual((content / blobs.shard(key) / key).read_bytes(), f'direct thumbnail {i}'.encode())
+        self.assertFalse((content / 'contents').exists())
+
+        # The node's environment names both: the content directory wins, as it does for the node.
+        os.environ.update(STORAGE_ROOT_FOLDER=str(root), STORAGE_CONTENT_DIR=str(content))
+        code, out = self.migrate(*run, sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'2 blobs checked in {content}, 0 rows with missing blobs', out)
+        self.assertEqual(self.count(tgt, 'worlds.worlds'), 2)
+        code, out = self.migrate('blobs', 'worlds-content-server', '--verify', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        with contextlib.redirect_stderr(err := io.StringIO()):
+            code, out = self.migrate('blobs', 'worlds-content-server', '--verify', '--to', str(root),
+                                     sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1)
+        self.assertIn('STORAGE_CONTENT_DIR names the node\'s content tree', err.getvalue())
+
+        # The legacy root is another tree: its check finds none of the blobs.
+        os.environ.pop('STORAGE_CONTENT_DIR')
+        code, out = self.migrate('blobs', 'worlds-content-server', '--verify', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'checked in {root / "contents"}', out)
+        code, out = self.migrate('blobs', 'worlds-content-server', '--verify', '--content-dir', str(content),
+                                 sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
 
     def test_when_the_blob_source_is_wrong_it_should_fail_and_record_nothing(self):
         src, tgt = self.wcs()
@@ -1465,6 +1960,28 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         images = self.sql(tgt, "SELECT id, raw->>'image' FROM explore.place ORDER BY 1;\n").splitlines()
         self.assertEqual(images, [f'copied.dcl.eth\t{base}{cid}', f'pending.dcl.eth\t{base}{unknown}',
                                   f'scene.dcl.eth\t{base}bafkreiexample'])
+
+    def test_when_an_operator_set_a_highlight_image_a_places_reimport_should_keep_it(self):
+        tgt = self.catalyst_db('places_highlight_image')
+        step = next(s for s in migrate.load_source(migrate.SOURCES / 'places').steps if s.name == 'place')
+        defs = ', '.join(f'{migrate.ident(c)} {t}' for c, t in step.columns)
+        operated, imported = '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'
+        rows = []
+        for pid in (operated, imported):
+            raw = json.dumps({'id': pid, 'highlighted_image': '/images/places/upstream.jpg', 'ranking': 5,
+                              'source': 'places', 'local': True})
+            rows.append(f"('{pid}', '1,1', 't', '', NULL, 'E', '{{}}', now(), false, true, NULL, "
+                        f"'{raw}'::jsonb, false, NULL, '{{\"ranking\": 5}}'::jsonb)")
+        self.sql(tgt, "INSERT INTO explore.place_ranking (place_id, overlay, set_by) VALUES "
+                      f"('{operated}', '{{\"ranking\": 5, \"highlighted_image\": \"https://img.example.org/op.jpg\"}}', "
+                      "'0xoperator');\n")
+        self.sql(tgt, migrate.CHECKPOINT_DDL + 'BEGIN;\n' + '\n'.join(migrate.step_vars(step, False))
+                 + f'\nCREATE TEMP TABLE stage ({defs});\nINSERT INTO stage VALUES {", ".join(rows)};\n'
+                 + f'\\i {step.load}\nCOMMIT;\n')
+        images = self.sql(tgt, "SELECT p.id, p.raw->>'highlighted_image', r.set_by FROM explore.place p "
+                               "JOIN explore.place_ranking r ON r.place_id = p.id ORDER BY 1;\n").splitlines()
+        self.assertEqual(images, [f'{operated}\thttps://img.example.org/op.jpg\t0xoperator',
+                                  f'{imported}\t/images/places/upstream.jpg\tmigration:places'])
 
     def test_when_the_bookkeeping_ddl_is_replayed_in_a_transaction_it_should_hold_no_blocking_table_lock(self):
         db = self.fresh_db('bookkeeping_ddl_locks')
@@ -1716,7 +2233,7 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         # The stale place's active scene moved west; it declares the same (outside) base.
         content = ("INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata,"
                    " entity_timestamp, entity_pointers, local_timestamp, auth_chain) VALUES ('0x0', 'v3', 'scene', 'bafy1',"
-                   " '{\"scene\": {\"base\": \"30,30\"}}', now(), ARRAY['19,20', '20,20'], now(), '[]');\n"
+                   " '{\"v\": {\"scene\": {\"base\": \"30,30\"}}}', now(), ARRAY['19,20', '20,20'], now(), '[]');\n"
                    "INSERT INTO content.active_pointers (pointer, entity_id) VALUES ('19,20', 'bafy1'), ('20,20', 'bafy1');\n")
         self.sql(tgt, place.format(self.OUTSIDE, self.INSIDE, self.STALE, self.DISABLED) + content)
         env = {'WORLD_STORAGE_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt)}
@@ -2068,6 +2585,183 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(code, 1, out)
         self.assertEqual(self.count(tgt, 'social.user_badge_progress'), 0)
 
+    def badge_activity(self, db, key):
+        self.sql(db, f"""
+            INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_timestamp,
+                                             entity_pointers, local_timestamp, auth_chain)
+            VALUES ('0x' || repeat('b', 40), 'v3', 'scene', '{key}', now(), '{{}}', now(), '[]');
+            INSERT INTO social.client_events (key, source, sub_type, address, reported_at, received_at)
+            VALUES ('{key}', 'client', 'logged-in', '0x' || repeat('a', 40), now(), now());
+        """)
+
+    def badge_sales_ready(self, db, block=100, owned=True):
+        """The three Polygon log indexes published at `block`, and the collections index serving the catalogue
+        (`owned`) or the items mirror with a complete pass."""
+        self.sql(db, f"""
+            INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, fold_through,
+                                           folded_at, full_history, chain_id)
+            SELECT idx, 'matic', 0, {block}, {block}, {block}, timezone('UTC', now()), true, 137
+            FROM unnest(ARRAY['sales', 'trade_events', 'nft', 'collections']) idx;
+        """)
+        if owned:
+            self.sql(db, f"INSERT INTO shop.collection_projection (network, owned_at, projected_through) "
+                         f"VALUES ('matic', timezone('UTC', now()), {block});\n")
+        else:
+            self.sql(db, "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) "
+                         "VALUES ('items', 'matic', '', timezone('UTC', now()));\n")
+
+    def badge_cutover(self, db, deployments, client_events, block, *extra):
+        script = migrate.SOURCES / 'badges' / 'cutover.sql'
+        return migrate.psql(self.url(db), f'\\i {migrate.psql_path(script)}\n', extra=(
+            '-v', f'deployments_position={deployments}', '-v', f'client_events_position={client_events}',
+            '-v', f'last_covered_block={block}', *extra))
+
+    def badge_cursors(self, db):
+        return self.sql(db, 'SELECT source, position, log_index FROM social.badge_cursors ORDER BY source;\n') \
+            .splitlines()
+
+    def test_when_capturing_and_seeding_the_badge_cutover_it_should_start_all_five_cursors_at_the_boundary(self):
+        db = self.catalyst_db('badge_cutover_seed')
+        for key in ('one', 'two'):
+            self.badge_activity(db, key)
+        positions = self.sql(db, f"\\i {migrate.psql_path(migrate.SOURCES / 'badges' / 'cutover_positions.sql')}\n")
+        deployments, client_events = re.search(r'^(\d+)\t(\d+)$', positions, re.M).groups()
+        self.badge_activity(db, 'after-the-stop')
+        self.badge_sales_ready(db, block=120)
+        self.badge_cutover(db, deployments, client_events, 95)
+        dep_id, seq = self.sql(db, "SELECT (SELECT id FROM content.deployments WHERE entity_id = 'two'), "
+                                   "(SELECT seq FROM social.client_events WHERE key = 'two');\n").strip().split('\t')
+        self.assertEqual((deployments, client_events), (dep_id, seq))
+        self.assertEqual(self.badge_cursors(db), [
+            f'client_events\t{seq}\t0', f'deployments\t{dep_id}\t0', 'sales:nft_event:matic\t95\t2147483647',
+            'sales:sale_event:matic\t95\t2147483647', 'sales:trade_event:matic\t95\t2147483647'])
+
+    def test_when_seeding_the_badge_cutover_under_the_items_mirror_it_should_need_a_complete_pass(self):
+        db = self.catalyst_db('badge_cutover_mirror')
+        self.badge_sales_ready(db, owned=False)
+        self.sql(db, "UPDATE shop.mirror_state SET last_complete_pass_at = NULL;\n")
+        with self.assertRaisesRegex(migrate.MigrationError, 'items mirror has no complete pass'):
+            self.badge_cutover(db, 0, 0, 90)
+        self.assertEqual(self.count(db, 'social.badge_cursors'), 0)
+        self.sql(db, "UPDATE shop.mirror_state SET last_complete_pass_at = timezone('UTC', now());\n")
+        self.badge_cutover(db, 0, 0, 90)
+        self.assertEqual(self.count(db, 'social.badge_cursors'), 5)
+
+    def test_when_the_sales_inputs_are_not_ready_the_badge_cutover_should_refuse_and_seed_nothing(self):
+        db = self.catalyst_db('badge_cutover_unready')
+        self.badge_activity(db, 'one')
+        cases = [
+            ("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '31 minutes' "
+             "WHERE indexer = 'trade_events'", 'trade_events'),
+            ("DELETE FROM shop.chain_cursor WHERE indexer = 'nft'", 'nft'),
+            ("UPDATE shop.chain_cursor SET folded_block = 90, fold_through = 90 WHERE indexer = 'sales'",
+             'sales'),
+            ("UPDATE shop.chain_cursor SET chain_id = 80002 WHERE indexer = 'sales'", 'sales'),
+            ("UPDATE shop.chain_cursor SET quarantined_at = now(), quarantine_reason = 'test' "
+             "WHERE indexer = 'trade_events'", 'trade_events'),
+            ("UPDATE shop.chain_cursor SET full_history = false WHERE indexer = 'nft'", 'nft'),
+            ("UPDATE shop.chain_cursor SET diverged_at = now() WHERE indexer = 'collections'", 'another branch'),
+            ("UPDATE shop.collection_projection SET projected_through = 99", 'does not stand at'),
+            ("UPDATE shop.collection_projection SET pending = 1", 'creation read'),
+            ("DELETE FROM shop.chain_cursor WHERE indexer = 'collections'", 'has no cursor'),
+            ("UPDATE shop.collection_projection SET owned_at = NULL", 'items mirror has no complete pass'),
+        ]
+        for change, refusal in cases:
+            with self.subTest(change=change):
+                self.sql(db, 'DELETE FROM shop.chain_cursor; DELETE FROM shop.collection_projection;\n')
+                self.badge_sales_ready(db, block=100)
+                self.sql(db, change + ';\n')
+                with self.assertRaisesRegex(migrate.MigrationError, refusal):
+                    self.badge_cutover(db, 1, 1, 95)
+                self.assertEqual(self.count(db, 'social.badge_cursors'), 0)
+        # A pass walking past the publication leaves it standing, as the sales job reads it.
+        self.sql(db, 'DELETE FROM shop.chain_cursor; DELETE FROM shop.collection_projection;\n')
+        self.badge_sales_ready(db, block=100)
+        self.sql(db, "UPDATE shop.chain_cursor SET last_block = 140;\n")
+        self.badge_cutover(db, 1, 1, 95)
+        self.assertEqual(self.count(db, 'social.badge_cursors'), 5)
+
+    def test_when_a_badge_cutover_position_is_missing_or_past_the_head_it_should_refuse(self):
+        db = self.catalyst_db('badge_cutover_inputs')
+        self.badge_activity(db, 'one')
+        self.badge_sales_ready(db)
+        with self.assertRaisesRegex(migrate.MigrationError, 'deployments_position 5 is past the last deployment'):
+            self.badge_cutover(db, 5, 1, 95)
+        with self.assertRaisesRegex(migrate.MigrationError, 'client_events_position 7 is past'):
+            self.badge_cutover(db, 1, 7, 95)
+        script = migrate.SOURCES / 'badges' / 'cutover.sql'
+        with self.assertRaisesRegex(migrate.MigrationError, 'pass -v last_covered_block'):
+            migrate.psql(self.url(db), f'\\i {migrate.psql_path(script)}\n',
+                         extra=('-v', 'deployments_position=1', '-v', 'client_events_position=1'))
+        self.assertEqual(self.count(db, 'social.badge_cursors'), 0)
+
+    def test_when_the_badge_cutover_runs_again_it_should_change_nothing_and_never_move_a_cursor_back(self):
+        db = self.catalyst_db('badge_cutover_again')
+        for key in ('one', 'two', 'three'):
+            self.badge_activity(db, key)
+        self.badge_sales_ready(db, block=100)
+        self.badge_cutover(db, 2, 2, 95)
+        seeded = self.badge_cursors(db)
+        stamps = self.sql(db, 'SELECT source, updated_at FROM social.badge_cursors ORDER BY source;\n')
+        self.badge_cutover(db, 2, 2, 95)
+        self.assertEqual(self.badge_cursors(db), seeded)
+        self.assertEqual(self.sql(db, 'SELECT source, updated_at FROM social.badge_cursors ORDER BY source;\n'),
+                         stamps)
+        # A processor ran past the boundary: the run refuses and writes nothing, not even the cursor behind its seed
+        # (a sales cursor inside the seed block is behind it).
+        self.sql(db, """UPDATE social.badge_cursors SET position = 3 WHERE source IN ('deployments', 'client_events');
+                        UPDATE social.badge_cursors SET position = 96, log_index = 0
+                        WHERE source IN ('sales:sale_event:matic', 'sales:trade_event:matic');
+                        UPDATE social.badge_cursors SET position = 95, log_index = 5
+                        WHERE source = 'sales:nft_event:matic';
+                        INSERT INTO social.badge_cursor_gaps (source, lo, hi, horizon, seen_at)
+                        VALUES ('deployments', 1, 1, 1, timezone('UTC', now()));""")
+        ahead = ['client_events\t3\t0', 'deployments\t3\t0', 'sales:nft_event:matic\t95\t5',
+                 'sales:sale_event:matic\t96\t0', 'sales:trade_event:matic\t96\t0']
+        with self.assertRaisesRegex(migrate.MigrationError, r'(?s)already ahead of their seed: '
+                                    r'client_events at \(3, 0\), seed \(2, 0\); deployments at \(3, 0\).*'
+                                    r'sales:sale_event:matic at \(96, 0\), seed \(95, 2147483647\)'):
+            self.badge_cutover(db, 2, 2, 95)
+        self.assertEqual(self.badge_cursors(db), ahead)
+        self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 1)
+        # allow_ahead=0 is not an override.
+        with self.assertRaisesRegex(migrate.MigrationError, 'already ahead of their seed'):
+            self.badge_cutover(db, 2, 2, 95, '-v', 'allow_ahead=0')
+        # With the override the cursors ahead stay, with a warning, and the one behind moves up to its seed.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.badge_cutover(db, 2, 2, 95, '-v', 'allow_ahead=1')
+        self.assertIn('keeping cursors ahead of their seed (allow_ahead)', err.getvalue())
+        self.assertNotIn('sales:nft_event:matic at', err.getvalue())
+        self.assertEqual(self.badge_cursors(db), [*ahead[:2], 'sales:nft_event:matic\t95\t2147483647', *ahead[3:]])
+        self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 1)
+        # A cursor behind the boundary (one a processor started at its head earlier) moves forward, and the gaps it
+        # held, all below the boundary, go with it.
+        self.sql(db, "UPDATE social.badge_cursors SET position = 1 WHERE source = 'deployments';\n")
+        self.badge_cutover(db, 2, 2, 95, '-v', 'allow_ahead=1')
+        self.assertIn('deployments\t2\t0', self.badge_cursors(db))
+        self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 0)
+
+    def test_when_a_badge_cutover_seed_is_rolled_back_it_should_seed_again_at_the_corrected_boundary(self):
+        db = self.catalyst_db('badge_cutover_rollback')
+        for key in ('one', 'two', 'three'):
+            self.badge_activity(db, key)
+        self.badge_sales_ready(db, block=100)
+        self.badge_cutover(db, 3, 3, 99)
+        self.sql(db, "INSERT INTO social.badge_cursor_gaps (source, lo, hi, horizon, seen_at) "
+                     "VALUES ('client_events', 2, 2, 1, timezone('UTC', now()));\n")
+        # A seed too late refuses a corrected, earlier one; the runbook's rollback deletes the cursors, and their gaps
+        # go with them.
+        with self.assertRaisesRegex(migrate.MigrationError, 'already ahead of their seed'):
+            self.badge_cutover(db, 2, 2, 95)
+        self.sql(db, "DELETE FROM social.badge_cursors WHERE source IN ('deployments', 'client_events', "
+                     "'sales:sale_event:matic', 'sales:trade_event:matic', 'sales:nft_event:matic');\n")
+        self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 0)
+        self.badge_cutover(db, 2, 2, 95)
+        self.assertEqual(self.badge_cursors(db), [
+            'client_events\t2\t0', 'deployments\t2\t0', 'sales:nft_event:matic\t95\t2147483647',
+            'sales:sale_event:matic\t95\t2147483647', 'sales:trade_event:matic\t95\t2147483647'])
+
     def test_when_mirroring_badge_art_it_should_copy_every_texture_the_catalog_names(self):
         _, tgt = self.badges_dbs()
         self.assertEqual(self.migrate('run', 'badges', '--step', 'catalog', sources_dir=migrate.SOURCES)[0], 0)
@@ -2085,6 +2779,13 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         code, out = self.migrate('blobs', 'badges', '--to', str(art), '--verify', sources_dir=migrate.SOURCES)
         self.assertEqual(code, 1, out)
         self.assertIn(f'{len(expected)} textures checked', out)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, out = self.migrate('blobs', 'badges', '--to', str(art), '--from-dir', str(upstream),
+                                     sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        self.assertIn('is missing', err.getvalue())
+        self.assertFalse(art.exists())
+        art.mkdir()
         code, out = self.migrate('blobs', 'badges', '--to', str(art), '--from-dir', str(upstream),
                                  sources_dir=migrate.SOURCES)
         self.assertEqual(code, 1, out)

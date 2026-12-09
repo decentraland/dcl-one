@@ -18,7 +18,7 @@ let
       (backend + /src)
       (root + /schemas)
       # Embedded by the events fallback-image route.
-      (root + /apps/ui3/public/assets/event-default.webp)
+      (root + /apps/sites/public/assets/event-default.webp)
       (root + /apps/dcl-scene-cli/Cargo.toml)
       (root + /apps/dcl-scene-cli/src/main.rs)
       # All that the build reads under library/, beside the crates. A change to any other library
@@ -66,6 +66,10 @@ let
   cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; });
 in craneLib.buildPackage (common // {
   inherit cargoArtifacts cargoVendorDir;
-  passthru = { inherit cargoArtifacts cargoVendorDir vendorGit; };
+  # `workspace`: what message-router.nix builds its member of this workspace from.
+  passthru = {
+    inherit cargoArtifacts cargoVendorDir vendorGit;
+    workspace = { inherit (common) src version cargoToml cargoLock postUnpack; };
+  };
   meta.mainProgram = "catalyst";
 })

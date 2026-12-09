@@ -14,6 +14,7 @@ listed here is a decision, not a bug. When a change makes or reverses one, rewri
 | Components, query hooks, client stores | `components/`, `hooks/`, `store/` |
 | builder-api client, chain, validation, encoding, flows | `src/data/lib/creators/` |
 | Environment values per host (`.zone`, `.today`, `.org`) | `src/data/lib/creators/config/env/` |
+| builder-api base: the page's node (`/builder-api/v1`), or the environment's on a Decentraland host | `src/data/lib/creators/builder/transport.ts` |
 | Copy (English) | `src/data/lib/creators/intl/en.json`, through `useTranslation().t` |
 | Browser suite | `tooling/creators-e2e` |
 
@@ -24,9 +25,19 @@ suite drives these pages with every service faked; see its README.
 
 - **builder-api is used as it is.** Paginated lists need both `page` and `limit`, or `/collections` and
   `/collections/:id/items` answer a bare array; numeric columns such as `item_count` arrive as strings.
-- **Subgraph lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and ownership
-  from the collections subgraph, minutes behind a mined transaction. After an on-chain write the page patches the
-  cached collection (and remembers roles and "sales enabled" for the session) instead of refetching.
+- **A draft's files are read signed.** Storage serves an unpublished item's files only to a signed reader, so every
+  byte read goes through the session's signed fetch, never into the HTTP cache, and a draft's thumbnails show as
+  object URLs of those reads (`hooks/useItemFileSrc.ts`, at most four at a time, revoked once off screen). A private
+  draft is never sent to the preview iframe as a URL, which it would read unsigned: the editor's preview takes every
+  dressed draft's model files for the avatar's body shape from memory (`hooks/useDraftPreviewFiles.ts`, sharing
+  those reads), keeps its loader up while the selected one's load and shows an error if one of them can't be read. The selected draft goes as
+  `blob` and the other dressed drafts as `blobs`, which a wearable-preview without that option ignores, drawing only
+  the selected one; a draft whose files can't be read is left out. A published item's files, and every file on a
+  Decentraland host, keep their plain storage URLs.
+- **Chain-copy lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and
+  ownership from the node's Polygon catalogue, minutes behind a mined transaction. After an on-chain write the
+  page patches the cached collection (and remembers roles and "sales enabled" for the session) instead of
+  refetching.
 - **Transactions go through `data/lib/creators/auth`.** A browser wallet on the contract's chain sends them itself;
   otherwise they go through the relayer as a gasless meta-transaction signed by the session's account. A wallet on
   another account is refused before anything is signed. A dismissed wallet prompt returns to the form, and a wallet
@@ -159,8 +170,10 @@ suite drives these pages with every service faked; see its README.
   retries instead of waiting a day. The retry is read-only and safe: the address is CREATE2-derived from the frozen
   salt, so once one `createCollection` lands any other reverts, and a retry reverted that way counts as published.
 - **The sync after publishing is recoverable.** The page waits for the receipt and calls `POST /collections/:id/publish`,
-  retrying on 401 for up to an hour while the subgraph catches up; the detail page runs it again whenever the
-  collection reads published with an item still lacking a token id.
+  retrying for up to an hour while the chain copy catches up: on the node's 409 "The collection is not published." and
+  its 503 "The collection's chain state is not available.", and on the 401 upstream builder-server answers for that
+  same wait on a Decentraland host. Any other refusal, a node with its creator writes off among them, stops the poll.
+  The detail page runs it again whenever the collection reads published with an item still lacking a token id.
 - **Publishing opens the first review request** once the publication is synced.
 
 ## Sell, edit price, remove from sale
@@ -213,7 +226,7 @@ suite drives these pages with every service faked; see its README.
   every item, afterwards only items whose hash differs on chain, in chunks of 50), upload (entities signed with the
   curator's identity), enable (waits for builder-api to read `is_approved`, up to 2 minutes). Every step is idempotent.
 - **Catalyst entity metadata key order is part of the content hash** (`data/lib/creators/catalystEntity.ts`). Do not reorder keys.
-- **A blank subgraph answer means nothing on chain yet**: the plan is built from the reviewed items.
+- **A blank chain answer means nothing on chain yet**: the plan is built from the reviewed items.
 - **Deploying missing entities skips edited, unsynced items**: their new hash is not on chain, and deploying them would
   ship unreviewed changes.
 - **Enable only flips `setApproved(true)`**, leaving the review request alone.

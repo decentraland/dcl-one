@@ -19,7 +19,13 @@
 
 // Production routes go through `shared::routing` (social/clippy.toml); test routers may use axum's.
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
-#![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "test routers may use axum's routing"
+    )
+)]
 
 // The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use catalyst_chain_index as chain_index;
@@ -42,18 +48,23 @@ use axum::Router;
 
 pub mod analytics;
 pub mod badges;
+mod casts;
 pub mod chat;
 pub mod comms_directory;
 pub mod communities;
 
 pub mod media;
 pub mod messaging;
+mod metrics;
 mod mls;
 pub mod notifications;
 pub mod profile_images;
+pub mod request_auth;
+pub use metrics::FAMILIES as SERVICE_FAMILIES;
 pub mod rpc;
 pub mod segment_webhooks;
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, reason = "test support")]
 pub mod test_fixtures;
 pub mod writes;
 
@@ -95,7 +106,7 @@ pub fn social_api_gateway_with_limit(router: Router, max_body_bytes: usize) -> R
         response
     }));
     Router::new()
-        .fallback_service(router)
+        .fallback_service(dcl_metrics::http::component(router, "social"))
         .layer(axum::middleware::from_fn(
             communities::http::social_api_methods,
         ))
@@ -110,6 +121,38 @@ pub fn social_api_gateway_with_limit(router: Router, max_body_bytes: usize) -> R
         .layer(axum::middleware::map_response(
             communities::cors::content_type_options,
         ))
+}
+
+/// The social-api host's routes: the communities routes and the HTTP twins of
+/// the social RPC procedures (`rpc::http`).
+fn social_api_routes(
+    communities: &communities::SharedState,
+    rpc: &Arc<rpc::State>,
+    writes_enabled: bool,
+) -> Router {
+    writes::guard(communities::router(communities.clone()), writes_enabled).merge(writes::guard(
+        rpc::http::router(rpc.clone()),
+        writes_enabled,
+    ))
+}
+
+/// What [`router`] nests at `/social-api`: the host's routes, its OpenAPI
+/// document and the gateway's middleware. It mounts no probe of its own: the
+/// node's root `/health` reports the social RPC's readiness (`social-rpc`).
+pub(crate) fn social_api_host(
+    communities: &communities::SharedState,
+    rpc: &Arc<rpc::State>,
+    writes_enabled: bool,
+) -> Router {
+    social_api_gateway_with_limit(
+        social_api_routes(communities, rpc, writes_enabled).route(
+            "/openapi.json",
+            shared::routing::get(|| async {
+                crate::shared::openapi::document(crate::shared::openapi::COMMUNITIES)
+            }),
+        ),
+        communities.settings.http_max_request_body_bytes,
+    )
 }
 
 /// The old gateway's location table for the social bundle
@@ -136,27 +179,14 @@ pub fn social_api_gateway_with_limit(router: Router, max_body_bytes: usize) -> R
 /// [`writes::guard`] with the process's `SOCIAL_WRITES_ENABLED`.
 pub fn router(states: &States, writes_enabled: bool) -> Router {
     let guard = |r: Router| writes::guard(r, writes_enabled);
-    // The social-api host: the communities routes and the HTTP twins of the
-    // social RPC procedures (`rpc::http`).
-    let social_api = || {
-        guard(communities::router(states.communities.clone()))
-            .merge(guard(rpc::http::router(states.rpc.clone())))
-    };
     Router::new()
-        .merge(social_api().layer(axum::middleware::from_fn(rpc::http::instrument_metrics)))
+        .merge(
+            social_api_routes(&states.communities, &states.rpc, writes_enabled)
+                .layer(axum::middleware::from_fn(rpc::http::instrument_metrics)),
+        )
         .nest(
             "/social-api",
-            social_api_gateway_with_limit(
-                social_api()
-                    .route(
-                        "/openapi.json",
-                        shared::routing::get(|| async {
-                            crate::shared::openapi::document(crate::shared::openapi::COMMUNITIES)
-                        }),
-                    )
-                    .merge(communities::health_router()),
-                states.communities.settings.http_max_request_body_bytes,
-            ),
+            social_api_host(&states.communities, &states.rpc, writes_enabled),
         )
         .nest(
             "/notifications",

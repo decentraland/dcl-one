@@ -2,6 +2,30 @@
 
 use clap::Args;
 
+/// `CAST_PRESENTER_PUBLIC_URL` as upstream reads its `PUBLIC_BASE_URL`
+/// (`decentraland/cast-presenter-server` @ cae78612,
+/// `src/logic/presentation-manager/component.ts:181-187`): `https://`, or
+/// `http://` on this host, no credentials, query or fragment; the trailing
+/// `/` goes. A blank value stays blank: `Config::non_empty` reads it as unset.
+fn cast_presenter_public_url(raw: &str) -> Result<String, String> {
+    if raw.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let url = url::Url::parse(raw).map_err(|e| e.to_string())?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    let plain = url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if !plain || !(url.scheme() == "https" || url.scheme() == "http" && local) {
+        return Err(
+            "must be an https:// URL (http:// only for localhost) with no credentials, query or fragment"
+                .into(),
+        );
+    }
+    Ok(url.as_str().trim_end_matches('/').into())
+}
+
 // @well-known-components/env-config-provider getNumber uses parseFloat,
 // including numeric prefixes and Infinity, and rejects NaN.
 fn source_number(raw: &str) -> Result<f64, String> {
@@ -58,7 +82,13 @@ fn source_number(raw: &str) -> Result<f64, String> {
 fn source_idle_timeout(raw: &str) -> Result<u64, String> {
     let number = source_number(raw)?;
     let seconds = if number.is_finite() {
-        number.trunc().rem_euclid(65536.0) as u64
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "rem_euclid keeps it in [0, 65536)"
+        )]
+        let seconds = number.trunc().rem_euclid(65536.0) as u64;
+        seconds
     } else {
         0
     };
@@ -82,8 +112,12 @@ fn source_body_limit(raw: &str) -> Result<usize, String> {
             }
         } else if value.abs() >= 1e21 || value.abs() < 1e-6 {
             let scientific = format!("{value:e}");
-            let (mantissa, exponent) = scientific.split_once('e').unwrap();
-            let exponent: i32 = exponent.parse().unwrap();
+            let (mantissa, exponent) = scientific
+                .split_once('e')
+                .expect("`{:e}` always writes an exponent");
+            let exponent: i32 = exponent
+                .parse()
+                .expect("an f64 exponent is a small integer");
             format!("{mantissa}e{exponent:+}")
         } else {
             value.to_string()
@@ -92,7 +126,7 @@ fn source_body_limit(raw: &str) -> Result<usize, String> {
             "Invalid HTTP_MAX_REQUEST_BODY_BYTES: expected an integer number of bytes between 1 and 16777216, got {display}"
         ));
     }
-    Ok(value as usize)
+    Ok(catalyst_shared::casts::f64_to_usize(value))
 }
 
 /// Upstream's presence badge defaults (the badges processor's environment),
@@ -207,13 +241,11 @@ pub struct SocialConfig {
     #[arg(long, env = "RESTRICTED_NAMES", default_value = "")]
     pub restricted_names: String,
 
-    /// Base of community thumbnail URLs (old CDN_URL); default PUBLIC_URL.
+    /// Base of community thumbnail URLs (old CDN_URL); default PUBLIC_URL. Emitted URLs carry
+    /// `?v=<hash>` and are long-cached: a caching CDN here must key on the `v` parameter only
+    /// and strip other query parameters.
     #[arg(long, env = "COMMUNITIES_CDN_URL")]
     pub communities_cdn_url: Option<String>,
-
-    /// Archipelago stats base URL for the onlyOnline member filter; unset renders everyone offline.
-    #[arg(long, env = "ARCHIPELAGO_STATS_URL")]
-    pub archipelago_stats_url: Option<String>,
 
     /// Require places added to a community to be owned by the caller per the mirrored places catalogue
     /// (on by default, as upstream always checks; `false` skips the check).
@@ -345,11 +377,12 @@ pub struct SocialConfig {
     #[arg(long, env = "WS_IDLE_TIMEOUT_IN_SECONDS", default_value_t = 300, value_parser = source_idle_timeout, allow_hyphen_values = true)]
     pub ws_idle_timeout_in_seconds: u64,
 
-    /// A private call not accepted within this many ms expires.
+    /// Lifetime of an unanswered private call in milliseconds. Zero expires it immediately.
     #[arg(
         long,
         env = "PRIVATE_VOICE_CHAT_EXPIRATION_TIME",
-        default_value_t = 60_000
+        default_value_t = 60_000,
+        value_parser = clap::value_parser!(i64).range(0..)
     )]
     pub private_voice_chat_expiration_ms: i64,
 
@@ -439,18 +472,6 @@ pub struct SocialConfig {
     #[arg(long, env = "CURRENT_VERSION")]
     pub social_rpc_current_version: Option<String>,
 
-    /// Legacy uWS metrics path; unset/empty uses /metrics under /social-rpc.
-    #[arg(long, env = "WKC_METRICS_PUBLIC_PATH")]
-    pub wkc_metrics_public_path: Option<String>,
-
-    /// Legacy metrics Bearer; unset/empty permits scrapes.
-    #[arg(long, env = "WKC_METRICS_BEARER_TOKEN", hide_env_values = true)]
-    pub wkc_metrics_bearer_token: Option<String>,
-
-    /// Source opt-in reset flag. Shared-recorder reset parity remains a known gap.
-    #[arg(long, env = "WKC_METRICS_RESET_AT_NIGHT")]
-    pub wkc_metrics_reset_at_night: Option<String>,
-
     // comms::gatekeeper: the comms gatekeeper (LiveKit token minting, scene and
     // platform moderation, voice presence). The LiveKit media server is a
     // separate process reached over the network.
@@ -461,6 +482,10 @@ pub struct SocialConfig {
     /// LiveKit API base when it differs from the host.
     #[arg(long, env = "LIVEKIT_API_HOST")]
     pub livekit_api_host: Option<String>,
+    /// Required for serve with Social writes enabled and configured LiveKit credentials.
+    /// Verify the server uses the live PSRPC participant reader, then set its HTTP API URL.
+    #[arg(long, env = "LIVEKIT_LIVE_PARTICIPANTS_API_URL")]
+    pub livekit_live_participants_api_url: Option<String>,
 
     /// Client-facing LiveKit signaling URL when it differs from the host.
     #[arg(long, env = "LIVEKIT_WS_URL")]
@@ -487,6 +512,14 @@ pub struct SocialConfig {
     #[arg(long, env = "MAX_CONCURRENT_PRESENTATIONS", default_value_t = 10)]
     pub max_concurrent_presentations: usize,
 
+    /// The Cast presenter's routes as clients reach them. With it, a
+    /// presentation serves its slides as pictures there and its bot names the
+    /// current one, for clients that compose: the Unity Explorer fetches only
+    /// from `https://cast-presenter-service.<its base domain>`. Unset or
+    /// blank, clients show the bot's slide track.
+    #[arg(long, env = "CAST_PRESENTER_PUBLIC_URL", value_parser = cast_presenter_public_url)]
+    pub cast_presenter_public_url: Option<String>,
+
     #[arg(
         long,
         env = "PRIVATE_MESSAGES_ROOM_ID",
@@ -507,7 +540,8 @@ pub struct SocialConfig {
     #[arg(long, env = "MODERATOR_TOKEN", hide_env_values = true)]
     pub moderator_token: Option<String>,
 
-    /// Comma/space-separated wallets allowed on the user-moderation routes by signed fetch.
+    /// Comma/space-separated wallets allowed on the user-moderation routes by signed fetch,
+    /// only while no `platform_user_moderators` flag document (`FF_URL`) is held.
     #[arg(long, env = "PLATFORM_USER_MODERATORS", default_value = "")]
     pub platform_user_moderators: String,
 
@@ -536,7 +570,10 @@ pub struct SocialConfig {
     pub comms_gatekeeper_auth_token: Option<String>,
 
     /// Lambdas base whose `/parcels/{x}/{y}/operators` protects LAND
-    /// owners/operators from scene bans (old LAMBDAS_URL); unset protects none.
+    /// owners/operators from scene bans (old LAMBDAS_URL), read only by a
+    /// permission core without the land-authz index. `catalyst serve` always
+    /// attaches the index, whose published fold is then the only LAND
+    /// authority, so the URL is not read there.
     #[arg(long, env = "COMMS_LAND_OPERATORS_URL")]
     pub comms_land_operators_url: Option<String>,
 
@@ -735,17 +772,14 @@ pub struct SocialConfig {
     #[arg(long, env = "CATALYRST_BADGES_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_badges_admin_token: Option<String>,
 
-    /// The base every badge asset path resolves against: upstream's CDN, so
-    /// the URLs are upstream's. `<node>/badges/assets` serves BADGES_ASSETS_DIR.
-    #[arg(
-        long,
-        env = "BADGES_PUBLIC_ASSET_BASE_URL",
-        default_value = "https://assets-cdn.decentraland.org"
-    )]
-    pub badges_public_asset_base_url: String,
+    /// The base every badge asset path resolves against; default PUBLIC_URL/badges/assets
+    /// while BADGES_ASSETS_DIR is set, else upstream's CDN (`Config::badges_asset_base_url`).
+    #[arg(long, env = "BADGES_PUBLIC_ASSET_BASE_URL")]
+    pub badges_public_asset_base_url: Option<String>,
 
     /// Badge art mirrored from upstream's CDN (`<badge>[/<tier>]/{2d,3d}/...`)
-    /// or uploaded by the admin `PUT`, served at /badges/assets; a shared
+    /// or uploaded by the admin `PUT`, served at /badges/assets and, unless
+    /// BADGES_PUBLIC_ASSET_BASE_URL is set, linked from there; a shared
     /// volume when several processes serve the badges routes.
     #[arg(long, env = "BADGES_ASSETS_DIR")]
     pub badges_assets_dir: Option<String>,
@@ -868,6 +902,8 @@ pub struct SocialConfig {
     )]
     pub profile_images_cache_dir: String,
 
+    /// How long a copy of the upstream service's picture is served; 0 = never
+    /// expires. A picture the node's worker drew does not age.
     #[arg(
         long,
         env = "PROFILE_IMAGES_CACHE_TTL_SECONDS",
@@ -880,9 +916,12 @@ pub struct SocialConfig {
     pub profile_images_cache_max_bytes: u64,
 
     /// Upstream profile-images service, the explicit last resort; must be a public http(s) host.
+    /// With it set, the `profile-images` worker draws only the profiles no SYNC_SOURCE peer holds.
     #[arg(long, env = "PROFILE_IMAGES_ORIGIN_URL", default_value = "")]
     pub profile_images_origin_url: String,
 
+    /// A `catalyst profile-images` worker serves this database: `serve` then
+    /// queues a job for a picture nobody stored and waits for it.
     #[arg(long, env = "PROFILE_IMAGES_RENDER_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub profile_images_render_enabled: bool,
 
@@ -934,12 +973,10 @@ pub struct SocialConfig {
     )]
     pub profile_images_render_timeout_seconds: u64,
 
-    #[arg(
-        long,
-        env = "PROFILE_IMAGES_RENDER_MAX_CONCURRENT",
-        default_value_t = 1
-    )]
-    pub profile_images_render_max_concurrent: u64,
+    /// The most avatars one renderer run draws. A `catalyst profile-images`
+    /// worker runs one renderer at a time; more capacity is more workers.
+    #[arg(long, env = "PROFILE_IMAGES_RENDER_BATCH", default_value_t = 8)]
+    pub profile_images_render_batch: u64,
 
     /// Empty = `<cache dir>/.render-tmp`.
     #[arg(long, env = "PROFILE_IMAGES_RENDER_WORKDIR", default_value = "")]
@@ -1115,11 +1152,43 @@ impl std::fmt::Debug for SocialConfig {
     }
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use crate::config::Config;
 
     const BASE: [(&str, &str); 1] = [("DATABASE_URL", "postgres:///catalyst")];
+
+    #[test]
+    fn the_cast_presenter_public_url_is_secure_and_plain() {
+        let read = super::cast_presenter_public_url;
+        for (raw, base) in [
+            ("https://Cast.example.org:443/", "https://cast.example.org"),
+            ("https://example.org/cast//", "https://example.org/cast"),
+            ("http://127.0.0.1:5141/x", "http://127.0.0.1:5141/x"),
+            ("http://localhost:5141", "http://localhost:5141"),
+            ("http://[::1]:5141", "http://[::1]:5141"),
+        ] {
+            assert_eq!(read(raw).as_deref(), Ok(base));
+        }
+        for raw in [
+            "http://example.org",
+            "https://user@example.org",
+            "https://example.org/?a=1",
+            "https://example.org/#slides",
+            "ftp://localhost",
+            "example.org",
+        ] {
+            assert!(read(raw).is_err(), "{raw}");
+        }
+        for blank in ["", " "] {
+            let set = social(&[("CAST_PRESENTER_PUBLIC_URL", blank)]).unwrap();
+            assert_eq!(Config::non_empty(&set.cast_presenter_public_url), None);
+        }
+    }
 
     #[test]
     fn http_body_cap_uses_executed_source_boot_rules() {
@@ -1157,6 +1226,17 @@ mod tests {
 
     fn social(pairs: &[(&str, &str)]) -> Result<super::SocialConfig, clap::Error> {
         Config::parse_env_for_tests(BASE.iter().chain(pairs).copied()).map(|c| c.social)
+    }
+
+    #[test]
+    fn private_call_lifetime_accepts_only_nonnegative_milliseconds() {
+        let parse = |value| {
+            social(&[("PRIVATE_VOICE_CHAT_EXPIRATION_TIME", value)])
+                .map(|config| config.private_voice_chat_expiration_ms)
+        };
+        assert_eq!(parse("0").unwrap(), 0);
+        assert_eq!(parse("120000").unwrap(), 120_000);
+        assert!(parse("-1").is_err());
     }
 
     #[test]
@@ -1448,30 +1528,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_uws_status_and_metrics_keep_raw_source_strings() {
-        let config = social(&[
-            ("CURRENT_VERSION", ""),
-            ("WKC_METRICS_PUBLIC_PATH", ""),
-            ("WKC_METRICS_BEARER_TOKEN", "  "),
-            ("WKC_METRICS_RESET_AT_NIGHT", "TRUE"),
-        ])
-        .unwrap();
-        assert_eq!(config.social_rpc_current_version.as_deref(), Some(""));
-        assert_eq!(config.wkc_metrics_public_path.as_deref(), Some(""));
-        assert_eq!(config.wkc_metrics_bearer_token.as_deref(), Some("  "));
-        assert_eq!(config.wkc_metrics_reset_at_night.as_deref(), Some("TRUE"));
-        let config = social(&[
-            ("CURRENT_VERSION", "source-version"),
-            ("WKC_METRICS_PUBLIC_PATH", "/custom"),
-            ("WKC_METRICS_RESET_AT_NIGHT", "true"),
-        ])
-        .unwrap();
-        assert_eq!(
-            config.social_rpc_current_version.as_deref(),
-            Some("source-version")
-        );
-        assert_eq!(config.wkc_metrics_public_path.as_deref(), Some("/custom"));
-        assert_eq!(config.wkc_metrics_reset_at_night.as_deref(), Some("true"));
+    fn social_rpc_status_keeps_raw_version_strings() {
+        for version in ["", "source-version"] {
+            let config = social(&[("CURRENT_VERSION", version)]).unwrap();
+            assert_eq!(config.social_rpc_current_version.as_deref(), Some(version));
+        }
     }
 
     #[test]

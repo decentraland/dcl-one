@@ -2,16 +2,16 @@ use std::{cell::RefCell, rc::Rc};
 
 use bevy::log::debug;
 use common::{
-    rpc::{RpcCall, RpcStreamReceiver, RpcStreamSender},
+    rpc::{PeerMessage, RpcCall, RpcStreamReceiver, RpcStreamSender},
     util::AsH160,
 };
-use serde::{Deserialize, Serialize};
 
 use dcl_types::{CommsMessageType, RpcCalls, SceneResourceCounters};
 
 use super::State;
 
-pub const MAX_COMMS_MESSAGE_BYTES: usize = 30_000;
+use dcl_types::MAX_BINARY_MESSAGE_BYTES;
+use dcl_types::MAX_COMMS_MESSAGE_BYTES;
 const MAX_NETWORK_MESSAGE_QUEUE: usize = 1024;
 pub const MAX_SEND_MESSAGES_PER_TICK: usize = 512;
 
@@ -34,13 +34,7 @@ pub(crate) fn try_spend_budget(state: &mut impl State) -> bool {
     true
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct MessageBusMessage {
-    sender: String,
-    data: Vec<u8>,
-}
-
-struct BinaryBusReceiver(RpcStreamReceiver<(String, Vec<u8>)>);
+struct BinaryBusReceiver(RpcStreamReceiver<PeerMessage>);
 
 pub async fn op_comms_send_string(
     state: Rc<RefCell<impl State>>,
@@ -76,9 +70,9 @@ pub async fn op_comms_send_binary_single(
     recipient: Option<String>,
 ) -> Result<(), anyhow::Error> {
     debug!("op_comms_send_binary_single");
-    if message.as_ref().len() > MAX_COMMS_MESSAGE_BYTES {
+    if message.as_ref().len() > MAX_BINARY_MESSAGE_BYTES {
         anyhow::bail!(
-            "message too large ({} > {MAX_COMMS_MESSAGE_BYTES} bytes)",
+            "message too large ({} > {MAX_BINARY_MESSAGE_BYTES} bytes)",
             message.as_ref().len()
         );
     }
@@ -111,7 +105,7 @@ pub async fn op_comms_recv_binary(
 
     if !state.has::<BinaryBusReceiver>() {
         let (sx, rx) =
-            RpcStreamSender::<(String, Vec<u8>)>::channel_with_capacity(MAX_NETWORK_MESSAGE_QUEUE);
+            RpcStreamSender::<PeerMessage>::channel_with_capacity(MAX_NETWORK_MESSAGE_QUEUE);
         state
             .borrow_mut::<RpcCalls>()
             .push(RpcCall::SubscribeBinaryBus { sender: sx })?;
@@ -120,7 +114,7 @@ pub async fn op_comms_recv_binary(
 
     let mut bytes_in = 0u64;
     let rx = state.borrow_mut::<BinaryBusReceiver>();
-    while let Ok((sender, data)) = rx.0.try_recv() {
+    while let Ok(PeerMessage { sender, data }) = rx.0.try_recv() {
         bytes_in += data.len() as u64;
         let sender = sender.into_bytes();
         let mut response = vec![sender.len() as u8];
@@ -133,4 +127,36 @@ pub async fn op_comms_recv_binary(
     counters.comms_msgs_in += results.len() as u64;
     counters.comms_bytes_in += bytes_in;
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_state::TestState;
+
+    #[test]
+    fn scene_binary_op_checks_the_receiver_limit_before_spending_budget() {
+        let mut state = TestState::default();
+        state.put(RpcCalls::default());
+        state.put(SceneResourceCounters::default());
+        let state = Rc::new(RefCell::new(state));
+        let send = |size| {
+            futures_lite::future::block_on(op_comms_send_binary_single(
+                state.clone(),
+                vec![0; size],
+                None,
+            ))
+        };
+        assert!(send(MAX_BINARY_MESSAGE_BYTES + 1).is_err());
+        assert!(!state.borrow().has::<CommsSendBudget>());
+        assert!(send(MAX_BINARY_MESSAGE_BYTES).is_ok());
+        assert_eq!(state.borrow().borrow::<CommsSendBudget>().sent, 1);
+        assert_eq!(
+            state
+                .borrow()
+                .borrow::<SceneResourceCounters>()
+                .comms_bytes_out,
+            MAX_BINARY_MESSAGE_BYTES as u64
+        );
+    }
 }

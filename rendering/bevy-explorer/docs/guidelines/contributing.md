@@ -35,8 +35,11 @@ understand the change in one sitting.
 - Comments explain current invariants and constraints. Keep implementation provenance and
   decision history out of them; apply the [public-prose rule](#public-prose).
 - Existing comments survive a refactor unless they became wrong.
-- Limit each `Drop` implementation to one blocking operation. Release a lock before taking
-  another or doing file I/O. Put multi-step cleanup in an explicit completion path.
+- A `Drop` only releases what the value owns and signals the work's owner (a flag, a
+  non-blocking channel send, an abort, a lock). Beyond those: no calls into other libraries, no
+  IO, no spawning, at most one lock, and no field whose own drop does any of that: it runs
+  wherever the last owner lets go. Cleanup that needs more happens in the task or system that
+  owns it, or in an explicit completion path.
 - Reuse what exists: protocol and SDK types, the existing scheduling, picking and loading
   paths, helpers such as `scene_runner::parcel_to_vec3` and `vec3_to_parcel`. Hand-rolled
   parallels are the main source of drift.
@@ -48,6 +51,10 @@ understand the change in one sitting.
 
 ## Tests
 
+- When several entry points accept the same setting, share its parser and source the CLI's
+  possible values from the same definitions. For changes to enumerated options, test accepted
+  spellings, rejected values and defaults. Check that CLI help and completion metadata list the
+  same values the parser accepts.
 - Test behaviour at a boundary, not the shape of the implementation. A test that has to change
   when the code is refactored without a behaviour change is a cost, not an asset.
 - For route and service contracts, exercise the actual producers and consumers, such as the
@@ -59,6 +66,8 @@ understand the change in one sitting.
   selectors include the test, including any explicit opt-in, and that the job has the tools
   and files the test needs. Check path filters against changes to the test's inputs, including
   routing sources outside the engine workspace.
+- `dcl_deno`'s `self_signed_wss_is_refused` runs the `openssl` command to make its
+  certificate, so the machine running `cargo test` needs it on `PATH`.
 - Parse structured output; never string-compare it. Serialisation order is not stable across
   feature unification.
 - For anything animated or staged, test what lands mid-way, not only the happy path. Enumerate
@@ -129,7 +138,9 @@ this engine's design using its requirements and tests.
 
 ## Before pushing
 
-- Merge main first. CI tests the merge, not the branch.
+- Include the latest `main` in the branch you push. Explorer CI jobs that use GitHub's
+  PR merge ref test the target revision available for that run. Before merging, follow
+  [PR merge verification](../../../../docs/pr-merge-verification.md).
 - `cargo fmt --all`, `cargo clippy --locked --workspace --all-targets -- -D warnings`,
   `cargo test --all`. Clippy warnings are errors in CI. `common`'s tests read the patched Bevy
   tree: write it first, from the repository root, with
@@ -166,6 +177,50 @@ this engine's design using its requirements and tests.
   files. The tool writes all of them. Push the `rev` to your fork with `publish --remote`, and CI
   publishes it here after the merge: see [the bevy fork](bevy-fork.md#changing-bevy).
 
+## Upgrading the scene runtime
+
+The native scene runtime is upstream deno_core, deno_web and deno_webidl, with our own fetch,
+WebSocket and `localStorage` ops ([ADR](../../../../docs/adr/2026-11-09-native-scene-runtime-on-upstream-deno.md)).
+Bump the three together, in one PR.
+
+On a deno_core bump, review `crates/dcl_deno/src/js/isolate_hooks.rs`. Check that
+`create_isolate` sets no new callbacks that need a review and that
+`deno_core::call_site_evals` remains the private key for recorded call sites. Remove the
+WebAssembly callback override once the upstream termination fix is included.
+
+1. **Versions.** Pick the newest deno_core, then the deno_web and deno_webidl releases that
+   require exactly that deno_core. Update `[workspace.dependencies]`.
+2. **Lock.** This is the one exception to editing `Cargo.lock` by hand: a deno_core bump moves
+   V8, serde_v8, deno_ops and hundreds of transitive lines. Let Cargo resolve once
+   (`cargo metadata`), then revert every line the bump doesn't explain (the known flips above),
+   and validate with `cargo metadata --locked`. Say in the PR that the lock was resolved and
+   reviewed.
+3. **Vendored scripts.** Follow `update_instructions` in
+   `crates/dcl_deno/src/js/vendor/upstream.lock.json`: copy the deno_web and deno_webidl scripts
+   from the locked releases unchanged, take deno_fetch from the release matching deno_web, and
+   re-apply the listed changes.
+4. **Build and fix.** `cargo check -p dcl_deno --tests --features inspect` and
+   `cargo check -p dcl_deno_ipc` first: `inspect` is a default feature.
+5. **Upstream ops.** `UPSTREAM_OPS` in `crates/dcl_deno/src/js/mod.rs` lists the upstream ops
+   scenes get; every other upstream op is disabled. List the ops the loaded scripts name, from
+   the new deno_core's own scripts (`*.js` at the crate root) and ours:
+   `rg -o -I '\bop_\w+' <deno_core>/*.js crates/dcl_deno/src/js/vendor crates/dcl_deno/src/js/modules crates/dcl_js/src/modules | sort -u`.
+   Add a new upstream op only if a script calls it on a path scenes reach, after reading what
+   it does with its arguments: an op that indexes, unwraps or borrows across scene input stays
+   off the list or gets an override. Remove names that no longer exist.
+6. **The tests that catch an upgrade:**
+   - `upstream_ops_outside_the_list_are_disabled` and `every_op_a_loaded_script_names_is_enabled`:
+     a listed op is gone, or a vendored script, own script or `~system/*` module needs one that
+     is not listed. The second test does not read deno_core's own scripts, so step 5's search is
+     what catches those.
+   - `embedded_upstream_scripts_match_the_locked_crates` and `every_runtime_script_is_compiled_in`:
+     a vendored script is stale or missing.
+   - `runtime_surface_tests.rs`: Intl, console, op results, `performance.now()`, per-scene
+     BroadcastChannel, the fetch contract, `localStorage`.
+   - `websocket_tests.rs`: the scene WebSocket.
+7. **Measure.** Compare scene frame time against main with the [benchmark](benchmark.md) before
+   merging.
+
 ## Review
 
 - First response within one working day. If it hasn't come, ping the reviewer on Slack rather
@@ -196,6 +251,7 @@ fails the check. For a targeted run, `--filter TEXT` selects matching tests and
 | Content reads are keyed by hash and url reads by url, so only content can be remembered for the session | `content_reads_are_keyed_by_hash_and_url_reads_by_url` |
 | A session failure answers only content reads; any other read of the url keeps the retry window, and a success clears the entry | `a_session_failure_answers_only_content_reads`, `a_successful_download_clears_a_failure_of_its_url` |
 | A content download that does not match its hash fails uncached and is asked for again after the retry window; a match is read and cached; a name the check cannot verify is read uncached | `a_download_that_does_not_match_its_hash_fails_and_is_not_cached`, `a_hash_mismatch_is_asked_for_again_after_the_retry_window`, `a_download_that_matches_its_hash_is_read_and_cached`, `a_name_the_hash_check_cannot_verify_is_read_and_not_cached` |
+| On web, only a download keyed by its url leaves the browser's cache out and goes to the network, so a copy the page cached without CORS headers cannot fail it; one named by a content hash or with no cache key keeps the browser's cache | `only_a_url_download_leaves_the_browser_cache_out` |
 
 Give each test its own gate and counters so it can run alongside other tests. Trace destructor
 paths for nested locks or file I/O under a lock. When changing diagnostics, check the units

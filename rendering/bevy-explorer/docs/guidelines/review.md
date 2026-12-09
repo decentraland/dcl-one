@@ -13,16 +13,21 @@ not from the PR branch: a branch cut before a rule landed is still reviewed agai
 1. **Intent and breadth.** Say briefly what the PR does, how far it reaches, and why the design
    fits before listing what it should change.
 2. **One PR.** Is this one problem, fixed at the sentence that names it? See R1.
-3. **Correctness.** Bugs, races, leaks, ordering, platform behaviour.
+3. **Correctness.** Bugs, races, leaks, ordering, platform behaviour. For every value whose
+   behaviour the PR changes (a diagnostic, component, event, stream or setting), list everything
+   in the workspace that reads it, not only the readers in the diff, and check that each still
+   holds.
 4. **The rules on this page.** Work through every rule against the diff; do not sample. A rule
    with no hit is not reported.
 5. **Consolidation.** Check every new path against what already exists. See R3.
 6. **Structural changes.** Always include a section listing each top-level structural change and
    whether the PR justifies it. See R17.
 7. **Earlier review rounds.** On a re-review, check that each earlier finding, the bot's included,
-   was fixed or answered. One left without either is a finding at its original severity.
+   was fixed or answered. One left without either is a finding at its original severity. Then
+   review the whole PR again, not only the commits since the last round.
 
-State what was built or run and what was only read. Leave mergeability checks and merge-conflict
+The description's account of where the risk lies is a claim to check, not the bounds of the
+review. State what was built or run and what was only read. Leave mergeability checks and merge-conflict
 enforcement to GitHub. Continue reviewing the diff. Mention a merge conflict only to explain
 why a specific verification step could not be completed.
 
@@ -70,14 +75,16 @@ merge or sort over entities composes with the system that already does it
 
 ### Security and untrusted input
 
-**R4. The security model · P0.** Apply every rule in [security](security.md#rules). In
-particular: a new scene-facing capability goes over `SystemApi`, never `RpcCalls`, and no JS
-allowlist or op filter stands in for a Rust check; ask what stops the op in Rust if the scene
-reaches it directly. Scenes reach the engine only through `SystemApi` and `RpcCalls`; a new
-route between them is a finding. No path hands a scene, the sidecar or the app page anything
-derived from the signing key. External components are joined with `join_relative`, never
-`Path::join`. A capability the scene server can never use is excluded from the headless build
-in code. Security paths fail closed.
+**R4. The security model · P0.** Apply every rule in [security](security.md#rules). Run the
+[scene sandbox checks](security.md#reviewing-the-scene-sandbox) when a change affects scene
+execution or how its protections are built, launched or verified. Report
+[review evidence](security.md#review-evidence) separately from findings. Anything a scene must
+not be able to do by default goes over `SystemApi`, never `RpcCalls`. A JS allowlist or op filter
+cannot stand in for a Rust check. Ask what stops the op in Rust if the scene reaches it directly.
+Scenes reach the engine only through `SystemApi` and `RpcCalls`; a new route between them is a
+finding. No path hands a scene, the sidecar or the app page anything derived from the signing key.
+External components are joined with `join_relative`, never `Path::join`. A capability the scene
+server can never use is excluded from the headless build in code. Security paths fail closed.
 
 **R5. Untrusted input is bounded · P0 / P1.** Scene data, content-server responses and peer
 messages never take the client down: code handling them warns and skips, with no `unwrap` or
@@ -146,8 +153,14 @@ named error enum; the caller does not re-derive failures. Cancellation tokens pa
 outer layers unchanged, and the `select!` sits at the one await that can hang. Anything the
 scene loader reads is an asset load. [Async work](code-style.md#async-work)
 
-**R14. `Drop` · P1.** One blocking operation per `Drop`. A lock is released before another is
-taken or file IO starts; multi-step cleanup has an explicit completion path.
+**R14. `Drop` · P1.** A `Drop` releases what the value owns and signals the work's owner: set a
+flag, send on a channel without blocking (unbounded or `try_send`), abort a task, release a lock.
+Beyond those, it makes no call into another library or system (an SDK object such as a LiveKit
+track, an async runtime, the network, file IO) and spawns nothing: it runs wherever the last owner
+lets go, for a component on the main thread during a command flush. That holds for the fields it
+releases too: a field whose own drop reaches an SDK or a runtime is handed to its owner, not
+dropped in place. It takes at most one lock. Cleanup that needs more is done by the task or
+system that owns it, on that signal, or in an explicit completion path.
 [The diff](contributing.md#the-diff)
 
 **R15. Significant frame cost is filtered or measured · P1.** Per-frame work that might be
@@ -222,6 +235,15 @@ divergence worth keeping goes in [decisions](decisions.md) in the same PR.
 [public prose](contributing.md#public-prose), including its search for implementation
 provenance. Docs and decision records state the rule and its reason, not the history of the
 change.
+
+### Settings
+
+**R24. Launch options and console commands never reach the config file · P1.** A launch option,
+page param, console command or host value that sets a player setting is an
+`AppConfig::override_for_run`, with the setting disabled while it holds, never a write to the
+field: `AppConfig::save` writes the player's values. A change the player makes (a setting, a
+preset) goes through `AppConfig::change_players`; so does `/debug_settings`, the debug panel's
+copy of the settings panel. [Recipes](recipes.md#a-new-engine-parameter)
 
 ## Not findings
 

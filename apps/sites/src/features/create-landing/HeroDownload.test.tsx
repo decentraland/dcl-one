@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DownloadOption, HeroDownloads } from "@/data/lib/download/creator-hub.server";
 import { detectMacChip } from "@/data/lib/download/mac-chip";
@@ -16,7 +16,12 @@ vi.hoisted(() => {
     $RefreshSig$: () => (type: unknown) => type,
   });
 });
-vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn() }));
+// A document whose analytics is ready: its page view has been sent.
+vi.mock("@/core/lib/telemetry/track", () => ({
+  track: vi.fn(),
+  legacyAnalyticsReady: () => true,
+  whenLegacyAnalyticsReady: (fire: () => void) => fire(),
+}));
 vi.mock("@/data/lib/download/mac-chip", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/data/lib/download/mac-chip")>()),
   detectMacChip: vi.fn(() => "unknown"),
@@ -31,7 +36,7 @@ const option = (osKey: "macos" | "windows", arch: "arm64" | "amd64", archLabel: 
   fileName,
   url: `${BASE}/${fileName}`,
 });
-const appleSilicon = option("macos", "arm64", "Apple Silicon", "hub-mac-arm64.dmg");
+const appleSilicon = option("macos", "arm64", "Apple silicon", "hub-mac-arm64.dmg");
 const intel = option("macos", "amd64", "Intel", "hub-mac-x64.dmg");
 const windows = option("windows", "amd64", "x64", "hub-win-x64.exe");
 
@@ -66,7 +71,7 @@ it("offers the installer for the visitor's system, and the other builds under it
   expect(main()).toHaveProperty("href", windows.url);
   expect(main().getAttribute("title")).toBeNull();
   expect(screen.getAllByRole("tooltip").map((tip) => tip.textContent)).toContain("Download for Windows");
-  expect(screen.getByRole("link", { name: "Download for macOS (Apple Silicon)" })).toHaveProperty("href", appleSilicon.url);
+  expect(screen.getByRole("link", { name: "Download for macOS (Apple silicon)" })).toHaveProperty("href", appleSilicon.url);
   expect(screen.getByRole("link", { name: "Download for macOS (Intel)" })).toHaveProperty("href", intel.url);
 });
 
@@ -74,7 +79,7 @@ it("puts the Intel build first on a Mac the browser can tell is an Intel one", (
   vi.mocked(detectMacChip).mockReturnValue("intel");
   render(<HeroDownload downloads={onMac} sid="s1" />);
   expect(main()).toHaveProperty("href", intel.url);
-  expect(screen.getByRole("link", { name: "Download for macOS (Apple Silicon)" })).toHaveProperty("href", appleSilicon.url);
+  expect(screen.getByRole("link", { name: "Download for macOS (Apple silicon)" })).toHaveProperty("href", appleSilicon.url);
 });
 
 it("keeps the server's pick when the browser cannot tell the Mac's chip", () => {
@@ -131,4 +136,50 @@ it("does not leave for the install steps once the visitor has left the landing",
   unmount();
   act(() => vi.advanceTimersByTime(3000));
   expect(assign).not.toHaveBeenCalled();
+});
+
+describe("legacy Click (inventory 2.1.a)", () => {
+  const clicks = () => vi.mocked(track).mock.calls.filter(([event]) => event === "Click");
+
+  it("row 28: the main button sends Creators Hero / creator_hub, a conversion with no correlation and no os", async () => {
+    sessionStorage.clear();
+    render(<HeroDownload downloads={onWindows} sid="s1" />);
+    await user().click(main());
+    expect(clicks()).toHaveLength(1);
+    const [, props, ctx] = clicks()[0]!;
+    expect(props).toMatchObject({ place: "Creators Hero", event: "Download", download_target: "creator_hub" });
+    expect(props).not.toHaveProperty("os");
+    expect(props).not.toHaveProperty("click_id");
+    expect(sessionStorage.getItem("downloadFunnel:lastClick")).toBeNull();
+    expect(ctx).toEqual({ sid: "s1", legacy: true, conversion: true });
+  });
+
+  it("row 29: another build names its system", async () => {
+    render(<HeroDownload downloads={onWindows} sid="s1" />);
+    await user().click(screen.getByRole("link", { name: "Download for macOS (Intel)" }));
+    expect(clicks()[0]![1]).toMatchObject({ place: "Creators Hero", event: "Download", download_target: "creator_hub", os: "macOS" });
+  });
+
+  it("row 30: the link to the download page, while no installer is offered in place", async () => {
+    render(<HeroDownload downloads={null} sid="s1" />);
+    main().addEventListener("click", (e) => e.preventDefault());
+    await user().click(main());
+    expect(track).toHaveBeenCalledTimes(1);
+    const [, props, ctx] = clicks()[0]!;
+    expect(props).toMatchObject({ place: "Creators Hero", event: "Download", download_target: "creator_hub" });
+    expect(props).not.toHaveProperty("os");
+    expect(props).not.toHaveProperty("click_id");
+    expect(ctx).toEqual({ sid: "s1", legacy: true, conversion: true });
+  });
+
+  it("keeps lp_creatorhub_download_clicked unchanged beside it", async () => {
+    render(<HeroDownload downloads={onWindows} sid="s1" />);
+    await user().click(main());
+    expect(vi.mocked(track).mock.calls.map(([event]) => event)).toEqual(["lp_creatorhub_download_clicked", "Click"]);
+    expect(vi.mocked(track).mock.calls[0]).toEqual([
+      "lp_creatorhub_download_clicked",
+      { os: "windows", arch: "amd64", file_name: "hub-win-x64.exe", kind: "primary" },
+      { sid: "s1", story: "landings/creator-hub-download" },
+    ]);
+  });
 });

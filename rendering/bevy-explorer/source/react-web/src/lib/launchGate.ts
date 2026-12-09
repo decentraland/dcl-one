@@ -4,10 +4,11 @@
 // scene, this app trusts its bundled bridge scene and Decentraland's own deployments.
 
 import { SERVICES, type ServiceDef } from '@explorer-core/engine/generated'
-import { BASE_DOMAIN, hostBaseDomain, isTrustedBaseDomain, normaliseServiceUrl } from './baseDomain'
+import { BASE_DOMAIN, GATEWAY, hostBaseDomain, isTrustedBaseDomain, normaliseServiceUrl } from './baseDomain'
 import { bootMode } from './bootMode'
 import { isTrustedSystemScene } from './systemScene'
 import { webParam } from '@explorer-core/lib/webParams'
+import { gatewayLaunchValue, gatewayLaunchWarning, isTrustedGatewayLaunchValue } from '@explorer-core/lib/gateway'
 import type { UntrustedParam } from '@explorer-core/hostContract'
 
 export type { UntrustedParam }
@@ -39,6 +40,14 @@ const GATES: Record<string, Gate> = {
       'Points every backend service — sign-in, content, comms — at servers under this domain. Whoever runs them would see your session and control what you play.',
     read: (native) => (native ? null : BASE_DOMAIN),
     isTrusted: isTrustedBaseDomain
+  },
+  // Not read on native. The value is the parsed prefix, or the raw value the parse refuses.
+  // Trusted: `https://gateway.<base>` of the session's Decentraland deployment
+  // (isTrustedGatewayPrefix).
+  gateway: {
+    warning: gatewayLaunchWarning(GATEWAY),
+    read: (native) => (native ? null : gatewayLaunchValue(new URLSearchParams(location.search).get('gateway'), GATEWAY)),
+    isTrusted: (value) => isTrustedGatewayLaunchValue(value, GATEWAY, BASE_DOMAIN)
   },
   // Repoints every scene and asset fetch at one server while everything else looks normal.
   contentServer: {
@@ -102,6 +111,16 @@ GATES.pulseCertificateHash = {
   warning:
     'Makes the Explorer accept a self-signed certificate for its comms server. Whoever holds that certificate could stand in for the server and see where players are.',
   read: (native) => (native ? null : new URLSearchParams(location.search).get('pulseCertificateHash')),
+  isTrusted: () => false
+}
+// Another PAGE param: scenes run in the worker's own javascript engine, where the browser's
+// debugger can step through one, and not in the scene container that confines them. A developer
+// debugging a scene clicks through once; no link is trusted to ask. Read by its presence: it
+// takes no value.
+GATES.sceneJs = {
+  warning:
+    'Runs every scene directly in the browser’s JavaScript engine, for debugging one, instead of inside the Explorer’s scene container. Scenes are less tightly confined there.',
+  read: (native) => (native || !new URLSearchParams(location.search).has('sceneJs') ? null : 'on'),
   isTrusted: () => false
 }
 

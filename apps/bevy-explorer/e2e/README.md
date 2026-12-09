@@ -33,6 +33,7 @@ pnpm run e2e --visual                  # the Visual suite (build the scenes firs
 pnpm run e2e --filter 'opens the Backpack'              # a scenario-name pattern, not a file name
 pnpm run gpu-probe                     # the GPU the browser gives, started as the scenarios start it (chrome://gpu to report/)
 pnpm run gpu-probe --adapter nvidia    # and once more on that adapter when the browser runs on another (Windows)
+                                       # prints adapter-luid, then adapter-verified once WebGPU runs on its hardware
 pnpm run avatar-sweep                  # frame time by avatar count, one JSON line per step (see below)
 ```
 
@@ -41,7 +42,9 @@ events and places services answer a signed read's CORS preflight for a `localhos
 for `127.0.0.1`), with the isolation headers the app's
 own dev server sets per path: the shell plain, the app frame isolated on its own; and the bundled
 bridge scene's realm document with this origin's absolute content url, as Sites serves it, since
-the build's root-relative one is no url to the engine and the bridge scene would never load), starts Chrome
+the build's root-relative one is no url to the engine and the bridge scene would never load; the
+bundled movement scene, which the page names as the engine's default portable, is served as built,
+its content url relative to its realm), starts Chrome
 through the web driver (`rendering/bevy-explorer/source/local-harness/web-driver`), opens
 `/?baseDomain=<domain>` (no realm or position on the url: a destination there makes the HUD launch
 the engine only once a sign-in is submitted on its start page, and the console the sign-in needs
@@ -71,11 +74,14 @@ second one on its own realm.
 | `CHROME_PATH`, `CHROME_EXTRA_ARGS` | The browser, and more flags | the installed Chrome |
 | `DCL_E2E_HEADLESS` | `1` runs Chrome headless (the engine then has no GPU: for the driver's tests only) | headed |
 | `DCL_E2E_WINDOW` | The window size, `<width>x<height>` | `1600x900` (the Visual suite uses 960x540) |
+| `DCL_E2E_WORLD`, `DCL_E2E_WORLD_PARCEL` | The world the Teleport scenarios visit with `/world`, and a parcel of its scene away from the spawn for the in-world `/goto`; the world's access must let the test accounts in | `33.dcl.eth`, `2,3` |
 | `DCL_E2E_RECORD` | `1` records a missing visual reference instead of failing | unset |
 | `DCL_E2E_TRANSPORT` | `native` drives the standalone through `dcl/console` instead of a browser | `web` |
 | `DCL_E2E_NATIVE_BIN`, `DCL_E2E_NATIVE_ARGS` | A standalone to start with its loopback console on (`--realm`, `--position`, `--automation-token` and `--automation-port` are added) | unset |
 | `DCL_E2E_NATIVE_PORT`, `DCL_E2E_NATIVE_TOKEN` | A running standalone's loopback console and the token it was started with | `15702`, unset |
+| `DCL_PROFILE_DIR` | Absolute directory for a spawned native client's config, logs and content cache; use a directory in the test workspace | OS profile when unset |
 | `DCL_E2E_SMART_WEARABLE_URN` | A smart wearable on the configured backend for `specs/smart-wearables.test.ts` to run with no prompt | unset: that scenario is skipped |
+| `DCL_E2E_GENESIS_REALM` | The catalyst `sdk-scenes` and `scene-media` boot their own client into: the checklist's Genesis City scenes exist on mainnet only (zone has Genesis Plaza alone) | `https://peer.decentraland.org` |
 
 A development binary started by `DCL_E2E_NATIVE_BIN` reads its assets next to the executable: set `BEVY_ASSET_ROOT` to `rendering/bevy-explorer/source` so the bundled HUD loads, and pass `DCL_E2E_NATIVE_ARGS=--guest` on a machine whose install never accepted the terms, or the welcome page holds the world and no scenario arrives.
 
@@ -92,7 +98,7 @@ page as it looked, the HUD included (on the web the engine's frame has none), an
 the page's last 200 console lines; a failed restore adds the same as `restore-page.jpg` and
 `restore-console.txt`. What the report keeps of the page's console, here and for a
 boot, has its credentials replaced as the engine's own benchmark log does
-(`crates/perf_output/src/scrub.rs`: an `access_token`, a named key or signature, an identity),
+(`crates/common/src/scrub.rs`: an `access_token`, a named key or signature, an identity),
 and a `Bearer` token. A failed visual scenario adds `frame.png`, `reference.png` and
 `diff.png`. A media retry scenario adds `realm-requests.jsonl`: each request its loopback realm
 received, with the entity file a content hash names, the status, the duration and whether the
@@ -101,6 +107,40 @@ console's coming or on the way into the world, leaves `boot-failures/boot-<n>.co
 the page said, and `boot-<n>.jpg`, how it looked; it is booted once more for the next scenario,
 and after a second failure every later scenario fails at once with that error, which the run logs
 as it happens.
+
+### Drive a scene by hand or by agent
+
+`pnpm run drive` boots one client on a loopback realm holding scenes from any folder (an SDK7
+scene with its bundle built), then runs console lines from stdin, so a person or an agent can
+drive a scene without writing a spec:
+
+```sh
+pnpm run drive --scene <scene dir> [--scene <dir> ...] [--position x,y] [--report <dir>] [--web-app <dir>] < commands.txt > replies.jsonl
+```
+
+It builds each scene folder with `buildScene` (`scene.json`, the `main` bundle, `main.crdt`,
+`assets/`), serves them with `serveRealm` on `DCL_E2E_REALM_PORT` and the web app (`--web-app`,
+else `DCL_E2E_WEB_APP`), signs in a guest and arrives at `--position` (the first scene's base
+parcel by default). The paths of `--scene`, `--report` and `--web-app` are read from the folder
+the command was started in, as the shell reads `< commands.txt`. Each stdin line is one console
+line; blank lines and `#` lines are skipped, and the lines run one after the other. stdout gets
+one JSON line per command, `{"line", "ok", "reply", "ms"}` (`ok:false` carries the command's
+error, and the run goes on); stderr gets the boot and a one-line summary of each reply. A
+`/login_identity` or `/hud_login` payload is redacted in all of them, as in the suite's reports.
+When stdin closes, `final.png` (the engine's frame) and `replies.jsonl` go to the report folder
+(`report/drive` by default), and the client and both servers close. An interrupt (SIGINT or
+SIGTERM) or a reader that closes stdout closes them too, a boot in progress included, and keeps
+no report.
+
+Of the variables above, these apply: `DCL_E2E_WEB_APP`, `DCL_E2E_WEB_PORT` and
+`DCL_E2E_REALM_PORT`, `DCL_E2E_BASE_DOMAIN`, `CHROME_PATH` and `CHROME_EXTRA_ARGS`,
+`DCL_E2E_HEADLESS`, `DCL_E2E_WINDOW`, and `DCL_E2E_TRANSPORT` with the `DCL_E2E_NATIVE_*` ones.
+`DCL_E2E_WEB_URL` opens an already served app, and the tool refuses `--web-app` beside it. The
+realm and the parcel are the tool's own, and it uses no account key.
+
+The tool takes no wait or sleep lines. To pace a longer script, pipe in a feed script that writes
+each line when it is due and reads stdout to decide the next one, for example counting the reply
+lines before going on. Because lines run one at a time, a feed cannot make two commands overlap.
 
 ## Avatar sweep
 
@@ -122,11 +162,12 @@ pnpm run avatar-sweep --profile ~/.cache/dcl-avatar-sweep-profile --port 8765   
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--counts` | `0,10,20,50,100,200,400,800` | Demo avatars per step, up to 1024 |
-| `--caps` | `20,all` | Max Avatars for the session (`/avatar_demo cap`: it wins over the setting and is never saved); `all` is no cap, so real players in the world hide no demo avatar |
+| `--caps` | `20,all` | Max Avatars for the session (`/avatar_demo cap`: it wins over the Max Avatars and Unlimited Avatars settings and is never saved); `all` is no cap, so real players in the world hide no demo avatar |
 | `--emotes` | `none,dance` | What new demo avatars play, looped (`/avatar_demo emote`) |
 | `--nametags` | `on` | `on`, `off`, or `on,off` for both (`/nametags`) |
 | `--layout` | `grid` | `grid` stands the demo avatars in front of the player, each row filled from straight ahead outwards; `around` fills a disc centred on the player, nearest first, so part of the crowd is behind the camera (`/avatar_demo layout`) |
 | `--seed` | `1` | The crowd: with a number, the avatar at each position has the same look in every run (`/avatar_demo seed`), so two builds are compared on the same avatars; `none` draws a new crowd each time |
+| `--wearables` | none | A text file of wearable URNs, one per line (blank lines and `#` lines ignored): the demo avatars wear random ones from it, not base wearables (`/avatar_demo catalog`) |
 | `--setup` | none | A console line to run once before the first step, such as an engine tunable under comparison; repeat it for several |
 | `--window`, `--settle`, `--load-timeout` | `10`, `3`, `180` | Seconds |
 | `--realm`, `--position` | the `genesispng.dcl.eth` world on zone, `0,0` | Where to stand |
@@ -134,7 +175,7 @@ pnpm run avatar-sweep --profile ~/.cache/dcl-avatar-sweep-profile --port 8765   
 | `--port` | `0` (a free one) | The port `--web-app` is served on. A fixed one keeps the page's origin from run to run |
 | `--profile` | none (a temporary one, removed at the end) | A directory for Chrome's profile, kept between runs; needs a fixed `--port` (see below) |
 
-The demo avatars wear random base wearables: a few hundred models and textures from the
+The demo avatars wear random base wearables, or with `--wearables <file>` random ones from the URNs in that file, eight each; the catalog is cleared at the end. Either way, they are a few hundred models and textures from the
 catalyst, which a crowd of several hundred asks for all at once. Run after run, that is more than
 the catalyst allows one client, and it then refuses content files for hours. For anything beyond
 a single run, pass `--profile <dir>` and a fixed `--port`: Chrome keeps its profile in `<dir>`
@@ -154,13 +195,70 @@ compared, stand in one place first with `--setup "/move_player_to <x> <y> <z>"`.
 Each stdout line is one step: `count`, `built` (`-1` when the avatars did not finish building
 within `--load-timeout`), `shown` (demo avatars not hidden, by the cap say) and `drawn` (those with
 a mesh in the camera's view or a shadow's at the end of the window), `loadSeconds` (spawn to every avatar built), the condition (`cap`,
-`emote`, `nametags`, `layout`, `seed`), and `fps`, `frameMs` and `gpuFrameMs` as `{median, p95, max}` over the
+`emote`, `nametags`, `layout`, `seed`, `wearables`: the file's name or `null`), `samples` and `gpuSamples` (the
+window's samples, and how many of them carried a GPU frame time), and `fps`, `frameMs` and `gpuFrameMs` as `{median, p95, max}` over the
 window, with the last `engineMemoryMiB` and `hiccups`. Compare `frameMs.p95` across counts at
 `cap: "all"` for the cost of drawn avatars, and `cap: 20` against `all` for what avatars hidden by
 the cap still cost. Run it on each GPU class (discrete, integrated) the cap must hold on, and give
 the machine's GPU (`pnpm run gpu-probe`) with the results. At the end the demo avatars are
 cleared, the session goes back to the Max Avatars setting, and nametags and the demo emote go
 back to what they were.
+
+## Loading-time check
+
+`scripts/loading-time.ts` measures the live web client at the fixed locations of
+`loading-time.json`. It is a measurement, not a scenario:
+
+- **Time to world**, per location: a fresh client (a new browser profile, nothing cached) opened
+  at the location and signed in as a guest, from the browser's launch until the first ring is
+  ready: the player's scene and every scene within one parcel of the player. It includes the
+  sign-in through `/hud_login` and the new guest's first profile deploy.
+- **Teleport time**: the last client teleports from its location to the first, then on through the
+  list, each leg from the `/teleport` until the same readiness at the destination. The tour ends
+  before the last location: the client booted there and has its scene loaded.
+
+Readiness is the engine's own, keyed to the arrival `/world_state` counts: `/scene_loading_state`'s
+`firstRing.arrival` must reach the arrival after the boot or the teleport. Its instant is the
+reply's time less `firstRing.sinceReadyMs`, so polling adds only the reply's transit time. A
+destination already loaded, or an empty parcel, is ready on its first frame in world; a neighbour
+whose pointer is unresolved or whose scene has not spawned holds it.
+
+```sh
+pnpm run loading-time                                   # the live client: decentraland.org/play, the main realm
+DCL_E2E_WEB_URL=https://decentraland.zone/play DCL_E2E_BASE_DOMAIN=decentraland.zone \
+  DCL_E2E_REALM=https://peer.decentraland.zone pnpm run loading-time
+pnpm run loading-time --config <file> --out <dir> --deadline-minutes 30
+```
+
+It writes `results.json` and `summary.md` to `report/loading-time/` after every reading, each replaced whole.
+`results.json` holds each reading; `slow`, the readings over their threshold; and `unmeasured`,
+the readings not taken, with their errors. The script prints the summary and exits 0 whatever the readings; a file the runner holds briefly is written again, and a final write that still fails exits non-zero, so the workflow never judges an earlier write's readings. Past the
+deadline (30 minutes by default, well under the workflow step's 45, since an abandoned boot can finish its current wait first) a boot in progress is
+abandoned and the readings left are recorded as skipped. A client without `firstRing` fails its
+first reading at once, and the readings after it are not attempted. A failed boot keeps its
+evidence under `report/boot-failures/`, as in the suite. The thresholds in `loading-time.json`
+are ceilings for a regression, not targets; they start wide (180 s to world, 90 s per teleport)
+and are retuned from a week of the runner's readings.
+
+`.github/workflows/bevy-explorer-loading-time.yml` runs it three times a day on the GPU runner of
+[CI](#ci) and keeps each run's `report/` as an artifact for 90 days. It runs only while the
+`BEVY_EXPLORER_LOADING_TIME` repository variable is `true`; unset, every job is skipped, a manual
+run included. It is turned on once the production owners have agreed to the guest profiles and
+sessions each run adds (below) and the live client reports `firstRing`; before then each run would
+only report that it could not measure. A run with a `slow` reading
+taken on the NVIDIA adapter opens one issue, *the live web client is over its threshold*, or
+comments on the open one; its unmeasured readings go in the same issue. Any other run does the same
+on *the measurement could not run* when it has an `unmeasured` reading, a `slow` one on the
+fallback adapter (the GPU probe did not print `adapter-verified`: on the launch whose flags the measurement
+uses, WebGPU does not run on the NVIDIA adapter's hardware), no readable `results.json`, or a
+measuring job that did not succeed (a run cut short leaves only the readings it finished; a
+scheduled run cancelled, past the job's timeout, or still queued after 150 minutes, when a
+watchdog job cancels it, counts).
+
+Each location's guest is a new account: its first sign-in deploys a profile to the target's
+catalyst, and its session reaches the target's analytics like a player's. Against the live client
+that is three new profiles per run, none of them removed. The workflow shares the runner with the
+scenarios job, so a run can wait for it.
 
 ## How a spec is written
 
@@ -237,7 +335,9 @@ check. `test/client-login-storage.test.ts` checks the browser queue's transactio
 abort handling, concurrent-instance merging, shared capacity, acknowledgment replay and restart read. `test/client-login-browser.test.ts` runs the production storage adapter in two independent
 same-origin Chrome page contexts, recreates those contexts to check recovery, and aborts an actual
 IndexedDB transaction. These checks do not substitute for running the debug panel against a built
-Explorer. The chat scenarios in `specs/chat.test.ts` also check that a slash keypress and Unicode text reach the composer.
+Explorer. The chat scenarios in `specs/chat.test.ts` also check that a slash keypress and Unicode text reach the composer,
+and that the chat's `Reactions` button plays a reaction (`/reaction_state`), keeps its bar open and
+sets the `Chat Reactions` setting from the bar's switch.
 
 `specs/ban-block-state.test.ts` reads the engine's ban and block status (`/ban_block_state`), blocks
 and unblocks a second configured account through `/block_user` and `/unblock_user`, and checks the
@@ -252,18 +352,27 @@ same file checks realm entry: entered when not banned or when the check fails, a
 stub, a `/changerealm` refused while banned, including for a new sign-in before it asks to enter.
 `specs/scene-ban.test.ts` reads the scene room's admission and moderation lists at Genesis Plaza and
 their absence on an empty parcel, and, on the standalone against the same stub, a refused scene
-adapter reported as a scene ban.
+adapter unloading its scene, a visit to a neighbouring parcel and return while still refused,
+completion of teleport arrival on return, followed by fresh admission and reloading on that
+parcel; the minimap's `Banned from this scene` image is absent before the refusal, shows on the
+refused parcel, on arrival and on return, and is gone after the admission. `/ban_block_state` exposes `sceneAdmission.retainedRefusals` (scene id, scope and
+`retryDue` in elapsed engine seconds) for refusals retained while visiting another scene.
+The accepted adapter points at an unused loopback endpoint: this scenario
+checks admission and scene lifetime, not a successful LiveKit connection.
+`/scene_topics` registers the **Scene messages** debug section, covered by the registered-reading
+scenario. Routing, topic delivery and trust-policy counters share this reading; a rejected
+banned topic sender increments both `bannedSenderDrops` and `receiveDropped`.
 
 ## Scenario map
 
 explorer-automation's 89 Explorer tests outside the sign-in flows, by fixture; the class of each
-test is in the spec file's header. Port 48, Partial 35, Gap 4, Drop 2.
+test is in the spec file's header. Port 50, Partial 33, Gap 4, Drop 2.
 
 | Fixture (tests) | Spec | Port | Partial | Gap | Drop | What changed |
 | --- | --- | --- | --- | --- | --- | --- |
-| ExplorePanel (7) | `explore-panel` | 6 | 1 | | | Pages instead of one panel, each opened by a row of the rail's Discover, Me or System panel; the top bar's Shop tab is not driven |
-| Shortcuts (7) | `shortcuts` | 6 | 1 | | | Gallery is `G`, not `K` |
-| Navbar (4) | `navbar` | | 3 | 1 | | A fixed rail set, no flags, the other entries rows of the Me, Discover and System panels; the help rows are in the System panel, which has no controls row |
+| ExplorePanel (7) | `explore-panel` | 6 | 1 | | | Pages instead of one panel, each opened by a row of the rail's Discover, Camera or System panel or the rail's Backpack button; the top bar's Shop tab is not driven |
+| Shortcuts (7) | `shortcuts` | 7 | | | | |
+| Navbar (4) | `navbar` | | 3 | 1 | | A fixed rail set, no flags, the other entries rows of the Me, Discover and System panels; the help rows are in the System panel, whose Mouse / Key Controls row opens Settings, not a controls panel |
 | Minimap (5) | `minimap` | 4 | 1 | | | The rail's Map button shows the minimap; the dots menu adds the minimap's own settings; name and compass are unreadable text |
 | Navmap (1) | `navmap` | 1 | | | | `Sports`, not `Sport` |
 | Events (3) | `events` | 2 | 1 | | | The detail opens for the first event the service lists, when there is one |
@@ -272,10 +381,10 @@ test is in the spec file's header. Port 48, Partial 35, Gap 4, Drop 2.
 | Chat (6) | `chat` | 2 | 4 | | | Escape leaves the input but keeps the panel; history checked through `/chat_history` |
 | EmoteWheel (3) | `emote-wheel` | 2 | 1 | | | The emote playing is asserted through `/avatar_state` |
 | Camera (3) | `camera` | 3 | | | | The camera and the capture are the engine's (`/photo_mode`, `/take_photo`); the HUD opens and closes photo mode (the C key, the Take A Shot row of the rail's Camera panel) and shows the overlay's Shoot and Close |
-| Skybox (2) | `skybox` | | 2 | | | The slider has no name; the time is set with `/time` |
+| Skybox (2) | `skybox` | | 2 | | | The minimap's Night/Day footer, shown with the Map button; the time is set with `/time` |
 | BackpackWearables (3) | `backpack-wearables` | 2 | 1 | | | An equip is a draft until the Backpack closes; then the profile version and `/avatar_state` |
 | BackpackEmotes (4) | `backpack-emotes` | | 4 | | | Slots read `<n> <emote>`; a base-only account has one page |
-| BackpackOutfits (4) | `backpack-outfits` | 2 | 2 | | | No delete confirmation; two closes to commit a look |
+| BackpackOutfits (4) | `backpack-outfits` | 3 | 1 | | | Two closes to commit a look |
 | WearableVisibility (2) | `wearable-visibility` | | 2 | | | Thumbnails are not addressable; `rendered.wearables` by category instead |
 | Passport (5) | `passport` | 1 | 4 | | | Opens from the Profile row of the rail's Me panel; header and bio are plain text; name and address from `/get_user_data` |
 | SelfPreview (2) | `self-preview` | | | 2 | | No `--self-preview-wearables` launch option |
@@ -289,6 +398,96 @@ counts in `/community_state` and lands in `/dm_history community:<id>`. It needs
 account that is a member of a community, whose card it finds under My Communities (VIEW ALL), and
 fails saying so otherwise.
 
+`specs/backpack-emotes.test.ts` also covers the emote the Backpack plays on its own avatar: a
+click on a slot that holds an emote plays it on the avatar `/avatar_state all` reports as
+`preview`, and the Wearables tab stops it.
+
+### The QA Automation Suite
+
+QA's Automation Suite (the release checklist's automation tab: 47 cases in Chat, Backpack
+wearables, outfits and emotes, Profile, Communities, Map and Teleport) is covered by the specs
+above and by eight more, written for it: `teleport`, `chat-composer`, `backpack-catalog`,
+`backpack-randomize`, `backpack-outfit-slots`, `emote-slots`, `passport-links` and `map-panels`.
+Each new file's header classes its cases as above. The chat helpers the chat specs share are in
+`specs/chat.ts`. Where a case lands, by section:
+
+| Section | Case | Spec | Class |
+| --- | --- | --- | --- |
+| Chat | Open/Close chat (rail, Enter; T is the microphone since #1327) | `chat`, `chat-composer` (Enter opens it, Close chat closes it) | Port |
+| Chat | Chat Functionalities | `chat` (link), `teleport` (coordinates), `chat-composer` (emoji) | Partial |
+| Chat | Chat Functionalities: mentions, bold and italic | `chat-composer` | Gap |
+| Chat | In-chat navbar | `chat` (Nearby); a DM tab in `chat-composer` | Partial, Gap |
+| Chat | Direct Message | `chat-composer` | Gap |
+| Chat | Chat Reactions on Input | `chat` (the `Reactions` button plays a reaction) | Port |
+| Chat | Chat reactions on message | `chat` | Partial |
+| Wearables | Customize Avatar | `backpack-wearables` | Partial |
+| Wearables | Smart Wearables | `backpack-catalog` (an owned one equipped runs and the sidebar lists it; skipped when the account owns none), `smart-wearables` | Partial |
+| Wearables | Avatar Updates for Other Users | `backpack-catalog` | Gap |
+| Wearables | Filters | `backpack-catalog` | Partial |
+| Wearables | Category Selection | `backpack-catalog` | Port |
+| Wearables | Search | `backpack-wearables` (a match), `backpack-catalog` (none, Marketplace link) | Port |
+| Wearables | Pagination | `backpack-wearables` | Port |
+| Wearables | Wearable Details Panel | `backpack-catalog` (the `Item details` panel shows the selected card's name, rarity and description) | Port |
+| Outfits | Outfits Panel, Equip outfit, Save outfit | `backpack-outfits` | Port, Partial |
+| Outfits | Delete outfit | `backpack-outfits` (delete, YES); the prompt's CANCEL is not covered (in CI the delete after it never emptied the slot, cause unknown) | Port |
+| Outfits | Check outfits | `backpack-outfit-slots` | Partial |
+| Outfits | Outfits shop | `backpack-outfit-slots` | Partial |
+| Outfits | Randomize outfit, Randomize undo / redo | `backpack-randomize` | Partial |
+| Emotes | Equip, Replace equipped, Pagination | `backpack-emotes` | Partial |
+| Emotes | Animations | `backpack-emotes` (a slot's emote plays on the preview avatar) | Port |
+| Emotes | Wheel | `emote-wheel`, `emote-slots` | Port |
+| Emotes | Play | `emote-wheel` (a click), `emote-slots` (B, then the slot's numpad key: quick emotes are bound to the numpad, and play only while the wheel is open) | Port |
+| Profile | Passport, Overview, Edit name, Equipped items | `passport` | Port, Partial |
+| Profile | Edit name color | `passport-links` (a preset is saved and put back; skipped for an unclaimed name, or one that shows no preset colour) | Partial |
+| Profile | Edit about me | `passport` (bio), `passport-links` (links) | Partial |
+| Communities | NavBar, Content, View a Community, Search | `explore-panel`, `communities` | Port, Partial |
+| Map | View | `shortcuts` (M), `minimap`; Tab is not covered (it did not open the Map in CI, cause unknown) | Port |
+| Map | Layers | `map-panels` | Gap |
+| Map | Filters | `navmap`, `map-panels` | Partial |
+| Map | Search | `map-panels` (no match; the place card's controls a Gap). The card's JUMP IN is not covered: it never made the teleport in two CI runs, cause unknown | Partial |
+| Teleport | Coordinates on chat, Coordinates via command | `teleport` | Port |
+| Teleport | Worlds, Coordinates in world (a landing is on the scene's spawn points, so the parcel is reported) | `teleport` | Partial |
+| Teleport | Via Map: not covered (the place card's JUMP IN never made the teleport in two CI runs, cause unknown) | none | Gap |
+
+The world the Teleport cases visit is `DCL_E2E_WORLD`, `33.dcl.eth` by default: the checklist's
+`olavra` is not a world on decentraland.zone. The Gaps that need a second user in the world (DMs,
+mentions, another user seeing a new look) wait for a second client in a run.
+
+### The checklist's other tabs
+
+The cases of the checklist's other tabs that the HUD and the console can already drive have specs
+of their own; the checklist's Automation Suite tab lists them too. Each file's header classes its
+cases as above.
+
+| Tab | Case | Spec | Class |
+| --- | --- | --- | --- |
+| High End: Lobby | Open Lobby in world, Notifications from Lobby | `lobby` | Port |
+| High End: Lobby | Lobby on startup: not covered (in CI the guest never entered the world from the landing card, cause unknown); `auth` signs in to it | none | Gap |
+| High End: Lobby | Travel from in-world Lobby, Jump in to Home, Customize avatar, Profile menu, Recommended Places, Live Now | `lobby` | Partial |
+| High End: Lobby | Jump Back In (the places service's `/destinations` refuses the loopback origin by CORS), Failed travel (no Lobby control takes an unreachable destination) | `lobby` | Gap |
+| Auth | Sign Out (the startup Lobby's chip) | `auth` | Partial |
+| Auth | Login (auto login), Guest login persists (the web driver neither reloads a page nor keeps a browser profile) | `auth` | Gap |
+| General: Settings | Sound, Translate Option | `settings` | Port |
+| General: Settings | Graphics, Controls, Chat | `settings` | Partial |
+| Bevy Only | Untrusted link parameters, Permissions popover, Open Create, Avatar outline, Avatar ghosts, Imposters, Parcel grass | `bevy-only` | Partial |
+| Bevy Only | FPS meter (`aria-hidden`), Cel shading (replaced by Jiggle Bones, #1079), Crash modal (a chat `/world` to a missing world answers in a chat line with no role, #1827) | `bevy-only` | Gap |
+| High End: Communities | Join a community | `communities-membership` | Port |
+| High End: Communities | Create a Community (the form, never submitted), Private community, Join a Private Community, Community interaction | `communities-membership` | Partial |
+| High End: Friends | Open Friends Panel | `friends` | Port |
+| High End: Friends | Friends Panel Content | `friends` | Partial |
+| High End: Chat | Connected users around, Nearby | `nearby-users` | Partial |
+| High End: Camera | Publish Photos | `gallery-photos` | Port |
+| High End: Camera | Camera Shortcuts, Photo Properties | `gallery-photos` | Partial |
+| SDK7/6/Minigames | 26 of the 30 scenes: each loads, runs and logs no system error (gameplay is not covered). Meta gamimall, Color Pop, Word Search and Wondermine are left out: they failed between CI runs, cause unknown | `sdk-scenes` | Partial |
+| Video Streaming | Looping NFTs, Static NFTs: not covered (their mainnet scenes failed between CI runs, cause unknown) | none | Gap |
+| General: Genesis Plaza | Theatre (the video is requested and scheduled) | `scene-media` | Partial |
+
+`sdk-scenes` and `scene-media` boot a client of their own on `DCL_E2E_GENESIS_REALM`, with the
+run's account, and the last scene closes it. A catalyst that rate-limits the machine (HTTP 429,
+which the browser reports as `error sending request`) leaves a scene `Failed` with no retry: run
+them apart from other clients on the same address. `auth` boots an unsigned guest for the startup
+Lobby; `bevy-only` opens a second client on a link with an unrecognised parameter.
+
 `specs/navbar.test.ts` also covers the Me panel's `Sign Out` row, which only an account on the web
 has: a session whose sign-in was an account, the suite's own sign-in included. The standalone and a
 guest have none (a guest's stored identity stays), so both scenarios are skipped on the standalone
@@ -299,6 +498,12 @@ session: the page loads again without the stored sign-in and without `position`,
 `world` in its address, so it opens on the start screen and that screen's engine answers the
 console. Its scenario has a session of its own (`E2eSignOut`), waits until `/world_state` reads
 `signedIn` false, and closes that session.
+
+On the web, `specs/navbar.test.ts` also lays the page out at 700x900 and then 1600x400 inside the
+same window (the web driver's `resizeView`, which returns once the HUD has drawn at that size) and
+waits until every rail button lies wholly inside the view and a click would land on it: the HUD's
+scale fits any window shape. The view returns to the window's size afterwards. The standalone's
+window is not resized, so that scenario is skipped there.
 
 Specs with no explorer-automation counterpart, outside the counts above:
 
@@ -314,9 +519,9 @@ under `male/` and `female/`, as the creator preview serves a wearable. The third
 serves the same project as the parcel scene at `0,0`, its `scene.json` rewritten (`buildScene`'s
 `rewrite`) to disable portable experiences.
 
-What the HUD would need for more Ports, found while porting: roles or labels on the minimap's
+What the HUD would need for more Ports, found while porting: roles on the Lobby's cards (title, creator, counters) and on its sections; a label per slider arrow in Settings; the FPS meter not `aria-hidden`; roles on the Create page; the photo options button reachable without hovering; roles or labels on the minimap's
 name and coordinates, the chat message text, the communities titles and counts, the passport
-header and bio, the skybox slider and switch; `aria-selected` and `aria-pressed` readable through
+header and bio; `aria-selected` and `aria-pressed` readable through
 `/hud_read`; implicit roles for `section` and `header` in `hudAutomation.ts`.
 
 ## Visual suite
@@ -325,12 +530,16 @@ header and bio, the skybox slider and switch; `aria-selected` and `aria-pressed`
 InWorld spec `smart-wearables` previews ([scenes/README.md](scenes/README.md)).
 `specs/visual/visual.test.ts` builds their entities, serves them as a realm on loopback
 (`driver/realm.ts`: `/about`, `/content/contents/<hash>`), boots the client on it as a guest in a
-960x540 window, turns the nametags off and holds the landscape's trees still (`/nametags false`:
+960x540 window, turns the nametags off and holds the landscape still (`/nametags false`:
 the scenes hide avatars, not the nametag over the hidden guest, whose name changes every run;
-`/tree_wind false`: the trees and bushes sway in the wind, so no two frames of them agree),
-clears the sky (`/cloud 0 0`: the clouds drift from boot, seeded by the day of the month), turns
-the empty parcels' grass off for the session (`/session_graphics grass off`: its stacked shells
-are not drawn in a fixed order, so its pixels move with each bevy pin), teleports to each scene, waits for its entities and its settle time, and compares the engine's frame (`/screenshot`, the canvas without the HUD) with `references/<id>.png`: a pixel
+`/tree_wind false`: the trees, bushes, grass, flowers and reeds sway in the wind, so no two frames
+of them agree), clears the sky (`/cloud 0 0`: cover 0 clears the cloud strips, and speed 0 holds
+them and the horizon noise in a fixed pose; the stars keep twinkling, though the scenes are at
+noon and show none), turns the empty parcels' grass, flowers and reeds off for the session
+(`/session_graphics grass off`: the references hold the scene, its ground and the trees, not the
+scattered blades), teleports to each scene, waits for its entities and its settle time, and
+compares the engine's frame (`/screenshot`, the canvas without the HUD) with
+`references/<id>.png`: a pixel
 differs when any RGB channel differs by more than 8, and the scene passes when at most 0.3% of the
 pixels differ (1.5% for `avatar-shape`), as explorer-automation compared. A last scenario turns
 the nametags back on at `avatar-shape` and reads `/nametag_state` until the scene's five avatars
@@ -388,6 +597,9 @@ A reference counts as approved once a reviewer has checked it against the scene'
 
 `tooling/bevy-ci.py` selects no engine lane for a change under this folder.
 
+The [loading-time check](#loading-time-check) has a workflow of its own on the same runner,
+without the `e2e` environment.
+
 Not in this workflow yet: the standalone (`DCL_E2E_TRANSPORT=native` drives a native build
 through its loopback console; no CI job runs one), a macOS leg, and sharding across accounts.
 
@@ -423,7 +635,7 @@ credentials or raw server responses. The HUD exposes one `alertdialog` named `Co
 with `Retry` and `Exit Application` buttons, and a `status` named `Multiplayer status` for scoped room
 degradation. Retry is disabled and `aria-busy` while its command is pending. The dialog
 follows engine state through retry, reopening or remaining available when a probe fails.
-Recovery retracts it automatically; Exit follows session sign-out.
+Recovery retracts it automatically; Exit Application leaves the Explorer and the dialog stays up.
 
 Connectivity and voice diagnostics share room states: `connecting` for first admission,
 `connected`, `reconnecting`, `disconnected`, `failed`, `paused`, and the terminal reasons
@@ -443,12 +655,19 @@ change on the left updates what is on the right in the same change, then runs th
 | A key binding | The keys in `specs/pages.ts`; the shortcuts spec's header | the same |
 | The lobby's default layout or its Landing card (`library/explorer-core/features/lobby/layout.ts`, `LobbyCards.tsx`), or the layout editor's controls (`LobbyEditor.tsx`: `Customize lobby layout`, `Reset to Default`, `SAVE`) | `enterWorld` in `driver/session.ts`, which presses the first button named exactly `Jump In`: only the Landing card carries that name. The web driver starts each run on a fresh browser profile, so the default layout is shown. A native run reads the layout the client stored; when the lobby shows no `Jump In` for `NO_LANDING_POLLS` polls, `enterWorld` resets it to the shipped layout through the editor and saves it, then jumps in | `pnpm test`; the scenarios in CI |
 | A console command's name, arguments or reply, in the engine or in `hudAutomation.ts`; what `/hud_login` and `/hud_logout` do with the session (`useEngineSession.ts`: the stored sign-in, the welcome page, the lobby's pick, the sign-out) | `driver/explorer.ts`, `driver/session.ts` and their tests; the Explorer readme's "Agents and tests" and `docs/guidelines/running.md` "Test commands" | `pnpm test`; the HUD's tests (`react-web`: `pnpm test`) |
-| `/hover_entity`, `/click_entity`, `/raycast_stats`, `/raycast_budget`, `/scene_logs` or the `pointer-targets` and `raycast-storm` scenes | `driver/explorer.ts`, `test/explorer.test.ts`, `specs/visual/pointer.test.ts`, `specs/visual/raycast-budget.test.ts`, `rendering/bevy-explorer/docs/guidelines/interaction.md`; `scenes/README.md` for a scene | `pnpm test`; the two scenarios, e.g. `pnpm run e2e --visual --filter 'the box behind the wall'` and `--filter 'a zero budget holds'` (the scenarios of `pointer.test.ts` and `raycast-budget.test.ts` have their own names; a pattern on a file name selects nothing). On the web these commands reach the engine through `engine_console_command` and write Bevy input events, not the page's trusted input |
+| `/hover_entity`, `/click_entity`, `/debug_pointer`, `/raycast_stats`, `/raycast_budget`, `/scene_logs` or the `pointer-targets` and `raycast-storm` scenes | `driver/explorer.ts`, `test/explorer.test.ts`, `specs/visual/pointer.test.ts`, `specs/visual/raycast-budget.test.ts`, `rendering/bevy-explorer/docs/guidelines/interaction.md`; `scenes/README.md` for a scene. `/debug_pointer` is preview-only, and the driver wraps no preview-only command, so its reply is kept true in `interaction.md` and `rendering/bevy-explorer/docs/guidelines/running.md` | `pnpm test`; the two scenarios, e.g. `pnpm run e2e --visual --filter 'the box behind the wall'` and `--filter 'a zero budget holds'` (the scenarios of `pointer.test.ts` and `raycast-budget.test.ts` have their own names; a pattern on a file name selects nothing). On the web these commands reach the engine through `engine_console_command` and write Bevy input events, not the page's trusted input |
+| `/move_player_to`, its targets and `--wait` (`crates/restricted_actions/src/agent_commands.rs`), the move it shares with a scene's `movePlayerTo` (`RpcCall::move_player` in `crates/common/src/rpc/mod.rs`), `/camera_mode` and the level names `/camera_state` replies in `level` and `levelInEffect` (`first_person`, `third_person`, `drone`; `crates/user_input/src/debug_panel.rs`), or `/photo_mode`'s pose flags (`crates/camera_reel/src/diagnostics.rs`, with `PhotoCameraPlacer` in `mode.rs` and `PhotoCamera::place` in `photo_camera.rs`) | `moveTo`, `MoveReport`, `setCameraMode`, `CameraModeChange`, `placePhotoCamera` and `PhotoPoseState` in `driver/explorer.ts`, `test/explorer.test.ts`; `rendering/bevy-explorer/docs/guidelines/running.md` and the readme section | `pnpm test`; the engine's `cargo test -p restricted_actions`, `cargo test -p common rpc`, `cargo test -p user_input debug_panel` and `cargo test -p camera_reel` |
+| How a console line splits into arguments (`crates/console/src/line.rs`, `SystemApi::ConsoleLine`), or the reply conventions (`screen`, normalized coordinates: `crates/console/src/reply.rs`) | `quoteWord` and a command's `rest` in the engine's `deploy/web/engine/engine.js` and `extract_js_api` (`src/web.rs`); `normalizeLine`, `CONSOLE_SPACE` and the driver's own `quoteWord` in `driver/console.ts`; the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.md); the readme section | `pnpm test`; the engine's `cargo test -p console` |
 | `--automation-token`, `--automation-port`, their environment fallbacks, the `dcl/console` methods, or the `__dclTrustedInput` contract | `driver/native.ts`, `driver/web.ts`, `local-harness/web-driver` and its README; the readme section | `pnpm test`; the web driver's tests |
 | The smart-wearable fixture (`scenes/smart-wearable`: its title, name, log line or label), `/preview-wearables` or `buildScene` in `driver/realm.ts`, the `/smart_wearable*`, `/portables` or `/stop_portable` commands, or the HUD's `Portable experiences` button, popover or its `Stop`/`Restart` rows | `specs/smart-wearables.test.ts`, `test/realm.test.ts`, `scenes/README.md` | `pnpm test`; the scenario in CI |
 | The web media backend's reopen schedule, the states it reports or `/media_state`'s retry fields (`crates/media/src/retry.rs`, `crates/media/src/source_state.rs`, `crates/media/src/html`), `/media_retry_delay`, the `video` scene or `contentFailures` in `driver/realm.ts` | `specs/media-retry.test.ts`, `driver/explorer.ts` and `test/explorer.test.ts`, `test/realm.test.ts`, `scenes/README.md`, `decisions.md` "Media reopens on the web" | `cargo test -p media`; `pnpm test`; the scenarios in CI |
+| Selected Cast video frames, playback state or the row types (`engine video`) in `/media_state` (`crates/av/src/debug_panel.rs`) | `MediaPlayerRow` in `driver/explorer.ts` and the media-state reply tests in `test/explorer.test.ts` | `pnpm run typecheck`; `pnpm test` |
 | A scene under `scenes/`, its parcels or spawn, `specs/visual/scenes.ts`, the 960x540 window or the tolerance | The references, re-recorded in CI (`record`) and committed in a PR; `scenes/README.md` | the visual scenarios in CI |
+| `/scene_loading_state`'s `firstRing` or the first-ring timing it reads (`crates/scene_runner/src/load_timing.rs`), `scripts/loading-time.ts`, `driver/loading-time.ts` or `loading-time.json` | `SceneStateReport` in `driver/explorer.ts`, `driver/loading-time.ts` and `test/loading-time.test.ts`; "Loading-time check" above; the Explorer readme's "Agents and tests" and `docs/guidelines/running.md` "Test commands" | `cargo test -p scene_runner load_timing`; `pnpm test` |
+| `/screenshot` (bare reply, options, or its `--count`, `--frame` and `--state` forms) | `screenshot`, `captureSequence`, `captureFrame`, `captureState` and `saveCaptureFrames` in `driver/explorer.ts`, `test/explorer.test.ts`; the Creator Hub's `BevyRenderer.ts` and the editor host read the bare reply | `pnpm test`; a Visual scenario for the bare frame, e.g. `pnpm run e2e --visual --filter 'core matches its reference'` (it writes `frame.png`; the comparison needs the CI references) |
+| `scripts/drive.ts`: its flags, its stdin lines or its JSON lines | "Drive a scene by hand or by agent" above, the Explorer readme's "Agents and tests", `test/drive.test.ts` | `pnpm test` |
 | A path moved under `apps/bevy-explorer/e2e`, `local-harness/web-driver`, `tooling/bevy-e2e-*.py` or the workflow, or a new read outside this folder | The workflow's `paths` filters and the scenarios job's `sparse-checkout`, `tooling/bevy-ci.py` and `tooling/tests/test_bevy_ci.py`, the LFS patterns in `.gitattributes`, the links in this README | the tooling tests |
+| A file under `apps/bevy-explorer/src/play` (the Sites `/play` web host, which Sites compiles) | Nothing here: the suite drives `react-web`'s web artifact and reads none of that folder, and this workflow's `paths` filter excludes it. A change to the shared HUD it hosts (`library/ui/apps/hud`, `library/explorer-core`) follows the rows above | none |
 | The CI workflow's file, its job names, the `bevy-explorer-web-<sha>` artifact or the status comment's sections | `tooling/bevy-e2e-inputs.py`, `tooling/bevy-e2e-report.py` and their tests | the tooling tests |
 | A scenario the HUD can no longer run, or a Gap whose feature landed | A `todo` with the reason, or the todo back into a scenario; its header row and the scenario map | the scenarios in CI |
 

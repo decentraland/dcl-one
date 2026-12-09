@@ -16,7 +16,8 @@ import {
   getBindingsSnapshot,
   labelForInput,
   sameAction,
-  useBindingsSnapshot
+  useBindingsSnapshot,
+  type BindingsSnapshot
 } from '../../lib/bindingLabels'
 import { isForwarded, markForwarded } from '@explorer-core/lib/canvasForward'
 import type { BindingsState } from '../session/useEngineSession'
@@ -74,6 +75,8 @@ const CAMERA_ACTIONS: [ActionWire, string][] = [
   [{ System: 'CameraRight' }, 'Camera Right'],
   [{ System: 'CameraZoomIn' }, 'Camera Zoom In'],
   [{ System: 'CameraZoomOut' }, 'Camera Zoom Out'],
+  [{ System: 'CameraSwitchLevel' }, 'Camera Switch Zoom Level'],
+  [{ System: 'CameraSwapShoulder' }, 'Camera Swap Shoulder'],
   [{ System: 'RollLeft' }, 'Camera Roll Left'],
   [{ System: 'RollRight' }, 'Camera Roll Right']
 ]
@@ -218,15 +221,45 @@ const isScrollAction = (a: ActionWire): boolean => 'System' in a && a.System.sta
 const isFixedBinding = (action: ActionWire, input: InputIdentifierWire): boolean =>
   isScrollAction(action) && input.startsWith('MouseWheel ')
 
+type ConflictEntry = { action: ActionWire; label: string }
+type ConflictIndex = Map<InputIdentifierWire, ConflictEntry[]>
+
+const conflictIndexCache = new WeakMap<BindingEntry[], ConflictIndex>()
+
+/** Index each bound input to the non-scroll listed actions bound to it, in `ALL_LISTED` order. */
+function buildConflictIndex(table: BindingEntry[]): ConflictIndex {
+  const cached = conflictIndexCache.get(table)
+  if (cached) return cached
+
+  const snap: BindingsSnapshot = { bindings: table, layout: null }
+  const byInput: ConflictIndex = new Map()
+  for (const [action, label] of ALL_LISTED) {
+    if (isScrollAction(action)) continue
+    // The set: an input that an action has two times gives one entry.
+    for (const input of new Set(bindingsForAction(snap, action))) {
+      let list = byInput.get(input)
+      if (!list) {
+        list = []
+        byInput.set(input, list)
+      }
+      list.push({ action, label })
+    }
+  }
+
+  conflictIndexCache.set(table, byInput)
+  return byInput
+}
+
 /** Friendly names of OTHER listed actions also bound to `input` (the duplicate warning). */
-function conflictsFor(table: BindingEntry[], action: ActionWire, input: InputIdentifierWire): string[] {
+export function conflictsFor(table: BindingEntry[], action: ActionWire, input: InputIdentifierWire): string[] {
   if (isScrollAction(action)) return []
-  return ALL_LISTED.filter(
-    ([a]) =>
-      !isScrollAction(a) &&
-      !sameAction(a, action) &&
-      (table.find(([b]) => sameAction(a, b))?.[1] ?? []).includes(input)
-  ).map(([, label]) => label)
+  const entries = buildConflictIndex(table).get(input)
+  if (!entries) return []
+  const result: string[] = []
+  for (const entry of entries) {
+    if (!sameAction(entry.action, action)) result.push(entry.label)
+  }
+  return result
 }
 
 function BindingRow({

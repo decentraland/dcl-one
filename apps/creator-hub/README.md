@@ -42,6 +42,7 @@
   - [Inspector Package](#inspector-package)
   - [Creator Hub App](#creator-hub-app)
   - [Release Strategy](#release-strategy)
+  - [Versioning](#versioning)
   - [Asset Distribution](#asset-distribution)
 - [🔧 Troubleshooting](#-troubleshooting)
   - [Common Issues](#common-issues)
@@ -144,7 +145,7 @@ Notes for reviewers:
 - Bevy is wired end to end: the scene renders, inspector edits forward into the
   engine, viewport pick works, the translate / rotate / scale gizmos work, and
   drag-dropped assets place under the cursor, and a free-fly editor camera
-  (toggle in the toolbar / backtick) supports focus-on-entity (F / double-click)
+  (⋮ menu / Shift+C) supports focus-on-entity (F / double-click)
   and reset (Space). Known gaps (expected, not bugs — Bevy feature parity is in
   progress): the scene-metrics panel and minimap, animator clip dropdowns, and
   3D spawn-point handles. Pick may select a model's collider rather than its
@@ -176,6 +177,18 @@ Notes for reviewers:
   rebuilds `agents/bevy` whenever its sources are newer than its bundle. Note a
   running watch server does NOT re-run it — restart `pnpm run start` (or run `make
   build-bevy-agent`) after an agent change.
+- **AI sharing against a local service.** The service that stores shared AI
+  conversations (Assistant Insights, in the private dcl-two repository) runs on
+  a laptop with `make dev && make seed` in `services/assistant-insights`. Point
+  a dev build at it with one variable; no JSON config to edit and no flag to set:
+
+  ```bash
+  cd packages/creator-hub && VITE_AI_SHARING_API_URL=http://localhost:3000 pnpm run start
+  ```
+
+  In a dev build it overrides `AI_SHARING_API_URL` and turns the
+  `creatorhub-ai-prompt-sharing` flag on (a stored flag override can still turn
+  it off). Packaged and release builds ignore it (`renderer/src/lib/aiSharingDevUrl.ts`).
 
 ## 📋 Makefile Commands
 
@@ -539,6 +552,18 @@ The project uses a specific release strategy to ensure electron-updater works co
 - **Creator Hub releases** are created as pre-release and when ready, they should be marked as "latest" on GitHub, allowing the Electron app to automatically detect and download updates
 - **Other packages (Asset Packs, Inspector)** are ALWAYS marked as pre-releases to prevent electron-updater from accidentally downloading the wrong package type
 - This separation ensures that users only get Creator Hub app updates through the auto-update mechanism
+
+### Versioning
+
+A release run picks the next Creator Hub version from the commits since the last `creator-hub@X.Y.Z` tag that touch the app's paths: `apps/creator-hub` and the `library/ui`, `library/shop` and `library/web-core` paths that the renderer bundles (`change_path` in `creator-hub-desktop.yml`):
+
+- a commit whose subject or body starts with `major:` or `breaking:` (lowercase; the scopes `(creator-hub)` and `(desktop)` are also accepted before the colon) raises the major version (`0.61.0` → `1.0.0`);
+- one whose subject or body starts with `minor` or `feat` raises the minor version;
+- anything else raises the patch version.
+
+The conventional forms don't raise the major version: `feat!:` matches the minor pattern, and a `BREAKING CHANGE:` footer is not at the start of the body. To release a new major version, merge a pull request whose squash title starts with `major:`, then start the release run. The run publishes the installers as a pre-release; installed apps update to it only after `creator-hub-promote.yml` makes it Latest.
+
+The npm packages `@dcl/inspector` and `@dcl/asset-packs` pick their versions the same way from their own paths and tags, except that only a commit whose subject or body starts with `major(inspector):` or `major(asset-packs):` raises their major version. A `major:` title for the app leaves them on their current major version, and a `major(inspector):` or `major(asset-packs):` title leaves the app on its current major version. Each inspector release on `main` takes the newest `@dcl/asset-packs` as its dependency (`creator-hub-inspector.yml`), in a patch release when only the pack changed. A `major(asset-packs):` change that also breaks the users of `@dcl/inspector` needs a commit body that starts with `major(inspector):`.
 
 ### Asset Distribution
 

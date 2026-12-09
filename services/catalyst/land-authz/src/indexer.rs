@@ -14,8 +14,16 @@
 //! the cursor when the chain still has that block, or to the start block
 //! otherwise, deletes the log past the rewind and the rights it decided,
 //! and the next passes re-index and refold. Readers
-//! trust the fold through [`index_ready`]: `folded_block = last_block` and
-//! `folded_at` at most [`READY_WINDOW`] old, the old server's rule.
+//! trust the fold ([`observation_ready`]) while `folded_at` is at most
+//! [`READY_WINDOW`] old and the fold is current: `folded_block = last_block`
+//! (the old server's rule, [`index_ready`]), or no authorization event walked
+//! past `folded_block`, so a pass between its walk and its publish does not
+//! take every LAND check down.
+//!
+//! A transfer also keeps its sender and transaction, which no fold reads:
+//! the activity's transfer leg does. After publishing, a pass repairs the
+//! older transfers indexed without them ([`repair_transfer_parties`]), as it
+//! repairs legacy block times.
 //!
 //! The fold is deterministic over the log (DATABASE.md rule 5): every leg is
 //! decided by the single latest event that touches its key, so a rebuild is
@@ -30,19 +38,33 @@ use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
-use super::events::{ALL_TOPICS, AuthzEvent, DecodeError, decode_log};
-use super::{KIND_ADD_LAND, KIND_REMOVE_LAND, LandAuthzState, Settings};
+use super::events::{
+    ALL_TOPICS, AuthzEvent, DecodeError, EstateDataEvent, TOPIC_TRANSFER_3, TOPIC_TRANSFER_5,
+    TOPIC_TRANSFER_6, decode_estate_data, decode_log, is_data_topic,
+};
+use super::{KIND_ADD_LAND, KIND_REMOVE_LAND, KIND_TRANSFER, LandAuthzState, Settings};
 use crate::jobs::JobContext;
 
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, RpcLog, hex_to_i64};
 use crate::chain_index::rpc::{Rpc, RpcError};
+use crate::shared::casts::{RowCount, len_i64, saturating_i64};
+
+/// A block height as its `bigint` column, saturated. Heights read from the
+/// chain are at most the head, which a pass checks against the `i64` range;
+/// only a `LAND_AUTHZ_REPLAY_FROM_BLOCK` past it can saturate.
+fn row_block(n: u64) -> i64 {
+    saturating_i64(n)
+}
 
 impl From<RpcError> for IndexError {
     fn from(error: RpcError) -> Self {
         match error {
+            RpcError::Counted { source, .. } => Self::from(*source),
             RpcError::Budget { upper, requests } => Self::Budget { upper, requests },
             RpcError::Transport(message) => Self::Transport(message),
-            RpcError::Rpc(message) => Self::Rpc(message),
+            RpcError::Rpc(message) | RpcError::Malformed(message) => Self::Rpc(message),
+            RpcError::BlockUnavailable(_) => Self::Rpc(error.to_string()),
+            RpcError::Provider(error) => Self::Transport(error.to_string()),
         }
     }
 }
@@ -59,7 +81,7 @@ pub const HEAD_LAG_BLOCKS: u64 = 25;
 /// since. A reorg that also replaced the checkpoint block rewinds to the
 /// start block: a full replay.
 pub const CHECKPOINT_DEPTH_BLOCKS: u64 = 128;
-/// How old a published fold may be before readers fall back (a stopped indexer).
+/// How old a published fold may be before LAND rights become unavailable (a stopped indexer).
 pub const READY_WINDOW: ChronoDuration = ChronoDuration::minutes(30);
 /// Rows per `INSERT ... UNNEST` statement.
 const INSERT_CHUNK: usize = 1_000;
@@ -80,6 +102,10 @@ pub enum IndexError {
     Rpc(String),
     #[error("database: {0}")]
     Db(#[from] sqlx::Error),
+    /// Another process took the job's lease: this pass is stale and its
+    /// transaction was not committed.
+    #[error(transparent)]
+    Fenced(#[from] crate::jobs::FenceError),
     #[error("could not decode a log at block {block} index {index}: {source}")]
     Decode {
         block: i64,
@@ -179,8 +205,8 @@ pub fn decode_logs(logs: &[RpcLog]) -> Result<Vec<AuthzEvent>, IndexError> {
         let block = hex_to_i64(&log.block_number)
             .ok_or_else(|| IndexError::Rpc(format!("bad blockNumber {}", log.block_number)))?;
         let index = hex_to_i64(&log.log_index)
-            .ok_or_else(|| IndexError::Rpc(format!("bad logIndex {}", log.log_index)))?
-            as i32;
+            .and_then(|i| i32::try_from(i).ok())
+            .ok_or_else(|| IndexError::Rpc(format!("bad logIndex {}", log.log_index)))?;
         let time = log
             .block_timestamp
             .as_deref()
@@ -189,7 +215,17 @@ pub fn decode_logs(logs: &[RpcLog]) -> Result<Vec<AuthzEvent>, IndexError> {
             .ok_or_else(|| {
                 IndexError::Rpc(format!("missing or invalid block timestamp at {block}"))
             })?;
+        // data documents are read by [`decode_estate_data_logs`]
+        if log.topics.first().is_some_and(|t| is_data_topic(t)) {
+            continue;
+        }
         match decode_log(&log.address, &log.topics, &log.data, block, index, time) {
+            // A transfer keeps its transaction; a log served without one
+            // is left to the repair ([`repair_transfer_parties`]).
+            Ok(ev) if ev.kind == KIND_TRANSFER => events.push(AuthzEvent {
+                tx_hash: tx_hash_of(log),
+                ..ev
+            }),
             Ok(ev) => events.push(ev),
             Err(DecodeError::UnhandledTopic(t)) => {
                 tracing::warn!(topic = %t, block, index, "land-authz: ignoring a log this indexer does not model")
@@ -206,6 +242,80 @@ pub fn decode_logs(logs: &[RpcLog]) -> Result<Vec<AuthzEvent>, IndexError> {
     Ok(events)
 }
 
+/// The log's transaction hash, lower case; `None` when the endpoint
+/// omitted it or sent something that is not one.
+fn tx_hash_of(log: &RpcLog) -> Option<String> {
+    log.transaction_hash
+        .as_deref()
+        .and_then(|hash| hash.strip_prefix("0x"))
+        .filter(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|hex| format!("0x{}", hex.to_ascii_lowercase()))
+}
+
+/// The Estate registry's data documents among `logs`
+/// ([`decode_estate_data`]); every other log, and a document that does not
+/// parse, is skipped.
+pub fn decode_estate_data_logs(logs: &[RpcLog], estate_registry: &str) -> Vec<EstateDataEvent> {
+    logs.iter()
+        .filter_map(|log| {
+            let Ok(index) = i32::try_from(hex_to_i64(&log.log_index)?) else {
+                tracing::warn!(index = %log.log_index, "land-authz: skipped a data document with an out-of-range log index");
+                return None;
+            };
+            decode_estate_data(
+                estate_registry,
+                &log.address,
+                &log.topics,
+                &log.data,
+                hex_to_i64(&log.block_number)?,
+                index,
+            )
+        })
+        .collect()
+}
+
+/// Whether a log of the range is kept: a data document only from the
+/// Estate registry (the LAND registry's parcel `Update` shares its topic).
+fn kept_log(log: &RpcLog, estate_registry: &str) -> bool {
+    !log.topics.first().is_some_and(|t| is_data_topic(t))
+        || log.address.eq_ignore_ascii_case(estate_registry)
+}
+
+/// Appends Estate data documents; a row already kept stays.
+pub async fn insert_estate_data(
+    conn: &mut PgConnection,
+    events: &[EstateDataEvent],
+) -> Result<usize, sqlx::Error> {
+    let mut written = 0usize;
+    for chunk in events.chunks(INSERT_CHUNK) {
+        let blocks: Vec<i64> = chunk.iter().map(|e| e.block_number).collect();
+        let indexes: Vec<i32> = chunk.iter().map(|e| e.log_index).collect();
+        let addrs: Vec<&str> = chunk.iter().map(|e| e.token_address.as_str()).collect();
+        let estates: Vec<&str> = chunk.iter().map(|e| e.estate_id.as_str()).collect();
+        let names: Vec<Option<&str>> = chunk.iter().map(|e| e.name.as_deref()).collect();
+        let descriptions: Vec<Option<&str>> =
+            chunk.iter().map(|e| e.description.as_deref()).collect();
+        written += sqlx::query(
+            "INSERT INTO land_authz.estate_data_event \
+                 (block_number, log_index, token_address, estate_id, name, description) \
+             SELECT b, i, a, e::numeric, n, d \
+             FROM UNNEST($1::bigint[], $2::int[], $3::text[], $4::text[], $5::text[], $6::text[]) \
+                  AS u(b, i, a, e, n, d) \
+             ON CONFLICT (block_number, log_index) DO NOTHING",
+        )
+        .bind(&blocks)
+        .bind(&indexes)
+        .bind(&addrs)
+        .bind(&estates)
+        .bind(&names)
+        .bind(&descriptions)
+        .execute(&mut *conn)
+        .await?
+        .rows_usize();
+    }
+    Ok(written)
+}
+
 fn valid_header_time(time: i64) -> bool {
     time > 0 && time <= Utc::now().timestamp() + HEADER_CLOCK_SKEW_SECONDS
 }
@@ -214,7 +324,7 @@ fn timestamp_header(block: &Value, expected: u64) -> Option<BlockHeader> {
     let number = block["number"]
         .as_str()
         .and_then(hex_to_i64)
-        .filter(|n| *n >= 0)? as u64;
+        .and_then(|n| u64::try_from(n).ok())?;
     if number != expected {
         return None;
     }
@@ -255,8 +365,7 @@ async fn fill_missing_timestamps(
         })
         .map(|log| {
             hex_to_i64(&log.block_number)
-                .filter(|n| *n >= 0)
-                .map(|n| n as u64)
+                .and_then(|n| u64::try_from(n).ok())
                 .ok_or_else(|| IndexError::Rpc("invalid block number for timestamp lookup".into()))
         })
         .collect::<Result<_, _>>()?;
@@ -274,7 +383,10 @@ async fn fill_missing_timestamps(
         .copied()
         .find(|number| !headers.contains_key(number));
     for log in logs {
-        if let Some(header) = hex_to_i64(&log.block_number).and_then(|n| headers.get(&(n as u64))) {
+        if let Some(header) = hex_to_i64(&log.block_number)
+            .and_then(|n| u64::try_from(n).ok())
+            .and_then(|n| headers.get(&n))
+        {
             if !log
                 .block_hash
                 .as_deref()
@@ -317,7 +429,7 @@ async fn repair_timestamps(
     let start = *requests;
     loop {
         let blocks: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT block_number FROM land_authz.authz_event WHERE block_time <= 0 AND token_address IN ($1, $2) ORDER BY block_number LIMIT $3")
-            .bind(&settings.land_registry).bind(&settings.estate_registry).bind(HEADER_BATCH as i64).fetch_all(pool).await?;
+            .bind(&settings.land_registry).bind(&settings.estate_registry).bind(len_i64(HEADER_BATCH)).fetch_all(pool).await?;
         if blocks.is_empty() {
             sqlx::query("UPDATE land_authz.index_cursor SET history_timestamps_ready = true WHERE network = $1 AND land_registry = $2 AND estate_registry = $3")
                 .bind(&settings.network).bind(&settings.land_registry).bind(&settings.estate_registry).execute(pool).await?;
@@ -343,17 +455,178 @@ async fn repair_timestamps(
         if headers.is_empty() {
             return Ok(());
         }
-        let repaired: Vec<i64> = numbers
+        let (repaired, times): (Vec<i64>, Vec<i64>) = numbers
             .iter()
-            .filter(|n| headers.contains_key(n))
-            .map(|n| *n as i64)
-            .collect();
-        let times: Vec<i64> = repaired
-            .iter()
-            .map(|n| headers[&(*n as u64)].timestamp)
-            .collect();
-        sqlx::query("UPDATE land_authz.authz_event e SET block_time = b.time FROM unnest($1::bigint[], $2::bigint[]) b(number, time) WHERE e.block_number = b.number AND e.block_time <= 0 AND e.token_address IN ($3, $4)")
-            .bind(&repaired).bind(&times).bind(&settings.land_registry).bind(&settings.estate_registry).execute(pool).await?;
+            .filter_map(|n| headers.get(n).map(|h| (row_block(*n), h.timestamp)))
+            .unzip();
+        // One statement: the log's rewrite count moves with the times it
+        // rewrote, so a reader comparing it sees the change (`rewrites`).
+        sqlx::query("WITH fixed AS (UPDATE land_authz.authz_event e SET block_time = b.time FROM unnest($1::bigint[], $2::bigint[]) b(number, time) WHERE e.block_number = b.number AND e.block_time <= 0 AND e.token_address IN ($3, $4) RETURNING 1) \
+                     UPDATE land_authz.index_cursor SET rewrites = rewrites + 1 WHERE network = $5 AND EXISTS (SELECT 1 FROM fixed)")
+            .bind(&repaired).bind(&times).bind(&settings.land_registry).bind(&settings.estate_registry).bind(&settings.network).execute(pool).await?;
+    }
+}
+
+/// The widest block range one transfer-repair read asks for; the endpoint
+/// may narrow it ([`Rpc::get_logs_bounded`]).
+pub const TRANSFER_REPAIR_WINDOW: u64 = 50_000;
+
+/// The three `Transfer` shapes, the only logs the transfer repair reads.
+const TRANSFER_TOPICS: [&str; 3] = [TOPIC_TRANSFER_3, TOPIC_TRANSFER_5, TOPIC_TRANSFER_6];
+
+/// Fills the sender and transaction of the transfers indexed before the log
+/// kept them, oldest first, at or below the cursor's checkpoint (final, and
+/// an ancestor of what was indexed). Each window re-reads the registries'
+/// `Transfer` logs between two reads of the checkpoint block that both
+/// answer its recorded hash, so the logs are of the indexed chain, and a row
+/// takes them only from the log at its own position with its token and
+/// receiver. A due row the window leaves unfilled commits nothing and stops
+/// the repair with an error naming it: its log no longer matches the chain
+/// (a replay repairs that), or the endpoint served it without its
+/// transaction. Rows above the checkpoint wait for it to move up; the
+/// activity's LAND transfers stay unavailable until no row is due.
+async fn repair_transfer_parties(
+    state: &LandAuthzState,
+    rpc: &Rpc<'_>,
+    budget: usize,
+    requests: &mut usize,
+) -> Result<(), IndexError> {
+    let pool = &state.pool;
+    let settings = &state.settings;
+    let start = *requests;
+    loop {
+        let Some((ceiling, checkpoint)): Option<(i64, String)> = sqlx::query_as(
+            "SELECT checkpoint_block, checkpoint_hash FROM land_authz.index_cursor \
+             WHERE network = $1 AND land_registry = $2 AND estate_registry = $3 \
+               AND checkpoint_block IS NOT NULL AND checkpoint_hash IS NOT NULL",
+        )
+        .bind(&settings.network)
+        .bind(&settings.land_registry)
+        .bind(&settings.estate_registry)
+        .fetch_optional(pool)
+        .await?
+        else {
+            return Ok(());
+        };
+        let first: Option<i64> = sqlx::query_scalar(
+            "SELECT min(block_number) FROM land_authz.authz_event \
+             WHERE kind = 'transfer' AND (from_address IS NULL OR tx_hash IS NULL) AND block_number <= $1",
+        )
+        .bind(ceiling)
+        .fetch_one(pool)
+        .await?;
+        let Some(first) = first else {
+            return Ok(());
+        };
+        // Two reads of the checkpoint block around at least one getLogs.
+        let left = budget.saturating_sub(*requests - start);
+        if left < 3 {
+            return Ok(());
+        }
+        let first = u64::try_from(first)
+            .map_err(|_| IndexError::Rpc("negative historical block".into()))?;
+        let ceiling_block = u64::try_from(ceiling)
+            .map_err(|_| IndexError::Rpc("negative checkpoint block".into()))?;
+        let upper = first
+            .saturating_add(TRANSFER_REPAIR_WINDOW - 1)
+            .min(ceiling_block);
+        let same = |header: &BlockHeader| header.hash.eq_ignore_ascii_case(&checkpoint);
+        *requests += 1;
+        if !same(&rpc.block_header(ceiling_block).await?) {
+            return Err(IndexError::Rpc(format!(
+                "checkpoint block {ceiling} changed; the transfer repair waits for the cursor check"
+            )));
+        }
+        let (logs, reached, used) = match rpc
+            .get_logs_bounded(
+                first,
+                upper,
+                &json!([settings.land_registry, settings.estate_registry]),
+                &json!([TRANSFER_TOPICS]),
+                left - 2,
+            )
+            .await
+        {
+            Ok(read) => read,
+            Err(RpcError::Budget { requests: used, .. }) => {
+                *requests += used;
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        *requests += used + 1;
+        if !same(&rpc.block_header(ceiling_block).await?) {
+            return Err(IndexError::Rpc(format!(
+                "checkpoint block {ceiling} changed while blocks {first}..={reached} were read"
+            )));
+        }
+        let mut read = Columns::default();
+        for log in &logs {
+            let (Some(block), Some(index)) = (
+                hex_to_i64(&log.block_number),
+                hex_to_i64(&log.log_index).and_then(|i| i32::try_from(i).ok()),
+            ) else {
+                continue;
+            };
+            let Ok(ev) = decode_log(&log.address, &log.topics, &log.data, block, index, 0) else {
+                continue;
+            };
+            read.blocks.push(block);
+            read.indexes.push(index);
+            read.addrs.push(ev.token_address);
+            read.token_ids.push(ev.token_id);
+            read.accounts.push(ev.account);
+            read.senders.push(ev.from_address);
+            read.hashes.push(tx_hash_of(log));
+        }
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            "UPDATE land_authz.authz_event e SET from_address = u.sender, tx_hash = u.hash \
+             FROM UNNEST($1::bigint[], $2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) \
+                  AS u(b, i, a, tid, acct, sender, hash) \
+             WHERE e.block_number = u.b AND e.log_index = u.i AND e.kind = 'transfer' \
+               AND e.token_address = u.a AND e.token_id = u.tid::numeric \
+               AND e.account IS NOT DISTINCT FROM u.acct \
+               AND u.sender IS NOT NULL AND u.hash IS NOT NULL \
+               AND (e.from_address IS NULL OR e.tx_hash IS NULL)",
+        )
+        .bind(&read.blocks)
+        .bind(&read.indexes)
+        .bind(&read.addrs)
+        .bind(&read.token_ids)
+        .bind(&read.accounts)
+        .bind(&read.senders)
+        .bind(&read.hashes)
+        .execute(&mut *tx)
+        .await?;
+        let unfilled: Option<(i64, i32)> = sqlx::query_as(
+            "SELECT block_number, log_index FROM land_authz.authz_event \
+             WHERE kind = 'transfer' AND (from_address IS NULL OR tx_hash IS NULL) \
+               AND block_number BETWEEN $1 AND $2 ORDER BY block_number, log_index LIMIT 1",
+        )
+        .bind(row_block(first))
+        .bind(row_block(reached))
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((block, index)) = unfilled {
+            tx.rollback().await?;
+            let served = read
+                .blocks
+                .iter()
+                .zip(&read.indexes)
+                .position(|(b, i)| (*b, *i) == (block, index));
+            return Err(IndexError::Rpc(match served {
+                Some(at) if read.hashes[at].is_none() => format!(
+                    "the endpoint served the transfer at block {block} index {index} without its transaction"
+                ),
+                _ => format!(
+                    "the transfer at block {block} index {index} does not match the chain's log; \
+                     a replay (LAND_AUTHZ_REPLAY_FROM_BLOCK) re-reads it"
+                ),
+            }));
+        }
+        tx.commit().await?;
+        tracing::info!(network = %settings.network, from = first, to = reached, logs = logs.len(), "land-authz: repaired transfer senders and transactions");
     }
 }
 
@@ -370,6 +643,8 @@ struct Columns {
     accounts: Vec<Option<String>>,
     operators: Vec<Option<String>>,
     approvals: Vec<Option<bool>>,
+    senders: Vec<Option<String>>,
+    hashes: Vec<Option<String>>,
 }
 
 /// Appends `events` (`ON CONFLICT (block_number, log_index) DO NOTHING`);
@@ -392,14 +667,17 @@ pub async fn insert_events(
             c.accounts.push(e.account.clone());
             c.operators.push(e.operator.clone());
             c.approvals.push(e.approved);
+            c.senders.push(e.from_address.clone());
+            c.hashes.push(e.tx_hash.clone());
         }
         let result = sqlx::query(
             "INSERT INTO land_authz.authz_event \
-                 (block_number, log_index, block_time, token_address, kind, token_id, estate_id, account, operator, approved) \
-             SELECT b, i, t, a, k, tid::numeric, eid::numeric, acct, op, appr \
+                 (block_number, log_index, block_time, token_address, kind, token_id, estate_id, account, operator, approved, \
+                  from_address, tx_hash) \
+             SELECT b, i, t, a, k, tid::numeric, eid::numeric, acct, op, appr, sender, hash \
              FROM UNNEST($1::bigint[], $2::int[], $3::bigint[], $4::text[], $5::text[], \
-                         $6::text[], $7::text[], $8::text[], $9::text[], $10::boolean[]) \
-                  AS u(b, i, t, a, k, tid, eid, acct, op, appr) \
+                         $6::text[], $7::text[], $8::text[], $9::text[], $10::boolean[], $11::text[], $12::text[]) \
+                  AS u(b, i, t, a, k, tid, eid, acct, op, appr, sender, hash) \
              ON CONFLICT (block_number, log_index) DO NOTHING",
         )
         .bind(&c.blocks)
@@ -412,9 +690,11 @@ pub async fn insert_events(
         .bind(&c.accounts)
         .bind(&c.operators)
         .bind(&c.approvals)
+        .bind(&c.senders)
+        .bind(&c.hashes)
         .execute(&mut *conn)
         .await?;
-        written += result.rows_affected() as usize;
+        written += result.rows_usize();
     }
     Ok(written)
 }
@@ -451,6 +731,27 @@ pub struct CursorObservation {
     #[sqlx(flatten)]
     pub cursor: Cursor,
     pub observed_at: NaiveDateTime,
+    /// Whether any authorization event past the published fold is in the
+    /// log, read in the same statement: a pass commits its walk before it
+    /// folds and publishes, so the fold names every token's current rights
+    /// only while there is none.
+    pub events_past_fold: bool,
+}
+
+/// [`cursor_observed`]'s statement. Whether an event lies past the fold is
+/// the log's newest block, one backward probe of `authz_event_pkey`, compared
+/// with the fold once. A correlated `EXISTS (... block_number > fold)` was
+/// planned as a scan expecting an early match, and on a caught-up log it read
+/// every event to find none: 16,928 buffers per call over 498,111 events on
+/// the deployed host, against 8. An empty log has no event past any fold,
+/// and a cursor never folded compares from -1, as before.
+pub(crate) fn cursor_observed_sql() -> String {
+    format!(
+        "SELECT {CURSOR_COLUMNS}, timezone('UTC', now()) AS observed_at, \
+                COALESCE((SELECT max(e.block_number) FROM land_authz.authz_event e) \
+                         > COALESCE(index_cursor.folded_block, -1), false) AS events_past_fold \
+         FROM land_authz.index_cursor WHERE network = $1"
+    )
 }
 
 pub async fn cursor_observed<'e, E>(
@@ -460,9 +761,10 @@ pub async fn cursor_observed<'e, E>(
 where
     E: sqlx::PgExecutor<'e>,
 {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {CURSOR_COLUMNS}, timezone('UTC', now()) AS observed_at FROM land_authz.index_cursor WHERE network = $1"
-    ))).bind(network).fetch_optional(executor).await
+    sqlx::query_as(sqlx::AssertSqlSafe(cursor_observed_sql()))
+        .bind(network)
+        .fetch_optional(executor)
+        .await
 }
 
 /// A read of the local index at one snapshot: a `REPEATABLE READ, READ
@@ -488,12 +790,24 @@ pub async fn ready_snapshot(
     land_registry: &str,
     estate_registry: &str,
 ) -> Result<Option<ReadySnapshot>, sqlx::Error> {
+    ready_snapshot_within(pool, network, land_registry, estate_registry, READY_WINDOW).await
+}
+
+pub(crate) async fn ready_snapshot_within(
+    pool: &PgPool,
+    network: &str,
+    land_registry: &str,
+    estate_registry: &str,
+    max_age: ChronoDuration,
+) -> Result<Option<ReadySnapshot>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
     Ok(match cursor_observed(&mut *tx, network).await? {
-        Some(observation) if observation_ready(&observation, land_registry, estate_registry) => {
+        Some(observation)
+            if observation_ready_within(&observation, land_registry, estate_registry, max_age) =>
+        {
             Some(ReadySnapshot {
                 cursor: observation.cursor,
                 tx,
@@ -525,7 +839,7 @@ pub async fn ensure_cursor(pool: &PgPool, settings: &Settings) -> Result<Cursor,
         .bind(&settings.network)
         .bind(&settings.land_registry)
         .bind(&settings.estate_registry)
-        .bind(settings.start_block as i64 - 1)
+        .bind(row_block(settings.start_block) - 1)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -555,21 +869,28 @@ pub async fn ensure_cursor(pool: &PgPool, settings: &Settings) -> Result<Cursor,
 /// hash was `hash` when its logs were read (`None`: not known; the next pass
 /// records the chain's). A cursor rebound to other registries meanwhile is
 /// not this pass's: no row matches, and the range's transaction rolls back.
+/// The same holds for a cursor that no longer stands at `previous`, the block
+/// the range was read on top of: a rewind for a replay or a reorg, or another
+/// pass's advance, moved it, and committing this range would skip the replay
+/// or leave a gap. `None` moves the cursor wherever it stands.
 pub async fn set_cursor(
     conn: &mut PgConnection,
     settings: &Settings,
+    previous: Option<i64>,
     block: i64,
     hash: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE land_authz.index_cursor SET last_block = $2, last_block_hash = $5, updated_at = timezone('UTC', now()) \
-         WHERE network = $1 AND land_registry = $3 AND estate_registry = $4",
+         WHERE network = $1 AND land_registry = $3 AND estate_registry = $4 \
+           AND ($6::bigint IS NULL OR last_block = $6)",
     )
     .bind(&settings.network)
     .bind(block)
     .bind(&settings.land_registry)
     .bind(&settings.estate_registry)
     .bind(hash)
+    .bind(previous)
     .execute(conn)
     .await?;
     if updated.rows_affected() != 1 {
@@ -579,8 +900,8 @@ pub async fn set_cursor(
 }
 
 /// Rewinds durably before a repair scan, and clears the publish marker at
-/// once (readers fall back to the subgraph until the repaired history is
-/// folded at chain head). On the same registries `last_block` never moves
+/// once (LAND rights are unavailable until the repaired history is folded
+/// at chain head). On the same registries `last_block` never moves
 /// forward, so a later rewind cannot skip an earlier gap. A rewind to the
 /// start block records the full replay [`mark_folded`] requires and may
 /// switch registries: the new registries' log then starts exactly at `from`,
@@ -630,7 +951,7 @@ async fn rewind_for_replay(
     settings: &Settings,
     from: u64,
 ) -> Result<ReplayStart, sqlx::Error> {
-    let before = from as i64 - 1;
+    let before = row_block(from) - 1;
     let full = from <= settings.start_block;
     let mut tx = pool.begin().await?;
     let previous: Option<(String, String)> = sqlx::query_as(
@@ -719,6 +1040,7 @@ const REWIND_SET: &str = "last_block = CASE WHEN $6 THEN $4 ELSE LEAST(c.last_bl
      full_replay_started = c.full_replay_started OR $5, \
      history_timestamps_ready = c.history_timestamps_ready AND NOT $6, \
      land_registry = $2, estate_registry = $3, \
+     rewrites = c.rewrites + 1, \
      updated_at = timezone('UTC', now())";
 
 /// What [`begin_replay`] did.
@@ -801,20 +1123,45 @@ pub(crate) fn shared_database(network: &str, other: &str) -> anyhow::Error {
 /// `last_block` is the block the fold covered and whose history was
 /// replayed in full. A failed or interrupted fold leaves the previous marker
 /// (or none) behind.
-pub async fn mark_folded(
-    pool: &PgPool,
+pub async fn mark_folded<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     settings: &Settings,
     head: u64,
+) -> Result<bool, sqlx::Error> {
+    publish_fold(pool, settings, head, None).await
+}
+
+/// [`mark_folded`] for a pass that read the cursor's `rewrites` together
+/// with its fold's lower bound: it publishes only while `rewrites` is still
+/// that value. A rewrite since then (an offline rights reset, a rewind)
+/// leaves the cursor as the rewrite left it, and the next pass folds from
+/// what it reads then: every right, after a reset.
+pub(crate) async fn mark_folded_unrewritten<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
+    settings: &Settings,
+    head: u64,
+    rewrites: i64,
+) -> Result<bool, sqlx::Error> {
+    publish_fold(pool, settings, head, Some(rewrites)).await
+}
+
+async fn publish_fold<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
+    settings: &Settings,
+    head: u64,
+    rewrites: Option<i64>,
 ) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE land_authz.index_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) \
          WHERE network = $1 AND last_block = $2 AND full_replay_started \
-           AND land_registry = $3 AND estate_registry = $4",
+           AND land_registry = $3 AND estate_registry = $4 \
+           AND ($5::bigint IS NULL OR rewrites = $5)",
     )
     .bind(&settings.network)
-    .bind(head as i64)
+    .bind(row_block(head))
     .bind(&settings.land_registry)
     .bind(&settings.estate_registry)
+    .bind(rewrites)
     .execute(pool)
     .await?;
     Ok(updated.rows_affected() == 1)
@@ -824,13 +1171,17 @@ pub async fn mark_folded(
 /// is recent. Production passes the database observation time; unit tests
 /// can inject a clock without affecting production readiness authority.
 pub fn index_ready(cursor: &Cursor, now: DateTime<Utc>) -> bool {
+    index_ready_within(cursor, now, READY_WINDOW)
+}
+
+fn index_ready_within(cursor: &Cursor, now: DateTime<Utc>, max_age: ChronoDuration) -> bool {
     let Some(folded_at) = cursor.folded_at else {
         return false;
     };
     let age = now.naive_utc().signed_duration_since(folded_at);
     cursor.folded_block == Some(cursor.last_block)
         && age >= ChronoDuration::zero()
-        && age <= READY_WINDOW
+        && age <= max_age
 }
 
 /// Whether a reader of `land_registry` and `estate_registry` may answer from
@@ -846,14 +1197,39 @@ pub fn observation_ready(
     land_registry: &str,
     estate_registry: &str,
 ) -> bool {
+    observation_ready_within(observation, land_registry, estate_registry, READY_WINDOW)
+}
+
+pub(crate) fn observation_ready_within(
+    observation: &CursorObservation,
+    land_registry: &str,
+    estate_registry: &str,
+    max_age: ChronoDuration,
+) -> bool {
+    let now = observation.observed_at.and_utc();
     observation.cursor.land_registry == land_registry
         && observation.cursor.estate_registry == estate_registry
-        && index_ready(&observation.cursor, observation.observed_at.and_utc())
+        && (index_ready_within(&observation.cursor, now, max_age)
+            || (!observation.events_past_fold
+                && fold_published_within(&observation.cursor, now, max_age)))
+}
+
+/// A published fold no older than `max_age`. With no authorization event
+/// walked past it, it is every token's current state even while the cursor
+/// has walked on (a pass between its walk and its publish, a paused pass, a
+/// head that moved on after the fold): readers answer from it rather than
+/// refusing every LAND check for that window.
+fn fold_published_within(cursor: &Cursor, now: DateTime<Utc>, max_age: ChronoDuration) -> bool {
+    let Some(folded_at) = cursor.folded_at else {
+        return false;
+    };
+    let age = now.naive_utc().signed_duration_since(folded_at);
+    cursor.folded_block.is_some() && age >= ChronoDuration::zero() && age <= max_age
 }
 
 /// `Some(cursor)` when the local index of these registries may answer on the
 /// database clock ([`observation_ready`]). A database error reads as not
-/// ready (the fallback, never a grant).
+/// ready (unavailable, never a grant).
 pub async fn ready_cursor(
     pool: &PgPool,
     network: &str,
@@ -868,7 +1244,7 @@ pub async fn ready_cursor(
         }
         Ok(_) => None,
         Err(e) => {
-            tracing::warn!(error = %e, "land-authz: cannot read index_cursor; using the fallback reader");
+            tracing::warn!(error = %e, "land-authz: cannot read index_cursor; LAND rights are unavailable");
             None
         }
     }
@@ -914,22 +1290,31 @@ latest_owner AS (
     WHERE e.token_id IS NOT NULL AND e.kind = 'transfer'
     ORDER BY e.token_address, e.token_id, e.block_number DESC, e.log_index DESC
 ),
+first_transfer AS (
+    SELECT DISTINCT ON (e.token_address, e.token_id) e.token_address, e.token_id,
+           e.block_number AS minted_block, e.log_index AS minted_log
+    FROM land_authz.authz_event e JOIN touched t ON (t.token_address, t.token_id) = (e.token_address, e.token_id)
+    WHERE e.token_id IS NOT NULL AND e.kind = 'transfer'
+    ORDER BY e.token_address, e.token_id, e.block_number, e.log_index
+),
 merged AS (
     SELECT token_address, token_id,
            NULLIF(w.owner, $3) AS owner,
            o.operator, u.update_operator,
-           lt.block_number AS updated_block, lt.log_index AS updated_log
+           lt.block_number AS updated_block, lt.log_index AS updated_log,
+           f.minted_block, f.minted_log
     FROM latest_touch lt
     LEFT JOIN latest_operator o USING (token_address, token_id)
     LEFT JOIN latest_update_operator u USING (token_address, token_id)
     LEFT JOIN latest_owner w USING (token_address, token_id)
+    LEFT JOIN first_transfer f USING (token_address, token_id)
 )
 INSERT INTO land_authz.token_right
-    (token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log)
+    (token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log)
 SELECT token_address, token_id,
        CASE WHEN token_address = $1 THEN land_authz.token_x(token_id) END,
        CASE WHEN token_address = $1 THEN land_authz.token_y(token_id) END,
-       owner, operator, update_operator, updated_block, updated_log
+       owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log
 FROM merged
 ON CONFLICT (token_address, token_id) DO UPDATE SET
     owner           = EXCLUDED.owner,
@@ -938,7 +1323,9 @@ ON CONFLICT (token_address, token_id) DO UPDATE SET
     x               = EXCLUDED.x,
     y               = EXCLUDED.y,
     updated_block   = EXCLUDED.updated_block,
-    updated_log     = EXCLUDED.updated_log";
+    updated_log     = EXCLUDED.updated_log,
+    minted_block    = EXCLUDED.minted_block,
+    minted_log      = EXCLUDED.minted_log";
 
 const FOLD_ACCOUNT_SQL: &str = "
 WITH touched AS (
@@ -1025,6 +1412,36 @@ pub(crate) async fn fold_in_tx(
     settings: &Settings,
     since: Option<i64>,
 ) -> Result<FoldCounts, sqlx::Error> {
+    fold_in_tx_before(tx, settings, since, None).await
+}
+
+async fn fold_in_tx_before(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    settings: &Settings,
+    since: Option<i64>,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<FoldCounts, sqlx::Error> {
+    // Bound server work before taking any locks. The transaction deadline also
+    // releases locks if the client drops this future during a running statement.
+    // Before PostgreSQL 17, only the statement timeout is available.
+    if let Some(deadline) = deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(sqlx::Error::Protocol(
+                "LAND publication deadline elapsed".into(),
+            ));
+        }
+        let millis = remaining.as_millis().max(1);
+        sqlx::query(
+            "SELECT set_config('statement_timeout', $1, true), \
+                    CASE WHEN current_setting('server_version_num')::int >= 170000 \
+                    THEN set_config('transaction_timeout', $2, true) END",
+        )
+        .bind(format!("{}ms", (millis * 9 / 10).max(1)))
+        .bind(format!("{millis}ms"))
+        .execute(&mut **tx)
+        .await?;
+    }
     let since = since.unwrap_or(-1);
     let bound: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM land_authz.index_cursor \
@@ -1038,24 +1455,61 @@ pub(crate) async fn fold_in_tx(
     if bound.is_none() {
         return Err(sqlx::Error::RowNotFound);
     }
-    // A job, not a request: the pool's 60 s statement_timeout is for the
-    // routes. The rebuild fold (since = -1) over the whole registry history
+    // One fold of a network at a time. Two could only meet when a pass left
+    // running by a lost lease overlaps its successor's, and both would write
+    // the same rights rows from different reads of the log. The wait is under
+    // the transaction's statement timeout; a fold that cannot start fails its pass,
+    // which retries.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || $1, 0))")
+        .bind(&settings.network)
+        .execute(&mut **tx)
+        .await?;
+    // The history this fold processes, read once under the lock: a walk, a
+    // replay rewind or the block-time repair may move the cursor while the
+    // fold runs (they never wait on it; a reorg rewind locks the row `FOR
+    // UPDATE` and does), and the rank must carry the identity the fold
+    // started from.
+    let history: (i64, i64, bool) = sqlx::query_as(
+        "SELECT rewrites, last_block, history_timestamps_ready FROM land_authz.index_cursor WHERE network = $1",
+    )
+    .bind(&settings.network)
+    .fetch_one(&mut **tx)
+    .await?;
+    // Bootstrap is a job, not a request: the pool's 60 s statement_timeout
+    // is for the routes. The rebuild fold (since = -1) over the whole registry history
     // is one statement per leg and may outlive it (the first live fold of
     // 34,034 events, 0.5 s warm, was cancelled at 60 s while the killed
     // node's orphaned fold still held the rows, 2026-09-25); a failed fold
     // retries with backoff, so the bound stays generous but finite.
-    sqlx::query("SET LOCAL statement_timeout = '1800s'")
+    if deadline.is_none() {
+        sqlx::query("SET LOCAL statement_timeout = '1800s'")
+            .execute(&mut **tx)
+            .await?;
+    }
+    // Each statement is planned for its own `since`. Prepared on a pooled
+    // connection, a statement may otherwise switch to a generic plan after
+    // five runs. The membership check's generic plan scans the whole log on
+    // a pass with no estate event: 15,688 buffers against 3 planned for its
+    // value (METRICS.md, LAND fold statistics).
+    sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
         .execute(&mut **tx)
         .await?;
-    // The fold follows the bulk insert of the same pass, before autoanalyze
-    // has seen the rows: without column statistics the planner sizes the
+    // The rebuild (since = -1) follows a bulk insert, before autoanalyze has
+    // seen the rows. Without column statistics the planner sizes the
     // `touched` CTE at 68 rows and nests loops over it (34,397 events: the
     // live fold ran 169 s until the connection was lost; with statistics
-    // the same statement hash-joins in 0.5 s, 2026-09-25). One ANALYZE per
-    // fold is the price of a plan that matches the data.
-    sqlx::query("ANALYZE land_authz.authz_event")
-        .execute(&mut **tx)
-        .await?;
+    // the same statement hash-joins in 0.5 s, 2026-09-25). An incremental
+    // fold does not analyze: it would read the whole log on every pass.
+    // Its keys are read by index at any statistics age. The planner takes
+    // the log's real maximum from the primary key, so it accounts for rows
+    // appended since the last ANALYZE. On a 498,165-event log, statistics
+    // 25,000 and 50,000 events old (autoanalyze's thresholds at 5% and 10%)
+    // planned folds of up to 1,000 events as fresh ones did.
+    if since < 0 {
+        sqlx::query("ANALYZE land_authz.authz_event")
+            .execute(&mut **tx)
+            .await?;
+    }
     let tokens = sqlx::query(FOLD_TOKEN_SQL)
         .bind(&settings.land_registry)
         .bind(since)
@@ -1074,11 +1528,149 @@ pub(crate) async fn fold_in_tx(
         .execute(&mut **tx)
         .await?
         .rows_affected();
+    // A membership removal deletes rows the statement does not count.
+    let membership_events: bool = since >= 0
+        && sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM land_authz.authz_event \
+             WHERE block_number > $1 AND kind IN ('add_land', 'remove_land'))",
+        )
+        .bind(since)
+        .fetch_one(&mut **tx)
+        .await?;
+    rank_in_tx(
+        tx,
+        settings,
+        since,
+        history,
+        tokens > 0 || estate_lands > 0 || membership_events,
+    )
+    .await?;
     Ok(FoldCounts {
         tokens,
         accounts,
         estate_lands,
     })
+}
+
+/// Every right's first `Transfer` by position, written where it differs:
+/// the re-initialisation of [`rank_in_tx`]. A right with no transfer gets
+/// NULL.
+const MINTED_ALL_SQL: &str = "
+UPDATE land_authz.token_right r SET minted_block = f.block_number, minted_log = f.log_index
+FROM land_authz.token_right t
+LEFT JOIN (
+    SELECT DISTINCT ON (e.token_address, e.token_id) e.token_address, e.token_id, e.block_number, e.log_index
+    FROM land_authz.authz_event e
+    WHERE e.token_id IS NOT NULL AND e.kind = 'transfer' AND e.token_address IN ($1, $2)
+    ORDER BY e.token_address, e.token_id, e.block_number, e.log_index
+) f ON f.token_address = t.token_address AND f.token_id = t.token_id
+WHERE r.token_address = t.token_address AND r.token_id = t.token_id AND t.token_address IN ($1, $2)
+  AND (r.minted_block IS DISTINCT FROM f.block_number OR r.minted_log IS DISTINCT FROM f.log_index)";
+
+/// Every estate of the registry `$1` gets its member count, 0 with none,
+/// written where it differs: both sides of a membership that moved, an
+/// estate emptied by a removal or a rewind, and a right that appeared after
+/// its members.
+pub(crate) const ESTATE_SIZES_SQL: &str = "
+UPDATE land_authz.token_right r SET estate_size = s.n
+FROM (
+    SELECT t.token_id, count(el.land_token_id)::integer AS n
+    FROM land_authz.token_right t
+    LEFT JOIN land_authz.estate_land el ON el.estate_token_id = t.token_id
+    WHERE t.token_address = $1
+    GROUP BY t.token_id
+) s
+WHERE r.token_address = $1 AND r.token_id = s.token_id AND r.estate_size IS DISTINCT FROM s.n";
+
+/// The fold's rank row: the cursor's registries and `rewrites`, the block
+/// this fold covers (`$5`, published as `folded_block` by [`mark_folded`]),
+/// and the owned parcels and owned estates with members, counted.
+pub(crate) const RANK_UPSERT_SQL: &str = "
+INSERT INTO land_authz.token_rank
+    (network, land_registry, estate_registry, rewrites, ranked_through, owned_parcels, owned_nonempty_estates)
+VALUES ($1, $2, $3, $4, $5,
+    (SELECT count(*) FROM land_authz.token_right WHERE token_address = $2 AND owner IS NOT NULL),
+    (SELECT count(*) FROM land_authz.token_right WHERE token_address = $3 AND owner IS NOT NULL AND estate_size > 0))
+ON CONFLICT (network) DO UPDATE SET
+    land_registry          = EXCLUDED.land_registry,
+    estate_registry        = EXCLUDED.estate_registry,
+    rewrites               = EXCLUDED.rewrites,
+    ranked_through         = EXCLUDED.ranked_through,
+    owned_parcels          = EXCLUDED.owned_parcels,
+    owned_nonempty_estates = EXCLUDED.owned_nonempty_estates";
+
+/// The rank data of a fold ([`land_authz.token_rank`]), in its transaction,
+/// under its locks. The token leg already wrote the first transfer of every
+/// token it touched; this keeps the rest current:
+/// - The row must describe the history this fold extends: the cursor's
+///   registries and `rewrites`, at a height from `since` to the history's
+///   `last_block`. A fold left unpublished stamped a height past `since`,
+///   and this fold re-folds every token touched past `since`, so it extends
+///   that row rather than starting over. Otherwise an older writer published
+///   past the row's height, or a rewind changed the history under it: every
+///   right's first transfer is recomputed, even on a pass with nothing to
+///   fold. A rebuild (`since` -1) touched every right. The row then names
+///   the history the fold read under its lock (`rewrites`, `last_block`),
+///   which [`mark_folded`] publishes; a pass never stamps a height or a
+///   history it did not fold.
+/// - Estate sizes and the counts are recomputed when the fold changed rights
+///   or memberships, or re-initialised; otherwise only the height moves.
+/// - Before the history's block times are repaired nothing is ranked (the
+///   readers need them), and the repair raises `rewrites` on its own: the
+///   first fold after it re-initialises once, rather than every pass of the
+///   repair.
+async fn rank_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    settings: &Settings,
+    since: i64,
+    (rewrites, last_block, timestamps_ready): (i64, i64, bool),
+    changed: bool,
+) -> Result<(), sqlx::Error> {
+    if !timestamps_ready {
+        return Ok(());
+    }
+    let extends: bool = since >= 0
+        && sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM land_authz.token_rank WHERE network = $1 \
+             AND land_registry = $2 AND estate_registry = $3 AND rewrites = $4 \
+             AND ranked_through BETWEEN $5 AND $6)",
+        )
+        .bind(&settings.network)
+        .bind(&settings.land_registry)
+        .bind(&settings.estate_registry)
+        .bind(rewrites)
+        .bind(since)
+        .bind(last_block)
+        .fetch_one(&mut **tx)
+        .await?;
+    if since >= 0 && !extends {
+        sqlx::query(MINTED_ALL_SQL)
+            .bind(&settings.land_registry)
+            .bind(&settings.estate_registry)
+            .execute(&mut **tx)
+            .await?;
+    }
+    if extends && !changed {
+        sqlx::query("UPDATE land_authz.token_rank SET ranked_through = $2 WHERE network = $1")
+            .bind(&settings.network)
+            .bind(last_block)
+            .execute(&mut **tx)
+            .await?;
+        return Ok(());
+    }
+    sqlx::query(ESTATE_SIZES_SQL)
+        .bind(&settings.estate_registry)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(RANK_UPSERT_SQL)
+        .bind(&settings.network)
+        .bind(&settings.land_registry)
+        .bind(&settings.estate_registry)
+        .bind(rewrites)
+        .bind(last_block)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// What one pass did; the job trace and the tests read it.
@@ -1122,7 +1714,7 @@ pub async fn sync_range(
     .bind(&state.settings.network)
     .bind(&state.settings.land_registry)
     .bind(&state.settings.estate_registry)
-    .bind(from as i64 - 1)
+    .bind(row_block(from) - 1)
     .fetch_optional(&state.pool)
     .await?
     .flatten();
@@ -1145,8 +1737,8 @@ pub async fn sync_range(
         // unresolved timestamp does; the next pass retries the range.
         let before = match rpc.block_header(upper).await {
             Ok(header) => header,
-            Err(RpcError::Rpc(message)) => {
-                tracing::warn!(network = %network, block = upper, %message, "land-authz: range header unavailable; retrying next pass");
+            Err(error @ (RpcError::Rpc(_) | RpcError::BlockUnavailable(_))) => {
+                tracing::warn!(network = %network, block = upper, %error, "land-authz: range header unavailable; retrying next pass");
                 outcome.paused = true;
                 return Ok(());
             }
@@ -1185,6 +1777,9 @@ pub async fn sync_range(
             }
             Err(error) => return Err(error),
         };
+        // The LAND registry's parcel data documents are not indexed: drop
+        // them before their timestamps are fetched.
+        logs.retain(|log| kept_log(log, &state.settings.estate_registry));
         // Cap hydration at one batch and commit only that verified prefix.
         // If log retries used the budget, keep their narrowed hint for the
         // next pass; no cursor advance can outrun its mandatory timestamps.
@@ -1200,7 +1795,8 @@ pub async fn sync_range(
             .collect();
         let needs_headers = !missing.is_empty();
         if let Some(first_uncovered) = missing.into_iter().nth(HEADER_BATCH) {
-            reached = (first_uncovered - 1) as u64;
+            reached = u64::try_from(first_uncovered - 1)
+                .map_err(|_| IndexError::Rpc(format!("bad blockNumber {first_uncovered}")))?;
             logs.retain(|log| hex_to_i64(&log.block_number).is_some_and(|n| n < first_uncovered));
         }
         outcome.requests += used;
@@ -1224,9 +1820,12 @@ pub async fn sync_range(
                 outcome.paused = true;
                 return Ok(());
             }
-            logs.retain(|log| hex_to_i64(&log.block_number).is_some_and(|n| n < unresolved as i64));
+            logs.retain(|log| {
+                hex_to_i64(&log.block_number).is_some_and(|n| n < row_block(unresolved))
+            });
         }
         let events = decode_logs(&logs)?;
+        let documents = decode_estate_data_logs(&logs, &state.settings.estate_registry);
         // The cursor block's hash, recorded with the advance: the next pass
         // compares it with the chain ([`check_cursor_block`]). A changed
         // last block, or a log of the cursor block from another fork, means
@@ -1244,7 +1843,7 @@ pub async fn sync_range(
         }
         let header = reached_header.unwrap_or(after);
         if logs.iter().any(|log| {
-            hex_to_i64(&log.block_number) == Some(reached as i64)
+            hex_to_i64(&log.block_number) == Some(row_block(reached))
                 && log
                     .block_hash
                     .as_deref()
@@ -1254,12 +1853,26 @@ pub async fn sync_range(
                 "block {reached} changed while its logs were read"
             )));
         }
+        let reached_row = row_block(reached);
         let mut tx = state.pool.begin().await?;
         let written = insert_events(&mut tx, &events).await?;
-        set_cursor(&mut tx, &state.settings, reached as i64, Some(&header.hash)).await?;
+        insert_estate_data(&mut tx, &documents).await?;
+        set_cursor(
+            &mut tx,
+            &state.settings,
+            Some(row_block(next) - 1),
+            reached_row,
+            Some(&header.hash),
+        )
+        .await?;
+        // Last before the commit: a pass whose lease another process took
+        // commits nothing ([`crate::jobs::Fence::check`]).
+        if let Some(ctx) = ctx {
+            ctx.check_fence(&mut tx).await?;
+        }
         tx.commit().await?;
         outcome.events_written += written;
-        outcome.indexed_to = reached as i64;
+        outcome.indexed_to = reached_row;
         tracing::info!(network = %network, from = next, to = reached, logs = logs.len(), written, "land-authz: indexed range");
         if let Some(ctx) = ctx {
             ctx.progress(format!(
@@ -1291,9 +1904,11 @@ async fn check_cursor_block(
     last_block: i64,
 ) -> Result<Option<i64>, IndexError> {
     let settings = &state.settings;
-    if last_block < settings.start_block as i64 {
+    if last_block < row_block(settings.start_block) {
         return Ok(None);
     }
+    // At or past the start block, so non-negative.
+    let last_height = last_block.unsigned_abs();
     let Some((stored, checkpoint_block, checkpoint_hash)): Option<(
         Option<String>,
         Option<i64>,
@@ -1312,7 +1927,7 @@ async fn check_cursor_block(
         // Moved or rebound since it was read: the next pass checks it.
         return Ok(None);
     };
-    let header = rpc.block_header(last_block as u64).await?;
+    let header = rpc.block_header(last_height).await?;
     match stored {
         None => {
             sqlx::query(
@@ -1330,12 +1945,13 @@ async fn check_cursor_block(
             Ok(None)
         }
         Some(stored) if stored.eq_ignore_ascii_case(&header.hash) => {
-            let depth = CHECKPOINT_DEPTH_BLOCKS as i64;
+            let depth = row_block(CHECKPOINT_DEPTH_BLOCKS);
             let candidate = last_block - depth;
             let stale = checkpoint_block.is_none_or(|block| last_block - block >= 2 * depth);
-            if stale && candidate >= settings.start_block as i64 {
-                let checkpoint = rpc.block_header(candidate as u64).await?;
-                let again = rpc.block_header(last_block as u64).await?;
+            if stale && candidate >= row_block(settings.start_block) {
+                // At or past the start block, so non-negative.
+                let checkpoint = rpc.block_header(candidate.unsigned_abs()).await?;
+                let again = rpc.block_header(last_height).await?;
                 if again.hash.eq_ignore_ascii_case(&stored) {
                     sqlx::query(
                         "UPDATE land_authz.index_cursor SET checkpoint_block = $5, checkpoint_hash = $6 \
@@ -1356,12 +1972,12 @@ async fn check_cursor_block(
             Ok(None)
         }
         Some(stored) => {
-            let mut to = (settings.start_block as i64 - 1, None);
+            let mut to = (row_block(settings.start_block) - 1, None);
             if let (Some(block), Some(hash)) = (checkpoint_block, checkpoint_hash)
                 && block < last_block
-                && block >= settings.start_block as i64
+                && block >= row_block(settings.start_block)
                 && rpc
-                    .block_header(block as u64)
+                    .block_header(block.unsigned_abs())
                     .await?
                     .hash
                     .eq_ignore_ascii_case(&hash)
@@ -1380,8 +1996,8 @@ async fn check_cursor_block(
 
 /// Undoes the log past `to` after a reorg, in one transaction: the cursor
 /// moves back to `to` with `to_hash` (the verified checkpoint's hash, or
-/// `None` at the start block), no checkpoint and no publish marker (readers
-/// fall back until the refold publishes), the configured registries'
+/// `None` at the start block), no checkpoint and no publish marker (LAND
+/// rights are unavailable until the refold publishes), the configured registries'
 /// events past `to` are deleted, and so are the rights rows those events
 /// decided. The next fold is the rebuild (`folded_block` is NULL), which
 /// writes back every key a remaining event touches; a key whose events
@@ -1429,9 +2045,17 @@ pub async fn rewind_reorg(
         .execute(&mut *tx)
         .await?;
     sqlx::query(
+        "DELETE FROM land_authz.estate_data_event WHERE block_number > $1 AND token_address = $2",
+    )
+    .bind(to)
+    .bind(&settings.estate_registry)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
         "UPDATE land_authz.index_cursor SET last_block = $2, last_block_hash = $3, \
              checkpoint_block = NULL, checkpoint_hash = NULL, \
-             folded_block = NULL, folded_at = NULL, updated_at = timezone('UTC', now()) \
+             folded_block = NULL, folded_at = NULL, rewrites = rewrites + 1, \
+             updated_at = timezone('UTC', now()) \
          WHERE network = $1",
     )
     .bind(&settings.network)
@@ -1492,7 +2116,11 @@ fn replay_begun(state: &LandAuthzState, started: ReplayStart) -> anyhow::Result<
 /// ([`check_cursor_block`]), catch up to the confirmed head under the request
 /// budget, and when caught up fold and (within [`HEAD_LAG_BLOCKS`] of the
 /// confirmed head, with no `stop_block` holding the index short) publish.
-pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Result<PassOutcome> {
+async fn run_pass_to_publication(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+    deadline: Option<tokio::time::Instant>,
+) -> anyhow::Result<(PassOutcome, bool)> {
     let settings = &state.settings;
     let Some(rpc_url) = settings.rpc_url.as_deref() else {
         bail!("ETH_RPC_URL is unset: the land-authz indexer has no log source");
@@ -1513,7 +2141,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
             .await
             .context("beginning the replay")?;
         if !replay_begun(state, started)? {
-            return Ok(PassOutcome::default());
+            return Ok((PassOutcome::default(), false));
         }
     }
     let mut row = match ensure_cursor(pool, settings).await {
@@ -1525,7 +2153,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
                 .is_some_and(lock_not_available) =>
         {
             tracing::warn!(network = %settings.network, "land-authz: the cursor waits on another pass admitting one; retrying next pass");
-            return Ok(PassOutcome::default());
+            return Ok((PassOutcome::default(), false));
         }
         row => row?,
     };
@@ -1535,26 +2163,33 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
                 .await
                 .context("beginning the replay")?;
             if !replay_begun(state, started)? {
-                return Ok(PassOutcome::default());
+                return Ok((PassOutcome::default(), false));
             }
         }
         row = cursor(pool, &settings.network)
             .await?
             .context("cursor row after the replay rewind")?;
-        tracing::warn!(network = %settings.network, from, "land-authz: replay started; readers use the subgraph until it is folded at head. Unset LAND_AUTHZ_REPLAY_FROM_BLOCK once it has published: while it is set, every restart replays again");
+        tracing::warn!(network = %settings.network, from, "land-authz: replay started; LAND rights are unavailable until it is folded at head. Unset LAND_AUTHZ_REPLAY_FROM_BLOCK once it has published: while it is set, every restart replays again");
     }
     let rpc = Rpc::at(&state.http, rpc_url);
     if let Some(to) = check_cursor_block(state, &rpc, row.last_block)
         .await
         .context("checking the cursor block's hash")?
     {
-        return Ok(PassOutcome {
-            indexed_to: to,
-            reorg_rewound_to: Some(to),
-            ..Default::default()
-        });
+        return Ok((
+            PassOutcome {
+                indexed_to: to,
+                reorg_rewound_to: Some(to),
+                ..Default::default()
+            },
+            false,
+        ));
     }
     let head = rpc.head_block().await.context("eth_blockNumber")?;
+    // Every height the pass handles is at most the head ([`row_block`]).
+    if i64::try_from(head).is_err() {
+        bail!("eth_blockNumber {head} is past the bigint range");
+    }
     let confirmed = head.saturating_sub(settings.confirmations);
     let target = settings.stop_block.map_or(confirmed, |s| s.min(confirmed));
     let mut outcome = PassOutcome {
@@ -1562,7 +2197,8 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         indexed_to: row.last_block,
         ..Default::default()
     };
-    let from = (row.last_block + 1) as u64;
+    let from = u64::try_from(row.last_block + 1)
+        .with_context(|| format!("cursor block {} is below the start", row.last_block))?;
     if from <= target {
         sync_range(
             state,
@@ -1576,13 +2212,29 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         .await
         .context("eth_getLogs")?;
         if outcome.paused {
-            return Ok(outcome);
+            return Ok((outcome, false));
         }
     }
-    let since = row.folded_block;
-    let counts = fold(pool, settings, since)
-        .await
-        .context("folding the log")?;
+    // The fold's lower bound and the cursor's `rewrites`, read in one
+    // statement: the publication below requires the same `rewrites`, so a
+    // rewrite between the two (an offline rights reset, a rewind) is not
+    // covered by a fold chosen before it.
+    let (since, rewrites): (Option<i64>, i64) = sqlx::query_as(
+        "SELECT folded_block, rewrites FROM land_authz.index_cursor WHERE network = $1",
+    )
+    .bind(&settings.network)
+    .fetch_one(pool)
+    .await
+    .context("the cursor's fold bound")?;
+    let counts = async {
+        let mut tx = pool.begin().await?;
+        let counts = fold_in_tx_before(&mut tx, settings, since, deadline).await?;
+        ctx.check_fence(&mut tx).await?;
+        tx.commit().await?;
+        Ok::<_, IndexError>(counts)
+    }
+    .await
+    .context("folding the log")?;
     outcome.folded = Some(counts);
     let latest = rpc
         .head_block()
@@ -1592,20 +2244,78 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     let held_short = settings.stop_block.is_some_and(|s| s < latest_confirmed);
     if held_short {
         ctx.progress(format!("indexed to {target}, head {latest}: LAND_AUTHZ_STOP_BLOCK holds the index short, not published"));
-        return Ok(outcome);
+        return Ok((outcome, false));
     }
     if latest_confirmed.saturating_sub(target) > HEAD_LAG_BLOCKS {
         ctx.progress(format!(
             "folded at {target} but the head moved to {latest}; publishing after the next catch-up"
         ));
+        return Ok((outcome, false));
+    }
+    // The publication commits under the fence too: a pass that lost its
+    // lease does not publish LAND rights on its own reading.
+    outcome.published = async {
+        let mut tx = pool.begin().await?;
+        let published = mark_folded_unrewritten(&mut *tx, settings, target, rewrites).await?;
+        ctx.check_fence(&mut tx).await?;
+        tx.commit().await?;
+        Ok::<_, IndexError>(published)
+    }
+    .await
+    .context("publishing the fold")?;
+    if !outcome.published {
+        tracing::warn!(network = %settings.network, target, "land-authz: fold not published (cursor moved or rewritten, or no full replay recorded)");
+    }
+    ctx.progress(format!(
+        "folded at block {target} (head {latest}): {} tokens, {} account rights, {} estate lands; published={}",
+        counts.tokens, counts.accounts, counts.estate_lands, outcome.published
+    ));
+    Ok((outcome, true))
+}
+
+async fn publication_pass(
+    refreshing: bool,
+    deadline: tokio::time::Instant,
+    pass: impl std::future::Future<Output = anyhow::Result<(PassOutcome, bool)>>,
+) -> anyhow::Result<(PassOutcome, bool)> {
+    if refreshing {
+        tokio::time::timeout_at(deadline, pass)
+            .await
+            .context("LAND live pass exceeded its publication deadline")?
+    } else {
+        pass.await
+    }
+}
+
+/// Refresh a publication within its live deadline, then repair history.
+/// A first replay without a publication keeps the full bootstrap fold budget.
+pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Result<PassOutcome> {
+    run_pass_with_budget(state, ctx, crate::LIVE_PASS_TIME_LIMIT).await
+}
+
+pub(crate) async fn run_pass_with_budget(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+    budget: std::time::Duration,
+) -> anyhow::Result<PassOutcome> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let refreshing = cursor(&state.pool, &state.settings.network)
+        .await?
+        .is_some_and(|cursor| cursor.folded_block.is_some());
+    let pass = run_pass_to_publication(state, ctx, refreshing.then_some(deadline));
+    // A first full replay can need the existing long fold budget. It cannot
+    // supply financial evidence until it publishes. Live refreshes are bounded
+    // so their publication gap has a finite freshness allowance.
+    let (mut outcome, repair) = publication_pass(refreshing, deadline, pass).await?;
+    if !repair {
         return Ok(outcome);
     }
-    outcome.published = mark_folded(pool, settings, target)
-        .await
-        .context("publishing the fold")?;
-    if !outcome.published {
-        tracing::warn!(network = %settings.network, target, "land-authz: fold not published (cursor moved or no full replay recorded)");
-    }
+    let settings = &state.settings;
+    let rpc_url = settings
+        .rpc_url
+        .as_deref()
+        .context("ETH_RPC_URL is unset")?;
+    let rpc = Rpc::at(&state.http, rpc_url);
     // Publish ordinary ownership before potentially slow historical repair.
     // A cancelled/timed-out repair retains committed chunks and leaves its
     // collaborator gate false until a subsequent pass observes an empty set.
@@ -1613,22 +2323,27 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         .requests_per_pass
         .max(2)
         .saturating_sub(outcome.requests);
+    let before_repairs = outcome.requests;
     tokio::select! {
         biased;
         _ = ctx.cancel.cancelled() => { outcome.paused = true; }
         _ = tokio::time::sleep(LEGACY_REPAIR_TIME_LIMIT) => {
             tracing::warn!("land-authz: historical timestamp repair time budget exhausted");
         }
-        result = repair_timestamps(state, &rpc, remaining, &mut outcome.requests) => {
-            if let Err(error) = result {
-                tracing::warn!(%error, "land-authz: legacy timestamp repair deferred");
+        result = async {
+            repair_timestamps(state, &rpc, remaining, &mut outcome.requests)
+                .await
+                .map_err(|error| ("timestamp", error))?;
+            let remaining = remaining.saturating_sub(outcome.requests - before_repairs);
+            repair_transfer_parties(state, &rpc, remaining, &mut outcome.requests)
+                .await
+                .map_err(|error| ("transfer", error))
+        } => {
+            if let Err((repair, error)) = result {
+                tracing::warn!(%error, repair, "land-authz: legacy {repair} repair deferred");
             }
         }
     }
-    ctx.progress(format!(
-        "folded at block {target} (head {latest}): {} tokens, {} account rights, {} estate lands; published={}",
-        counts.tokens, counts.accounts, counts.estate_lands, outcome.published
-    ));
     Ok(outcome)
 }
 
@@ -1639,6 +2354,19 @@ pub const ESTATE_KINDS: [&str; 2] = [KIND_ADD_LAND, KIND_REMOVE_LAND];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_live_pass_has_a_deadline_but_bootstrap_can_take_longer() {
+        let slow = || async {
+            tokio::time::sleep(crate::LIVE_PASS_TIME_LIMIT + std::time::Duration::from_secs(1))
+                .await;
+            Ok((PassOutcome::default(), false))
+        };
+        let deadline = tokio::time::Instant::now() + crate::LIVE_PASS_TIME_LIMIT;
+        let error = publication_pass(true, deadline, slow()).await.unwrap_err();
+        assert!(error.to_string().contains("publication deadline"));
+        publication_pass(false, deadline, slow()).await.unwrap();
+    }
 
     #[test]
     fn production_rebind_lock_timeout_is_five_seconds() {

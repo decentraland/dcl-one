@@ -1,0 +1,275 @@
+/* Figma's community-card is 280px wide. The cover scales with its grid cell using the 200px
+   resting, 155px revealed and 231px loading heights at the design width. */
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+@layer dcl.components {
+  .container {
+    container-type: inline-size;
+    width: 100%;
+  }
+
+  /* The cover gives the description the same space it gives up, so the grid row stays put. */
+  .card {
+    --cover-height: calc(100cqw * 200 / 280);
+    --reveal: calc(100cqw * 45 / 280);
+    --card-motion: 250ms ease-out;
+    --description-lines: 1;
+    --cta-height: 40px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    width: 100%;
+    overflow: hidden;
+    border-radius: var(--dcl-radius-lg);
+    background: var(--dcl-transparencies-black-40);
+    color: var(--dcl-neutrals-snow);
+  }
+
+  .card[data-private-request] {
+    --reveal: calc(100cqw * 77 / 280);
+    --description-lines: 3;
+  }
+
+  .card:has(.link:focus-visible) {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: 2px;
+  }
+
+  /* The cover gives up --reveal and the description takes exactly that height, with the same timing. */
+  .media {
+    position: relative;
+    flex: none;
+    height: var(--cover-height);
+    overflow: hidden;
+    border-radius: var(--dcl-radius-lg);
+    transition: height var(--card-motion);
+  }
+
+  .cover {
+    position: absolute;
+    inset: 0;
+  }
+
+  .coverBadge {
+    position: absolute;
+    inset-block-start: var(--dcl-space-8);
+    inset-inline-start: var(--dcl-space-8);
+  }
+
+  .body {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    min-width: 0;
+    padding: var(--dcl-space-12) var(--dcl-space-16);
+  }
+
+  .header {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+  }
+
+  .name {
+    composes: text68656164696e672f34 from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  /* The name link covers the card, so the whole card opens the community. */
+  .link {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    vertical-align: top;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font: inherit;
+    color: inherit;
+    text-decoration: none;
+    outline: none;
+  }
+
+  button.link {
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+  }
+
+  .link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+
+  .ownerRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--dcl-space-4);
+    min-width: 0;
+  }
+
+  .owner {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    margin: 0;
+    line-height: 20px;
+    color: var(--dcl-transparencies-white-60);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  /* Figma tints the privacy row white at 70%; the nearest transparency token is 60%. */
+  .meta {
+    composes: text626f64792f7873 from '../../foundations/typography/text-styles.module.css';
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-8);
+    min-height: 22px;
+    min-width: 0;
+    margin: 0;
+    color: var(--dcl-transparencies-white-60);
+  }
+
+  .privacy {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+  }
+
+  .privacy + .members {
+    padding-left: var(--dcl-space-8);
+    border-left: 1px solid var(--dcl-transparencies-white-20);
+  }
+
+  /* Revealed by keyboard focus, and by hover on a device that hovers from 768px. */
+  .description {
+    flex: none;
+    height: 0;
+    overflow: hidden;
+    opacity: 0;
+    transition:
+      height var(--card-motion),
+      opacity var(--card-motion);
+  }
+
+  /* Keep the reveal space for the cover swap and clip the text at a line boundary. */
+  .descriptionText {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    display: -webkit-box;
+    max-block-size: calc(var(--reveal) - var(--dcl-space-12));
+    margin: var(--dcl-space-12) 0 0;
+    line-height: 20px;
+    color: var(--dcl-transparencies-white-60);
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: var(--description-lines);
+    line-clamp: var(--description-lines);
+  }
+
+  @supports (max-block-size: round(down, 40px, 1lh)) {
+    .descriptionText {
+      max-block-size: round(down, calc(var(--reveal) - var(--dcl-space-12)), 1lh);
+    }
+  }
+
+  .actions {
+    display: flex;
+    gap: var(--dcl-space-8);
+    margin-top: var(--dcl-space-12);
+  }
+
+  /* Only the actual controls sit above the name link’s card-wide hit area. */
+  .actions > :not(.cta) {
+    position: relative;
+    z-index: 1;
+  }
+
+  .cta {
+    composes: text627574746f6e2f6d64 from '../../foundations/typography/text-styles.module.css';
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--dcl-space-4);
+    flex: 1;
+    min-width: 0;
+    min-height: var(--cta-height);
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-transparencies-white-10);
+    text-transform: uppercase;
+  }
+
+  /* Pointer hover follows desktop settings. A keyboard can reveal the description at any width. */
+  .card:has(.description):has(:focus-visible) .media {
+    height: calc(var(--cover-height) - var(--reveal));
+  }
+
+  .card:has(:focus-visible) .description {
+    height: var(--reveal);
+    opacity: 1;
+  }
+
+  @media (hover: hover) and (min-width: 768px) {
+    .card:has(.description):hover .media {
+      height: calc(var(--cover-height) - var(--reveal));
+    }
+
+    .card:hover .description {
+      height: var(--reveal);
+      opacity: 1;
+    }
+  }
+
+  /* Under reduced motion every state changes at once, in place. */
+  @media (prefers-reduced-motion: reduce) {
+    .media,
+    .description {
+      transition: none;
+    }
+  }
+
+  .loading {
+    background: var(--dcl-transparencies-black-20);
+  }
+
+  .loading .body {
+    gap: var(--dcl-space-12);
+    padding-bottom: var(--dcl-space-16);
+  }
+
+  .loading .header {
+    gap: var(--dcl-space-8);
+  }
+
+  .skeletonCover {
+    display: block;
+    width: 100%;
+    height: 82.5cqw;
+    border-radius: var(--dcl-radius-lg);
+  }
+
+  .skeletonName {
+    display: block;
+    width: min(200px, 100%);
+    height: 20px;
+    border-radius: var(--dcl-radius-full);
+  }
+
+  .skeletonLine {
+    display: block;
+    width: min(140px, 100%);
+    height: 14px;
+    border-radius: var(--dcl-radius-full);
+  }
+
+  .skeletonCTA {
+    display: block;
+    width: 100%;
+    height: var(--cta-height);
+  }
+}

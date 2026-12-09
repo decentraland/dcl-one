@@ -1,11 +1,13 @@
 import { InputAction } from '../components/generated/pb/decentraland/sdk/components/common/input_action.gen'
 import { InteractionType } from '../components/generated/pb/decentraland/sdk/components/common/input_action.gen'
-import { PBPointerEventsResult } from '../components/generated/pb/decentraland/sdk/components/pointer_events_result.gen'
+import type { PBPointerEventsResult } from '../components/generated/pb/decentraland/sdk/components/pointer_events_result.gen'
 import { PointerEventType } from '../components/generated/pb/decentraland/sdk/components/common/input_action.gen'
 import * as components from '../components'
-import { IEngine } from '../engine/types'
-import { Entity, EntityState } from '../engine/entity'
-import { IInputSystem } from '../engine/input'
+import type { IEngine } from '../engine/types'
+import type { Entity } from '../engine/entity'
+import { EntityState } from '../engine/entity'
+import type { IInputSystem } from '../engine/input'
+import type { NativeInput } from './crdt/types'
 import { __DEV__, checkNotThenable } from '../runtime/invariant'
 
 /**
@@ -70,6 +72,27 @@ export interface PointerEventsSystem {
    * @param entity - Entity where the callback was attached
    */
   removeOnPointerHoverLeave(entity: Entity): void
+
+  /**
+   * @public
+   * Remove the callback for onPointerDrag event
+   * @param entity - Entity where the callback was attached
+   */
+  removeOnPointerDrag(entity: Entity): void
+
+  /**
+   * @public
+   * Remove the callback for onPointerDragLocked event
+   * @param entity - Entity where the callback was attached
+   */
+  removeOnPointerDragLocked(entity: Entity): void
+
+  /**
+   * @public
+   * Remove the callback for onPointerDragEnd event
+   * @param entity - Entity where the callback was attached
+   */
+  removeOnPointerDragEnd(entity: Entity): void
 
   /**
    * @public
@@ -160,6 +183,36 @@ export interface PointerEventsSystem {
 
   /**
    * @public
+   * Execute callback while the user holds the button pressed and moves the pointer, having pressed it on the entity.
+   * Supported only by the Bevy Explorer; other clients ignore it.
+   * @param pointerData - Entity to attach the callback - Opts to trigger Feedback and Button
+   * @param cb - Function to execute on every drag update
+   */
+  onPointerDrag(pointerData: { entity: Entity; opts?: Partial<EventSystemOptions> }, cb: EventSystemCallback): void
+
+  /**
+   * @public
+   * Same as onPointerDrag, but the cursor is locked in place for the duration of the drag.
+   * Supported only by the Bevy Explorer; other clients ignore it.
+   * @param pointerData - Entity to attach the callback - Opts to trigger Feedback and Button
+   * @param cb - Function to execute on every drag update
+   */
+  onPointerDragLocked(
+    pointerData: { entity: Entity; opts?: Partial<EventSystemOptions> },
+    cb: EventSystemCallback
+  ): void
+
+  /**
+   * @public
+   * Execute callback when the user releases the button after a drag that started on the entity.
+   * Supported only by the Bevy Explorer; other clients ignore it.
+   * @param pointerData - Entity to attach the callback - Opts to trigger Feedback and Button
+   * @param cb - Function to execute when the drag ends
+   */
+  onPointerDragEnd(pointerData: { entity: Entity; opts?: Partial<EventSystemOptions> }, cb: EventSystemCallback): void
+
+  /**
+   * @public
    * Execute callback when the user presses the proximity button on the entity
    * @param pointerData - Entity to attach the callback - Opts to trigger Feedback and Button
    * @param cb - Function to execute when click fires
@@ -205,7 +258,10 @@ export function createPointerEventsSystem(engine: IEngine, inputSystem: IInputSy
     HoverEnter,
     HoverLeave,
     ProximityEnter,
-    ProximityLeave
+    ProximityLeave,
+    Drag,
+    DragLocked,
+    DragEnd
   }
   type EventMapType = Map<string, { cb: EventSystemCallback; opts: EventSystemOptions; eventType: EventType }>
 
@@ -301,6 +357,12 @@ export function createPointerEventsSystem(engine: IEngine, inputSystem: IInputSy
       return PointerEventType.PET_PROXIMITY_ENTER
     } else if (eventType === EventType.ProximityLeave) {
       return PointerEventType.PET_PROXIMITY_LEAVE
+    } else if (eventType === EventType.Drag) {
+      return PointerEventType.PET_DRAG
+    } else if (eventType === EventType.DragLocked) {
+      return PointerEventType.PET_DRAG_LOCKED
+    } else if (eventType === EventType.DragEnd) {
+      return PointerEventType.PET_DRAG_END
     }
     return PointerEventType.PET_DOWN
   }
@@ -321,8 +383,72 @@ export function createPointerEventsSystem(engine: IEngine, inputSystem: IInputSy
     event.delete(key)
   }
 
+  // With a host's native core (`NativeInput`) the system does not go through every registration
+  // every tick. The loop below does two things with one: it forgets it if its entity has been
+  // removed, and it calls its callbacks if the entity has a result in the frame. The core says
+  // which entities have been deleted, and the input system (with the core) which have results,
+  // so the loop is given the registrations it would do something with and no others, in the
+  // order it has them in.
+  const PointerEventsResult = components.PointerEventsResult(engine)
+  let native: NativeInput | undefined
+  // this system's number with the core
+  let asker = 0
+  function nativeInput() {
+    // an input system that is not the SDK's own cannot say which entities have results
+    if (!native && inputSystem.__canHave && (native = PointerEventsResult.__nativeCore?.()?.input)) {
+      asker = native.asks(1)
+    }
+    return native
+  }
+  // Entities on their way out: deleted, or found with registrations while not in use, and not
+  // yet removed. One deleted in a tick is removed by the end of it.
+  const leaving = new Set<Entity>()
+  // every registration is to be looked at, and how many entities had any when they last all were
+  let lookAtAll = true
+  let registered = 0
+  const none: [Entity, EventMapType][] = []
+
+  function registrationsToLookAt(input: NativeInput): Iterable<[Entity, EventMapType]> {
+    const deleted = input.deletions(asker)
+    if (deleted === true) {
+      lookAtAll = true
+    } else if (deleted) {
+      for (const entity of deleted) leaving.add(entity as Entity)
+    }
+    for (const entity of leaving) {
+      const state = engine.getEntityState(entity)
+      if (state === EntityState.Removed) {
+        leaving.delete(entity)
+        if (eventsMap.has(entity)) lookAtAll = true
+      } else if (state !== EntityState.Unknown) {
+        leaving.delete(entity)
+      }
+    }
+    // an entity registered for the first time may be one that was removed long ago
+    if (eventsMap.size !== registered) lookAtAll = true
+    if (!lookAtAll && !inputSystem.__canHave!()) return none
+    return registrationsWith(input)
+  }
+
+  function* registrationsWith(input: NativeInput): Iterable<[Entity, EventMapType]> {
+    const size = eventsMap.size
+    const everyOne = lookAtAll
+    let all = lookAtAll
+    for (const registration of eventsMap) {
+      // a callback may register, and may remove an entity: from then on every one is looked at
+      all ||= eventsMap.size !== size || input.deleting(asker)
+      // one whose entity is neither in use nor removed yet is looked at again once it is
+      if (everyOne && engine.getEntityState(registration[0]) === EntityState.Unknown) leaving.add(registration[0])
+      if (all || inputSystem.__canHave!(registration[0])) yield registration
+    }
+    // not reached if a callback throws: what was to be looked at still is, the next time
+    lookAtAll = false
+    registered = eventsMap.size
+  }
+
   engine.addSystem(function PointerEventSystem() {
-    for (const [entity, event] of eventsMap) {
+    const input = native ?? nativeInput()
+    for (const [entity, event] of input ? registrationsToLookAt(input) : eventsMap) {
       if (engine.getEntityState(entity) === EntityState.Removed) {
         eventsMap.delete(entity)
         continue
@@ -341,7 +467,10 @@ export function createPointerEventsSystem(engine: IEngine, inputSystem: IInputSy
           eventType === EventType.HoverEnter ||
           eventType === EventType.HoverLeave ||
           eventType === EventType.ProximityEnter ||
-          eventType === EventType.ProximityLeave
+          eventType === EventType.ProximityLeave ||
+          eventType === EventType.Drag ||
+          eventType === EventType.DragLocked ||
+          eventType === EventType.DragEnd
         ) {
           const command = inputSystem.getInputCommand(opts.button, getPointerEvent(eventType), entity)
           if (command) {
@@ -392,6 +521,33 @@ export function createPointerEventsSystem(engine: IEngine, inputSystem: IInputSy
     removeEvent(entity, EventType.HoverLeave)
     setEvent(entity, EventType.HoverLeave, cb, options)
     setPointerEvent(entity, PointerEventType.PET_HOVER_LEAVE, options)
+  }
+
+  const onPointerDrag: PointerEventsSystem['onPointerDrag'] = (...args) => {
+    const [data, cb] = args
+    const { entity, opts } = data
+    const options = getDefaultOpts(opts)
+    removeEvent(entity, EventType.Drag)
+    setEvent(entity, EventType.Drag, cb, options)
+    setPointerEvent(entity, PointerEventType.PET_DRAG, options)
+  }
+
+  const onPointerDragLocked: PointerEventsSystem['onPointerDragLocked'] = (...args) => {
+    const [data, cb] = args
+    const { entity, opts } = data
+    const options = getDefaultOpts(opts)
+    removeEvent(entity, EventType.DragLocked)
+    setEvent(entity, EventType.DragLocked, cb, options)
+    setPointerEvent(entity, PointerEventType.PET_DRAG_LOCKED, options)
+  }
+
+  const onPointerDragEnd: PointerEventsSystem['onPointerDragEnd'] = (...args) => {
+    const [data, cb] = args
+    const { entity, opts } = data
+    const options = getDefaultOpts(opts)
+    removeEvent(entity, EventType.DragEnd)
+    setEvent(entity, EventType.DragEnd, cb, options)
+    setPointerEvent(entity, PointerEventType.PET_DRAG_END, options)
   }
 
   const onProximityDown: PointerEventsSystem['onProximityDown'] = (...args) => {
@@ -451,6 +607,18 @@ export function createPointerEventsSystem(engine: IEngine, inputSystem: IInputSy
       removeEvent(entity, EventType.HoverLeave)
     },
 
+    removeOnPointerDrag(entity: Entity) {
+      removeEvent(entity, EventType.Drag)
+    },
+
+    removeOnPointerDragLocked(entity: Entity) {
+      removeEvent(entity, EventType.DragLocked)
+    },
+
+    removeOnPointerDragEnd(entity: Entity) {
+      removeEvent(entity, EventType.DragEnd)
+    },
+
     removeOnProximityDown(entity: Entity) {
       removeEvent(entity, EventType.Down, InteractionType.PROXIMITY)
     },
@@ -482,6 +650,9 @@ export function createPointerEventsSystem(engine: IEngine, inputSystem: IInputSy
     onPointerUp,
     onPointerHoverEnter,
     onPointerHoverLeave,
+    onPointerDrag,
+    onPointerDragLocked,
+    onPointerDragEnd,
     onProximityDown,
     onProximityUp,
     onProximityEnter,

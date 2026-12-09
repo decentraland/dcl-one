@@ -1,8 +1,12 @@
 use bevy::prelude::*;
 
-use common::structs::{
-    AvatarDynamicState, HeadSync, LocomotionSpeeds, MoveKind, PointAtSync, PrimaryUser,
-    SceneDrivenAnim,
+use common::{
+    dynamics::landed,
+    movement_clip::ClipMotion,
+    structs::{
+        AvatarDynamicState, HeadSync, LocomotionSpeeds, MoveKind, PointAtSync, PrimaryUser,
+        SceneDrivenAnim,
+    },
 };
 use dcl_component::{
     proto_components::kernel::comms::rfc4,
@@ -13,8 +17,7 @@ use wallet::Wallet;
 use crate::{
     anim_announce::{Announcement, ClipAnnouncer},
     broadcast, broadcast_to,
-    global_crdt::GlobalCrdtState,
-    movement_compressed::{Movement, Temporal},
+    movement_animation::{wire_animation, JumpCount},
     pulse::movement_pacing::{Change, MovementPacer},
     BroadcastTarget,
 };
@@ -56,6 +59,7 @@ struct LastAnim {
     // Monotonic counter stamped onto each outbound SDA so the (unreliable) receiver can
     // order datagrams and drop reordered/duplicate ones. Carries no timing.
     sequence: u32,
+    jump_count: JumpCount,
 }
 
 fn broadcast_position(
@@ -78,7 +82,6 @@ fn broadcast_position(
     mut last_index: Local<u32>,
     mut last_anim: Local<LastAnim>,
     time: Res<Time>,
-    contexts: Query<&GlobalCrdtState>,
     wallet: Res<Wallet>,
 ) {
     // An authoritative server has no avatar to announce — hammurabi's reportPosition is
@@ -86,10 +89,6 @@ fn broadcast_position(
     if common::structs::server_mode() {
         return;
     }
-    // client-only system (see above): the single shared context holds the realm bounds
-    let Ok(global_crdt) = contexts.single() else {
-        return;
-    };
     let Ok((player, dynamics, scene_anim, head_sync, point_at, speeds)) = player.single() else {
         return;
     };
@@ -101,7 +100,7 @@ fn broadcast_position(
     // broadcast cadence skipped the frame it was published on.
     if let Some(seek) = scene_anim
         .and_then(|s| s.active.as_ref())
-        .and_then(|a| a.seek)
+        .and_then(|a| a.usable_seek())
     {
         last_anim.pending_seek = Some(seek);
     }
@@ -119,6 +118,18 @@ fn broadcast_position(
             .extend(current_sounds.iter().cloned());
         last_anim.last_seen_sounds = current_sounds.to_vec();
     }
+
+    // the jump count updates every frame, before the send pacing, so that a jump clip shorter than
+    // the broadcast interval still counts
+    let grounded = landed(dynamics.ground_height);
+    let motion = match scene_anim.and_then(|s| s.active.as_ref()) {
+        Some(anim) if anim.movement_scene => ClipMotion::of_clip(&anim.src),
+        Some(anim) => ClipMotion::of_other_scene_clip(&anim.src),
+        None => ClipMotion::of_move_kind(dynamics.move_kind),
+    };
+    let jump_count = last_anim
+        .jump_count
+        .update(grounded, motion, dynamics.jump_time > 0.0);
 
     let (_, rotation, translation) = player.to_scale_rotation_translation();
     // An anim change (e.g. jump → idle on landing) must go out promptly: when the
@@ -162,25 +173,6 @@ fn broadcast_position(
 
     let dcl_position = DclTranslation::from_bevy_translation(translation);
 
-    let movement = Movement::new(
-        translation,
-        dynamics.velocity,
-        global_crdt.realm_bounds.0,
-        global_crdt.realm_bounds.1,
-    );
-    let grounded = dynamics.ground_height < 0.2;
-    let falling = crate::gait::is_falling(grounded, dynamics.velocity.y);
-    let temporal = Temporal::from_parts(
-        time,
-        falling,
-        rotation.to_euler(bevy::math::EulerRot::YXZ).0,
-        movement.velocity_tier(),
-        dynamics.move_kind,
-        grounded,
-    );
-
-    let movement_compressed = crate::movement_compressed::MovementCompressed { temporal, movement };
-
     // Scene-driven animation carrier. The hash pair is sent on transition (new clip, or
     // an empty `scene_hash` to clear a prior active anim), repeated on the next sends so one
     // lost datagram doesn't leave a stale clip, and re-sent every ANIM_URN_KEEPALIVE seconds
@@ -202,8 +194,9 @@ fn broadcast_position(
             Announcement::Nothing => (None, None),
         };
 
-    let speed = active_anim.map(|a| a.speed);
-    let transition_seconds = active_anim.map(|a| a.transition_seconds);
+    // as this client plays them, so another player's client can play them too
+    let speed = active_anim.map(|a| a.usable_speed());
+    let transition_seconds = active_anim.map(|a| a.usable_transition_seconds());
     let r#loop = active_anim.map(|a| a.r#loop);
     let idle = active_anim.map(|a| a.idle);
     // Render-only lean, carried so remotes can bank a tilted avatar. Rides along with an
@@ -256,29 +249,13 @@ fn broadcast_position(
         None
     };
 
-    // For cross-client compatibility with the Unity / web clients, infer a jump_count /
-    // glide_state from the active scene-driven animation's src. The movement-scene uses
-    // glb filenames containing "double" (DoubleJump_Base2.glb) or "glide" (glide.glb);
-    // lowercase substring match keeps this resilient to small naming variations. A glide
-    // is only reachable after the air-jump slot has been consumed, so jump_count is also
-    // 2 during a glide — matching what Unity's state machine expects.
-    let anim_src_lower = active_anim.map(|a| a.src.to_lowercase());
-    let is_double_jump = anim_src_lower
-        .as_deref()
-        .is_some_and(|s| s.contains("double"));
-    let is_glide = anim_src_lower
-        .as_deref()
-        .is_some_and(|s| s.contains("glide"));
-    let jump_count = jump_count(
-        is_double_jump || is_glide,
-        dynamics.ground_height < 0.2,
-        dynamics.jump_time,
+    let animation = wire_animation(
+        dynamics.velocity,
+        &speeds.copied().unwrap_or_default(),
+        grounded,
+        motion,
+        jump_count,
     );
-    let glide_state = if is_glide {
-        rfc4::movement::GlideState::Gliding as i32
-    } else {
-        rfc4::movement::GlideState::PropClosed as i32
-    };
 
     let movement_uncompressed = dcl_component::proto_components::kernel::comms::rfc4::Movement {
         timestamp: time as f32,
@@ -286,33 +263,20 @@ fn broadcast_position(
         position_y: dcl_position.0[1],
         position_z: dcl_position.0[2],
         // Yaw in [0, 360). Pulse quantizes rotation_y over [0, 360] on the delta tier, so a negative
-        // angle clamps to 0 there and freezes remote rotation. Taken raw from the yaw (not the
-        // compressed round-trip) to avoid the extra 6-bit (~5.6°) coarsening; the receiver maps it
-        // back with `from_rotation_y(-rotation_y)`.
+        // angle clamps to 0 there and freezes remote rotation. The receiver maps it back with
+        // `from_rotation_y(-rotation_y)`.
         rotation_y: (-rotation.to_euler(bevy::math::EulerRot::YXZ).0.to_degrees())
             .rem_euclid(360.0),
-        // Raw velocity — the uncompressed packet carries no quantization, and Pulse re-quantizes
-        // server-side anyway, so the old compressed round-trip only threw away precision (3–5 bits).
+        // Raw velocity, which Pulse quantizes server-side.
         // z is negated to match the receiver's `-velocity_z` DCL-space flip.
         velocity_x: dynamics.velocity.x,
         velocity_y: dynamics.velocity.y,
         velocity_z: -dynamics.velocity.z,
-        movement_blend_value: crate::gait::movement_blend(
-            Vec2::new(dynamics.velocity.x, dynamics.velocity.z).length(),
-            &speeds.copied().unwrap_or_default(),
-        ),
         slide_blend_value: 0.0,
-        is_grounded: movement_compressed.temporal.grounded(),
-        is_jumping: movement_compressed.temporal.jump(),
-        is_long_jump: movement_compressed.temporal.long_jump(),
-        is_long_fall: movement_compressed.temporal.long_falling(),
-        is_falling: movement_compressed.temporal.falling(),
-        is_stunned: movement_compressed.temporal.stunned(),
+        is_long_jump: false,
         is_emoting: dynamics.move_kind == MoveKind::Emote,
         // Interpolation hint other clients read; this sender never teleports through it.
         is_instant: false,
-        jump_count,
-        glide_state,
         head_ik_yaw_enabled: head_sync.yaw_enabled,
         head_ik_pitch_enabled: head_sync.pitch_enabled,
         head_yaw: head_sync.yaw_deg,
@@ -326,18 +290,9 @@ fn broadcast_position(
         // Receive-side only (the Pulse decoder stamps it); never set on the send path, so it stays
         // out of the serialized packet.
         position_precision: None,
+        ..animation
     };
 
-    // let movement_packet = rfc4::MovementCompressed {
-    //     temporal_data: i32::from_le_bytes(movement_compressed.temporal.into_bytes()),
-    //     movement_data: i64::from_le_bytes(movement_compressed.movement.into_bytes()),
-    // };
-
-    // debug!("sending compressed: {movement_packet:?}");
-    // let packet = rfc4::Packet {
-    //     message: Some(rfc4::packet::Message::MovementCompressed(movement_packet)),
-    //     protocol_version: 100,
-    // };
     debug!("sending movement: {movement_uncompressed:?}");
 
     // Movement rides each rfc4 packet to exactly its consumer: `Movement` to Pulse alone (its routing
@@ -396,47 +351,101 @@ fn broadcast_position(
     pacer.record_send(time);
 }
 
-/// The `jump_count` a movement packet carries: 2 for a double jump or glide, 1 while airborne
-/// after a jump, 0 otherwise. `jump_time` is the local player's take-off time, cleared (`<= 0.0`)
-/// on landing.
-fn jump_count(double_jump_or_glide: bool, grounded: bool, jump_time: f64) -> i32 {
-    if double_jump_or_glide {
-        2
-    } else if !grounded && jump_time > 0.0 {
-        1
-    } else {
-        0
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use bevy::time::TimePlugin;
+    use common::structs::SceneDrivenAnimationRequest;
+    use prost::Message as _;
+    use tokio::sync::mpsc;
+
     use super::*;
+    use crate::TransportType;
 
-    /// `jump_time` of a player who has not jumped since landing, or never has.
-    const NO_JUMP: f64 = -1.0;
+    /// The scene animation the player's client sends other players when its scene asks for
+    /// `request`.
+    fn sent_animation(request: SceneDrivenAnimationRequest) -> rfc4::SceneDrivenAnimation {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin)
+            .init_resource::<Wallet>()
+            .add_plugins(BroadcastPositionPlugin);
+        let context = app.world_mut().spawn_empty().id();
+        let (sender, mut sent) = mpsc::channel(16);
+        app.world_mut().spawn(Transport {
+            transport_type: TransportType::Livekit,
+            sender,
+            control: None,
+            context,
+        });
+        app.world_mut().spawn((
+            PrimaryUser::default(),
+            GlobalTransform::default(),
+            AvatarDynamicState::default(),
+            SceneDrivenAnim {
+                active: Some(SceneDrivenAnimationRequest {
+                    scene_hash: "bafyscene".to_owned(),
+                    content_hash: "bafywalk".to_owned(),
+                    r#loop: true,
+                    ..request
+                }),
+            },
+        ));
+        app.update();
 
-    #[test]
-    fn a_first_jump_counts_one_while_airborne() {
-        assert_eq!(jump_count(false, false, 12.5), 1);
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter_map(|message| message.message.to_rfc4())
+            .filter_map(|bytes| rfc4::Packet::decode(bytes.as_slice()).ok())
+            .find_map(|packet| match packet.message {
+                Some(rfc4::packet::Message::SceneDrivenAnimation(anim)) => Some(anim),
+                _ => None,
+            })
+            .expect("the scene animation goes out")
     }
 
+    /// a transition time no `Duration` holds goes out as one that does, so another player's
+    /// client can play it: the default for NaN, an infinite one or one too long to hold, a cut
+    /// for a negative one; a long one goes out as it is
     #[test]
-    fn the_count_resets_on_landing() {
-        assert_eq!(jump_count(false, true, 12.5), 0);
-        assert_eq!(jump_count(false, true, NO_JUMP), 0);
+    fn a_scene_animations_unusable_transition_time_goes_out_usable() {
+        for (asked, expected) in [
+            (f32::NAN, 0.2),
+            (-1.0, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::INFINITY, 0.2),
+            (f32::MAX, 0.2),
+            (30.0, 30.0),
+            (0.4, 0.4),
+        ] {
+            let sent = sent_animation(SceneDrivenAnimationRequest {
+                speed: 1.0,
+                transition_seconds: asked,
+                ..Default::default()
+            });
+            assert_eq!(sent.transition_seconds, Some(expected), "{asked}");
+        }
     }
 
+    /// a NaN or infinite speed goes out as 1, and a NaN or negative seek as the top, as this client
+    /// plays them
     #[test]
-    fn falling_without_a_jump_counts_zero() {
-        // walking off a ledge, or the default state of a player who never jumped
-        assert_eq!(jump_count(false, false, NO_JUMP), 0);
-        assert_eq!(jump_count(false, false, 0.0), 0);
-    }
-
-    #[test]
-    fn a_double_jump_or_glide_counts_two() {
-        assert_eq!(jump_count(true, false, 12.5), 2);
-        assert_eq!(jump_count(true, false, NO_JUMP), 2);
+    fn a_scene_animations_unusable_speed_and_seek_go_out_usable() {
+        for (speed, seek, expected) in [
+            (f32::NAN, None, (Some(1.0), None)),
+            (f32::INFINITY, None, (Some(1.0), None)),
+            (0.5, Some(f32::NAN), (Some(0.5), Some(0.0))),
+            (0.5, Some(-1.0), (Some(0.5), Some(0.0))),
+            (0.5, Some(0.25), (Some(0.5), Some(0.25))),
+        ] {
+            let sent = sent_animation(SceneDrivenAnimationRequest {
+                speed,
+                transition_seconds: 0.2,
+                seek,
+                ..Default::default()
+            });
+            assert_eq!(
+                (sent.speed, sent.playback_time),
+                expected,
+                "speed {speed}, seek {seek:?}"
+            );
+        }
     }
 }

@@ -5,6 +5,8 @@
 //! except under CI (`CI=true`), where it fails. `CAST_BOT_BIN` names the bot
 //! to drive when it is not this build's (CI runs the Nix-built test binary).
 
+#![allow(clippy::unwrap_used, reason = "test support")]
+
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -224,6 +226,7 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
         .await;
     let ready = bot.answer().await;
     assert_eq!(ready["type"], "ready", "{ready}");
+    assert!(ready["roomSid"].as_str().is_some_and(|sid| !sid.is_empty()));
     assert_eq!(ready["participantCount"], 1);
 
     assert_eq!(
@@ -231,6 +234,11 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
             .await["type"],
         "ack"
     );
+    let duplicate = bot
+        .command(json!({"type": "publishVideo", "width": 64, "height": 48}))
+        .await;
+    assert_eq!(duplicate["code"], "command-failed");
+    assert_eq!(duplicate["message"], "presentation video already published");
     let rgba = BASE64.encode(vec![200u8; 64 * 48 * 4]);
     assert_eq!(
         bot.command(json!({"type": "frame", "width": 64, "height": 48, "rgba": rgba}))
@@ -342,6 +350,21 @@ async fn the_bot_publishes_slides_and_carries_data_both_ways() {
     let count = loop {
         let line = bot.next().await;
         assert_ne!(line["type"], "dataReceived", "{line}");
+        if line["type"] == "participantCount" {
+            break line["count"].clone();
+        }
+    };
+    assert_eq!(count, 0);
+
+    // A second bot is no audience: neither bot counts the other.
+    let mut other = Bot::start();
+    let second = token("presentation-bot:scene-room:access:2", true);
+    other
+        .send(json!({"type": "init", "url": url, "token": second}))
+        .await;
+    assert_eq!(other.answer().await["participantCount"], 0);
+    let count = loop {
+        let line = bot.next().await;
         if line["type"] == "participantCount" {
             break line["count"].clone();
         }

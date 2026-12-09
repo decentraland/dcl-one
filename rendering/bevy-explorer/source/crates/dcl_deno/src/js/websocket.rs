@@ -1,281 +1,465 @@
-use std::{cell::RefCell, collections::HashSet, net::SocketAddr, rc::Rc, time::Duration};
-
-use common::{
-    rpc::{RpcCall, RpcResultSender},
-    util::UrlLoopbackExt,
+use crate::js::errors::{bail, OpError};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
 };
-use deno_core::{anyhow, error::AnyError, op2, ByteString, JsBuffer, OpDecl, OpState, ResourceId};
-use deno_websocket::{CreateResponse, WebSocketPermissions};
 
+use common::rpc::{RpcCall, RpcResultSender};
 use dcl_types::{RpcCalls, SceneResourceCounters};
+use deno_core::{
+    anyhow::anyhow,
+    error::AnyError,
+    futures::{future::LocalBoxFuture, FutureExt},
+    op2, AsyncRefCell, CancelFuture, CancelHandle, OpDecl, OpState, RcRef, Resource, ResourceId,
+    ToJsBuffer,
+};
+use tokio::{
+    sync::{mpsc, Notify},
+    task::JoinHandle,
+};
+use tokio_tungstenite::tungstenite::Message;
 
-const MAX_OPEN_SOCKETS: usize = 32;
-const MAX_WS_BUFFERED_BYTES: usize = 8 * 1024 * 1024;
-const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
-// Inbound message size (per frame and per fragmented total) is capped at 1 MiB by the
-// fastwebsockets fork default (see the workspace [patch.crates-io] entry); an oversized
-// message errors and closes the socket without the payload ever being buffered.
+// what carries a scene's sockets, whichever engine runs it
+use dcl_js::socket_transport as transport;
 
-// list of op declarations
-pub fn override_ops() -> Vec<OpDecl> {
+pub(super) use self::transport::WsNet;
+#[cfg(test)]
+pub(super) use self::transport::WsResolver;
+use self::transport::{
+    close_frame, connect, parse_target, pump, queue, Backlog, ConnectError, Connected, Inbound,
+    Outbound, SlotGuard, CLOSE_ABNORMAL, INBOUND_QUEUE,
+};
+
+const KIND_TEXT: u16 = 0;
+const KIND_BINARY: u16 = 1;
+const KIND_CLOSE: u16 = 2;
+const KIND_ERROR: u16 = 3;
+
+pub(crate) fn ops() -> Vec<OpDecl> {
     vec![
-        op_ws_create::<WebSocketPerms>(),
+        op_ws_create(),
+        op_ws_connect(),
+        op_ws_send_text(),
         op_ws_send_binary(),
         op_ws_send_binary_ab(),
-        op_ws_send_text(),
-        op_ws_send_binary_async(),
-        op_ws_send_text_async(),
         op_ws_close(),
         op_ws_next_event(),
+        op_ws_get_buffer(),
+        op_ws_get_buffer_as_string(),
+        op_ws_get_close_code(),
+        op_ws_get_error(),
+        op_ws_get_buffered_amount(),
     ]
 }
 
-// per-scene: each scene runs in its own isolate with its own OpState
-#[derive(Default)]
-struct SceneWsState {
-    open: HashSet<ResourceId>,
-    // Reserved slots for handshakes still in flight, so a burst of `new WebSocket()` can't
-    // race past the cap before any rid exists.
-    connecting: usize,
+/// Sockets a scene holds: connecting, open, and closing until the stream is dropped.
+#[derive(Clone, Default)]
+struct WsSlots(Arc<AtomicUsize>);
+
+fn take_slot(state: &mut OpState) -> Result<Arc<SlotGuard>, AnyError> {
+    if !state.has::<WsSlots>() {
+        state.put(WsSlots::default());
+    }
+    transport::take_slot(&state.borrow::<WsSlots>().0)
 }
 
 pub(super) fn open_sockets(state: &OpState) -> u64 {
     state
-        .try_borrow::<SceneWsState>()
-        .map_or(0, |v| v.open.len() as u64)
+        .try_borrow::<WsSlots>()
+        .map_or(0, |slots| slots.0.load(Ordering::SeqCst) as u64)
 }
 
-fn scene_ws_state(state: &mut OpState) -> &mut SceneWsState {
-    if state.try_borrow::<SceneWsState>().is_none() {
-        state.put(SceneWsState::default());
-    }
-    state.borrow_mut::<SceneWsState>()
-}
-
-fn release_ws_slot(state: &mut OpState, ws_rid: ResourceId) {
-    if let Some(ws_state) = state.try_borrow_mut::<SceneWsState>() {
-        ws_state.open.remove(&ws_rid);
+fn count(state: &mut OpState, f: impl FnOnce(&mut SceneResourceCounters)) {
+    if let Some(counters) = state.try_borrow_mut::<SceneResourceCounters>() {
+        f(counters);
     }
 }
 
-pub struct WebSocketPerms {
-    pub preview: bool,
+/// A scene socket. Dropping or closing the resource drops the connection and frees its slot.
+struct WsResource {
+    connect: RefCell<Option<LocalBoxFuture<'static, Result<Connected, ConnectError>>>>,
+    connect_cancel: CancelHandle,
+    slot: RefCell<Option<Arc<SlotGuard>>>,
+    outbound: RefCell<Option<mpsc::UnboundedSender<Outbound>>>,
+    inbound: AsyncRefCell<Option<mpsc::Receiver<Inbound>>>,
+    inbound_cancel: CancelHandle,
+    draining: Arc<Notify>,
+    close_requested: Cell<bool>,
+    backlog: Arc<Backlog>,
+    pump: RefCell<Option<JoinHandle<()>>>,
+    text: RefCell<Option<String>>,
+    binary: RefCell<Option<Vec<u8>>>,
+    close_code: Cell<u16>,
+    message: RefCell<String>,
 }
 
-impl WebSocketPermissions for WebSocketPerms {
-    fn check_net_url(
-        &mut self,
-        url: &deno_core::url::Url,
-        _api_name: &str,
-    ) -> Result<(), AnyError> {
-        // scene permissions must be handled asynchronously, so we check them in op_ws_create
-        // (which we replace with our own op)
-        // must use `wss`
-        if self.preview || url.scheme() == "wss" || url.is_loopback() {
-            Ok(())
-        } else {
-            Err(anyhow::anyhow!("URL scheme must be `wss`"))
+impl WsResource {
+    fn shut_down(&self) {
+        self.connect_cancel.cancel();
+        self.inbound_cancel.cancel();
+        self.connect.borrow_mut().take();
+        self.outbound.borrow_mut().take();
+        if let Some(pump) = self.pump.borrow_mut().take() {
+            pump.abort();
+        }
+        if let Some(slot) = self.slot.borrow_mut().take() {
+            slot.release();
         }
     }
+}
 
-    fn check_resolved(&mut self, addrs: &[SocketAddr], _api_name: &str) -> Result<(), AnyError> {
-        // These are the exact addresses the handshake is about to dial, so vetting them here
-        // closes the DNS-rebind window a pre-flight check leaves open. `preview` widens the
-        // allowance to the local network, never link-local / metadata.
-        common::util::validate_public_addrs(addrs, self.preview)
+impl Resource for WsResource {
+    fn name(&self) -> Cow<'_, str> {
+        "webSocket".into()
+    }
+
+    fn close(self: Rc<Self>) {
+        self.shut_down();
     }
 }
 
-#[op2(async)]
-#[serde]
-pub async fn op_ws_create<WP>(
-    state: Rc<RefCell<OpState>>,
-    #[string] api_name: String,
+impl Drop for WsResource {
+    fn drop(&mut self) {
+        if let Some(pump) = self.pump.get_mut().take() {
+            pump.abort();
+        }
+        if let Some(slot) = self.slot.get_mut().take() {
+            slot.release();
+        }
+    }
+}
+
+/// Validates the URL and the scene's allowance, takes a slot and asks the user. The connection
+/// itself is made by [`op_ws_connect`]; closing the returned resource cancels it.
+#[op2(fast)]
+#[smi]
+fn op_ws_create(
+    state: &mut OpState,
     #[string] url: String,
     #[string] protocols: String,
-    #[smi] cancel_handle: Option<ResourceId>,
-    #[serde] headers: Option<Vec<(ByteString, ByteString)>>,
-) -> Result<CreateResponse, AnyError>
-where
-    WP: WebSocketPermissions + 'static,
-{
-    // check permission
-    let (sx, rx) = RpcResultSender::channel();
-    state
-        .borrow_mut()
-        .borrow_mut::<RpcCalls>()
-        .push(RpcCall::RequestGenericPermission {
-            ty: common::structs::PermissionType::Websocket,
-            message: Some(url.clone()),
-            response: sx,
-        })?;
-    let permit = rx.await?;
-    if !permit {
-        anyhow::bail!("User denied fetch request");
+) -> Result<ResourceId, OpError> {
+    let result = create(state, &url, &protocols);
+    if result.is_err() {
+        count(state, |c| c.ws_refused += 1);
     }
-
-    // SSRF guard — every scene, every mode (same rule as fetch). Enforced at the connection
-    // itself: `WebSocketPerms::resolve_checked` (called inside the deno handshake) resolves +
-    // validates and returns only public addresses, and those exact addresses are what get
-    // dialled — so it cannot be beaten by a rebinding nameserver the way a pre-flight can.
-    // `preview` widens the allowance to the local network there (never link-local / metadata).
-
-    // set default headers
-    let mut headers = headers.unwrap_or_default();
-    if !headers
-        .iter()
-        .any(|(key, _)| key == &ByteString::from("user-agent"))
-    {
-        headers.push(("user-agent".into(), "DCLExplorer/0.1".into()));
-    }
-    if !headers
-        .iter()
-        .any(|(key, _)| key == &ByteString::from("accept"))
-    {
-        headers.push(("accept".into(), "*/*".into()));
-    }
-
-    // Reserve a per-scene slot (reject, never queue, at the cap) so an unbounded
-    // `new WebSocket()` loop cannot outrun the process FD ulimit.
-    {
-        let mut op_state = state.borrow_mut();
-        let ws_state = scene_ws_state(&mut op_state);
-        if ws_state.open.len() + ws_state.connecting >= MAX_OPEN_SOCKETS {
-            anyhow::bail!("WebSocket refused: scene already holds {MAX_OPEN_SOCKETS} open sockets");
-        }
-        ws_state.connecting += 1;
-    }
-
-    // Bound the handshake so a black-hole host cannot pin the connect (and its slot).
-    let result = tokio::time::timeout(
-        WS_HANDSHAKE_TIMEOUT,
-        deno_websocket::op_ws_create__raw_fn::<WP>(
-            state.clone(),
-            api_name,
-            url,
-            protocols,
-            cancel_handle,
-            Some(headers),
-        ),
-    )
-    .await;
-
-    {
-        let mut op_state = state.borrow_mut();
-        let ws_state = scene_ws_state(&mut op_state);
-        ws_state.connecting = ws_state.connecting.saturating_sub(1);
-    }
-
-    let response = match result {
-        Ok(result) => result?,
-        Err(_) => anyhow::bail!("WebSocket handshake timed out"),
-    };
-
-    state
-        .borrow_mut()
-        .borrow_mut::<SceneResourceCounters>()
-        .ws_opened += 1;
-
-    let ws_rid = serde_json::to_value(&response)
-        .ok()
-        .and_then(|v| v.get("rid").and_then(|r| r.as_u64()))
-        .map(|rid| rid as ResourceId);
-
-    // Track the live socket so its slot is held until close/terminal-event/teardown.
-    if let Some(ws_rid) = ws_rid {
-        let mut op_state = state.borrow_mut();
-        scene_ws_state(&mut op_state).open.insert(ws_rid);
-    }
-
-    Ok(response)
+    Ok(result?)
 }
 
-// Refuse a send that would push still-pending outbound bytes past the buffered cap, so a scene
-// writing faster than the peer drains cannot grow the sidecar heap without bound.
-fn guard_ws_buffer(state: &mut OpState, rid: ResourceId, len: usize) -> Result<(), AnyError> {
-    let buffered = deno_websocket::op_ws_get_buffered_amount__raw_fn(state, rid) as usize;
-    if buffered.saturating_add(len) > MAX_WS_BUFFERED_BYTES {
-        anyhow::bail!(
-            "WebSocket send refused: outbound buffer exceeds {MAX_WS_BUFFERED_BYTES} bytes"
-        );
+fn create(state: &mut OpState, url: &str, protocols: &str) -> Result<ResourceId, AnyError> {
+    let allow_private = super::fetch::allow_private_network(state);
+    let target = parse_target(url, protocols, allow_private)?;
+    let net = state.try_borrow::<WsNet>().cloned().unwrap_or_default();
+    let slot = take_slot(state)?;
+
+    let (sx, rx) = RpcResultSender::channel();
+    state
+        .try_borrow_mut::<RpcCalls>()
+        .ok_or_else(|| anyhow!("WebSocket is unavailable before the scene starts"))?
+        .push(RpcCall::RequestGenericPermission {
+            ty: common::structs::PermissionType::Websocket,
+            message: Some(target.origin.clone()),
+            response: sx,
+        })?;
+
+    let connect = async move {
+        match rx.await {
+            Ok(true) => {}
+            Ok(false) => return Err(ConnectError::Refused(anyhow!("User denied the WebSocket"))),
+            Err(_) => {
+                return Err(ConnectError::Failed(anyhow!(
+                    "the WebSocket permission request was dropped"
+                )))
+            }
+        }
+        connect(target, &net, allow_private).await
+    };
+
+    let resource = WsResource {
+        connect: RefCell::new(Some(connect.boxed_local())),
+        connect_cancel: CancelHandle::new(),
+        slot: RefCell::new(Some(slot)),
+        outbound: RefCell::new(None),
+        inbound: AsyncRefCell::new(None),
+        inbound_cancel: CancelHandle::new(),
+        draining: Arc::new(Notify::new()),
+        close_requested: Cell::new(false),
+        backlog: Arc::default(),
+        pump: RefCell::new(None),
+        text: RefCell::new(None),
+        binary: RefCell::new(None),
+        close_code: Cell::new(CLOSE_ABNORMAL),
+        message: RefCell::new(String::new()),
+    };
+    Ok(state.resource_table.add(resource))
+}
+
+fn get_resource(state: &OpState, rid: ResourceId) -> Result<Rc<WsResource>, AnyError> {
+    Ok(state.resource_table.get::<WsResource>(rid)?)
+}
+
+/// Completes the connection [`op_ws_create`] started and returns the agreed protocol.
+#[op2]
+#[string]
+async fn op_ws_connect(
+    state: Rc<RefCell<OpState>>,
+    #[smi] rid: ResourceId,
+) -> Result<String, OpError> {
+    let resource = get_resource(&state.borrow(), rid)?;
+    let connect = resource
+        .connect
+        .borrow_mut()
+        .take()
+        .ok_or_else(|| anyhow!("WebSocket is not connecting"))?;
+    let result = std::panic::AssertUnwindSafe(connect)
+        .catch_unwind()
+        .or_cancel(RcRef::map(&resource, |r| &r.connect_cancel))
+        .await;
+    let connected = match result {
+        Ok(Ok(Ok(connected))) => connected,
+        Ok(Ok(Err(ConnectError::Refused(e)))) => {
+            resource.shut_down();
+            count(&mut state.borrow_mut(), |c| c.ws_refused += 1);
+            return Err(e.into());
+        }
+        Ok(Ok(Err(ConnectError::Failed(e)))) => {
+            resource.shut_down();
+            count(&mut state.borrow_mut(), |c| c.ws_failed += 1);
+            return Err(e.into());
+        }
+        Ok(Err(_)) => {
+            resource.shut_down();
+            count(&mut state.borrow_mut(), |c| c.ws_failed += 1);
+            bail!("WebSocket handshake failed");
+        }
+        Err(_) => {
+            resource.shut_down();
+            bail!("WebSocket was closed before the connection was established");
+        }
+    };
+
+    let Some(slot) = resource.slot.borrow().clone() else {
+        bail!("WebSocket was closed before the connection was established");
+    };
+    let handle = tokio::runtime::Handle::try_current()?;
+    let (outbound_sx, outbound_rx) = mpsc::unbounded_channel();
+    let (inbound_sx, inbound_rx) = mpsc::channel(INBOUND_QUEUE);
+    let net = state
+        .borrow()
+        .try_borrow::<WsNet>()
+        .cloned()
+        .unwrap_or_default();
+    let pump = handle.spawn(pump(
+        connected.socket,
+        outbound_rx,
+        inbound_sx,
+        resource.backlog.clone(),
+        resource.draining.clone(),
+        (net.close_timeout, net.close_drain_timeout),
+        slot,
+    ));
+    *resource.pump.borrow_mut() = Some(pump);
+    *resource.outbound.borrow_mut() = Some(outbound_sx);
+    *RcRef::map(&resource, |r| &r.inbound).borrow_mut().await = Some(inbound_rx);
+    count(&mut state.borrow_mut(), |c| c.ws_opened += 1);
+    Ok(connected.protocol)
+}
+
+/// Queues a message of `len` payload bytes; `message` is built only once the send is accepted.
+fn send(
+    state: &mut OpState,
+    rid: ResourceId,
+    len: usize,
+    message: impl FnOnce() -> Message,
+) -> Result<(), AnyError> {
+    let resource = get_resource(state, rid)?;
+    if resource.close_requested.get() {
+        bail!("WebSocket is closing");
     }
+    let outbound = resource.outbound.borrow();
+    let outbound = outbound
+        .as_ref()
+        .ok_or_else(|| anyhow!("WebSocket is not open"))?;
+    queue(outbound, &resource.backlog, len, message)?;
+    count(state, |c| {
+        c.ws_msgs_out += 1;
+        c.ws_bytes_out += len as u64;
+    });
     Ok(())
+}
+
+#[op2(fast)]
+fn op_ws_send_text(
+    state: &mut OpState,
+    #[smi] rid: ResourceId,
+    #[string] data: String,
+) -> Result<(), OpError> {
+    Ok(send(state, rid, data.len(), || Message::text(data))?)
 }
 
 #[op2]
-pub fn op_ws_send_binary(
+fn op_ws_send_binary(
     state: &mut OpState,
     #[smi] rid: ResourceId,
     #[anybuffer] data: &[u8],
-) -> Result<(), AnyError> {
-    guard_ws_buffer(state, rid, data.len())?;
-    deno_websocket::op_ws_send_binary__raw_fn(state, rid, data);
-    Ok(())
+) -> Result<(), OpError> {
+    Ok(send(state, rid, data.len(), || {
+        Message::binary(data.to_vec())
+    })?)
 }
 
 #[op2(fast)]
-pub fn op_ws_send_binary_ab(
+fn op_ws_send_binary_ab(
     state: &mut OpState,
     #[smi] rid: ResourceId,
     #[arraybuffer] data: &[u8],
-) -> Result<(), AnyError> {
-    guard_ws_buffer(state, rid, data.len())?;
-    deno_websocket::op_ws_send_binary_ab__raw_fn(state, rid, data);
+) -> Result<(), OpError> {
+    Ok(send(state, rid, data.len(), || {
+        Message::binary(data.to_vec())
+    })?)
+}
+
+/// Starts the closing handshake once [`op_ws_connect`] has finished, even if the scene has
+/// not yet seen that result; before then it cancels the connection. The socket is dropped
+/// when the peer answers or after the close timeout.
+#[op2]
+fn op_ws_close(
+    state: &mut OpState,
+    #[smi] rid: ResourceId,
+    code: Option<f64>,
+    #[string] reason: Option<String>,
+) -> Result<(), OpError> {
+    let code = match code {
+        None => None,
+        Some(code)
+            if code == 1000.0 || (code.fract() == 0.0 && (3000.0..5000.0).contains(&code)) =>
+        {
+            Some(code as u16)
+        }
+        Some(_) => {
+            bail!("The close code must be either 1000 or in the range of 3000 to 4999.")
+        }
+    };
+    let reason = reason.unwrap_or_default();
+    if reason.len() > 123 {
+        bail!("The close reason may not be longer than 123 bytes.");
+    }
+    let resource = get_resource(state, rid)?;
+    let outbound = resource.outbound.borrow().clone();
+    let Some(outbound) = outbound else {
+        // still connecting: abandon the handshake and free the slot now
+        resource.shut_down();
+        return Ok(());
+    };
+    if resource.close_requested.replace(true) {
+        return Ok(());
+    }
+    resource.draining.notify_one();
+    let _ = outbound.send(Outbound::Close(close_frame(code, reason)));
     Ok(())
+}
+
+/// Waits for the next event and returns its kind: 0 text, 1 binary, 2 close, 3 error. The
+/// payload, close code and reason or error are read with the getters below.
+#[op2]
+async fn op_ws_next_event(
+    state: Rc<RefCell<OpState>>,
+    #[smi] rid: ResourceId,
+) -> Result<u16, OpError> {
+    let resource = get_resource(&state.borrow(), rid)?;
+    let event = {
+        let mut inbound = RcRef::map(&resource, |r| &r.inbound).borrow_mut().await;
+        let Some(receiver) = &mut *inbound else {
+            bail!("WebSocket is not open");
+        };
+        receiver
+            .recv()
+            .or_cancel(RcRef::map(&resource, |r| &r.inbound_cancel))
+            .await
+    };
+    let kind = match event {
+        Ok(Some(Inbound::Text(text))) => {
+            count(&mut state.borrow_mut(), |c| {
+                c.ws_msgs_in += 1;
+                c.ws_bytes_in += text.len() as u64;
+            });
+            *resource.text.borrow_mut() = Some(text);
+            KIND_TEXT
+        }
+        Ok(Some(Inbound::Binary(data))) => {
+            count(&mut state.borrow_mut(), |c| {
+                c.ws_msgs_in += 1;
+                c.ws_bytes_in += data.len() as u64;
+            });
+            *resource.binary.borrow_mut() = Some(data);
+            KIND_BINARY
+        }
+        Ok(Some(Inbound::Close(code, reason))) => {
+            resource.close_code.set(code);
+            *resource.message.borrow_mut() = reason;
+            KIND_CLOSE
+        }
+        Ok(Some(Inbound::Error(message))) => {
+            *resource.message.borrow_mut() = message;
+            KIND_ERROR
+        }
+        // the connection ended without a close frame
+        Ok(None) | Err(_) => {
+            resource.close_code.set(CLOSE_ABNORMAL);
+            resource.message.borrow_mut().clear();
+            KIND_CLOSE
+        }
+    };
+    Ok(kind)
+}
+
+#[op2]
+#[serde]
+fn op_ws_get_buffer(
+    state: &mut OpState,
+    #[smi] rid: ResourceId,
+) -> Result<Option<ToJsBuffer>, OpError> {
+    let resource = get_resource(state, rid)?;
+    let data = resource.binary.borrow_mut().take();
+    Ok(data.map(ToJsBuffer::from))
+}
+
+#[op2]
+#[string]
+fn op_ws_get_buffer_as_string(
+    state: &mut OpState,
+    #[smi] rid: ResourceId,
+) -> Result<Option<String>, OpError> {
+    let resource = get_resource(state, rid)?;
+    let text = resource.text.borrow_mut().take();
+    Ok(text)
 }
 
 #[op2(fast)]
-pub fn op_ws_send_text(
-    state: &mut OpState,
-    #[smi] rid: ResourceId,
-    #[string] data: String,
-) -> Result<(), AnyError> {
-    guard_ws_buffer(state, rid, data.len())?;
-    deno_websocket::op_ws_send_text__raw_fn(state, rid, data);
-    Ok(())
+#[smi]
+fn op_ws_get_close_code(state: &mut OpState, #[smi] rid: ResourceId) -> Result<u32, OpError> {
+    Ok(get_resource(state, rid)?.close_code.get().into())
 }
 
-// The async send ops (used by `WebSocketStream`, and reachable directly through the ops
-// table) must apply the same outbound-buffer cap as the sync sends above; otherwise a scene
-// can send without limit through them and defeat the bound.
-#[op2(async)]
-pub async fn op_ws_send_binary_async(
-    state: Rc<RefCell<OpState>>,
-    #[smi] rid: ResourceId,
-    #[buffer] data: JsBuffer,
-) -> Result<(), AnyError> {
-    guard_ws_buffer(&mut state.borrow_mut(), rid, data.len())?;
-    deno_websocket::op_ws_send_binary_async__raw_fn(state, rid, data).await
+/// The close reason after a close event, or the error message after an error event.
+#[op2]
+#[string]
+fn op_ws_get_error(state: &mut OpState, #[smi] rid: ResourceId) -> Result<String, OpError> {
+    let resource = get_resource(state, rid)?;
+    let message = std::mem::take(&mut *resource.message.borrow_mut());
+    Ok(message)
 }
 
-#[op2(async)]
-pub async fn op_ws_send_text_async(
-    state: Rc<RefCell<OpState>>,
-    #[smi] rid: ResourceId,
-    #[string] data: String,
-) -> Result<(), AnyError> {
-    guard_ws_buffer(&mut state.borrow_mut(), rid, data.len())?;
-    deno_websocket::op_ws_send_text_async__raw_fn(state, rid, data).await
-}
-
-#[op2(async(lazy))]
-pub async fn op_ws_close(
-    state: Rc<RefCell<OpState>>,
-    #[smi] rid: ResourceId,
-    #[smi] code: Option<u16>,
-    #[string] reason: Option<String>,
-) -> Result<(), AnyError> {
-    release_ws_slot(&mut state.borrow_mut(), rid);
-    deno_websocket::op_ws_close__raw_fn(state, rid, code, reason).await
-}
-
-#[op2(async)]
-pub async fn op_ws_next_event(state: Rc<RefCell<OpState>>, #[smi] rid: ResourceId) -> u16 {
-    let kind = deno_websocket::op_ws_next_event__raw_fn(state.clone(), rid).await;
-    // every close path goes through op_ws_close, but the JS glue's error branch tears the
-    // socket down with core.tryClose alone, so the slot must be freed here.
-    if kind == deno_websocket::MessageKind::Error as u16 {
-        release_ws_slot(&mut state.borrow_mut(), rid);
-    }
-    kind
+#[op2(fast)]
+#[smi]
+fn op_ws_get_buffered_amount(state: &mut OpState, #[smi] rid: ResourceId) -> Result<u32, OpError> {
+    let buffered = get_resource(state, rid)?
+        .backlog
+        .bytes
+        .load(Ordering::SeqCst);
+    Ok(u32::try_from(buffered).unwrap_or(u32::MAX))
 }

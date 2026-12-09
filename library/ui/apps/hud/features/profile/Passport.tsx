@@ -3,13 +3,16 @@
 // openPassport() (from the profile card's "View Passport" and the sidebar's own profile), so it lives
 // in the HUD-wide popup layer and reads the session via useSession() like the profile card.
 import { offersInvite, useInviteToCommunityItems } from '../communities/InviteToCommunity'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { openPopup, showConfirm } from '../../design'
 import { useSession } from '../session/SessionContext'
 import { requestPassport, useProfile } from '../session/profileStore'
 import { relationshipOf } from '@explorer-core/lib/relationship'
+import { track } from '@explorer-core/lib/analytics'
 import { openNameEdit } from './NameEditModal'
 import { ProfilePassport, type PassportTab } from './ProfilePassport'
+import { PassportAvatar, playPassportEmote } from './PassportAvatar'
+import styles from './ProfilePassport.module.css'
 import type { Profile } from '@explorer-core/engine/protocol'
 import { splitName, userColor } from '@explorer-core/lib/identity'
 import { hexToColor3 } from '@explorer-core/lib/color'
@@ -19,6 +22,9 @@ import { startCallWith } from '../voiceChat/callGate'
 import { openGiftPicker } from '../gifting/GiftPicker'
 import { useGiftingAvailable } from '../gifting/useGifting'
 import { canJumpToFriend, jumpToFriend } from '../friends/jumpToFriend'
+import { travelToPhoto } from '../gallery/reelActions'
+
+const AVATAR_WAIT_MS = 5000
 
 export function Passport({
   userId,
@@ -37,6 +43,42 @@ export function Passport({
 }): React.JSX.Element {
   const session = useSession()
   const { requestOwnedNames } = session.profile
+  const openShopItem = session.shop.openItem
+  // The opener as the host offers it now: read again once a confirm resolves, as the host may have withdrawn it meanwhile
+  // (the scene editor taking the HUD).
+  const currentOpener = useRef(openShopItem)
+  currentOpener.current = openShopItem
+  // Unsaved edits, as the passport reports them: SHOP asks before it throws them away, as a close does.
+  const dirty = useRef(false)
+  const reportDirty = useCallback(
+    (d: boolean) => {
+      dirty.current = d
+      onDirtyChange?.(d)
+    },
+    [onDirtyChange]
+  )
+  // The Shop replaces the passport: only once the passport goes, which unsaved edits make it ask first.
+  const shopItem = (urn: string): void => {
+    if (openShopItem == null) return
+    const go = (): void => {
+      onClose()
+      openShopItem(urn)
+    }
+    if (!dirty.current) {
+      go()
+      return
+    }
+    void confirmDiscardEdits().then((discard) => {
+      // the opener withdrawn while the player was asked: keep the draft and the passport, as Keep editing does
+      const opener = currentOpener.current
+      if (!discard || opener == null) return
+      if (discarded != null) discarded.current = true
+      // nothing is left to lose, so the close it asks for goes through at once
+      reportDirty(false)
+      onClose()
+      opener(urn)
+    })
+  }
   // Fetch the rich profile (badges/about) on open; render identity-only until it lands.
   useEffect(() => {
     requestPassport(userId)
@@ -68,6 +110,15 @@ export function Passport({
   // Still this account's own passport: a colour picked before an account switch is not the next one's.
   const ownRef = useRef(isSelf)
   ownRef.current = isSelf
+  // Social butterfly counts other players' passports; one's own is `profile_opened`. Reported
+  // once your profile is known, so your own passport is never taken for someone else's.
+  const meKnown = session.profile.data != null
+  const reported = useRef<string | null>(null)
+  useEffect(() => {
+    if (!meKnown || reported.current === a) return
+    reported.current = a
+    track(isSelf ? 'profile_opened' : 'passport_opened', { receiver_id: userId })
+  }, [a, userId, isSelf, meKnown])
   useEffect(
     () => () => {
       const picked = pickedRef.current
@@ -80,18 +131,37 @@ export function Passport({
   const profile: Profile = pickedColor != null ? { ...stored, nameColor: hexToColor3(pickedColor) } : stored
   const friendUser = { address: userId, name: profile.name, picture: profile.picture }
   const inviteItems = useInviteToCommunityItems(userId, offersInvite(isSelf))
+  // Waits for your own profile, so your own passport never asks.
+  const { loadMutuals } = session.friends
+  useEffect(() => {
+    if (meKnown && !isSelf) loadMutuals(userId)
+  }, [meKnown, isSelf, userId, loadMutuals])
 
   // Only your own passport can be edited, so the claimed-name list is only worth fetching there.
   useEffect(() => {
     if (isSelf) requestOwnedNames()
   }, [isSelf, requestOwnedNames])
 
+  // The look comes with the full profile: the column waits for it, but not for a read that never answers.
+  const { look } = stored
+  const read = look != null || stored.equippedWearables !== undefined || stored.badges !== undefined
+  const [waited, setWaited] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setWaited(true), AVATAR_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [])
+  const avatarName = splitName(profile.name).base
+
   return (
     <ProfilePassport
       profile={profile}
       isSelf={isSelf}
+      avatar={look != null ? (slot) => <PassportAvatar look={look} name={avatarName} {...slot} /> : undefined}
+      avatarPending={!read && !waited}
+      onPlayEmote={look != null ? playPassportEmote : undefined}
+      onShopItem={openShopItem != null ? shopItem : undefined}
       initialTab={initialTab}
-      onDirtyChange={onDirtyChange}
+      onDirtyChange={reportDirty}
       editing={
         isSelf && session.profile.data != null
           ? {
@@ -120,10 +190,10 @@ export function Passport({
       onAcceptRequest={() => openFriendRequest('accept', friendUser)}
       onUnblock={() => void confirmUnblock(splitName(friendUser.name).base).then((ok) => ok && session.friends.act('unblock', userId))}
       onBlock={() => void confirmBlock(splitName(friendUser.name).base).then((ok) => ok && session.friends.act('block', userId))}
-      onReport={() => void reportUser(session.profile.data?.address, userId)}
+      onReport={() => void reportUser(session.profile.data?.address, userId, session.openExternalUrl)}
       onJump={
         !isSelf && canJumpToFriend(session.friends, userId)
-          ? (a) => void jumpToFriend(session.map, a).then((to) => to != null && onClose())
+          ? (a) => void jumpToFriend(session.map, a, 'passport').then((to) => to != null && onClose())
           : undefined
       }
       onGift={
@@ -136,15 +206,17 @@ export function Passport({
           : undefined
       }
       inviteItems={inviteItems}
+      mutuals={isSelf ? undefined : session.friends.mutuals[a]}
       onClose={onClose}
       photoActions={{
         setPublic: session.gallery.setPublic,
         remove: session.gallery.remove,
         metas: session.gallery.metas,
         loadPhoto: session.gallery.loadPhoto,
-        onTeleport: (x, y) => {
+        loadWearables: session.gallery.loadWearables,
+        onJumpIn: (place) => {
           // A refused Jump In leaves the passport and its photo open.
-          if (session.map.teleport(x, y) === 'refused') return false
+          if (travelToPhoto(place, session.map) === 'refused') return false
           onClose()
           return true
         },
@@ -153,6 +225,15 @@ export function Passport({
     />
   )
 }
+
+/** Asks before unsaved profile edits are thrown away: true when the player picks Discard. */
+const confirmDiscardEdits = (): Promise<boolean> =>
+  showConfirm({
+    title: 'Discard changes?',
+    body: 'Your edits to this profile will be lost.',
+    confirmLabel: 'Discard',
+    cancelLabel: 'Keep editing'
+  })
 
 /** Open a user's full-screen passport as a popup, on `tab` when given. */
 export function openPassport(userId: string, tab?: PassportTab): () => void {
@@ -175,17 +256,13 @@ export function openPassport(userId: string, tab?: PassportTab): () => void {
       />
     ),
     {
+      className: styles.scrim,
       backdropClickCloses: () => !dirty.current,
       // Sync `true` when there is nothing to lose, so an ordinary close stays as immediate as it
       // was; only an edit in progress opens the dialog.
       confirmClose: () =>
         !dirty.current ||
-        showConfirm({
-          title: 'Discard changes?',
-          body: 'Your edits to this profile will be lost.',
-          confirmLabel: 'Discard',
-          cancelLabel: 'Keep editing'
-        }).then((ok) => {
+        confirmDiscardEdits().then((ok) => {
           if (ok) discarded.current = true
           return ok
         })

@@ -4,10 +4,11 @@
 // meanwhile (`inProgress`).
 //
 // Laid out on the startup screens' canvas, its 1080 rows centred vertically.
+import { Button, MaskIcon, Spinner, SubmitField } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
-import { Button, MaskIcon, Spinner, SubmitField } from '../../design'
 import { EMAIL_MAX, EMAIL_PATTERN } from '@explorer-core/features/auth/email'
 import { emailLoginErrorCode } from '@explorer-core/features/auth/thirdweb'
+import { trackPreAuth } from '@explorer-core/lib/analytics'
 import type { LoginMethod } from '@explorer-core/features/auth/sso'
 import type { LoginFlow } from '../session/useEngineSession'
 import { StartupBack } from './StartupBack'
@@ -62,15 +63,21 @@ export function LoginSelection({
   const [more, setMore] = useState(false)
   // Back during a send: its answer comes to nothing
   const live = useRef(true)
+  const reported = useRef(false)
   useEffect(() => {
     live.current = true
+    if (!reported.current && !inProgress) {
+      reported.current = true
+      trackPreAuth('login_selection_screen')
+    }
     return () => {
       live.current = false
     }
-  }, [])
+  }, [inProgress])
   const valid = EMAIL_PATTERN.test(email)
 
   const sendCode = (): void => {
+    trackPreAuth('login_requested')
     setSending(true)
     flow.sendEmailCode(email).then(
       () => {
@@ -106,7 +113,7 @@ export function LoginSelection({
               </p>
             </>
           )}
-          <Button size="bare" variant="clear" className={styles.cancel} onClick={onCancel}>
+          <Button appearance="hud" size="bare" variant="clear" className={styles.cancel} onClick={onCancel}>
             Cancel
           </Button>
         </div>
@@ -120,7 +127,7 @@ export function LoginSelection({
                 type="email"
                 autoComplete="email"
                 placeholder="your@email.com"
-                icon={envelope}
+                icon={<MaskIcon src={envelope} size={24} />}
                 maxLength={EMAIL_MAX}
                 value={email}
                 onChange={(next) => {
@@ -132,7 +139,7 @@ export function LoginSelection({
                 canSubmit={valid && !flow.busy}
                 busy={sending}
                 error={invalid ? 'Invalid email' : null}
-                errorIcon={warning}
+                errorIcon={<MaskIcon src={warning} size={15} />}
                 autoFocus
               />
             </div>
@@ -142,22 +149,22 @@ export function LoginSelection({
             or continue with
             <span className={styles.line} />
           </div>
-          <Button size="modal" variant="method" className={styles.google} disabled={locked} onClick={() => onMethod('google')}>
+          <Button appearance="hud" size="modal" variant="method" className={styles.google} disabled={locked} onClick={() => onMethod('google')}>
             <img src={google} alt="" width={24} height={24} />
             Google
           </Button>
-          <Button size="modal" variant="method" className={styles.metamask} disabled={locked} onClick={() => onMethod('metamask')}>
+          <Button appearance="hud" size="modal" variant="method" className={styles.metamask} disabled={locked} onClick={() => onMethod('metamask')}>
             <img src={metamask} alt="" width={24} height={24} />
             MetaMask
           </Button>
-          <Button size="bare" variant="clear" className={styles.moreOptions} aria-expanded={more} onClick={() => setMore((open) => !open)}>
+          <Button appearance="hud" size="bare" variant="clear" className={styles.moreOptions} aria-expanded={more} onClick={() => setMore((open) => !open)}>
             MORE OPTIONS
             <MaskIcon src={arrowDown} size={11} height={6} className={more ? styles.arrowUp : styles.arrow} />
           </Button>
           {more && (
             <div className={styles.moreRow}>
               {MORE.map((m) => (
-                <Button key={m.method} size="modal" variant="method" className={styles.moreButton} aria-label={m.label} title={m.label} disabled={locked} onClick={() => onMethod(m.method)}>
+                <Button appearance="hud" key={m.method} size="modal" variant="method" className={styles.moreButton} aria-label={m.label} title={m.label} disabled={locked} onClick={() => onMethod(m.method)}>
                   <img src={m.icon} alt="" width={24} height={24} />
                 </Button>
               ))}

@@ -1,0 +1,43 @@
+/* "Saved by": one row per account, the profile name over its short address. */
+.empty {
+  margin: 0;
+  color: var(--dcl-text-secondary-on-brand);
+}
+.list {
+  max-height: min(420px, 60vh);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  text-align: start;
+  border-top: 1px solid var(--dcl-border-subtle);
+}
+.list li + li {
+  border-top: 1px solid var(--dcl-border-subtle);
+}
+.list a,
+.account {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 4px;
+  color: var(--dcl-text-primary);
+  text-decoration: none;
+}
+.list a:hover strong {
+  text-decoration: underline;
+}
+.list a:focus-visible {
+  outline: 2px solid var(--dcl-text-primary);
+  outline-offset: -2px;
+}
+.list strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dcl-font-size-body-sm);
+}
+.list span {
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-xs);
+}

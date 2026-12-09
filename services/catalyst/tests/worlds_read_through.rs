@@ -35,8 +35,7 @@ use catalyst::worlds::mirror::MirrorSettings;
 use catalyst::worlds::policy::{PersonalWorldsPolicy, Policy};
 use catalyst::worlds::{Settings, WorldReadThrough, WorldsState};
 
-#[path = "support/db.rs"]
-mod db;
+use crate::db;
 
 /// The readers' guard: longer than any fill here, so the answer is the fill's.
 const WAIT: Duration = Duration::from_secs(30);
@@ -169,6 +168,16 @@ async fn fake_subgraph(
 ) -> Json<Value> {
     let mut st = s.lock();
     st.requests += 1;
+    // The NAME's holder by label (worlds asks who holds a world's NAME).
+    if let Some(label) = body["variables"]["name"].as_str() {
+        let nfts: Vec<Value> = st
+            .names
+            .iter()
+            .filter(|(_, names)| names.iter().any(|n| n.to_lowercase() == label))
+            .map(|(owner, _)| json!({"id": format!("name-{label}"), "owner": {"id": owner}}))
+            .collect();
+        return Json(json!({"data": {"nfts": nfts}}));
+    }
     let owner = body["variables"]["owner"].as_str().unwrap_or_default();
     let first_page = body["variables"]["idFrom"]
         .as_str()
@@ -320,7 +329,7 @@ async fn add_scenes(fake: &Shared, world: &str, count: usize) -> Vec<String> {
             "version": "v3",
             "type": "scene",
             "pointers": [parcel],
-            "timestamp": 1_700_000_000_000i64 + i as i64,
+            "timestamp": 1_700_000_000_000i64 + i64::try_from(i).unwrap(),
             "content": [{"file": "main.js", "hash": file_hash}],
             "metadata": {
                 "main": "main.js",
@@ -407,11 +416,10 @@ impl Node {
             },
         ));
         index.allow_loopback_for_tests();
-        let policy = Arc::new(Policy::new(
-            pool.clone(),
-            PersonalWorldsPolicy::disabled(),
-            Some(index),
-        ));
+        let policy = Arc::new(
+            Policy::new(pool.clone(), PersonalWorldsPolicy::disabled(), Some(index))
+                .with_subgraph_names(),
+        );
         let state = Arc::new(WorldsState::new(
             pool,
             storage.clone(),
@@ -491,6 +499,54 @@ async fn world_rows(pool: &sqlx::PgPool) -> (i64, i64) {
     .fetch_one(pool)
     .await
     .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_only_read_through_checks_access_and_about_independently_of_scheduled_names() {
+    let Some(scratch) = db::scratch_database().await else {
+        return;
+    };
+    let (fake, base) = start_fake().await;
+    let mut settings = MirrorSettings::for_tests(&base).read_through_only();
+    settings.public_only = true;
+    settings.scheduled_names = vec!["scheduled.dcl.eth".to_owned()];
+    let downloads = Downloads::new(
+        MAX_CONCURRENT_DOWNLOADS,
+        Arc::new(ByteBudget::new(1024 * 1024 * 1024)),
+    );
+    let node = Node::with_settings(
+        scratch.pool.clone(),
+        settings,
+        &base,
+        "public-only",
+        Some(downloads),
+    )
+    .await;
+    let (restricted_id, restricted_file) = add_world(&fake, "restricted.dcl.eth").await;
+    let (blocked_id, blocked_file) = add_world(&fake, "blocked.dcl.eth").await;
+    add_world(&fake, "open.dcl.eth").await;
+    {
+        let mut st = fake.lock();
+        let mut body = permissions(&address(OWNER_KEY), &[]);
+        body["permissions"]["access"] = json!({"type": "allow-list", "wallets": []});
+        st.permissions.insert("restricted.dcl.eth".to_owned(), body);
+        st.worlds.remove("blocked.dcl.eth");
+    }
+    for world in ["restricted.dcl.eth", "blocked.dcl.eth"] {
+        assert_eq!(
+            node.get(&format!("/world/{world}/about")).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(world_rows(&scratch.pool).await, (0, 0));
+    for hash in [restricted_id, restricted_file, blocked_id, blocked_file] {
+        assert_eq!(content_calls(&fake, &hash), 0);
+    }
+    assert_eq!(
+        node.get("/world/open.dcl.eth/about").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(world_rows(&scratch.pool).await, (1, 1));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

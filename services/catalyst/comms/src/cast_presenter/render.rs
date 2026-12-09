@@ -26,6 +26,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{RenderCache, RenderSettings, render_into};
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 use super::wire::{Geometry, SlideVideo};
 
@@ -33,12 +34,27 @@ const FULL_HD_LONG_SIDE: f64 = 1920.0;
 const FULL_HD_SHORT_SIDE: f64 = 1080.0;
 const MIN_SIDE: u32 = 2;
 
+/// A slide's PNG under its content hash.
+pub type Picture = (String, bytes::Bytes);
+
 /// One rendered slide: straight RGBA, `width * height * 4` bytes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Frame {
     pub rgba: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
+}
+
+impl Frame {
+    /// The frame as a PNG, and its name: the first 16 hex characters of the
+    /// PNG's SHA-256 (upstream's `src/logic/slide-image.ts`).
+    pub fn picture(&self) -> Result<Picture, String> {
+        let png = tiny_skia::PixmapRef::from_bytes(&self.rgba, self.width, self.height)
+            .ok_or("Invalid frame size")?
+            .encode_png()
+            .map_err(|e| e.to_string())?;
+        Ok((hex::encode(&Sha256::digest(&png)[..8]), png.into()))
+    }
 }
 
 impl std::fmt::Debug for Frame {
@@ -54,6 +70,11 @@ fn js_round(n: f64) -> f64 {
 
 /// `fitRenderSize`: the scale and the even render size, at least 2 px a
 /// side, that fit the page inside 1920x1080, or 1080x1920 when portrait.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the fitted side is at most 1920 px; float-to-int `as` saturates as before"
+)]
 pub fn fit_render_size(page_width: f64, page_height: f64) -> Result<(f64, u32, u32), String> {
     let valid = |side: f64| side.is_finite() && side > 0.0;
     if !valid(page_width) || !valid(page_height) {
@@ -73,10 +94,11 @@ pub fn fit_render_size(page_width: f64, page_height: f64) -> Result<(f64, u32, u
 pub fn is_media_url(url: &str) -> bool {
     static VIDEO: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"youtube\.com|youtu\.be|drive\.google\.com|docs\.google\.com/file|vimeo\.com")
-            .unwrap()
+            .expect("literal regex is valid")
     });
-    static MEDIA: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\.gif($|\?)|\.mp4($|\?)|\.webm($|\?)").unwrap());
+    static MEDIA: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\.gif($|\?)|\.mp4($|\?)|\.webm($|\?)").expect("literal regex is valid")
+    });
     VIDEO.is_match(url) || MEDIA.is_match(url)
 }
 
@@ -120,6 +142,10 @@ fn media_links(page: &Dict<'_>) -> Vec<(String, Rect)> {
 }
 
 /// `pdfRectToCanvas`: the link's box on the rendered page, in pixels.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "float-to-int `as` saturates (NaN to 0), bounding a document's link box"
+)]
 fn rect_to_canvas(rect: &Rect, scale: f64, viewport_height: f64) -> Geometry {
     Geometry {
         x: js_round(rect.x0 * scale) as i64,
@@ -130,6 +156,10 @@ fn rect_to_canvas(rect: &Rect, scale: f64, viewport_height: f64) -> Geometry {
 }
 
 /// A black box with a white ring and triangle over each video link.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "pixel geometry; f32 rounding of an off-page box only shifts where it is drawn"
+)]
 fn paint_video_placeholders(rgba: &mut [u8], width: u32, height: u32, boxes: &[Geometry]) {
     use tiny_skia::{Color, FillRule, Paint, PathBuilder, PixmapMut, Stroke, Transform};
     let Some(mut canvas) = PixmapMut::from_bytes(rgba, width, height) else {
@@ -191,6 +221,10 @@ impl PdfDocument {
     }
 
     /// The slide at `index`, with its video links drawn, and those links.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "fit_render_size caps each side at 1920 px"
+    )]
     pub fn render(&self, index: usize) -> Result<(Frame, Vec<SlideVideo>), String> {
         let page = self
             .pdf

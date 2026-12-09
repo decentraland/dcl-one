@@ -1,11 +1,10 @@
 import { privateKeyToAccount } from "viem/accounts";
 
-import { toStoredIdentity, type StoredAuthIdentity } from "@ui/data/auth/identity";
+import { toStoredIdentity, type StoredAuthIdentity } from "@web-core/auth/identity";
 
 import { signedFetch } from "./signer";
 import type { AuthIdentity } from "./types";
 
-export const DEEPLINK_IDENTITY_EXPIRATION_MS = 30 * 24 * 60 * 60 * 1000;
 export const AUTH_API_CLIENT_TAG = "dcl-web/1";
 
 export function authCorrelationId(): string {

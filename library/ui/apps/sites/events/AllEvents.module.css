@@ -21,38 +21,49 @@
   }
 }
 
-.tabs {
+.root {
+  /* Arriving at My Events scrolls the section under the fixed header, as source. */
+  scroll-margin-top: 96px;
+}
+
+/* The title or the views, with the host's filters at the end of the row; stacked and centred on phones. */
+.header {
   display: flex;
-  gap: var(--dcl-space-24);
-  margin-bottom: var(--dcl-space-24);
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--dcl-space-16);
 }
 
-.tab {
-  composes: text68656164696e672f31 from '../../../foundations/typography/text-styles.module.css';
-  padding: 0 0 var(--dcl-space-4);
-  border-bottom: 2px solid transparent;
-  color: var(--dcl-text-secondary);
-  text-decoration: none;
-  font-weight: 500;
+.controls {
+  display: flex;
+  margin-left: auto;
 }
 
-.tab[aria-current='page'] {
-  border-bottom-color: var(--dcl-brand-ruby);
-  color: var(--dcl-text-primary);
-}
-
-.tab:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow);
-  outline-offset: 2px;
+/* Source's pill tabs: 16px apart, 28px above the panel; centred on phones. */
+.tabs {
+  margin-bottom: 28px;
 }
 
 @media (max-width: 767px) {
-  .tabs {
-    justify-content: center;
+  .root {
+    scroll-margin-top: 72px;
   }
 
-  .tab {
-    font-size: var(--dcl-font-size-heading-2);
+  .tabs {
+    justify-content: center;
+    margin-bottom: var(--dcl-space-16);
+  }
+
+  .header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  .controls {
+    justify-content: center;
+    margin: 0 0 var(--dcl-space-16);
   }
 }
 
@@ -73,27 +84,9 @@
   background: var(--dcl-transparencies-black-60);
 }
 
-.dateArrow {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: var(--dcl-space-32);
-  height: var(--dcl-space-32);
-  padding: 0;
-  border: 0;
-  border-radius: var(--dcl-radius-full);
-  background: none;
-  color: var(--dcl-text-primary);
-  cursor: pointer;
-}
-
-.dateArrow:disabled {
-  color: var(--dcl-text-disabled);
-  cursor: default;
-}
-
-.dateArrow:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow);
+/* A date arrow is its button's only content: as a block it sits in the middle, not on a text baseline. */
+.dateIcon {
+  display: block;
 }
 
 .dateLabels {
@@ -121,6 +114,59 @@
   display: grid;
   grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
   gap: var(--dcl-space-16);
+}
+
+.dayColumn {
+  position: relative;
+  min-width: 0;
+}
+
+/* The thumb runs between the column's 24px corners, so it never crosses the rounded edge. A column too short for
+   that keeps a 48px track, room for the 40px thumb to move. */
+.columnThumb {
+  top: clamp(0px, calc(50% - 24px), var(--dcl-space-24));
+  right: var(--dcl-space-4);
+  bottom: clamp(0px, calc(50% - 24px), var(--dcl-space-24));
+}
+
+/* Days and list cards are keyed: a page turn or a change in the column count mounts new ones, which fade in over
+   200ms (= HUD --dur-pop, on --ease-outcubic), sliding from the side the visitor paged to. */
+@media (prefers-reduced-motion: no-preference) {
+  .dayColumn,
+  .dateLabel,
+  .list > li {
+    animation: dayEnter 200ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
+  }
+  [data-direction='next'] > .dayColumn,
+  [data-direction='next'] > .dateLabel,
+  .list[data-direction='next'] > li {
+    animation-name: dayEnterFromEnd;
+  }
+  [data-direction='previous'] > .dayColumn,
+  [data-direction='previous'] > .dateLabel,
+  .list[data-direction='previous'] > li {
+    animation-name: dayEnterFromStart;
+  }
+}
+
+@keyframes dayEnter {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes dayEnterFromEnd {
+  from {
+    opacity: 0;
+    transform: translateX(var(--dcl-space-16));
+  }
+}
+
+@keyframes dayEnterFromStart {
+  from {
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--dcl-space-16)));
+  }
 }
 
 .column {
@@ -172,10 +218,6 @@
   margin: 0;
   padding: var(--dcl-space-32) var(--dcl-space-16);
   text-align: center;
-}
-
-.message p {
-  margin: 0;
 }
 
 .visuallyHidden {

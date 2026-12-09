@@ -2,6 +2,7 @@
 //! every replica independently derives Pulse connectivity and never republishes it.
 
 mod queue;
+pub use queue::RingClaim;
 pub(crate) use queue::{OverflowPolicy, StreamKind};
 
 use crate::rpc::proto::v2::{
@@ -65,14 +66,14 @@ pub enum SocialEvent {
     TopologyFriendConnectivity(FriendConnectivityUpdate, u64),
     Block(BlockUpdate),
     PrivateVoice(PrivateVoiceChatUpdate),
+    /// A recovered request awaiting the writer's pending-call check for this subscription.
+    PendingPrivateRing(PrivateVoiceChatUpdate, Arc<RingClaim>),
     CommunityVoice(CommunityVoiceChatUpdate),
     CommunityMember(CommunityMemberConnectivityUpdate),
     TopologyCommunityMember(CommunityMemberConnectivityUpdate, u64),
-    /// A membership change (join ONLINE; leave, kick, ban OFFLINE) or a
-    /// deletion (each member OFFLINE): its recipients were chosen when it was
-    /// published, so it is delivered as published, with no presence or
-    /// co-member check (upstream `communityMemberStatusHandler`,
-    /// `communityDeletedUpdateHandler`).
+    /// A membership change or community deletion. The affected wallet uses it to
+    /// update its community list. Other recipients receive it only when it agrees
+    /// with their community's current online roster.
     CommunityMemberStatus(CommunityMemberConnectivityUpdate),
 }
 
@@ -80,10 +81,20 @@ pub enum SocialEvent {
 pub struct PubSub {
     channels: Arc<DashMap<String, broadcast::Sender<Arc<SocialEvent>>>>,
     streams: Arc<queue::Registry>,
+    ring_budget: Arc<std::sync::OnceLock<tokio::sync::Semaphore>>,
+    private_streams: Arc<parking_lot::Mutex<queue::PrivateStreams>>,
     outbound: Arc<std::sync::OnceLock<tokio::sync::mpsc::Sender<super::fanout::Event>>>,
 }
 
 impl PubSub {
+    pub(super) fn enable_ring_recovery(&self, pool_size: u32) {
+        self.ring_budget
+            .get_or_init(|| tokio::sync::Semaphore::new((pool_size / 2).clamp(1, 4) as usize));
+    }
+    pub(super) fn ring_budget(&self) -> Option<&tokio::sync::Semaphore> {
+        self.ring_budget.get()
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -116,12 +127,12 @@ impl PubSub {
         }
     }
 
-    async fn forward_mutation(&self, event: super::fanout::Event) {
+    pub(crate) async fn forward_mutation(&self, event: super::fanout::Event) {
         let Some(outbound) = self.outbound.get() else {
             return;
         };
         if !event.fits_queue() {
-            metrics::counter!("social_event_delivery_dropped", "reason" => "oversized_outbound")
+            dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "oversized_outbound")
                 .increment(1);
             return;
         }
@@ -130,7 +141,7 @@ impl PubSub {
             Ok(Ok(()))
         ) {
             tracing::warn!("social mutation publish queue admission failed");
-            metrics::counter!("social_event_delivery_dropped", "reason" => "outbound_queue")
+            dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "outbound_queue")
                 .increment(1);
         }
     }
@@ -148,11 +159,11 @@ impl PubSub {
     pub(crate) fn forward(&self, event: super::fanout::Event) {
         if let Some(outbound) = self.outbound.get() {
             if !event.fits_queue() {
-                metrics::counter!("social_event_delivery_dropped", "reason" => "oversized_outbound").increment(1);
+                dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "oversized_outbound").increment(1);
                 return;
             }
             if outbound.try_send(event).is_err() {
-                metrics::counter!("social_event_delivery_dropped", "reason" => "outbound_queue")
+                dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "outbound_queue")
                     .increment(1);
             }
         }
@@ -169,7 +180,7 @@ impl PubSub {
             return;
         }
         let Some(event) = super::fanout::Event::community_voice(scope, exclude, update) else {
-            metrics::counter!("social_event_delivery_dropped", "reason" => "invalid_outbound")
+            dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "invalid_outbound")
                 .increment(1);
             return;
         };
@@ -178,7 +189,7 @@ impl PubSub {
             return;
         }
         let Some(bytes) = event.encode_stored() else {
-            metrics::counter!("social_event_delivery_dropped", "reason" => "invalid_outbound")
+            dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "invalid_outbound")
                 .increment(1);
             return;
         };
@@ -192,7 +203,7 @@ impl PubSub {
             }
             Err(error) => {
                 tracing::warn!(%error, "social event overflow storage failed");
-                metrics::counter!("social_event_delivery_dropped", "reason" => "payload_storage")
+                dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "payload_storage")
                     .increment(1);
             }
         }

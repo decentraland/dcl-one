@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 import { useDispatch, useSelector } from 'react-redux';
 import { cx } from '/@/lib/cx';
 import {
@@ -10,9 +10,9 @@ import {
   CodeIcon,
   AccountTreeOutlinedIcon,
   WidgetsOutlinedIcon,
-} from '@ui/atoms/icons-material';
-import Spinner from '@ui/atoms/Spinner';
-import Text from '@ui/atoms/Text';
+} from '/@/atoms/icons-material';
+import Spinner from '/@/atoms/Spinner';
+import Text from '/@/atoms/Text';
 
 import { misc } from '#preload';
 
