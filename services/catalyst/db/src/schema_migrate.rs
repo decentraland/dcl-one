@@ -737,6 +737,15 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
         ),
         ("UPDATE", _) => Ok(StepStatement::Plain),
         ("COMMENT", "ON") => Ok(StepStatement::Plain),
+        ("DROP", "INDEX")
+            if k(2) == "IF"
+                && k(3) == "EXISTS"
+                && kw.iter().any(|x| x.trim_end_matches(';') == "CASCADE") =>
+        {
+            refuse(
+                "a step drops an index without CASCADE: what a cascade drops (a constraint that depends on the index, and that constraint's other table) is outside the step's table locks",
+            )
+        }
         ("DROP", "INDEX") if k(2) == "IF" && k(3) == "EXISTS" => Ok(StepStatement::Plain),
         ("DROP", _) => refuse(
             "a step never drops a table, column, schema, type or function; that is the data-safe release procedure",
@@ -3950,6 +3959,7 @@ mod tests {
             "UPDATE a.t SET c = 1 WHERE c IS NULL",
             "COMMENT ON COLUMN a.t.c IS 'x'",
             "DROP INDEX IF EXISTS a.t_idx",
+            "DROP INDEX IF EXISTS a.t_idx, a.u_idx RESTRICT;",
         ] {
             assert!(classify_step(ok).is_ok(), "{ok}: {:?}", classify_step(ok));
         }
@@ -4002,6 +4012,11 @@ mod tests {
             ),
             (
                 "ALTER TABLE a.t DROP CONSTRAINT IF EXISTS t_pkey cascade;",
+                "without CASCADE",
+            ),
+            ("DROP INDEX IF EXISTS a.t_key CASCADE", "without CASCADE"),
+            (
+                "DROP INDEX IF EXISTS a.t_idx, a.t_key cascade;",
                 "without CASCADE",
             ),
             (

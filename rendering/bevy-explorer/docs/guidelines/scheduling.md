@@ -211,7 +211,9 @@ well, or its writes land a frame late. `crates/avatar/src/point_at_marker.rs` is
 - **`PreUpdate`**: `UiActionSet` (system-UI actions; interact sounds before it, text links
   after), the web livekit page-event dispatch, media source serving, the headless supervisor.
   The input manager's readers (bindings, the system-action stream, native input) run after
-  bevy's `InputSystem`, so each reads the frame's input once.
+  bevy's `InputSystem`, so each reads the frame's input once. Analytics runs `mark_local_scene`
+  here so producers in `Update` see the realm and preview mode set in the previous
+  `PostUpdate`.
 - **`SpawnScene`** (bevy's, between `Update` and `PostUpdate`), in order:
   - `slice_scene_spawning` sets this frame's instantiation slice: a quarter of the target frame
     (`SceneUpdates::frame_target`, 60 fps when uncapped) from when it runs, less what
