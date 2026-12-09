@@ -6,9 +6,10 @@ runtime. Components are plain last-write-wins stores, and each tick's changes go
 `crdtSendToRenderer` call. A scene that only sets up entities ships them in `main.crdt` and
 runs almost no code. The component types and their protobuf encoders are generated from
 the `.proto` files of [`library/protocol`](../protocol), so a scene keeps its type checks.
-A client gets from such a scene the bytes it gets from the same scene built with `@dcl/sdk`,
-so the scene needs nothing new from Bevy (native and web, with its wasm scene container),
-Unity or Godot mobile. Of these, only the Bevy web client has run them so far.
+A client gets from such a scene the bytes it gets from the same scene built with `@dcl/sdk`:
+the same updates, or `@dcl/sdk`'s first update as `main.crdt`, the file `@dcl/sdk` writes for a
+composite. So the scene needs nothing new from Bevy (native and web, with its wasm scene
+container), Unity or Godot mobile. Of these, only the Bevy web client has run them so far.
 
 ```ts
 import { engine, Transform, GltfContainer, ColliderLayer } from '@dcl/tiny-sdk7'
