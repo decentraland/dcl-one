@@ -668,6 +668,38 @@ describe("when calendar occupancy is available or unknown", () => {
     expect(within(dates).getByRole("listitem").textContent).not.toBe(date);
   });
 
+  describe.each([
+    [800, 721, 3],
+    [1000, 921, 4],
+    [1000, 870, 3],
+  ])("when the screen is %ipx wide and the calendar %ipx", (viewport, width, columns) => {
+    it(`should show ${columns} days and page ${columns} days at a time`, async () => {
+      vi.stubGlobal("innerWidth", viewport);
+      let resize: (() => void) | undefined;
+      vi.stubGlobal("ResizeObserver", class {
+        readonly callback: () => void;
+        constructor(callback: () => void) {
+          this.callback = callback;
+        }
+        observe(element: Element) {
+          if (element.id === "all-events") resize = this.callback;
+        }
+        disconnect() {}
+      });
+      const { router, user } = setup("/events");
+      const dates = await screen.findByRole("navigation", { name: "Event days" });
+      Object.defineProperty(dates.closest("section")!, "clientWidth", { configurable: true, value: width });
+      act(() => resize?.());
+      expect(within(dates).getAllByRole("listitem")).toHaveLength(columns);
+      expect(screen.getAllByRole("list", { name: /^Events for / })).toHaveLength(columns);
+      await user.click(within(dates).getByRole("button", { name: "Navigate to next dates" }));
+      expect(router.state.location.search).toBe(`?day=${columns}`);
+      expect(within(dates).getAllByRole("listitem")).toHaveLength(columns);
+      await user.click(within(dates).getByRole("button", { name: "Navigate to previous dates" }));
+      expect(router.state.location.search).toBe("");
+    });
+  });
+
   describe("and a live event is in the phone list", () => {
     let liveCard: HTMLElement;
 
@@ -724,18 +756,43 @@ describe("columnsFor", () => {
     });
   });
 
+  // Viewport and the calendar's measured width on /events, as a browser lays the page out.
   describe.each([
-    [1920, 5],
-    [1536, 5],
-    [1535, 4],
-    [1024, 4],
-    [1023, 2],
-    [768, 2],
-    [767, 1],
-    [390, 1],
-  ])("when the screen is %ipx wide", (width, columns) => {
+    [1920, 1777, 5],
+    [1536, 1393, 5],
+    [1535, 1392, 4],
+    [1024, 881, 4],
+    [1023, 944, 4],
+    [1000, 921, 4],
+    [900, 821, 3],
+    [800, 721, 3],
+    [768, 689, 3],
+    [767, 752, 1],
+    [390, 358, 1],
+  ])("when the screen is %ipx wide and the calendar %ipx", (viewport, available, columns) => {
     it(`should show ${columns} column(s)`, () => {
-      expect(columnsFor(width)).toBe(columns);
+      expect(columnsFor(viewport, available)).toBe(columns);
+    });
+  });
+
+  describe("when the calendar is between 768px and 1535px wide", () => {
+    it("should never give a column less than 208px", () => {
+      for (let viewport = 768; viewport < 1536; viewport += 1) {
+        for (const inset of [0, 79, 143]) {
+          const available = viewport - inset;
+          const columns = columnsFor(viewport, available);
+          expect(columns === 1 || (available - (columns - 1) * 16) / columns >= 208, `${viewport}/${available}`).toBe(
+            true,
+          );
+        }
+      }
+    });
+
+    it("should fit one more column wherever another 208px one fits, up to four", () => {
+      for (let available = 688; available < 1536; available += 1) {
+        const columns = columnsFor(1023, available);
+        expect(columns === 4 || (available - columns * 16) / (columns + 1) < 208, `${available}`).toBe(true);
+      }
     });
   });
 });
