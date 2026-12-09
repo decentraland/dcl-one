@@ -7025,6 +7025,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopSaleTag.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopSaleTag.tsx",
           "kind": "regular"
         },
@@ -18598,11 +18602,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSaleTag.module.css",
-      "sha256": "e24890ce8ee924ec0a2425300812ac4c6593493a4adcc1313b2613d0f301f1be"
+      "sha256": "4cac93dae85a7be3f1fe0c2ef81f2fb7af414d0f879f3586144fb67d36dd26fa"
     },
     {
       "path": "library/ui/apps/shop/ShopSaleTag.tsx",
-      "sha256": "7e2fefe3aab3a3d54b9c2b231763653df74c492f40989b0da55db4530107e721"
+      "sha256": "699e030e7dc4f364c3a757a052f89dcd94ea5450ee7d95ac14e3a94c63abf8ed"
     },
     {
       "path": "library/ui/apps/shop/ShopSearch.module.css",
@@ -21170,11 +21174,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "bd0a21b674b3b6b12c025e48b2b1ff31a9533536bd522d85c3de970a7a22190e"
+      "sha256": "879f204ded89e66eb3de85af070821f9c80e1a684bc0fe075d3486d9209dd289"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "e989de252a4fc437dca059e0ff1f93e4001130ec5b7ec15e8799daaab98cb0a6"
+      "sha256": "6960078eb7ffb0cc7f320d96f256441fe95f5535e0e6ea2fcbb1d0f38f1d46e9"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -65563,6 +65567,21 @@
     {
       "from": "library/ui/apps/shop/ShopSaleTag.tsx",
       "to": "library/ui/apps/shop/ShopSaleTag.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSaleTag.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSaleTag.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSaleTag.tsx",
+      "to": "library/ui/components/ShopCard/ShopCard.tsx",
       "kind": "test:runtime"
     },
     {
