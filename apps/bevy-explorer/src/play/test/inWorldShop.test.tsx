@@ -1304,6 +1304,34 @@ describe('in-world shop opened on an item', () => {
     expect(props.preview).not.toHaveBeenCalledWith([BODY, 'urn:jeans', ARMOR_URN])
   })
 
+  it("opens the asked urn's own network row when the contract names another item on Ethereum", async () => {
+    // the catalogue lists the Ethereum item at the same address and ID first
+    serve({ byIds: [catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 }), catalogueRow()], trending: [] })
+    renderShop({ shop: asked(ARMOR_URN) })
+    expect(await screen.findByRole('complementary', { name: 'Golden Armor' }, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Ethereum Armor' })).toBeNull()
+  })
+
+  it('stays on its home when the catalogue lists only the other network’s item', async () => {
+    serve({ byIds: [catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 })], trending: [] })
+    const { props } = renderShop({ shop: asked(ARMOR_URN) })
+    await new Promise((r) => setTimeout(r, 150))
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(props.preview).not.toHaveBeenCalled()
+  })
+
+  it('gives up an ask still waiting for the look once the player goes elsewhere', async () => {
+    serve({ byIds: [catalogueRow()], trending: [], catalogue: [] })
+    const shop = asked(ARMOR_URN)
+    const { props, rerender } = renderShop({ shop, equipped: [] })
+    await new Promise((r) => setTimeout(r, 100))
+    await openTab('Emotes')
+    rerender({ shop, equipped: LOOK as Wearable[] })
+    await new Promise((r) => setTimeout(r, 150))
+    expect(screen.queryByRole('complementary', { name: 'Golden Armor' })).toBeNull()
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, 'urn:jeans', ARMOR_URN])
+  })
+
   it('stays on its home for an item the catalogue does not list', async () => {
     serve({ byIds: [], trending: [] })
     const { props } = renderShop({ shop: asked(ARMOR_URN) })

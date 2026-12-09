@@ -93,10 +93,10 @@ export function shopItemPrice(item: ShopItem): string {
   return wei === '0' ? 'Free' : `${formatMana(wei)} MANA`
 }
 
-/** Whether an item urn names a Polygon collection item (collections-v2), the kind the in-world Shop's catalogue lists. */
+/** Whether an item urn names a Polygon collection item (collections-v2: a 20-byte contract and a numeric item ID), the
+ *  kind the in-world Shop's catalogue lists and reads by `<contract>-<itemId>`. */
 export function inWorldShopItem(urn: string): boolean {
-  const parts = urn.split(':')
-  return parts.length === 6 && parts[0] === 'urn' && parts[1] === 'decentraland' && (parts[2] === 'matic' || parts[2] === 'amoy') && parts[3] === 'collections-v2' && /^\d+$/.test(parts[5] ?? '')
+  return /^urn:decentraland:(matic|amoy):collections-v2:0x[0-9a-fA-F]{40}:\d+$/.test(urn)
 }
 
 export function marketplaceUrl(item: ShopItem): string {

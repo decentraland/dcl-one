@@ -92,7 +92,7 @@ describe('passport creations', () => {
   })
 
   it('opens a Polygon creation in the in-world Shop where the host has one', async () => {
-    const BOOTS = item({ id: 'boots', name: 'Neon Boots', urn: 'urn:decentraland:matic:collections-v2:0xc0ffee:4', url: '/contracts/0xc0ffee/items/4', isOnSale: true, priceCredits: 90, data: { wearable: { category: 'feet' } } })
+    const BOOTS = item({ id: 'boots', name: 'Neon Boots', urn: 'urn:decentraland:matic:collections-v2:0xc0ffee0000000000000000000000000000000000:4', url: '/contracts/0xc0ffee/items/4', isOnSale: true, priceCredits: 90, data: { wearable: { category: 'feet' } } })
     stubCatalog({ wearable: [BOOTS, SHIRT], emote: [] })
     const onShopItem = vi.fn()
     render(<ProfilePassport profile={profile} onShopItem={onShopItem} onClose={vi.fn()} />)

@@ -640,6 +640,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }
   // An outfit dresses the avatar in what of it fits the player's body shape, over nothing else.
   const wearOutfit = async (outfit: OutfitSummary): Promise<void> => {
+    setAskedUrn(null)
     if (!lookKnown) return
     const ticket = ++previewTicket.current
     let items: CatalogItem[]
@@ -743,8 +744,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     }
   }
   const select = (item: CatalogItem): void => {
-    // Whatever is picked now, an outfit still loading is no longer wanted.
+    // Whatever is picked now, an outfit still loading, or an item asked for and not opened yet, is no longer wanted.
     previewTicket.current++
+    setAskedUrn(null)
     setSelected(item)
     if (item.category === 'emote') playEmote(item)
     else wearOn(item)
@@ -756,6 +758,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     stopEmote()
   }
   const enterSection = (next: Section): void => {
+    // the player chose where to go: an item asked for and not opened yet is no longer wanted
+    setAskedUrn(null)
     reportedFilters.current = null
     setSection(next)
     setSelected(null)
