@@ -89,10 +89,11 @@ export type EventCardDetailProps = EventCardPresentation & {
   players?: number
   /** Names the count for assistive technology, e.g. "12 online". */
   playersLabel?: string
-  /** Faces of people going, beside the count: the first three, then "+N" for the rest. */
-  attendees?: readonly EventCardAttendee[]
-  /** Names the group of faces for assistive technology. Required to show them. */
-  attendeesLabel?: string
+  /**
+   * Faces of people going, beside the count: the first three, then "+N" for the rest. `label` names the
+   * group for assistive technology.
+   */
+  attendees?: { label: string; people: readonly EventCardAttendee[] }
   /**
    * The caller's actions, usually `EventCardAction` and `EventCardActionLink`; a live small card takes
    * the public `JumpInCTA` (size `sm`) and a share action.
@@ -161,7 +162,6 @@ function DetailCard({
   players,
   playersLabel,
   attendees,
-  attendeesLabel,
   actions,
   announcement,
   showAnnouncement = false,
@@ -171,7 +171,7 @@ function DetailCard({
 }: EventCardDetailProps) {
   const Heading = `h${headingLevel}` as const
   const hasActions = actions !== undefined && actions !== null && actions !== false
-  const faces = attendeesLabel && attendees?.length ? attendees : undefined
+  const faces = attendees?.people.length ? attendees : undefined
   const hasBadges = live || players !== undefined || faces !== undefined
   const heading = (
     <Heading className={variant === 'small' ? styles.smallTitle : styles.title}>
@@ -187,7 +187,6 @@ function DetailCard({
       players={players}
       playersLabel={playersLabel}
       attendees={faces}
-      attendeesLabel={attendeesLabel}
     />
   ) : null
   const status =
@@ -316,14 +315,14 @@ function DetailCard({
 
 type BadgesProps = Pick<
   EventCardDetailProps,
-  'live' | 'liveLabel' | 'players' | 'playersLabel' | 'attendees' | 'attendeesLabel'
+  'live' | 'liveLabel' | 'players' | 'playersLabel' | 'attendees'
 >
 
 const SHOWN_FACES = 3
 
 /** LIVE and the count of people over the cover. A small card shows LIVE as its glyph only. */
-function Badges({ live, liveLabel, players, playersLabel, attendees, attendeesLabel }: BadgesProps) {
-  const more = attendees ? attendees.length - SHOWN_FACES : 0
+function Badges({ live, liveLabel, players, playersLabel, attendees }: BadgesProps) {
+  const more = attendees ? attendees.people.length - SHOWN_FACES : 0
   return (
     <div className={styles.badges}>
       {live ? (
@@ -341,8 +340,8 @@ function Badges({ live, liveLabel, players, playersLabel, attendees, attendeesLa
         </span>
       ) : null}
       {attendees ? (
-        <span className={styles.attendees} role="group" aria-label={attendeesLabel}>
-          {attendees.slice(0, SHOWN_FACES).map((attendee) => (
+        <span className={styles.attendees} role="group" aria-label={attendees.label}>
+          {attendees.people.slice(0, SHOWN_FACES).map((attendee) => (
             <ProfilePic key={attendee.id} name={attendee.name} src={attendee.avatarUrl} size={24} />
           ))}
           {more > 0 ? <span className={styles.moreFaces}>+{more}</span> : null}

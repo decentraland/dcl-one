@@ -128,8 +128,11 @@ function Card({
         image={card.image}
         players={card.users}
         playersLabel={card.usersLabel}
-        attendees={activity ? card.attendees : undefined}
-        attendeesLabel={activity?.attendees}
+        attendees={
+          activity && card.attendees
+            ? { label: activity.attendees, people: card.attendees }
+            : undefined
+        }
         byLabel={labels.by}
         creator={
           card.creator ? { name: card.creator.name, profileHref: card.creator.href } : undefined

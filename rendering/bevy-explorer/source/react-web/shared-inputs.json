@@ -20182,11 +20182,11 @@
     },
     {
       "path": "library/ui/apps/sites/home/WhatsOn.module.css",
-      "sha256": "b2171ddf1df61d9d4a3258272da89743615c2389627bc06142d6022afa5ae207"
+      "sha256": "18f645bffd8ce6aa79b057d25b8b22ccbca015911d3cc147832c42f4028ea27f"
     },
     {
       "path": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "sha256": "9577caa7da6ce8fd40666ceca227bde015b43cdccf0e07cac6c7b160978ff3fa"
+      "sha256": "4e0ba02eadb25ae629c9952eb1c967d74039f0e03080b901891801a3e0df5359"
     },
     {
       "path": "library/ui/apps/sites/index.ts",
@@ -20890,11 +20890,11 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "f0f2ab1da03f5adc47ad86118f97d4714460501bc4cdf2b3c9605d2f815ada23"
+      "sha256": "69a8650b38beb2c8dff23c5480ad1201d9e2aad34a51b92101d8c609c046b6c1"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
-      "sha256": "dcffe9c55e168350f9b4521e0ad496601697857160455045b16d0d22b42a7f76"
+      "sha256": "a87ecc87ea17e13731cd723f568d0ac07254da748a72c42f57f8a8e5e41ce635"
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",

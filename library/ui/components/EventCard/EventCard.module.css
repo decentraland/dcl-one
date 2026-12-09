@@ -886,6 +886,11 @@
     opacity: 1;
   }
 
+  /* Inside the card, so a slide that clips its overflow keeps the outline; forced colours draw it too. */
+  .web:has(.link:focus-visible) {
+    outline-offset: -2px;
+  }
+
   .web .link {
     display: block;
     width: 100%;

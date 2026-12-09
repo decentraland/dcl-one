@@ -769,7 +769,7 @@ describe('EventCard Live Now appearance', () => {
 })
 
 describe('EventCard attendees', () => {
-  const attendees = ['ada', 'bob', 'cy', 'di', 'ed'].map((id) => ({
+  const people = ['ada', 'bob', 'cy', 'di', 'ed'].map((id) => ({
     id,
     name: id,
     avatarUrl: `/faces/${id}.png`
@@ -777,7 +777,7 @@ describe('EventCard attendees', () => {
 
   describe('when a live day card has five attendees and a label for them', () => {
     beforeEach(() => {
-      setup({ variant: 'day', live: true, attendees, attendeesLabel: 'Event attendees' })
+      setup({ variant: 'day', live: true, attendees: { label: 'Event attendees', people } })
     })
 
     it('should show the first three faces and count the rest', () => {
@@ -791,27 +791,19 @@ describe('EventCard attendees', () => {
 
   describe('when the card has three attendees or fewer', () => {
     beforeEach(() => {
-      setup({ variant: 'day', attendees: attendees.slice(0, 3), attendeesLabel: 'Event attendees' })
+      setup({ variant: 'day', attendees: { label: 'Event attendees', people: people.slice(0, 3) } })
     })
 
     it('should show every face with no remainder', () => {
-      expect(screen.getByRole('group', { name: 'Event attendees' })).not.toHaveTextContent('+')
-    })
-  })
-
-  describe('when the attendees have no label', () => {
-    beforeEach(() => {
-      setup({ variant: 'day', attendees })
-    })
-
-    it('should not show the faces, which would have no accessible name', () => {
-      expect(screen.queryByRole('group')).toBeNull()
+      const group = screen.getByRole('group', { name: 'Event attendees' })
+      expect(group.querySelectorAll('img')).toHaveLength(3)
+      expect(group).not.toHaveTextContent('+')
     })
   })
 
   describe('when the attendee list is empty', () => {
     beforeEach(() => {
-      setup({ variant: 'day', attendees: [], attendeesLabel: 'Event attendees' })
+      setup({ variant: 'day', attendees: { label: 'Event attendees', people: [] } })
     })
 
     it('should not show an empty group', () => {
@@ -860,5 +852,9 @@ describe('EventCard web', () => {
     expect(blockOf(css, '.web::before')).toContain('opacity: 0')
     expect(blockOf(css, '.web::before')).toContain('transition: opacity var(--event-card-motion)')
     expect(css).toMatch(/\.web:hover::before,\s*\.web:has\(\.link:focus-visible\)::before\s*\{\s*opacity: 1;/)
+  })
+
+  it('should draw its keyboard focus inside the card, where a clipping carousel keeps it visible', () => {
+    expect(blockOf(css, '.web:has(.link:focus-visible)')).toContain('outline-offset: -2px')
   })
 })

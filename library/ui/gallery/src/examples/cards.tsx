@@ -121,8 +121,7 @@ function EventExample({
       live={live}
       players={live ? 128 : undefined}
       playersLabel={live ? '128 online' : undefined}
-      attendees={live ? attendees : undefined}
-      attendeesLabel={live ? 'Event attendees' : undefined}
+      attendees={live ? { label: 'Event attendees', people: attendees } : undefined}
       actions={
         <>
           {live ? (
