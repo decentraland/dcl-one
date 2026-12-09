@@ -20446,11 +20446,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "eb52651cc0764876e4c6e058cf4100443a222e17bfc0e931211c68f7a23b795c"
+      "sha256": "a7f7c7854a7550aa373487e462eaa53cb4a955877e21cbc5a37073388b70a6a2"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "d62066f4c9e20e83f067d480db11db7f84668843dd7d42382859039247599f71"
+      "sha256": "badd2baae0bec03cb2214a3fd204536fcd73b9cb8a2485f9060fd8e56ae93583"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -21126,7 +21126,7 @@
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.tsx",
-      "sha256": "aa0675f71c4a97cd2927905561f23129e9b95df87642233c571c44605b2a0e1c"
+      "sha256": "655a1b6a628f5cf752b67eb3b0ef3a2332263252844503d5a68de31230f9f6c9"
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
@@ -76777,17 +76777,17 @@
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
-      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PagedRail/PagedRail.tsx",
       "kind": "test:runtime"
     },
     {
