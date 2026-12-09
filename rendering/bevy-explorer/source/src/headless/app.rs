@@ -33,7 +33,7 @@ use comms::{
     CommsPlugin,
 };
 use console::ConsolePlugin;
-use input_manager::{CumulativeAxisData, InputPriorities};
+use input_manager::{CumulativeAxisData, InputPriorities, WalkToggle};
 use ipfs::{map_realm_name, IpfsIoPlugin};
 use nft::asset_source::Nft;
 use restricted_actions::RestrictedActionsPlugin;
@@ -100,6 +100,7 @@ pub fn scene_runtime_resources(app: &mut App) {
         .init_resource::<PermissionManager>()
         .init_resource::<InputMap>()
         .init_resource::<InputPriorities>()
+        .init_resource::<WalkToggle>()
         .init_resource::<CumulativeAxisData>()
         .init_resource::<ToolTips>()
         .init_resource::<SceneGlobalLight>()

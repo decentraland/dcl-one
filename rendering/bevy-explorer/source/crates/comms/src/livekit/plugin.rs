@@ -496,7 +496,7 @@ mod mic_key_tests {
     use std::time::Duration;
 
     use common::inputs::{Action, InputIdentifier, InputMap};
-    use input_manager::{CumulativeAxisData, InputPriorities};
+    use input_manager::{CumulativeAxisData, InputPriorities, WalkToggle};
 
     use super::*;
 
@@ -516,6 +516,7 @@ mod mic_key_tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<CumulativeAxisData>()
             .init_resource::<InputPriorities>()
+            .init_resource::<WalkToggle>()
             .init_resource::<Time<Real>>()
             .init_resource::<MicState>()
             .init_resource::<AudioSettings>()

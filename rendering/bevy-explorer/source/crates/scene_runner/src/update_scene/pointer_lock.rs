@@ -400,7 +400,7 @@ mod tests {
         structs::PointerTargetType,
     };
     use dcl_types::SceneId;
-    use input_manager::{CumulativeAxisData, InputPriorities, InputType};
+    use input_manager::{CumulativeAxisData, InputPriorities, InputType, WalkToggle};
     use prost::Message;
     use scene_material::SceneBounds;
 
@@ -435,6 +435,7 @@ mod tests {
                 .init_resource::<ButtonInput<KeyCode>>()
                 .init_resource::<CumulativeAxisData>()
                 .init_resource::<InputPriorities>()
+                .init_resource::<WalkToggle>()
                 .init_resource::<CursorLocks>()
                 .insert_resource(AppConfig {
                     left_drag_camera: setting_on,

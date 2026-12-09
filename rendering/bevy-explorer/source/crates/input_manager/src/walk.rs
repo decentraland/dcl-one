@@ -20,34 +20,30 @@ use crate::{
 /// mode) or a text field (Ctrl+C typed in chat) neither toggles walking nor sends scenes the
 /// walk key; walking toggled on before stays on. Photo mode still slows its camera while the key
 /// is held: it reads the key at its own level, never the toggle.
-pub const WALK_PRIORITY: InputPriority = InputPriority::Scene;
+const WALK_PRIORITY: InputPriority = InputPriority::Scene;
 
 #[derive(Resource, Default, Debug)]
 pub struct WalkToggle {
     press: TapOrHold,
     toggled: bool,
+    /// the player walks: the key is held, or a tap toggled walking on
     active: bool,
     was_active: bool,
 }
 
 impl WalkToggle {
-    /// The player walks: the key is held, or a tap toggled walking on.
-    pub fn active(&self) -> bool {
-        self.active
-    }
-
     /// Walking started this frame.
-    pub fn started(&self) -> bool {
+    pub(crate) fn started(&self) -> bool {
         self.active && !self.was_active
     }
 
     /// Walking stopped this frame.
-    pub fn stopped(&self) -> bool {
+    pub(crate) fn stopped(&self) -> bool {
         !self.active && self.was_active
     }
 
     /// Moves on one frame at `now` (seconds) with the walk key's edges.
-    pub fn step(&mut self, now: f64, edges: PressEdges) {
+    pub(crate) fn step(&mut self, now: f64, edges: PressEdges) {
         self.was_active = self.active;
         let state = self.press.update(now, edges);
         if state == ClickState::Clicked {
@@ -89,7 +85,7 @@ mod tests {
         let walk = CommonInputAction::IaWalk;
         seen.downs += input.iter_scene_just_down().filter(|a| **a == walk).count();
         seen.ups += input.iter_scene_just_up().filter(|a| **a == walk).count();
-        seen.walking = toggle.active();
+        seen.walking = toggle.active;
         // as photo mode reads it (camera_reel's move_photo_camera)
         seen.photo_slow = input.is_down(walk, InputPriority::Ui);
     }
@@ -228,6 +224,20 @@ mod tests {
         rig.release();
         rig.frame(16);
         assert_eq!(rig.seen(), (1, 0, true));
+    }
+
+    #[test]
+    fn a_fast_double_tap_toggles_walking_on_and_back_off() {
+        let mut rig = Rig::new();
+        // at about 10 fps: the first tap whole in one frame, the second press in the next
+        rig.press();
+        rig.release();
+        rig.frame(100);
+        rig.press();
+        rig.frame(100);
+        rig.release();
+        rig.frame(100);
+        assert_eq!(rig.seen(), (1, 1, false));
     }
 
     #[test]

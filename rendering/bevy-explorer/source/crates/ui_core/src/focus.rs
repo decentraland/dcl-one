@@ -140,7 +140,7 @@ fn focus(
 mod tests {
     use super::*;
     use common::inputs::InputMap;
-    use input_manager::{CumulativeAxisData, InputPriorities};
+    use input_manager::{CumulativeAxisData, InputPriorities, WalkToggle};
 
     #[derive(Resource, Default)]
     struct SceneClicks(Vec<bool>);
@@ -152,6 +152,7 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<CumulativeAxisData>()
             .init_resource::<InputPriorities>()
+            .init_resource::<WalkToggle>()
             .init_resource::<SceneClicks>()
             .add_plugins(FocusPlugin)
             .add_systems(

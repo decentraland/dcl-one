@@ -3,13 +3,13 @@
 
 /// The longest a button may be seen down, in seconds, for letting it go to be a tap. Past it the
 /// release ends a hold.
-pub const CLICK_MAX_SECS: f64 = 0.25;
+const CLICK_MAX_SECS: f64 = 0.25;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ClickState {
     #[default]
     None,
-    /// let go within [`CLICK_MAX_SECS`]: a tap, for this frame only
+    /// let go within `CLICK_MAX_SECS`: a tap, for this frame only
     Clicked,
     /// down
     Held,
@@ -41,7 +41,9 @@ impl TapOrHold {
     /// Moves on one frame at `now` (seconds) with the frame's edges.
     pub fn update(&mut self, now: f64, edges: PressEdges) -> ClickState {
         match self.state {
-            ClickState::None | ClickState::Released => {
+            // the frame after a tap, unless the next press already came: a fast double tap
+            ClickState::Clicked if !edges.down => self.state = ClickState::Released,
+            ClickState::None | ClickState::Released | ClickState::Clicked => {
                 if edges.down {
                     // a press and its release can arrive in one frame: the button is up again,
                     // so it is a whole tap and nothing is held
@@ -73,7 +75,6 @@ impl TapOrHold {
                     self.held_until = now;
                 }
             }
-            ClickState::Clicked => self.state = ClickState::Released,
         }
 
         self.state
@@ -129,6 +130,22 @@ mod tests {
         press.update(0.0, DOWN);
         // the release arrives 0.4 s later, but no frame saw the button down in between
         assert_eq!(press.update(0.4, UP), ClickState::Clicked);
+    }
+
+    #[test]
+    fn a_press_the_frame_after_a_tap_is_the_next_press() {
+        let mut press = TapOrHold::default();
+        let both = PressEdges {
+            down: true,
+            up: true,
+            held: false,
+        };
+        // a slow frame holds the first tap whole, the next brings the second press
+        assert_eq!(press.update(0.0, both), ClickState::Clicked);
+        assert_eq!(press.update(0.1, DOWN), ClickState::Held);
+        assert_eq!(press.update(0.2, UP), ClickState::Clicked);
+        assert_eq!(press.update(0.3, both), ClickState::Clicked);
+        assert_eq!(press.update(0.4, IDLE), ClickState::Released);
     }
 
     #[test]

@@ -32,8 +32,8 @@ use system_bridge::SystemApi;
 mod tap_or_hold;
 mod walk;
 
-pub use tap_or_hold::{ClickState, PressEdges, TapOrHold, CLICK_MAX_SECS};
-pub use walk::{WalkToggle, WALK_PRIORITY};
+pub use tap_or_hold::{ClickState, PressEdges, TapOrHold};
+pub use walk::WalkToggle;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Default, Debug)]
 #[repr(u32)]
@@ -248,9 +248,7 @@ pub struct InputManager<'w, 's> {
     axis_data: ResMut<'w, CumulativeAxisData>,
     gamepads: Query<'w, 's, &'static Gamepad>,
     priorities: ResMut<'w, InputPriorities>,
-    /// absent in an app that does not run the walk toggle (a test rig): the walk key is then
-    /// reported as it is pressed
-    walk: Option<Res<'w, WalkToggle>>,
+    walk: Res<'w, WalkToggle>,
 }
 
 impl InputManager<'_, '_> {
@@ -482,7 +480,7 @@ impl InputManager<'_, '_> {
     // only scene actions. The walk key is reported as walking starts and stops ([`WalkToggle`]),
     // not as the key goes down and up
     pub fn iter_scene_just_down(&self) -> impl Iterator<Item = &CommonInputAction> {
-        let walk = self.walk.as_deref();
+        let walk = self.walk.started();
         self.map
             .inputs
             .iter()
@@ -516,15 +514,12 @@ impl InputManager<'_, '_> {
                     None
                 }
             })
-            .filter(move |ia| walk.is_none() || **ia != CommonInputAction::IaWalk)
-            .chain(
-                walk.filter(|w| w.started())
-                    .map(|_| &CommonInputAction::IaWalk),
-            )
+            .filter(|ia| **ia != CommonInputAction::IaWalk)
+            .chain(walk.then_some(&CommonInputAction::IaWalk))
     }
 
     pub fn iter_scene_just_up(&self) -> impl Iterator<Item = &CommonInputAction> {
-        let walk = self.walk.as_deref();
+        let walk = self.walk.stopped();
         self.map
             .inputs
             .iter()
@@ -549,11 +544,8 @@ impl InputManager<'_, '_> {
                     None
                 }
             })
-            .filter(move |ia| walk.is_none() || **ia != CommonInputAction::IaWalk)
-            .chain(
-                walk.filter(|w| w.stopped())
-                    .map(|_| &CommonInputAction::IaWalk),
-            )
+            .filter(|ia| **ia != CommonInputAction::IaWalk)
+            .chain(walk.then_some(&CommonInputAction::IaWalk))
     }
 }
 
@@ -1099,6 +1091,7 @@ mod tests {
         world.init_resource::<ButtonInput<KeyCode>>();
         world.init_resource::<CumulativeAxisData>();
         world.init_resource::<InputPriorities>();
+        world.init_resource::<WalkToggle>();
         world.init_resource::<SystemActionStreams>();
         world.init_resource::<Events<SystemApi>>();
         let (sender, receiver) = RpcStreamSender::channel();
