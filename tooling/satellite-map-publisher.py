@@ -84,7 +84,9 @@ class Snapshot:
 
     def version(self, section, realm, content, revision):
         sx, sy = section
-        digest = self.digest(section, WORLD_WEST + sx * 40, WORLD_NORTH - sy * 40, 40, realm, content, revision)
+        # The host encodes only the parents. A library upgrade can reuse the renderer's JPEGs.
+        encoders = [revision, Image.__version__, Image.core.jpeglib_version]
+        digest = self.digest(section, WORLD_WEST + sx * 40, WORLD_NORTH - sy * 40, 40, realm, content, encoders)
         return "bevy-" + digest[:56]
 
     def batch_digests(self, section, realm, content, revision):
@@ -336,6 +338,7 @@ def reuse_batch(previous, leaves, tiles):
 def build_leaves(work, snapshot, realm, content, section, capture, digests, previous, prior_digests):
     leaves = work / "tiles" / "8"
     leaves.mkdir(parents=True, exist_ok=True)
+    degraded = {}
     for bx, by in batches(section):
         marker = work / f"complete-{bx},{by}"
         tiles = [{"level": 8, "x": x, "y": y} for y in range(by, by + 4)
@@ -364,11 +367,21 @@ def build_leaves(work, snapshot, realm, content, section, capture, digests, prev
             capture(job, output)
             if output.is_symlink() or output.resolve().parent != Path(temp).resolve():
                 raise ValueError("renderer replaced its output directory")
+            partial = (output / "8/.degraded").exists()
+            checksum = hashlib.sha256()
             for tile in tiles:
                 leaf = tile_path(output, 8, tile["x"], tile["y"])
-                write_jpeg_bytes(leaves / leaf.name, checked_jpeg(leaf, 8))
+                data = checked_jpeg(leaf, 8)
+                write_jpeg_bytes(leaves / leaf.name, data)
+                if partial:
+                    checksum.update(hashlib.sha256(data).digest())
         sync_directory(leaves)
-        atomic_json(marker, digests[batch])
+        if partial:
+            degraded[batch] = checksum.hexdigest()
+            LOG.warning("section %s batch %s has missing geometry, will retry", key(section), batch)
+        else:
+            atomic_json(marker, digests[batch])
+    return degraded
 
 
 def build_parents(tiles, section):
@@ -415,7 +428,7 @@ def stored_version(root, section, version):
     return root / "sections" / key(section) / version
 
 
-def retire_versions(root, section, current, trash):
+def retire_versions(root, section, current, trash, desired):
     """Move expired versions out of the public tree while holding the manifest lock."""
     name = key(section)
     held = read_json(holds_path(root), {}).get(name)
@@ -426,7 +439,7 @@ def retire_versions(root, section, current, trash):
         return
     cutoff = time.time() - RETENTION_SECONDS
     for path in directory.iterdir():
-        if path.name in (current, held) or not VERSION.fullmatch(path.name):
+        if path.name in (current, held, desired) or not VERSION.fullmatch(path.name):
             continue
         if path.is_symlink() or not path.is_dir() or path.stat().st_mtime >= cutoff:
             continue
@@ -483,6 +496,7 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
     manifest_lock = private / "manifest.lock"
     trash = private / "expired" / name
     with lock(private / f"{name}.lock", wait=False):
+        desired = snapshot.version(section, realm, source.content, revision)
         remove_expired(root, section, trash)
         with lock(manifest_lock):
             current = read_manifest(root)["sections"].get(name)
@@ -494,9 +508,8 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
                         raise ValueError("missing held version")
                     advance(root, section, held)
                 return True
-            retire_versions(root, section, current, trash)
+            retire_versions(root, section, current, trash, desired)
         remove_expired(root, section, trash)
-        desired = snapshot.version(section, realm, source.content, revision)
         target = stored_version(root, section, desired)
         if current == desired and target.is_dir():
             return True
@@ -509,8 +522,17 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
             if isinstance(current, str) and VERSION.fullmatch(current):
                 previous = stored_version(root, section, current)
                 prior_digests = read_json(receipts / (current + ".json"), {})
-            build_leaves(work, snapshot, realm, source.content, section, capture,
-                         digests, previous, prior_digests)
+            degraded = build_leaves(work, snapshot, realm, source.content, section, capture,
+                                    digests, previous, prior_digests)
+            if degraded:
+                # Never occupy the clean URL or certify a partial batch for reuse. A later
+                # pass retries only those batches, even with no change in scene ownership.
+                partial = "bevy-" + hashlib.sha256(encoded([desired, degraded])).hexdigest()[:56]
+                target = stored_version(root, section, partial)
+                digests = {k: v for k, v in digests.items() if k not in degraded}
+                if current == partial and target.is_dir():
+                    return True
+        if not target.is_dir():
             build_parents(work / "tiles", section)
         else:
             validate_version(target, section)
@@ -527,16 +549,17 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
                 sync_directory(target.parent)
                 sync_directory(target.parent.parent)
                 sync_directory(root)
-            atomic_json(receipts / (desired + ".json"), digests)
-            advance(root, section, desired)
-            retire_versions(root, section, desired, trash)
+            atomic_json(receipts / (target.name + ".json"), digests)
+            advance(root, section, target.name)
+            retire_versions(root, section, target.name, trash, desired)
         remove_expired(root, section, trash)
         if work.is_dir():
             reset_work(work, private / "staging")
         return True
 
 
-FAILURES = (OSError, ValueError, TypeError, KeyError, URLError, Image.DecompressionBombError, subprocess.SubprocessError)
+FAILURES = (OSError, ValueError, TypeError, KeyError, RecursionError, URLError,
+            Image.DecompressionBombError, subprocess.SubprocessError)
 
 
 def reconcile(root, source, realm, revision, sections, capture):
@@ -606,7 +629,7 @@ def main():
         parser.error("timeout and interval must be positive")
     source = ActiveScenes(args.content_server)
     sections = args.section or [(x, y) for y in range(8) for x in range(8)]
-    revision = [args.renderer_revision, args.capture_image, Image.__version__, Image.core.jpeglib_version]
+    revision = [args.renderer_revision, args.capture_image]
     if args.capture_image:
         capture = ContainerCapture(args.capture_image, args.timeout, args.render_device)
     else:

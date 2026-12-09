@@ -33,6 +33,7 @@ def run(binary, root, job, name, *, missing=False):
     for marker in ("pulse: configured", "pulse: session created", "nearby mutes:"):
         assert marker not in text, f"{name} started an online service: {marker}"
     assert result.returncode == 0, log
+    assert (tiles / "8/.degraded").exists() == (missing or name == "failed-neighbor"), log
     assert sorted(p.name for p in tiles.rglob("*.jpg")) == ["128,120.jpg", "128,121.jpg"]
     if missing:
         assert "missing.glb" in text and job["scenes"][0]["entityId"] in text, log

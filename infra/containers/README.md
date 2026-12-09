@@ -777,7 +777,9 @@ python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" \
 
 Deploy a visible change in section (3,3) and verify that its new version reaches both an already-open map and a fresh map. Stop this canary watcher before enabling the full-map service. The worker reads active scenes again before switching the manifest. A superseded or unavailable snapshot keeps the previous version visible. A deployment that reaches the authority after that read is picked up on a later pass. Catalyst can cache the active scene list for up to five seconds.
 
-The worker reuses completed batches whose scene and terrain inputs still match after an interruption or a superseding deployment. An individual scene or asset failure is logged and the worker renders the geometry that loaded. Landscape, pipeline and readback failures stop publication. Check the worker logs for missing geometry during the canary.
+The worker reuses completed batches whose scene and terrain inputs still match after an interruption or a superseding deployment. A host JPEG encoder upgrade rebuilds only the coarser levels. Landscape, pipeline and readback failures stop publication.
+
+An individual scene or asset failure is logged and the worker renders the geometry that loaded. The renderer signals missing geometry with `8/.degraded` in its output directory. The publisher serves a distinct version and retries affected batches each pass. Check for recurring warnings during the canary. Restore access to the missing content and check that the section switches to its complete version without a new deployment.
 
 Each retired version remains available for at least 24 hours after the section switches, including a rollback. The publisher removes expired versions and their receipts on later passes. The current version and any held rollback stay available. Size the volume for a day of changes alongside the active map and staging space.
 

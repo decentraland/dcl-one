@@ -141,6 +141,47 @@ class MapPublisherTests(unittest.TestCase):
         self.assertEqual(old_changed, (first / "8/0,0.jpg").read_bytes())
         self.assertEqual(old_reused, (first / "8/4,0.jpg").read_bytes())
 
+    def test_degraded_capture_retries_only_the_failed_batch_without_a_deployment(self):
+        self.state["rows"] = [scene(A, "-149,150")]
+
+        def partial(job, output):
+            self.fixture_capture({**job, "scenes": []}, output)
+            if job["scenes"]:
+                (output / "8/.degraded").touch()
+
+        self.assertTrue(self.publish(capture=partial))
+        degraded = self.manifest()["0,0"]
+        tiles = self.root / "sections/0,0" / degraded
+        before = (tiles / "8/0,0.jpg").read_bytes()
+        self.assertFalse((tiles / "8/.degraded").exists())
+        self.jobs.clear()
+        self.source = self.pub.ActiveScenes(self.origin)
+        self.assertTrue(self.publish(capture=partial))
+        self.assertEqual(len(self.jobs), 1)
+        self.assertEqual(self.manifest()["0,0"], degraded)
+        self.jobs.clear()
+        self.assertTrue(self.publish())
+        clean = self.manifest()["0,0"]
+        self.assertEqual(len(self.jobs), 1)
+        self.assertNotEqual(clean, degraded)
+        self.assertNotEqual((self.root / "sections/0,0" / clean / "8/0,0.jpg").read_bytes(), before)
+        self.assertEqual((tiles / "8/0,0.jpg").read_bytes(), before)
+        self.assertTrue(self.publish(capture=lambda *_: self.fail("clean version retried")))
+
+    def test_encoder_upgrade_changes_parents_without_recapturing_leaves(self):
+        snapshot = self.source.read()
+        args = ((0, 0), "realm", self.origin, "capture")
+        before = snapshot.version(*args)
+        leaves = snapshot.batch_digests(*args)
+        with patch.object(Image, "__version__", "upgraded"):
+            self.assertNotEqual(snapshot.version(*args), before)
+            self.assertEqual(snapshot.batch_digests(*args), leaves)
+
+    def test_deep_authority_json_does_not_stop_the_watcher(self):
+        with patch.object(self.source, "read", side_effect=RecursionError):
+            self.assertFalse(self.publish())
+        self.assertFalse((self.root / "manifest.json").exists())
+
     def test_batch_selects_world_parcels_covered_by_the_hud_atlas(self):
         # Atlas (-153, 152) corresponds to world (-152, 153), since parcel (0,0)
         # is displayed on [-1,0] in each HUD axis. This parcel touches the NE halo.
@@ -278,6 +319,7 @@ class MapPublisherTests(unittest.TestCase):
         self.pub.rollback(self.root, (0, 0), old)
         self.assertTrue(self.publish())
         self.assertEqual(self.manifest()["0,0"], old)
+        os.utime(self.root / "sections/0,0" / newer, (1, 1))
         self.pub.resume(self.root, (0, 0))
         self.jobs.clear()
         self.assertTrue(self.publish())

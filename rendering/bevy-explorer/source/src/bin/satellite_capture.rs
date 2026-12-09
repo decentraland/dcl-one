@@ -166,6 +166,7 @@ struct Capture {
     target: Option<Handle<Image>>,
     settled: u32,
     reading: bool,
+    degraded: bool,
 }
 
 fn main() -> AppExit {
@@ -310,25 +311,31 @@ fn run(args: Args) -> Result<AppExit> {
             })
             .before(RenderSet::PrepareResources),
         );
-    app.insert_resource(pipelines)
-        .insert_resource(Capture {
-            output: args.output,
-            last_progress,
-            index: 0,
-            target: None,
-            settled: 0,
-            reading: false,
-        })
-        .insert_resource(job)
-        // The live lifecycle both resolves current pointers and unloads roots outside the player ring.
-        .configure_sets(PostUpdate, RealmLifecycle.run_if(|| false))
-        .add_systems(
-            Startup,
-            (setup_runtime_entities, setup)
-                .chain()
-                .in_set(SetupSets::Init),
-        )
-        .add_systems(Update, freeze_scenes.in_set(SceneSets::PostInit));
+    // The scene scheduler needs advancing time to dispatch ticks. Step by a fixed
+    // frame interval while loading, then freeze virtual time for all cameras.
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1.0 / 30.0),
+    ))
+    .insert_resource(pipelines)
+    .insert_resource(Capture {
+        output: args.output,
+        last_progress,
+        index: 0,
+        target: None,
+        settled: 0,
+        reading: false,
+        degraded: false,
+    })
+    .insert_resource(job)
+    // The live lifecycle both resolves current pointers and unloads roots outside the player ring.
+    .configure_sets(PostUpdate, RealmLifecycle.run_if(|| false))
+    .add_systems(
+        Startup,
+        (setup_runtime_entities, setup)
+            .chain()
+            .in_set(SetupSets::Init),
+    )
+    .add_systems(Update, freeze_scenes.in_set(SceneSets::PostInit));
     add_capture_systems(&mut app);
     Ok(app.run())
 }
@@ -339,7 +346,8 @@ fn add_capture_systems(app: &mut App) {
         (
             check_deadline_and_assets,
             drive_capture.run_if(visuals::capture_landscape_ready),
-        ),
+        )
+            .chain(),
     );
 }
 
@@ -401,7 +409,7 @@ fn freeze_scenes(mut contexts: Query<&mut RendererSceneContext, Added<RendererSc
 }
 
 fn check_deadline_and_assets(
-    capture: Res<Capture>,
+    mut capture: ResMut<Capture>,
     mut failed_images: EventReader<AssetLoadFailedEvent<Image>>,
     mut failed_models: EventReader<AssetLoadFailedEvent<Gltf>>,
     mut exit: EventWriter<AppExit>,
@@ -414,6 +422,7 @@ fn check_deadline_and_assets(
         .map(AssetLoadFailedEvent::untyped)
         .chain(failed_models.read().map(AssetLoadFailedEvent::untyped))
     {
+        capture.degraded = true;
         eprintln!(
             "satellite_capture: asset {} failed: {}",
             failure.path, failure.error
@@ -457,6 +466,15 @@ fn drive_capture(
     mut clock: ResMut<Time<Virtual>>,
 ) {
     if capture.index == job.tiles.len() {
+        // Only level 8 is writable by the isolated renderer. A missing marker certifies
+        // these tiles as reusable, so failure to report a degraded capture must be fatal.
+        if capture.degraded {
+            if let Err(err) = File::create_new(capture.output.join("8/.degraded")) {
+                eprintln!("satellite_capture: could not report incomplete geometry: {err}");
+                exit.write(AppExit::error());
+                return;
+            }
+        }
         exit.write(AppExit::Success);
         return;
     }
@@ -515,6 +533,7 @@ fn drive_capture(
             return;
         }
         if matches!(loading, Some(SceneLoading::Failed)) || context.is_some_and(|c| c.broken()) {
+            capture.degraded = true;
             if reported.insert(id.0.clone()) {
                 eprintln!(
                     "satellite_capture: scene {} failed, keeping available geometry",
@@ -530,17 +549,20 @@ fn drive_capture(
     ready &= models.iter().all(|(handle, finished, processed)| {
         // A missing file has no handle. A failed or empty glTF completes processing
         // without an instance. Neither can become a visible model by waiting.
+        if handle.is_some_and(|h| asset_failed(&assets, h.id().untyped())) {
+            capture.degraded = true;
+            return true;
+        }
         processed.is_some_and(|model| model.instance_id.is_none())
-            || handle.is_none_or(|h| {
-                asset_failed(&assets, h.id().untyped())
-                    || (finished && assets.is_loaded_with_dependencies(h.id()))
-            })
+            || handle.is_none_or(|h| finished && assets.is_loaded_with_dependencies(h.id()))
     });
     if ready {
         for (_, material) in materials.iter() {
             material.base.visit_dependencies(&mut |id| {
                 if assets.get_path(id).is_some() {
-                    ready &= assets.is_loaded_with_dependencies(id) || asset_failed(&assets, id);
+                    let failed = asset_failed(&assets, id);
+                    capture.degraded |= failed;
+                    ready &= assets.is_loaded_with_dependencies(id) || failed;
                 }
             });
         }
@@ -549,7 +571,6 @@ fn drive_capture(
         capture.settled = 0;
         return;
     }
-    // Keep animation poses consistent across all cameras in this batch.
     clock.pause();
     // Allow scene instantiation, render extraction and asynchronous pipeline creation to reach the camera.
     capture.settled += 1;
@@ -641,6 +662,7 @@ mod tests {
                 target: None,
                 settled: 0,
                 reading: false,
+                degraded: false,
             });
         add_capture_systems(&mut app);
         app
@@ -665,6 +687,7 @@ mod tests {
         });
         app.update();
         assert_eq!(app.should_exit(), None);
+        assert!(app.world().resource::<Capture>().degraded);
         assert_eq!(app.world().resource::<Capture>().index, 0);
     }
 
