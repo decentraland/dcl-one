@@ -5,7 +5,7 @@ use std::fmt;
 
 use bevy::prelude::*;
 use common::rpc::RpcStreamSender;
-use common::structs::{WorldEntryRefused, WorldPasswordPrompt, WorldPasswordPrompter};
+use common::structs::{WorldEntryRefused, WorldHold, WorldPasswordPrompt, WorldPasswordPrompter};
 use serde::{Deserialize, Serialize};
 use system_api_types::{WorldAccessEvent, WorldEntryDenial, WorldPasswordRequest};
 use tokio::sync::mpsc;
@@ -28,6 +28,8 @@ pub struct WorldPasswordPrompts {
     /// The prompt awaiting the HUD's answer. Only the latest realm change gets one: a new prompt
     /// gives up the one before it.
     pending: Option<WorldPasswordPrompt>,
+    /// The latest refusal while the world is still held, for a HUD that subscribes after it.
+    denied: Option<WorldAccessEvent>,
     streams: Vec<RpcStreamSender<WorldAccessEvent>>,
 }
 
@@ -38,6 +40,7 @@ pub fn install_prompter(app: &mut App) {
     app.insert_resource(WorldPasswordPrompts {
         incoming,
         pending: None,
+        denied: None,
         streams: Vec::new(),
     });
 }
@@ -54,6 +57,7 @@ pub fn handle_world_access(
     mut prompts: ResMut<WorldPasswordPrompts>,
     mut events: EventReader<SystemApi>,
     mut refused: EventReader<WorldEntryRefused>,
+    hold: Option<Res<WorldHold>>,
 ) {
     let prompts = &mut *prompts;
     for ev in events.read() {
@@ -61,6 +65,8 @@ pub fn handle_world_access(
             SystemApi::GetWorldAccessStream(stream) => {
                 if let Some(prompt) = &prompts.pending {
                     let _ = stream.send(request(prompt));
+                } else if let Some(denied) = &prompts.denied {
+                    let _ = stream.send(denied.clone());
                 }
                 prompts.streams.push(stream.clone());
             }
@@ -96,6 +102,7 @@ pub fn handle_world_access(
             let _ = prompt.answer.send(None);
             continue;
         }
+        prompts.denied = None;
         if let Some(superseded) = prompts.pending.take() {
             let _ = superseded.answer.send(None);
         }
@@ -115,6 +122,11 @@ pub fn handle_world_access(
         for stream in &prompts.streams {
             let _ = stream.send(denial.clone());
         }
+        prompts.denied = Some(denial);
+    }
+    // entered somewhere: nothing is left to refuse
+    if hold.is_none() {
+        prompts.denied = None;
     }
 }
 
@@ -153,5 +165,37 @@ mod tests {
         }
         app.update();
         assert!(received.try_recv().is_err(), "reported once");
+    }
+
+    #[test]
+    fn a_refusal_while_held_reaches_a_hud_that_subscribes_later_until_the_hold_ends() {
+        let mut app = App::new();
+        app.add_event::<SystemApi>()
+            .insert_resource(WorldHold)
+            .add_systems(Update, handle_world_access);
+        install_prompter(&mut app);
+        app.world_mut().send_event(WorldEntryRefused {
+            world: "club.dcl.eth".to_owned(),
+            reason: "not listed".to_owned(),
+            invite_only: true,
+            link: true,
+        });
+        app.update();
+        let subscribe = |app: &mut App| {
+            let (stream, received) = RpcStreamSender::channel();
+            app.world_mut()
+                .send_event(SystemApi::GetWorldAccessStream(stream));
+            app.update();
+            received
+        };
+        let mut late = subscribe(&mut app);
+        assert!(matches!(late.try_recv(), Ok(WorldAccessEvent::Denied(_))));
+        app.world_mut().remove_resource::<WorldHold>();
+        app.update();
+        let mut after = subscribe(&mut app);
+        assert!(
+            after.try_recv().is_err(),
+            "entered elsewhere: nothing to replay"
+        );
     }
 }

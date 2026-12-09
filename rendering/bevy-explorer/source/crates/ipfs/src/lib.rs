@@ -837,6 +837,11 @@ fn enter_boot_world(
     boot.asked = true;
 }
 
+/// Whether the held boot world's own realm is still resolving.
+fn boot_realm_resolving(boot: bool, realm: &CurrentRealm) -> bool {
+    boot && realm.about_url.is_empty()
+}
+
 /// What the latest realm change's failure, into `world` when it was a world, leads to. While the
 /// boot world is held, a failed change to anywhere else asks for the boot world again, and that
 /// world's own refusal is reported as a link's, for the HUD to offer somewhere else to go.
@@ -979,12 +984,13 @@ pub fn change_realm(
     prompter: Option<Res<WorldPasswordPrompter>>,
     mut world_secret: ResMut<WorldCommsSecret>,
     platform_ban: Option<Res<PlatformBanStatus>>,
-    (mut commands, players, mut loading, mut refused, mut boot): (
+    (mut commands, players, mut loading, mut refused, mut boot, mut deferred): (
         Commands,
         Query<(Entity, &Transform), With<PrimaryUser>>,
         EventWriter<LoadingEvent>,
         EventWriter<WorldEntryRefused>,
         Option<ResMut<BootWorldRealm>>,
+        Local<Vec<ChangeRealmEvent>>,
     ),
 ) {
     // Polled before the realm watch: a change's result is sent after its realm config, so a
@@ -1106,19 +1112,26 @@ pub fn change_realm(
         }
     }
 
-    if !change_realm_requests.is_empty() {
+    // A change asked while the held boot world's realm still resolves waits for it: the boot's
+    // own `set_realm` publishes when it ends, and would replace a change that landed first.
+    deferred.extend(change_realm_requests.read().cloned());
+    if boot_realm_resolving(boot.is_some(), &current_realm) {
+        return;
+    }
+    let requests = std::mem::take(&mut *deferred);
+    if !requests.is_empty() {
         if preview_mode.is_preview {
             const DISABLED: &str = "Changing realm is disabled in preview mode.";
             print.write(PrintConsoleLine {
                 line: DISABLED.to_owned(),
             });
-            for request in change_realm_requests.read() {
+            for request in &requests {
                 request.response.send(Err(DISABLED.to_owned()));
             }
             // as for a change that failed: the landing asked for is not kept for a later change
             *target = RealmInitialLocation::None;
         } else {
-            let mut requests = change_realm_requests.read().collect::<Vec<_>>();
+            let mut requests = requests;
             let request = requests.pop().unwrap();
             for superseded in requests {
                 superseded
@@ -3085,6 +3098,43 @@ mod tests {
             }
         }
         server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_change_asked_while_the_held_boot_world_resolves_waits_for_it() {
+        use super::*;
+
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(WorldHold)
+            .insert_resource(BootWorldRealm {
+                realm: "https://worlds.example/world/boot.dcl.eth".to_owned(),
+                world: Some("boot.dcl.eth".to_owned()),
+                content_server_override: None,
+                asked: true,
+            });
+        let requested = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Events<LoadingEvent>>()
+                .drain()
+                .filter(|event| matches!(event, LoadingEvent::RealmRequested { .. }))
+                .count()
+        };
+        let (response, _) = RpcResultSender::channel();
+        app.world_mut().send_event(ChangeRealmEvent {
+            new_realm: "https://elsewhere.example".to_owned(),
+            content_server_override: None,
+            response,
+            report: false,
+        });
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(requested(&mut app), 0, "held while the boot realm resolves");
+        app.world_mut().resource_mut::<CurrentRealm>().about_url =
+            "https://worlds.example/world/boot.dcl.eth/about".to_owned();
+        app.update();
+        assert_eq!(requested(&mut app), 1, "asked once it has resolved");
     }
 
     /// An `IpfsIo` caching under a fresh folder, and that folder.
