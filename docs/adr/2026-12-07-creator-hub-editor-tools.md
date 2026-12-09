@@ -44,6 +44,28 @@ terrain is its first tool.
    history, and deletes them with `files.removeUntracked` once they are no longer shown. A
    viewport with no tool surface still shows the baked result, and the tool's panel says
    editing needs another viewport.
+   An engine that has the editor-only live mesh command draws raw meshes too
+   (`preview: 'mesh'`), described in the next item.
+5a. **Live meshes in Bevy go straight to the engine console.** `/editor_mesh` (engine crate
+   `scene_inspector`, `editor_mesh.rs`) creates, replaces and removes a mesh by id: positions,
+   optional normals, vertex colours and texture coordinates, and parts that each have their own
+   texture and roughness. The meshes belong to the editor alone: they are never pickable,
+   never collide, are not entities of any scene and are never saved. The wire format lives in
+   `@dcl/inspector-bevy-protocol` with a version number (`EDITOR_MESH_VERSION`) and a size
+   limit for each message, which both sides check. The page sends the command over the
+   engine's console, not through the editor agent, so a mesh does not pass through a scene's
+   frame. The tool surface asks `editor_mesh version` when it connects and after the engine
+   reboots: an engine that does not answer the version it knows leaves the surface on model
+   previews, as before. Each id has one command in flight at a time; a newer mesh replaces
+   one still waiting, so a slow engine skips frames instead of queueing them.
+5b. **The terrain's maths runs in a worker.** A `TerrainEngine` (`tools/terrain/engine.ts`)
+   holds its own copy of the height and paint field and answers preview, bake, triangle count,
+   usage and height sample requests; it runs in a web worker (`public/terrain-worker.js`,
+   bundled by the inspector's `build.js`), or in the page when workers are not available or
+   the worker fails. The session sends it the parcels a brush changed before each request, as
+   transferred typed arrays, so a request sees every edit made before it and a save bakes the
+   field as it was when the stroke ended. Brushing stays on the page; the effective field
+   (slope rules and covers) is kept up to date only around the changed parcels.
 6. **One edit is one undo step.** `ToolContext.commit` writes every file in one `importAsset`
    and then applies the component edits in one dispatch, inside the host's window that merges a
    file entry with the following CRDT changes. A model file that no entity uses after the
@@ -251,7 +273,12 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   neighbours; borders between the scene's own parcels are free.
 - Chunk files that no component points to are deleted once per editor load. A WS host's undo
   history outlives the editor, so there this runs only while that history is empty.
-- **Preview in Bevy:** during a stroke the tool bakes each changed parcel at most every 150 ms,
+- **Stroke and save:** the brush interpolates between pointer samples, so a fast drag leaves
+  no gaps. Previews are baked by the worker one request at a time, for the parcels changed
+  since the last one. On release the session takes a snapshot of the field and queues the
+  save; the worker bakes it and one `commit` writes it as one undo step. The next stroke can
+  start while that save is still running, and the panel shows that it is saving.
+- **Preview in Bevy without live meshes:** during a stroke the tool bakes each changed parcel at most every 150 ms,
   with heights rounded as for saving, writes the chunk and shows it on that parcel's entity.
   When the stroke is saved, the entities show their saved chunks again and the tool deletes the
   preview files that neither the scene nor an undo step uses. Fill has no preview.
@@ -279,7 +306,7 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   `.dclignore` names `assets/terrain/src`.
 - Chunks baked before the normal mark can still lose pieces in Bevy after an undo, until their
   parcels are edited again.
-- In Bevy, a stroke writes up to one chunk file per changed parcel every 150 ms, and the
+- In Bevy without live meshes, a stroke writes up to one chunk file per changed parcel every 150 ms, and the
   preview lags the brush by the engine's model load. If the editor closes mid-stroke on a WS
   host, that stroke's preview files stay in the scene folder until a load with an empty undo
   history.
