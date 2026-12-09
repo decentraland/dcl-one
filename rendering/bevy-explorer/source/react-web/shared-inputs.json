@@ -10029,6 +10029,10 @@
           "kind": "directory"
         },
         {
+          "name": "ToggleIconTextButton",
+          "kind": "directory"
+        },
+        {
           "name": "Tooltip",
           "kind": "directory"
         },
@@ -10262,6 +10266,10 @@
         },
         {
           "name": "Button.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "buttonSize.module.css",
           "kind": "regular"
         }
       ]
@@ -12111,6 +12119,27 @@
         },
         {
           "name": "Toast.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ToggleIconTextButton",
+      "entries": [
+        {
+          "name": "ToggleIconTextButton.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ToggleIconTextButton.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ToggleIconTextButton.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ToggleIconTextButton.tsx",
           "kind": "regular"
         }
       ]
@@ -20641,7 +20670,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "e5fe325f8e36ffbebb572af6d22d0dfc91f0c2a67cc3bc10fa9c20271b0af9bc"
+      "sha256": "3545ab62caa4b307fe4fb1bb47b266b3afefe530f61fe2e0337dacd70b65d010"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -20650,6 +20679,10 @@
     {
       "path": "library/ui/components/Button/Button.tsx",
       "sha256": "59dd5a3a5105e124a3a2331502592681163fb876d70837c5f5a46a6aa6bc5b1f"
+    },
+    {
+      "path": "library/ui/components/Button/buttonSize.module.css",
+      "sha256": "769e6e87f892e280c11035be16f63f03586f2a00840d7be93ff7a9b0a760b71f"
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
@@ -21408,6 +21441,14 @@
       "sha256": "2140100ff139026cd3473c84f74b897ec570db07c0ded700d66f491a3fcbfa3e"
     },
     {
+      "path": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "sha256": "18fbce28f36d2ebc5bc7365ee6e4ccbd57f2537c9c70549128f8da3a33d911e5"
+    },
+    {
+      "path": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "sha256": "52106a7de1d1c644e2fb086db03c44d3bb223105cdc405f27c09407a1c074352"
+    },
+    {
       "path": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "sha256": "ee49561d9fa6d892f4375e334e96b01cc9d15f6bcf4eae2dc7f4f3f7143c6a5a"
     },
@@ -21573,7 +21614,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "3ac2cb47cec4e197613cb43c53f2f560a413cf786356bf4c12005940ca25921d"
+      "sha256": "5cfd425459f51f9b7a74b115fec20e0cca61f3d3f74608f91459be18191a5888"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -77373,6 +77414,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/Button/Button.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/Button/Button.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/Button/Button.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/components/Button/Button.tsx",
       "to": "library/ui/components/Button/Button.module.css",
       "kind": "native:runtime"
@@ -81138,6 +81194,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "to": "library/ui/components/Button/buttonSize.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/Tooltip/Tooltip.tsx",
       "to": "library/ui/components/Tooltip/ModalPortalContext.ts",
       "kind": "native:runtime"
@@ -83175,6 +83261,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Toast/Toast.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
       "kind": "test:runtime"
     },
     {
@@ -89345,6 +89446,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Toast/Toast.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ToggleIconTextButton/ToggleIconTextButton.tsx",
       "kind": "type"
     },
     {
