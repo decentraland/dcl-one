@@ -181,6 +181,21 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       setPage(0)
     }
   }
+  // An item another HUD surface asked for (the passport's SHOP) opens the Shop on its home, as a scene's request does,
+  // with the item's panel beside it once the item is read (below). Taken while rendering, as the request is.
+  const itemAsk = shop.item ?? null
+  const [itemTaken, setItemTaken] = useState<typeof itemAsk>(null)
+  // the urn of the item asked for, until its panel opens (or the catalogue turns out not to list it)
+  const [askedUrn, setAskedUrn] = useState<string | null>(null)
+  if (itemAsk !== itemTaken) {
+    setItemTaken(itemAsk)
+    if (itemAsk != null) {
+      setSection('all')
+      setFilters((current) => ({ ...defaultFilters('wearable'), search: current.search }))
+      setPage(0)
+      setAskedUrn(itemAsk.urn)
+    }
+  }
   const [menu, setMenu] = useState<'sort' | 'filters' | null>(null)
   const [selected, setSelected] = useState<CatalogItem | null>(null)
   const [tryingOn, setTryingOn] = useState<string | null>(null)
@@ -291,6 +306,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const marketplaceFlag = hostOr('marketplaceFeatures', useShopFlag(REMOTE_FLAG.marketplaceFeatures) ?? null) === true && web3Player
   const flagsKnown = creatorSalesFlag !== undefined && accessKnown
   const creatorSales = creatorSalesFlag ?? false
+  const asked = useQuery({ ...homeQueries.askedItem(askedUrn ?? '', creatorSales), enabled: shop.open && askedUrn != null && flagsKnown })
   const grid = useShopCatalogue(filters, page, { creatorSales, marketplace: marketplaceFlag, enabled: shop.open && flagsKnown && isCatalogue(section) })
   // The buyer's saved ids are read where a heart or Favourites shows them; only Favourites' page of them is read whole.
   const favouriteIds = useFavoriteIds(loginAddress, shop.open && (section === 'favourites' || selected != null))
@@ -488,6 +504,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     }
     setSelected(null)
     setTryingOn(null)
+    // an item asked for and not opened yet is not wanted by the next opening
+    setAskedUrn(null)
     setMenu(null)
     setCartOpen(false)
     setToast(0)
@@ -572,6 +590,23 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [nametag, tagKey])
   useEffect(() => () => nametag(null), [nametag])
 
+  // The item asked for opens its panel once read, tried on as a pick is: an emote at once, a wearable once the look it
+  // dresses is known. One the catalogue does not list, or a read that failed, leaves the Shop on its home. The pick
+  // (select, below) is the open Shop's own, so the effect reads the latest one through a ref.
+  const selectLatest = useRef<((item: CatalogItem) => void) | null>(null)
+  const askedItem = asked.data
+  const askedFailed = asked.isError
+  const askedLookKnown = equipped.length > 0
+  useEffect(() => {
+    if (askedUrn == null || !shop.open) return
+    if (askedFailed || askedItem === null) {
+      setAskedUrn(null)
+      return
+    }
+    if (askedItem == null || (askedItem.category !== 'emote' && !askedLookKnown) || selectLatest.current == null) return
+    setAskedUrn(null)
+    selectLatest.current(askedItem)
+  }, [askedUrn, askedItem, askedFailed, askedLookKnown, shop.open])
   if (!shop.open) return null
 
   // The look arrives from the engine once asked for; until then a try-on would dress a bare avatar.
@@ -714,6 +749,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (item.category === 'emote') playEmote(item)
     else wearOn(item)
   }
+  selectLatest.current = select
   const closePanel = (): void => {
     setSelected(null)
     takeOff()

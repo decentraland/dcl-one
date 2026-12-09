@@ -43,6 +43,7 @@ export function Passport({
 }): React.JSX.Element {
   const session = useSession()
   const { requestOwnedNames } = session.profile
+  const openShopItem = session.shop.openItem
   // Fetch the rich profile (badges/about) on open; render identity-only until it lands.
   useEffect(() => {
     requestPassport(userId)
@@ -123,6 +124,15 @@ export function Passport({
       avatar={look != null ? (slot) => <PassportAvatar look={look} name={avatarName} {...slot} /> : undefined}
       avatarPending={!read && !waited}
       onPlayEmote={look != null ? playPassportEmote : undefined}
+      onShopItem={
+        openShopItem != null
+          ? (urn) => {
+              // the Shop replaces the passport
+              onClose()
+              openShopItem(urn)
+            }
+          : undefined
+      }
       initialTab={initialTab}
       onDirtyChange={onDirtyChange}
       editing={

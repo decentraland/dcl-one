@@ -13810,7 +13810,7 @@
     },
     {
       "path": "library/explorer-core/features/shop/shopApi.ts",
-      "sha256": "764f53db314973d19cd801b7c8572d22ba71c818f2abb0f123aadf260115970f"
+      "sha256": "3a90c71663ae6dc89670fcfe1519359a161c42769ae2585b5ed88704470ae037"
     },
     {
       "path": "library/explorer-core/features/voice/nearbyVoicePrefs.ts",
@@ -17026,7 +17026,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/Passport.tsx",
-      "sha256": "6f6771a163397e6a2a803f9e476fc0de89bc459ce6a43b61b0477ce825ade57b"
+      "sha256": "024549164fe890e6c6cd8237f3acee32b1cd342d95b92873655bc9a6469c526e"
     },
     {
       "path": "library/ui/apps/hud/features/profile/PassportAvatar.module.css",
@@ -17058,7 +17058,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "9dfd598f09181f67f8b4b5304dfc2aae19f2e41231d67bf651a43b09443da6b7"
+      "sha256": "f4c1dd0c84d67f2623d3a409d122be169dcf6a5fdfb0d50154e22864405e1b87"
     },
     {
       "path": "library/ui/apps/hud/features/profileCard/ProfileCard.tsx",
@@ -17106,7 +17106,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "10c9308a4c7d2bb339d2b341660fc185125259227f3867f981fc2be2409eca8a"
+      "sha256": "bbe45e64aee30d913b51609ed21986264e0170a8790c23f3d237c3a36892fd88"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18042,7 +18042,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
-      "sha256": "c9ae188b201922c518bc42fa9cec07c2b8e1a70420c4e59fd19ad146e91467e2"
+      "sha256": "6b1f3bf68c58866aa2291611c3363383777f3cc4ece801de7e58d384eebfb01d"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sidebar.test.tsx",
@@ -18174,11 +18174,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
-      "sha256": "bab52011009d57c9ca1a4baa81dff2fafa7b852616196c02224c3478eff71442"
+      "sha256": "c10d7385c84f1198a607e62ac89a686901a009e5d2b35034b0488d972a1a368a"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
-      "sha256": "4a3c03ca3a8001605c020ff59c2e21ea0bdbbc3d70999b9ef48fc311277cbccd"
+      "sha256": "8462da8409e67e7024fd495d24a3e9fcaab5f2385ef7894e1380b1a244d4cba8"
     },
     {
       "path": "library/ui/apps/hud/test/profileCard.test.tsx",
@@ -20778,7 +20778,7 @@
     },
     {
       "path": "library/ui/components/EquippedItemCard/EquippedItemCard.tsx",
-      "sha256": "4f797207c2707aa043561caa981f1887cb307d4e869ccf729b25330d60d8de8e"
+      "sha256": "5de705e23ea01cfe2c0fa3fdb524c1d542760e3fa3c21d35874979e517d9f013"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",

@@ -91,6 +91,21 @@ describe('passport creations', () => {
     expect(within(dance).queryByText(/Credits/)).toBeNull()
   })
 
+  it('opens a Polygon creation in the in-world Shop where the host has one', async () => {
+    const BOOTS = item({ id: 'boots', name: 'Neon Boots', urn: 'urn:decentraland:matic:collections-v2:0xc0ffee:4', url: '/contracts/0xc0ffee/items/4', isOnSale: true, priceCredits: 90, data: { wearable: { category: 'feet' } } })
+    stubCatalog({ wearable: [BOOTS, SHIRT], emote: [] })
+    const onShopItem = vi.fn()
+    render(<ProfilePassport profile={profile} onShopItem={onShopItem} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'CREATIONS' }))
+    const boots = (await screen.findByText('Neon Boots')).parentElement as HTMLElement
+    expect(within(boots).queryByRole('link')).toBeNull()
+    await userEvent.click(within(boots).getByRole('button', { name: 'Buy' }))
+    expect(onShopItem).toHaveBeenCalledWith(BOOTS.urn)
+    // an urn the in-world Shop cannot list keeps its page
+    const shirt = screen.getByText('Old Shirt').parentElement as HTMLElement
+    expect(within(shirt).getByRole('link', { name: 'View' })).toBeInTheDocument()
+  })
+
   it('drops a section with no items', async () => {
     stubCatalog({ wearable: [], emote: [DANCE] })
     await openCreations()

@@ -159,6 +159,32 @@ describe('EquippedItemCard', () => {
     })
   })
 
+  describe('when the host opens the item in its own Shop', () => {
+    it('should show a button that runs it instead of the link, revealed as the link is', async () => {
+      const onShop = vi.fn()
+      render(<EquippedItemCard name="Hat" shopUrl={SHOP} onShop={onShop} />)
+      expect(screen.queryByRole('link')).toBeNull()
+      expect(cardOf('Hat')).toHaveClass('hasShop')
+      await userEvent.click(screen.getByRole('button', { name: 'Shop' }))
+      expect(onShop).toHaveBeenCalledTimes(1)
+    })
+
+    it('should keep the button in the card when pinned, with the caller\'s text', () => {
+      render(<EquippedItemCard name="Hat" onShop={() => {}} shopLabel="Buy" pinShop />)
+      expect(cardOf('Hat')).toHaveClass('pinnedShop')
+      expect(screen.getByRole('button', { name: 'Buy' })).toBeInTheDocument()
+    })
+
+    it("should not run the card's action for a press on it", async () => {
+      const onAction = vi.fn()
+      const onShop = vi.fn()
+      render(<EquippedItemCard name="Disco" onShop={onShop} onAction={onAction} actionLabel="Play Disco" />)
+      await userEvent.click(screen.getByRole('button', { name: 'Shop' }))
+      expect(onShop).toHaveBeenCalledTimes(1)
+      expect(onAction).not.toHaveBeenCalled()
+    })
+  })
+
   describe('when it has a category glyph', () => {
     it('should draw it', () => {
       render(<EquippedItemCard name="Hat" categoryIcon={<svg data-testid="glyph" />} />)

@@ -420,6 +420,20 @@ describe('passport equipped items', () => {
     }
   })
 
+  it('opens a Polygon collectible in the in-world Shop where the host has one, and links any other listed item', async () => {
+    const SHOP_L1 = 'https://decentraland.org/shop/item/0xbeef/7'
+    const L1_HAT: Wearable = { urn: 'urn:decentraland:ethereum:collections-v1:beef_hats:top_hat', name: 'Top Hat', rarity: 'rare', category: 'hat', equipped: true, shopUrl: SHOP_L1 }
+    const onShopItem = vi.fn()
+    render(<ProfilePassport profile={{ ...equippedProfile, equippedWearables: [TIARA, BASE_HAIR, L1_HAT] }} onShopItem={onShopItem} onClose={vi.fn()} />)
+    // the tiara and the Disco emote: buttons into the in-world Shop; the Ethereum hat: its page, as before
+    const buttons = screen.getAllByRole('button', { name: 'Shop' })
+    expect(buttons).toHaveLength(2)
+    expect(screen.getAllByRole('link', { name: 'Shop' }).map((a) => a.getAttribute('href'))).toEqual([SHOP_L1])
+    await userEvent.click(buttons[0]!)
+    await userEvent.click(buttons[1]!)
+    expect(onShopItem.mock.calls).toEqual([[TIARA.urn], [DISCO.urn]])
+  })
+
   it('drops the body shape (Unity skips BODY_SHAPE before filling the grid)', () => {
     render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
     expect(screen.queryByText('Base Female')).toBeNull()

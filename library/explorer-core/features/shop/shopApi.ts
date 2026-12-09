@@ -93,6 +93,12 @@ export function shopItemPrice(item: ShopItem): string {
   return wei === '0' ? 'Free' : `${formatMana(wei)} MANA`
 }
 
+/** Whether an item urn names a Polygon collection item (collections-v2), the kind the in-world Shop's catalogue lists. */
+export function inWorldShopItem(urn: string): boolean {
+  const parts = urn.split(':')
+  return parts.length === 6 && parts[0] === 'urn' && parts[1] === 'decentraland' && (parts[2] === 'matic' || parts[2] === 'amoy') && parts[3] === 'collections-v2' && /^\d+$/.test(parts[5] ?? '')
+}
+
 export function marketplaceUrl(item: ShopItem): string {
   // The deployment's own Shop page when it has one (`ownShopItemUrl`), else the marketplace's own path
   // (item.url is `/contracts/<contract>/items/<item>`).
