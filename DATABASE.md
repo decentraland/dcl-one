@@ -58,6 +58,10 @@ the data and its operations.
    records it in `meta.schema_steps`; `services/catalyst/tests/`). A step
    that drops, renames, retypes or deletes is refused: that change is its own
    reviewed release (record the data-safe release procedure and evidence in the task report).
+   `DROP CONSTRAINT IF EXISTS` and `DROP INDEX IF EXISTS` are steps, but
+   never with `CASCADE`: what a cascade drops on other tables (a foreign key
+   that depends on a unique index or key, say) is outside the step's table
+   locks.
    A step may also set or reset a table's autovacuum storage parameters
    (`SET (autovacuum_… = …)`, `RESET (…)`; a SHARE UPDATE EXCLUSIVE lock, no
    row touched) to what the table's `WITH (…)` declares; any other storage
@@ -4000,6 +4004,125 @@ verify `pg_index.indisvalid` for each and compare
 leaves an invalid index of that name, which migrate leaves as it is: drop it
 and rebuild it before running migrate.
 
+## Place catalogue mirror starts and derived-row reads
+
+**When a mirror passes.** `places-mirror`, `worlds-mirror` and
+`events-mirror` take their lease at every start. Each reads its
+`explore.mirror_state` row first (`mirror_state::scheduled`) and runs no pass
+when all of these hold:
+
+- no pass is in flight (`next_offset IS NULL`);
+- the last pass came from the configured source (`source_url`);
+- the last pass was complete (`last_pass_complete`);
+- it ended less than an interval ago, on the database clock
+  (`timezone('UTC', now()) - last_pass_at`).
+
+The job then waits out the rest of the interval. Otherwise it passes at
+once: no pass yet, a cursor to resume, another source, an incomplete last
+pass, or one an interval old. A fail-open leg (worlds, events) that skipped
+a page or row records `last_pass_at` with `last_pass_complete = false`, so a
+restart after it retries at once. A last pass past the database clock (the
+clock stepped back at a failover) is due too, so deferrals never chain. That
+costs at most one extra pass, whose end writes `last_pass_at` from the
+current clock.
+
+A deferred run reads no upstream page and writes nothing: no row, no pass
+marker, no `RECLAIM_LOCAL`. Its job report reads `deferred: a complete pass
+ran within the interval; next run in N s`, and it counts as a successful pass
+(METRICS.md). The catalogue is as fresh as on a process that never restarted,
+and `/api/status` reports the lag of the last complete pass.
+
+**Forcing a pass.** A restart does not re-run a mirror whose last complete
+pass is younger than its interval. To make the next start pass at once (a
+deploy that changes `extract_place` or the upsert, or an upstream fix to pick
+up), clear the row's `last_pass_at`, then restart:
+
+```sql
+UPDATE explore.mirror_state SET last_pass_at = NULL WHERE mirror = 'places';
+```
+
+The deferral needs `last_pass_at`, and only `/api/status` shows it besides;
+the pass writes it again at its end. The statement needs a role that may
+write `explore.mirror_state`. Do not set `last_pass_complete = false`
+for this: the credits stay goals read the `events` row's publication window
+only while it is true, so every upstream event would leave their evidence
+until the next complete pass.
+
+**The derived rows' indexes.**
+
+- `place_source_fetched_idx ON explore.place ((raw->>'source'), fetched_at)`
+  serves the statements that select the rows derived from this node's scenes
+  (`raw->>'source' = 'content'`): the derive's `PRUNE` and `PRUNE_RETURNING`,
+  the places mirror's `RETIRE_DERIVED`, and the POI sync's `ADD`, `REMOVE` and
+  `REMOVE_DERIVED`. Where derived rows are few, the derive's reads of a chunk
+  of ids use it too.
+- It is not partial on purpose, and the upgrade test asserts it. The planner
+  uses an expression's statistics only from a non-partial index. Without
+  them it takes `raw->>'source' = 'content'` for 0.5% of the rows. On a node
+  that derives every scene, where nearly every row matches, a partial index
+  on that predicate wins the derive's primary-key reads and the POI addition:
+  about 4,900 buffers each instead of 15 to 103, on fixture B below.
+- `place_local_upstream_idx ON explore.place (id) WHERE raw->>'local' = 'true'
+  AND origin = 'upstream'` serves `RECLAIM_LOCAL` alone: the rows a binary
+  from before `origin` derived. It is normally empty.
+- Write cost: every write of an `explore.place` row adds an entry to the
+  source index, and to the partial one only when the row matches. No write of
+  the table is HOT anyway, since every write changes `fetched_at`, which
+  `place_fetched_at_idx` holds. At 26k rows the source index is 192 KB.
+- Both are in `schema_migrate::CONCURRENT_INDEXES`: the object pass builds
+  them concurrently after the migrate transaction commits.
+
+**Plans,** in buffers per statement, on two local fixtures. Fixture A has the
+development deployment's shape: 24,453 mirrored places, 1,790 worlds and 1
+derived place, in 5,249 pages. Fixture B is a node that derives every scene and
+mirrors none: 24,454 derived places and 1,790 worlds. Every column is
+measured on an analyzed table.
+
+| Statement | A without the indexes | A with them | B without the indexes | B with them |
+| --- | ---: | ---: | ---: | ---: |
+| `PRUNE`, `PRUNE_RETURNING` | 5,249 (seq) | 2 | 361 (`place_fetched_at_idx`) | 361 (same) |
+| `RETIRE_DERIVED` | 5,249 (seq) | 3 | 5,259 (seq) | 5,249 (seq) |
+| `RECLAIM_LOCAL` | 5,249 (seq) | 1 | 5,259 (seq) | 1 |
+| POI `ADD` | 14 (positions GIN) | 6 | 69 (positions GIN) | 63 (same) |
+| POI `REMOVE` | 5,249 (seq) | 3 | 5,259 (seq) | 5,249 (seq) |
+| POI `REMOVE_DERIVED`, 50 ids | 17 (primary key) | 4 | 150 (primary key) | 103 (same) |
+| derive's previous rows, 50 ids | 17 (primary key) | 3 | 100 (primary key) | 24 (same) |
+| derive's failed rows `UPDATE`, 50 ids | 39 (primary key) | 29 | 1,424 (primary key) | 1,436 (same) |
+
+`PRUNE`'s generic plan is the same as its custom one. `RETIRE_DERIVED` runs
+only on a node with a places mirror, so a node like fixture B never runs it.
+
+**Between the index build and the next ANALYZE.** On an existing database
+the object pass builds the source index after migrate, and nothing analyzes
+the table then: until autovacuum's next analyze of `explore.place`, the
+planner has no statistics for `raw->>'source'`. At the default settings
+(`explore.place` sets none of its own), that analyze comes once 50 rows plus
+10% of the table have changed since the last one. On a node with a
+places mirror, every hourly pass rewrites each mirrored row, so it comes
+within the hour. On a node that mirrors nothing, only the derive writes, and
+the window can last much longer.
+
+The window costs no more than the analyzed plans. On fixture B, analyzed
+before the build and not after, the planner takes the source index for its
+index condition and ANDs it with the primary key or the positions GIN index
+(a separate load of the fixture, so the analyzed numbers differ slightly from
+the table above):
+
+| Statement | B before the analyze | B after it |
+| --- | ---: | ---: |
+| `PRUNE`, `PRUNE_RETURNING` | 2 | 361 |
+| `RETIRE_DERIVED` | 4,915 | 5,259 (seq) |
+| `RECLAIM_LOCAL` | 1 | 1 |
+| POI `ADD` | 86 | 75 |
+| POI `REMOVE` | 4,915 | 5,259 (seq) |
+| POI `REMOVE_DERIVED`, 50 ids | 51 | 153 |
+| derive's previous rows, 50 ids | 40 | 103 |
+| derive's failed rows `UPDATE`, 50 ids | 1,452 | 1,525 |
+
+To give a node that derives most of its scenes and mirrors nothing its
+statistics at once, run `ANALYZE explore.place` after the upgrade. On a node
+with a places mirror, autovacuum analyzes the table within the hour.
+
 ## Community place ids
 
 `social.community_places.place_id` holds a places catalogue id or a world name,
@@ -4385,7 +4508,8 @@ Writers, all through `social.enqueue_profile_image_job`:
   worker's row and, while a worker is seen, one more insert and one function call; other entity
   types pay the `WHEN` test. An insert that hits `ON CONFLICT (entity_id) DO NOTHING` fires no
   row trigger. Sync also inserts profiles that are replaced already; the worker closes their
-  jobs `superseded` without a render;
+  jobs `superseded` without a render. With `PROFILE_IMAGES_ORIGIN_URL` set it closes the jobs
+  of profiles a sync source holds `skipped`: the origin draws those;
 - `serve`, for a `/profile-images` request that found nothing stored while
   `PROFILE_IMAGES_RENDER_ENABLED` is set, priority 0, and only for the profile its address has
   now (`deleter_deployment IS NULL`): anyone can name the entity id of a replaced profile, so
@@ -6734,7 +6858,7 @@ Each side of a wallet walks its own partial index, newest first, until it has 50
 
 The nft walk records each log's transaction hash. Rows indexed before this change keep NULL until their log is read again. A replay fills a missing hash only from the same log (same emitter, token, parties and payload) and never replaces one.
 
-LAND and Estate rows walk the same way: `authz_event_transfer_from_idx` and `authz_event_transfer_to_idx`, on `(from_address | account, block_time DESC, block_number DESC, log_index DESC) WHERE kind = 'transfer'`. Each candidate is checked against the ledger's sales of the token in its block, with the registry as the contract. `authz_event_transfer_unrepaired_idx`, on `(block_number)` over the transfers without a sender or transaction, gives the repair its next row and the read its readiness probe. It empties once the repair is done.
+LAND and Estate rows walk the same way: `authz_event_transfer_from_idx` and `authz_event_transfer_to_idx`, on `(from_address | account, block_time DESC, block_number DESC, log_index DESC) WHERE kind = 'transfer'`. Each candidate is checked against the ledger's sales of the token in its block, with the registry as the contract. `authz_event_transfer_unrepaired_idx`, on `(block_number)` over the transfers without a sender or transaction, gives the repair its next row and the read its readiness probe. It empties once the repair is done. The probe reads the index's first entry (`ORDER BY block_number LIMIT 1`), not an `EXISTS`. The planner takes the other kinds' NULL sender and hash as independent of the kind and expects about two fifths of the log to match. It would plan an `EXISTS` for an early hit and scan the table, and it drops an `ORDER BY` and `LIMIT` inside one.
 
 On a populated deployment, the schema object pass creates both indexes. To keep writes available during the build, run these statements outside a transaction before `catalyst schema migrate`.
 
@@ -9897,7 +10021,7 @@ The posture derives the rest from the effective ownership list:
   repair of pre-upgrade curation history (`shop/src/market/chain_jobs.rs`),
   which the queue's older verdicts come from. The Builder reads no subgraph:
   its rarities come from the rarities-with-oracle contract over
-  `BUILDER_POLYGON_RPC_URL` (`builder/src/rarities.rs`). Trending, owners,
+  `RPC_ENDPOINT_POLYGON` (`builder/src/rarities.rs`). Trending, owners,
   NAMEs and first-wear notifications read neither.
 - The Builder's curation queue reads the collections index's published fold
   on this node, not a subgraph: where that index does not serve the Polygon
@@ -11178,6 +11302,39 @@ Invariants:
 - A kick intent queued before the release names the entity id; the removal
   job reads its ban again on the scene's place (`legacy_ban_key`).
 
+## Scene screens
+
+`social.scene_screens` (`schemas/40_social.sql`) holds what each Admin Tools
+video screen of a scene shows, as an admin of the place last set it: one row
+for each `(place_id, entity)`, with the source, the playback state and the
+deployment (`scene_id`) whose entity numbers the row names. `place_id` is the
+place of the scene, the key of its admin grants ("Scene admin grants").
+
+Workload: one read of a place's rows by primary-key prefix (a few rows, 32 at
+most) for `GET /scene-screens`, once for each client that starts the scene.
+One upsert for `PUT /scene-screens`, when an admin changes a screen; the Admin
+Tools send one write for a change that has settled for half a second. The
+schema object pass installs the table; it needs no numbered migration.
+
+Invariants:
+
+- Only an owner or admin of the scene writes (`scene_manager_decision`, the
+  gate of the other Admin Tools writes). Any wallet that signs for the scene
+  reads.
+- A row is read only by requests of the deployment that wrote it. An entity
+  number of another deployment names another thing, so the first write of a
+  new deployment of the place deletes the rows of the old one in its
+  transaction, and a read before that write returns none.
+- A place keeps at most 32 rows. A write takes an advisory lock on the place,
+  so the count it checks is the count that commits; a write past the bound
+  changes nothing and answers 400.
+- A row stays until an admin changes the screen or another deployment writes.
+  The rows of a place that was removed, or that no deployment writes again,
+  are read by no request; nothing deletes them, and they are bounded by the
+  places that ever had an admin set a screen.
+- No foreign key: the place and the deployment are resolved for each request
+  from the active deployment, as for admin grants.
+
 ## Scene stream keys
 
 `social.scene_stream_access` (`schemas/40_social.sql`) holds at most one active
@@ -12366,7 +12523,11 @@ transaction:
 3. It recomputes the touched rows from current sources.
 4. Under a shared collection, a commit adds the absent catalogue keys its rows reference to `shop.account_listing_missing`. Under an exclusive one, it recomputes them: exactly at READ COMMITTED; at REPEATABLE READ or SERIALIZABLE an absent key keeps its entry.
 
-A cursor move or the passage of time writes no row.
+A cursor move or the passage of time writes no row. An update of
+`land_authz.token_right` that leaves `token_address`, `token_id`, `owner` and
+`updated_block` as they were captures nothing, since the rows read no other
+column of it, so a backfill of another column never overflows. Its trigger
+still fires on each row.
 
 **Bounds of a commit phase.** A source transaction that touches a whole
 network (a trade verdict rewind and its refold, a full NFT fold) would

@@ -161,6 +161,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const queryClient = useQueryClient()
   const kind: CatalogueKind = section === 'emotes' ? 'emote' : 'wearable'
   const [filters, setFilters] = useState<CatalogueFilters>(() => defaultFilters('wearable'))
+  // the search the lists are read with, as of the last render, for the timers and handlers that run between renders
+  const searchNow = useRef(filters.search)
+  searchNow.current = filters.search
   const [draft, setDraft] = useState('')
   const [page, setPage] = useState(0)
   // A scene's request (openExplorerUi) opens the Shop on its section: the Shop's home, or Names where a
@@ -186,7 +189,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const [cartOpen, setCartOpen] = useState(false)
   // Names: its tab, the NAME typed (letters and digits), whether its field has the focus, and RESALE NAME's page.
   const [nameTab, setNameTab] = useState<ShopNamesTab>('unique')
-  const [resalePage, setResalePage] = useState(0)
+  // RESALE NAME's page belongs to the search it was picked under: a new search, whoever applies it (the debounce, a
+  // section change, Exit search, a campaign), shows the first page, and the same search keeps it across a visit elsewhere.
+  const [resaleAt, setResaleAt] = useState<{ search: string; page: number }>({ search: '', page: 0 })
+  // a new applied search starts the page over for good, so going back to an earlier search starts it over too; set while
+  // rendering, so no frame reads the page of a search no longer applied
+  if (resaleAt.search !== filters.search) setResaleAt({ search: filters.search, page: 0 })
+  const resalePage = resaleAt.search === filters.search ? resaleAt.page : 0
+  const setResalePage = useCallback((page: number) => setResaleAt({ search: searchNow.current, page }), [])
   // The NAME on resale the player picked: its nametag shows over the avatar, and its panel offers BUY RESALE.
   const [resalePicked, setResalePicked] = useState<NameResale | null>(null)
   const resaleScroller = useRef<HTMLDivElement>(null)
@@ -217,7 +227,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // The search box searches the section it is in (searchable): the catalogue's items, RESALE NAME's NAMEs, the LAND on
   // sale. From the All home a typed search goes into the wearables catalogue, and on Names into RESALE NAME (UNIQUE NAME's
   // own field is its search), only if the player has picked no section or NAMEs tab since typing it (`picks`): their
-  // pick wins, even one that comes back to the same section. The debounce's first run (an empty box) goes nowhere.
+  // pick wins, even one that comes back to the same section. A search that has not changed is not applied again and
+  // turns no page back: the debounce's first run (an empty box), and a box typed into and emptied again, leave the
+  // player on the page they went to meanwhile; a non-empty one still leads from the All home or Names as above.
   const sectionNow = useRef(section)
   sectionNow.current = section
   const picks = useRef(0)
@@ -226,10 +238,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const typedIn = sectionNow.current
     const picksThen = picks.current
     const t = setTimeout(() => {
-      setFilters((f) => (f.search === search ? f : { ...f, search }))
-      setPage(0)
-      setResalePage(0)
-      setLandsPage(0)
+      if (search !== searchNow.current) {
+        setFilters((f) => (f.search === search ? f : { ...f, search }))
+        setPage(0)
+        setLandsPage(0)
+      }
       if (search === '' || picks.current !== picksThen || sectionNow.current !== typedIn) return
       if (typedIn === 'all') setSection('wearables')
       if (typedIn === 'names') setNameTab('resale')
@@ -376,7 +389,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     queryClient.removeQueries({ queryKey: [...NAME_RESALES_KEY, filters.search, resalePage], exact: true })
     void queryClient.invalidateQueries({ queryKey: NAME_RESALES_KEY, refetchType: 'none' })
     setResalePage(last)
-  }, [resaleTotal, resalePage, filters.search, queryClient])
+  }, [resaleTotal, resalePage, filters.search, queryClient, setResalePage])
   const onHome = shop.open && section === 'all'
   const outfits = useShopOutfits(onHome)
   // Each outfit's items, for its tile's price (wearing it reads the same query).
