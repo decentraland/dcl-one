@@ -809,7 +809,7 @@ async fn fold_registry_data(
 /// older binary folded during a rollout. One statement, run once per index
 /// (at each lease acquisition, and after an attempt is cut short) after its
 /// first Ethereum fold commits ([`NftIndex`]'s `fold`), rather than in
-/// step 0131, so the table's exclusive lock never covers the log's read
+/// step 0135, so the table's exclusive lock never covers the log's read
 /// (about 2.3 s cold on the dev database). It takes row locks only, which the
 /// map's reads do not wait for, and no cursor lock: the names authorization's
 /// publication hold (`chain_index::names::hold_index_publication`) waits for

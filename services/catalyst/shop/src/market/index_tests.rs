@@ -3939,7 +3939,7 @@ async fn the_land_name_time_step_adds_its_columns_without_a_rewrite() {
     let land = crate::land_authz::LAND_REGISTRY_MAINNET;
     sqlx::raw_sql(
         "ALTER TABLE shop.land_data DROP COLUMN updated_time, DROP COLUMN updated_time_block;
-         DELETE FROM meta.schema_steps WHERE step = '0131_shop_land_data_time';",
+         DELETE FROM meta.schema_steps WHERE step = '0135_shop_land_data_time';",
     )
     .execute(&db.pool)
     .await
@@ -3964,7 +3964,7 @@ async fn the_land_name_time_step_adds_its_columns_without_a_rewrite() {
     )
     .await
     .unwrap();
-    assert_eq!(done.steps, ["0131_shop_land_data_time"]);
+    assert_eq!(done.steps, ["0135_shop_land_data_time"]);
     assert_eq!(file().await.unwrap(), before, "the step rewrites no row");
     let rows: (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*), count(updated_time), count(updated_time_block) FROM shop.land_data \
@@ -3988,7 +3988,7 @@ async fn the_land_name_time_step_adds_its_columns_without_a_rewrite() {
 
 /// The fold stores each name's log time with its position. The fill stores
 /// the time of the rows that lack their position's: the rows written before
-/// step 0131 and a row an older binary moved. It leaves a row whose log has
+/// step 0135 and a row an older binary moved. It leaves a row whose log has
 /// no time, and finds nothing on its second run. Through the projection it
 /// runs after the first fold of an index only.
 #[tokio::test]

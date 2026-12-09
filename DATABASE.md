@@ -10862,7 +10862,7 @@ builds it from its own indexes.
   depend on the set of rows, not on the order a read returns them. The open, unexpired
   `signatures.rentals` rows of both registries signed for the grid's chain
   and its Rentals contract, with their periods.
-- **The names' time:** step `0131_shop_land_data_time` adds `updated_time`
+- **The names' time:** step `0135_shop_land_data_time` adds `updated_time`
   and `updated_time_block` to `shop.land_data`, nullable and without a
   default, so no row is rewritten and the table's lock lasts only as long as
   migrate does. The nft fold writes both with each name, from the log it
@@ -10875,7 +10875,7 @@ builds it from its own indexes.
   row locks only, so the map's reads do not wait for it, and no cursor lock,
   so the names authorization's publication hold does not wait either. With
   rows to fill it reads each one's log by primary key; with none it is one
-  scan of the table (METRICS.md, "The names' time (step 0131)"). Each row it
+  scan of the table (METRICS.md, "The names' time (step 0135)"). Each row it
   writes runs `rank_land_name` and `order_long_names`, which return at once
   for a row whose name and key are unchanged. A fold of another process
   that moves or deletes a row while the fill runs makes the fill re-read
