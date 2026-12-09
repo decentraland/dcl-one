@@ -114,6 +114,33 @@ describe('chat focus', () => {
     expect(idle()).toBe(false)
   })
 
+  // The card's clear click-catcher dismisses the card alone, like Cancel: the click that closes one
+  // layer does not also reach the world under it, so the members list stays until the next one.
+  it('a click on the profile card\'s click-catcher closes the card only, like Cancel', async () => {
+    resetPopups()
+    const chat = chatState({ members: [{ address: '0x1', name: 'Alice' }] })
+    const { container } = render(
+      <SessionProvider value={fakeSession()}>
+        <Chat chat={chat} />
+        <PopupHost />
+      </SessionProvider>
+    )
+    const root = container.firstElementChild as HTMLElement
+    const idle = (): boolean => !root.className.split(' ').some((c) => /(^|_)active(_|$)/.test(c))
+    fireEvent.mouseEnter(root)
+    await userEvent.click(screen.getByRole('button', { name: '1 nearby' }))
+    await userEvent.click(screen.getByRole('button', { name: 'View Alice' }))
+    expect(hasOpenPopup()).toBe(true)
+    fireEvent.mouseLeave(root)
+    const catcher = [...document.querySelectorAll<HTMLElement>('[class*="backdrop"]')].pop()
+    expect(catcher).toBeDefined()
+    fireEvent.click(catcher as HTMLElement)
+    expect(hasOpenPopup()).toBe(false)
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    expect(screen.getByRole('button', { name: 'View Alice' })).toBeInTheDocument()
+    expect(idle()).toBe(false)
+  })
+
   it('a profile card closed with nothing in the chat to hand the focus back to lets the chat go idle', async () => {
     resetPopups()
     const chat = chatState({ members: [{ address: '0x1', name: 'Alice' }] })

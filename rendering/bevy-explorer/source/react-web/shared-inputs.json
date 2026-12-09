@@ -17717,7 +17717,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
-      "sha256": "12707d9853b16b5183791393cf325e8d5cad8ad118c7fbb756028d78518d6080"
+      "sha256": "97d6f929eebf0c6f66cdd15839547148474808b88c7fd3fb297e672075952caf"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.render.test.tsx",
