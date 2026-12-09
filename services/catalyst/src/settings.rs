@@ -84,7 +84,7 @@ pub async fn open_storage(settings: &StorageConfig) -> anyhow::Result<storage::S
 }
 
 /// The blob store as `serve` holds it ([`open_storage`]), its denylist reading `pool` for byte
-/// authority: every process that writes blobs beside `serve` opens it so.
+/// authority.
 pub async fn open_node_storage(
     settings: &StorageConfig,
     pool: &sqlx::PgPool,
