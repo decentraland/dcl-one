@@ -13077,7 +13077,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
-      "sha256": "60a08e159e35d58ebc1db87a165006b54845c66cda0cb85667c9bf8dfcec8561"
+      "sha256": "8d660724263a3525a1a9fdaae797e4cfaaae5ac38dac811beeccf9dc979569a6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
@@ -14125,7 +14125,7 @@
     },
     {
       "path": "library/shop/checkout/lib/transak.ts",
-      "sha256": "739d882be70559d7386e89dc12c04a1f32b21f5ca865d43bbd8980eada38ed9c"
+      "sha256": "fb35b8213866b3f4e636a0fe3acf5e00e532b798515842fa3a598e0f64370fb1"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -16129,11 +16129,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.module.css",
-      "sha256": "24876caaeb94be0cc95036b64db5f47a1dfb3ec51d4f189e6bca6dd01a7ea0c9"
+      "sha256": "31764072de8b562eeef8a9ab6a24bdaa7c90e8d7545423566e0c90ec9be51320"
     },
     {
       "path": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "sha256": "7694121e519089b54b3d4a4e07e440171c43d655800e3ac484d65b4468a793cf"
+      "sha256": "190f022c59217c1eebb65f4e25afabdc1a832f7be07df0b938f4e9c9057abc8b"
     },
     {
       "path": "library/ui/apps/hud/features/credits/topUpTypes.ts",
@@ -17101,7 +17101,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "5e1214df0d428cbb61a41e5070174785fbb7ca979a3a2d5aa8af4a3f09247593"
+      "sha256": "689b65563b37366a9279c9a4ce76995ec9a07cb2d6fa0cc79f2ab4f66410e057"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -17137,11 +17137,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "sha256": "8ab4bd5761cdd34e033d69fa5f6fa58a6b12568d5bbea128a45f16a4b32114cc"
+      "sha256": "774a586d6dc677da4e55651799b5338dbc60fd0c32a1093250f190f233f9727e"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/railIcons.ts",
-      "sha256": "14b6c93ec187476d7392570b9d92d654261c55c0275eed254e5a8918616ac4e8"
+      "sha256": "59c31c62666c3c0833c398a395e3c1e39df1328c8aa81984ae38f40497c22db7"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/useAutoHide.ts",
@@ -17445,7 +17445,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/creditsTopUpPanel.test.tsx",
-      "sha256": "d20bb31780f2715ea60234a0c4f79a467527673fd775614d2b4623b305e8c18c"
+      "sha256": "fbfa1ecc6ce31801215527656bf6d435f3e745c58a60de72a4fa2872cef0576e"
     },
     {
       "path": "library/ui/apps/hud/test/design.ported.test.tsx",
@@ -18013,7 +18013,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/systemPanel.test.tsx",
-      "sha256": "0eb88901c247cabc269f8c1f3dfaafd9f335578d74db0c29a3ff8a1519de1243"
+      "sha256": "23a7ddd4ba64d7e6a3af8f52340d36adab34388af72d3b8e32191471dc1e249b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
@@ -18241,7 +18241,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "sha256": "5c15645a83cd35f559925669aeb0f1b0869ff24f8f9eea79b7b15124d0795f30"
+      "sha256": "1fdbd481ef59156a3c20e043cb65f528160e347c6ac9e36a5474c82a7fbee03f"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyStatus.module.css",
@@ -18773,7 +18773,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.tsx",
-      "sha256": "71731b5d720d29e983458bb211c1c04bb17397fe0f95979b0969394c0de710af"
+      "sha256": "f4bb05f9e3ef100c9f645d41ca6fb00e71219834941a8545475b7b4768edd884"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameArt.module.css",
@@ -21085,7 +21085,7 @@
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
-      "sha256": "3cfeded007764de0405bb30031fd19b67fd50d50a76cd3550d6dc0f58751c55d"
+      "sha256": "133a60d52f5d75d1285f121ddd4147721924842ebdf82bbeae725c06e4576f54"
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
@@ -21101,7 +21101,7 @@
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
-      "sha256": "7eb86f2b8a3cbce6674b26adcee6696f4b2937e832c93a93dc86bbe8a5fa0801"
+      "sha256": "6c4ec53c893e12bad1b27759d9f90075760b3ba2a092c15a23b977490be280a5"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.tsx",
@@ -21197,7 +21197,7 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "0de64fde78457f0387ad51bbc4475074e411f479ee8fd1dfa7fbf112fc7ac197"
+      "sha256": "72ba48440a2a8ed09f265b5cdff60d336136f4925fc53921cf3763bb6869cb56"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
@@ -49046,21 +49046,6 @@
     {
       "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
       "to": "library/ui/apps/hud/assets/sidebar-rail/system-support.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
       "kind": "test:runtime"
     },
     {

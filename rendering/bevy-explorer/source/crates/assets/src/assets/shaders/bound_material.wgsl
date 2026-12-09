@@ -203,10 +203,14 @@ fn fragment(
     // alpha discard
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 
-    if (scene_bounds.flags & SCENE_PLAIN_EMISSIVE) != 0u {
-        // the lighting scales the emissive light by the alpha, on top of the blend
+    // the lighting scales the emissive light by the alpha, on top of the blend. The toon light
+    // models add the emission without the alpha (toon_emission)
+    if !avatar {
         let alpha = max(pbr_input.material.base_color.a, 0.0001);
         pbr_input.material.emissive = vec4(pbr_input.material.emissive.rgb / alpha, 0.0);
+    }
+
+    if (scene_bounds.flags & SCENE_PLAIN_EMISSIVE) != 0u {
         // premultiplied: the alpha thins the surface's colour, not its highlights
         if (material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED {
             pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * pbr_input.material.base_color.a, pbr_input.material.base_color.a);
