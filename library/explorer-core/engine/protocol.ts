@@ -2040,8 +2040,14 @@ export interface CommunityPresenceMessage {
 /** Play a UI sound (page → scene → engine). A chat line landing in the selected conversation
  *  (`chatMessage`, or `chatMention` when it mentions the user) or in any other one
  *  (`chatUnfocused`), a line sent, a change of the chat input's text, an emoji or suggestion
- *  taken or the emoji panel opening, the chat's buttons, and a gift's "sent" popup, its
- *  toast as it arrives and its "received" popup showing (`giftPopup`). */
+ *  taken or the emoji panel opening, and a gift's "sent" popup, its toast as it arrives and its
+ *  "received" popup showing (`giftPopup`). The HUD's controls: a button pressed (`buttonPress`,
+ *  `buttonClose` for one that closes or dismisses), the pointer coming onto one (`buttonHover`),
+ *  a tab or page selected (`tabSelect`), a switch or checkbox turned on or off (`toggleOn`,
+ *  `toggleOff`), a slider moved (`sliderStep`) and a menu opened from its button
+ *  (`contextMenuOpen`). The HUD's surfaces as they open and close: the full-screen pages
+ *  (`menuOpen`, `menuClose`), the emotes wheel (`emoteWheelOpen`, `emoteWheelClose`) and the
+ *  friends panel (`friendsOpen`, `friendsClose`). */
 export type UiSound =
   | 'chatMessage'
   | 'chatMention'
@@ -2052,6 +2058,17 @@ export type UiSound =
   | 'buttonPress'
   | 'buttonHover'
   | 'buttonClose'
+  | 'tabSelect'
+  | 'toggleOn'
+  | 'toggleOff'
+  | 'sliderStep'
+  | 'contextMenuOpen'
+  | 'menuOpen'
+  | 'menuClose'
+  | 'emoteWheelOpen'
+  | 'emoteWheelClose'
+  | 'friendsOpen'
+  | 'friendsClose'
   | 'giftPopup'
 export interface PlayUiSoundRequest {
   kind: 'playUiSound'
