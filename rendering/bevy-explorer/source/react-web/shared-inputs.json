@@ -5665,6 +5665,10 @@
         {
           "name": "WorldPasswordDialog.tsx",
           "kind": "regular"
+        },
+        {
+          "name": "linkJumps.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -13350,7 +13354,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "2d43556a5a6aacfb9ffe8e49a85b40604dd551f558447ca1d44d931fdd554128"
+      "sha256": "351f8d928b038e5654955399d68f19287fd5320513fdd86f30fb4edc04b6129e"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14154,7 +14158,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "0b1f8c6b0d7f4278af17c704eb803c52225146102a7517880618f0a535424e2c"
+      "sha256": "f4aca08fe958b2a959c837217f42f359b1fc86689edb96ae04de7d50d2e70b6e"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -16998,7 +17002,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "10c9308a4c7d2bb339d2b341660fc185125259227f3867f981fc2be2409eca8a"
+      "sha256": "bacacb37b092b2a7f9f6a5f87f70540d22ee78331128e06dc4d9ece696e0cd0a"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -17258,11 +17262,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.module.css",
-      "sha256": "556d143f7d27786408ce7742b572e3e014a01915cdeaa36b6cfa2ecfca2147b9"
+      "sha256": "5cdddf1fd0006c6e52f662a0eca277db5ab0a4feab51a7e99d68c50458d1f47c"
     },
     {
       "path": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
-      "sha256": "2b09054d9cc489a8a0f662a0608bd595da0c9b5833f7e3b83858837927766eee"
+      "sha256": "dffd6c857d485419188678abc98dc524324fe6135d97beffd4104c56327c2264"
+    },
+    {
+      "path": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
+      "sha256": "1b895888cf495ee0cc91052886fef724c361689332e64516170991a1f6f39e9f"
     },
     {
       "path": "library/ui/apps/hud/lib/arrowKeys.ts",
@@ -17438,7 +17446,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "ba24e567cd52bd91afc0084c91c0bc87712a7aeb09600638689f12b28d9eb920"
+      "sha256": "35b3b905970d280f2a36827a9004a1b54fc2671912d7a6534015ab5870183f8d"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -17994,7 +18002,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
-      "sha256": "d7d2bf14dd637f65732684d88d34f61503cfa4dc56c5f431fdf05a6b8d7f2931"
+      "sha256": "79b57e5f324e69e745b7de2c1fa379587540ddd2d5a7668b833c2368cae51229"
     },
     {
       "path": "library/ui/apps/hud/test/hudInset.test.tsx",
@@ -25868,6 +25876,21 @@
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
       "to": "library/ui/apps/hud/lib/hudInset.ts",
       "kind": "native:runtime"
     },
@@ -47048,6 +47071,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/gate/returnToLobby.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/gate/returnToLobby.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/gate/returnToLobby.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/ui/apps/hud/features/gifting/GiftReceivedPopup.tsx",
       "kind": "native:runtime"
     },
@@ -51289,6 +51327,21 @@
     {
       "from": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
       "to": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
+      "to": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
+      "to": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
+      "to": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
       "kind": "test:runtime"
     },
     {
@@ -60769,6 +60822,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
       "to": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
+      "to": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
+      "to": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
+      "to": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
       "kind": "test:runtime"
     },
     {
@@ -85874,6 +85942,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
       "kind": "type"
     },
     {
