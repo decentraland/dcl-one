@@ -227,7 +227,7 @@ fn end_landing(
 ) {
     movement_control
         .suppress_avatar_physics
-        .remove(Landing::STAY_HOLD);
+        .remove(EngineMovementControl::RELOAD_HOLD);
     let mut player = commands.entity(player);
     player.remove::<OutOfWorld>();
     if let Some(name) = out_of_world.spawn_point() {
@@ -799,7 +799,7 @@ mod tests {
             landing: Landing::Stay(Vec3::new(5.0, 7.0, -6.0)),
         });
         let mut control = world.resource_mut::<EngineMovementControl>();
-        control.suppress_avatar_physics.insert(Landing::STAY_HOLD);
+        control.suppress_avatar_physics.insert(EngineMovementControl::RELOAD_HOLD);
         control.suppress_avatar_physics.insert("player_move");
 
         world.run_system_once(handle_out_of_world).unwrap();
@@ -808,7 +808,7 @@ mod tests {
         let held = &world
             .resource::<EngineMovementControl>()
             .suppress_avatar_physics;
-        assert!(!held.contains(Landing::STAY_HOLD));
+        assert!(!held.contains(EngineMovementControl::RELOAD_HOLD));
         assert!(held.contains("player_move"));
     }
 

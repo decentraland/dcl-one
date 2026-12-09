@@ -49,7 +49,7 @@ fn engine_holds_the_avatar(world: &World) -> bool {
     world
         .resource::<EngineMovementControl>()
         .suppress_avatar_physics
-        .contains(Landing::STAY_HOLD)
+        .contains(EngineMovementControl::RELOAD_HOLD)
 }
 
 fn velocity(world: &World, player: Entity) -> Vec3 {

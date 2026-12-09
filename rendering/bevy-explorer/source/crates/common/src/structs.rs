@@ -2670,6 +2670,10 @@ pub struct EngineMovementControl {
 }
 
 impl EngineMovementControl {
+    /// The [`Self::suppress_avatar_physics`] entry a reload hold ([`Landing::Stay`]) keeps until
+    /// the player lands, so nothing moves the avatar from where it is held.
+    pub const RELOAD_HOLD: &'static str = "reload_hold";
+
     /// Whether anything holds `suppress_avatar_physics`: the engine is moving the avatar itself.
     pub fn avatar_physics_suppressed(&self) -> bool {
         !self.suppress_avatar_physics.is_empty()
@@ -2814,12 +2818,6 @@ pub enum Landing {
     /// Where a reload of the parcel scene under the player holds them: where they stood when it
     /// started, or where a move during the hold took them.
     Stay(Vec3),
-}
-
-impl Landing {
-    /// The [`EngineMovementControl::suppress_avatar_physics`] entry a `Stay` hold keeps until the
-    /// player lands, so nothing moves the avatar from where it is held.
-    pub const STAY_HOLD: &'static str = "reload_hold";
 }
 
 impl Default for Landing {

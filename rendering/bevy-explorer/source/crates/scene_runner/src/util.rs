@@ -327,9 +327,9 @@ fn hold_in_place(world: &mut World, player: Entity, stood: Vec3) {
         dynamics.velocity = Vec3::ZERO;
     }
     world
-        .get_resource_or_init::<EngineMovementControl>()
+        .resource_mut::<EngineMovementControl>()
         .suppress_avatar_physics
-        .insert(Landing::STAY_HOLD);
+        .insert(EngineMovementControl::RELOAD_HOLD);
 }
 
 fn reload_hash(
