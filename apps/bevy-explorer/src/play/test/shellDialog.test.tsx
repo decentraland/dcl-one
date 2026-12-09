@@ -5,7 +5,10 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModalCard } from '@dcl/one-ui'
 import { ShopModal } from '@dcl/one-ui/apps/shop/ui'
+import { RaysPopup } from '@hud/features/rewards/RewardPopup'
 import { createShellDialogHost, ShellDialog } from '../shell/dialogOverlay'
+import { createShopOverlay } from '../shell/shop/overlay'
+import type { ShellPurchaseHandlers } from '../shell/shop/purchase'
 
 let focus: ReturnType<typeof vi.spyOn>
 beforeEach(() => {
@@ -61,6 +64,18 @@ describe('ShellDialog', () => {
     expect(screen.getAllByRole('dialog')).toEqual([shell()])
     expect(screen.getByRole('group', { name: 'Send Gift to Alice' })).not.toHaveAttribute('aria-modal')
     expect(screen.getByRole('group', { name: 'Confirm in your wallet' })).not.toHaveAttribute('aria-modal')
+  })
+
+  it("keeps the gift's sent popup a named group inside it too", () => {
+    render(
+      <ShellDialog title="Send Gift" step="sent" view={{}} quiet={false} onEscape={() => {}}>
+        <RaysPopup labelledBy="sent-title">
+          <h2 id="sent-title">Gift sent</h2>
+        </RaysPopup>
+      </ShellDialog>
+    )
+    expect(screen.getAllByRole('dialog')).toEqual([shell()])
+    expect(screen.getByRole('group', { name: 'Gift sent' })).not.toHaveAttribute('aria-modal')
   })
 
   it('closes on Escape when the dialog allows, and on nothing while it may not be closed', () => {
@@ -183,5 +198,31 @@ describe('createShellDialogHost', () => {
     const host = createShellDialogHost(restoreFocus)
     host.hide()
     expect(restoreFocus).not.toHaveBeenCalled()
+  })
+})
+
+describe('the Shop purchase overlay', () => {
+  const handlers = (onClose: () => void) => ({ onClose }) as unknown as ShellPurchaseHandlers
+
+  it('closes on Escape while the wallet is asked on a step that has a way out', async () => {
+    const onClose = vi.fn()
+    const ui = createShopOverlay(() => {})
+    await act(async () => ui.show({ step: 'wallet', close: 'CANCEL' }, handlers(onClose)))
+    fireEvent.keyDown(shell(), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
+    act(() => ui.hide())
+  })
+
+  it('takes no Escape, and so no forced close, while the wallet is asked on a step with no way out', async () => {
+    const onClose = vi.fn()
+    const ui = createShopOverlay(() => {})
+    await act(async () => ui.show({ step: 'wallet' }, handlers(onClose)))
+    fireEvent.keyDown(shell(), { key: 'Escape' })
+    // A close the browser forces (Android's back gesture) shows the dialog again instead of leaving the app blocked.
+    shell().removeAttribute('open')
+    fireEvent(shell(), new Event('close'))
+    expect(onClose).not.toHaveBeenCalled()
+    expect(shell().hasAttribute('open')).toBe(true)
+    act(() => ui.hide())
   })
 })

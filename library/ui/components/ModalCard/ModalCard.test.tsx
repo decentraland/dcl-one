@@ -34,6 +34,33 @@ describe('ModalCard', () => {
   })
 })
 
+describe('when a ModalCard has the explorer look', () => {
+  it('should size itself from its stylesheet, not the HUD card width', () => {
+    render(
+      <ModalCard look="explorer" ariaLabel="Leave this scene?">
+        body
+      </ModalCard>
+    )
+    const card = screen.getByRole('dialog', { name: 'Leave this scene?' })
+    expect(card).toHaveAttribute('data-look', 'explorer')
+    expect(card.style.width).toBe('')
+  })
+
+  it('should still take a width the caller gives', () => {
+    render(
+      <ModalCard look="explorer" width={720} ariaLabel="Wide">
+        body
+      </ModalCard>
+    )
+    expect(screen.getByRole('dialog', { name: 'Wide' }).style.width).toBe('720px')
+  })
+
+  it('should leave the HUD look as it was', () => {
+    render(<ModalCard ariaLabel="Plain">body</ModalCard>)
+    expect(screen.getByRole('dialog', { name: 'Plain' })).not.toHaveAttribute('data-look')
+  })
+})
+
 describe('when a ModalCard is inside the shared Modal', () => {
   const inside = { portal: null, register: () => () => {} }
 

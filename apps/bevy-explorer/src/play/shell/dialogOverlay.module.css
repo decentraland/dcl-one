@@ -8,7 +8,7 @@
 .scrim {
   position: absolute;
   inset: 0;
-  background: var(--black-90);
+  background: var(--black-80);
 }
 
 /* The HUD's reference canvas (1920×1080) at its --ui-scale, the dialog centred in it as the design. */

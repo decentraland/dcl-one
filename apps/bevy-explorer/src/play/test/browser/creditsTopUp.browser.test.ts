@@ -99,7 +99,7 @@ describe("the Buy Credits packs in the shell's dialog", () => {
     expect(scrolled.closeHit).toBe(true);
   });
 
-  it("sit in the shared Modal's bare dialog: modal over the page, the 90% black scrim edge to edge and no backdrop of its own", async () => {
+  it("sit in the shared Modal's bare dialog: modal over the page, the 80% black overlay edge to edge and no backdrop of its own", async () => {
     await show(4);
     const shell = await evaluate<{ modal: boolean; name: string; backdrop: string; background: string; scrim: string; cover: boolean; focused: string; ring: boolean }>(`(() => {
       const d = document.querySelector('dialog');
@@ -117,7 +117,7 @@ describe("the Buy Credits packs in the shell's dialog", () => {
       };
     })()`);
     expect(shell).toMatchObject({ modal: true, name: "Buy Credits", backdrop: "rgba(0, 0, 0, 0)", background: "rgba(0, 0, 0, 0)", cover: true });
-    expect(shell.scrim).toBe("rgba(0, 0, 0, 0.9)");
+    expect(shell.scrim).toBe("rgba(0, 0, 0, 0.8)");
     // a pointer opened it in the app's frame (the page opens it quiet): its first focus draws no ring
     expect(shell.focused).toBe("Close");
     expect(shell.ring).toBe(false);

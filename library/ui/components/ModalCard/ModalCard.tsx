@@ -15,7 +15,15 @@ import styles from './ModalCard.module.css'
 
 export interface ModalCardProps {
   children: ReactNode
+  /** The card's width in px. Defaults to 420 in the `hud` look; the `explorer` look sizes itself. */
   width?: number
+  /**
+   * `hud` (the default) is the HUD's own card. `explorer` is the design system's Explorer modal
+   * (`explorer-modal`): 600px wide (up to 800 when given a `width`), 48px above and below the content and 64px at the
+   * sides, 24px corners, Brand/Purple Dark under the Modal Glow; below 640px it is 358px wide with 48px all round.
+   * The caller lays out the content and has no close button: the modal's buttons dismiss it.
+   */
+  look?: 'hud' | 'explorer'
   ariaLabel?: string
   role?: string
   /** `false` sets `aria-modal="false"`. */
@@ -31,7 +39,8 @@ export interface ModalCardProps {
  */
 export function ModalCard({
   children,
-  width = 420,
+  width,
+  look = 'hud',
   ariaLabel,
   role = 'dialog',
   modal = true,
@@ -41,7 +50,8 @@ export function ModalCard({
   return (
     <div
       className={`${styles.card} ${className}`.trim()}
-      style={{ width }}
+      style={{ width: width ?? (look === 'hud' ? 420 : undefined) }}
+      data-look={look === 'explorer' ? look : undefined}
       role={inDialog && role === 'dialog' ? 'group' : role}
       aria-modal={inDialog ? undefined : modal}
       aria-label={ariaLabel}

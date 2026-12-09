@@ -1,9 +1,9 @@
 // A dialog over the app, drawn by the web shell (its own document, above the app's iframe): the shared Modal's bare
-// layout, with the design's 90% black scrim and the dialog at the HUD's scale. The Shop's purchase dialog, the Buy
-// Credits, Donate and gift panels use it, so a confirmation is taken here, where the wallet is, not in the app. While it
-// shows, the rest of the page (the app's frame included) takes no focus or input, keyboard focus stays in it (Tab
-// cycles) and Escape closes it when the dialog allows; a press on the scrim does not; closing gives the focus back to
-// the app.
+// layout, with the design's 80% black overlay (Figma's Explorer modal) and the dialog at the HUD's scale. The Shop's
+// purchase dialog, the Buy Credits, Donate and gift panels use it, so a confirmation is taken here, where the wallet is,
+// not in the app. While it shows, the rest of the page (the app's frame included) takes no focus or input, keyboard
+// focus stays in it (Tab cycles) and Escape closes it when the dialog allows; a press on the overlay does not; closing
+// gives the focus back to the app.
 
 import '@fontsource-variable/inter/index.css'
 import '@hud/styles/tokens.css'

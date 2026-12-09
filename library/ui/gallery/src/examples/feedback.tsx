@@ -42,6 +42,7 @@ import { EmbeddedCanvas } from '../embedded'
 import type { GalleryEntry } from '../registry'
 import { covers, people } from './data'
 import layout from './layout.module.css'
+import bare from './bareModal.module.css'
 
 const picSizes: ProfilePicSize[] = [76, 72, 60, 48, 40, 32, 28, 24, 20]
 const rarityTagRarities: RarityTagRarity[] = [
@@ -110,7 +111,8 @@ function ModalDemo({ open: initiallyOpen = false, trigger, actions, ...props }: 
   )
 }
 
-// A bare dialog draws nothing of its own: the caller's scrim and panel, as the Play host's shell dialogs draw the HUD's.
+// A bare dialog draws nothing of its own: the caller's scrim and card, as the Play host's shell dialogs draw theirs.
+// Here the card is the Explorer modal (ModalCard's `explorer` look), dismissed by its buttons or Escape.
 function BareModalDemo() {
   const [open, setOpen] = useState(false)
   const close = () => setOpen(false)
@@ -120,33 +122,25 @@ function BareModalDemo() {
         Open bare dialog
       </Button>
       {open ? (
-        <Modal layout="bare" title="Send a Tip" onClose={close} closeOnBackdrop={false}>
-          <div
-            aria-hidden="true"
-            style={{ position: 'absolute', inset: 0, background: 'rgba(0, 0, 0, 0.9)' }}
-          />
-          <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center' }}>
-            <div
-              style={{
-                display: 'grid',
-                gap: 24,
-                width: 'min(420px, calc(100vw - 32px))',
-                padding: 32,
-                borderRadius: 24,
-                background: 'var(--dcl-bg-surface-brand)'
-              }}
-            >
-              <p className={textClasses.heading5} style={{ margin: 0 }}>
-                Send a Tip
-              </p>
-              <p className={textClasses.bodyMd} style={{ margin: 0 }}>
-                The panel draws its own surface, heading and actions. Escape or Close dismisses it;
-                a press on the scrim does not.
-              </p>
-              <Button size="md" variant="secondary" onClick={close}>
-                Close
-              </Button>
-            </div>
+        <Modal layout="bare" title="Leave this scene?" onClose={close} closeOnBackdrop={false}>
+          <div aria-hidden="true" className={bare.scrim} />
+          <div className={bare.stage}>
+            <ModalCard look="explorer" ariaLabel="Leave this scene?">
+              <div className={bare.content}>
+                <p className={bare.title}>Leave this scene?</p>
+                <p className={`${textClasses.bodyMd} ${bare.text}`}>
+                  You will return to Genesis Plaza.
+                </p>
+                <div className={bare.buttons}>
+                  <Button size="lg" variant="dark" onClick={close}>
+                    Stay
+                  </Button>
+                  <Button size="lg" className={bare.main} onClick={close}>
+                    Leave
+                  </Button>
+                </div>
+              </div>
+            </ModalCard>
           </div>
         </Modal>
       ) : null}

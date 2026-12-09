@@ -23,6 +23,43 @@
     outline: none;
   }
 
+  /* Figma explorer-modal (no-title-bar, desktop and portrait): Brand/Purple Dark under the Modal Glow, two radial
+     glows of the mythic pink at 30% off the top-right corner and 42% under the bottom edge, sized to the card. 600px
+     wide (min 600, max 800), 48px above and below, 64px at the sides, 24px corners, no border or shadow; below 640px
+     358px wide with 48px all round. */
+  .card[data-look='explorer'] {
+    box-sizing: border-box;
+    width: 600px;
+    min-width: min(600px, 100%);
+    max-width: min(800px, 100%);
+    padding: var(--dcl-space-48) var(--dcl-space-64);
+    border: 0;
+    border-radius: var(--dcl-radius-xl);
+    background:
+      radial-gradient(
+        62% 45% at 92% -12%,
+        color-mix(in srgb, var(--dcl-rarities-mythic) 30%, transparent) 0%,
+        transparent 100%
+      ),
+      radial-gradient(
+        85% 30% at 50% 112%,
+        color-mix(in srgb, var(--dcl-rarities-mythic) 42%, transparent) 0%,
+        transparent 100%
+      ),
+      var(--dcl-bg-surface-brand);
+    box-shadow: none;
+    color: var(--dcl-text-primary);
+  }
+
+  @media (max-width: 639.98px) {
+    .card[data-look='explorer'] {
+      width: 358px;
+      min-width: 0;
+      max-width: 100%;
+      padding: var(--dcl-space-48);
+    }
+  }
+
   /* ---- ModalShell ---- */
   .shell {
     display: flex;
