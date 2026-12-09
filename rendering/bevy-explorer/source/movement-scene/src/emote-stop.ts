@@ -15,14 +15,13 @@ const EMOTE_FROZEN_TICKS = 2;
 // Ends a playing emote over EMOTE_STOP_SECONDS when the published animation turns non-idle (input, the air, a
 // movePlayerTo): until that mark, every looping clip the scene starts gets a transition that ends there, or its own
 // when that is longer. A one-shot keeps its own transition and ends the stop, so a jump's take-off takes the emote out
-// over its own blend. The transitions go out with the animation, so a remote avatar shows this exit only when the
-// animation reaches it before the emote's stop: a looping emote's stop goes out over Pulse within a frame or two and applies
-// at once, while a receiver holds the animation about a packet interval. When the stop comes first, the remote emote
-// fades over the transition of the clip the avatar already holds.
+// over its own blend. Remote avatars: see the 0.25 s emote exit in docs/guidelines/decisions.md.
 // The scene tells an emote plays from the engine's report of the scene's clip (`activeAnimationState`): its playback
 // time stays frozen while an emote overrides that clip. It also stays frozen while a triggered emote's clip loads
-// (the idle still shows) and while a stand-in plays for a scene clip that loads; past two ticks of that, the next turn
-// to non-idle gets the 0.25 s too.
+// (the idle still shows), while a stand-in plays for a scene clip that loads, and while the prop of the
+// scene's clip loads; past two ticks of that, the next turn to non-idle gets the 0.25 s too. A triggered emote that
+// follows the engine's own velocity choice (the scene publishes no animation, or its clip fails to resolve) gets no
+// report at all, so it goes unseen.
 export class EmoteStop {
   // the engine's report last tick, copied so that a report updated in place cannot match itself
   private prev: AvatarAnimationState | undefined = undefined;

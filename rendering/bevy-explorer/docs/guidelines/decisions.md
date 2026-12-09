@@ -1623,16 +1623,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   emote request) fades out over the blend of the clip that replaces it, and so does one the
   scene cannot see play. The scene reads that from the engine's report of its clip, whose
   playback time stays frozen under an emote; a one-shot clip that has run out and a clip with
-  speed 0 report a frozen time too, so an emote over either goes unseen. The report also stays
-  frozen with no emote on screen: while a triggered emote's clip still loads (the idle keeps
-  playing) and while a stand-in plays for a scene clip that is still loading. When that lasts
-  past two ticks, the next turn to non-idle takes the 0.25 s too, so idle blends into a walk
-  over 0.25 s instead of the walk's 0.1 s. Remote avatars get this exit only when the animation
-  reaches them before the emote's stop. The sender ends a looping emote with an explicit stop
-  over Pulse within a frame or two, which the receiver applies at once, while the receiver holds a
-  scene animation about one packet interval so it lands with the interpolated body. When the
-  stop arrives first, the remote emote fades out over the transition of the clip the avatar
-  already holds, as before.
+  speed 0 report a frozen time too, so an emote over either goes unseen. A triggered emote that
+  follows the engine's own velocity choice (the scene publishes no animation, or its clip fails
+  to resolve) gets no report at all and goes unseen too. The report also stays frozen with no
+  emote on screen: while a triggered emote's clip still loads (the idle keeps playing), while a
+  stand-in plays for a scene clip that is still loading, and while the prop of the
+  scene's clip still loads. When that lasts past two ticks, the next turn to non-idle takes the
+  0.25 s too, so idle blends into a walk over 0.25 s instead of the walk's 0.1 s. Remote avatars
+  get this exit only when the animation reaches them before the emote's stop. The sender ends a
+  looping emote with an explicit stop over Pulse within a frame or two, which the receiver
+  applies at once, while the receiver holds a scene animation about one packet interval so it
+  lands with the interpolated body. When the stop arrives first, the remote emote fades out over
+  the transition of the clip the avatar already holds.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left

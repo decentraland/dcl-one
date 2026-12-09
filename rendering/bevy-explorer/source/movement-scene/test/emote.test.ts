@@ -131,9 +131,10 @@ test('a one-shot keeps its own transition and ends the stop', () => {
   stop.update(takeOff, frozen, DT)
   assert.equal(takeOff.transitionSeconds, 0.125)
   assert.equal(next(stop, clip('jump-loop'), 1), 0.1)
-  // and a few frames after it
+  // and a few frames after the turn, with the walk that made it still within the stop
   stop = standing(10)
   stop.update(clip(LOCOMOTION.walk), frozen, DT)
+  for (let n = 1; n < 3; n++) assert.ok(near(next(stop, clip(LOCOMOTION.walk), n), EMOTE_STOP_SECONDS - n * DT))
   assert.equal(next(stop, clip('jump-start', { loop: false, transitionSeconds: 0.125 }), 3), 0.125)
   assert.equal(next(stop, clip('jump-loop'), 4), 0.1)
 })
