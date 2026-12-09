@@ -927,6 +927,23 @@ describe("the NAME buy dialog", () => {
     });
   });
 
+  it("can't be closed while Completing: Escape and a press on the backdrop leave it open, and it shows no close button", async () => {
+    // The authorization never answers, so the purchase stays on Completing.
+    setup({ session: "web3", chainId: 137, extra: { ...creditRoute().extra, "POST /shop-api/v1/credit-authorizations": "pending" } });
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    expect(await within(dialog).findByRole("progressbar", { name: "Purchase progress" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(dialog.isConnected).toBe(true);
+    const outside = { clientX: -10, clientY: -10 };
+    fireEvent.pointerDown(dialog, outside);
+    fireEvent.click(dialog, outside);
+    expect(dialog.isConnected).toBe(true);
+    expect(within(dialog).getByRole("progressbar", { name: "Purchase progress" })).toBeInTheDocument();
+  });
+
   it("shows NAME credits being closed with the reason, and offers a web3 buyer MANA", async () => {
     setup({ session: "web3", chainId: 137, extra: { "GET /shop-api/v1/names/credit-route": { status: 404, body: { error: "Name registration is not enabled", code: "NAMES_DISABLED" } } } });
     const dialog = await open();
