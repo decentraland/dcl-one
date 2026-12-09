@@ -98,4 +98,9 @@ describe("transakManaFigure", () => {
   it("is null for anything but a positive finite amount", () => {
     for (const amount of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) expect(transakManaFigure(amount)).toBeNull();
   });
+
+  it("is null below one wei, which is no MANA, and reads 0 from one wei up to a cent", () => {
+    for (const amount of [1e-19, 9e-19, Number.MIN_VALUE]) expect(transakManaFigure(amount)).toBeNull();
+    expect(transakManaFigure(1e-18)).toBe("0");
+  });
 });
