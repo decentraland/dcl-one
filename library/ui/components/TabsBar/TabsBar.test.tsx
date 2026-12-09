@@ -82,24 +82,6 @@ describe('TabsBar', () => {
       )
       expect(screen.getByRole('tablist').className.split(' ')).toEqual(['root', 'pill'])
     })
-
-    it('keeps a segment switch and its tabs on their own look, and the hud appearance draws it as pills', () => {
-      const { unmount } = render(
-        <TabsBar label="View" variant="segment">
-          <Tabs label="Map View" variant="segment" selected />
-          <Tabs label="Scene View" variant="segment" />
-        </TabsBar>
-      )
-      expect(screen.getByRole('tablist').className.split(' ')).toEqual(['root', 'segment'])
-      expect(screen.getByRole('tab', { name: 'Map View' }).className.split(' ')).toEqual(['root', 'segment'])
-      unmount()
-      render(
-        <TabsBar appearance="hud" label="View" variant="segment">
-          <Tabs appearance="hud" label="Map View" selected />
-        </TabsBar>
-      )
-      expect(screen.getByRole('tablist').className).toMatch(/hudPill/)
-    })
   })
 
   describe('when it scrolls', () => {

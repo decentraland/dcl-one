@@ -6,8 +6,8 @@
 // browser and phone wallets directly; every session lasts a month, as upstream's. Upstream's Fortmatic option goes
 // through decentraland-connect, which this site does not carry, so the page does not offer it.
 
-import { dclLogoUrl as logo, DesktopLogin, Button } from "@dcl/one-ui";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { dclLogoUrl as logo, DesktopLogin, Button, Tooltip } from "@dcl/one-ui";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 
 
 import { readStoredReferrer, storeReferrer } from "@/core/lib/referrer";
@@ -115,14 +115,22 @@ function Backdrop() {
   );
 }
 
-function Tip({ text, large, arrow, children }: { text: string; large?: boolean; arrow?: boolean; children: React.ReactNode }) {
+// Mounted on hover or keyboard focus, so the closed tip is not read with the option, and Escape closes it. While open
+// it describes the option, unless it only repeats the option's name (`names`).
+function Tip({
+  text,
+  names = false,
+  children,
+}: {
+  text: string;
+  names?: boolean;
+  children: (anchor: (node: HTMLButtonElement | null) => void) => ReactNode;
+}) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   return (
-    <span className={styles.tip}>
-      {children}
-      <span className={styles.tipText} role="tooltip" data-size={large ? "large" : undefined} data-arrow={arrow}>
-        {text}
-      </span>
-    </span>
+    <Tooltip label={text} side="top" surface="dark-bold" maxWidth={300} keepInViewport anchor={anchor} labelChild={names}>
+      {children(setAnchor)}
+    </Tooltip>
   );
 }
 
@@ -130,12 +138,17 @@ type OptionProps = { option: ConnectionOption; busy: boolean; metamask: boolean;
 
 function PrimaryOption({ option, busy, metamask, onConnect }: OptionProps) {
   const missingMetaMask = option === "metamask" && !metamask;
-  const button = (
+  const button = (ref?: (node: HTMLButtonElement | null) => void) => (
     <button
+      ref={ref}
       type="button"
       className={`${styles.button} ${styles.primary}`}
-      disabled={busy || missingMetaMask}
-      onClick={() => onConnect(option)}
+      // Without the extension the option stays focusable, so a keyboard reaches the tip that says why it is off.
+      disabled={busy}
+      aria-disabled={missingMetaMask || undefined}
+      onClick={() => {
+        if (!missingMetaMask) onConnect(option);
+      }}
       data-testid={`primary-${option}-button`}
     >
       <span className={styles.primaryIcon} aria-hidden="true">
@@ -146,29 +159,29 @@ function PrimaryOption({ option, busy, metamask, onConnect }: OptionProps) {
       <span>{t("connection.continue_with", { provider: OPTION_TITLES[option] })}</span>
     </button>
   );
-  return missingMetaMask ? (
-    <Tip text={t("connection.metamask_not_installed")} large arrow>
-      {button}
-    </Tip>
-  ) : (
-    button
-  );
+  return missingMetaMask ? <Tip text={t("connection.metamask_not_installed")}>{button}</Tip> : button();
 }
 
 function GridOption({ option, busy, metamask, onConnect }: OptionProps) {
   const missingMetaMask = option === "metamask" && !metamask;
   return (
-    <Tip text={missingMetaMask ? t("connection.metamask_not_installed") : OPTION_TITLES[option]}>
-      <button
-        type="button"
-        className={`${styles.button} ${styles.option}`}
-        disabled={busy || missingMetaMask}
-        aria-label={OPTION_TITLES[option]}
-        onClick={() => onConnect(option)}
-        data-testid={`more-${option}-button`}
-      >
-        <span className={styles.optionIcon} style={{ backgroundImage: `url("${ICONS[option] ?? ""}")` }} aria-hidden="true" />
-      </button>
+    <Tip text={missingMetaMask ? t("connection.metamask_not_installed") : OPTION_TITLES[option]} names={!missingMetaMask}>
+      {(ref) => (
+        <button
+          ref={ref}
+          type="button"
+          className={`${styles.button} ${styles.option}`}
+          disabled={busy}
+          aria-disabled={missingMetaMask || undefined}
+          aria-label={OPTION_TITLES[option]}
+          onClick={() => {
+            if (!missingMetaMask) onConnect(option);
+          }}
+          data-testid={`more-${option}-button`}
+        >
+          <span className={styles.optionIcon} style={{ backgroundImage: `url("${ICONS[option] ?? ""}")` }} aria-hidden="true" />
+        </button>
+      )}
     </Tip>
   );
 }

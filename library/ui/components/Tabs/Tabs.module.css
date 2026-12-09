@@ -159,31 +159,6 @@
     background-color: var(--dcl-transparencies-white-20);
   }
 
-  /* Not in Figma's Tabs: one choice of the Shop's LAND preview switch (Figma land-preview, Map View / Scene View),
-     a 28px pill with the icon space/4 before a sentence-case body/sm-strong label, Neutrals/Snow with Neutrals/Shadow
-     text while selected. Its 28px height has no token. */
-  .segment {
-    composes: text626f64792f736d2d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
-    gap: var(--dcl-space-4);
-    min-height: 28px;
-    padding: 0 var(--dcl-space-12);
-    border-radius: var(--dcl-radius-full);
-    background: transparent;
-    color: var(--dcl-text-secondary-on-brand);
-  }
-
-  .segment[aria-selected='true'] {
-    background: var(--dcl-neutrals-snow);
-    color: var(--dcl-neutrals-shadow);
-    cursor: default;
-  }
-
-  @media (forced-colors: active) {
-    .segment[aria-selected='true'] {
-      outline: 2px solid CanvasText;
-    }
-  }
-
   .pill[aria-selected='true'] {
     background-color: var(--dcl-neutrals-snow);
     color: var(--dcl-neutrals-shadow);

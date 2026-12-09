@@ -1,4 +1,4 @@
-import type { HTMLAttributes, KeyboardEvent, ReactNode } from 'react'
+import type { CSSProperties, HTMLAttributes, KeyboardEvent, ReactNode } from 'react'
 import {
   useLayoutEffect,
   useRef,
@@ -19,13 +19,12 @@ type PanelTabsBarProps = {
    */
   appearance?: 'default' | 'hud'
   /**
-   * By default: `underline`, `compact` (the transparent underline bar), `pill` (rounded filter tabs), `pillIcon`
-   * (a row of the design system's pill-icon-text, space/8 apart) or `segment` (a switch: `segment` tabs in a dark
-   * track). `section`, `shop` and `subtab` exist for `appearance="hud"` only: the default appearance draws them as
-   * `underline`. The `hud` appearance has no `compact`, `pillIcon` or `segment`, and draws them as `pill`, as it does
-   * without a variant.
+   * By default: `underline`, `compact` (the transparent underline bar), `pill` (rounded filter tabs) or `pillIcon`
+   * (a row of the design system's pill-icon-text, space/8 apart). `section`, `shop` and `subtab` exist for
+   * `appearance="hud"` only: the default appearance draws them as `underline`. The `hud` appearance has no `compact`
+   * or `pillIcon`, and draws them as `pill`, as it does without a variant.
    */
-  variant?: 'underline' | 'compact' | 'pill' | 'pillIcon' | 'segment' | 'section' | 'shop' | 'subtab'
+  variant?: 'underline' | 'compact' | 'pill' | 'pillIcon' | 'section' | 'shop' | 'subtab'
   /** For `appearance="hud"`: equal-width tabs across the strip, with centred labels. Ignored otherwise. */
   fill?: boolean
   label: string
@@ -101,20 +100,10 @@ function PanelTabsBar({
   const look =
     appearance === 'hud'
       ? [
-          styles[
-            HUD_VARIANT[
-              !variant || variant === 'compact' || variant === 'pillIcon' || variant === 'segment' ? 'pill' : variant
-            ]
-          ],
+          styles[HUD_VARIANT[!variant || variant === 'compact' || variant === 'pillIcon' ? 'pill' : variant]],
           fill && styles.hudFill
         ]
-      : [
-          styles[
-            variant === 'compact' || variant === 'pill' || variant === 'pillIcon' || variant === 'segment'
-              ? variant
-              : 'underline'
-          ]
-        ]
+      : [styles[variant === 'compact' || variant === 'pill' || variant === 'pillIcon' ? variant : 'underline']]
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     onKeyDown?.(event)
     if (event.defaultPrevented || !keys.has(event.key)) return
@@ -157,6 +146,14 @@ function PanelTabsBar({
   )
 }
 
+const HEX = /^#[0-9a-f]{6}$/i
+
+function campaignGradient(item: TabsBarItem): CSSProperties | undefined {
+  const [from, to] = item.accentColors ?? []
+  if (item.accent !== 'campaign' || !from || !to || !HEX.test(from) || !HEX.test(to)) return undefined
+  return { '--tabs-campaign-gradient': `linear-gradient(90deg, ${from}, ${to}, ${from})` } as CSSProperties
+}
+
 export type TabsBarItem = Readonly<{
   id: string
   label: string
@@ -167,6 +164,8 @@ export type TabsBarItem = Readonly<{
   mobileOnly?: boolean
   /** Apply the campaign gradient to the label while retaining the standard underline and focus ring. */
   accent?: 'campaign'
+  /** The campaign's own two `#rrggbb` stops for that gradient; the rainbow without them. */
+  accentColors?: readonly [string, string]
 }>
 /** Render one native anchor and forward children, className, data-label, aria-current and events. */
 export type TabsBarLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
@@ -313,6 +312,7 @@ function NavigationTabsBar({
                 className={styles.routeItem}
                 data-mobile-only={(item.mobileOnly && item.id !== activeId) || undefined}
                 data-accent={item.accent}
+                style={campaignGradient(item)}
                 data-mobile-hidden={(item.hiddenOnMobile && item.id !== activeId) || undefined}
               >
                 {LinkComponent ? (
