@@ -60,6 +60,10 @@ pub fn handle_world_access(
     hold: Option<Res<WorldHold>>,
 ) {
     let prompts = &mut *prompts;
+    // entered somewhere: nothing is left to refuse, nor to replay to a HUD subscribing now
+    if hold.is_none() {
+        prompts.denied = None;
+    }
     for ev in events.read() {
         match ev {
             SystemApi::GetWorldAccessStream(stream) => {
@@ -122,11 +126,9 @@ pub fn handle_world_access(
         for stream in &prompts.streams {
             let _ = stream.send(denial.clone());
         }
-        prompts.denied = Some(denial);
-    }
-    // entered somewhere: nothing is left to refuse
-    if hold.is_none() {
-        prompts.denied = None;
+        if hold.is_some() {
+            prompts.denied = Some(denial);
+        }
     }
 }
 
@@ -191,7 +193,7 @@ mod tests {
         let mut late = subscribe(&mut app);
         assert!(matches!(late.try_recv(), Ok(WorldAccessEvent::Denied(_))));
         app.world_mut().remove_resource::<WorldHold>();
-        app.update();
+        // the HUD subscribes in the very update that finds the hold gone
         let mut after = subscribe(&mut app);
         assert!(
             after.try_recv().is_err(),

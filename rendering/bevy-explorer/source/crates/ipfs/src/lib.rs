@@ -837,9 +837,10 @@ fn enter_boot_world(
     boot.asked = true;
 }
 
-/// Whether the held boot world's own realm is still resolving.
-fn boot_realm_resolving(boot: bool, realm: &CurrentRealm) -> bool {
-    boot && realm.about_url.is_empty()
+/// Whether realm changes wait for the held boot world: its own realm is still resolving, or there
+/// is no identity yet to check a world's access with.
+fn boot_entry_waits(boot: bool, realm: &CurrentRealm, signed_in: bool) -> bool {
+    boot && (realm.about_url.is_empty() || !signed_in)
 }
 
 /// What the latest realm change's failure, into `world` when it was a world, leads to. While the
@@ -1113,9 +1114,13 @@ pub fn change_realm(
     }
 
     // A change asked while the held boot world's realm still resolves waits for it: the boot's
-    // own `set_realm` publishes when it ends, and would replace a change that landed first.
+    // own `set_realm` publishes when it ends, and would replace a change that landed first. It
+    // waits for an identity too: without one a world's access goes unchecked.
     deferred.extend(change_realm_requests.read().cloned());
-    if boot_realm_resolving(boot.is_some(), &current_realm) {
+    let signed_in = wallet
+        .as_deref()
+        .is_some_and(|wallet| wallet.address().is_some());
+    if boot_entry_waits(boot.is_some(), &current_realm, signed_in) {
         return;
     }
     let requests = std::mem::take(&mut *deferred);
@@ -3102,7 +3107,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_change_asked_while_the_held_boot_world_resolves_waits_for_it() {
+    fn a_change_asked_while_the_held_boot_world_resolves_or_has_no_identity_waits() {
         use super::*;
 
         let (mut app, _) = realm_change_test_app();
@@ -3134,7 +3139,12 @@ mod tests {
         app.world_mut().resource_mut::<CurrentRealm>().about_url =
             "https://worlds.example/world/boot.dcl.eth/about".to_owned();
         app.update();
-        assert_eq!(requested(&mut app), 1, "asked once it has resolved");
+        assert_eq!(requested(&mut app), 0, "held without an identity to check");
+        let mut wallet = Wallet::default();
+        wallet.finalize_as_guest_with_seed([7; 32]);
+        app.insert_resource(wallet);
+        app.update();
+        assert_eq!(requested(&mut app), 1, "asked once resolved and signed in");
     }
 
     /// An `IpfsIo` caching under a fresh folder, and that folder.
