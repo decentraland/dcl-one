@@ -756,7 +756,7 @@ docker build -f apps/bevy-explorer/Dockerfile.satellite -t satellite-capture app
 export CAPTURE_IMAGE="$(docker image inspect --format '{{.Id}}' satellite-capture)"
 ```
 
-The Satellite map publisher Actions workflow has a manual Linux package check. It builds the shipping image and runs the empty, repeated, changed and missing-model captures through the publisher's Docker launcher. Inspect the uploaded capture logs and tiles before enabling a worker on a shared realm.
+The Satellite map publisher workflow checks the Linux package on same-repository pull requests that touch the publisher, capture binary, package or fixture, on matching pushes to main and on manual runs. It builds the shipping image and renders the fixture through the publisher's Docker launcher. Check the uploaded logs and tiles for repeatability, viewer attachments, seam updates and missing content before enabling a worker on a shared realm.
 
 Install Python 3.11 or newer and Pillow in the publisher service’s Python environment. Create a dedicated publication directory owned by the service account and readable by the Catalyst account. The supplied unit uses umask 0022 for published JPEGs. The publisher restricts its private staging directory to its own account. Supply an immutable image reference available to its Docker daemon. Configure the capture network to reach the intended content and realm origins. Keep operator credentials, the Docker socket and the publication directory outside capture containers. The publisher mounts only the job and its output scratch space into each capture. Use the same writable filesystem for the publication directory across restarts, with advisory locking and atomic rename.
 
@@ -779,7 +779,7 @@ Deploy a visible change in section (3,3) and verify that its new version reaches
 
 The worker reuses completed batches whose scene and terrain inputs still match after an interruption or a superseding deployment. A host JPEG encoder upgrade rebuilds only the coarser levels. Landscape, pipeline and readback failures stop publication.
 
-An individual scene or asset failure is logged and the worker renders the geometry that loaded. The renderer signals missing geometry with `8/.degraded` in its output directory. The publisher serves a distinct version and retries affected batches each pass. Check for recurring warnings during the canary. Restore access to the missing content and check that the section switches to its complete version without a new deployment.
+An individual scene or asset failure is logged and the worker renders the geometry that loaded. The renderer signals missing geometry with `8/.degraded` in its output directory. The publisher serves a distinct version and retries each affected batch after five minutes, doubling the delay up to six hours. Restarting preserves the delay. Changed batch inputs trigger immediate capture. Restore access to the missing content and check that the next successful retry publishes the complete section without a new deployment.
 
 Each retired version remains available for at least 24 hours after the section switches, including a rollback. The publisher removes expired versions and their receipts on later passes. The current version and any held rollback stay available. Size the volume for a day of changes alongside the active map and staging space.
 

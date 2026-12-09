@@ -1,6 +1,7 @@
 """Publisher tests use Catalyst's active-scenes wire format and the on-disk JPEG contract."""
 import contextlib
 import hashlib
+import http.client
 import http.server
 import importlib.util
 import json
@@ -143,9 +144,11 @@ class MapPublisherTests(unittest.TestCase):
 
     def test_degraded_capture_retries_only_the_failed_batch_without_a_deployment(self):
         self.state["rows"] = [scene(A, "-149,150")]
+        clock = self.enterContext(patch.object(self.pub.time, "time", return_value=self.pub.time.time()))
+        vary = False
 
         def partial(job, output):
-            self.fixture_capture({**job, "scenes": []}, output)
+            self.fixture_capture(job if vary else {**job, "scenes": []}, output)
             if job["scenes"]:
                 (output / "8/.degraded").touch()
 
@@ -157,9 +160,17 @@ class MapPublisherTests(unittest.TestCase):
         self.jobs.clear()
         self.source = self.pub.ActiveScenes(self.origin)
         self.assertTrue(self.publish(capture=partial))
+        self.assertFalse(self.jobs, "a restart must not bypass backoff")
+        clock.return_value += 300
+        vary = True
+        self.assertTrue(self.publish(capture=partial))
         self.assertEqual(len(self.jobs), 1)
         self.assertEqual(self.manifest()["0,0"], degraded)
         self.jobs.clear()
+        clock.return_value += 599
+        self.assertTrue(self.publish())
+        self.assertFalse(self.jobs)
+        clock.return_value += 1
         self.assertTrue(self.publish())
         clean = self.manifest()["0,0"]
         self.assertEqual(len(self.jobs), 1)
@@ -167,6 +178,24 @@ class MapPublisherTests(unittest.TestCase):
         self.assertNotEqual((self.root / "sections/0,0" / clean / "8/0,0.jpg").read_bytes(), before)
         self.assertEqual((tiles / "8/0,0.jpg").read_bytes(), before)
         self.assertTrue(self.publish(capture=lambda *_: self.fail("clean version retried")))
+
+    def test_redeployment_bypasses_a_degraded_batch_delay(self):
+        self.state["rows"] = [scene(A, "-149,150")]
+
+        def partial(job, output):
+            self.fixture_capture(job, output)
+            if job["scenes"]:
+                (output / "8/.degraded").touch()
+
+        self.assertTrue(self.publish(capture=partial))
+        self.jobs.clear()
+        self.state["rows"].append(scene(B, "-125,150"))
+        self.assertTrue(self.publish(capture=partial))
+        self.assertEqual([s["entityId"] for j in self.jobs for s in j["scenes"]], [B])
+        self.jobs.clear()
+        self.state["rows"][0] = scene(C, "-149,150")
+        self.assertTrue(self.publish())
+        self.assertEqual([s["entityId"] for j in self.jobs for s in j["scenes"]], [C])
 
     def test_encoder_upgrade_changes_parents_without_recapturing_leaves(self):
         snapshot = self.source.read()
@@ -177,10 +206,16 @@ class MapPublisherTests(unittest.TestCase):
             self.assertNotEqual(snapshot.version(*args), before)
             self.assertEqual(snapshot.batch_digests(*args), leaves)
 
-    def test_deep_authority_json_does_not_stop_the_watcher(self):
-        with patch.object(self.source, "read", side_effect=RecursionError):
-            self.assertFalse(self.publish())
+    def test_incomplete_or_deep_authority_json_does_not_stop_the_watcher(self):
+        for error in (RecursionError(), http.client.IncompleteRead(b"[")):
+            with patch.object(self.source, "read", side_effect=error):
+                self.assertFalse(self.publish())
         self.assertFalse((self.root / "manifest.json").exists())
+
+    def test_non_object_manifest_does_not_stop_the_watcher(self):
+        self.root.mkdir()
+        (self.root / "manifest.json").write_text("[]")
+        self.assertFalse(self.publish())
 
     def test_batch_selects_world_parcels_covered_by_the_hud_atlas(self):
         # Atlas (-153, 152) corresponds to world (-152, 153), since parcel (0,0)
@@ -287,6 +322,11 @@ class MapPublisherTests(unittest.TestCase):
         self.assertTrue((directory / second).is_dir())
         self.pub.rollback(self.root, (0, 0), second)
         self.assertEqual(self.manifest()["0,0"], second)
+        self.state["rows"] = [scene(C, "-149,150")]
+        for path in directory.iterdir():
+            os.utime(path, (1, 1))
+        self.assertTrue(self.publish())
+        self.assertEqual(list(directory.iterdir()), [directory / second])
 
     def test_hold_set_during_capture_wins_the_manifest_switch(self):
         self.assertTrue(self.publish())
@@ -453,6 +493,24 @@ class MapPublisherTests(unittest.TestCase):
             self.assertGreater(tile.getpixel((512, 512))[2], 190)
         subprocess.run(args, check=True, env=env, timeout=30)
         self.assertEqual(self.manifest()["0,0"], version)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process groups")
+    def test_timed_out_launcher_stops_its_renderer(self):
+        output = Path(self.temp) / "output"
+        output.mkdir()
+        launcher = Path(self.temp) / "launcher.py"
+        launcher.write_text(
+            "import subprocess, sys, time\n"
+            "subprocess.Popen([sys.executable, '-c', "
+            "\"import sys,time; from pathlib import Path; out=Path(sys.argv[1]); "
+            "(out/'started').touch(); time.sleep(2); (out/'survived').touch()\", sys.argv[-1]])\n"
+            "time.sleep(10)\n"
+        )
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.pub.NativeCapture([sys.executable, str(launcher)], 1)({}, output)
+        self.assertTrue((output / "started").exists())
+        self.pub.time.sleep(2)
+        self.assertFalse((output / "survived").exists())
 
     def test_render_process_gets_no_publisher_credentials(self):
         script = Path(self.temp) / "capture.py"

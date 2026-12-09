@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import csv
 import hashlib
+import http.client
 import io
 import json
 import logging
@@ -14,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -34,6 +36,7 @@ MAX_JPEG = 8 * 1024 * 1024
 # HUD polls once a minute, Shop every five. Start the grace period at retirement,
 # including when a long-lived current version is replaced by a rollback.
 RETENTION_SECONDS = 24 * 60 * 60
+MAX_RETRY_SECONDS = 6 * 60 * 60
 VERSION = re.compile(r"bevy-[0-9a-f]{56}")
 POINTER = re.compile(r"-?(?:0|[1-9]\d{0,6}),-?(?:0|[1-9]\d{0,6})", re.ASCII)
 
@@ -160,9 +163,12 @@ def atomic_json(path, value):
 
 def read_json(path, default):
     try:
-        return json.loads(path.read_bytes())
+        value = json.loads(path.read_bytes())
     except FileNotFoundError:
         return default
+    if isinstance(default, dict) and not isinstance(value, dict):
+        raise ValueError(f"expected a JSON object in {path.name}")
+    return value
 
 
 @contextlib.contextmanager
@@ -249,9 +255,21 @@ class NativeCapture:
                     directory = home / "AppData" / folder
                     directory.mkdir(parents=True)
                     env[var] = str(directory)
-            subprocess.run([*self.command, "--job", str(job_file), "--output", str(output)],
-                           env=env, cwd=home, stdin=subprocess.DEVNULL,
-                           timeout=self.timeout, check=True)
+            command = [*self.command, "--job", str(job_file), "--output", str(output)]
+            with subprocess.Popen(command, env=env, cwd=home, stdin=subprocess.DEVNULL,
+                                  start_new_session=os.name == "posix") as process:
+                try:
+                    status = process.wait(timeout=self.timeout)
+                except subprocess.TimeoutExpired:
+                    # The Linux launcher and renderer share the new process group.
+                    if os.name == "posix":
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                    else:
+                        process.kill()
+                    raise
+                if status:
+                    raise subprocess.CalledProcessError(status, command)
 
 
 class ContainerCapture:
@@ -358,6 +376,12 @@ def build_leaves(work, snapshot, realm, content, section, capture, digests, prev
             sync_directory(leaves)
             atomic_json(marker, digests[batch])
             continue
+        retry = prior_digests.get("_retries", {}).get(batch, {})
+        if retry.get("digest") != digests[batch]:
+            retry = {}
+        if retry.get("after", 0) > time.time() and reuse_batch(previous, leaves, tiles):
+            degraded[batch] = retry
+            continue
         job = {"realm": realm, "contentServer": content, "tiles": tiles,
                "occupiedParcels": snapshot.occupied,
                "scenes": snapshot.geometry(WORLD_WEST + bx * 5 // 4, WORLD_NORTH - by * 5 // 4, 5)}
@@ -368,17 +392,15 @@ def build_leaves(work, snapshot, realm, content, section, capture, digests, prev
             if output.is_symlink() or output.resolve().parent != Path(temp).resolve():
                 raise ValueError("renderer replaced its output directory")
             partial = (output / "8/.degraded").exists()
-            checksum = hashlib.sha256()
             for tile in tiles:
                 leaf = tile_path(output, 8, tile["x"], tile["y"])
                 data = checked_jpeg(leaf, 8)
                 write_jpeg_bytes(leaves / leaf.name, data)
-                if partial:
-                    checksum.update(hashlib.sha256(data).digest())
         sync_directory(leaves)
         if partial:
-            degraded[batch] = checksum.hexdigest()
-            LOG.warning("section %s batch %s has missing geometry, will retry", key(section), batch)
+            delay = min(MAX_RETRY_SECONDS, 2 * retry.get("delay", 150))
+            degraded[batch] = {"digest": digests[batch], "delay": delay, "after": time.time() + delay}
+            LOG.warning("section %s batch %s has missing geometry, retry in %ds", key(section), batch, delay)
         else:
             atomic_json(marker, digests[batch])
     return degraded
@@ -507,9 +529,10 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
                     if not stored_version(root, section, held).is_dir():
                         raise ValueError("missing held version")
                     advance(root, section, held)
-                return True
-            retire_versions(root, section, current, trash, desired)
+            retire_versions(root, section, held or current, trash, desired)
         remove_expired(root, section, trash)
+        if held:
+            return True
         target = stored_version(root, section, desired)
         if current == desired and target.is_dir():
             return True
@@ -522,15 +545,20 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
             if isinstance(current, str) and VERSION.fullmatch(current):
                 previous = stored_version(root, section, current)
                 prior_digests = read_json(receipts / (current + ".json"), {})
+                retries = prior_digests.get("_retries")
+                if (prior_digests.get("_desired") == desired and previous.is_dir() and retries
+                        and all(r["after"] > time.time() for r in retries.values())):
+                    return True
             degraded = build_leaves(work, snapshot, realm, source.content, section, capture,
                                     digests, previous, prior_digests)
             if degraded:
-                # Never occupy the clean URL or certify a partial batch for reuse. A later
-                # pass retries only those batches, even with no change in scene ownership.
-                partial = "bevy-" + hashlib.sha256(encoded([desired, degraded])).hexdigest()[:56]
+                # Varying pixels from the same failed batches must not churn immutable URLs.
+                partial = "bevy-" + hashlib.sha256(encoded([desired, sorted(degraded)])).hexdigest()[:56]
                 target = stored_version(root, section, partial)
                 digests = {k: v for k, v in digests.items() if k not in degraded}
+                digests.update(_desired=desired, _retries=degraded)
                 if current == partial and target.is_dir():
+                    atomic_json(receipts / (partial + ".json"), digests)
                     return True
         if not target.is_dir():
             build_parents(work / "tiles", section)
@@ -558,7 +586,7 @@ def publish_section(root, source, snapshot, realm, revision, section, capture):
         return True
 
 
-FAILURES = (OSError, ValueError, TypeError, KeyError, RecursionError, URLError,
+FAILURES = (OSError, ValueError, TypeError, KeyError, RecursionError, URLError, http.client.HTTPException,
             Image.DecompressionBombError, subprocess.SubprocessError)
 
 
