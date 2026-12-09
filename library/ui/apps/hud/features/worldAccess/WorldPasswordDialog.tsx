@@ -20,6 +20,27 @@ function LockIcon(): React.JSX.Element {
   )
 }
 
+/** The card's exit, as long as `--dur-fast`. */
+const EXIT_MS = 140
+let nextDialog = 0
+
+const reducedMotion = (): boolean =>
+  typeof window.matchMedia !== 'function' || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/** Close a world access popup once its card has played its exit; at once under reduced motion.
+ *  The popup layer removes a popup on the spot, so the card leaves first. Runs `close` once. */
+function exiting(dialog: number, close: () => void): () => void {
+  let left = false
+  return () => {
+    if (left) return
+    left = true
+    const card = document.querySelector(`[data-world-access="${dialog}"]`)
+    if (card == null || reducedMotion()) return close()
+    card.classList.add(styles.leaving)
+    setTimeout(close, EXIT_MS)
+  }
+}
+
 function JumpButton({ jump, onJump, busy }: { jump: LinkJump; onJump: (to: LinkJump) => void; busy: boolean }): React.JSX.Element {
   return (
     <Button appearance="hud" variant="ghost" type="button" className={styles.cancel} disabled={busy} onClick={() => onJump(jump)}>
@@ -32,9 +53,12 @@ export function WorldPasswordDialog({
   request,
   onResolve,
   jumps = [],
-  onJump
+  onJump,
+  dialog
 }: {
   request: WorldPasswordRequestMessage
+  /** Names the card for its exit, see `exiting`. */
+  dialog?: number
   onResolve: (password: string | null) => void
   /** A link's prompt: these replace Cancel, in order (the first beside Enter, the rest below). */
   jumps?: LinkJump[]
@@ -58,6 +82,7 @@ export function WorldPasswordDialog({
   return (
     <form
       className={styles.modal}
+      data-world-access={dialog}
       role="dialog"
       aria-modal="true"
       aria-label="World password"
@@ -115,10 +140,20 @@ export function WorldPasswordDialog({
 }
 
 /** A link's world refused the player: one way out, the first jump. */
-export function WorldDeniedDialog({ denial, jump, onJump }: { denial: WorldAccessDeniedMessage; jump: LinkJump; onJump: (to: LinkJump) => void }): React.JSX.Element {
+export function WorldDeniedDialog({
+  denial,
+  jump,
+  onJump,
+  dialog
+}: {
+  denial: WorldAccessDeniedMessage
+  jump: LinkJump
+  onJump: (to: LinkJump) => void
+  dialog?: number
+}): React.JSX.Element {
   const [jumping, setJumping] = useState(false)
   return (
-    <div className={styles.modal} role="alertdialog" aria-modal="true" aria-label="World access denied" onClick={(e) => e.stopPropagation()}>
+    <div className={styles.modal} data-world-access={dialog} role="alertdialog" aria-modal="true" aria-label="World access denied" onClick={(e) => e.stopPropagation()}>
       <span className={styles.icon}>
         <LockIcon />
       </span>
@@ -164,23 +199,28 @@ export function openWorldPasswordDialog(
     settled = true
     resolve(password)
   }
+  const dialog = ++nextDialog
+  // Escape and the scrim ask to close: the card leaves first, then the popup goes and gives up
+  const options = request.link === true ? BLOCKING : { onClose: () => done(null), confirmClose: () => (leave(), false) }
   const close = openPopup(
-    (close) => (
+    () => (
       <WorldPasswordDialog
         request={request}
+        dialog={dialog}
         jumps={jumps}
         onJump={onJump}
         onResolve={(password) => {
           done(password)
-          close()
+          leave()
         }}
       />
     ),
-    request.link === true ? BLOCKING : { onClose: () => done(null) }
+    options
   )
+  const leave = exiting(dialog, close)
   return () => {
     settled = true
-    close()
+    leave()
   }
 }
 
@@ -189,5 +229,6 @@ export function openWorldPasswordDialog(
 export function openWorldDeniedDialog(denial: WorldAccessDeniedMessage, jumps: LinkJump[], onJump: (to: LinkJump) => void): () => void {
   const [jump] = jumps
   if (jump == null) return () => {}
-  return openPopup(() => <WorldDeniedDialog denial={denial} jump={jump} onJump={onJump} />, BLOCKING)
+  const dialog = ++nextDialog
+  return exiting(dialog, openPopup(() => <WorldDeniedDialog denial={denial} jump={jump} onJump={onJump} dialog={dialog} />, BLOCKING))
 }

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderSession, enterAsGuest } from '../harness'
 import { WorldDeniedDialog, WorldPasswordDialog, openWorldDeniedDialog, openWorldPasswordDialog } from '../../features/worldAccess/WorldPasswordDialog'
@@ -94,6 +94,11 @@ describe('world access domain', () => {
     h.driver.emit(LINK_REQ)
     act(() => h.session().logout())
     expect(h.session().worldPassword.pending).toBeNull()
+    // a check that ends after the sign-out opens nothing over the sign-in
+    h.driver.emit(DENIED)
+    h.driver.emit(LINK_REQ)
+    expect(h.session().worldPassword.denied).toBeNull()
+    expect(h.session().worldPassword.pending).toBeNull()
   })
 
   it("an explorer travel's refusal opens no denial: the player stays where they were", async () => {
@@ -161,6 +166,30 @@ describe('openWorldPasswordDialog', () => {
     act(() => closeTopPopup())
     expect(screen.getByRole('alertdialog', { name: 'World access denied' })).toBeInTheDocument()
     act(() => resetPopups())
+  })
+})
+
+describe('world access exit', () => {
+  it('the card leaves before the popup goes, and at once under reduced motion', () => {
+    vi.useFakeTimers()
+    for (const reduce of [false, true]) {
+      resetPopups()
+      vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduce && query.includes('reduce'), media: query }))
+      render(<PopupHost />)
+      let close = (): void => {}
+      act(() => void (close = openWorldPasswordDialog(REQ, vi.fn())))
+      act(() => close())
+      const card = screen.queryByRole('dialog', { name: 'World password' })
+      if (reduce) expect(card).toBeNull()
+      else {
+        expect(card?.className).toMatch(/leaving/)
+        act(() => void vi.advanceTimersByTime(140))
+        expect(screen.queryByRole('dialog', { name: 'World password' })).toBeNull()
+      }
+      cleanup()
+    }
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
   })
 })
 
@@ -238,12 +267,13 @@ describe('world access motion', () => {
 
   it('animates the card, the refusal reason and the disabled buttons', () => {
     expect(css).toMatch(/\.modal \{\s*animation: cardIn/)
+    expect(css).toMatch(/\.modal\.leaving \{\s*animation: cardOut/)
     expect(css).toMatch(/\.error \{\s*animation: reasonIn/)
     expect(css).toMatch(/\.more button \{\s*transition: opacity/)
   })
 
   it('turns every animation off under reduced motion', () => {
-    expect(reduced).toMatch(/\.modal,\s*\.error \{\s*animation: none/)
+    expect(reduced).toMatch(/\.modal,\s*\.modal\.leaving,\s*\.error \{\s*animation: none/)
     expect(reduced).toMatch(/\.more button \{\s*transition: none/)
   })
 })
