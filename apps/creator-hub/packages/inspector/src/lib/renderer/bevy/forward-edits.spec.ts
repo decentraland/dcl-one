@@ -175,6 +175,148 @@ describe('createForwardEditBridge', () => {
     });
   });
 
+  describe('when a deleted entity is restored at its id (undo of a delete, redo of an add)', () => {
+    let entity: ReturnType<typeof ctx.engine.addEntity>;
+    let GltfContainer: ReturnType<typeof components.GltfContainer>;
+    let requestReload: ReturnType<typeof vi.fn>;
+
+    const drain = async () => {
+      await new Promise(r => setTimeout(r, 0));
+      await new Promise(r => setTimeout(r, 0));
+    };
+    const createLamp = () => {
+      ctx.Transform.create(entity, {
+        ...IDENTITY,
+        position: { x: 4, y: 0, z: 4 },
+        parent: ctx.engine.RootEntity,
+      });
+      GltfContainer.create(entity, { src: 'assets/lamp.glb', visibleMeshesCollisionMask: 3 });
+      ctx.Name.create(entity, { value: 'Modern Street Lamp_3' });
+    };
+    // What removeEntity does: delete every component, never the entity.
+    const removeLamp = () => {
+      ctx.Transform.deleteFrom(entity);
+      GltfContainer.deleteFrom(entity);
+      ctx.Name.deleteFrom(entity);
+    };
+
+    beforeEach(async () => {
+      requestReload = vi.fn();
+      bridge.disconnect();
+      bridge = createForwardEditBridge({
+        context: ctx,
+        engineWindow,
+        shouldForward: () => true,
+        requestReload,
+        send: async (cmd, args) => {
+          sent.push({ cmd, args });
+          return '';
+        },
+      });
+      GltfContainer = components.GltfContainer(ctx.engine);
+      entity = ctx.engine.addEntity();
+      createLamp();
+      await ctx.engine.update(1);
+      await drain();
+      removeLamp();
+      await ctx.engine.update(1);
+      await drain();
+      sent.length = 0;
+    });
+
+    it('should ask for a scene reload instead of writing to the deleted engine entity', async () => {
+      createLamp();
+      await ctx.engine.update(1);
+      await drain();
+
+      expect(requestReload).toHaveBeenCalledTimes(1);
+      expect(sent).toEqual([]);
+    });
+
+    describe('and the scene has reloaded', () => {
+      beforeEach(async () => {
+        createLamp();
+        await ctx.engine.update(1);
+        await drain();
+        sent.length = 0;
+
+        bridge.reconcileAfterReload();
+        await drain();
+      });
+
+      it('should instantiate it at its id, then forward its model', () => {
+        const newEntityIdx = sent.findIndex(s => s.cmd === 'new_entity');
+        const gltfIdx = sent.findIndex(
+          s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer',
+        );
+        expect(newEntityIdx).toBeGreaterThanOrEqual(0);
+        expect(sent[newEntityIdx].args).toEqual(expect.arrayContaining(['--ids', String(entity)]));
+        expect(gltfIdx).toBeGreaterThan(newEntityIdx);
+        expect(JSON.parse(sent[gltfIdx].args[2]).src).toBe('assets/lamp.glb');
+      });
+
+      it('should forward later edits to it without instantiating it again', async () => {
+        sent.length = 0;
+        ctx.Transform.getMutable(entity).position = { x: 8, y: 0, z: 8 };
+        await ctx.engine.update(1);
+        await drain();
+
+        expect(sent.some(s => s.cmd === 'new_entity')).toBe(false);
+        expect(sent.some(s => s.cmd === 'set_component' && s.args[1] === 'Transform')).toBe(true);
+      });
+    });
+
+    describe('and the bundle the scene reloaded already holds it', () => {
+      it('should still forward its model', async () => {
+        bridge.disconnect();
+        bridge = createForwardEditBridge({
+          context: ctx,
+          engineWindow,
+          shouldForward: () => true,
+          requestReload,
+          send: async (cmd, args) => {
+            sent.push({ cmd, args });
+            if (cmd === 'new_entity') throw new Error('could not allocate: [Collision]');
+            return '';
+          },
+        });
+        createLamp();
+        await ctx.engine.update(1);
+        removeLamp();
+        await ctx.engine.update(1);
+        createLamp();
+        await ctx.engine.update(1);
+        await drain();
+        sent.length = 0;
+
+        bridge.reconcileAfterReload();
+        await drain();
+
+        expect(sent.filter(s => s.cmd === 'new_entity')).toHaveLength(1);
+        expect(sent.some(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer')).toBe(
+          true,
+        );
+      });
+    });
+
+    describe('and it is deleted again before the scene reloads', () => {
+      it('should delete it from the reloaded scene and not instantiate it', async () => {
+        createLamp();
+        await ctx.engine.update(1);
+        removeLamp();
+        await ctx.engine.update(1);
+        await drain();
+        sent.length = 0;
+
+        bridge.reconcileAfterReload();
+        await drain();
+
+        expect(sent).toContainEqual({ cmd: 'delete_entity', args: [String(entity)] });
+        expect(sent.some(s => s.cmd === 'new_entity')).toBe(false);
+      });
+    });
+  });
+
   describe('when an unsupported (custom/schema) component changes', () => {
     it('should not send anything (deferred, not mis-addressed)', async () => {
       // PlayerIdentityData etc. aren't in the engine-name map; use a component

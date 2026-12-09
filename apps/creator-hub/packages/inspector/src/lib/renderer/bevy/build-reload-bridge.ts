@@ -78,6 +78,12 @@ export interface BuildReloadBridge {
    * or Play resumes an instance built before the edit. Clears the flag.
    */
   takeDeferredReload(): boolean;
+  /**
+   * Reload now, whether or not the scene runs: an edit the engine can only take on a
+   * fresh scene. If a rebuild is under way, wait for its bundle, so the reload does not
+   * load one that is about to be replaced.
+   */
+  requestReload(reason: string): void;
   disconnect(): void;
 }
 
@@ -90,6 +96,8 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
   // A reload was due but a new cycle started first: reload on THAT cycle's bundle instead,
   // so a burst never loads a bundle that is about to be superseded.
   let reloadCarried = false;
+  // Why a reload asked for while a cycle was running is due (see requestReload).
+  let requestedReason: string | null = null;
   let deferredReload = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   // What the last bundle decided, so a bundle that follows it with no trigger of its
@@ -122,6 +130,15 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
         timer = null;
         reloadCarried = true;
       }
+      return;
+    }
+    if (requestedReason !== null) {
+      const reason = requestedReason;
+      requestedReason = null;
+      triggers = [];
+      scriptStale = false;
+      reloadCarried = false;
+      decide(false, reason);
       return;
     }
     if (triggers.length === 0 && !scriptStale && !reloadCarried) {
@@ -162,6 +179,15 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       const due = deferredReload;
       deferredReload = false;
       return due;
+    },
+    requestReload: reason => {
+      // A reload already scheduled covers this one.
+      if (timer !== null || requestedReason !== null) return;
+      if (triggers.length > 0) {
+        requestedReason = reason;
+        return;
+      }
+      decide(false, reason);
     },
     disconnect: () => {
       unsubscribe();

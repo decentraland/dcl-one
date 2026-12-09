@@ -260,6 +260,55 @@ describe('createBuildReloadBridge', () => {
     });
   });
 
+  describe('when a reload is requested', () => {
+    describe('and no rebuild is under way', () => {
+      it('should reload once the quiet window passes, even while frozen', () => {
+        running = false;
+        bridge.requestReload('restored');
+        vi.advanceTimersByTime(QUIET_MS);
+
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(reload).toHaveBeenCalledWith('restored');
+      });
+
+      it('should reload on the bundle of a rebuild that starts within the quiet window', () => {
+        bridge.requestReload('restored');
+        emit({ kind: 'rebuild', file: COMPOSITE });
+        vi.advanceTimersByTime(QUIET_MS * 10);
+        expect(reload).not.toHaveBeenCalled();
+
+        emit({ kind: 'bundle-saved' });
+        vi.advanceTimersByTime(QUIET_MS);
+        expect(reload).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('and a rebuild is under way', () => {
+      it("should wait for that rebuild's bundle and reload once", () => {
+        emit({ kind: 'rebuild', file: COMPOSITE });
+        bridge.requestReload('restored');
+        bridge.requestReload('restored again');
+        vi.advanceTimersByTime(QUIET_MS * 10);
+        expect(reload).not.toHaveBeenCalled();
+
+        emit({ kind: 'bundle-saved' });
+        vi.advanceTimersByTime(QUIET_MS);
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(reload).toHaveBeenCalledWith('restored');
+      });
+    });
+
+    describe('and a reload is already scheduled', () => {
+      it('should reload once', () => {
+        cycle(CODE);
+        bridge.requestReload('restored');
+        vi.advanceTimersByTime(QUIET_MS * 10);
+
+        expect(reload).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
   describe('when disconnected', () => {
     it('should unsubscribe and cancel a pending reload', () => {
       cycle(CODE);

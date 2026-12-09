@@ -280,6 +280,7 @@ export function registerBevyRenderer(): void {
           isFrozen: () => !sceneRunBridge.isRunning(),
           isStopped: () => sceneRunBridge.isStopped(),
           hideCameraAttachments: isEditingWithFreeCamera,
+          requestReload: reason => buildReload.requestReload(reason),
         });
 
         // Live gizmo preview: a drag emits `previewTransforms` every frame (merged

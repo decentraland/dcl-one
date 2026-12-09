@@ -171,6 +171,14 @@ export interface ForwardEditBridgeOptions {
    * are visible. Defaults to never.
    */
   hideCameraAttachments?: () => boolean;
+  /**
+   * Reload the scene from its bundle (the Stop path, keeping the run state). Asked
+   * for when the inspector brings back an entity this bridge deleted in the engine:
+   * an undo of a delete or a redo of an add restores it at its old id, and the engine
+   * never allocates a deleted id again until the scene reloads. `reconcileAfterReload`
+   * then instantiates it. Without it the restored entity shows only after a Stop.
+   */
+  requestReload?: (reason: string) => void;
 }
 
 /**
@@ -576,6 +584,17 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     runtimeVisibility.delete(entity);
   };
 
+  // An entity removed in the inspector loses its components but keeps its id, and an
+  // undo or redo puts them back at that id. `delete_entity` ages the id in the engine
+  // for good: its allocator refuses it (`new_entity --ids` fails) and writes to it land
+  // nowhere, so the restored entity would stay invisible. Only a scene reload clears
+  // that. `deletedInEngine` holds the entities this bridge deleted; when one comes back
+  // it moves to `awaitingReload` and the bridge asks for a reload, which instantiates it
+  // (reconcileAfterReload). Changes to either set's entities are not forwarded meanwhile:
+  // the engine can't take them, and the reload forwards their values as they are then.
+  const deletedInEngine = new Set<Entity>();
+  const awaitingReload = new Set<Entity>();
+
   // Scene lighting (SCENE_LIGHTING_COMPONENTS on the root entity): while the scene
   // is stopped the viewport keeps the editor's lighting, so a night scene stays
   // editable; Play shows the scene's own, and a Pause keeps it. Stopped: remove
@@ -728,6 +747,14 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     return btoa(binary);
   };
 
+  const newEntityArgs = (entity: Entity, name: unknown): string[] => [
+    String(context.Name.componentId),
+    encodeName(name),
+    '0',
+    '--ids',
+    String(entity),
+  ];
+
   /** Instantiate a new entity in the engine scene at its exact id, anchored by its
    * Name (a custom component — `/new_entity` requires one; engine components flow
    * one-way and can't create an entity). No-op if already instantiated. */
@@ -736,18 +763,42 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     const name = context.Name.getOrNull(entity);
     if (name == null) return; // no Name yet — can't anchor; a later Name PUT will
     instantiated.add(entity);
-    const data = encodeName(name);
     try {
-      await send('new_entity', [
-        String(context.Name.componentId),
-        data,
-        '0',
-        '--ids',
-        String(entity),
-      ]);
+      await send('new_entity', newEntityArgs(entity, name));
     } catch (error) {
       instantiated.delete(entity); // let a retry re-attempt
       onError(`new_entity ${entity}`, error);
+    }
+  };
+
+  // Instantiate a new entity in the engine, then (re)send the engine components it
+  // already carries: they typically arrive in the same batch BEFORE its Name, and were
+  // rejected as "missing entity".
+  const forwardNewEntity = (entity: Entity) => {
+    enqueue(entity, async () => {
+      await ensureInstantiated(entity);
+      for (const [ecsName, engineName] of Object.entries(ENGINE_COMPONENT_NAMES)) {
+        // VisibilityComponent is decided by the editor, not the authored value
+        // (see forwardEditorVisibility) — forward it separately, below.
+        if (engineName === 'VisibilityComponent') continue;
+        // A shown placeholder stands in for the authored model (forwarded below).
+        if (engineName === 'GltfContainer' && shownPlaceholderSrc(entity) != null) continue;
+        // Stopped, the viewport keeps the editor's lighting (applySceneLighting).
+        if (isStopped() && isRootLighting(entity, engineName)) continue;
+        const c = context.getForwardableComponent(ecsName) as {
+          getOrNull?: (e: Entity) => unknown;
+        } | null;
+        const v = c?.getOrNull?.(entity);
+        if (v != null) await forwardSet(entity, engineName, v);
+      }
+    });
+    // Always assert the editor's effective visibility for a new entity (visible
+    // unless Hidden) — overriding any authored VisibilityComponent{false}.
+    forwardEditorVisibility(entity);
+    // A new entity that carries a Placeholder — render its placeholder GLTF (a
+    // dropped Trigger Area, an invisible wall etc.) while stopped.
+    if (isStopped() && context.editorComponents.Placeholder.getOrNull(entity) != null) {
+      forwardPlaceholder(entity, false);
     }
   };
 
@@ -760,6 +811,17 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     ) => {
       // Suppress the initial load burst; forward only once armed.
       if (!shouldForward()) return;
+      if (deletedInEngine.has(entity) || awaitingReload.has(entity)) {
+        if (
+          op === CrdtMessageType.PUT_COMPONENT &&
+          component?.componentName === NAME_COMPONENT &&
+          deletedInEngine.delete(entity)
+        ) {
+          awaitingReload.add(entity);
+          options.requestReload?.(`entity ${entity} was restored after being deleted`);
+        }
+        return;
+      }
       if (op === CrdtMessageType.DELETE_ENTITY) {
         forgetEntity(entity);
         fire(`delete_entity ${entity}`, 'delete_entity', [String(entity)]);
@@ -767,44 +829,22 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       }
       if (!component) return;
 
-      // A Name PUT marks a (new) entity — instantiate it in the engine scene, then
-      // (re)send the engine components it already carries, since they typically
-      // arrive in the same batch BEFORE the Name (and were rejected as "missing
-      // entity"). Editing an existing entity never writes Name, so this only fires
-      // for genuinely new entities.
+      // A Name PUT marks a new entity (asset-add always writes Name). A rename writes it
+      // too, and only re-sends what the engine already has.
       if (op === CrdtMessageType.PUT_COMPONENT && component.componentName === NAME_COMPONENT) {
-        enqueue(entity, async () => {
-          await ensureInstantiated(entity);
-          for (const [ecsName, engineName] of Object.entries(ENGINE_COMPONENT_NAMES)) {
-            // VisibilityComponent is decided by the editor, not the authored value
-            // (see forwardEditorVisibility) — forward it separately, below.
-            if (engineName === 'VisibilityComponent') continue;
-            // A shown placeholder stands in for the authored model (forwarded below).
-            if (engineName === 'GltfContainer' && shownPlaceholderSrc(entity) != null) continue;
-            // Stopped, the viewport keeps the editor's lighting (applySceneLighting).
-            if (isStopped() && isRootLighting(entity, engineName)) continue;
-            const c = context.getForwardableComponent(ecsName) as {
-              getOrNull?: (e: Entity) => unknown;
-            } | null;
-            const v = c?.getOrNull?.(entity);
-            if (v != null) await forwardSet(entity, engineName, v);
-          }
-        });
-        // Always assert the editor's effective visibility for a new entity (visible
-        // unless Hidden) — overriding any authored VisibilityComponent{false}.
-        forwardEditorVisibility(entity);
-        // A new entity that carries a Placeholder — render its placeholder GLTF (a
-        // dropped Trigger Area, an invisible wall etc.) while stopped.
-        if (isStopped() && context.editorComponents.Placeholder.getOrNull(entity) != null) {
-          forwardPlaceholder(entity, false);
-        }
+        forwardNewEntity(entity);
         return;
       }
 
+      // Removing an entity deletes its components one by one, Name included, and never
+      // emits DELETE_ENTITY; neither does undoing an add (#1460). The Name delete tears
+      // the entity down in the engine. Its id stays the inspector's, so an undo can bring
+      // it back (see deletedInEngine).
       const isEntityTeardown =
         op === CrdtMessageType.DELETE_COMPONENT && component.componentName === NAME_COMPONENT;
       if (isEntityTeardown) {
         forgetEntity(entity);
+        deletedInEngine.add(entity);
         fire(`delete_entity ${entity}`, 'delete_entity', [String(entity)]);
         return;
       }
@@ -1083,10 +1123,39 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     for (const entity of hiddenCameraAttachments) {
       if (!isEditorEntity(entity)) hiddenCameraAttachments.delete(entity);
     }
+    // The reloaded scene has a fresh allocator, so no id this bridge deleted is aged
+    // in it any more.
+    deletedInEngine.clear();
+    const restored = [...awaitingReload];
+    awaitingReload.clear();
     for (const [entity] of context.engine.getEntitiesWith(context.Name)) {
-      instantiated.add(entity);
+      if (!restored.includes(entity)) instantiated.add(entity);
     }
+    for (const entity of restored) reinstantiateRestored(entity);
     reconcileEditorOverridesOnArm();
+  };
+
+  // Queued ahead of the reconcile's replays for the entity, so they find it instantiated.
+  // The bundle the scene reloaded may predate the restore, or already hold the entity:
+  // `new_entity` creates it in the first case and collides in the second, and either
+  // way the engine has it afterwards.
+  const reinstantiateRestored = (entity: Entity) => {
+    const name = context.Name.getOrNull(entity);
+    if (name == null) {
+      // Deleted again before the reload landed, but the bundle may hold it.
+      deletedInEngine.add(entity);
+      void send('delete_entity', [String(entity)]).catch(() => {});
+      return;
+    }
+    enqueue(entity, async () => {
+      try {
+        await send('new_entity', newEntityArgs(entity, name));
+      } catch {
+        // Already live: the reloaded bundle holds it.
+      }
+      instantiated.add(entity);
+    });
+    forwardNewEntity(entity);
   };
 
   return {
