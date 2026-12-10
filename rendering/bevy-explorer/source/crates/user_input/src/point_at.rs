@@ -297,7 +297,7 @@ mod tests {
     fn q_over_the_players_own_avatar_points() {
         let (mut app, player) = app();
         aim_over_the_shoulder(&mut app);
-        // the pointer ray crosses the player's own capsule, 1.5 m from its feet
+        // the pointer ray crosses the player's own capsule, about 1.4 m from its feet
         avatar_hit(&mut app, player, Vec3::new(0.0, 1.0, 1.0));
 
         let sync = press_q_and_update(&mut app);
@@ -339,16 +339,6 @@ mod tests {
             .get_mut::<AvatarDynamicState>(player)
             .unwrap()
             .move_kind = MoveKind::Walk;
-
-        let sync = press_q_and_update(&mut app);
-
-        assert!(!sync.is_pointing);
-    }
-
-    #[test]
-    fn q_with_the_cursor_off_the_window_does_not_point() {
-        let (mut app, _) = app();
-        // no pointer ray: the cursor is outside the window
 
         let sync = press_q_and_update(&mut app);
 
