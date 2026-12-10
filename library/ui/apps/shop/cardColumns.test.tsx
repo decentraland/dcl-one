@@ -3,29 +3,33 @@ import { act, render } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ClosedWidth, spreadGap, useCardColumns, useClosedWidth } from './cardColumns'
+import { ClosedWidth, fillColumn, useCardColumns, useClosedWidth, type CardColumns } from './cardColumns'
 
-describe('spreadGap', () => {
-  it('shares the spare width between as many columns as fit at least 12px apart, as space-between does', () => {
-    // the design's rows: six 203px cards 20px apart in 1318px, four in the panel's 872px
-    expect(spreadGap(1318, 203)).toBe(20)
-    expect(spreadGap(872, 203)).toBe(20)
-    // RESALE NAME's six 197px cards in its 1282px row
-    expect(spreadGap(1282, 197)).toBe(20)
-    // a row a little short of six still takes six, closer together
-    expect(spreadGap(1290, 203)).toBe(14.4)
-    // a wide spare shared between four, rounded down to a hundredth
-    expect(spreadGap(1000, 203)).toBe(62.66)
-    // one column, or none that fits: the least gap
-    expect(spreadGap(300, 203)).toBe(12)
-    expect(spreadGap(100, 203)).toBe(12)
+/** The catalogue's columns: at least 187px, 32px apart. */
+const CARDS: CardColumns = { min: 187, gap: 32 }
+
+describe('fillColumn', () => {
+  it('fills the row with as many columns as fit at least the card width apart by the gap, the spare width shared', () => {
+    // the design's 1283px row: six columns, a hair over 187px
+    expect(fillColumn(1283, CARDS)).toBe(187.16)
+    // a wider row takes a seventh column as soon as it fits, each stretched
+    expect(fillColumn(1650, CARDS)).toBe(208.28)
+    // a row a little short of six takes five, wider
+    expect(fillColumn(1270, CARDS)).toBe(228.4)
+    // RESALE NAME's six 197px cards in its 1282px row, 20px apart
+    expect(fillColumn(1282, { min: 197, gap: 20 })).toBe(197)
+    // one column narrower than a card stays a card wide
+    expect(fillColumn(100, CARDS)).toBe(187)
   })
 
-  it('never leaves the columns wider than the row', () => {
-    for (let width = 203; width < 2400; width += 7.125) {
-      const gap = spreadGap(width, 203)
-      const count = Math.max(1, Math.floor((width + gap) / (203 + gap)))
-      expect(count * 203 + (count - 1) * gap).toBeLessThanOrEqual(width)
+  it('never leaves the columns wider than the row, nor room for one more card', () => {
+    for (let width = 187; width < 2400; width += 7.125) {
+      const column = fillColumn(width, CARDS)
+      const count = Math.max(1, Math.floor((width + 32) / (column + 32)))
+      expect(column).toBeGreaterThanOrEqual(187)
+      expect(count * column + (count - 1) * 32).toBeLessThanOrEqual(width)
+      // as many as fit at the card width: one more would not
+      expect((count + 1) * 187 + count * 32).toBeGreaterThan(width)
     }
   })
 })
@@ -54,57 +58,60 @@ describe('the grid beside the item panel', () => {
       }
     )
 
-  /** A scroller of `width` holding a grid of 203px columns. */
-  function Section({ width, panelOpen }: { width: number; panelOpen: boolean }): React.JSX.Element {
+  /** A scroller of `width` holding a grid of the catalogue's columns (or `columns`). */
+  function Section({ width, panelOpen, columns = CARDS }: { width: number; panelOpen: boolean; columns?: CardColumns | null }): React.JSX.Element {
     const scroller = useRef<HTMLDivElement>(null)
     const closed = useClosedWidth(scroller, panelOpen)
     return (
       <div ref={scroller} data-testid="scroller" data-width={width}>
         <ClosedWidth.Provider value={closed}>
-          <Grid />
+          <Grid columns={columns} />
         </ClosedWidth.Provider>
       </div>
     )
   }
-  function Grid(): React.JSX.Element {
-    return <div data-testid="grid" style={useCardColumns(203)} />
+  function Grid({ columns }: { columns: CardColumns | null }): React.JSX.Element {
+    return <div data-testid="grid" style={useCardColumns(columns)} />
   }
 
-  it('keeps the gap it had with the panel closed while the panel is open, so the columns that stay keep their places', () => {
+  it('keeps the gap at every width, and the columns it had with the panel closed while the panel is open', () => {
     stubObserver()
     const view = render(<Section width={1343} panelOpen={false} />)
     const grid = view.getByTestId('grid')
-    // a 1318px content box: six columns 20px apart, from the left edge
-    expect(grid.style.columnGap).toBe('20px')
-    expect(grid.style.justifyContent).toBe('start')
+    // a 1318px content box: six 193px columns, 32px apart
+    expect(grid.style.gridTemplateColumns).toBe('repeat(auto-fill, 193px)')
+    expect(grid.style.columnGap).toBe('32px')
 
-    // the panel opens and the scroller narrows to a width that would spread four columns 37.66px apart: the gap stays
-    expect(spreadGap(950 - 25, 203)).toBe(37.66)
+    // the panel opens and the scroller narrows: the columns and the gap stay, so fewer fit where they were
     view.rerender(<Section width={950} panelOpen />)
     act(() => report?.())
-    expect(grid.style.columnGap).toBe('20px')
+    expect(grid.style.gridTemplateColumns).toBe('repeat(auto-fill, 193px)')
+    expect(grid.style.columnGap).toBe('32px')
 
-    // closed again, it follows the scroller's width
+    // closed again on a narrower screen: five wider columns, the same gap
     view.rerender(<Section width={1300} panelOpen={false} />)
-    expect(grid.style.columnGap).toBe(`${spreadGap(1300 - 25, 203)}px`)
+    expect(grid.style.gridTemplateColumns).toBe('repeat(auto-fill, 229.4px)')
+    expect(grid.style.columnGap).toBe('32px')
   })
 
-  it('spaces a fractional row by its fractional width, so every column the CSS fits still fits', () => {
+  it('sizes a fractional row by its fractional width, so every column it counts still fits', () => {
     stubObserver()
-    // a 1100.625px content box, which a scaled HUD gives: five 203px columns fit 12px apart, and one rounded up to
-    // 1101px would spread them 21.5px apart, too wide by 0.375px, leaving four
+    // a 1100.625px content box, which a scaled HUD gives: five columns 32px apart, each 194.52px; one rounded up to
+    // 1101px would make them 194.6px, too wide by 0.375px, leaving four
     const view = render(<Section width={1125.625} panelOpen={false} />)
-    const gap = parseFloat(view.getByTestId('grid').style.columnGap)
-    expect(gap).toBe(21.4)
-    expect(5 * 203 + 4 * gap).toBeLessThanOrEqual(1100.625)
+    const column = parseFloat(view.getByTestId('grid').style.gridTemplateColumns.replace('repeat(auto-fill, ', ''))
+    expect(column).toBe(194.52)
+    expect(5 * column + 4 * 32).toBeLessThanOrEqual(1100.625)
   })
 
-  it('leaves the CSS spacing alone until the scroller has a width, or without an observer', () => {
+  it("leaves the CSS's columns alone until the scroller has a width, without an observer, or for a grid with none", () => {
     stubObserver()
     const view = render(<Section width={0} panelOpen={false} />)
-    expect(view.getByTestId('grid').style.columnGap).toBe('')
+    expect(view.getByTestId('grid').style.gridTemplateColumns).toBe('')
+    const lands = render(<Section width={1343} panelOpen={false} columns={null} />)
+    expect(lands.getAllByTestId('grid')[1]!.style.gridTemplateColumns).toBe('')
     vi.stubGlobal('ResizeObserver', undefined)
     const bare = render(<Section width={1343} panelOpen={false} />)
-    expect(bare.getAllByTestId('grid')[1]!.style.columnGap).toBe('')
+    expect(bare.getAllByTestId('grid')[2]!.style.gridTemplateColumns).toBe('')
   })
 })

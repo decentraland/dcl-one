@@ -55,7 +55,7 @@ import { hiddenBy } from '@explorer-core/engine/avatarHides'
 import { InWorldSearch } from './InWorldSearch'
 import { listingKey, priceTerms, sameListing, samePrice } from './listingKey'
 import { suggestedItemWithSale } from './searchSuggestions'
-import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
+import { ClosedWidth, useCardColumns, useClosedWidth, type CardColumns } from './cardColumns'
 import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, LandFilterMenu, ManaPill, NameFilterMenu, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopConfirm, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopConfirmChoice, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import styles from './InWorldShop.module.css'
@@ -1387,7 +1387,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   marketplaceFlag ? (
                   <SectionBody scroller={resaleScroller} panel={resalePanel}>
                     {resales.isPending ? (
-                      <GridSkeleton className={styles.nameGrid} column={NAME_COLUMN} label="Loading the NAMEs on resale" />
+                      <GridSkeleton className={styles.nameGrid} columns={NAME_COLUMNS} label="Loading the NAMEs on resale" />
                     ) : resales.isError && resales.data == null ? (
                       <LoadError title="Couldn't load the NAMEs on resale" onRetry={() => void resales.refetch()} />
                     ) : resales.data.total === 0 ? (
@@ -1406,7 +1406,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       )
                     ) : (
                       <>
-                        <CardGrid className={styles.nameGrid} column={NAME_COLUMN} stale={resales.isPlaceholderData}>
+                        <CardGrid className={styles.nameGrid} columns={NAME_COLUMNS} stale={resales.isPlaceholderData}>
                           {resales.data.items.map((r) => (
                             <ShopNameCard
                               key={`${r.contract}:${r.tokenId}`}
@@ -1475,7 +1475,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             ) : section === 'lands' ? (
               <SectionBody scroller={landsScroller}>
                 {lands.isPending ? (
-                  <GridSkeleton label="Loading the LAND on sale" className={styles.landGrid} column={0} />
+                  <GridSkeleton label="Loading the LAND on sale" className={styles.landGrid} columns={null} />
                 ) : lands.isError && lands.data == null ? (
                   <LoadError title="Couldn't load the LAND on sale" onRetry={() => void lands.refetch()} />
                 ) : lands.data.total === 0 ? (
@@ -1494,7 +1494,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   )
                 ) : (
                   <>
-                    <CardGrid stale={lands.isPlaceholderData} className={styles.landGrid} column={0}>
+                    <CardGrid stale={lands.isPlaceholderData} className={styles.landGrid} columns={null}>
                       {lands.data.lands.map((land) => (
                         <LandCard
                           key={`${land.contract}:${land.tokenId}`}
@@ -1663,7 +1663,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
  * state or its grid and pager, and the item panel at its right while one is open.
  */
 function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<HTMLDivElement | null>; panel?: React.ReactNode; children: React.ReactNode }): React.JSX.Element {
-  // The grids space their columns by the width with no panel open, and keep it while one is (cardColumns.ts).
+  // The grids size their columns by the width with no panel open, and keep them while one is (cardColumns.ts).
   const closedWidth = useClosedWidth(scroller, panel != null)
   return (
     <div className={`${styles.body} ${panel != null ? styles.withPanel : ''}`.trim()}>
@@ -1678,16 +1678,17 @@ function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<
   )
 }
 
-/** The grids' columns, as InWorldShop.module.css draws them: the catalogue's 187px cards (the design's Shop grid, six to
- *  the row 32px apart), RESALE NAME's 197px ones. 0 is a grid whose columns stretch to fill its row (Lands'), not spread. */
-const CARD_COLUMN = 187
-const NAME_COLUMN = 197
+/** The grids' columns, as InWorldShop.module.css draws them: the catalogue's cards at least 187px wide and 32px apart (the
+ *  design's Shop grid, six to the row), RESALE NAME's at least 197px and 20px apart. Null is a grid the CSS alone lays
+ *  out (Lands', whose columns follow the row's current width). */
+const CARD_COLUMNS: CardColumns = { min: 187, gap: 32 }
+const NAME_COLUMNS: CardColumns = { min: 197, gap: 20 }
 
 /** A grid's placeholder cards while its first page loads. */
-function GridSkeleton({ label, count = 12, className = styles.grid, column = CARD_COLUMN }: { label: string; count?: number; className?: string; column?: number }): React.JSX.Element {
-  const spread = useCardColumns(column)
+function GridSkeleton({ label, count = 12, className = styles.grid, columns = CARD_COLUMNS }: { label: string; count?: number; className?: string; columns?: CardColumns | null }): React.JSX.Element {
+  const style = useCardColumns(columns)
   return (
-    <div className={className} style={column > 0 ? spread : undefined} role="status" aria-label={label}>
+    <div className={className} style={style} role="status" aria-label={label}>
       {Array.from({ length: count }, (_, i) => (
         <ShopCardSkeleton key={i} />
       ))}
@@ -1701,10 +1702,10 @@ function LoadError({ title, onRetry }: { title: string; onRetry: () => void }): 
 }
 
 /** A page of cards, dimmed and busy while the next page loads in its place. */
-function CardGrid({ stale, className = styles.grid, column = CARD_COLUMN, children }: { stale: boolean; className?: string; column?: number; children: React.ReactNode }): React.JSX.Element {
-  const spread = useCardColumns(column)
+function CardGrid({ stale, className = styles.grid, columns = CARD_COLUMNS, children }: { stale: boolean; className?: string; columns?: CardColumns | null; children: React.ReactNode }): React.JSX.Element {
+  const style = useCardColumns(columns)
   return (
-    <div className={`${className} ${stale ? styles.stale : ''}`.trim()} style={column > 0 ? spread : undefined} aria-busy={stale}>
+    <div className={`${className} ${stale ? styles.stale : ''}`.trim()} style={style} aria-busy={stale}>
       {children}
     </div>
   )
