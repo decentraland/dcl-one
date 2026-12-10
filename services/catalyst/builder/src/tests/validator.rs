@@ -2033,3 +2033,253 @@ async fn what_a_creator_names_reaches_the_validator_as_data_and_slack_escaped() 
         (json!(name), json!(name), json!(name))
     );
 }
+
+/// A PNG of `side` pixels a side, made distinct by `n`.
+fn picture_png(side: u32, n: u8) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend_from_slice(&side.to_be_bytes());
+    png.extend_from_slice(&side.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0, n]);
+    png
+}
+
+async fn upload_picture(
+    node: &Node,
+    validation: &Value,
+    claim: &Value,
+    item: &Value,
+    png: &[u8],
+) -> (u16, Value) {
+    use base64::Engine;
+    let (status, body) = validator_call(
+        &node.app,
+        "POST",
+        &format!("{CLAIMS}/{}/pictures", validation.as_str().unwrap()),
+        &json!({
+            "claimId": claim,
+            "itemId": item,
+            "picture": base64::engine::general_purpose::STANDARD.encode(png),
+        })
+        .to_string(),
+    )
+    .await;
+    (status, json_of(&body))
+}
+
+async fn pictures_held(pool: &PgPool) -> Vec<(Uuid, String)> {
+    sqlx::query_as(
+        "SELECT item_id, hash FROM builder.validation_pictures ORDER BY created_at, hash",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_validator_stores_its_pictures_for_its_current_claim_and_its_verdict_names_them() {
+    let Some(node) = node().await else {
+        return;
+    };
+    let (id, items) = published(&node, "Pictured", 2).await;
+    let (_, claimed) = claim(&node).await;
+    let data = claimed["data"].clone();
+    let (validation, claim_id) = (&data["validationId"], &data["claimId"]);
+    let item = json!(items[0]);
+
+    let front = picture_png(512, 1);
+    let hash = dcl_auth::hash_bytes_v1(&front);
+    assert_eq!(
+        upload_picture(&node, validation, claim_id, &item, &front).await,
+        (200, json!({ "ok": true, "data": { "hash": hash } }))
+    );
+    assert!(
+        node.state.items.blobs.exist(&hash).await.unwrap(),
+        "in the item-files tree"
+    );
+    assert_eq!(
+        upload_picture(&node, validation, claim_id, &item, &front)
+            .await
+            .0,
+        200,
+        "the same picture again"
+    );
+    assert_eq!(
+        pictures_held(&node.pool).await,
+        vec![(items[0], hash.clone())]
+    );
+
+    for (label, png, status) in [
+        (
+            "not a PNG",
+            b"GIF89a-not-a-picture-at-all-0123456789".to_vec(),
+            400,
+        ),
+        ("a side past the bound", picture_png(4096, 2), 400),
+    ] {
+        assert_eq!(
+            upload_picture(&node, validation, claim_id, &item, &png)
+                .await
+                .0,
+            status,
+            "{label}"
+        );
+    }
+    assert_eq!(
+        upload_picture(
+            &node,
+            validation,
+            claim_id,
+            &json!(Uuid::new_v4()),
+            &picture_png(64, 3)
+        )
+        .await,
+        (
+            400,
+            json!({ "ok": false, "data": {}, "error": "The picture names an item the validation didn't" })
+        )
+    );
+    assert_eq!(
+        upload_picture(
+            &node,
+            validation,
+            &json!(Uuid::new_v4()),
+            &item,
+            &picture_png(64, 4)
+        )
+        .await,
+        (
+            409,
+            json!({ "ok": false, "data": {}, "error": "The claim is not current" })
+        )
+    );
+    for n in 5..12 {
+        assert_eq!(
+            upload_picture(&node, validation, claim_id, &item, &picture_png(64, n))
+                .await
+                .0,
+            200
+        );
+    }
+    let (status, refused) =
+        upload_picture(&node, validation, claim_id, &item, &picture_png(64, 12)).await;
+    assert_eq!(
+        (status, refused["error"].clone()),
+        (400, json!("The claim holds as many pictures as it may")),
+        "a ninth picture of one item"
+    );
+    assert_eq!(pictures_held(&node.pool).await.len(), 8);
+
+    let mut unheld = result_of(&claimed, "passed");
+    unheld["items"][1]["pictures"] = json!([{ "hash": hash, "view": "front" }]);
+    let (status, refused) = verdict(&node, id, &unheld).await;
+    assert_eq!(
+        (status, refused["error"].clone()),
+        (
+            400,
+            json!("The result names a picture the validation didn't receive")
+        ),
+        "a picture of another item"
+    );
+    let mut malformed = result_of(&claimed, "passed");
+    malformed["items"][0]["pictures"] = json!([{ "hash": "not-a-cid", "view": "front" }]);
+    assert_eq!(verdict(&node, id, &malformed).await.0, 400);
+    let mut named = result_of(&claimed, "passed");
+    named["items"][0]["pictures"] = json!([{ "hash": hash, "view": "worn-front" }]);
+    assert_eq!(verdict(&node, id, &named).await, (204, Value::Null));
+    assert_eq!(
+        requests(&node.pool, id).await[0].4.as_deref(),
+        Some("passed")
+    );
+    advance(Duration::seconds(1));
+    assert_eq!(
+        upload_picture(&node, validation, claim_id, &item, &picture_png(64, 13))
+            .await
+            .0,
+        409,
+        "a settled request takes no picture"
+    );
+
+    set_clock(clock() + Duration::days(31));
+    sweep(&node).await;
+    assert_eq!(
+        pictures_held(&node.pool).await,
+        vec![],
+        "the request's deletion takes its pictures"
+    );
+}
+
+#[tokio::test]
+async fn a_review_reader_reads_the_pictures_of_its_collection_and_nobody_else_does() {
+    let Some(node) = node().await else {
+        return;
+    };
+    sqlx::query("UPDATE explore_api.feature_flags SET document = $1 WHERE app = 'builder'")
+        .bind(json!({ "flags": { "builder-auto-curation": true, "builder-auto-curation-review-flow": true }, "variants": {} }))
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    let (id, items) = published(&node, "Shown", 1).await;
+    let (other, _) = published(&node, "Unshown", 1).await;
+    let (_, claimed) = claim(&node).await;
+    let data = &claimed["data"];
+    let png = picture_png(256, 1);
+    let (status, stored) = upload_picture(
+        &node,
+        &data["validationId"],
+        &data["claimId"],
+        &json!(items[0]),
+        &png,
+    )
+    .await;
+    assert_eq!(status, 200, "{stored}");
+    let hash = stored["data"]["hash"].as_str().unwrap();
+
+    let read = |key: Option<&'static str>, collection: Uuid| {
+        let app = node.app.clone();
+        let path = format!("/v1/collections/{collection}/pictures/{hash}");
+        async move {
+            let request = super::support::request(key, "GET", &path)
+                .await
+                .body(Body::empty())
+                .unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let cache = response
+                .headers()
+                .get("cache-control")
+                .map(|v| v.to_str().unwrap().to_string());
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, cache, bytes.to_vec())
+        }
+    };
+    let (status, cache, bytes) = read(Some(OWNER_KEY), id).await;
+    assert_eq!((status, bytes), (200, png.clone()), "the owner");
+    assert_eq!(cache.as_deref(), Some("private, no-store"));
+    assert_eq!(
+        read(Some(OWNER_KEY), other).await.0,
+        404,
+        "another collection's"
+    );
+    assert_eq!(
+        read(
+            Some("0x2222222222222222222222222222222222222222222222222222222222222222"),
+            id
+        )
+        .await
+        .0,
+        404,
+        "a stranger"
+    );
+    assert_eq!(read(None, id).await.0, 401, "unsigned");
+    let (status, _) = call(
+        &node.app,
+        None,
+        "GET",
+        &format!("/v1/storage/contents/{hash}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404, "the file route doesn't open a picture");
+}

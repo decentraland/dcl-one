@@ -1474,6 +1474,30 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
             "handlers::validator::VERDICT_BODY",
             binary(hv::VERDICT_BODY as u64),
         ),
+        (
+            "handlers::validator::PICTURE_BODY",
+            binary(hv::PICTURE_BODY as u64),
+        ),
+        (
+            "validator::pictures::MAX_BYTES",
+            binary(crate::validator::pictures::MAX_BYTES as u64),
+        ),
+        (
+            "validator::pictures::MAX_SIDE",
+            count(u64::from(crate::validator::pictures::MAX_SIDE)),
+        ),
+        (
+            "validator::pictures::PER_ITEM",
+            count(crate::validator::pictures::PER_ITEM as u64),
+        ),
+        (
+            "validator::pictures::PER_CLAIM",
+            count(crate::validator::pictures::PER_CLAIM as u64),
+        ),
+        (
+            "validator::pictures::CLAIM_BYTES",
+            binary(crate::validator::pictures::CLAIM_BYTES as u64),
+        ),
         ("handlers::third_parties::ID_MAX", count(htp::ID_MAX as u64)),
         ("items::video::BODY_LIMIT", bytes(video::BODY_LIMIT as u64)),
         ("items::video::FRAMING_BYTES", binary(video::FRAMING_BYTES)),

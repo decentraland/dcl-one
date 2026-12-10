@@ -720,11 +720,14 @@ enum Op {
     ForumReply,
     ValidatorClaim,
     ValidatorLease,
+    ValidatorPicture,
     ValidationResult,
     ReviewRetry,
     ReviewAppeal,
     ReviewEvents,
     ReviewComment,
+    ReviewPicture,
+    ReviewPictureHead,
 }
 
 const NOT_PUBLISHED: &str = "The collection is not published.";
@@ -853,11 +856,14 @@ impl Op {
             ("POST", "/v1/collections/{id}/curation/post") => Op::ForumReply,
             ("POST", "/v1/validator/claims") => Op::ValidatorClaim,
             ("POST", "/v1/validator/claims/{id}/lease") => Op::ValidatorLease,
+            ("POST", "/v1/validator/claims/{id}/pictures") => Op::ValidatorPicture,
             ("POST", "/v1/collections/{id}/validation-result") => Op::ValidationResult,
             ("POST", "/v1/collections/{id}/validations") => Op::ReviewRetry,
             ("POST", "/v1/collections/{id}/curation/appeal") => Op::ReviewAppeal,
             ("GET", "/v1/collections/{id}/events") => Op::ReviewEvents,
             ("POST", "/v1/collections/{id}/comments") => Op::ReviewComment,
+            ("GET", "/v1/collections/{id}/pictures/{hash}") => Op::ReviewPicture,
+            ("HEAD", "/v1/collections/{id}/pictures/{hash}") => Op::ReviewPictureHead,
             _ => return None,
         })
     }
@@ -889,7 +895,7 @@ impl Op {
     fn validator(self) -> bool {
         matches!(
             self,
-            Op::ValidatorClaim | Op::ValidatorLease | Op::ValidationResult
+            Op::ValidatorClaim | Op::ValidatorLease | Op::ValidatorPicture | Op::ValidationResult
         )
     }
 
@@ -897,7 +903,12 @@ impl Op {
     fn review(self) -> bool {
         matches!(
             self,
-            Op::ReviewRetry | Op::ReviewAppeal | Op::ReviewEvents | Op::ReviewComment
+            Op::ReviewRetry
+                | Op::ReviewAppeal
+                | Op::ReviewEvents
+                | Op::ReviewComment
+                | Op::ReviewPicture
+                | Op::ReviewPictureHead
         )
     }
 
@@ -954,6 +965,8 @@ impl Op {
                 | Op::ReviewAppeal
                 | Op::ReviewEvents
                 | Op::ReviewComment
+                | Op::ReviewPicture
+                | Op::ReviewPictureHead
         )
     }
 
@@ -1000,6 +1013,7 @@ impl Op {
                 | Op::ForumReply
                 | Op::ValidatorClaim
                 | Op::ValidatorLease
+                | Op::ValidatorPicture
                 | Op::ValidationResult
                 | Op::ReviewRetry
                 | Op::ReviewAppeal
@@ -1093,6 +1107,28 @@ impl Op {
                 "POST",
                 format!("/v1/validator/claims/{}/lease", Uuid::new_v4()),
                 Payload::Json(json!({ "claimId": Uuid::new_v4() })),
+            ),
+            Op::ValidatorPicture => {
+                use base64::Engine;
+                let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+                png.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 8, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+                (
+                    "POST",
+                    format!("/v1/validator/claims/{}/pictures", Uuid::new_v4()),
+                    Payload::Json(json!({
+                        "claimId": Uuid::new_v4(), "itemId": Uuid::new_v4(),
+                        "picture": base64::engine::general_purpose::STANDARD.encode(png),
+                    })),
+                )
+            }
+            Op::ReviewPicture | Op::ReviewPictureHead => (
+                if self == Op::ReviewPicture {
+                    "GET"
+                } else {
+                    "HEAD"
+                },
+                format!("/v1/collections/{}/pictures/{cid}", f.collection_id(kind)),
+                Payload::None,
             ),
             Op::ValidationResult => {
                 let collection = f.collection_id(kind);
@@ -1295,7 +1331,9 @@ impl Op {
     fn expect(self, kind: Kind, caller: Caller, f: &Fixture) -> Option<Expect> {
         if self.validator() {
             return match (self, caller) {
-                (Op::ValidatorLease, Validator) => refused(409, "The claim is not current"),
+                (Op::ValidatorLease | Op::ValidatorPicture, Validator) => {
+                    refused(409, "The claim is not current")
+                }
                 (_, Validator) => Some(Expect(204, String::new())),
                 _ => refused(401, "Unauthorized"),
             };
@@ -1306,6 +1344,12 @@ impl Op {
         };
         if self.curation() {
             return self.expect_curation(kind, caller, f);
+        }
+        if self == Op::ReviewPictureHead {
+            // A HEAD answer carries no body, so no error to compare.
+            return Op::ReviewPicture
+                .expect_review(kind, caller, f)
+                .map(|Expect(status, _)| Expect(status, String::new()));
         }
         if self.review() {
             return self.expect_review(kind, caller, f);
@@ -1557,6 +1601,8 @@ impl Op {
         match self {
             Op::ReviewEvents if role || committee => ok(),
             Op::ReviewEvents => not_found(&collection, "collections"),
+            Op::ReviewPicture if role || committee => refused(404, "Not Found"),
+            Op::ReviewPicture => not_found(&collection, "collections"),
             Op::ReviewComment if !role && !committee => unauthorized(),
             Op::ReviewComment if !kind.published() => refused(409, not_published),
             Op::ReviewComment if matches!(kind, ReviewPending | ReviewRejected) => ok(),
@@ -2133,6 +2179,7 @@ async fn cannot_tell_cell(
     let mut failures = Vec::new();
     if status.as_u16() != expected
         || (expected == 503
+            && method != "HEAD"
             && body["error"] != "Chain state is not available yet. Try again later.")
     {
         failures.push(format!(
@@ -2277,7 +2324,7 @@ async fn a_committee_source_that_is_down_refuses_only_what_the_committee_decides
                     Op::ItemCuration | Op::ItemCurationRequest => {
                         kind.published() && !kind.item_owner(caller) && !kind.manager(caller)
                     }
-                    Op::ReviewEvents => {
+                    Op::ReviewEvents | Op::ReviewPicture | Op::ReviewPictureHead => {
                         !matches!(kind, Malformed | Orphan | Unminted)
                             && !kind.owner(caller)
                             && !kind.manager(caller)
@@ -2292,7 +2339,9 @@ async fn a_committee_source_that_is_down_refuses_only_what_the_committee_decides
                 let committee_unavailable = committee_unavailable.clone();
                 cells.push(Cell::new(op, kind, caller, "", move |f: &Fixture| {
                     let normal = op.expect(kind, caller, f)?;
-                    if (decides && caller.key().is_some()) || op == Op::Committee {
+                    if op == Op::ReviewPictureHead && decides && caller.key().is_some() {
+                        Some(Expect(committee_unavailable.0, String::new()))
+                    } else if (decides && caller.key().is_some()) || op == Op::Committee {
                         Some(committee_unavailable.clone())
                     } else {
                         Some(normal)
