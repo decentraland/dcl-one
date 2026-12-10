@@ -17,6 +17,8 @@ use scene_runner::{
 /// One hour in seconds
 const ONE_HOUR: f32 = 60. * 60.;
 const DEFAULT_CLOCK_SPEED: f32 = 12.;
+/// The time the clock and the day cycle start at, in secs since midnight
+const DAY_CYCLE_START: f32 = 10. * ONE_HOUR;
 /// One hour in seconds using u32
 const ONE_HOUR_U32: u32 = 60 * 60;
 /// 24 hours in seconds
@@ -30,13 +32,10 @@ pub use common::sky_preset::day_fraction;
 struct TimeKeeper;
 
 #[derive(Component)]
-pub(crate) struct RunningClock {
+struct RunningClock {
     /// secs since midnight
     pub time: f32,
     pub speed: f32,
-    /// The day cycle, in secs since midnight: it runs at the default speed whatever `/time` sets
-    /// the clock to, so that `/time --resume` can put the clock back on it.
-    pub day_cycle: f32,
     /// Set by `/time --force`: the clock sets the sky whatever a scene asks for, until the next
     /// `/time` that sets a time or a speed. The scene editor pins its own lighting this way.
     pub forced: bool,
@@ -197,7 +196,7 @@ impl Plugin for DayNightPlugin {
 }
 
 fn start_clock(mut commands: Commands) {
-    let time = 10.0 * 3600.0;
+    let time = DAY_CYCLE_START;
     commands.insert_resource(TimeOfDay {
         time,
         speed: DEFAULT_CLOCK_SPEED,
@@ -209,7 +208,6 @@ fn start_clock(mut commands: Commands) {
         RunningClock {
             time,
             speed: DEFAULT_CLOCK_SPEED,
-            day_cycle: time,
             forced: false,
             player_holds: false,
         },
@@ -494,8 +492,18 @@ fn update_running_clock(
     if time_keeper.time < 0.0 {
         time_keeper.time += TWENTY_FOUR_HOURS;
     }
-    time_keeper.day_cycle = (time_keeper.day_cycle + time.delta_secs() * DEFAULT_CLOCK_SPEED)
-        .rem_euclid(TWENTY_FOUR_HOURS);
+}
+
+/// The day cycle's time, in secs since midnight: where the clock is while no `/time` has set it.
+/// It runs at the default speed whatever `/time` does to the clock, so that `/time --day-cycle`
+/// can put the clock back on it.
+pub(crate) fn day_cycle_time(time: &Time, testing: &TestingData) -> f32 {
+    // the test runner keeps the background clock still (see `update_running_clock`)
+    if testing.test_scenes.is_some() {
+        return DAY_CYCLE_START;
+    }
+    let run = time.elapsed_secs_f64() * f64::from(DEFAULT_CLOCK_SPEED);
+    (f64::from(DAY_CYCLE_START) + run).rem_euclid(f64::from(TWENTY_FOUR_HOURS)) as f32
 }
 
 fn push_time_of_day_from_time_skip(
@@ -551,10 +559,13 @@ fn push_time_of_day_from_running_clock(
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/time")]
 pub struct TimeOfDayConsoleCommand {
-    /// Resume the normal day cycle: the clock goes back to the time the cycle has reached and
-    /// runs at its speed.
+    /// Resume the normal day cycle.
     #[arg(long, conflicts_with_all = ["time", "speed", "force"])]
     pub resume: bool,
+    /// Resume the normal day cycle at the time it has reached, not at the time the clock was
+    /// left at. The minimap's Auto switch uses it.
+    #[arg(long, conflicts_with_all = ["time", "speed", "force", "resume"])]
+    pub day_cycle: bool,
     /// The time set here beats a scene's time, until the next `/time` that sets a time or a
     /// speed. The scene editor's lighting uses it.
     #[arg(long, requires = "time")]
@@ -577,6 +588,8 @@ fn timeofday_console_command(
         With<TimeKeeper>,
     >,
     config: Res<AppConfig>,
+    time: Res<Time>,
+    testing: Res<TestingData>,
 ) {
     if let Some(Ok(command)) = input.take() {
         let finite = |value: Option<f32>| value.is_none_or(f32::is_finite);
@@ -604,15 +617,18 @@ fn timeofday_console_command(
         if let Some(hours) = command.time {
             running_clock.time = (hours * ONE_HOUR).rem_euclid(TWENTY_FOUR_HOURS);
         }
-        if command.resume {
+        if command.day_cycle {
             // the cycle ran on while the clock was stopped or set elsewhere
-            running_clock.time = running_clock.day_cycle;
+            running_clock.time = day_cycle_time(&time, &testing);
+        }
+        if command.resume || command.day_cycle {
             running_clock.speed = DEFAULT_CLOCK_SPEED;
         }
         if let Some(speed) = command.speed {
             running_clock.speed = speed;
         }
-        if command.time.is_some() || command.speed.is_some() || command.resume {
+        let resumes = command.resume || command.day_cycle;
+        if command.time.is_some() || command.speed.is_some() || resumes {
             running_clock.forced = command.force;
             // only a stopped clock is a time the player chose: a running one, the HUD's Auto
             // included, hands the sky back to the scene
@@ -645,6 +661,7 @@ mod tests {
     use dcl_types::SceneId;
     use scene_runner::initialize_scene::{
         LiveScenes, PointerResult, PortableKind, PortableScenes, PortableSource, ScenePointers,
+        TestScenes,
     };
 
     use super::*;
@@ -1176,23 +1193,25 @@ mod tests {
     }
 
     #[test]
-    fn resume_puts_the_clock_back_on_the_day_cycle() {
+    fn day_cycle_puts_the_clock_back_on_the_day_cycle() {
         let mut app = app();
-        let day_cycle = |app: &mut App| {
-            app.world_mut()
-                .query::<&RunningClock>()
-                .single(app.world())
-                .unwrap()
-                .day_cycle
+        let day_cycle = |app: &App| {
+            day_cycle_time(
+                app.world().resource::<Time>(),
+                app.world().resource::<TestingData>(),
+            )
         };
+        // `time` and the last frame of `settle` run a frame without advancing `Time`, which
+        // repeats the half-second delta: the clock gains six seconds on the cycle in each
+        let on_the_cycle = |app: &App| (sky(app) - day_cycle(app)).abs() < 30.;
         // the cycle started at ten and ran on while `app()` stopped the clock at noon
-        assert!(day_cycle(&mut app) > 10. * ONE_HOUR);
+        assert!(day_cycle(&app) > DAY_CYCLE_START);
 
         // the player picks a night hour, and a minute of frames passes
         time(&mut app, "22 0");
         settle(&mut app);
         assert_eq!(sky(&app), NIGHT);
-        let before = day_cycle(&mut app);
+        let before = day_cycle(&app);
         for _ in 0..120 {
             app.world_mut()
                 .resource_mut::<Time>()
@@ -1200,25 +1219,61 @@ mod tests {
             app.update();
         }
         assert_eq!(sky(&app), NIGHT);
-        let reached = day_cycle(&mut app);
-        assert!((reached - before - 60. * DEFAULT_CLOCK_SPEED).abs() < 2. * DEFAULT_CLOCK_SPEED);
+        let reached = day_cycle(&app);
+        assert!((reached - before - 60. * DEFAULT_CLOCK_SPEED).abs() < 1.);
 
         // the reply names the time the cycle reached, and the sky skips there and runs on
-        let reply = time(&mut app, "--resume");
-        assert!((elapsed(&reply) - reached).abs() < DEFAULT_CLOCK_SPEED);
+        let reply = time(&mut app, "--day-cycle");
+        assert!((elapsed(&reply) - reached).abs() < 1.);
         settle(&mut app);
         let (_, speed, follows_clock) = pushed(&mut app);
         assert_eq!(speed, DEFAULT_CLOCK_SPEED);
         assert!(follows_clock);
-        assert!((sky(&app) - day_cycle(&mut app)).abs() < 1.);
+        assert!(on_the_cycle(&app));
         assert!(sky(&app) > reached && sky(&app) < NIGHT - 6. * ONE_HOUR);
 
         // a running clock set to another time is put back too
         time(&mut app, "3");
         settle(&mut app);
-        time(&mut app, "--resume");
+        time(&mut app, "--day-cycle");
         settle(&mut app);
-        assert!((sky(&app) - day_cycle(&mut app)).abs() < 1.);
+        assert!(on_the_cycle(&app));
+    }
+
+    #[test]
+    fn resume_runs_the_clock_on_from_the_time_it_was_left_at() {
+        let mut app = app();
+        time(&mut app, "22 0");
+        settle(&mut app);
+        for _ in 0..120 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(500));
+            app.update();
+        }
+        assert_eq!(sky(&app), NIGHT);
+
+        // the scene editor's Play after a Pause: the sky carries on, it does not jump
+        let reply = time(&mut app, "--resume");
+        assert_eq!(elapsed(&reply), NIGHT);
+        settle(&mut app);
+        let (_, speed, follows_clock) = pushed(&mut app);
+        assert_eq!(speed, DEFAULT_CLOCK_SPEED);
+        assert!(follows_clock);
+        assert!(sky(&app) > NIGHT && sky(&app) < NIGHT + ONE_HOUR);
+    }
+
+    #[test]
+    fn the_day_cycle_stands_still_under_test_scenes() {
+        let mut time = Time::<()>::default();
+        time.advance_by(Duration::from_secs(600));
+        let mut testing = TestingData::default();
+        assert_eq!(
+            day_cycle_time(&time, &testing),
+            DAY_CYCLE_START + 600. * DEFAULT_CLOCK_SPEED
+        );
+        testing.test_scenes = Some(TestScenes(Default::default()));
+        assert_eq!(day_cycle_time(&time, &testing), DAY_CYCLE_START);
     }
 
     #[test]

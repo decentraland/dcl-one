@@ -220,11 +220,14 @@ impl Plugin for VisualsDebugPanelPlugin {
             query: "/sky_state",
             fields: &[
                 ("Time set by", "timeSource"),
-                ("Day cycle hour (Resume returns to it)", "dayCycleHour"),
+                ("Day cycle hour", "dayCycleHour"),
                 ("Held by the scene (menu locked)", "sceneLocked"),
                 ("Allow overriding scene controls", "overrideAllowed"),
             ],
-            actions: &[("Resume sky clock", "/time --resume")],
+            actions: &[
+                ("Resume sky clock", "/time --resume"),
+                ("Return to the day cycle", "/time --day-cycle"),
+            ],
             inputs: &[
                 slider(
                     "Fixed hour",
@@ -445,13 +448,14 @@ fn sky_state(
     mut cmd: ConsoleCommand<SkyState>,
     time: Res<TimeOfDay>,
     clouds: Res<CloudCover>,
-    keeper: Single<(&crate::day_night::SkyHold, &crate::day_night::RunningClock)>,
+    hold: Single<&crate::day_night::SkyHold>,
     config: Res<AppConfig>,
+    clock: Res<Time>,
+    testing: Res<scene_runner::initialize_scene::TestingData>,
 ) {
     if let Some(Ok(_)) = cmd.take() {
-        let (hold, clock) = keeper.into_inner();
         let mut state = sky_state_json(time.time, &clouds);
-        state["dayCycleHour"] = (clock.day_cycle / 3600.).into();
+        state["dayCycleHour"] = (crate::day_night::day_cycle_time(&clock, &testing) / 3600.).into();
         state["timeSource"] = hold.source.name().into();
         state["sceneLocked"] = time.locked.into();
         state["overrideAllowed"] = config.allow_scene_control_override.into();

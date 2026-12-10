@@ -94,7 +94,7 @@ describe('skybox', () => {
     act(() => h.session().skybox.setHours(20))
     act(() => h.session().skybox.setProgressing(true))
     // Auto on asks for the day cycle's own time, not for the hour the slider was left on
-    expect(h.driver.commands.filter(command => command.startsWith('/time'))).toEqual(['/time 19.00 0', '/time 20.00 0', '/time --resume'])
+    expect(h.driver.commands.filter(command => command.startsWith('/time'))).toEqual(['/time 19.00 0', '/time 20.00 0', '/time --day-cycle'])
     expect(h.driver.sentOf('consoleCommand')).toHaveLength(0)
 
     act(() => stop())
@@ -167,7 +167,7 @@ describe('skybox', () => {
 
     act(() => h.session().skybox.setProgressing(true))
     expect(h.session().skybox.progressing).toBe(true)
-    expect(h.driver.commands.at(-1)).toBe('/time --resume')
+    expect(h.driver.commands.at(-1)).toBe('/time --day-cycle')
     await new Promise((r) => setTimeout(r, 350))
     // the sky skips from the hour picked to where the cycle is, and the footer follows it
     h.driver.emit({ kind: 'skyTime', state: { hours: 16, locked: false, speed: 12, followsClock: true } })

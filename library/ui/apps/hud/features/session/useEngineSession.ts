@@ -618,7 +618,7 @@ export interface ShopState {
 }
 
 // Unity's minimap Night/Day footer: time of day, driven through the engine's `/time <hours> 0` and
-// `/time --resume`.
+// `/time --day-cycle`.
 /** The minimap's Night/Day footer: the time of day, and the Auto switch and slider it opens. */
 export interface SkyboxState {
   /** The footer's switch and slider are shown. */
@@ -3845,7 +3845,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const setClock = useCallback((stopAt: number | null) => {
     skyboxSentAt.current = Date.now()
     driverRef.current
-      ?.command?.(stopAt == null ? '/time --resume' : `/time ${stopAt.toFixed(2)} 0`)
+      ?.command?.(stopAt == null ? '/time --day-cycle' : `/time ${stopAt.toFixed(2)} 0`)
       .catch((e: unknown) => console.warn('[hud] /time failed:', e))
   }, [])
   const toggleSkybox = useCallback(() => setSkyboxOpen((o) => !o), [])
