@@ -23,7 +23,9 @@
     justify-content: space-between;
     gap: var(--dcl-space-8);
     width: 100%;
-    padding: var(--dcl-space-8) var(--dcl-space-12);
+    /* The title starts at the content's edge in every section (filter-price's, the Shop's on decentraland.org); the
+       chevron keeps its space/12. */
+    padding: var(--dcl-space-8) var(--dcl-space-12) var(--dcl-space-8) 0;
     border: 0;
     border-radius: var(--dcl-radius-sm);
     background: transparent;
@@ -34,11 +36,6 @@
   }
   .head:hover {
     background: var(--dcl-bg-hover);
-  }
-  /* filter-price: the title starts at the price range's edge; the chevron keeps its space/12. */
-  .section[data-flush] .head,
-  .section[data-flush] .summary {
-    padding-left: 0;
   }
   .head:focus-visible {
     outline: 2px solid var(--dcl-brand-purple);
@@ -65,7 +62,7 @@
     composes: text626f64792f7873 from '../../foundations/typography/text-styles.module.css';
 
     margin: 0;
-    padding: 0 var(--dcl-space-12);
+    padding: 0 var(--dcl-space-12) 0 0;
     color: var(--shop-filters-summary-color, var(--dcl-text-secondary));
     line-height: normal;
     text-transform: capitalize;

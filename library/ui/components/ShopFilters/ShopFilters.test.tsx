@@ -98,21 +98,6 @@ describe('FilterSection', () => {
     expect(head).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it("starts the title at the content's edge only when flush", () => {
-    render(
-      <>
-        <FilterSection title="Price" open onToggle={() => {}} flush>
-          <span>range</span>
-        </FilterSection>
-        <FilterSection title="Rarity" open onToggle={() => {}}>
-          <span>chips</span>
-        </FilterSection>
-      </>
-    )
-    expect(screen.getByRole('button', { name: 'Price' }).closest('section')).toHaveAttribute('data-flush')
-    expect(screen.getByRole('button', { name: 'Rarity' }).closest('section')).not.toHaveAttribute('data-flush')
-  })
-
   it('draws no divider unless asked', () => {
     render(
       <FilterSection title="Price" open onToggle={() => {}}>

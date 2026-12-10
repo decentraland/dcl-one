@@ -108,7 +108,6 @@ export function ShopNamesFilters({
       <ShopFilterSection
         variant="filterSection"
         divider
-        flush
         title="Price"
         open={openPrice}
         onToggle={() => setOpenPrice((o) => !o)}

@@ -137,26 +137,51 @@ describe('when a filter section is open', () => {
 })
 
 describe('when the filter sections draw their titles', () => {
-  it("should start the Price title at the price fields' edge, as filter-price does, and keep space/12 elsewhere", async () => {
+  it("should start every section's title, and a closed section's summary, at the content's edge as Price's sits over its fields, the chevron space/12 from the right", async () => {
     await open()
+    // Rarity picks Epic and closes, so a closed section's summary shows too.
+    await browser.evaluate(`(async()=>{
+      const head = (name) => [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim() === name)
+      head('Rarity').click()
+      await new Promise((r) => setTimeout(r, 50))
+      ;[...document.querySelectorAll('label, button')].find((e) => e.textContent.trim() === 'Epic').click()
+      await new Promise((r) => setTimeout(r, 50))
+      head('Rarity').click()
+      await new Promise((r) => setTimeout(r, 50))
+    })()`)
     const edges = await browser.evaluate<{
-      price: number
+      titles: Record<string, number>
+      chevrons: number[]
+      summary: { text: string; left: number }
       min: number
       field: number
-      rarity: number
-      chevrons: number[]
     }>(`(()=>{
-      const head = (name) => [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim() === name)
+      const heads = [...document.querySelectorAll('section > button[aria-expanded]')]
       const left = (e) => Math.round(e.getBoundingClientRect().left)
-      const price = head('Price'), rarity = head('Rarity')
+      // Where an element's text starts, its padding past: the summary's box starts at the edge either way.
+      const textLeft = (e) => { const r = document.createRange(); r.selectNodeContents(e); return Math.round(r.getBoundingClientRect().left) }
+      const edge = left(heads[0].closest('section'))
+      const chevron = (h) => { const s = h.querySelectorAll('svg'); return Math.round(h.getBoundingClientRect().right - s[s.length - 1].getBoundingClientRect().right) }
+      const rarity = heads.find((h) => h.textContent.trim() === 'Rarity')
+      const summary = rarity.parentElement.querySelector('p')
       const input = document.querySelector('input[aria-label="Minimum price in Credits"]')
       const label = input.labels[0]
       const field = [...input.closest('[data-surface]').children].find((c) => c !== label && c.contains(input))
-      const chevron = (h) => { const s = h.querySelectorAll('svg'); return Math.round(h.getBoundingClientRect().right - s[s.length - 1].getBoundingClientRect().right) }
-      return { price: left(price.querySelector('span')) - left(price), min: left(label.firstElementChild ?? label) - left(price), field: left(field) - left(price),
-        rarity: left(rarity.querySelector('span')) - left(rarity), chevrons: [chevron(price), chevron(rarity)] }
+      return {
+        titles: Object.fromEntries(heads.map((h) => [h.textContent.trim(), left(h.querySelector('span')) - edge])),
+        chevrons: [...new Set(heads.map(chevron))],
+        summary: { text: summary.textContent, left: textLeft(summary) - edge },
+        min: left(label.firstElementChild ?? label) - edge,
+        field: left(field) - edge
+      }
     })()`)
-    expect(edges).toEqual({ price: 0, min: 0, field: 0, rarity: 12, chevrons: [12, 12] })
+    expect(edges).toEqual({
+      titles: { 'Shop All': 0, Price: 0, Rarity: 0, Status: 0 },
+      chevrons: [12],
+      summary: { text: 'Epic', left: 0 },
+      min: 0,
+      field: 0
+    })
   })
 })
 

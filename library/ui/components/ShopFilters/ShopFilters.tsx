@@ -32,20 +32,17 @@ export type FilterSectionProps = {
   summary?: string
   /** Ends the section with the filter-section's divider (Transparencies/White 20). */
   divider?: boolean
-  /**
-   * Starts the title, and the closed summary, at the content's edge instead of space/12 in, as Figma's filter-price
-   * sets its title over the price range's fields. The chevron keeps its space/12 from the right.
-   */
-  flush?: boolean
   /** The header button's test id. */
   testId?: string
   children: ReactNode
 }
 
 /**
- * Figma's `filter-section`: a body/sm-strong header button (space/8 by space/12 insets at radius/sm, bg/hover under
- * the pointer) with a 16px chevron, down while closed and up while open, and its content space/8 under it. The
- * header names the content it controls (`aria-expanded`, `aria-controls`); closed content is inert, so Tab skips it.
+ * Figma's `filter-section`: a body/sm-strong header button (space/8 insets, radius/sm, bg/hover under the pointer)
+ * with a 16px chevron, down while closed and up while open, and its content space/8 under it. Every section starts its
+ * title, and its closed summary, at the content's edge, as Figma's filter-price does over the price range's fields and
+ * the Shop's filters do on decentraland.org; the chevron keeps its space/12 from the right. The header names the
+ * content it controls (`aria-expanded`, `aria-controls`); closed content is inert, so Tab skips it.
  */
 export function FilterSection({
   title,
@@ -53,14 +50,13 @@ export function FilterSection({
   onToggle,
   summary,
   divider = false,
-  flush = false,
   testId,
   children
 }: FilterSectionProps) {
   const id = useId()
   return (
     <>
-      <section className={styles.section} data-flush={flush || undefined}>
+      <section className={styles.section}>
         <button
           type="button"
           className={styles.head}
