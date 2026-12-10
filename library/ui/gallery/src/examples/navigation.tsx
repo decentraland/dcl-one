@@ -363,7 +363,7 @@ export const navigationEntries: GalleryEntry[] = [
     group: 'Navigation',
     summary:
       'The web footer. Below 991px the link columns become an accordion with one section open at a time, so compare widths.',
-    components: ['Footer'],
+    components: ['Footer', 'FooterChevron'],
     examples: [
       {
         id: 'default',
