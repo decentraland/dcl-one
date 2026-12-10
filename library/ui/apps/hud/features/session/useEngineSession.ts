@@ -609,6 +609,12 @@ export interface ShopState {
   /** The section a scene asked to open the Shop on (`openExplorerUi`), while the Shop it opened
    *  is up; null once it closes. Absent where no scene request reaches the Shop. */
   request?: ShopRequestMessage | null
+  /** The item another HUD surface asked to open the Shop on (the passport's SHOP), while the Shop it
+   *  opened is up; null once it closes. A new object per ask, so the same item asked again is a new ask. */
+  item?: { urn: string } | null
+  /** Opens the Shop on an item (a collections-v2 item urn): its panel beside the Shop's home, the item
+   *  tried on. Absent where this host has no in-world Shop. */
+  openItem?: (urn: string) => void
 }
 
 // Unity's minimap Night/Day footer: time of day, driven through the engine's `/time <hours> <speed>`.
@@ -1028,13 +1034,15 @@ const MAX_CHAT_LINES = 200
 const GOTO_CANCELED = '🔴 Error: The operation was canceled!'
 /** The notifications list keeps at most this many, the size of the bridge's full fetch. */
 export const NOTIFICATIONS_KEPT = 50
-// The least time between two plays of one repeating sound, an incoming line's, the chat input's or
-// a slider's step: lines of a conversation, typed characters and steps of a drag each sound, and a
-// flood of lines, a held key or a fast drag does not restart the clip faster than it can be heard.
+// The least time between two plays of one repeating sound, an incoming line's, the chat input's, a
+// search field's, a slider's step or a friend coming online: lines of a conversation, typed
+// characters and steps of a drag each sound, and a flood of lines, a held key, a fast drag or
+// several friends arriving together does not restart the clip faster than it can be heard.
 const SOUND_FLOOR_MS = 100
 /** The sounds the page plays that repeat faster than they can be heard. A control's highlight is
- *  not one: the pointer crossing a row of buttons sounds each of them. */
-const REPEATING_SOUNDS: ReadonlySet<UiSound> = new Set(['chatInput', 'sliderStep'])
+ *  not one: the pointer crossing a row of buttons sounds each of them. The sounds the session
+ *  plays itself (an incoming line, a friend coming online) are floored where it plays them. */
+const REPEATING_SOUNDS: ReadonlySet<UiSound> = new Set(['chatInput', 'searchInput', 'sliderStep'])
 
 /** Whether `sound` is past the floor since its last play in `playedAt`; a play that is due is noted. */
 function soundDue(playedAt: Map<UiSound, number>, sound: UiSound): boolean {
@@ -1903,6 +1911,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // a scene's request for the Shop: as received and yet to be decided, then the one the Shop opened for
   const [shopAsk, setShopAsk] = useState<ShopRequestMessage | null>(null)
   const [shopRequest, setShopRequest] = useState<ShopRequestMessage | null>(null)
+  // an item another HUD surface asked the Shop to open on, while the Shop it opened is up
+  const [shopItem, setShopItem] = useState<{ urn: string } | null>(null)
   const lastShopRequest = useRef<number | null>(null)
   const bridgeRequestRef = useRef(0)
   const bridgePendingRef = useRef(new Map<number, (msg: BridgeReply) => void>())
@@ -2341,6 +2351,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'friendOnline':
           toastFriendOnline(msg.address)
+          if (soundDue(soundAtRef.current, 'toastFriendOnline')) driver.send({ kind: 'playUiSound', sound: 'toastFriendOnline' })
           break
         case 'friends':
           setFriendsData({
@@ -3803,12 +3814,23 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }),
     [showOnly, ensure]
   )
-  // the section a scene asked for lasts as long as the Shop it opened
+  // Opens the Shop on an item another HUD surface picked (the passport's SHOP). Never a toggle, as a
+  // scene's request.
+  const openShopItem = useCallback(
+    (urn: string) => {
+      setShopItem({ urn })
+      showShop()
+    },
+    [showShop]
+  )
+  // the section a scene asked for, and the item a surface asked for, last as long as the Shop they opened
   useEffect(() => {
     const source = shopOpenSource.current
     shopOpenSource.current = null
-    if (!shopOpen) setShopRequest(null)
-    else if (source != null) trackShop('shop_section_opened', { source })
+    if (!shopOpen) {
+      setShopRequest(null)
+      setShopItem(null)
+    } else if (source != null) trackShop('shop_section_opened', { source })
   }, [shopOpen])
   const toggleCreate = useCallback(() => exclusive(setCreateOpen), [exclusive])
   const showCreate = useCallback((open: boolean) => showOnly(open ? setCreateOpen : null), [showOnly])
@@ -6127,7 +6149,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },
     events: { open: eventsOpen, toggle: toggleEvents, close: closeEvents, data: eventsData, memberOf: eventCommunities },
-    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest },
+    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, item: shopItem, openItem: IN_WORLD_SHOP && !(EDITOR_BUILD && !hudActsOn(editorMode, 'Shop')) ? openShopItem : undefined },
     create: { open: createOpen, toggle: toggleCreate, show: showCreate },
     photoMode: {
       snapshot: photoMode,

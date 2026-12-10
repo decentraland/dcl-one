@@ -21,7 +21,7 @@ import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import type { ShopTransport, TransportRequest } from "@shop/api/signer";
 import { BOOK, ITEM, TOKEN } from "@shop/payment/fixtures";
 import type { UnifiedListingRaw } from "@shop/discovery/api";
-import { resetShopQueries } from "@shop/discovery/queryCache";
+import { primeShopQuery, resetShopQueries } from "@shop/discovery/queryCache";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import type { RawCollectionItem } from "@shop/discovery/lib/catalogItem";
 import { setShopClient } from "@play/shop/api";
@@ -346,15 +346,18 @@ export type HarnessProps = {
   /** The feature-flags service's answer (lib/remoteFlags.ts); every rollout flag is off unless named here. Null
    * leaves it unanswered, so the page reads the service (a test stubs it). */
   remoteFlags?: Record<string, boolean> | null;
+  /** Answers in the Shop's query cache as the page mounts, each with the time it was read: what a server primes. */
+  primed?: ReadonlyArray<readonly [readonly unknown[], unknown, number]>;
 };
 
 /**
  * Mounts a Shop page the way a host does: its route inside a memory router, the wallet seam, the offer
  * seam and the document's Shop client (installed before the first render). Stories and tests share it.
  */
-export function ShopHarness({ children, path = "*", entry = "/", session = "signedOut", scenario = "ok", overrides, client, offers = missingOfferRoute, host, cart, remoteFlags = {} }: HarnessProps) {
+export function ShopHarness({ children, path = "*", entry = "/", session = "signedOut", scenario = "ok", overrides, client, offers = missingOfferRoute, host, cart, remoteFlags = {}, primed = [] }: HarnessProps) {
   const [installed] = useState(() => {
     resetShopQueries();
+    for (const [key, data, at] of primed) primeShopQuery(key, data, at);
     primeRemoteFlags(remoteFlags);
     setShopClient(client ?? catalogClient(scenario, overrides));
     return true;

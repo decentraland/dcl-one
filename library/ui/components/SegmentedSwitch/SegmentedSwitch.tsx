@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import type { KeyboardEvent, ReactNode } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactNode } from 'react'
 import styles from './SegmentedSwitch.module.css'
 
 export type SegmentedSwitchSize = 'lg' | 'md' | 'sm' | 'xs' | 'xxs'
@@ -90,6 +90,15 @@ function SegmentedSwitchBase<V extends string>({
       data-device={device}
       className={[styles.root, className].filter(Boolean).join(' ')}
     >
+      {/* One pill for the whole group, placed from the selected index so it slides between options. With nothing
+          selected there is no pill; the first selection then shows it in place. */}
+      {selectedIndex !== -1 && (
+        <span
+          aria-hidden="true"
+          className={styles.indicator}
+          style={{ '--ss-index': selectedIndex, '--ss-count': segments.length } as CSSProperties}
+        />
+      )}
       {segments.map((segment, index) => {
         const checked = index === selectedIndex
         return (
