@@ -17378,11 +17378,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.module.css",
-      "sha256": "f59391dd1d370988fcb2e2d5dcc70d889e1a2bd8970800cc659bc0670fd11700"
+      "sha256": "f40d4e674dd238720a9ea317018c5de764c6b9945c9e46e322d247d59808f572"
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "sha256": "933b28d469efd714cec64ad24ec3910353170a04e8916cd511638c6ffbcd2d0d"
+      "sha256": "a9659adc12ceb3c37aa27f22a7ab82b95b8bde814f17d1a69054c1cb66b62bba"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceActions.tsx",
@@ -17822,7 +17822,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/bindingLabels.ts",
-      "sha256": "3fb7a4688d109dbf4b0fb2c2155ec6f1f5fa588f71280fa71e39ce26b6b7eca6"
+      "sha256": "92e70fb2cd60e1c90ea0069015c9fa85d222f4be280b3ce5c0df35b2b977dde0"
     },
     {
       "path": "library/ui/apps/hud/lib/engineWindow.ts",
@@ -17854,7 +17854,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "d9bbdff4863b5de2601286653c0727d84fd4a2951633ca5374af07624c80daa7"
+      "sha256": "3ce0689ede078384aa652975aedb96ff4ac3375335f1fa898d0b0f8dacce9e9e"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -18438,7 +18438,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx",
-      "sha256": "fcc631d81926ff079e0131386f86aa18ac4c197e8683ba5fbc755acf196f3955"
+      "sha256": "078c4cec4fb76d97278fc56c6936009544302943f83c87d7942d07e18e6b7785"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeCardActions.test.tsx",
@@ -44415,6 +44415,21 @@
     {
       "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
       "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
       "kind": "test:runtime"
     },
     {
