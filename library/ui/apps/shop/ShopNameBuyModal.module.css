@@ -182,6 +182,10 @@
     color: var(--dcl-text-primary);
   }
 
+  .txLink > svg {
+    flex: none;
+  }
+
   .txLinkHint {
     position: absolute;
     width: 1px;

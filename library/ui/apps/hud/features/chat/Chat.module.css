@@ -102,6 +102,75 @@
   height: 30px;
   background: var(--chat-divider);
 }
+/* Nearby and the tabs: the rail's height under its head, down to the heart button's place. It
+   scrolls when it holds more than fits, with no scrollbar: the rail is too narrow for one, and
+   the fading edges and arrows below say where more tabs wait. scrollbar-width is the standard
+   property: a ::-webkit-scrollbar is painted on the main thread, which the engine keeps busy. */
+.railScroll {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  /* ConversationRail.tsx keeps the shown tab this far inside the list's edges (EDGE_FADE) */
+  --rail-fade: 25px;
+  --rail-arrow-inset: 5px;
+}
+/* A list that scrolls one way cuts the other. It is 2px wider than the rail on each side, so the
+   marks that hang off a tab's corners (its close button, its mention mark's ring) are drawn as
+   far as they were, and the list has nothing to scroll sideways. */
+.railList {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: calc(100% + 4px);
+  height: 100%;
+  margin: 0 -2px;
+  padding: 0 2px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+/* An edge with tabs past it fades; an edge the list ends at does not, so a tab at rest is never
+   dimmed. */
+.railScroll[data-more-up] .railList {
+  mask-image: linear-gradient(transparent, var(--black) var(--rail-fade));
+}
+.railScroll[data-more-down] .railList {
+  mask-image: linear-gradient(var(--black) calc(100% - var(--rail-fade)), transparent);
+}
+.railScroll[data-more-up][data-more-down] .railList {
+  mask-image: linear-gradient(transparent, var(--black) var(--rail-fade), var(--black) calc(100% - var(--rail-fade)), transparent);
+}
+/* The arrow at an edge with tabs past it, centred on the rail and shown while the pointer is on
+   it. Both draw the chat's left arrow, turned. */
+.railScrollBtn {
+  position: absolute;
+  inset-inline: 0;
+  display: flex;
+  width: fit-content;
+  margin-inline: auto;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--chat-dur-chrome) var(--ease-outquad);
+}
+.rail:hover .railScrollBtn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.railScrollUp {
+  top: var(--rail-arrow-inset);
+  transform: rotate(90deg);
+}
+.railScrollDown {
+  bottom: var(--rail-arrow-inset);
+  transform: rotate(-90deg);
+}
+/* A tab's name is drawn on the page's body, over the chat. */
+.railTip {
+  --z-overlay: calc(var(--z-hud) + 1);
+}
 .railTab {
   position: relative;
 }

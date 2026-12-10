@@ -206,7 +206,6 @@ export function ShopFilterSection({
   testId,
   variant = 'default',
   divider = false,
-  flush = false,
   children
 }: {
   title: string
@@ -220,15 +219,12 @@ export function ShopFilterSection({
       /** `default` is the catalogue's own section, with no divider. */
       variant?: 'default'
       divider?: never
-      flush?: never
     }
   | {
       /** The design system's filter-section, the shared FilterSection. */
       variant: 'filterSection'
       /** Ends the section with the filter-section's divider (Transparencies/White 20), as shop-filters draws each one. */
       divider?: boolean
-      /** Starts the title at the content's edge, as filter-price does over the price range. */
-      flush?: boolean
     }
 )) {
   const id = useId()
@@ -240,7 +236,6 @@ export function ShopFilterSection({
         onToggle={onToggle}
         summary={summary}
         divider={divider}
-        flush={flush}
         testId={testId}
       >
         {children}
