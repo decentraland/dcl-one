@@ -229,6 +229,87 @@ describe("when Bevy fails", () => {
   });
 });
 
+describe("a stage hidden until it has drawn", () => {
+  const hidden = () => frame()!.hasAttribute("data-concealed");
+  const bare = () => render(<AvatarStage options={OUTFIT} hiddenUntilDrawn />);
+
+  test("keeps the preview invisible, with nothing over it, until it has drawn", () => {
+    const { container } = bare();
+    expect(container.children).toHaveLength(1);
+    mountsBevy();
+    expect(hidden()).toBe(true);
+    bevyDraws();
+    expect(hidden()).toBe(false);
+  });
+
+  test("hides it again when Bevy gives way to Unity, until Unity has drawn", () => {
+    bare();
+    expect(hidden()).toBe(true);
+    bevyFails();
+    mountsUnity();
+    expect(hidden()).toBe(true);
+    fromPreview({ type: "load", payload: { renderer: "unity" } });
+    expect(hidden()).toBe(false);
+  });
+
+  test("a stage with a cover shows the preview at once, under the cover", () => {
+    stage();
+    expect(hidden()).toBe(false);
+    expect(cover()).not.toBeNull();
+  });
+});
+
+describe("a stage that asks for Babylon only (the names hero)", () => {
+  const babylon = (extra: { babylonTimeoutMs?: number } = {}) => {
+    const element = (next: StageOptions) => (
+      <AvatarStage options={next} hiddenUntilDrawn babylonOnly unavailable={<span data-testid="unavailable" />} {...extra} />
+    );
+    const view = render(element(OUTFIT));
+    return { change: (next: StageOptions) => view.rerender(element(next)) };
+  };
+  function mountsBabylon() {
+    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
+    expect(params().has("unity")).toBe(false);
+    expect(params().has("bevy")).toBe(false);
+  }
+
+  test("mounts wearable-preview's Babylon, never Bevy or Unity, hidden until it has drawn", () => {
+    babylon();
+    mountsBabylon();
+    expect(frame()!.hasAttribute("data-concealed")).toBe(true);
+    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    expect(frame()!.hasAttribute("data-concealed")).toBe(false);
+  });
+
+  test("gives way to the unavailable picture when it hasn't drawn within its timeout", () => {
+    vi.useFakeTimers();
+    babylon({ babylonTimeoutMs: 3_000 });
+    act(() => vi.advanceTimersByTime(2_999));
+    expect(frame()).not.toBeNull();
+    expect(screen.queryByTestId("unavailable")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+  });
+
+  test("a failure is that visit's alone: the next change of options mounts Babylon again", () => {
+    const { change } = babylon();
+    fromPreview({ type: "error", payload: { message: "babylon failed" } });
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+    change({ ...OUTFIT, urns: [HAT] });
+    mountsBabylon();
+  });
+
+  test("without WebGL nothing mounts and the unavailable picture shows", () => {
+    env.device = "lite";
+    env.reason = "no-webgl";
+    babylon();
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+  });
+});
+
 describe("changes", () => {
   test("new items reload the scene in the same iframe, covered again until it draws", () => {
     const { change } = stage();

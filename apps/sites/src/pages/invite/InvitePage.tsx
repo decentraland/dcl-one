@@ -3,6 +3,8 @@ import { InviteLanding } from "@dcl/one-ui";
 import { docsUrl } from "@web-core/docs";
 
 import SitesLayout from "@/features/components/chrome/SitesLayout";
+import { storeReferrer } from "@/core/lib/referrer";
+import { detectPlatform } from "@/features/download/options";
 
 import { AVATAR_BOX, AVATAR_ZOOM } from "@/features/avatar-box/avatarBox";
 import { referralUrl } from "./referral-url";
@@ -14,19 +16,32 @@ const AvatarStage = lazy(() => import("@/features/shop/detail/components/AvatarS
 type InvitePageProps = {
   referrerName: string | null;
   referrerAddress: string | null;
+  directDownload?: boolean;
 };
 
 /** The invite landing without the site navigation, as decentraland.org shows it. */
-export function InvitePage({ referrerName, referrerAddress }: InvitePageProps) {
-  // The preview runs in the browser only: the server and the first client render leave the slot empty.
+export function InvitePage({
+  referrerName,
+  referrerAddress,
+  directDownload = false,
+}: InvitePageProps) {
+  // The preview and the mobile UA check run in the browser only: the server and the first client render leave the slot
+  // empty, and the server stays cacheable without Vary: User-Agent.
   const [client, setClient] = useState(false);
-  useEffect(() => setClient(true), []);
+  const [mobile, setMobile] = useState(false);
+  useEffect(() => {
+    setClient(true);
+    setMobile(detectPlatform(navigator.userAgent).kind === "mobile");
+  }, []);
   const address = referrerAddress?.toLowerCase() ?? "";
+  useEffect(() => {
+    if (address) storeReferrer(address, { replace: true });
+  }, [address]);
   return (
     <SitesLayout hideNav>
       <InviteLanding
         referrerName={referrerName}
-        joinHref={referralUrl(address)}
+        joinHref={referralUrl(address, { directDownload: directDownload && !mobile })}
         faqsHref={docsUrl("player/faqs")}
         avatar={
           client && address ? (

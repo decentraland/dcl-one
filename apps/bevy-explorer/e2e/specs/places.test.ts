@@ -1,6 +1,6 @@
 // explorer-automation `PlacesTests` (5): the Places page's tabs, search, category filter and
 // dropdown. The page as these scenarios drive it: the tabs are Explore, Recent, Favorites and My
-// Places; there is no results counter and no search clear button; the categories are chips, named
+// Places; no results counter; the search clear button shows while the field has text; the categories are chips, named
 // in lowercase and pressed while chosen; Filter & Sort opens the sort list. A card opens the
 // place's detail. Cards are buttons named by their whole text, which carries the rating ("97%");
 // the scenarios compare their names without the people count, and none clicks a card. The page
@@ -8,7 +8,7 @@
 //
 // | explorer-automation test      | Here                                                                  | Class   |
 // | TestSwitchPlacesTabs          | Explore, Favorites, My Places: the cards change instead of a "(N)" counter | Partial |
-// | TestSearchPlaces              | the query is a word of the first card read, not "Genesis Plaza"; an emptied field stands in for the clear button | Partial |
+// | TestSearchPlaces              | the query is a word of the first card read, not "Genesis Plaza"; the field is emptied by typing, not by its clear button | Partial |
 // | TestOpenPlaceDetail           | not written yet: a card opens the place's detail                      | Gap     |
 // | TestFilterPlacesByCategory    | the art chip, not chip 3; the card list differs, not the first card     | Partial |
 // | TestOpenPlacesFilterDropdown  | the Filter & Sort list (Most active, Most liked, Newest, Name), not Trending, Most Active and Compatible Only | Partial |

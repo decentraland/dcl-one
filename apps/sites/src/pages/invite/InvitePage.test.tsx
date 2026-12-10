@@ -6,6 +6,8 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { docsUrl } from "@web-core/docs";
 
+import { readStoredReferrer, storeReferrer } from "@/core/lib/referrer";
+
 import { InvitePage } from "./InvitePage";
 import { referralUrl } from "./referral-url";
 
@@ -47,6 +49,8 @@ beforeAll(async () => {
 afterEach(() => {
   cleanup();
   layout.mockReset();
+  window.sessionStorage.clear();
+  window.localStorage.clear();
 });
 
 const avatarSlots = (container: HTMLElement) =>
@@ -140,5 +144,26 @@ describe("when the invite page renders", () => {
       expect(avatarSlots(container)).toEqual([0, 0]);
       expect(frames()).toHaveLength(0);
     });
+
+    it("should not erase an earlier stored inviter", () => {
+      const earlier = "0x1111111111111111111111111111111111111111";
+      storeReferrer(earlier);
+      render(<InvitePage referrerName={null} referrerAddress={null} />);
+      expect(readStoredReferrer()).toBe(earlier);
+    });
+  });
+
+  it("should replace an earlier stored inviter when opening a valid invite page", () => {
+    const earlier = "0x1111111111111111111111111111111111111111";
+    storeReferrer(earlier);
+    render(<InvitePage referrerName="Jane" referrerAddress={ADDRESS} />);
+    expect(readStoredReferrer()).toBe(ADDRESS.toLowerCase());
+  });
+
+  it("should link straight to /download on desktop when directDownload is enabled", () => {
+    render(<InvitePage referrerName="Jane" referrerAddress={ADDRESS} directDownload />);
+    const expected = referralUrl(ADDRESS.toLowerCase(), { directDownload: true });
+    expect(screen.getByRole("link", { name: "JOIN NOW" }).getAttribute("href")).toBe(expected);
+    expect(screen.getByRole("link", { name: "JOIN FREE" }).getAttribute("href")).toBe(expected);
   });
 });

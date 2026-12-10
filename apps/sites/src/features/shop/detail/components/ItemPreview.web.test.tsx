@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 // The item preview on the web: the Bevy avatar preview Sites serves, mounted once with its final avatar, told later changes
 // in place, with wearable-preview's Unity only as a flagged fallback after Bevy failed, and trusted only for messages its
 // own frame sends.
@@ -56,6 +58,8 @@ const item = (over: Partial<CatalogItem> = {}) =>
   ({ id: "item-0", urn: URN, name: "Hoodie", category: "wearable", wearableCategory: "upper_body", thumbnail: "https://thumbs.example/hoodie.png", ...over }) as unknown as CatalogItem;
 
 const frame = () => screen.queryByTitle("3D preview") as HTMLIFrameElement | null;
+/** PreviewSurface's PREVIEW_REVEAL_CEILING_MS (its module is private to the Shop preview adapters). */
+const PREVIEW_REVEAL_CEILING_MS = 20_000;
 const params = () => new URL(frame()!.src).searchParams;
 const thumb = () => screen.queryByRole("img", { name: "Hoodie" });
 
@@ -116,6 +120,179 @@ describe("what the iframe mounts with", () => {
     expect(thumb()).toBeNull();
     // Bevy draws its own view and emote controls.
     expect(screen.queryByTestId("preview-toggle")).toBeNull();
+  });
+
+  test("while the 3D preview loads, the thumbnail stands with a spinner under it, the frame hidden behind until it draws", () => {
+    render(<ItemPreview item={item()} renderer="full" />);
+    mountsBevy();
+    const surface = frame()!.closest(".shop-preview")!;
+    // the frame is mounted and loading: ItemPreview.module.css hides it (opacity 0) while data-status is loading
+    expect(surface.getAttribute("data-status")).toBe("loading");
+    expect(surface.hasAttribute("data-hidden")).toBe(true);
+    expect(thumb()!.hasAttribute("data-pending")).toBe(true);
+    const pending = screen.getByTestId("preview-pending");
+    expect(pending.getAttribute("role")).toBe("status");
+    expect(pending.textContent).toBe("Loading 3D preview…");
+    // hidden, the preview is inert: Tab and the pointer pass it by; the status line stays outside it
+    expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(true);
+    expect(screen.getByTestId("preview-stage").contains(pending)).toBe(false);
+
+    bevyDraws();
+    expect(surface.getAttribute("data-status")).toBe("ready");
+    expect(surface.hasAttribute("data-hidden")).toBe(false);
+    expect(screen.queryByTestId("preview-pending")).toBeNull();
+    expect(thumb()).toBeNull();
+    expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(false);
+  });
+
+  test("the hidden preview's rule hides the frame, with no fade that would leave the box empty as the thumbnail goes", () => {
+    // jsdom applies no CSS modules: the rule is read from the stylesheet, next to this file's tree
+    const css = readFileSync(join(__dirname, "../../../../../../../library/ui/apps/shop/preview/ItemPreview.module.css"), "utf8");
+    const rule = (selector: RegExp) => new RegExp(`${selector.source}[^{]*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    expect(rule(/\[data-hidden\]/)).toMatch(/opacity:\s*0\b/);
+    // the thumbnail over the preview never takes the pointer from it
+    expect(rule(/\.thumb\[data-cover\]/)).toMatch(/pointer-events:\s*none\b/);
+    // PreviewFrame's own frame fades its opacity: under the thumbnail's overlay it is switched off
+    expect(rule(/\[data-overlay\] :is\(iframe, canvas\)/)).toMatch(/transition:\s*none\b/);
+    expect(css).not.toMatch(/transition:[^;]*opacity/);
+  });
+
+  test("Unity taking over after Bevy failed starts hidden with its own ceiling, not the failed one's", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ItemPreview item={item()} renderer="full" />);
+      mountsBevy();
+      const surface = () => frame()!.closest(".shop-preview")!;
+      // Bevy fails just before the ceiling: Unity takes over in a new frame, hidden, with a full ceiling of its own
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 1_000);
+      });
+      bevyFails();
+      mountsUnity();
+      expect(surface().getAttribute("data-status")).toBe("loading");
+      expect(surface().hasAttribute("data-hidden")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
+      expect(surface().hasAttribute("data-hidden")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 2_000);
+      });
+      expect(surface().hasAttribute("data-hidden")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("Unity taking over after the ceiling passed starts hidden again, revealed by its own load", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ItemPreview item={item()} renderer="full" />);
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS + 1_000);
+      });
+      expect(frame()!.closest(".shop-preview")!.hasAttribute("data-hidden")).toBe(false);
+      bevyFails();
+      mountsUnity();
+      const surface = frame()!.closest(".shop-preview")!;
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(true);
+      fromPreview({ type: "load", payload: { renderer: "unity" } });
+      expect(surface.getAttribute("data-status")).toBe("ready");
+      expect(surface.hasAttribute("data-hidden")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a frame replaced in place on the same scene starts hidden with its own ceiling, revealed by its own load", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ItemPreview item={item()} renderer="full" />);
+      fromBevy({ type: "ready" });
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS + 1_000);
+      });
+      expect(frame()!.closest(".shop-preview")!.hasAttribute("data-hidden")).toBe(false);
+      const first = frame()!.contentWindow;
+      // Bevy boots again before it ever drew: PreviewFrame replaces the iframe, same scene
+      fromBevy({ type: "ready" });
+      expect(frame()!.contentWindow).not.toBe(first);
+      mountsBevy();
+      const surface = frame()!.closest(".shop-preview")!;
+      expect(surface.getAttribute("data-status")).toBe("loading");
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 1);
+      });
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      bevyDraws();
+      expect(surface.getAttribute("data-status")).toBe("ready");
+      expect(surface.hasAttribute("data-hidden")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a frame replaced in place that never draws is revealed at its own ceiling", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ItemPreview item={item()} renderer="full" />);
+      fromBevy({ type: "ready" });
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 1_000);
+      });
+      fromBevy({ type: "ready" });
+      const surface = frame()!.closest(".shop-preview")!;
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 2_000);
+      });
+      expect(surface.hasAttribute("data-hidden")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a Bevy frame still loading at the ceiling shows as it is, no longer hidden or inert, before its own 45 s deadline", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ItemPreview item={item()} renderer="full" />);
+      mountsBevy();
+      const surface = frame()!.closest(".shop-preview")!;
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(PREVIEW_REVEAL_CEILING_MS - 1);
+      });
+      expect(surface.hasAttribute("data-hidden")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      mountsBevy();
+      expect(surface.getAttribute("data-status")).toBe("loading");
+      expect(surface.hasAttribute("data-hidden")).toBe(false);
+      expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(false);
+      expect(screen.queryByTestId("preview-pending")).toBeNull();
+      // the thumbnail stays over it at full size, as before this loading state
+      expect(thumb()!.hasAttribute("data-pending")).toBe(false);
+      bevyDraws();
+      expect(thumb()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("the thumbnail alone, before the preview is mounted, has no spinner", () => {
+    // a signed-in shopper's frame waits for their profile
+    env.account = ACCOUNT;
+    render(<ItemPreview item={item()} renderer="full" />);
+    expect(frame()).toBeNull();
+    expect(thumb()!.hasAttribute("data-pending")).toBe(false);
+    expect(screen.queryByTestId("preview-pending")).toBeNull();
   });
 
   test("a lighter device asks for Bevy too, whatever the flag says", () => {
@@ -456,9 +633,13 @@ describe("the page's own controls, over a Unity frame that drew with Babylon", (
     expect(params().get("type")).toBe("wearable");
     expect(params().getAll("urn")).toEqual([URN]);
     expect(params().has("profile")).toBe(false);
+    // The thumbnail covers the reload until the preview says it has drawn again; the frame is hidden and inert meanwhile.
     expect(thumb()).not.toBeNull();
+    expect(frame()!.closest(".shop-preview")!.getAttribute("data-status")).toBe("loading");
+    expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(true);
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
     expect(thumb()).toBeNull();
+    expect(screen.getByTestId("preview-stage").hasAttribute("inert")).toBe(false);
   });
 
   test("an emote's play button asks the preview's controller to play it again", () => {
