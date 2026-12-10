@@ -76,7 +76,8 @@ describe('place detail', () => {
     expect(detail.getByText('1.5K')).toBeInTheDocument()
     expect(detail.getByText('07/03/2026')).toBeInTheDocument()
     expect(detail.getByText('3')).toBeInTheDocument()
-    expect(await detail.findByLabelText('3 online')).toBeInTheDocument()
+    // the list's count (4) is larger than the room read (3): players can be present with a shorter roster
+    expect(await detail.findByLabelText('4 online')).toBeInTheDocument()
     expect(detail.getByLabelText('1 friend here')).toBeInTheDocument()
     fireEvent.mouseEnter(detail.getByLabelText('Live: Sunset Set'))
     expect(screen.getByRole('tooltip')).toHaveTextContent('Sunset Set')

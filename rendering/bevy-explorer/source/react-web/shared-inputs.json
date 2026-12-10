@@ -6428,6 +6428,10 @@
           "kind": "regular"
         },
         {
+          "name": "lobbyCounts.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "lobbyFriendLocations.test.tsx",
           "kind": "regular"
         },
@@ -14040,7 +14044,7 @@
     },
     {
       "path": "library/explorer-core/features/lobby/lobbyApi.ts",
-      "sha256": "27577fcc1cee6adfb95d8c11a21cd9175d376383a296463fb42d4dc60ee5de3c"
+      "sha256": "3141ece442a259535897588c064ddbc9321169ba421cf4743d2f46766c605625"
     },
     {
       "path": "library/explorer-core/features/lobby/lobbyEvents.ts",
@@ -17112,7 +17116,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/useLobbyData.ts",
-      "sha256": "29ad14ed436e314f3d8590ba87573c75bc39feaa0375b9d5dfa1056e0ec3b852"
+      "sha256": "a5a93aca160920c51c5a1944b216c639975b9cdf52a87c6d7dca7d0c833a554d"
     },
     {
       "path": "library/ui/apps/hud/features/login/useStoredProfile.ts",
@@ -18287,6 +18291,10 @@
       "sha256": "c052ec4bf528d779c0a4a241d7caa4ce098110c4f02ddf357949c4da30620059"
     },
     {
+      "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
+      "sha256": "25042f5d1eeabc3ecf34759b3d85ab6679141fd9374336bc6508d59dd81700b2"
+    },
+    {
       "path": "library/ui/apps/hud/test/hosted/lobbyFriendLocations.test.tsx",
       "sha256": "bb93af46507a44ed2bbbcf8559ce4a28f73678b8ad1a31dd53024aceec7587bb"
     },
@@ -18400,7 +18408,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeDetail.test.tsx",
-      "sha256": "6ceb1da4419e398fbe7d3121b9fc70fa7b52db7ac685aad594e07e1e4036f42f"
+      "sha256": "036034dca2e7b148ed294e716410a1c37cc95f0e88cd5d1b8fff37db8661d7ef"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placesBrowser.signedIn.test.tsx",
@@ -58591,6 +58599,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
+      "to": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
+      "to": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
+      "to": "library/explorer-core/features/lobby/lobbyApi.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
+      "to": "library/ui/apps/hud/features/lobby/useLobbyData.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
+      "to": "library/ui/apps/hud/features/lobby/useLobbyData.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
+      "to": "library/ui/apps/hud/features/lobby/useLobbyData.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/hosted/lobbyFriendLocations.test.tsx",
       "to": "library/explorer-core/features/lobby/lobbyApi.ts",
       "kind": "native:runtime"
@@ -89118,6 +89156,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
       "kind": "type"
     },
     {
