@@ -10674,9 +10674,23 @@ network's publication and projection generation.
 aggregate for creator search and suggest. It keeps its stated staleness (15
 minutes, kept up to an hour), so it is filed under which source serves each
 network: an ownership change files it anew.
+- **Who reads it.** A request answers from the fresh directory. Past 15
+  minutes, it answers from the kept one (up to an hour old) and starts one
+  background refresh per key; only a directory kept for an hour or none is
+  read by the request itself.
+- **The background refresh.** It opens a catalogue read of its own, holds it
+  only for the statement, and runs in a read scope of its own (route
+  `creator-directory refresh`) with no deadline, so each of its statements
+  has the read routes' 10 s bound in full, whatever the pool or the gate took
+  before it. One that does not fill its key (refused, failed, filed under other
+  sources, panicked or cancelled) holds the key off for 60 s before another
+  starts.
 - **What it reads.** Every approved creator, with its catalogue counts, its
   active profile and its NAMEs. On the development deployment that is about
   1,600 creators.
+- **The profile metadata.** `content.deployments.entity_metadata` is `json`:
+  each `->` on it parses the whole document. The statement takes the first
+  avatar once per row, in a lateral subquery fenced with `OFFSET 0`.
 - **The NAME probes.** Each creator has two: its NAMEs in mint order, and
   whether one is spelled exactly as the profile name was deployed. Both read
   `nft_named_owner_idx` index-only. That index holds only the NAMEs (a few tens
