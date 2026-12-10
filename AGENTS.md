@@ -21,6 +21,10 @@ their proof evidence, use
 For an issue-based review of service availability or recovery across replicas, use
 [service-reliability-reviewer](.claude/skills/service-reliability-reviewer/SKILL.md).
 
+To build or change a worker service (a `catalyst` process that claims jobs from a
+PostgreSQL table), give an agent the
+[worker-service-implementer](services/catalyst/.claude/agents/worker-service-implementer.md) role.
+
 To prove or reject a claim about multiplayer behaviour against a running stack
 (a pull request that fixes a connection problem, a decision record, a bug report), use
 [validate-multiplayer-claim](.claude/skills/validate-multiplayer-claim/SKILL.md).
@@ -68,6 +72,9 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - For changes affecting Explorer scene isolation, including web scene Fetch forwarding and shared
   V8/Deno build, packaging or CI inputs, apply the
   [scene sandbox review checks](rendering/bevy-explorer/docs/guidelines/security.md#reviewing-the-scene-sandbox).
+- For changes to a worker service, including its job table, trigger, claim or retry code, the
+  external process it runs, a public path that queues its work, its image, workflows or end-to-end
+  check, apply the [worker service review](services/catalyst/docs/worker-services.md#worker-service-review).
 - Never reset an existing database to fit a changed schema.
 - Never edit or delete a step under `schemas/migrations/` that the pull request's base already has (in CI), or the merge base with `origin/main` (locally); add a new one. `tooling/migration-immutable-check.py` fails on a step that is edited or gone.
 

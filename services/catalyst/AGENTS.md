@@ -29,3 +29,7 @@ their working reports belong in root `.agent-work/`.
 For a service or fleet reliability review, give the coordinating session the
 [service-reliability-reviewer](.claude/agents/service-reliability-reviewer.md)
 role, the tracking issue and the application revision.
+
+To build or change a worker service, give an agent the
+[worker-service-implementer](.claude/agents/worker-service-implementer.md) role, the worktree,
+branch, base revision and work package.
