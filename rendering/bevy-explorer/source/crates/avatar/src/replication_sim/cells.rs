@@ -5,11 +5,11 @@
 //!
 //! Each cell lists the measures the current receiver misses ([`Miss`]), each with its recorded
 //! worst value. A cell fails when it misses a measure it does not list by more than
-//! [`ON_THE_BAR`], meets one it lists by more than that, or lets a listed one grow past its
-//! recorded value by more than that, so a regression and a fix both show, and either updates the
-//! list. A measure within that band of its bar, or of its recorded value, may go either way: a run
-//! on another platform can land it on the other side. Counts take [`COUNT_SLACK`] instead of the
-//! band. Run with `--nocapture` for every cell's numbers ("clip … ahead of" or "behind the body"
+//! [`ON_THE_BAR`], meets one it lists by more than that, or lets a listed one move past its
+//! recorded value by more than that, up or down, so a regression, an improvement and a fix all
+//! show, and each updates the list. A measure within that band of its bar, or of its recorded
+//! value, may go either way: a run on another platform can land it on the other side. Counts take
+//! [`COUNT_SLACK`] instead of the band. Run with `--nocapture` for every cell's numbers ("clip … ahead of" or "behind the body"
 //! is `anim_offset_ms`); each cell's `misses […]` is its list as the run recorded it.
 
 use super::{
@@ -134,10 +134,11 @@ fn is_count(miss: Miss) -> bool {
     matches!(miss, Miss::Jerks | Miss::MissedChanges | Miss::ExtraChanges)
 }
 
-/// `limit` for `miss` moved `side` bands: up for 1, down for -1, not at all for 0.
+/// `limit` for `miss` moved `side` bands: up for 1, down for -1, not at all for 0. A count's limit
+/// stops at 0, so a count of 0 meets a bar of 0.
 fn widen(miss: Miss, limit: f64, side: f64) -> f64 {
     if is_count(miss) {
-        limit + side * COUNT_SLACK
+        (limit + side * COUNT_SLACK).max(0.0)
     } else {
         limit * (1.0 + side * ON_THE_BAR)
     }
@@ -146,11 +147,19 @@ fn widen(miss: Miss, limit: f64, side: f64) -> f64 {
 /// What `m` misses of `bar` with every limit moved `side` bands ([`widen`]), each with the value
 /// held to the limit and its number in words. A measure that is not a number misses.
 fn misses(m: &Metrics, bar: &Bar, side: f64) -> Vec<(Miss, f64, String)> {
-    let mut misses = Vec::new();
+    measures(m, bar)
+        .into_iter()
+        .filter(|(miss, value, limit, _)| value.is_nan() || *value > widen(*miss, *limit, side))
+        .map(|(miss, value, _, words)| (miss, value, words))
+        .collect()
+}
+
+/// Each measure of `m`: the value held to `bar`, the limit `bar` sets it and its number in words.
+/// Latency is left out when the source never moves.
+fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
+    let mut measures = Vec::new();
     let mut over = |miss: Miss, value: f64, limit: f64, words: String| {
-        if value.is_nan() || value > widen(miss, limit, side) {
-            misses.push((miss, value, words));
-        }
+        measures.push((miss, value, limit, words));
     };
     if let Some(past) = m.latency_past_network_ms {
         over(
@@ -229,7 +238,7 @@ fn misses(m: &Metrics, bar: &Bar, side: f64) -> Vec<(Miss, f64, String)> {
         bar.extra_changes,
         format!("extra clip changes {}", m.extra_changes),
     );
-    misses
+    measures
 }
 
 fn report(m: &Metrics) -> String {
@@ -285,13 +294,18 @@ struct Verdict {
     fixed: Vec<Miss>,
     /// Listed, and grown past its recorded value by more than the band, or no longer a number.
     worse: Vec<Miss>,
+    /// Listed, still missed, and fallen below its recorded value by more than the band.
+    improved: Vec<Miss>,
     /// Within the band of the bar, either way.
     on_the_bar: Vec<Miss>,
 }
 
 impl Verdict {
     fn passes(&self) -> bool {
-        self.new.is_empty() && self.fixed.is_empty() && self.worse.is_empty()
+        self.new.is_empty()
+            && self.fixed.is_empty()
+            && self.worse.is_empty()
+            && self.improved.is_empty()
     }
 }
 
@@ -302,6 +316,13 @@ fn judge(m: &Metrics, bar: &Bar, expected: &[(Miss, f64)]) -> Verdict {
     let nearly_missed = misses(m, bar, -1.0);
     let listed = |miss: &Miss| expected.iter().find(|(listed, _)| listed == miss);
     let nearly = |miss: &Miss| nearly_missed.iter().any(|(nearly, _, _)| nearly == miss);
+    let measures = measures(m, bar);
+    let value = |miss: &Miss| {
+        measures
+            .iter()
+            .find(|(measure, _, _, _)| measure == miss)
+            .map(|(_, value, _, _)| *value)
+    };
     Verdict {
         new: clearly_missed
             .iter()
@@ -321,6 +342,14 @@ fn judge(m: &Metrics, bar: &Bar, expected: &[(Miss, f64)]) -> Verdict {
                 })
             })
             .map(|(miss, _, _)| *miss)
+            .collect(),
+        improved: expected
+            .iter()
+            .filter(|(miss, recorded)| {
+                nearly(miss)
+                    && value(miss).is_some_and(|value| value < widen(*miss, *recorded, -1.0))
+            })
+            .map(|(miss, _)| *miss)
             .collect(),
         on_the_bar: nearly_missed
             .iter()
@@ -343,8 +372,8 @@ fn listed_miss(miss: Miss, value: f64) -> String {
     }
 }
 
-/// Hold the cell `name` through the current receiver: it misses `expected`, each no worse than
-/// its recorded value, and nothing else, but for measures within the band.
+/// Hold the cell `name` through the current receiver: it misses `expected`, each within the band
+/// of its recorded value, and nothing else, but for measures within the band of their bar.
 fn hold(
     name: &str,
     scenario: Scenario,
@@ -374,10 +403,12 @@ fn hold(
     );
     assert!(
         verdict.passes(),
-        "new misses {:?}, fixed {:?}, worse than listed {:?}; misses: {words}",
+        "new misses {:?}, fixed {:?}, worse than listed {:?}, better than listed {:?}; \
+         misses: {words}",
         verdict.new,
         verdict.fixed,
-        verdict.worse
+        verdict.worse,
+        verdict.improved
     );
 }
 
@@ -672,7 +703,7 @@ fn a_listed_miss_worse_than_recorded_fails_its_cell() {
 }
 
 /// A count within one of its bar may go either way: one past it is no new miss, two are, and a
-/// listed count fixes only once it is below its bar.
+/// listed count fixes only once it is below its bar, or at 0 for a bar of 0.
 #[test]
 fn a_count_within_one_of_its_bar_may_go_either_way() {
     let jerks = |jerks| Metrics {
@@ -684,7 +715,55 @@ fn a_count_within_one_of_its_bar_may_go_either_way() {
     assert!(verdict.on_the_bar.contains(&Miss::Jerks), "{verdict:?}");
     assert_eq!(judge(&jerks(2), &CLEAN, &[]).new, [Miss::Jerks]);
     // the poor bar allows one jerk
-    let listed = [(Miss::Jerks, 3.0)];
+    let listed = [(Miss::Jerks, 2.0)];
     assert!(judge(&jerks(1), &POOR, &listed).passes());
     assert_eq!(judge(&jerks(0), &POOR, &listed).fixed, [Miss::Jerks]);
+    // the clean bar allows none, so a listed count fixes at 0 and holds at 1
+    let listed = [
+        (Miss::Jerks, 1.0),
+        (Miss::MissedChanges, 1.0),
+        (Miss::ExtraChanges, 1.0),
+    ];
+    let verdict = judge(&meets_the_clean_bar(), &CLEAN, &listed);
+    assert_eq!(
+        verdict.fixed,
+        [Miss::Jerks, Miss::MissedChanges, Miss::ExtraChanges],
+        "{verdict:?}"
+    );
+    let one = Metrics {
+        jerks: 1,
+        missed_changes: 1,
+        extra_changes: 1,
+        ..meets_the_clean_bar()
+    };
+    let verdict = judge(&one, &CLEAN, &listed);
+    assert!(verdict.passes(), "{verdict:?}");
+    // as the jog lists its jerks
+    assert_eq!(
+        judge(&meets_the_clean_bar(), &CLEAN, &[(Miss::Jerks, 8.0)]).fixed,
+        [Miss::Jerks]
+    );
+}
+
+/// A measure a cell lists may not fall below its recorded value by more than the band, or by more
+/// than one for a count, while it still misses its bar: the list then holds it to the better value.
+#[test]
+fn a_listed_miss_better_than_recorded_fails_its_cell() {
+    let listed = [(Miss::PosP95, 267.9), (Miss::Jerks, 8.0)];
+    let held = Metrics {
+        pos_p95_cm: 240.0,
+        jerks: 7,
+        ..meets_the_clean_bar()
+    };
+    let verdict = judge(&held, &POOR, &listed);
+    assert!(verdict.passes(), "{verdict:?}");
+    let better = Metrics {
+        pos_p95_cm: 30.0,
+        jerks: 6,
+        ..held
+    };
+    let verdict = judge(&better, &POOR, &listed);
+    assert_eq!(verdict.improved, [Miss::PosP95, Miss::Jerks], "{verdict:?}");
+    assert!(verdict.fixed.is_empty(), "{verdict:?}");
+    assert!(!verdict.passes());
 }

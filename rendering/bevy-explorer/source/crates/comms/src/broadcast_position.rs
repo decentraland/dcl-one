@@ -84,6 +84,8 @@ pub struct Outgoing {
     /// The scene-driven animation packet, for the avatar renderers, when there is animation state
     /// to send.
     pub scene_driven_animation: Option<rfc4::SceneDrivenAnimation>,
+    /// The player's position in wire coordinates, for Archipelago.
+    pub dcl_position: DclTranslation,
 }
 
 /// The local player's sender from frame to frame: which frames go out and what each carries.
@@ -308,6 +310,7 @@ impl PositionSender {
         Some(Outgoing {
             movement,
             scene_driven_animation,
+            dcl_position,
         })
     }
 }
@@ -352,6 +355,7 @@ fn broadcast_position(
     let Some(Outgoing {
         movement: movement_uncompressed,
         scene_driven_animation,
+        dcl_position,
     }) = sender.frame(frame, || wallet.address())
     else {
         return;
@@ -363,7 +367,6 @@ fn broadcast_position(
     // transport bridges it into a `PlayerStateInput`), and `Position` to Archipelago, which clusters
     // islands from it. Every realm is a Pulse realm, so no byte transport carries avatar state — a
     // peer that can't be reached over Pulse can't be reached at all.
-    let dcl_position = DclTranslation::from_bevy_translation(translation);
     let dcl_rotation = DclQuat::from_bevy_quat(rotation);
     let position_packet = rfc4::Packet {
         message: Some(rfc4::packet::Message::Position(rfc4::Position {

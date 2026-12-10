@@ -100,6 +100,7 @@ impl Sender {
         let Outgoing {
             movement,
             scene_driven_animation,
+            ..
         } = self.sender.frame(player, || Some(address))?;
         Some(Sent {
             state: from_movement(&movement, &self.grid),
