@@ -60,7 +60,16 @@ pub async fn build_state(
     let pool = gatekeeper.pool.clone();
     let http = gatekeeper.http.clone();
     let ban_checker = BanChecker::new(gatekeeper.policy.clone(), gatekeeper.bans.clone());
-    let deny_list = DenyList::new(settings.auth.deny_list_url.clone(), http.clone());
+    // One cell for the process: the connector and the gatekeeper read the same
+    // `DENY_LIST_URL`, and a cell each fetched the list twice per refresh.
+    let deny_list = if gatekeeper
+        .deny_list
+        .reads(settings.auth.deny_list_url.as_deref())
+    {
+        Arc::clone(&gatekeeper.deny_list)
+    } else {
+        DenyList::new(settings.auth.deny_list_url.clone(), http.clone())
+    };
     if !deny_list.is_armed() {
         tracing::warn!(
             "DENY_LIST_URL is unset \u{2014} the wallet denylist is DISARMED and no address \

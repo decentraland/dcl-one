@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Chat } from '../../features/chat/Chat'
 import { SettingsPanel } from '../../features/settings/SettingsPanel'
@@ -35,8 +35,8 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
-// The auto-translate switch of the open conversation menu.
-const autoTranslateSwitch = (): HTMLElement => within(screen.getByRole('menuitemcheckbox', { name: /Auto-Translate/ })).getByRole('switch')
+// The auto-translate row of the open conversation menu: the row is the switch.
+const autoTranslateSwitch = (): HTMLElement => screen.getByRole('menuitemcheckbox', { name: /Auto-Translate/ })
 
 describe('translation languages', () => {
   it('matches browser tags to the server languages', () => {
@@ -306,7 +306,7 @@ describe('translation settings', () => {
   it('the Chat tab holds the auto-translate default, kept as a HUD pref', async () => {
     render(
       <SettingsPanel
-        lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }}
+        lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }}
         settings={{ ...fakeSession().settings, open: true, list: [] }}
         bindings={fakeSession().bindings}
         profile={fakeProfileState()}
@@ -322,7 +322,7 @@ describe('translation settings', () => {
     setPingMode('community:c1', 'all')
     render(
       <SettingsPanel
-        lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }}
+        lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }}
         settings={{ ...fakeSession().settings, open: true, list: [] }}
         bindings={fakeSession().bindings}
         profile={fakeProfileState()}
@@ -344,7 +344,7 @@ describe('translation settings', () => {
     setPingMode('community:c1', 'mentions')
     render(
       <SettingsPanel
-        lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }}
+        lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }}
         settings={{ ...fakeSession().settings, open: true, list: [] }}
         bindings={fakeSession().bindings}
         profile={fakeProfileState()}
