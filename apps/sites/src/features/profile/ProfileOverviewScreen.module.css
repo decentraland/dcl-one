@@ -1,0 +1,12 @@
+.avatar {
+  position: relative;
+}
+
+.live {
+  position: absolute;
+  inset: 0;
+}
+
+.live[aria-hidden="true"] {
+  visibility: hidden;
+}

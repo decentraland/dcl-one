@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import {
   AvatarBody,
   EquippedItems,
@@ -12,6 +14,9 @@ import { playUrl } from "@/data/lib/catalyst/bases";
 import type { ProfileBadge } from "@/data/lib/catalyst/social/badges";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
+import WearablePreview from "../wearable-preview/WearablePreview";
+
+import styles from "./ProfileOverviewScreen.module.css";
 import { CreationCard } from "./collectibles";
 import { useProfileBadges, useWornCollectibles } from "./hooks";
 import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
@@ -78,6 +83,23 @@ function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean
   );
 }
 
+function ProfileAvatar({ profile }: { profile: ProfileVM }) {
+  const [ready, setReady] = useState(false);
+  return (
+    <div className={styles.avatar}>
+      <AvatarBody imageUrl={ready ? undefined : profile.bodyUrl || undefined} name={profile.name} />
+      <div className={styles.live} role="img" aria-label={`${profile.name}'s avatar`} aria-hidden={!ready}>
+        <WearablePreview
+          profile={profile.address}
+          spin={false}
+          pauseOffscreen
+          onStatus={(status) => setReady(status === "ready")}
+        />
+      </div>
+    </div>
+  );
+}
+
 /** Overview with the profile site's look: header, tab bar, avatar column, About, Links and the items worn. */
 export function ProfileOverviewScreen({ profile, hasProfile, own, tabs, onTab }: ProfileOverviewScreenProps) {
   const badges = useProfileBadges(profile.address, hasProfile);
@@ -88,7 +110,13 @@ export function ProfileOverviewScreen({ profile, hasProfile, own, tabs, onTab }:
       tabs={tabs}
       active="overview"
       onTab={onTab}
-      aside={<AvatarBody imageUrl={profile.bodyUrl || undefined} name={profile.name} />}
+      aside={
+        hasProfile ? (
+          <ProfileAvatar key={profile.address} profile={profile} />
+        ) : (
+          <AvatarBody imageUrl={profile.bodyUrl || undefined} name={profile.name} />
+        )
+      }
     >
       <ProfileOverview
         own={own}
