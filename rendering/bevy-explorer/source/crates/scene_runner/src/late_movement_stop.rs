@@ -140,7 +140,7 @@ fn is_ready_stop_for(
     reply.0 == request.scene && is_small_fresh_stop(&reply.1, previous, request.expected_runtime)
 }
 
-pub(crate) fn trace_movement(crdt: &CrdtStore) -> Option<(u32, [f32; 3])> {
+pub(crate) fn trace_movement(crdt: &dcl_types::interface::CrdtStore) -> Option<(u32, [f32; 3])> {
     let entry = crdt
         .lww
         .get(&SceneComponentId::AVATAR_MOVEMENT)?
