@@ -59,11 +59,18 @@ in-app purchases cannot be clawed back by a later Apple refund
   bytes before hex encoding), checks each SHA-256 and declared size, and stops
   on invalid bytes with the source key and declared and actual sizes. Each
   picture is capped at 1 MiB. Inventory writes follow each batch of durable files.
-  Rerunning checks every source picture again, repairs missing or corrupt files,
-  and safely repeats inventory
-  writes. `--verify` needs no source connection: it checks both the inventory and
-  imported thumbnail rows for missing or corrupt files. Outfit imports also run
-  this verification. Stop upstream writers for the final pass and keep storage GC
+  Reruns scan source keys and sizes, hash the recorded local files, and fetch
+  source bytes only for new, missing or corrupt pictures. `--refresh` forces a
+  full source-byte recheck. Both paths renew the modification time of confirmed
+  files without rewriting their bytes, restarting the GC's one-hour orphan grace.
+  Local verification still reads all recorded pictures; measure the final pass
+  against a representative dataset before scheduling cutover downtime.
+  `--verify` needs only read access to an initialized target database and the
+  store; it creates no tables and needs no source connection. It checks both the
+  inventory and imported thumbnail rows for missing or corrupt files. Outfit
+  imports check pictures before any import step and again after the run.
+  Unsupported missing-object and worker options are rejected. Stop upstream
+  writers for the final pass and keep storage GC
   off until the thumbnail records are loaded. No file, bucket or URL export is needed.
 - **Badge processor.** Capture the node's deployment and client-event positions
   when the upstream badge processor stops, and seed the processor's cursors at
@@ -256,6 +263,11 @@ These explicit commands also accept `--dry-run`. Selecting a financial step
 automatically includes its guard first; guards check outstanding operations,
 but do not stop upstream writers. Explicit `run shop-server` includes its
 financial steps as well as its other data, so it is a cutover command too.
+It requires `--storage-root` or `STORAGE_ROOT_FOLDER` (or the node's
+`--content-dir` / `STORAGE_CONTENT_DIR`) and checks pictures before any import
+step commits and again at the end. A missing or corrupt picture at the first
+check leaves the treasury untouched; a failure at the closing check does not
+undo steps already committed. Treasury-only commands above need no blob store.
 
 `blobs worlds-content-server` reads from the source database which objects its rows name,
 copies each from upstream storage (`--from-dir`, or `--from-s3 BUCKET`) into

@@ -1577,6 +1577,11 @@ def cmd_run(args, sources):
     store = None
     if verify and (not args.dry_run or any(step.source == CAMERA for step, _, _ in plans)):
         store = content_store(args)
+    if 'shop-server' in verify and not args.dry_run:
+        log('shop-server: checking pictures before any import step commits')
+        if verify_shop_pictures(store, target_url, log):
+            raise MigrationError('shop-server: missing or corrupt pictures; re-run `blobs shop-server` '
+                                 'before importing (no import steps were run)')
     if args.dry_run:
         for step, source_url, walk in plans:
             if step.source == CAMERA:
@@ -1602,8 +1607,11 @@ def cmd_run(args, sources):
                 continue  # Each bounded Camera batch was hash-verified before publication.
             log(f'{name}: checking that the store holds every imported blob')
             # Objects upstream itself lost are served as missing, as upstream did.
-            if verify_blobs(name, store, target_url, log, recorded_missing(name, target_url)):
-                raise MigrationError(f'{name}: imported rows name blobs missing from {store.contents};'
+            failed = (verify_shop_pictures(store, target_url, log) if name == 'shop-server' else
+                      verify_blobs(name, store, target_url, log, recorded_missing(name, target_url)))
+            if failed:
+                problem = 'missing or corrupt' if name == 'shop-server' else 'missing'
+                raise MigrationError(f'{name}: imported rows name blobs {problem} from {store.contents};'
                                      ' re-run `blobs` (and never run the storage GC between `blobs` and `run`)')
     return 0
 
@@ -2013,51 +2021,104 @@ def cmd_event_posters(args):
 SHOP_PICTURE_BATCH_ROWS = 16  # At most 16 MiB of picture bytes before hex encoding.
 
 
+def verify_shop_pictures(store, target_url, log):
+    try:
+        return verify_blobs('shop-server', store, target_url, log)
+    except (OSError, ValueError) as e:
+        raise MigrationError(f'shop-server: cannot verify picture files: {e}') from e
+
+
 def cmd_shop_pictures(args, sources):
-    """Walk immutable thumbnail rows by hash in bounded batches."""
-    if args.from_dir or args.from_s3 or args.from_url or args.refresh:
-        raise MigrationError('Shop pictures are read from SHOP_SERVER_DATABASE_URL; file and URL sources do not apply')
+    """Walk immutable thumbnail metadata; fetch only pictures not confirmed in the store."""
+    if (args.from_dir or args.from_s3 or args.from_url or args.allow_missing or args.retry_missing
+            or args.skip_probe or args.max_missing != 1.0 or args.max_missing_count != 10
+            or args.workers != 8 or args.s3_prefix):
+        raise MigrationError('Shop pictures accept only --to or --content-dir, --verify and --refresh; '
+                             'pictures are read from SHOP_SERVER_DATABASE_URL')
     target_url = database_url(args.target_env)
     blobs = load_blobs_module()
-    store = blobs.Store(storage_root(args))
-    ensure_checkpoint_table(target_url)
+    store = content_store(args, blobs)
+    if args.verify and args.refresh:
+        raise MigrationError('Shop pictures: --verify and --refresh cannot be combined')
     log = lambda line: print(line, flush=True)  # noqa: E731
     if args.verify:
-        return verify_blobs('shop-server', store, target_url, log)
+        return verify_shop_pictures(store, target_url, log)
+    ensure_checkpoint_table(target_url)
     source_url = database_url(sources['shop-server'].database_env)
     cursor = None
     counts = {'copied': 0, 'present': 0}
     while True:
-        predicate = '' if cursor is None else f'WHERE hash > {literal(cursor)}'
-        # Do not transfer oversized bytea values, even if the source metadata claims a smaller size.
-        rows = psql(source_url, "SELECT encode(convert_to(hash, 'UTF8'), 'hex'), size, octet_length(bytes), "
-                    "CASE WHEN octet_length(bytes) BETWEEN 1 AND 1048576 THEN encode(bytes, 'hex') ELSE '' END "
-                    f'FROM outfit_thumbnails {predicate} ORDER BY hash LIMIT {SHOP_PICTURE_BATCH_ROWS};\n',
-                    read_only=True).splitlines()
-        if not rows:
-            break
         stored = []
+        key = '<unreadable key>'
         try:
-            for row in rows:
-                key_hex, size_text, actual_text, data_hex = row.split('\t')
-                key = bytes.fromhex(key_hex).decode()
-                data = bytes.fromhex(data_hex)
-                if (not re.fullmatch(r'[0-9a-f]{64}', key) or not data or len(data) != int(size_text)
-                        or hashlib.sha256(data).hexdigest() != key):
-                    label = repr(key[:80]) + ('...' if len(key) > 80 else '')
-                    raise MigrationError(f'shop-server: thumbnail {label}: declared size {size_text}, '
-                                         f'actual size {actual_text}; bytes do not match their SHA-256 or size '
-                                         '(or exceed 1 MiB); copy stopped')
-                cid = blobs.hash_bytes_v1(data)
-                status = blobs._store_bytes(store, cid, data)
-                stored.append((key, cid, len(data)))
+            predicate = '' if cursor is None else f'WHERE hash > {literal(cursor)}'
+            rows = psql(source_url, "SELECT encode(convert_to(hash, 'UTF8'), 'hex'), size "
+                        f'FROM outfit_thumbnails {predicate} ORDER BY hash LIMIT {SHOP_PICTURE_BATCH_ROWS};\n',
+                        read_only=True).splitlines()
+            if not rows:
+                break
+            metadata = [(bytes.fromhex(k).decode(), n) for k, n in (row.split('\t') for row in rows)]
+            keys = ', '.join(literal(k) for k, _ in metadata)
+            inventory = {k: (cid, n) for k, cid, n in hex_rows(psql(
+                target_url, "SELECT encode(convert_to(object_key, 'UTF8'), 'hex'), "
+                            "encode(convert_to(hash, 'UTF8'), 'hex'), encode(convert_to(size::text, 'UTF8'), 'hex') "
+                            f"FROM dcl_migration.blob_inventory WHERE source = 'shop-server' AND object_key IN ({keys});\n",
+                read_only=True), 3)}
+            held = {}
+            for key, size in metadata:
+                entry = inventory.get(key)
+                if (not args.refresh and re.fullmatch(r'[0-9a-f]{64}', key) and entry
+                        and entry[1] == size and size.isdecimal() and 1 <= int(size) <= 1048576
+                        and blobs.is_canonical_cid(entry[0]) and store.intact(entry[0]) == int(size)):
+                    held[key] = entry[0]
+            needed = [k for k, _ in metadata if k not in held]
+            payloads = {}
+            if needed:
+                wanted = ', '.join(literal(k) for k in needed)
+                # Oversized bytea values never cross the connection, even with false size metadata.
+                payloads = {k: (n, actual, data) for k, n, actual, data in (
+                    row.split('\t') for row in psql(
+                        source_url, "SELECT encode(convert_to(hash, 'UTF8'), 'hex'), size, octet_length(bytes), "
+                                    "CASE WHEN octet_length(bytes) BETWEEN 1 AND 1048576 THEN encode(bytes, 'hex') ELSE '' END "
+                                    f'FROM outfit_thumbnails WHERE hash IN ({wanted});\n', read_only=True).splitlines())}
+            for key, size in metadata:
+                if key in held:
+                    cid, status = held[key], 'present'
+                else:
+                    raw = payloads.get(key.encode().hex())
+                    if raw is None:
+                        raise MigrationError(f'shop-server: thumbnail {key[:80]!r}: source row disappeared; stop writers and retry')
+                    size, actual, data_hex = raw
+                    data = bytes.fromhex(data_hex)
+                    if (not re.fullmatch(r'[0-9a-f]{64}', key) or not data or not size.isdecimal()
+                            or len(data) != int(size) or hashlib.sha256(data).hexdigest() != key):
+                        label = repr(key[:80]) + ('...' if len(key) > 80 else '')
+                        raise MigrationError(f'shop-server: thumbnail {label}: declared size {size}, '
+                                             f'actual size {actual}; bytes do not match their SHA-256 or size '
+                                             '(or exceed 1 MiB); copy stopped')
+                    cid = blobs.hash_bytes_v1(data)
+                    status = blobs._store_bytes(store, cid, data)
+                if status == 'present':
+                    # Renew the GC orphan grace without rewriting already confirmed picture bytes.
+                    os.utime(store.path(cid), None, follow_symlinks=False)
+                stored.append((key, cid, int(size)))
                 counts[status] += 1
                 cursor = key
-        finally:
-            # Files precede inventory; retain the durable prefix even if a later row fails.
+        except (MigrationError, OSError, ValueError) as e:
+            # Preserve the original failure even when checkpointing the durable prefix also fails.
+            try:
+                record_blobs(target_url, 'shop-server', stored, [])
+            except (MigrationError, OSError) as inventory_error:
+                log(f'shop-server: could not record completed pictures: {inventory_error}')
+            if isinstance(e, MigrationError):
+                raise
+            raise MigrationError(f'shop-server: thumbnail {key[:80]!r}: copy failed: {e}') from e
+        try:
             record_blobs(target_url, 'shop-server', stored, [])
+        except OSError as e:
+            raise MigrationError(f'shop-server: cannot record completed pictures: {e}') from e
     log(f'shop-server: copied {counts["copied"]}, already there {counts["present"]}')
-    return verify_blobs('shop-server', store, target_url, log)
+    return verify_shop_pictures(store, target_url, log)
 
 
 def cmd_blobs(args, sources):
@@ -2260,7 +2321,7 @@ def verify_blobs(source, store, target_url, log, skip=frozenset()):
             log(f'{source}: {checked} references checked, {missing} missing or corrupt')
             return int(missing > 0)
     lacking, checked = {}, {}
-    for owner, key in hex_rows(psql(target_url, BLOB_SETS[source]['target'] + ';\n'), 2):
+    for owner, key in hex_rows(psql(target_url, BLOB_SETS[source]['target'] + ';\n', read_only=True), 2):
         if key in skip:
             continue
         if key not in checked:
@@ -2500,7 +2561,7 @@ def parser():
     blobs.add_argument('--from-url', help='badges, social-service-ea and events: upstream CDN or bucket base URL'
                                           ' (default: its production one)')
     blobs.add_argument('--refresh', action='store_true',
-                       help='badges: copy every texture again, also those already in the directory')
+                       help='badges: copy every texture again; shop-server: recheck every source picture, including confirmed ones')
     blobs.add_argument('--from-s3', metavar='BUCKET', help='upstream S3 bucket (needs boto3)')
     blobs.add_argument('--s3-prefix', default='', help=argparse.SUPPRESS)
     blobs.add_argument('--workers', type=int, default=8)
