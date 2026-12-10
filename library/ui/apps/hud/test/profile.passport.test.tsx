@@ -73,13 +73,16 @@ describe('profile passport', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shows the #tag of an unclaimed name only, and copies the name with it', () => {
+  it('shows the #tag of an unclaimed name only, and copies the name with it', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
     const { rerender } = render(<ProfilePassport profile={{ ...profile, name: 'kurd#b635', hasClaimedName: false }} onClose={vi.fn()} />)
     expect(screen.getByText('#b635')).toBeInTheDocument()
     expect(screen.queryByLabelText('verified')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Copy name' }))
+    // The button says it copied once the clipboard has answered.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy name' }))
+    })
     expect(writeText).toHaveBeenLastCalledWith('kurd#b635')
     rerender(<ProfilePassport profile={profile} onClose={vi.fn()} />)
     expect(screen.queryByText(/^#/)).toBeNull()
@@ -128,6 +131,7 @@ describe('profile passport', () => {
     afterEach(() => slot.mockClear())
 
     it("should show it in the column in the picture's place, over the background of the tab on show", async () => {
+      setPublicReelFetcher(async () => ({ ok: true, photos: [], total: 0, max: 500 }))
       render(<ProfilePassport profile={{ ...profile, bodyImage: 'https://x/body.png' }} avatar={slot} onClose={vi.fn()} />)
       expect(screen.getByTestId('live-avatar')).toHaveAttribute('data-background', 'overview')
       expect(screen.queryByRole('img', { name: 'kurd' })).toBeNull()
@@ -375,11 +379,50 @@ describe('profile passport', () => {
       expect(screen.getByRole('heading', { name: 'Traveler Bronze' })).toBeInTheDocument()
       expect(screen.getByText('Locked')).toBeInTheDocument()
       expect(screen.getByText('50 scenes explored', { selector: 'p' })).toBeInTheDocument()
-      expect(screen.getByText('NEXT TIER: Bronze')).toBeInTheDocument()
+      expect(screen.getByText('Bronze', { selector: 'span' }).parentElement).toHaveTextContent('NEXT TIER: Bronze')
+      // Past the first step, the card names what its bar counts toward.
+      expect(screen.getByText('NEXT TIER')).toBeInTheDocument()
       // The card carries the bar alone; the detail adds the count.
       expect(screen.getAllByText('5/50')).toHaveLength(1)
       expect(screen.getAllByRole('progressbar')).toHaveLength(2)
     })
+  })
+
+  it('a tiered badge with no step done shows its bar without NEXT TIER on the card', async () => {
+    const fresh = { ...profile.badges![1], progress: { done: 0, target: 50 } }
+    render(<ProfilePassport profile={{ ...profile, badges: [fresh] }} isSelf onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(screen.getAllByRole('progressbar')).toHaveLength(2)
+    // The detail still names the next tier; the card's own "NEXT TIER" waits for the first step.
+    expect(screen.getAllByText(/NEXT TIER/)).toHaveLength(1)
+    expect(screen.getByText(/NEXT TIER/)).toHaveTextContent('NEXT TIER: Bronze')
+  })
+
+  it('a badge whose target is 0 draws no progress bar', async () => {
+    const none = { ...profile.badges![1], progress: { done: 0, target: 0 } }
+    render(<ProfilePassport profile={{ ...profile, badges: [none] }} isSelf onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    expect(screen.queryByText('0/0')).not.toBeInTheDocument()
+  })
+
+  it('your own tiered badge with every tier reached says so on its card and beside its tiers', async () => {
+    const done = { ...profile.badges![1], progress: undefined, tiers: profile.badges![1].tiers!.map((t) => ({ ...t, unlockedAt: 1 })) }
+    const { unmount } = render(<ProfilePassport profile={{ ...profile, badges: [done] }} isSelf onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(screen.getByText('ACHIEVED')).toBeInTheDocument()
+    expect(screen.getByText('TOP TIER ACHIEVED')).toBeInTheDocument()
+    unmount()
+    render(<ProfilePassport profile={{ ...profile, badges: [done] }} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(screen.queryByText('ACHIEVED')).not.toBeInTheDocument()
+    expect(screen.queryByText('TOP TIER ACHIEVED')).not.toBeInTheDocument()
+  })
+
+  it('a passport without badges says so on the Badges tab', async () => {
+    render(<ProfilePassport profile={{ ...profile, badges: [] }} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(screen.getByText('No badges achieved.')).toBeInTheDocument()
   })
 
   it('shows a graceful empty state when the user has no details', () => {

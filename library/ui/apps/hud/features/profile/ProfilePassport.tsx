@@ -25,6 +25,7 @@ import {
   ProfileRealName,
   ProfileRelationship,
   ProfileSexOrientation,
+  ProgressBar,
   ScrollThumb,
   ShopCard,
   ShopCardPrice,
@@ -161,32 +162,46 @@ function BadgeTile({ badge }: { badge: Badge }): React.JSX.Element {
   )
 }
 
-function BadgeProgress({ done, target, bare = false }: { done: number; target: number; bare?: boolean }): React.JSX.Element {
-  const pct = target > 0 ? Math.min(100, Math.round((done * 100) / target)) : 0
+// Steps toward the next tier or toward a multi-step badge: the card's bar alone, the detail's with its count.
+// A badge can come with a target of 0: there is nothing to count toward, so no bar is drawn (the shared bar
+// would read a max of 0 as its default 100).
+function BadgeProgress({ done, target, bare = false }: { done: number; target: number; bare?: boolean }): React.JSX.Element | null {
+  if (target <= 0) return null
   return (
-    <div className={styles.badgeProgress}>
-      <div className={styles.badgeBar} role="progressbar" aria-valuenow={done} aria-valuemin={0} aria-valuemax={target}>
-        <div className={styles.badgeBarFill} style={{ width: `${pct}%` }} />
-      </div>
-      {!bare && (
-        <span className={styles.badgeBarValue}>
-          {done}/{target}
-        </span>
-      )}
-    </div>
+    <ProgressBar
+      className={bare ? styles.badgeBarCard : styles.badgeBarDetail}
+      aria-label="Progress"
+      aria-valuetext={`${done} of ${target}`}
+      value={done}
+      max={target}
+      valueLabel={bare ? undefined : `${done}/${target}`}
+    />
   )
 }
+
+/** Your own tiered badge with every tier reached. */
+const topTierReached = (badge: Badge, isSelf: boolean): boolean => isSelf && badge.tiers != null && badge.tiers.length > 0 && badge.tiers.every((t) => t.unlockedAt != null)
 
 // The Badges tab's grid card, after unity-explorer's: icon, name, then the unlock month — or,
 // on your own passport, how far you are from the next tier (or from a multi-step badge).
 function BadgeCard({ badge, isSelf, selected, onSelect }: { badge: Badge; isSelf: boolean; selected: boolean; onSelect: (id: string) => void }): React.JSX.Element {
+  const steps = isSelf && badge.progress != null && badge.progress.target > 0 ? badge.progress : null
   const foot =
-    isSelf && badge.progress != null ? (
+    steps != null ? (
       <>
-        <BadgeProgress {...badge.progress} bare />
+        {badge.tiers != null && steps.done > 0 && <span className={styles.badgeNextTier}>NEXT TIER</span>}
+        <BadgeProgress {...steps} bare />
       </>
     ) : badge.unlockedAt != null ? (
-      <time dateTime={new Date(badge.unlockedAt).toISOString()}>{monthYear(badge.unlockedAt)}</time>
+      <>
+        {topTierReached(badge, isSelf) && (
+          <span className={styles.badgeAchieved}>
+            <Check size={8} strokeWidth={3} />
+            ACHIEVED
+          </span>
+        )}
+        <time dateTime={new Date(badge.unlockedAt).toISOString()}>{monthYear(badge.unlockedAt)}</time>
+      </>
     ) : (
       '—'
     )
@@ -239,11 +254,19 @@ function BadgeDetail({ badge, tierId, isSelf, onSelectTier }: { badge: Badge; ti
           ))}
         </div>
       )}
+      {topTierReached(badge, isSelf) && (
+        <div className={styles.badgeTopTier}>
+          <Check size={14} strokeWidth={3} />
+          TOP TIER ACHIEVED
+        </div>
+      )}
       {isSelf && badge.progress != null && (
         <div className={styles.badgeNext}>
           {nextTier != null && (
             <>
-              <div className={styles.badgeLabel}>NEXT TIER: {nextTier.name}</div>
+              <div className={styles.badgeNextLabel}>
+                NEXT TIER: <span>{nextTier.name}</span>
+              </div>
               <div className={styles.badgeNextDesc}>{nextTier.description}</div>
             </>
           )}
@@ -378,10 +401,8 @@ function CreationsSection({ address, onShopItem }: { address: string; onShopItem
 
   if (load.status === 'loading') {
     return (
-      <section className={`${styles.card} ${styles.cardFill}`}>
-        <div className={styles.emptyState}>
-          <Spinner variant="thin" size={34} />
-        </div>
+      <section className={`${styles.card} ${styles.cardLight} ${styles.cardFill}`}>
+        <Spinner variant="thin" size={34} />
       </section>
     )
   }
@@ -401,27 +422,30 @@ function CreationsSection({ address, onShopItem }: { address: string; onShopItem
   const { wearables, emotes } = load.creations
   if (wearables.length === 0 && emotes.length === 0) {
     return (
-      <section className={`${styles.card} ${styles.cardFill}`}>
-        <div className={styles.emptyState}>
-          <span className={styles.emptyIcon}>
-            <Search size={34} />
-          </span>
-          <p className={styles.emptyText}>There are no creations to show yet</p>
-        </div>
+      <section className={`${styles.card} ${styles.cardLight} ${styles.cardFill}`}>
+        <EmptyState
+          size="lg"
+          icon={
+            <span className={styles.emptyIcon}>
+              <Search size={34} />
+            </span>
+          }
+          title="There are no creations to show yet"
+        />
       </section>
     )
   }
   return (
-    <section className={styles.card}>
+    <section className={`${styles.card} ${styles.cardLight} ${styles.cardGrow}`}>
       {wearables.length > 0 && (
         <>
-          <h2 className={styles.cardTitle}>Wearables</h2>
+          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Wearables:</h2>
           <EquippedRow tiles={wearables.map((w) => creationTile(w, false, onShopItem))} />
         </>
       )}
       {emotes.length > 0 && (
         <>
-          <h2 className={styles.cardTitle}>Emotes</h2>
+          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Emotes:</h2>
           <EquippedRow tiles={emotes.map((e) => creationTile(e, true, onShopItem))} />
         </>
       )}
@@ -821,7 +845,7 @@ export function ProfilePassport({
               />
             )}
             {tab === 'overview' && !hasOverview && !editMode && !canEdit && (
-              <div className={styles.empty}>This profile has no details to show yet.</div>
+              <EmptyState variant="inline" title="This profile has no details to show yet." />
             )}
             {tab === 'overview' && (hasOverview || canEdit) && (
               <>
@@ -888,7 +912,7 @@ export function ProfilePassport({
                   </section>
                 )}
                 {hasBadges && (
-                  <section className={`${styles.card} ${styles.cardBadges}`}>
+                  <section className={`${styles.card} ${styles.cardLight}`}>
                     <h2 className={styles.cardTitle}>Badges</h2>
                     <div className={styles.badgeRow}>
                       {unlockedBadges.slice(0, OVERVIEW_BADGES).map((b) => <BadgeTile key={b.id} badge={b} />)}
@@ -899,7 +923,7 @@ export function ProfilePassport({
             )}
 
             {tab === 'badges' && (
-              <section className={styles.card}>
+              <section className={`${styles.card} ${styles.cardLight} ${badges.length > 0 ? styles.cardGrow : styles.cardFill}`}>
                 {badgeGroups.length > 0 ? (
                   <>
                     <div className={styles.badgePills} role="group" aria-label="Badge categories">
@@ -929,7 +953,7 @@ export function ProfilePassport({
                     ))}
                   </div>
                 ) : (
-                  <div className={styles.empty}>No badges yet.</div>
+                  <p className={styles.badgesNone}>No badges achieved.</p>
                 )}
               </section>
             )}
@@ -941,14 +965,17 @@ export function ProfilePassport({
                 isSelf={isSelf}
                 actions={photoActions}
                 empty={
-                  <section className={`${styles.card} ${styles.cardFill}`}>
-                    <div className={styles.emptyState}>
-                      <span className={styles.emptyIcon}>
-                        <Icon name="gallery" size={34} />
-                      </span>
-                      <p className={styles.emptyTitle}>No photos here yet!</p>
-                      {isSelf && <p className={styles.emptySub}>✨ Set your photos as public to make them visible in your Profile &amp; Communities ✨</p>}
-                    </div>
+                  <section className={`${styles.card} ${styles.cardLight} ${styles.cardFill}`}>
+                    <EmptyState
+                      size="lg"
+                      icon={
+                        <span className={`${styles.emptyIcon} ${styles.emptyIconLg}`}>
+                          <Icon name="gallery" size={44} />
+                        </span>
+                      }
+                      title="No photos here yet!"
+                      subtitle={isSelf ? '✨ Set your photos as public to make them visible in your Profile & Communities ✨' : undefined}
+                    />
                   </section>
                 }
               />
