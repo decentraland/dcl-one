@@ -16662,11 +16662,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/donate/DonatePanel.module.css",
-      "sha256": "9c88f84b3813dda7763ac751c06573fb8502524ea1416c8c42d72bfc33a5ebe9"
+      "sha256": "2d74b91894ed75c6a74e3f9d74fc76802d0f22a8284597c0c554f4debad92758"
     },
     {
       "path": "library/ui/apps/hud/features/donate/DonatePanel.tsx",
-      "sha256": "6f068c870b326a6d033805f0dbed5cd45e2e8d84f082fd0f51b575ce57404805"
+      "sha256": "03210b35893731d6c332a11310dc03f2ae7f74f2dda220184380a7995b6499e0"
     },
     {
       "path": "library/ui/apps/hud/features/donate/types.ts",
@@ -17058,11 +17058,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/gifting/GiftTransferPanel.module.css",
-      "sha256": "665cd9f93f5905952720ac393f2c213fc34a1e9f3a0ae992febc252e83f08b17"
+      "sha256": "4a82a05f338ff5948abe585fbea966912866d47aecd681db7b98121a3bce98a3"
     },
     {
       "path": "library/ui/apps/hud/features/gifting/GiftTransferPanel.tsx",
-      "sha256": "54c50ef28a84ed7b0ec63ca42f01743677e53dbbf2a4818ff5a755fef7fcd6f0"
+      "sha256": "e05438a9a5fe28478797f47365d015812e1e38057bc614e2392200595f786181"
     },
     {
       "path": "library/ui/apps/hud/features/gifting/giftTracking.ts",
@@ -21014,7 +21014,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "3545ab62caa4b307fe4fb1bb47b266b3afefe530f61fe2e0337dacd70b65d010"
+      "sha256": "3faf16fae69def44a00b5db28567ac04fec543d71ac03b3d2c95aa8b3acec08d"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",

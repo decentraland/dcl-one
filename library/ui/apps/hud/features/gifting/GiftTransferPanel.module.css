@@ -1,5 +1,33 @@
 /* The gift's transfer panels: the preparing step's column, the sent
    step's full-screen rays, and the failed step's line with its support link. */
+/* Its cards are the design system's Explorer modal (ModalCard look="explorer"): the title, the content and the
+   buttons 32px apart (layout/section-gap), the two buttons equal and 24px apart. */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-32);
+  /* The desktop size at every window width: the shell draws its dialogs on the HUD's scaled 1920 by 1080 stage, where
+     the card's narrow-viewport size (358px) would only squeeze it further. */
+  width: 600px;
+  padding: var(--dcl-space-48) var(--dcl-space-64);
+}
+/* A card without buttons (loading, preparing): its content 32px from the top and the bottom edge, not 48. */
+.noActions {
+  padding-block: var(--dcl-space-32);
+}
+.actions {
+  gap: var(--dcl-space-24);
+}
+/* The Explorer modal's title (heading/3): Inter SemiBold 22px, centred, clear of the close-button at its side. */
+.heading {
+  display: block;
+  padding-inline: 40px; /* the 32px close-button and 8px; no token */
+  font-size: var(--dcl-font-size-heading-3);
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  text-align: center;
+  color: var(--dcl-text-primary);
+}
 .centre {
   display: flex;
   justify-content: center;
@@ -45,11 +73,12 @@
   color: var(--text-dim);
   font-size: var(--fs-sm);
 }
+/* The Explorer modal's body text (body/md): 16px on 1.5, Text/Secondary on brand. */
 .hint {
-  max-width: 360px;
   margin: 0;
-  color: var(--text-dim);
-  font-size: var(--fs-sm);
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
 }
 .link {
   padding: 0;
@@ -74,7 +103,9 @@
   overflow-wrap: anywhere;
 }
 .failed {
-  margin: 0 0 16px;
-  color: var(--text-dim);
+  margin: 0;
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
   text-align: center;
 }
