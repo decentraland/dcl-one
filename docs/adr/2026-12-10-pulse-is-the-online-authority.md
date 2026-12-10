@@ -204,10 +204,8 @@ throughout.
 - Pulse is a single process per deployment. When it is down the counts age to
   `Stale` and then `null` instead of silently reading 0; a restart repopulates the
   view as clients reconnect, and the count is low, not frozen, until then.
-- A client that is not on Pulse is not online. Every supported client is required to
-  use Pulse. The Bevy explorer in this repository does. Unity and mobile clients are
-  not verified in this repository, and confirming each is a condition of deleting
-  the heartbeat population.
+- Every supported client connects to Pulse, so a connection that only uses `/ws` is
+  not online.
 - Realm and position are claimed by the client, as heartbeats were. One wallet is
   one member, so inflating a count takes many wallets, and admission is not keyed
   on them.
