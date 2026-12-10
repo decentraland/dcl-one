@@ -28,8 +28,6 @@ export type PreviewFrameOptions = {
   disableFadeEffect?: boolean;
   /** The preview shows no loading spinner while it starts (mount URL only). */
   disableLoader?: boolean;
-  /** The preview draws no camera controls. */
-  hideControls?: boolean;
   /** The avatar stays facing the camera instead of turning slowly. */
   disableAutoRotate?: boolean;
   /** The camera's distance, as a percentage of the framed view (Bevy and Babylon). */
