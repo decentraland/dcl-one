@@ -3,7 +3,7 @@
 
 import { queryOptions, useQuery } from '@tanstack/react-query'
 import { isShopApiError } from '@shop/api/client'
-import { fetchCatalogRowsByIds, fetchShopItems, fetchTrendingItems } from '@shop/discovery/api'
+import { fetchCatalogItemByUrn, fetchCatalogRowsByIds, fetchShopItems, fetchTrendingItems } from '@shop/discovery/api'
 import { outfitItemKey, outfitRefKey, parseOutfitItemRef, resolveOutfitItems, type OutfitItemRef } from '@shop/discovery/lib/outfitRef'
 import { listingTypeFor } from '@shop/market/access-rule'
 import { readActiveCampaign, readCampaignRail } from '@shop/discovery/campaign'
@@ -80,6 +80,18 @@ export const homeQueries = {
     queryOptions({
       queryKey: ['shop', 'home', 'trending', { creatorSales, marketplace }] as const,
       queryFn: ({ signal }) => fetchTrendingItems({ first: HOME_ROW_SIZE, listingType: listingTypeFor(marketplace) }, shopReads(signal)),
+      staleTime: 60_000
+    }),
+  /**
+   * The item another HUD surface asked the Shop to open on (the passport's SHOP): the catalogue's row of that urn's own
+   * network, contract and item ID, with the sale its creator runs, so its panel prices it as a grid would. Null for an urn
+   * the catalogue does not list.
+   * `creatorSales` is the rollout the row's mapping reads, so it is part of the key.
+   */
+  askedItem: (urn: string, creatorSales: boolean) =>
+    queryOptions({
+      queryKey: ['shop', 'asked-item', urn, { creatorSales }] as const,
+      queryFn: ({ signal }) => fetchCatalogItemByUrn(urn, shopReads(signal)),
       staleTime: 60_000
     }),
   newest: ({ creatorSales, marketplace }: Rollouts) =>

@@ -42,7 +42,9 @@ const RETRY: [Duration; 3] = [Duration::ZERO; 3];
 
 fn fixture_worlds() -> Vec<Value> {
     let body: Value = serde_json::from_str(WORLDS_PAGE).unwrap();
-    places_mirror::parse_page(&body).unwrap()
+    let mut worlds = places_mirror::parse_page(&body).unwrap();
+    worlds.sort_by_key(|world| world["created_at"].as_str().unwrap_or_default().to_owned());
+    worlds
 }
 
 fn fixture_events() -> Vec<Value> {
@@ -90,6 +92,8 @@ fn json_eq(a: &Value, b: &Value) -> bool {
 #[derive(serde::Deserialize)]
 struct Q {
     offset: Option<i64>,
+    order_by: Option<String>,
+    order: Option<String>,
 }
 
 /// One canned answer of the stub upstream's detail endpoint for an unlisted id.
@@ -106,6 +110,7 @@ struct Upstream {
     addr: SocketAddr,
     seen: Arc<std::sync::Mutex<Vec<i64>>>,
     hold: Arc<tokio::sync::Notify>,
+    total: Arc<AtomicUsize>,
 }
 
 async fn serve_upstream(
@@ -121,13 +126,21 @@ async fn serve_upstream(
     let held = Arc::new(AtomicUsize::new(0));
     let details = Arc::new(details);
     let pages = Arc::new(pages);
-    let total: usize = pages.iter().map(Vec::len).sum();
+    let total = Arc::new(AtomicUsize::new(pages.iter().map(Vec::len).sum()));
     let list = {
         let (seen, hold, held, pages) = (seen.clone(), hold.clone(), held.clone(), pages.clone());
+        let total = total.clone();
         get(move |Query(q): Query<Q>| {
             let (seen, hold, held, pages) =
                 (seen.clone(), hold.clone(), held.clone(), pages.clone());
+            let total = total.clone();
             async move {
+                if route == "/api/worlds"
+                    && (q.order_by.as_deref() != Some("created_at")
+                        || q.order.as_deref() != Some("asc"))
+                {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
                 let offset = q.offset.unwrap_or(0);
                 seen.lock().unwrap().push(offset);
                 if hold_at == Some(offset) && held.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -139,7 +152,9 @@ async fn serve_upstream(
                 }
                 let index = usize::try_from(offset / page).unwrap();
                 let data = pages.get(index).cloned().unwrap_or_default();
-                Ok(Json(json!({"ok": true, "total": total, "data": data})))
+                Ok(Json(
+                    json!({"ok": true, "total": total.load(Ordering::Relaxed), "data": data}),
+                ))
             }
         })
     };
@@ -167,7 +182,12 @@ async fn serve_upstream(
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    Upstream { addr, seen, hold }
+    Upstream {
+        addr,
+        seen,
+        hold,
+        total,
+    }
 }
 
 impl Upstream {
@@ -530,6 +550,115 @@ async fn worlds_pass_fails_open_never_sweeps_and_reports_incomplete() {
             .is_some_and(|e| e.contains("failed pages")),
         "{worlds:?}"
     );
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn worlds_pass_with_a_repeated_id_across_pages_keeps_unseen_rows() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    sqlx::query(
+        "INSERT INTO explore.place (id, base_position, raw, fetched_at) \
+         VALUES ('unseen.dcl.eth', '0,0', '{\"world\": true, \"world_name\": \"unseen.dcl.eth\"}', timezone('UTC', now()) - interval '3 days')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let example = &fixture_worlds()[0];
+    let first_page: Vec<_> = (0..100)
+        .map(|index| {
+            let mut row = example.clone();
+            let name = json!(format!("world-{index:03}.dcl.eth"));
+            row["world_name"] = name.clone();
+            row["id"] = name;
+            row
+        })
+        .collect();
+    let repeated = first_page[99].clone();
+    let up = serve_upstream(
+        "/api/worlds",
+        vec![first_page, vec![repeated]],
+        100,
+        false,
+        vec![],
+        None,
+    )
+    .await;
+    let out = places_mirror::run_worlds_pass(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(up.offsets(), vec![0, 100]);
+    assert!(!out.complete);
+    assert_eq!(out.swept, 0);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM explore.place WHERE world").await,
+        101
+    );
+    let status = mirror_state::status(&pool).await.unwrap();
+    let worlds = status.iter().find(|m| m.mirror == "worlds").unwrap();
+    assert_eq!(worlds.last_pass_complete, Some(false));
+    assert!(
+        worlds
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("1 duplicate world IDs"))
+    );
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn inconsistent_worlds_order_or_total_prevents_a_sweep() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let mut newer = synthetic_world(1);
+    let mut older = synthetic_world(2);
+    newer["created_at"] = json!("2026-01-02T00:00:00Z");
+    older["created_at"] = json!("2026-01-01T00:00:00Z");
+    for (rows, misses_world, expected_error) in [
+        (
+            vec![newer.clone(), older.clone()],
+            false,
+            "creation order went backwards",
+        ),
+        (vec![older, newer], true, "inconsistent catalogue total"),
+    ] {
+        let up = serve_upstream("/api/worlds", vec![rows], 100, false, vec![], None).await;
+        if misses_world {
+            up.total.store(3, Ordering::Relaxed);
+        }
+        let out = places_mirror::run_worlds_pass(
+            &client(),
+            &pool,
+            &up.source(),
+            HOUR,
+            &RETRY,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(!out.complete);
+        assert_eq!(out.swept, 0);
+        let status = mirror_state::status(&pool).await.unwrap();
+        let worlds = status.iter().find(|m| m.mirror == "worlds").unwrap();
+        assert!(
+            worlds
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains(expected_error))
+        );
+    }
     db.teardown().await;
 }
 

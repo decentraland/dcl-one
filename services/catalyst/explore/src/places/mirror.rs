@@ -20,7 +20,7 @@
 //! ([`crate::jobs::Fence`]): a pass another process replaced ends at its next
 //! write, so a page it read earlier never lands over that process's newer one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -649,6 +649,12 @@ pub async fn run_worlds_pass_fenced(
     };
     let mut offset = start.offset;
     let mut consecutive_failures = 0u32;
+    let mut seen_ids = HashSet::new();
+    let mut duplicate_ids = 0;
+    let mut expected_total = None;
+    let mut total_changed = false;
+    let mut latest_creation = None;
+    let mut ordering_changed = false;
     loop {
         if cancel.is_cancelled() {
             out.cancelled = true;
@@ -661,20 +667,39 @@ pub async fn run_worlds_pass_fenced(
             out.fetched_all = false;
             break;
         }
-        let url = format!("{base}/api/worlds?limit={PAGE}&offset={offset}");
+        // New worlds append in creation order. Popularity can move existing worlds across pages.
+        let url =
+            format!("{base}/api/worlds?limit={PAGE}&offset={offset}&order_by=created_at&order=asc");
         let fetched = tokio::select! {
             _ = cancel.cancelled() => {
                 out.cancelled = true;
                 out.complete = false;
                 return Ok(out);
             }
-            fetched = fetch_page(client, &url, retry) => fetched.and_then(|b| parse_page(&b)),
+            fetched = fetch_page(client, &url, retry) => fetched.and_then(|body| {
+                let total = body.get("total").and_then(Value::as_u64);
+                Ok((parse_page(&body)?, total))
+            }),
         };
         match fetched {
-            Ok(worlds) => {
+            Ok((worlds, total)) => {
                 consecutive_failures = 0;
+                if let Some(total) = total {
+                    total_changed |= *expected_total.get_or_insert(total) != total;
+                }
                 if worlds.is_empty() {
                     break;
+                }
+                for world in &worlds {
+                    if let Some(id) = world["id"].as_str()
+                        && !seen_ids.insert(id.to_owned())
+                    {
+                        duplicate_ids += 1;
+                    }
+                    if let Some(created) = parse_mirror_timestamp(world["created_at"].as_str()) {
+                        ordering_changed |= latest_creation.is_some_and(|last| last > created);
+                        latest_creation = Some(created);
+                    }
                 }
                 let count = casts::len_i64(worlds.len());
                 upsert_page_fail_open(pool, &worlds, extract_world, fence, &mut out).await?;
@@ -717,6 +742,26 @@ pub async fn run_worlds_pass_fenced(
             }
         }
     }
+    if duplicate_ids > 0 {
+        out.complete = false;
+        tracing::warn!(
+            duplicate_ids,
+            "worlds mirror: repeated IDs across the catalogue pass"
+        );
+    }
+    let total_mismatch = !start.resumed
+        && out.fetched_all
+        && expected_total.is_some_and(|total| total != seen_ids.len() as u64);
+    if ordering_changed || total_changed || total_mismatch {
+        out.complete = false;
+        tracing::warn!(
+            ordering_changed,
+            total_changed,
+            expected_total,
+            unique_worlds = seen_ids.len(),
+            "worlds mirror: inconsistent catalogue order or total"
+        );
+    }
     if out.complete && out.upserted > 0 {
         out.swept = sweep_after_pass(pool, Leg::Worlds, start.started_at, interval, fence).await?;
     }
@@ -735,6 +780,15 @@ pub async fn run_worlds_pass_fenced(
                 );
                 if let Some(offset) = out.resumed_from {
                     reason.push_str(&format!("; resumed at offset {offset}"));
+                }
+                if duplicate_ids > 0 {
+                    reason.push_str(&format!("; {duplicate_ids} duplicate world IDs"));
+                }
+                if ordering_changed {
+                    reason.push_str("; creation order went backwards");
+                }
+                if total_changed || total_mismatch {
+                    reason.push_str("; inconsistent catalogue total");
                 }
                 reason
             }),
