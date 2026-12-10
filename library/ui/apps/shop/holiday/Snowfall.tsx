@@ -112,9 +112,12 @@ export function Snowfall({ depth, area = 'window' }: { depth: SnowDepth; area?: 
 
     const box = area === 'parent' ? canvas.parentElement : null
     const resize = () => {
-      // Capped: past it the extra pixels cost fill rate on exactly the screens that have the least to spare.
-      const dpr = Math.min(window.devicePixelRatio || 1, layer.maxDpr)
       const next = box ? { width: box.clientWidth, height: box.clientHeight } : { width: window.innerWidth, height: window.innerHeight }
+      // A box drawn scaled (the HUD's `transform`) shows each of its layout pixels on `scale` of the screen's.
+      const shown = box?.getBoundingClientRect().width ?? 0
+      const scale = box && next.width > 0 && shown > 0 ? shown / next.width : 1
+      // Capped: past it the extra pixels cost fill rate on exactly the screens that have the least to spare.
+      const dpr = Math.min((window.devicePixelRatio || 1) * scale, layer.maxDpr)
       const shorter = height - next.height
       const slack = box ? 0 : TOOLBAR_SLACK_PX
       if (next.width === width && shorter >= 0 && shorter <= slack && canvas.width === Math.round(width * dpr)) return

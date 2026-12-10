@@ -292,6 +292,26 @@ describe('when the snow keeps to its parent', () => {
     expect(canvas).toHaveAttribute('data-area', 'parent')
   })
 
+  it('should draw a parent drawn scaled at the pixels the screen shows of it, within each layer cap', () => {
+    motion(false)
+    drawable()
+    vi.stubGlobal('devicePixelRatio', 1)
+    const { box } = sizedBox(1740, 1000)
+    box.getBoundingClientRect = () => ({ width: 3480, height: 2000 }) as DOMRect
+    render(
+      <>
+        <Snowfall depth="back" area="parent" />
+        <Snowfall depth="front" area="parent" />
+      </>,
+      { container: box }
+    )
+    const back = screen.getByTestId<HTMLCanvasElement>('snowfall-back')
+    const front = screen.getByTestId<HTMLCanvasElement>('snowfall-front')
+    expect([back.width, back.height]).toEqual([2610, 1500])
+    expect([back.style.width, back.style.height]).toEqual(['1740px', '1000px'])
+    expect([front.width, front.height]).toEqual([1740, 1000])
+  })
+
   it('should follow a resize of the parent and let go of it when it unmounts', () => {
     motion(false)
     drawable()

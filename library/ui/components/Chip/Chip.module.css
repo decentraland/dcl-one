@@ -77,11 +77,14 @@
   }
 
   @media (forced-colors: none) {
-    .campaign .label {
-      color: transparent;
-      background-image: var(--chip-campaign-gradient, var(--dcl-gradient-rainbow));
-      background-size: 200% 100%;
-      background-clip: text;
+    /* Where text cannot be clipped to, a transparent label would vanish: it keeps its colour there. */
+    @supports (background-clip: text) {
+      .campaign .label {
+        color: transparent;
+        background-image: var(--chip-campaign-gradient, var(--dcl-gradient-rainbow));
+        background-size: 200% 100%;
+        background-clip: text;
+      }
     }
 
     .campaign.selected::before,

@@ -6665,6 +6665,10 @@
           "kind": "regular"
         },
         {
+          "name": "InWorldShop.styles.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "InWorldShop.tsx",
           "kind": "regular"
         },
@@ -19170,7 +19174,7 @@
     },
     {
       "path": "library/ui/apps/shop/holiday/Snowfall.tsx",
-      "sha256": "6547c9fd819d6ef347178b74fa16bc7495ab43f3179bb3424fcff45b8c45d962"
+      "sha256": "6bfebfa2429335b8f49c207b055dd7bf187541208b53d2b0b7ccf93ea8ee14c8"
     },
     {
       "path": "library/ui/apps/shop/index.ts",
@@ -21026,7 +21030,7 @@
     },
     {
       "path": "library/ui/components/Chip/Chip.module.css",
-      "sha256": "02d1abb0cb815cb83958b81d51ac040c53d9783994b3349cb0e3eaa4ab610420"
+      "sha256": "7449bac095a356e2e114731633312a4ffba0389f45d80b1454c3d7ffaed4e7e4"
     },
     {
       "path": "library/ui/components/Chip/Chip.tsx",
