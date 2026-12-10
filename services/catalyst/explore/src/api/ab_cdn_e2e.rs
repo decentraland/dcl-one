@@ -110,11 +110,11 @@ impl Cdn {
         .await
         .unwrap_or_else(|_| {
             let shown = keys.first().map_or("", AsRef::as_ref);
-            let others = keys.len().saturating_sub(1);
-            panic!(
-                "{shown} (and {others} more) asked {} times, never {at_least}",
-                asked()
-            )
+            let others = match keys.len().saturating_sub(1) {
+                0 => String::new(),
+                n => format!(" (and {n} more)"),
+            };
+            panic!("{shown}{others} asked {} times, never {at_least}", asked())
         });
     }
 
