@@ -14,12 +14,9 @@ import {
   finding,
   type CheckContext,
   type CheckDefinition,
-  type CheckExecution,
   type CheckMeta,
   type Prompt,
-  type ReviewImage,
-  type ReviewMetadata,
-  type ReviewRequest
+  type ReviewImage
 } from "../../../types.js";
 import { UPLOADING } from "../../docs.js";
 
