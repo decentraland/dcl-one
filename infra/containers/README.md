@@ -85,10 +85,17 @@ are external. Explorer images: pipeline.
   and draws a base avatar in the image with a read-only root and two CPUs, up to three attempts. It caches
   the renderer and the renderer's third-party crates (`.#avatar-render.deps`) by their derivations, and
   reuses the APIs image's compiled `catalyst` and its dependencies from `apis-sites-images.yml`'s caches,
-  so an Explorer source change recompiles only the Explorer's own crates. Pull requests build it when its packaging changes. It sets
+  so an Explorer source change recompiles only the Explorer's own crates. While it compiles the renderer,
+  a `catalyst` that no APIs entry holds compiles in a second job, on a runner of its own, and reaches the
+  image as an artifact of the run. Pull requests build it when its packaging changes. It sets
   `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
   and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
-  mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its entrypoint is `tini`, which runs
+  the worker must see the tree `serve` reads, and needs a writable `/tmp`. Where one volume holds `/data`, mount
+  `serve`'s blob volume there. Where `/data` is a per-pod volume, as in the Kubernetes deployment, mount the shared
+  content volume at `/data/content/contents` as `serve` does, and keep `/data` writable for the worker's home
+  directory and the store's other trees. That volume is `ReadWriteMany` (Amazon S3 Files, in the
+  [node volume layout](../../docs/adr/2026-11-24-node-volume-layout.md)), so a worker on any node stores what `serve`
+  on another reads. Its entrypoint is `tini`, which runs
   `catalyst` and reaps the renderer's script sidecar: the renderer does not wait for it, so each run would
   otherwise leave a zombie under `catalyst`. Its home directory is `/data`, as the APIs
   image's, and Mesa's shader cache defaults to a folder under the home directory, so the image sets
@@ -120,7 +127,8 @@ are external. Explorer images: pipeline.
   `PROFILE_IMAGES_RENDER_ENABLED`: a reader waits 25 s at most, and deployments stop queuing jobs once no
   worker was seen for seven days. `tooling/profile-images-smoke.py` runs `serve` and this image that way,
   on one PostgreSQL and one blob volume, and draws two real profiles through `serve`'s route: one queued by
-  its deployment, one by its reader (the ARM run of `profile-images-benchmark.yml`).
+  its deployment, one by its reader (the ARM run of `profile-images-benchmark.yml`; the label
+  `profile-images-image-arm64` runs that check without the benchmark).
   With `PROFILE_IMAGES_ORIGIN_URL` set (the mirror posture's), the worker draws only the profiles deployed
   on its node: it asks the peers sync takes profiles from for each entity first and leaves the ones they hold to
   the origin, so it needs to reach those peers too, and to see sync's settings as `serve` sees them:

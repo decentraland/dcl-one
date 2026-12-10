@@ -2,7 +2,7 @@
 //       app/src/components/PaymentMethodStep/PaymentMethodStep.tsx (the rails), app/src/components/ManaPricingBanner/ManaPricingBanner.tsx
 
 import { useEffect, useId, useState } from "react";
-import { Link } from "react-router";
+import { useHref, useLinkClickHandler } from "react-router";
 
 import { Button } from "@dcl/one-ui";
 import Icon from "../../discovery/components/Icon";
@@ -18,6 +18,7 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import ManaGuidance, { type GuidanceRevalidation } from "../../wallet/ManaGuidance";
 import { CreditsAmount, ManaAmount } from "../../discovery/components/PriceTag";
 import { t } from "@shop/discovery/intl";
+import { CARD_CLOSED, type CardPurchases } from "@shop/credits/credits";
 import type { OffersStatus } from "@shop/checkout/offer-source";
 import "./paymentpanel.css";
 
@@ -48,6 +49,8 @@ export type PaymentPanelProps = {
   wallet: WalletView;
   item: { name: string; href: string };
   creditsBalance?: UsdCents | null;
+  /** The node's card switch, from the buyer's credits read: off, a short purse gets no top-up link, and a note says why. */
+  cardPurchases?: CardPurchases;
   manaBalance?: ManaWei | null;
   inCart?: boolean;
   atStockCap?: boolean;
@@ -72,12 +75,13 @@ function manaChainOf(offer: PurchaseOffer | null, listing: ListingPrice | null):
   return offer?.settlement.find((s) => s.method === "mana")?.key.chainId ?? offer?.asset.chainId ?? listing?.chainId ?? 137;
 }
 
-function OptionPrice({ row, listing, network, testId = `price-${row.method}` }: { row: OptionRow; listing: ListingPrice | null; network: "polygon" | "ethereum"; testId?: string }) {
+// `size` draws Figma's price at that size (the price row's is lg); without it the amount keeps the caller's styles.
+function OptionPrice({ row, listing, network, testId = `price-${row.method}`, size }: { row: OptionRow; listing: ListingPrice | null; network: "polygon" | "ethereum"; testId?: string; size?: "lg" }) {
   const quote = row.view?.quote;
-  if (quote?.method === "credits") return <CreditsAmount credits={creditsCeil(quote.quoted)} testId={testId} colour />;
-  if (quote?.method === "mana") return <ManaAmount wei={quote.amount} network={network} testId={testId} />;
-  if (row.method === "credits" && listing?.credits) return <CreditsAmount credits={listing.credits} testId={testId} colour />;
-  if (row.method === "mana" && listing?.mana) return <ManaAmount wei={listing.mana} network={network} testId={testId} />;
+  if (quote?.method === "credits") return <CreditsAmount credits={creditsCeil(quote.quoted)} testId={testId} colour size={size} />;
+  if (quote?.method === "mana") return <ManaAmount wei={quote.amount} network={network} testId={testId} size={size} />;
+  if (row.method === "credits" && listing?.credits) return <CreditsAmount credits={listing.credits} testId={testId} colour size={size} />;
+  if (row.method === "mana" && listing?.mana) return <ManaAmount wei={listing.mana} network={network} testId={testId} size={size} />;
   return (
     <span className="shop-pay__noprice" data-testid={testId}>
       {"—"}
@@ -85,8 +89,20 @@ function OptionPrice({ row, listing, network, testId = `price-${row.method}` }: 
   );
 }
 
+/** Top up keeps the page a single-page app: the link opens the credits page through the router. */
+function TopUpButton({ to }: { to: string }) {
+  const href = useHref(to);
+  const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
+  return (
+    <Button variant="primary" size="lg" className="shop-pay__buy" href={href} onClick={onClick} data-testid="cta-top-up">
+      {t("itemDetail.topUp")}
+    </Button>
+  );
+}
+
 export default function PaymentPanel(props: PaymentPanelProps) {
   const { offer, status, listing, session, wallet, item } = props;
+  const cardClosed = props.cardPurchases === "paused" ? props.cardPurchases : null;
   const groupName = useId();
   const split = useCreditsManaSplit();
   const presentation = offer ? presentPayment(offer, session, { creditsBalance: props.creditsBalance, manaBalance: props.manaBalance, split }) : null;
@@ -159,7 +175,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
           <div className="shop-pay__pricecol" data-method={current.method}>
             <span className="shop-pay__caption">{t("itemDetail.price")}</span>
             <div className="shop-pay__price" data-testid="item-price">
-              <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} />
+              <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} size="lg" />
             </div>
           </div>
           {stock ? (
@@ -229,6 +245,12 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             </p>
           ) : null}
 
+          {current.state.kind === "topUpRequired" && cardClosed && !deferToSignIn ? (
+            <p className="shop-pay__state" role="status" data-testid="card-closed" data-card={cardClosed}>
+              {CARD_CLOSED[cardClosed]}
+            </p>
+          ) : null}
+
           {wallet.accountMismatch && current.method === "mana" ? (
             <div className="shop-pay__mismatch" role="alert" data-testid="account-mismatch">
               <p>{t("itemDetail.accountMismatch", { wallet: wallet.walletAccount ?? "", account: wallet.account ?? "" })}</p>
@@ -259,48 +281,49 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         </>
       )}
 
+      {/* Figma's pdp-buy-section: Button primary and secondary, lg and full width. The price inside Buy shows only in
+          the pinned mobile bar (paymentpanel.css), which keeps its own layout until the redesigned bar lands. */}
       <div className="shop-pay__ctas" data-dual>
         {inDialog ? (
-          <button type="button" className="shop-pay__buy" onClick={props.onBuyNow} data-testid="cta-buy-now">
-            <span>{pdpText("assetCard.buyNow")}</span>
+          <Button variant="primary" size="lg" className="shop-pay__buy" onClick={props.onBuyNow} data-testid="cta-buy-now">
+            {pdpText("assetCard.buyNow")}
             <span className="shop-pay__ctaprice" aria-hidden>
               <OptionPrice row={current} listing={listing} network={network} testId="" />
             </span>
-          </button>
+          </Button>
         ) : (current.state.kind === "signInRequired" || deferToSignIn) && wallet.onSignIn ? (
-          <button type="button" className="shop-pay__buy" onClick={wallet.onSignIn} data-testid="cta-sign-in">
-            <span>{pdpText("assetCard.buyNow")}</span>
+          <Button variant="primary" size="lg" className="shop-pay__buy" onClick={wallet.onSignIn} data-testid="cta-sign-in">
+            {pdpText("assetCard.buyNow")}
             <span className="shop-pay__ctaprice" aria-hidden>
               <OptionPrice row={current} listing={listing} network={network} testId="" />
             </span>
-          </button>
-        ) : current.state.kind === "topUpRequired" ? (
-          <Link className="shop-pay__buy" to={`${SHOP_BASE}/credits?returnTo=${encodeURIComponent(item.href)}`} data-testid="cta-top-up">
-            {t("itemDetail.topUp")}
-          </Link>
+          </Button>
+        ) : current.state.kind === "topUpRequired" && !cardClosed ? (
+          <TopUpButton to={`${SHOP_BASE}/credits?returnTo=${encodeURIComponent(item.href)}`} />
         ) : current.state.kind === "walletRequired" && !guidance && wallet.onConnectWallet ? (
-          <button type="button" className="shop-pay__buy" onClick={wallet.onConnectWallet} data-testid="cta-connect">
+          <Button variant="primary" size="lg" className="shop-pay__buy" onClick={wallet.onConnectWallet} data-testid="cta-connect">
             {t("itemDetail.connectWallet")}
-          </button>
+          </Button>
         ) : (
-          <button type="button" className="shop-pay__buy" onClick={() => offer && props.onBuy(current.method, offer, splitting ? mixed! : undefined)} disabled={!ready} data-testid="cta-buy">
-            <span>{buyLabel}</span>
+          <Button variant="primary" size="lg" className="shop-pay__buy" onClick={() => offer && props.onBuy(current.method, offer, splitting ? mixed! : undefined)} disabled={!ready} data-testid="cta-buy">
+            {buyLabel}
             <span className="shop-pay__ctaprice" aria-hidden>
               <OptionPrice row={current} listing={listing} network={network} testId="" />
             </span>
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="lg"
           className="shop-pay__cart"
+          startIcon={<Icon name="cart" size={24} />}
           onClick={() => props.onAddToCart(current.method === primary ? null : current.method)}
           disabled={props.inCart || props.atStockCap || props.canAdd === false}
           aria-label={props.atStockCap ? t("itemDetail.maxInCart") : props.inCart ? t("itemDetail.inCart") : t("itemDetail.addToCart")}
           data-testid="cta-add-to-cart"
         >
-          <Icon name="cart" size={20} />
           <span className="shop-pay__cartlabel">{props.atStockCap ? t("itemDetail.maxInCart") : props.inCart ? t("itemDetail.inCart") : t("itemDetail.addToCart")}</span>
-        </button>
+        </Button>
       </div>
     </div>
   );

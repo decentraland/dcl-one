@@ -14,7 +14,13 @@
   position: absolute;
   inset: 0;
   overflow: hidden;
-  background: var(--lava-4) url('./assets/stage.jpg') 0 -70px / 1920px 1080px no-repeat;
+  /* On a canvas taller than the design's (a screen narrower than 16:9 scales the HUD by its width), the image would
+     end 1010px down, over a flat colour. The second layer is the same image stretched a hundredfold down and placed so
+     its last rows fill the 600px under it: the stage goes on to the bottom with no edge, the avatar's floor unmoved
+     (the engine draws the first layer's image behind the avatar, so that one keeps its place and size). */
+  background:
+    url('./assets/stage.jpg') 0 -70px / 1920px 1080px no-repeat,
+    url('./assets/stage.jpg') 0 calc(1010px + 600px - 108000px) / 1920px 108000px no-repeat var(--lava-4);
 }
 .backdrop::after {
   content: '';
@@ -25,6 +31,13 @@
   width: 1920px;
   background: inherit;
   transform: scaleX(-1);
+}
+/* Lands has no avatar, so no stage to stand it on: the design's ShopLand frame keeps the glow and drops the spotlight,
+   the floor and its logo (assets/land-stage.jpg, flattened from it like stage.jpg), continued down the same way. */
+.landBackdrop {
+  background:
+    url('./assets/land-stage.jpg') 0 -70px / 1920px 1080px no-repeat,
+    url('./assets/land-stage.jpg') 0 calc(1010px + 600px - 108000px) / 1920px 108000px no-repeat var(--lava-4);
 }
 /* With an engine drawing the avatar, its 573×942 window (the design's Avatar slot) is cut out. */
 .cutout {
@@ -119,6 +132,7 @@
 /* The search gives way first where the header is short of room (a narrower frame, more tabs or balances), so the
    balances, the cart and the modal's Close always show. */
 .searchWrap {
+  position: relative;
   flex: 0 1 396px;
   min-width: 180px;
 }
@@ -212,6 +226,10 @@
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
+  /* Scrolling across clips the row on every side: room for a focused chip's ring (2px out, 2px wide), taken back
+     outside so the chips sit where they did. */
+  padding: 4px;
+  margin: -4px;
 }
 .categories {
   display: flex;
@@ -227,15 +245,18 @@
   font-weight: var(--fw-semibold);
   color: var(--text);
 }
+/* Exit search: the design system's filled section button (DS close-button style=filled, 15785:43183), 40px on Black 40
+   with a 10px radius, its glyph 80% of it. */
 .back {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   border: none;
-  border-radius: var(--r-xs);
+  border-radius: var(--r-control);
   background: var(--black-40);
   color: var(--text);
   cursor: pointer;
@@ -293,20 +314,31 @@
   /* A home rail's arrows sit over its cards' edges: the scroller clips what stands past them, and the thumb is there. */
   --paged-rail-arrow-outset: 0px;
 }
-/* The design system's 203px cards, never stretched, as many as fit: six at the design's 1920 width, the
-   row's spare width spread between them. The columns keep their width when the item panel opens, so no
+/* The design's Shop grid (Shop | DCL-1 Explorer 2.0, the Shop frames, 1:10790): explorer-shop-card at Fill, six to the
+   row beside the avatar, 16px apart, each card keeping 8px around its visible card for its ring. So the visible cards
+   stand 32px apart both ways: here 187px cards in the 1283px row (the design's 191px in a row that starts 22px further
+   left, under the chips' edge), never stretched, as many as fit, the row's spare width spread between them. The columns keep their width when the item panel opens, so no
    card resizes: only fewer fit. Once the row's width is measured (cardColumns.ts), the spread gap is set from the
    left edge instead, and kept while the panel is open, so the columns it leaves stay where they were. */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, 203px);
+  grid-template-columns: repeat(auto-fill, 187px);
   justify-content: space-between;
-  gap: 20px 12px;
+  gap: 32px 12px;
   align-content: start;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
 .stale {
   opacity: 0.5;
+}
+/* Lands: the design system's shop-grid at full width (no avatar beside it): six columns at the design's 1920 (more on a
+   wider canvas), each card stretching to its column, 20px apart both ways as the catalogue's rows. */
+.landGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 20px;
+  align-content: start;
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 /* RESALE NAME: the NAMEs variant's 197px cards, six to the design's 1282px row, 20px apart both ways there. As the
    catalogue's, the columns may close to 12px on a row a little short of it, so six still fit rather than five spread wide. */
@@ -318,8 +350,8 @@
   align-content: start;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
-/* With the item panel open, the same 203px columns beside it (four at the design's 1920, 872px: the spread
-   leaves them 20px apart there), the thumb 9px past them and the panel 23px after that, 8px in from the right. */
+/* With the item panel open, the same 187px columns beside it (four at the design's 1920, as its shop-grid has next to the
+   info panel), the thumb 9px past them and the panel 23px after that, 8px in from the right. */
 .withPanel .scroller {
   padding-right: 10px;
 }
