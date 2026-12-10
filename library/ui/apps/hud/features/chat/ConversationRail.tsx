@@ -2,7 +2,8 @@
 // DM tabs and the open community chats. Each tab carries its unread count; a community's also
 // whether one of those lines @-mentions the local user, and whether it is streaming. The list
 // scrolls when it holds more than fits, Nearby with it: no scrollbar, its edges fading where more
-// tabs wait, and an arrow at each such edge while the pointer is on the rail.
+// tabs wait, and an arrow at each such edge while the pointer is on the rail. The shown
+// conversation's tab is kept in view.
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ChatState, CommunityConversation, Conversation } from '../session/useEngineSession'
@@ -17,13 +18,16 @@ import streamListeningIcon from '../../assets/voice/stream-listening.png'
 import styles from './Chat.module.css'
 import { DclLogo, MaskIcon, Tooltip } from '@dcl/one-ui'
 
+/** How much of the list fades at an edge with tabs past it: the stylesheet's --rail-fade. */
+const EDGE_FADE = 25
+
 /** What one press of a scroll arrow moves the list by: about half of the tabs it shows, so the rest stay in view. */
 const SCROLL_STEP = 250
 
-/** A tab's name, beside the rail. Drawn on the page's body: inside the list, which scrolls, it would be cut at the rail's edge. */
+/** A tab's name, beside the rail. Drawn on the page's body: inside the list, which scrolls, it would be cut at the rail's edge. It follows its tab while the list scrolls. */
 function RailTip({ label, children }: { label: string; children: React.ReactNode }): React.JSX.Element {
   return (
-    <Tooltip surface="dark-bold" label={label} side="left" portal gap={14} closeOnScroll tipClassName={styles.railTip}>
+    <Tooltip surface="dark-bold" label={label} side="left" portal gap={14} tipClassName={styles.railTip}>
       {children}
     </Tooltip>
   )
@@ -118,8 +122,46 @@ export function ConversationRail({ chat, onClose }: { chat: ChatState; onClose: 
     if (inCommunityStream(voiceChat.state, id)) return 'listening'
     return voiceChat.active.some((c) => c.communityId === id) ? 'live' : null
   }
+  const listId = useId()
   const { list, up, down, measure } = useScrollEdges(chat.conversations.length + chat.communities.length)
   const scroll = (by: number): void => list.current?.scrollBy({ top: by, behavior: 'smooth' })
+  // The shown conversation's tab is brought into view, clear of the list's faded edges: one opened
+  // from elsewhere (a profile's Message) is added at the end of its group, and the list starts at
+  // its top each time the chat opens. At either end of the list the browser stops the scroll.
+  useLayoutEffect(() => {
+    const el = list.current
+    const tab = el?.querySelector('[aria-pressed="true"]')
+    if (el == null || tab == null) return
+    const box = el.getBoundingClientRect()
+    if (box.height === 0 || el.offsetHeight === 0) return
+    const at = tab.getBoundingClientRect()
+    // the rectangles are in screen pixels and the list scrolls in its own: the chat is drawn under --ui-scale
+    const scale = box.height / el.offsetHeight
+    const top = box.top + EDGE_FADE * scale
+    const bottom = box.bottom - EDGE_FADE * scale
+    if (at.top < top) el.scrollTop -= (top - at.top) / scale
+    else if (at.bottom > bottom) el.scrollTop += (at.bottom - bottom) / scale
+  }, [list, chat.channel])
+  // An arrow lies over the list, not in it, so the wheel on one would not reach the list: it is
+  // passed on, and `data-scrolls` names the list to the session's scroll focus (useEngineSession).
+  const arrow = (way: 'up' | 'down'): React.JSX.Element => (
+    <span
+      className={`${styles.railScrollBtn} ${way === 'up' ? styles.railScrollUp : styles.railScrollDown}`}
+      data-scrolls={listId}
+      onWheel={(e) => list.current?.scrollBy({ top: e.deltaY })}
+    >
+      <ControlButton
+        variant="solid"
+        shape="circle"
+        tabIndex={-1}
+        aria-label={`Scroll conversations ${way}`}
+        aria-controls={listId}
+        onClick={() => scroll(way === 'up' ? -SCROLL_STEP : SCROLL_STEP)}
+      >
+        <MaskIcon src={arrowLeftIcon} size={12} />
+      </ControlButton>
+    </span>
+  )
   return (
     <nav className={styles.rail} aria-label="Conversations">
       <div className={styles.railHead}>
@@ -128,7 +170,7 @@ export function ConversationRail({ chat, onClose }: { chat: ChatState; onClose: 
         </ControlButton>
       </div>
       <div className={styles.railScroll} data-more-up={up || undefined} data-more-down={down || undefined}>
-        <div ref={list} className={styles.railList} onScroll={measure}>
+        <div ref={list} id={listId} className={styles.railList} data-testid="conversation-list" onScroll={measure}>
           <RailTip label="Nearby">
             <button
               type="button"
@@ -149,20 +191,8 @@ export function ConversationRail({ chat, onClose }: { chat: ChatState; onClose: 
           ))}
         </div>
         {/* For the pointer: the keyboard reaches every tab by Tab, and the focused tab scrolls into view. */}
-        {up && (
-          <span className={`${styles.railScrollBtn} ${styles.railScrollUp}`}>
-            <ControlButton variant="solid" shape="circle" tabIndex={-1} aria-label="Scroll conversations up" onClick={() => scroll(-SCROLL_STEP)}>
-              <MaskIcon src={arrowLeftIcon} size={12} />
-            </ControlButton>
-          </span>
-        )}
-        {down && (
-          <span className={`${styles.railScrollBtn} ${styles.railScrollDown}`}>
-            <ControlButton variant="solid" shape="circle" tabIndex={-1} aria-label="Scroll conversations down" onClick={() => scroll(SCROLL_STEP)}>
-              <MaskIcon src={arrowLeftIcon} size={12} />
-            </ControlButton>
-          </span>
-        )}
+        {up && arrow('up')}
+        {down && arrow('down')}
       </div>
     </nav>
   )
