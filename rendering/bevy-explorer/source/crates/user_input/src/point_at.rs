@@ -58,8 +58,8 @@ enum PointAtTarget {
 /// `player_position`.
 ///
 /// The player's own avatar is no target: the pointer ray hits its collider, which is always
-/// within [`MIN_AVATAR_TARGET_DISTANCE`], and unity's point-at ray only sees other avatars
-/// (`HandPointAtSystem.RAYCAST_LAYER_MASK`).
+/// within [`MIN_AVATAR_TARGET_DISTANCE`] and would otherwise reject every gesture made with the
+/// cursor over it; the gesture only targets other avatars.
 fn point_at_target(
     target: Option<&PointerTargetInfo>,
     player: Entity,
