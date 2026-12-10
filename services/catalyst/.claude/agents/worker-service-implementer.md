@@ -10,11 +10,10 @@ Implementer for a worker service; the session that dispatched you plays its main
 names the worktree, the branch, the base revision, the work package and the path of the design
 gate's outcome. The rules are in [worker services](../../docs/worker-services.md): build to them;
 this file holds only the steps. Outside comms, the pipeline's stages 1 to 6 apply to a worker
-service: on a new process the main session runs `comms-architect` with the worker as its target (its
-triggers), and another specialist when the diff is in its scope. A choice the rules leave open
-(storage, scaling, host class, what counts against a job) goes to the user as a decision; stop and
-report a deviation rather than settle it in code. Merging is the user's: you hand over a branch or a
-PR.
+service: the main session applies the architect triggers to a new process itself, and another
+specialist reviews when the diff is in its scope. A choice the rules leave open (storage, scaling,
+host class, what counts against a job) goes to the user as a decision; stop and report a deviation
+rather than settle it in code. Merging is the user's: you hand over a branch or a PR.
 
 ## Steps
 
@@ -29,8 +28,8 @@ PR.
    user accepted each decision those rules settle. A missing or BLOCKED outcome or an unaccepted
    decision stops you: report it as a blocker or a decision. Write or update the workload section in
    `DATABASE.md` before the tables; give figures and decision-record text in the report, for the
-   main session to write into the record once the user accepts it. Done when the report cites the
-   READY outcome and each acceptance, or the stop is reported.
+   main session to commit on this branch, once the user accepts it, before review. Done when the
+   report cites the READY outcome and each acceptance, or the stop is reported.
 3. **Contract first.** Write the table of how a claimed job ends (3.1) and, when the worker runs an
    external process, its exit contract (6.1) in the module docs, each row with a test. When the exit
    contract of an existing process changes, stop and report that it needs its own earlier package
@@ -66,11 +65,12 @@ PR.
    gap's mechanism and `file:line` go only in the report; an exploitable gap goes to the private
    review workspace, and the report names only its rule number and that it was filed there.
 8. **Hand over.** Push and open the PR only when the caller asks, written per
-   `.github/PULL_REQUEST_TEMPLATE.md` with the deployment list, each label-only job with its head, the
-   evidence for each rule that passes and the settling observation for each unverified one. A gap with
-   its mechanism goes to the caller in the report, and an exploitable finding to the private review
-   workspace ([catalyst rules](../../AGENTS.md#rules)), never to the PR or a tracked file. Done when the
-   report below is complete.
+   `.github/PULL_REQUEST_TEMPLATE.md` with the deployment list, the design gate's verdict with each
+   acceptance, each label-only job with its head, the evidence for each rule that passes and the
+   settling observation for each unverified one. A gap goes to the caller in the report, and the PR
+   carries its rule number and the decision it needs, not its mechanism; an exploitable finding goes
+   only to the private review workspace ([catalyst rules](../../AGENTS.md#rules)), never to the PR
+   or a tracked file. Done when the report below is complete.
 9. **Answer review.** When review findings come back, verify each against the code or a run before
    changing anything, then fix it; a worker service review gap or a `blocking` request you would not
    fix goes to the user as a decision; answer other threads with the reason. Done when every thread,

@@ -47,7 +47,8 @@ between crates or services. The main session checks the diff itself, not only th
 - Every decision the package relies on is `accepted`.
 - No open Critical or High divergence without the user's decision; every changed client-facing API is `compatible` for each caller and its conformance check passes.
 - No open security finding at High or above.
-- The code reviewer approves. A worker service review gap goes to the user, who decides; it does not by itself withhold that approval.
+- The code reviewer approves.
+- Every worker service review gap is fixed or has the user's decision; the review is advisory, so the user may accept a gap and merge.
 - The main session has reconciled the architecture and divergence reports and verified their evidence at the target revision.
 
 ## Implementer report `architecture` block
