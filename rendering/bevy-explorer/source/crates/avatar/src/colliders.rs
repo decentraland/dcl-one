@@ -239,17 +239,17 @@ fn handle_avatar_modifier_requests(
             let response: Vec<AvatarModifierState> = players
                 .iter()
                 .filter_map(|(player, modifiers, moderated)| {
-                    // Moderation hides the avatar too (`manage_foreign_player_visibility`), so the
-                    // HUD offers no passport for it.
-                    let hide_avatar =
-                        moderated || modifiers.is_some_and(|modifiers| modifiers.hide);
+                    let hide_avatar = modifiers.is_some_and(|modifiers| modifiers.hide);
                     let hide_profile = modifiers.is_some_and(|modifiers| modifiers.hide_profile);
                     let pulse_absent = !player.has_pulse_transport(&transports);
-                    (hide_avatar || hide_profile || pulse_absent).then(|| AvatarModifierState {
-                        user_id: format!("{:#x}", player.address),
-                        hide_avatar,
-                        hide_profile,
-                        pulse_absent,
+                    (hide_avatar || hide_profile || pulse_absent || moderated).then(|| {
+                        AvatarModifierState {
+                            user_id: format!("{:#x}", player.address),
+                            hide_avatar,
+                            hide_profile,
+                            pulse_absent,
+                            moderated,
+                        }
                     })
                 })
                 .collect();
@@ -277,7 +277,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pulse_departure_leaves_picking_and_moderation_is_reported_hidden() {
+    fn pulse_departure_leaves_picking_and_moderation_is_reported() {
         let mut app = App::new();
         app.insert_resource(NoRenderApp)
             .init_resource::<Time>()
@@ -386,7 +386,7 @@ mod tests {
         join(pulse);
         check(&mut app, true);
 
-        // Blocked either way, or banned from the scene: reported hidden, and its collider stays
+        // Blocked either way, or banned from the scene: reported moderated, and its collider stays
         // for trigger areas (the pointer passing through it is `scene_runner`'s test).
         app.world_mut().entity_mut(player).insert(BlockedOrBanned);
         let (reply, mut response) = RpcResultSender::channel();
@@ -412,7 +412,7 @@ mod tests {
         let [state] = modifiers.as_slice() else {
             panic!("expected one moderated player, got {modifiers:?}")
         };
-        assert!(state.hide_avatar && !state.pulse_absent);
+        assert!(state.moderated && !state.hide_avatar && !state.pulse_absent);
 
         app.world_mut()
             .entity_mut(player)

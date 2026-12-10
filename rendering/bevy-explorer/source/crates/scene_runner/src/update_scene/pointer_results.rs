@@ -488,7 +488,7 @@ fn update_pointer_target(
     // the player's own avatar is no pointer target: it must not hide what is behind it
     let own_avatar = ColliderId::new(SceneEntityId::PLAYER, None, 0);
     let avatars = &mut *avatar_colliders;
-    let maybe_nearest_avatar = avatars.collider_data.cast_ray_nearest_excluding(
+    let maybe_nearest_avatar = avatars.collider_data.cast_ray_nearest(
         ray.origin,
         ray.direction.into(),
         maybe_nearest_hit

@@ -260,7 +260,7 @@ pub struct SceneRoomModeration {
 /// from the current scene's room. `ban_block` keeps it current. While it is present the player's
 /// avatar, nametag and attachments are hidden, their nearby voice is not subscribed (a call
 /// still carries them), the pointer passes through them (their collider stays for trigger areas)
-/// and the engine reports them with `hideAvatar` to the HUD, which offers no passport for them;
+/// and the engine reports them `moderated` to the HUD, which leaves them out of Nearby;
 /// anything else that must leave the player out reads this marker rather than deciding again.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BlockedOrBanned;

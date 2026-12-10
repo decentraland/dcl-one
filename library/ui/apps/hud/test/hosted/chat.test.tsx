@@ -68,29 +68,4 @@ describe('chat domain', () => {
     h.driver.emit({ kind: 'members', members: [{ address: '0x1', name: 'Alice' }] })
     expect(h.session().chat.members).toEqual([{ address: '0x1', name: 'Alice' }])
   })
-
-  it('leaves out of Nearby anyone blocked either way, as unity-explorer', async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    h.driver.emit({ kind: 'members', members: [{ address: '0x1', name: 'Alice' }, { address: '0xB', name: 'Bob' }, { address: '0xc', name: 'Cleo' }] })
-    h.driver.emit({ kind: 'friends', available: true, friends: [], received: [], sent: [], blocked: ['0xb'], blockedBy: ['0xC'] })
-    expect(h.session().chat.members).toEqual([{ address: '0x1', name: 'Alice' }])
-    // a social reconnect sends empty lists: the last known ones still apply
-    h.driver.emit({ kind: 'friends', available: false, friends: [], received: [], sent: [], blocked: [], blockedBy: [] })
-    expect(h.session().chat.members).toEqual([{ address: '0x1', name: 'Alice' }])
-    h.driver.emit({ kind: 'friends', available: true, friends: [], received: [], sent: [], blocked: [], blockedBy: [] })
-    expect(h.session().chat.members.map((m) => m.name)).toEqual(['Alice', 'Bob', 'Cleo'])
-  })
-
-  it("doesn't carry an account's blocks into the next session's Nearby", async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    h.driver.emit({ kind: 'friends', available: true, friends: [], received: [], sent: [], blocked: ['0xb'], blockedBy: [] })
-    act(() => h.session().logout())
-    await enterAsGuest(h)
-    // the next session's social is not up yet: its lists arrive empty
-    h.driver.emit({ kind: 'friends', available: false, friends: [], received: [], sent: [], blocked: [], blockedBy: [] })
-    h.driver.emit({ kind: 'members', members: [{ address: '0xB', name: 'Bob' }] })
-    expect(h.session().chat.members.map((m) => m.name)).toEqual(['Bob'])
-  })
 })

@@ -12995,7 +12995,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "dee6aa8950eea373815b4f4f3c98c6b28afbff34e54ff796f2c85b633c4b9b7d"
+      "sha256": "4db6476488724045769843d2a65e0d99caf12870c5e3e93a869919c6c1414464"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -13011,7 +13011,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarModifiers.ts",
-      "sha256": "0f52bc4a6c6bd5c89f39b63e0c25c2c6d46011fd77cc022e3d3d7eeb803df6f4"
+      "sha256": "0134f4660058257fbb6482dd806587a4ff3a498abcf878852f1d485996ea5b1d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPointer.ts",
@@ -13031,7 +13031,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/chat.ts",
-      "sha256": "4d7a2e4fe8272ea8e31bb88d051e3534f70945df6f67e352e269267b7c13a8d7"
+      "sha256": "af334b7b93a147ccad668c80de362d85ca63baef512293120f1db52e946b3f49"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/collections.ts",
@@ -13367,7 +13367,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeChat.test.ts",
-      "sha256": "5341f5caf1386ca26a83ff84943370e26b68df28dcd224b9f39da13567b4511a"
+      "sha256": "7eba1035ef60aa92701e0987b17c395b18b3ffbc2fa73a6bc4a6846188899dc9"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCommunities.test.ts",
@@ -17550,7 +17550,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "24f69882a4bf050df229ddfbf1b2e1023e09348c41f8375a9e21a225872dc1e8"
+      "sha256": "a7122b41d1eff978fc2e2e8effe36c8107274480d1f4e845f09c8a4a7402cd7b"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18106,7 +18106,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.test.tsx",
-      "sha256": "d0985cd0d7dcbe22f1cc92d7aedd7360153adf186096367637e64b2a90962189"
+      "sha256": "6af91e8fd265f7c714534fb93dbf63a92401a6b5954a22c90b9bcd7c01f3cff4"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatGoto.test.tsx",
@@ -18170,7 +18170,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communityChat.test.tsx",
-      "sha256": "36096c4fdee0ea83ee581ad8d7aeda3974f98903ace97ffdafade0f7f8572d68"
+      "sha256": "33372f326b5e8bd84dfc2e14bf27ee492e9503fb4ac8d9a8dabf2d4fcb02b525"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/connectivity.test.tsx",

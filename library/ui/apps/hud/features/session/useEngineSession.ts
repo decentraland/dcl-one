@@ -1004,7 +1004,7 @@ export interface ChatState {
   /** Visibility, toggled by the React sidebar chat icon. */
   open: boolean
   toggle: () => void
-  /** Nearby players, without anyone blocked either way (drives the "Nearby · N" header + members list). */
+  /** Nearby players (drives the "Nearby · N" header + members list). */
   members: NearbyMember[]
   /** Lowercased addresses talking in voice chat right now (engine voice stream). */
   speaking: ReadonlySet<string>
@@ -2359,7 +2359,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (soundDue(soundAtRef.current, 'toastFriendOnline')) driver.send({ kind: 'playUiSound', sound: 'toastFriendOnline' })
           break
         case 'friends':
-          // While social reconnects the lists arrive empty: the members lists keep the last known.
+          // While social reconnects the lists arrive empty: community members lists keep the last known.
           if (msg.available) setKnownBlocks({ blocked: msg.blocked, blockedBy: msg.blockedBy ?? [] })
           setFriendsData({
             available: msg.available,
@@ -3619,13 +3619,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     })
     if (channelRef.current === key) setChannel('Nearby')
   }, [closedCommunities, setCommunityClosed])
-  // Who a members list leaves out, as unity-explorer's UserIsBlocked: anyone blocked either way.
+  // Who a community members list leaves out: anyone blocked either way. (Nearby's list comes from
+  // the engine without them, and without anyone banned from the scene.)
   const blockedEitherWay = useMemo(() => new Set([...knownBlocks.blocked, ...knownBlocks.blockedBy].map((a) => a.toLowerCase())), [knownBlocks])
-  // The Nearby list and its count, without anyone blocked either way (NearbyUserStateService).
-  const nearbyMembers = useMemo(
-    () => (blockedEitherWay.size === 0 ? members : members.filter((m) => !blockedEitherWay.has(m.address.toLowerCase()))),
-    [members, blockedEitherWay]
-  )
   // The tabs shown, with the online count: not the local user, not anyone blocked either way.
   const communityConversations = useMemo(() => {
     return communityConvos
@@ -5132,7 +5128,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setDmLines({})
     setChatUnread(0)
     setNearbyUnread(0)
-    // the next account's members lists don't follow this one's blocks
+    // the next account's community members lists don't follow this one's blocks
     setKnownBlocks({ blocked: [], blockedBy: [] })
     setPortables([])
     portableStates.current = null
@@ -6104,7 +6100,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       closeCommunity,
       open: chatOpen,
       toggle: toggleChat,
-      members: nearbyMembers,
+      members,
       speaking,
       mention: mentionInChat,
       pendingMention,

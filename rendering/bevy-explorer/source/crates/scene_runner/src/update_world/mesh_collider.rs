@@ -924,7 +924,7 @@ impl SceneColliderData {
         )
     }
 
-    pub fn cast_ray_nearest(
+    pub fn cast_ray_nearest<'a>(
         &mut self,
         origin: Vec3,
         direction: Vec3,
@@ -932,32 +932,7 @@ impl SceneColliderData {
         collision_mask: impl Into<ColliderLayers>,
         skip_inside: bool,
         include_sensors: bool,
-        specific_collider: Option<&ColliderId>,
-    ) -> Option<RaycastResult> {
-        self.update_bvh();
-        self.cast_ray_nearest_flushed(
-            origin,
-            direction,
-            distance,
-            collision_mask,
-            skip_inside,
-            include_sensors,
-            specific_collider,
-        )
-    }
-
-    /// [`Self::cast_ray_nearest`] that passes through every collider in `exclude`, so what lies
-    /// behind one of them can still be hit.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn cast_ray_nearest_excluding<'a>(
-        &mut self,
-        origin: Vec3,
-        direction: Vec3,
-        distance: f32,
-        collision_mask: impl Into<ColliderLayers>,
-        skip_inside: bool,
-        include_sensors: bool,
-        exclude: impl IntoIterator<Item = &'a ColliderId>,
+        skip: impl IntoIterator<Item = &'a ColliderId>,
     ) -> Option<RaycastResult> {
         self.update_bvh();
         self.cast_ray_nearest_skipping(
@@ -967,7 +942,7 @@ impl SceneColliderData {
             collision_mask.into(),
             skip_inside,
             include_sensors,
-            exclude,
+            skip,
         )
     }
 
