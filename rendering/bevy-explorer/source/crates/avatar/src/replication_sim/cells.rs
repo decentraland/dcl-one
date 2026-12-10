@@ -3,12 +3,14 @@
 //! 144 observer frames a second with a different draw of the network each, and its worst run
 //! counts: the largest of each measure over the runs.
 //!
-//! Each cell lists the measures the current receiver misses ([`Miss`]). A cell fails when it
-//! misses a measure it does not list by more than [`ON_THE_BAR`], or meets one it lists by more
-//! than that, so a regression and a fix both show, and a fix updates the list. A measure within
-//! that band of its bar may go either way: a run on another platform can land it on the other
-//! side. Run with `--nocapture` for every cell's numbers ("clip … ahead of" or "behind the body"
-//! is `anim_offset_ms`).
+//! Each cell lists the measures the current receiver misses ([`Miss`]), each with its recorded
+//! worst value. A cell fails when it misses a measure it does not list by more than
+//! [`ON_THE_BAR`], meets one it lists by more than that, or lets a listed one grow past its
+//! recorded value by more than that, so a regression and a fix both show, and either updates the
+//! list. A measure within that band of its bar, or of its recorded value, may go either way: a run
+//! on another platform can land it on the other side. Counts take [`COUNT_SLACK`] instead of the
+//! band. Run with `--nocapture` for every cell's numbers ("clip … ahead of" or "behind the body"
+//! is `anim_offset_ms`); each cell's `misses […]` is its list as the run recorded it.
 
 use super::{
     current::CurrentReceiver,
@@ -119,21 +121,35 @@ fn keep_nan<T: Copy + Into<f64>>(a: T, b: T, pick: impl Fn(T, T) -> T) -> T {
     }
 }
 
-/// How far from its bar, as a share of the bar, a measure may land either side of it without
-/// failing its cell. Counts (jerks, clip changes) have no such band. They come from float
-/// thresholds too, so another platform can still move one, but they are held exact on purpose:
-/// a change of a count shows.
+/// How far from its bar or its recorded value, as a share of it, a measure may land either side
+/// without failing its cell.
 const ON_THE_BAR: f64 = 0.15;
+/// How far a count (jerks, clip changes) may land either side of its bar or its recorded value
+/// without failing its cell. The counts come from float thresholds on `atan2`, `asin` and
+/// `to_euler`, whose last bit can differ between the platforms' maths libraries, so a count on its
+/// bar could flip between them.
+const COUNT_SLACK: f64 = 1.0;
 
-/// What `m` misses of `bar` with every limit but the counts' scaled by `scale`, each with its
-/// number in words. A measure that is not a number misses.
-fn misses(m: &Metrics, bar: &Bar, scale: f64) -> Vec<(Miss, String)> {
+fn is_count(miss: Miss) -> bool {
+    matches!(miss, Miss::Jerks | Miss::MissedChanges | Miss::ExtraChanges)
+}
+
+/// `limit` for `miss` moved `side` bands: up for 1, down for -1, not at all for 0.
+fn widen(miss: Miss, limit: f64, side: f64) -> f64 {
+    if is_count(miss) {
+        limit + side * COUNT_SLACK
+    } else {
+        limit * (1.0 + side * ON_THE_BAR)
+    }
+}
+
+/// What `m` misses of `bar` with every limit moved `side` bands ([`widen`]), each with the value
+/// held to the limit and its number in words. A measure that is not a number misses.
+fn misses(m: &Metrics, bar: &Bar, side: f64) -> Vec<(Miss, f64, String)> {
     let mut misses = Vec::new();
     let mut over = |miss: Miss, value: f64, limit: f64, words: String| {
-        let count = matches!(miss, Miss::Jerks | Miss::MissedChanges | Miss::ExtraChanges);
-        let limit = if count { limit } else { limit * scale };
-        if value.is_nan() || value > limit {
-            misses.push((miss, words));
+        if value.is_nan() || value > widen(miss, limit, side) {
+            misses.push((miss, value, words));
         }
     };
     if let Some(past) = m.latency_past_network_ms {
@@ -260,46 +276,108 @@ fn bar(net: &Net) -> &'static Bar {
     }
 }
 
-/// Hold the cell `name` through the current receiver: it misses `expected` and nothing else, but
-/// for measures on the bar.
-fn hold(name: &str, scenario: Scenario, net: Net, runs: &[(u64, Frames)], expected: &[Miss]) {
+/// How a cell's measures stand against its bar and the misses it lists.
+#[derive(Debug)]
+struct Verdict {
+    /// Missed by more than the band, and not listed.
+    new: Vec<Miss>,
+    /// Listed, and met by more than the band.
+    fixed: Vec<Miss>,
+    /// Listed, and grown past its recorded value by more than the band, or no longer a number.
+    worse: Vec<Miss>,
+    /// Within the band of the bar, either way.
+    on_the_bar: Vec<Miss>,
+}
+
+impl Verdict {
+    fn passes(&self) -> bool {
+        self.new.is_empty() && self.fixed.is_empty() && self.worse.is_empty()
+    }
+}
+
+/// `m` against `bar`, for a cell that lists `expected`: each listed miss with its recorded worst
+/// value.
+fn judge(m: &Metrics, bar: &Bar, expected: &[(Miss, f64)]) -> Verdict {
+    let clearly_missed = misses(m, bar, 1.0);
+    let nearly_missed = misses(m, bar, -1.0);
+    let listed = |miss: &Miss| expected.iter().find(|(listed, _)| listed == miss);
+    let nearly = |miss: &Miss| nearly_missed.iter().any(|(nearly, _, _)| nearly == miss);
+    Verdict {
+        new: clearly_missed
+            .iter()
+            .map(|(miss, _, _)| *miss)
+            .filter(|miss| listed(miss).is_none())
+            .collect(),
+        fixed: expected
+            .iter()
+            .map(|(miss, _)| *miss)
+            .filter(|miss| !nearly(miss))
+            .collect(),
+        worse: nearly_missed
+            .iter()
+            .filter(|(miss, value, _)| {
+                listed(miss).is_some_and(|(_, recorded)| {
+                    (value.is_nan() && !recorded.is_nan()) || *value > widen(*miss, *recorded, 1.0)
+                })
+            })
+            .map(|(miss, _, _)| *miss)
+            .collect(),
+        on_the_bar: nearly_missed
+            .iter()
+            .map(|(miss, _, _)| *miss)
+            .filter(|miss| !clearly_missed.iter().any(|(clearly, _, _)| clearly == miss))
+            .collect(),
+    }
+}
+
+/// A miss as a cell lists it: its measure and its value, as Rust.
+fn listed_miss(miss: Miss, value: f64) -> String {
+    if value.is_nan() {
+        format!("{miss:?}(f64::NAN)")
+    } else if is_count(miss) {
+        format!("{miss:?}({value:.1})")
+    } else {
+        // three significant figures, well inside the band, and a float literal
+        let decimals = (2 - value.abs().log10().floor() as i32).max(1) as usize;
+        format!("{miss:?}({value:.decimals$})")
+    }
+}
+
+/// Hold the cell `name` through the current receiver: it misses `expected`, each no worse than
+/// its recorded value, and nothing else, but for measures within the band.
+fn hold(
+    name: &str,
+    scenario: Scenario,
+    net: Net,
+    runs: &[(u64, Frames)],
+    expected: &[(Miss, f64)],
+) {
     let m = measure_cell(&scenario, &net, runs, || {
         CurrentReceiver::new(SOURCE_WALLET)
     });
     let bar = bar(&net);
-    let (mut missed, words): (Vec<Miss>, Vec<String>) = misses(&m, bar, 1.0).into_iter().unzip();
-    missed.sort();
-    let words = words.join(", ");
-    let clearly_missed: Vec<Miss> = misses(&m, bar, 1.0 + ON_THE_BAR)
-        .into_iter()
-        .map(|(miss, _)| miss)
-        .collect();
-    let nearly_missed: Vec<Miss> = misses(&m, bar, 1.0 - ON_THE_BAR)
-        .into_iter()
-        .map(|(miss, _)| miss)
-        .collect();
-    let on_the_bar: Vec<Miss> = nearly_missed
+    let mut missed = misses(&m, bar, 0.0);
+    missed.sort_by_key(|(miss, _, _)| *miss);
+    let list: Vec<String> = missed
         .iter()
-        .filter(|miss| !clearly_missed.contains(miss))
-        .copied()
+        .map(|(miss, value, _)| listed_miss(*miss, *value))
         .collect();
+    let words: Vec<&str> = missed.iter().map(|(_, _, words)| words.as_str()).collect();
+    let (list, words) = (list.join(", "), words.join(", "));
+    let verdict = judge(&m, bar, expected);
     println!(
-        "cell {name} | {} | {} | misses {missed:?} | {words} | on the bar {on_the_bar:?} | {}",
+        "cell {name} | {} | {} | misses [{list}] | {words} | on the bar {:?} | {}",
         scenario.name,
         net.name,
+        verdict.on_the_bar,
         report(&m)
     );
-    let new: Vec<&Miss> = clearly_missed
-        .iter()
-        .filter(|miss| !expected.contains(miss))
-        .collect();
-    let fixed: Vec<&Miss> = expected
-        .iter()
-        .filter(|miss| !nearly_missed.contains(miss))
-        .collect();
     assert!(
-        new.is_empty() && fixed.is_empty(),
-        "new misses {new:?}, fixed {fixed:?}; misses: {words}"
+        verdict.passes(),
+        "new misses {:?}, fixed {:?}, worse than listed {:?}; misses: {words}",
+        verdict.new,
+        verdict.fixed,
+        verdict.worse
     );
 }
 
@@ -310,91 +388,92 @@ const RUNS: [(u64, Frames); 3] = [
 ];
 
 macro_rules! cells {
-    ($($(#[$attr:meta])* $name:ident: $scenario:expr, $net:expr => [$($miss:ident),*];)*) => {
+    ($($(#[$attr:meta])* $name:ident: $scenario:expr, $net:expr
+        => [$($miss:ident($worst:expr)),*];)*) => {
         $(
             #[test]
             $(#[$attr])*
             fn $name() {
-                hold(stringify!($name), $scenario, $net, &RUNS, &[$(Miss::$miss),*]);
+                hold(stringify!($name), $scenario, $net, &RUNS, &[$((Miss::$miss, $worst)),*]);
             }
         )*
     };
 }
 
 cells! {
-    walk_clean: Scenario::walk(), Net::N0 => [ClipOffset];
-    walk_n1: Scenario::walk(), Net::N1 => [ClipOffset];
-    walk_n2: Scenario::walk(), Net::N2 => [ClipOffset];
-    walk_n3: Scenario::walk(), Net::N3 => [ClipOffset];
-    walk_n4: Scenario::walk(), Net::N4 => [ClipOffset, ExtraChanges];
+    walk_clean: Scenario::walk(), Net::N0 => [ClipOffset(100.0)];
+    walk_n1: Scenario::walk(), Net::N1 => [ClipOffset(100.0)];
+    walk_n2: Scenario::walk(), Net::N2 => [ClipOffset(166.7)];
+    walk_n3: Scenario::walk(), Net::N3 => [ClipOffset(100.0)];
+    walk_n4: Scenario::walk(), Net::N4 => [ClipOffset(100.0)];
     walk_n6: Scenario::walk(), Net::N6 => [];
 
-    jog_clean: Scenario::jog_start_stop(false), Net::N0 => [PosP50, PosP95, Jerks, ClipOffset, ExtraChanges];
-    jog_n1: Scenario::jog_start_stop(false), Net::N1 => [PosP50, PosP95, Jerks, ClipOffset, ExtraChanges];
-    jog_n2: Scenario::jog_start_stop(false), Net::N2 => [PosP95, Jerks, ClipOffset];
-    jog_n3: Scenario::jog_start_stop(false), Net::N3 => [Jerks, ClipOffset];
-    jog_n4: Scenario::jog_start_stop(false), Net::N4 => [PosP95, Jerks];
-    jog_n6: Scenario::jog_start_stop(false), Net::N6 => [PosP95, Jerks, ClipOffset];
+    jog_clean: Scenario::jog_start_stop(false), Net::N0 => [PosP50(4.36), PosP95(14.8), Jerks(8.0), ClipOffset(66.7), ExtraChanges(1.0)];
+    jog_n1: Scenario::jog_start_stop(false), Net::N1 => [PosP50(4.36), PosP95(21.8), Jerks(10.0), ClipOffset(66.7), ExtraChanges(1.0)];
+    jog_n2: Scenario::jog_start_stop(false), Net::N2 => [PosP95(40.8), Jerks(20.0), ClipOffset(166.7)];
+    jog_n3: Scenario::jog_start_stop(false), Net::N3 => [Jerks(6.0), ClipOffset(100.0)];
+    jog_n4: Scenario::jog_start_stop(false), Net::N4 => [PosP95(53.0), Jerks(13.0)];
+    jog_n6: Scenario::jog_start_stop(false), Net::N6 => [PosP95(40.4), Jerks(9.0)];
 
-    jog_scene_clean: Scenario::jog_start_stop(true), Net::N0 => [PosP50, PosP95, Jerks, ClipOffset];
-    jog_scene_n1: Scenario::jog_start_stop(true), Net::N1 => [PosP50, PosP95, Jerks, ClipOffset];
-    jog_scene_n2: Scenario::jog_start_stop(true), Net::N2 => [PosP95, Jerks, ClipOffset];
-    jog_scene_n3: Scenario::jog_start_stop(true), Net::N3 => [Jerks, ClipOffset];
-    jog_scene_n4: Scenario::jog_start_stop(true), Net::N4 => [PosP95, Jerks, ClipOffset];
-    jog_scene_n5_livekit_late: Scenario::jog_start_stop(true), Net::N5_LIVEKIT_LATE => [PosP50, PosP95, Jerks, WeightsP95, ClipOffset];
-    jog_scene_n5_pulse_late: Scenario::jog_start_stop(true), Net::N5_PULSE_LATE => [PosP50, PosP95, Jerks, ClipMismatch, WeightsP95, ClipOffset];
-    jog_scene_n6: Scenario::jog_start_stop(true), Net::N6 => [PosP95, Jerks, ClipOffset];
+    jog_scene_clean: Scenario::jog_start_stop(true), Net::N0 => [PosP50(4.36), PosP95(14.8), Jerks(8.0), ClipOffset(83.3)];
+    jog_scene_n1: Scenario::jog_start_stop(true), Net::N1 => [PosP50(4.36), PosP95(21.3), Jerks(10.0), ClipOffset(66.7)];
+    jog_scene_n2: Scenario::jog_start_stop(true), Net::N2 => [PosP95(41.5), Jerks(21.0), ClipOffset(83.3)];
+    jog_scene_n3: Scenario::jog_start_stop(true), Net::N3 => [Jerks(4.0), ClipOffset(116.7)];
+    jog_scene_n4: Scenario::jog_start_stop(true), Net::N4 => [PosP95(44.1), Jerks(12.0), ClipOffset(97.2)];
+    jog_scene_n5_livekit_late: Scenario::jog_start_stop(true), Net::N5_LIVEKIT_LATE => [PosP50(4.36), PosP95(21.3), Jerks(10.0), WeightsP95(0.479), ClipOffset(180.6)];
+    jog_scene_n5_pulse_late: Scenario::jog_start_stop(true), Net::N5_PULSE_LATE => [PosP50(4.36), PosP95(31.7), Jerks(11.0), ClipMismatch(4.14), WeightsP95(0.667), ClipOffset(256.9)];
+    jog_scene_n6: Scenario::jog_start_stop(true), Net::N6 => [PosP95(41.6), Jerks(16.0), ClipOffset(104.2)];
 
-    start_after_standing_clean: Scenario::start_after_standing(), Net::N0 => [Latency, PosP95, WeightsP95, ClipOffset, ExtraChanges];
-    start_after_standing_n1: Scenario::start_after_standing(), Net::N1 => [Latency, PosP95, ClipOffset, ExtraChanges];
-    start_after_standing_n2: Scenario::start_after_standing(), Net::N2 => [PosP95, Jerks, ClipOffset];
-    start_after_standing_n3: Scenario::start_after_standing(), Net::N3 => [Latency, PosP95, ClipMismatch, WeightsP95, ClipOffset, MissedChanges];
-    start_after_standing_n6: Scenario::start_after_standing(), Net::N6 => [Latency, PosP95, ClipOffset];
+    start_after_standing_clean: Scenario::start_after_standing(), Net::N0 => [Latency(200.0), PosP95(80.7), WeightsP95(0.253), ClipOffset(215.3), ExtraChanges(1.0)];
+    start_after_standing_n1: Scenario::start_after_standing(), Net::N1 => [Latency(180.0), PosP95(86.0), ClipOffset(250.0), ExtraChanges(1.0)];
+    start_after_standing_n2: Scenario::start_after_standing(), Net::N2 => [Latency(270.0), PosP95(85.1), Jerks(19.0), ClipOffset(208.3)];
+    start_after_standing_n3: Scenario::start_after_standing(), Net::N3 => [Latency(200.0), PosP95(162.3), ClipMismatch(12.3), WeightsP95(0.989), ClipOffset(383.3), MissedChanges(1.0)];
+    start_after_standing_n6: Scenario::start_after_standing(), Net::N6 => [Latency(195.0), PosP95(84.0), ClipOffset(200.0)];
 
-    reverse_clean: Scenario::reverse(), Net::N0 => [PosP95, Yaw, Jerks, ClipOffset, MissedChanges, ExtraChanges];
-    reverse_n1: Scenario::reverse(), Net::N1 => [PosP95, Yaw, Jerks, ClipOffset, MissedChanges, ExtraChanges];
-    reverse_n2: Scenario::reverse(), Net::N2 => [PosP95, Yaw, Jerks, ClipOffset];
-    reverse_n3: Scenario::reverse(), Net::N3 => [Jerks, ClipOffset];
-    reverse_n6: Scenario::reverse(), Net::N6 => [PosP95, Yaw, Jerks, ClipMismatch, WeightsP95, ClipOffset, MissedChanges];
+    reverse_clean: Scenario::reverse(), Net::N0 => [PosP95(18.0), Yaw(8.50), Jerks(8.0), ClipOffset(66.7), MissedChanges(2.0), ExtraChanges(1.0)];
+    reverse_n1: Scenario::reverse(), Net::N1 => [PosP95(21.1), Yaw(8.97), Jerks(9.0), ClipOffset(66.7), MissedChanges(2.0), ExtraChanges(1.0)];
+    reverse_n2: Scenario::reverse(), Net::N2 => [PosP95(33.6), Yaw(17.9), Jerks(16.0), ClipOffset(133.3)];
+    reverse_n3: Scenario::reverse(), Net::N3 => [Jerks(7.0), ClipOffset(125.0)];
+    reverse_n6: Scenario::reverse(), Net::N6 => [PosP95(54.1), Yaw(21.7), Jerks(6.0), WeightsP95(0.465), ClipOffset(366.7), MissedChanges(2.0)];
 
-    zigzag_clean: Scenario::zigzag(), Net::N0 => [PosP50, PosP95, Yaw, Jerks, ClipOffset, ExtraChanges];
-    zigzag_n1: Scenario::zigzag(), Net::N1 => [PosP50, PosP95, Yaw, Jerks, ClipOffset, ExtraChanges];
-    zigzag_n2: Scenario::zigzag(), Net::N2 => [PosP95, Yaw, Jerks, ClipOffset];
-    zigzag_n3: Scenario::zigzag(), Net::N3 => [PosP95, Yaw, Jerks, ClipOffset];
-    zigzag_n6: Scenario::zigzag(), Net::N6 => [PosP95, Yaw, Jerks];
+    zigzag_clean: Scenario::zigzag(), Net::N0 => [PosP50(6.77), PosP95(14.7), Yaw(10.9), Jerks(7.0), ClipOffset(66.7), ExtraChanges(1.0)];
+    zigzag_n1: Scenario::zigzag(), Net::N1 => [PosP50(6.77), PosP95(21.3), Yaw(18.3), Jerks(6.0), ClipOffset(66.7), ExtraChanges(1.0)];
+    zigzag_n2: Scenario::zigzag(), Net::N2 => [PosP95(36.3), Yaw(34.1), Jerks(18.0), ClipOffset(133.3)];
+    zigzag_n3: Scenario::zigzag(), Net::N3 => [PosP95(25.5), Yaw(22.3), Jerks(10.0), ClipOffset(100.0)];
+    zigzag_n6: Scenario::zigzag(), Net::N6 => [PosP95(44.4), Yaw(38.6), Jerks(10.0)];
 
     stand_clean: Scenario::stand(), Net::N0 => [];
     stand_n2: Scenario::stand(), Net::N2 => [];
     stand_n4: Scenario::stand(), Net::N4 => [];
 
-    jump_standing_clean: Scenario::jump_standing(), Net::N0 => [Peak, Jerks, ClipOffset];
-    jump_standing_n1: Scenario::jump_standing(), Net::N1 => [Peak, Jerks, ClipOffset];
-    jump_standing_n2: Scenario::jump_standing(), Net::N2 => [Latency, PosP95, Peak, Jerks, ClipOffset];
-    jump_standing_n3: Scenario::jump_standing(), Net::N3 => [Peak, Jerks];
-    jump_standing_n6: Scenario::jump_standing(), Net::N6 => [Peak, Jerks];
+    jump_standing_clean: Scenario::jump_standing(), Net::N0 => [Peak(12.1), Jerks(1.0), ClipOffset(66.7)];
+    jump_standing_n1: Scenario::jump_standing(), Net::N1 => [Peak(26.3), Jerks(4.0), ClipOffset(66.7)];
+    jump_standing_n2: Scenario::jump_standing(), Net::N2 => [Latency(210.0), PosP95(29.8), Peak(48.0), Jerks(2.0), ClipOffset(133.3)];
+    jump_standing_n3: Scenario::jump_standing(), Net::N3 => [Peak(49.1), Jerks(4.0)];
+    jump_standing_n6: Scenario::jump_standing(), Net::N6 => [Peak(16.3), Jerks(5.0)];
 
-    jump_running_clean: Scenario::jump_running(false), Net::N0 => [PosP95, Peak, Jerks, ExtraChanges];
-    jump_running_n1: Scenario::jump_running(false), Net::N1 => [PosP95, Peak, Jerks, ClipOffset, ExtraChanges];
-    jump_running_n2: Scenario::jump_running(false), Net::N2 => [PosP95, Peak, Jerks, ClipOffset];
-    jump_running_n3: Scenario::jump_running(false), Net::N3 => [PosP95, Jerks, ClipMismatch, WeightsP95, ClipOffset, MissedChanges];
-    jump_running_n6: Scenario::jump_running(false), Net::N6 => [PosP95, Peak, Jerks, ClipOffset];
+    jump_running_clean: Scenario::jump_running(false), Net::N0 => [PosP95(40.6), Peak(10.5), Jerks(2.0), ExtraChanges(1.0)];
+    jump_running_n1: Scenario::jump_running(false), Net::N1 => [PosP95(33.3), Peak(33.1), Jerks(14.0), ClipOffset(83.3), ExtraChanges(1.0)];
+    jump_running_n2: Scenario::jump_running(false), Net::N2 => [PosP95(44.7), Peak(20.3), Jerks(18.0), ClipOffset(100.0)];
+    jump_running_n3: Scenario::jump_running(false), Net::N3 => [PosP95(76.1), Jerks(5.0), ClipMismatch(35.3), WeightsP95(1.00), ClipOffset(166.7), MissedChanges(1.0)];
+    jump_running_n6: Scenario::jump_running(false), Net::N6 => [PosP95(48.4), Peak(19.5), Jerks(13.0), ClipOffset(83.3)];
 
-    jump_running_scene_clean: Scenario::jump_running(true), Net::N0 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    jump_running_scene_n1: Scenario::jump_running(true), Net::N1 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    jump_running_scene_n2: Scenario::jump_running(true), Net::N2 => [PosP95, Peak, Jerks, ClipOffset];
-    jump_running_scene_n5_livekit_late: Scenario::jump_running(true), Net::N5_LIVEKIT_LATE => [PosP95, Peak, Jerks, ClipMismatch, WeightsP95, ClipOffset];
-    jump_running_scene_n5_pulse_late: Scenario::jump_running(true), Net::N5_PULSE_LATE => [PosP95, Peak, Jerks, ClipMismatch, WeightsP95, ClipOffset];
+    jump_running_scene_clean: Scenario::jump_running(true), Net::N0 => [PosP95(40.1), Peak(10.5), Jerks(4.0), WeightsP95(0.306), ClipOffset(62.5)];
+    jump_running_scene_n1: Scenario::jump_running(true), Net::N1 => [PosP95(29.9), Peak(33.2), Jerks(10.0), WeightsP95(0.333), ClipOffset(66.7)];
+    jump_running_scene_n2: Scenario::jump_running(true), Net::N2 => [PosP95(39.7), Peak(37.1), Jerks(16.0), ClipOffset(100.0)];
+    jump_running_scene_n5_livekit_late: Scenario::jump_running(true), Net::N5_LIVEKIT_LATE => [PosP95(29.9), Peak(33.2), Jerks(10.0), ClipMismatch(3.07), WeightsP95(0.694), ClipOffset(166.7)];
+    jump_running_scene_n5_pulse_late: Scenario::jump_running(true), Net::N5_PULSE_LATE => [PosP95(38.3), Peak(10.5), Jerks(2.0), ClipMismatch(10.9), WeightsP95(0.896), ClipOffset(222.2)];
 
-    double_jump_clean: Scenario::double_jump(), Net::N0 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    double_jump_n1: Scenario::double_jump(), Net::N1 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    double_jump_n2: Scenario::double_jump(), Net::N2 => [PosP95, Peak, Jerks, ClipMismatch, WeightsP95, ClipOffset, MissedChanges];
-    double_jump_n3: Scenario::double_jump(), Net::N3 => [Peak, Jerks, WeightsP95, ClipOffset];
+    double_jump_clean: Scenario::double_jump(), Net::N0 => [PosP95(19.2), Peak(44.1), Jerks(6.0), WeightsP95(0.333), ClipOffset(66.7)];
+    double_jump_n1: Scenario::double_jump(), Net::N1 => [PosP95(17.2), Peak(17.6), Jerks(6.0), WeightsP95(0.417), ClipOffset(76.4)];
+    double_jump_n2: Scenario::double_jump(), Net::N2 => [PosP95(30.2), Peak(20.2), Jerks(9.0), ClipMismatch(10.7), WeightsP95(1.00), ClipOffset(100.0), MissedChanges(1.0)];
+    double_jump_n3: Scenario::double_jump(), Net::N3 => [Peak(96.9), Jerks(6.0), WeightsP95(0.417), ClipOffset(83.3)];
 
-    glide_clean: Scenario::glide(), Net::N0 => [PosP50, PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    glide_n1: Scenario::glide(), Net::N1 => [PosP50, PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    glide_n2: Scenario::glide(), Net::N2 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    glide_n3: Scenario::glide(), Net::N3 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    glide_n4: Scenario::glide(), Net::N4 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
+    glide_clean: Scenario::glide(), Net::N0 => [PosP50(5.74), PosP95(17.9), Peak(44.1), Jerks(15.0), WeightsP95(0.333), ClipOffset(66.7)];
+    glide_n1: Scenario::glide(), Net::N1 => [PosP50(5.74), PosP95(23.0), Peak(34.4), Jerks(17.0), WeightsP95(0.375), ClipOffset(97.2)];
+    glide_n2: Scenario::glide(), Net::N2 => [PosP95(267.9), Peak(21.0), Jerks(30.0), WeightsP95(1.00), ClipOffset(100.0)];
+    glide_n3: Scenario::glide(), Net::N3 => [PosP95(89.1), Peak(96.9), Jerks(7.0), WeightsP95(0.375), ClipOffset(104.2)];
+    glide_n4: Scenario::glide(), Net::N4 => [PosP95(46.8), Peak(45.7), Jerks(16.0), WeightsP95(0.444), ClipOffset(118.1)];
 }
 
 fn every_scenario() -> [Scenario; 12] {
@@ -428,7 +507,11 @@ fn jog_n1_with_frame_hiccups() {
         Scenario::jog_start_stop(false),
         Net::N1,
         &[(4, HICCUPS), (5, HICCUPS)],
-        &[Miss::PosP50, Miss::PosP95, Miss::Jerks],
+        &[
+            (Miss::PosP50, 4.36),
+            (Miss::PosP95, 18.0),
+            (Miss::Jerks, 1.0),
+        ],
     );
 }
 
@@ -511,11 +594,9 @@ fn an_exact_copy_scores_next_to_nothing() {
     }
 }
 
-/// A measure that is not a number in one run stays one in the cell's worst, whichever run it
-/// comes from, and fails the cell.
-#[test]
-fn the_worst_of_runs_keeps_a_measure_that_is_not_a_number() {
-    let finite = Metrics {
+/// Measures that meet the clean bar, every one.
+fn meets_the_clean_bar() -> Metrics {
+    Metrics {
         latency_ms: 100.0,
         latency_past_network_ms: Some(50.0),
         pos_p50_cm: 1.0,
@@ -530,7 +611,14 @@ fn the_worst_of_runs_keeps_a_measure_that_is_not_a_number() {
         anim_offset_ms: 10.0,
         missed_changes: 0,
         extra_changes: 0,
-    };
+    }
+}
+
+/// A measure that is not a number in one run stays one in the cell's worst, whichever run it
+/// comes from, and fails the cell.
+#[test]
+fn the_worst_of_runs_keeps_a_measure_that_is_not_a_number() {
+    let finite = meets_the_clean_bar();
     let broken = Metrics {
         latency_past_network_ms: Some(f64::NAN),
         pos_p95_cm: f32::NAN,
@@ -543,11 +631,60 @@ fn the_worst_of_runs_keeps_a_measure_that_is_not_a_number() {
         assert!(m.pos_p95_cm.is_nan(), "{m:?}");
         assert!(m.clip_match.is_nan(), "{m:?}");
         assert!(m.anim_offset_ms.is_nan(), "{m:?}");
-        let missed: Vec<Miss> = misses(&m, &CLEAN, 1.0)
+        let missed: Vec<Miss> = misses(&m, &CLEAN, 0.0)
             .into_iter()
-            .map(|(miss, _)| miss)
+            .map(|(miss, _, _)| miss)
             .collect();
         assert!(missed.contains(&Miss::PosP95), "{missed:?}");
     }
-    assert!(misses(&worst(finite, finite), &CLEAN, 1.0).is_empty());
+    assert!(misses(&worst(finite, finite), &CLEAN, 0.0).is_empty());
+}
+
+/// A measure a cell lists may not grow past its recorded value by more than the band, or by more
+/// than one for a count, nor stop being a number.
+#[test]
+fn a_listed_miss_worse_than_recorded_fails_its_cell() {
+    let listed = [(Miss::Jerks, 3.0), (Miss::ClipOffset, 100.0)];
+    let held = Metrics {
+        jerks: 4,
+        anim_offset_ms: -110.0,
+        ..meets_the_clean_bar()
+    };
+    let verdict = judge(&held, &CLEAN, &listed);
+    assert!(verdict.passes(), "{verdict:?}");
+    let worse = Metrics {
+        jerks: 5,
+        anim_offset_ms: -120.0,
+        ..held
+    };
+    let verdict = judge(&worse, &CLEAN, &listed);
+    assert_eq!(
+        verdict.worse,
+        [Miss::Jerks, Miss::ClipOffset],
+        "{verdict:?}"
+    );
+    assert!(!verdict.passes());
+    let broken = Metrics {
+        anim_offset_ms: f64::NAN,
+        ..held
+    };
+    assert_eq!(judge(&broken, &CLEAN, &listed).worse, [Miss::ClipOffset]);
+}
+
+/// A count within one of its bar may go either way: one past it is no new miss, two are, and a
+/// listed count fixes only once it is below its bar.
+#[test]
+fn a_count_within_one_of_its_bar_may_go_either_way() {
+    let jerks = |jerks| Metrics {
+        jerks,
+        ..meets_the_clean_bar()
+    };
+    let verdict = judge(&jerks(1), &CLEAN, &[]);
+    assert!(verdict.passes(), "{verdict:?}");
+    assert!(verdict.on_the_bar.contains(&Miss::Jerks), "{verdict:?}");
+    assert_eq!(judge(&jerks(2), &CLEAN, &[]).new, [Miss::Jerks]);
+    // the poor bar allows one jerk
+    let listed = [(Miss::Jerks, 3.0)];
+    assert!(judge(&jerks(1), &POOR, &listed).passes());
+    assert_eq!(judge(&jerks(0), &POOR, &listed).fixed, [Miss::Jerks]);
 }

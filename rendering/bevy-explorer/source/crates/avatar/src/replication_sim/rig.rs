@@ -94,6 +94,33 @@ impl<T> Path<T> {
     }
 }
 
+/// `spec` as the observer's own connection has it: with its stall.
+fn observer_hop(net: &Net, spec: LinkSpec) -> LinkSpec {
+    LinkSpec {
+        stall: net.observer_stall,
+        ..spec
+    }
+}
+
+/// The Pulse path's links: the source's inputs up, the server's ticks down on the observer's
+/// connection, whose two channels share its losses, and the observer's resync requests back up
+/// that same connection.
+struct PulseLinks {
+    inputs: Link<pulse::PlayerState>,
+    down: Link<pulse::ServerMessage>,
+    resyncs: Link<pulse::ResyncRequest>,
+}
+
+impl PulseLinks {
+    fn new(net: &Net, draws: u64) -> Self {
+        Self {
+            inputs: Link::new(net.pulse, draws + 1),
+            down: Link::new(observer_hop(net, net.pulse), draws + 2),
+            resyncs: Link::new(observer_hop(net, net.pulse), draws + 4),
+        }
+    }
+}
+
 /// Play `scenario` under `net` into `receiver`, with the observer's frames at `frames` and the
 /// network's draws from `seed`.
 pub fn run(
@@ -104,20 +131,16 @@ pub fn run(
     receiver: &mut impl Receiver,
 ) -> Recording {
     let grid = PulseParcelGrid::default();
-    let observer_hop = |spec: LinkSpec| LinkSpec {
-        stall: net.observer_stall,
-        ..spec
-    };
     let mut tick_t = first_tick(seed);
     let draws = seed.wrapping_mul(16);
-    // Pulse: inputs up, then the server's ticks down on the observer's connection, whose two
-    // channels share its losses; resync requests go back up
-    let mut inputs = Link::new(net.pulse, draws + 1);
-    let mut down = Link::new(observer_hop(net.pulse), draws + 2);
-    let mut resyncs = Link::new(net.pulse, draws + 4);
+    let PulseLinks {
+        mut inputs,
+        mut down,
+        mut resyncs,
+    } = PulseLinks::new(net, draws);
     let mut livekit = Path::new(
         net.livekit,
-        observer_hop(net.livekit),
+        observer_hop(net, net.livekit),
         Delivery::Unreliable,
         draws + 5,
     );
@@ -215,8 +238,10 @@ pub fn run(
                                 teleport,
                             },
                         ),
+                        // the observer sends what it handles this frame, in time order with
+                        // the retries below
                         PulseEvent::Resync(request) => {
-                            resyncs.send(at_ms, Delivery::ReliableOrdered, request)
+                            resyncs.send(now_ms, Delivery::ReliableOrdered, request)
                         }
                         _ => {}
                     }
@@ -269,5 +294,22 @@ mod tests {
                 assert!((a - b).abs() >= TICK / 5.0, "{phases:?}");
             }
         }
+    }
+
+    /// A resync request crosses the observer's connection, so the observer's stall holds it.
+    #[test]
+    fn the_observers_stall_holds_its_resync_requests() {
+        let net = Net::N4;
+        let (stall_start, stall_end) = net.observer_stall.expect("N4 stalls");
+        let mut resyncs = PulseLinks::new(&net, 0).resyncs;
+        resyncs.send(
+            stall_start + 100.0,
+            Delivery::ReliableOrdered,
+            pulse::ResyncRequest::default(),
+        );
+        assert!(resyncs.deliver(stall_end - 1.0).is_empty());
+        let delivered = resyncs.deliver(f64::INFINITY);
+        assert_eq!(delivered.len(), 1);
+        assert!(delivered[0].0 >= stall_end, "{}", delivered[0].0);
     }
 }

@@ -197,7 +197,6 @@ impl PositionSender {
         // is only attached to the packet when there's something anim-related to say —
         // that way a receiver that's not interested (or that never sees us transition out
         // of an inactive state) costs no bytes.
-        let active_anim = scene_anim;
         let (scene_hash, content_hash) =
             match last_anim
                 .announcer
@@ -212,15 +211,15 @@ impl PositionSender {
             };
 
         // as this client plays them, so another player's client can play them too
-        let speed = active_anim.map(|a| a.usable_speed());
-        let transition_seconds = active_anim.map(|a| a.usable_transition_seconds());
-        let r#loop = active_anim.map(|a| a.r#loop);
-        let idle = active_anim.map(|a| a.idle);
+        let speed = scene_anim.map(|a| a.usable_speed());
+        let transition_seconds = scene_anim.map(|a| a.usable_transition_seconds());
+        let r#loop = scene_anim.map(|a| a.r#loop);
+        let idle = scene_anim.map(|a| a.idle);
         // Render-only lean, carried so remotes can bank a tilted avatar. Rides along with an
         // active anim, like speed/loop; receivers compose it on top of the yaw in rotation_y.
         // Derived from the same composed rotation we extract yaw from above — `apply_rotation`
         // baked the lean in as `from_euler(YXZ, yaw, pitch, roll)`, so `.1`/`.2` recover it.
-        let (tilt_pitch, tilt_roll) = match active_anim {
+        let (tilt_pitch, tilt_roll) = match scene_anim {
             Some(_) => {
                 let (_, pitch, roll) = rotation.to_euler(bevy::math::EulerRot::YXZ);
                 (Some(pitch.to_degrees()), Some(roll.to_degrees()))
@@ -229,10 +228,10 @@ impl PositionSender {
         };
         // The latch above already mirrors the freshest `seek` seen since the last
         // broadcast. Only send if there's an active anim to apply it to.
-        let playback_time = active_anim.and(last_anim.pending_seek.take());
+        let playback_time = scene_anim.and(last_anim.pending_seek.take());
         // Drain pending sounds on every broadcast. Sounds depend on `scene_hash` to
         // identify their host scene, so only ship them while an anim is active.
-        let sound_content_hashes = if active_anim.is_some() {
+        let sound_content_hashes = if scene_anim.is_some() {
             std::mem::take(&mut last_anim.pending_sounds)
         } else {
             last_anim.pending_sounds.clear();
@@ -244,7 +243,7 @@ impl PositionSender {
         // when we're transitioning out (scene_hash == Some("")). Otherwise leave it None
         // so the field isn't serialized at all. The monotonic `sequence` is for ordering only;
         // the receiver derives apply timing from our movement stream's server tick instead.
-        let scene_driven_animation = if active_anim.is_some() || scene_hash.is_some() {
+        let scene_driven_animation = if scene_anim.is_some() || scene_hash.is_some() {
             last_anim.sequence = last_anim.sequence.wrapping_add(1);
             Some(rfc4::SceneDrivenAnimation {
                 scene_hash,

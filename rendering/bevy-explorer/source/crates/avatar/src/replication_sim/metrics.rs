@@ -56,7 +56,8 @@ pub struct Metrics {
     pub latency_ms: f64,
     /// `latency_ms` less the Pulse path's mean network delay over both hops, ms: the sender's
     /// spacing of its sends, the wait for the server's tick, and the receiver's own buffering and
-    /// interpolation. `None` when the source never moves.
+    /// interpolation. `None` when the source never moves; not a number when it moves but the
+    /// observer shows too little of that, as when it places the avatar late.
     pub latency_past_network_ms: Option<f64>,
     /// Distance between the observer and the shifted source, cm.
     pub pos_p50_cm: f32,
@@ -84,10 +85,10 @@ pub struct Metrics {
 }
 
 /// The value at quantile `q` of `values`, nearest rank: the smallest value with a share `q` of
-/// them at or below it. Zero for none.
+/// them at or below it. Not a number for none: nothing measured is a miss, not a perfect score.
 fn quantile(values: &mut [f32], q: f32) -> f32 {
     if values.is_empty() {
-        return 0.0;
+        return f32::NAN;
     }
     values.sort_by(f32::total_cmp);
     let rank = ((q * values.len() as f32).ceil() as usize).clamp(1, values.len());
@@ -307,11 +308,17 @@ pub fn measure(recording: &Recording) -> Metrics {
     let peak_cm = peaks
         .values()
         .map(|(observed, own)| (observed - own).abs() * 100.0)
-        .fold(0.0, f32::max);
+        .reduce(f32::max)
+        .unwrap_or(f32::NAN);
+    let source_moves = source.iter().any(|s| source_speed(source, s.t) >= MOVING);
 
     Metrics {
         latency_ms: latency * 1000.0,
-        latency_past_network_ms: best.map(|(shift, _)| (shift - recording.path_delay) * 1000.0),
+        latency_past_network_ms: match best {
+            Some((shift, _)) => Some((shift - recording.path_delay) * 1000.0),
+            None if source_moves => Some(f64::NAN),
+            None => None,
+        },
         pos_p50_cm: quantile(&mut pos, 0.5),
         pos_p95_cm: quantile(&mut pos, 0.95),
         pos_max_cm: quantile(&mut pos, 1.0),
@@ -319,7 +326,7 @@ pub fn measure(recording: &Recording) -> Metrics {
         peak_cm,
         jerks,
         clip_match: if compared == 0 {
-            1.0
+            f32::NAN
         } else {
             matched as f32 / compared as f32
         },
@@ -477,6 +484,42 @@ mod tests {
         assert!((m.latency_ms - 100.0).abs() <= 5.0, "{m:?}");
         assert!(m.pos_max_cm > 40.0, "{m:?}");
         assert!((m.anim_offset_ms - 200.0).abs() <= 20.0, "{m:?}");
+    }
+
+    /// an observer that places the avatar only once the source has stopped has too little of its
+    /// motion to find the lag, and one with no frames past settling has nothing to measure: both
+    /// are not a number, never a perfect score
+    #[test]
+    fn a_late_or_empty_observer_scores_not_a_number() {
+        // the run stops at 1.2 s and stands; the observer places the avatar at 3 s, further past
+        // the stop than the longest latency searched
+        let stops = |t: f64| run_at(t.min(1.2));
+        let source = samples(60.0, 0.0, 3.5, stops);
+        let late = measure(&Recording {
+            source: source.clone(),
+            observer: samples(60.0, 3.0, 3.5, |t| Sample {
+                t,
+                ..stops(t - 0.1)
+            }),
+            path_delay: 0.0,
+        });
+        assert!(
+            late.latency_past_network_ms.is_some_and(f64::is_nan),
+            "{late:?}"
+        );
+        let empty = measure(&Recording {
+            source,
+            observer: samples(60.0, 3.4, 3.5, |t| Sample {
+                t,
+                ..stops(t - 0.1)
+            }),
+            path_delay: 0.0,
+        });
+        assert!(empty.pos_p95_cm.is_nan(), "{empty:?}");
+        assert!(empty.yaw_p95_deg.is_nan(), "{empty:?}");
+        assert!(empty.peak_cm.is_nan(), "{empty:?}");
+        assert!(empty.clip_match.is_nan(), "{empty:?}");
+        assert!(empty.weights_p95.is_nan(), "{empty:?}");
     }
 
     /// a clip that flickers away and back counts both changes as extra: the source's one change to

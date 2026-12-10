@@ -9,8 +9,9 @@
 //! [`current`] puts the client's own receive path behind it.
 //!
 //! A cell is one scenario under one set of network conditions. The tests in `cells` hold each cell
-//! to the thresholds it should meet; a cell lists the measures the current receiver misses, so
-//! every cell runs, and a new miss or a fixed one fails it.
+//! to the thresholds it should meet; a cell lists the measures the current receiver misses, each
+//! with its recorded value, so every cell runs, and a new miss, a fixed one or a listed one grown
+//! worse fails it.
 //!
 //! The clip player is a stand-in ([`Crossfade`]): it hands the pose from clip to clip linearly
 //! over each selection's transition, as the avatar's animation transitions do, without loading any
