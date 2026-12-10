@@ -591,6 +591,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
   };
 
   const forgetEntity = (entity: Entity) => {
+    dropGltf(entity);
     instantiated.delete(entity);
     emptied.delete(entity);
     hiddenCameraAttachments.delete(entity);
@@ -607,6 +608,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
    * components: a placeholder model, a pick collider, a visibility override. */
   const EDITOR_DRAWN = ['GltfContainer', 'MeshCollider', 'VisibilityComponent'];
   const emptyEntity = (entity: Entity) => {
+    dropGltf(entity);
     hiddenCameraAttachments.delete(entity);
     runtimeVisibility.delete(entity);
     if (!instantiated.has(entity)) return; // the engine never had it
@@ -898,6 +900,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       }
 
       if (op === CrdtMessageType.DELETE_COMPONENT) {
+        if (engineName === 'GltfContainer') dropGltf(entity);
         fire(`delete_component ${entity} ${engineName}`, 'delete_component', [
           String(entity),
           engineName,
@@ -955,7 +958,10 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
         ...g,
         visibleMeshesCollisionMask: (g.visibleMeshesCollisionMask ?? 0) | CL_POINTER,
       };
+      const removals = gltfRemovals.get(entity);
       servable = await refreshContentForGltf(entity, g.src);
+      // Removed while its file was awaited (an undo of the edit that set it): too late now.
+      if (gltfRemovals.get(entity) !== removals) return;
       gltfSrc = g.src;
     } else if (engineName === 'MeshCollider') {
       // Same idea for an authored MeshCollider: OR CL_POINTER into its mask so the
@@ -981,6 +987,13 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
 
   /** The last GltfContainer set sent per entity, so a late reload re-sends only what is current. */
   const sentGltf = new Map<Entity, string[]>();
+  /** How often each entity's model was removed, so a set or a late reload begun before a
+   * removal does not put the model back (an undo removes the model right after its set). */
+  const gltfRemovals = new Map<Entity, number>();
+  function dropGltf(entity: Entity): void {
+    sentGltf.delete(entity);
+    gltfRemovals.set(entity, (gltfRemovals.get(entity) ?? 0) + 1);
+  }
   const LATE_FILE_POLL_MS = 500;
   const LATE_FILE_GIVE_UP_MS = 30_000;
   /** Long enough for the engine to drop its handle on the failed load before the set. */

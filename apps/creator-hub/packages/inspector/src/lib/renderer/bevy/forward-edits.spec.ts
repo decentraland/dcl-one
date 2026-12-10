@@ -432,6 +432,80 @@ describe('createForwardEditBridge', () => {
       lateBridge.disconnect();
       lateCtx.dispose();
     });
+
+    describe('and the model is removed before the file is listed (an undo of the add)', () => {
+      it('should not set the model again once the file is listed', async () => {
+        const lateSent: Array<{ cmd: string; args: string[] }> = [];
+        const lateCtx = new BevySceneContext();
+        let listed = false;
+        const lateBridge = createForwardEditBridge({
+          context: lateCtx,
+          engineWindow,
+          shouldForward: () => true,
+          send: async (cmd, args) => {
+            lateSent.push({ cmd, args });
+            if (cmd === 'scene_content') {
+              return JSON.stringify(listed ? ['assets/terrain/chunks/0_0.abc.glb'] : []);
+            }
+            return '';
+          },
+        });
+        const GltfContainer = components.GltfContainer(lateCtx.engine);
+        const entity = lateCtx.engine.addEntity();
+        GltfContainer.create(entity, { src: 'assets/terrain/chunks/0_0.abc.glb' });
+        await lateCtx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(4_000);
+        GltfContainer.deleteFrom(entity);
+        await lateCtx.engine.update(1);
+        const removedAt = lateSent.length;
+
+        listed = true;
+        await vi.advanceTimersByTimeAsync(40_000);
+
+        expect(
+          lateSent
+            .slice(removedAt)
+            .filter(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer'),
+        ).toHaveLength(0);
+
+        lateBridge.disconnect();
+        lateCtx.dispose();
+      });
+    });
+
+    describe('and the model is removed while its file is still awaited', () => {
+      it('should drop the set instead of sending it after the removal', async () => {
+        const lateSent: Array<{ cmd: string; args: string[] }> = [];
+        const lateCtx = new BevySceneContext();
+        const lateBridge = createForwardEditBridge({
+          context: lateCtx,
+          engineWindow,
+          shouldForward: () => true,
+          send: async (cmd, args) => {
+            lateSent.push({ cmd, args });
+            return cmd === 'scene_content' ? JSON.stringify([]) : '';
+          },
+        });
+        const GltfContainer = components.GltfContainer(lateCtx.engine);
+        const entity = lateCtx.engine.addEntity();
+        GltfContainer.create(entity, { src: 'assets/terrain/chunks/0_0.abc.glb' });
+        await lateCtx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(1_000);
+        GltfContainer.deleteFrom(entity);
+        await lateCtx.engine.update(1);
+        await vi.advanceTimersByTimeAsync(40_000);
+
+        expect(
+          lateSent.filter(s => s.cmd === 'set_component' && s.args[1] === 'GltfContainer'),
+        ).toHaveLength(0);
+        expect(
+          lateSent.some(s => s.cmd === 'delete_component' && s.args[1] === 'GltfContainer'),
+        ).toBe(true);
+
+        lateBridge.disconnect();
+        lateCtx.dispose();
+      });
+    });
   });
 
   describe('when an editor Placeholder is written (#1372)', () => {
