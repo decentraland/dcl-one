@@ -130,7 +130,7 @@ impl SampleBuffer {
             self.entries.clear();
             self.horizon = f64::NEG_INFINITY;
         }
-        if sample.s <= self.horizon {
+        if sample.server_secs <= self.horizon {
             return Inserted::Stale;
         }
         let entry = Entry {
@@ -139,11 +139,11 @@ impl SampleBuffer {
         };
         let index = self
             .entries
-            .partition_point(|e| e.sample.s <= sample.s - DUPLICATE_SECS);
+            .partition_point(|e| e.sample.server_secs <= sample.server_secs - DUPLICATE_SECS);
         let outcome = if self
             .entries
             .get(index)
-            .is_some_and(|e| e.sample.s < sample.s + DUPLICATE_SECS)
+            .is_some_and(|e| e.sample.server_secs < sample.server_secs + DUPLICATE_SECS)
         {
             self.entries[index] = entry;
             Inserted::Duplicate
@@ -162,7 +162,7 @@ impl SampleBuffer {
         }
         if self.entries.len() > CAPACITY {
             let dropped = self.entries.remove(0);
-            self.horizon = dropped.sample.s;
+            self.horizon = dropped.sample.server_secs;
         }
         self.rebuild();
         outcome
@@ -171,12 +171,14 @@ impl SampleBuffer {
     /// Drops the samples the playhead at `t_play` no longer needs: all but the newest one at or
     /// before it and [`KEPT_BEHIND`] more. The path from that sample on does not change.
     pub(crate) fn prune(&mut self, t_play: f64) {
-        let passed = self.entries.partition_point(|e| e.sample.s <= t_play);
+        let passed = self
+            .entries
+            .partition_point(|e| e.sample.server_secs <= t_play);
         let drop = passed.saturating_sub(1 + KEPT_BEHIND);
         if drop == 0 {
             return;
         }
-        self.horizon = self.entries[drop - 1].sample.s;
+        self.horizon = self.entries[drop - 1].sample.server_secs;
         self.entries.drain(..drop);
         self.rebuild();
     }
@@ -192,7 +194,7 @@ impl SampleBuffer {
         let (Some(v0), Some(v1)) = (previous.sample.pose.velocity, sample.pose.velocity) else {
             return observed;
         };
-        let gap = sample.s - previous.sample.s;
+        let gap = sample.server_secs - previous.sample.server_secs;
         let both_at_rest = v0.length() < REST_SPEED && v1.length() < REST_SPEED;
         // Across a pause or a loss the velocities say nothing about the path between.
         if gap > self.tier.interval_cap() && !both_at_rest {
@@ -217,7 +219,7 @@ impl SampleBuffer {
         for k in 0..self.entries.len() {
             let Entry { sample, resolved } = self.entries[k];
             let mut point = Point {
-                s: sample.s,
+                s: sample.server_secs,
                 position: resolved,
                 velocity: sample.pose.velocity,
                 yaw: sample.pose.yaw,
@@ -228,7 +230,7 @@ impl SampleBuffer {
                 synthetic: false,
             };
             if let Some(&previous) = self.points.last() {
-                let gap = sample.s - previous.s;
+                let gap = sample.server_secs - previous.s;
                 let jump = resolved - previous.position;
                 point.yaw = previous.yaw + wrap_angle(sample.pose.yaw - previous.yaw);
                 point.snap = sample.kind == SampleKind::Teleport
@@ -237,7 +239,7 @@ impl SampleBuffer {
                 point.continuous = gap <= interval_cap;
                 if !point.snap && !point.continuous && self.at_rest(k - 1) {
                     self.points.push(Point {
-                        s: sample.s - start_secs(jump, sample.pose.velocity),
+                        s: sample.server_secs - start_secs(jump, sample.pose.velocity),
                         velocity: Some(Vec3::ZERO),
                         snap: false,
                         continuous: false,
@@ -274,8 +276,8 @@ pub(super) mod tests {
 
     pub(crate) fn sample(s: f64, kind: SampleKind, pose: Pose) -> Sample {
         Sample {
-            s,
-            r: s,
+            server_secs: s,
+            received_secs: s,
             kind,
             clock_epoch: 0,
             pose,

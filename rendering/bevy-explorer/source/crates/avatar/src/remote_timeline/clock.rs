@@ -8,20 +8,39 @@ use super::Sample;
 /// drift over it is about a millisecond.
 const CLOCK_WINDOW_SECS: f64 = 10.0;
 
-/// A server time this far behind the newest regular delta is a server restart (its tick counts
-/// from ~0 again), not a late datagram.
-const CLOCK_ROLLBACK_SECS: f64 = 60.0;
+/// Probes newer than the oldest one before age may evict it. After a silence longer than the
+/// window (no subject moved), the first probes back would otherwise each be the whole window,
+/// and a single far-tier probe can sit 200 ms above the floor; the old minimum, a few seconds of
+/// clock drift off, is the better estimate until the window refills. At 10 Hz for five subjects
+/// this is 0.6 s; for one far subject at 5 Hz, 6 s.
+const CLOCK_MIN_PROBES: u64 = 30;
 
-/// The session's offset of local real time from server time, `θ̂ = min(r − s)` over the regular
-/// deltas of the last [`CLOCK_WINDOW_SECS`]. It reads as the true offset plus the fastest
-/// downlink; delays measured against it are queueing and jitter alone, which is what the
-/// playback delay has to cover. The minimum ignores jitter that a mean would absorb.
+/// A server time this far behind the newest regular delta is a server restart (its tick counts
+/// from ~0 again), not a late datagram. The delay controller re-anchors by the same rule.
+pub(super) const CLOCK_ROLLBACK_SECS: f64 = 60.0;
+
+/// One regular delta's offset in the floor's window.
+#[derive(Clone, Copy)]
+struct Probe {
+    received_secs: f64,
+    /// `received_secs − server_secs`.
+    offset: f64,
+    /// Count of regular deltas observed before it.
+    index: u64,
+}
+
+/// The session's offset of local real time from server time, `θ̂ = min(received − server)` over
+/// the regular deltas of the last [`CLOCK_WINDOW_SECS`], or of the last [`CLOCK_MIN_PROBES`] if
+/// that is longer. It reads as the true offset plus the fastest downlink; delays measured against
+/// it are queueing and jitter alone, which is what the playback delay has to cover. The minimum
+/// ignores jitter that a mean would absorb.
 #[derive(Default)]
 pub(crate) struct ClockFloor {
-    /// `(r, r − s)`, increasing in both, so the front is the minimum of the window.
-    window: VecDeque<(f64, f64)>,
+    /// Increasing in time and in offset, so the front is the minimum of the window.
+    window: VecDeque<Probe>,
+    probes: u64,
     epoch: Option<u32>,
-    newest_s: Option<f64>,
+    newest_server_secs: Option<f64>,
 }
 
 impl ClockFloor {
@@ -39,41 +58,49 @@ impl ClockFloor {
             return new_clock;
         }
         if self
-            .newest_s
-            .is_some_and(|newest| sample.s < newest - CLOCK_ROLLBACK_SECS)
+            .newest_server_secs
+            .is_some_and(|newest| sample.server_secs < newest - CLOCK_ROLLBACK_SECS)
         {
             new_clock = true;
             self.clear();
         }
-        self.newest_s = Some(
-            self.newest_s
-                .map_or(sample.s, |newest| newest.max(sample.s)),
+        self.newest_server_secs = Some(
+            self.newest_server_secs
+                .map_or(sample.server_secs, |newest| newest.max(sample.server_secs)),
         );
 
-        let offset = sample.r - sample.s;
-        while self.window.back().is_some_and(|&(_, o)| o >= offset) {
-            self.window.pop_back();
-        }
-        self.window.push_back((sample.r, offset));
+        let offset = sample.received_secs - sample.server_secs;
         while self
             .window
-            .front()
-            .is_some_and(|&(r, _)| r < sample.r - CLOCK_WINDOW_SECS)
+            .back()
+            .is_some_and(|probe| probe.offset >= offset)
         {
+            self.window.pop_back();
+        }
+        self.window.push_back(Probe {
+            received_secs: sample.received_secs,
+            offset,
+            index: self.probes,
+        });
+        while self.window.front().is_some_and(|oldest| {
+            oldest.received_secs < sample.received_secs - CLOCK_WINDOW_SECS
+                && self.probes - oldest.index >= CLOCK_MIN_PROBES
+        }) {
             self.window.pop_front();
         }
+        self.probes += 1;
         new_clock
     }
 
     /// Local real time minus server time, seconds; `None` before the first regular delta of the
     /// current clock.
     pub(crate) fn theta(&self) -> Option<f64> {
-        self.window.front().map(|&(_, offset)| offset)
+        self.window.front().map(|probe| probe.offset)
     }
 
     fn clear(&mut self) {
         self.window.clear();
-        self.newest_s = None;
+        self.newest_server_secs = None;
     }
 }
 
@@ -88,14 +115,36 @@ mod tests {
     const THETA: f64 = 7.0;
     /// The fastest downlink: no delivery is quicker.
     const DOWNLINK_FLOOR: f64 = 0.030;
-    const SUBJECTS: usize = 5;
-    /// Rounding of `r − s` at a floor delivery.
+    /// Rounding of `received − server` at a floor delivery.
     const EPS: f64 = 1e-9;
 
-    fn sample(s: f64, r: f64, kind: SampleKind, clock_epoch: u32) -> Sample {
+    /// The subjects a session hears and how the server sends them.
+    #[derive(Clone, Copy)]
+    struct Senders {
+        subjects: usize,
+        /// Server seconds between two deltas of a subject.
+        interval: f64,
+        /// The tier's tick: a delta waits U[0, tick] for it.
+        tick: f64,
+    }
+
+    /// Five subjects on tier 0: 10 Hz, 50 ms tick.
+    const NEAR: Senders = Senders {
+        subjects: 5,
+        interval: 0.1,
+        tick: 0.050,
+    };
+    /// Five subjects on tier 2: 5 Hz, 200 ms tick.
+    const FAR: Senders = Senders {
+        subjects: 5,
+        interval: 0.2,
+        tick: 0.200,
+    };
+
+    fn sample(server_secs: f64, received_secs: f64, kind: SampleKind, clock_epoch: u32) -> Sample {
         Sample {
-            s,
-            r,
+            server_secs,
+            received_secs,
             kind,
             clock_epoch,
             pose: Pose::default(),
@@ -108,28 +157,30 @@ mod tests {
         sigma * (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
     }
 
-    /// Queueing on top of the floor: the tier tick's wait, U[0, 50] ms, plus N(0, 10) ms of
-    /// network jitter; a delivery cannot beat the floor.
-    fn queueing(rng: &mut StdRng) -> f64 {
-        (rng.gen_range(0.0..0.050) + gaussian(rng, 0.010)).max(0.0)
+    /// Queueing on top of the floor: the wait for the tier's tick, U[0, tick], plus network
+    /// jitter, |N(0, 10)| ms. Folded rather than clamped: no delivery beats the floor, and none
+    /// lands exactly on it either, so the floor is found only as closely as the window's
+    /// fastest probe comes.
+    fn queueing(rng: &mut StdRng, tick: f64) -> f64 {
+        rng.gen_range(0.0..tick) + gaussian(rng, 0.010).abs()
     }
 
-    /// Feeds `SUBJECTS` subjects at 10 Hz, each with its own phase, in arrival order, for the
-    /// server times `[from, to)`. Calls `check` after every sample.
+    /// Feeds the senders' subjects, each with its own phase, in arrival order, for the server
+    /// times `[from, to)`. Calls `check` after every sample.
     fn feed(
         clock: &mut ClockFloor,
         rng: &mut StdRng,
-        from: f64,
-        to: f64,
+        senders: Senders,
+        (from, to): (f64, f64),
         floor: impl Fn(f64) -> f64,
         mut check: impl FnMut(&ClockFloor, f64),
     ) {
         let mut arrivals = Vec::new();
-        for subject in 0..SUBJECTS {
-            let mut s = from + subject as f64 * 0.1 / SUBJECTS as f64;
+        for subject in 0..senders.subjects {
+            let mut s = from + subject as f64 * senders.interval / senders.subjects as f64;
             while s < to {
-                arrivals.push((s + THETA + floor(s) + queueing(rng), s));
-                s += 0.1;
+                arrivals.push((s + THETA + floor(s) + queueing(rng, senders.tick), s));
+                s += senders.interval;
             }
         }
         arrivals.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -139,31 +190,43 @@ mod tests {
         }
     }
 
-    #[test]
-    fn floor_stays_within_3ms_of_the_offset_plus_the_fastest_downlink() {
-        let mut rng = StdRng::seed_from_u64(1);
+    /// How far θ̂ sits above the offset plus the fastest downlink over two minutes, once the
+    /// window has filled: `(mean, worst)`.
+    fn steady_excess(senders: Senders, seed: u64) -> (f64, f64) {
+        let mut rng = StdRng::seed_from_u64(seed);
         let mut clock = ClockFloor::default();
         let truth = THETA + DOWNLINK_FLOOR;
-        let mut checked = 0;
+        let mut excess = Vec::new();
         feed(
             &mut clock,
             &mut rng,
-            0.0,
-            120.0,
+            senders,
+            (0.0, 120.0),
             |_| DOWNLINK_FLOOR,
             |clock, s| {
-                if s < 2.0 {
-                    return;
+                if s >= CLOCK_WINDOW_SECS {
+                    excess.push(clock.theta().unwrap() - truth);
                 }
-                let theta = clock.theta().unwrap();
-                assert!(
-                    (truth - EPS..=truth + 0.003).contains(&theta),
-                    "θ̂ {theta} at s {s}, expected within 3 ms above {truth}"
-                );
-                checked += 1;
             },
         );
-        assert!(checked > 5000);
+        assert!(excess.len() > 1000);
+        let lowest = excess.iter().copied().fold(f64::MAX, f64::min);
+        assert!(lowest > -EPS, "θ̂ below the floor by {lowest}");
+        let mean = excess.iter().sum::<f64>() / excess.len() as f64;
+        (mean, excess.iter().copied().fold(0.0, f64::max))
+    }
+
+    #[test]
+    fn floor_stays_within_5ms_of_the_offset_plus_the_fastest_downlink() {
+        let (mean, worst) = steady_excess(NEAR, 1);
+        assert!(mean < 0.0015 && worst < 0.005, "mean {mean}, worst {worst}");
+    }
+
+    #[test]
+    fn a_far_tier_floor_stays_within_10ms() {
+        // 250 probes in the window, each with up to 200 ms of tick wait above the floor.
+        let (mean, worst) = steady_excess(FAR, 12);
+        assert!(mean < 0.004 && worst < 0.010, "mean {mean}, worst {worst}");
     }
 
     #[test]
@@ -172,18 +235,65 @@ mod tests {
         let mut clock = ClockFloor::default();
         let slower = DOWNLINK_FLOOR + 0.040;
         let floor = |s: f64| if s < 30.0 { DOWNLINK_FLOOR } else { slower };
-        feed(&mut clock, &mut rng, 0.0, 60.0, floor, |clock, s| {
-            let theta = clock.theta().unwrap();
-            if (30.0..39.0).contains(&s) {
-                assert!(theta < THETA + DOWNLINK_FLOOR + 0.003, "θ̂ {theta} at {s}");
-            }
-            if s > 41.0 {
-                assert!(
-                    (THETA + slower - EPS..=THETA + slower + 0.003).contains(&theta),
-                    "θ̂ {theta} at {s}"
-                );
-            }
-        });
+        feed(
+            &mut clock,
+            &mut rng,
+            NEAR,
+            (0.0, 60.0),
+            floor,
+            |clock, s| {
+                let theta = clock.theta().unwrap();
+                if (30.0..39.0).contains(&s) {
+                    assert!(theta < THETA + DOWNLINK_FLOOR + 0.005, "θ̂ {theta} at {s}");
+                }
+                if s > 41.0 {
+                    assert!(
+                        (THETA + slower - EPS..=THETA + slower + 0.005).contains(&theta),
+                        "θ̂ {theta} at {s}"
+                    );
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_silence_past_the_window_keeps_the_last_30_probes() {
+        // The session hears nobody move for 15 s, then a single subject comes back. The floor
+        // reads its last 30 probes, most of them from before the silence, rather than the
+        // first probe back alone, which can sit 50 ms above it on tier 0 and 200 ms on tier 2.
+        for (senders, seed, within) in [(NEAR, 13, 0.025), (FAR, 14, 0.050)] {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut clock = ClockFloor::default();
+            feed(
+                &mut clock,
+                &mut rng,
+                senders,
+                (0.0, 30.0),
+                |_| DOWNLINK_FLOOR,
+                |_, _| {},
+            );
+            let one = Senders {
+                subjects: 1,
+                ..senders
+            };
+            let mut probes = 0;
+            feed(
+                &mut clock,
+                &mut rng,
+                one,
+                (45.0, 75.0),
+                |_| DOWNLINK_FLOOR,
+                |clock, s| {
+                    probes += 1;
+                    let excess = clock.theta().unwrap() - (THETA + DOWNLINK_FLOOR);
+                    assert!(
+                        excess < within,
+                        "θ̂ {excess} s above the floor at {s}, probe {probes}"
+                    );
+                },
+            );
+            assert!(probes > 2 * CLOCK_MIN_PROBES);
+        }
     }
 
     #[test]
@@ -193,8 +303,8 @@ mod tests {
         feed(
             &mut clock,
             &mut rng,
-            0.0,
-            20.0,
+            NEAR,
+            (0.0, 20.0),
             |_| DOWNLINK_FLOOR,
             |_, _| {},
         );

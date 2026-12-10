@@ -2,7 +2,8 @@
 //! the Pulse server's clock, a target delay behind the newest one.
 //!
 //! - [`ClockFloor`](clock::ClockFloor) (one per Pulse session) estimates the offset of local
-//!   time from server time as the lower envelope of `r − s` over recent regular deltas.
+//!   time from server time as the lower envelope of receive time minus server time over
+//!   recent regular deltas.
 //! - [`DelayController`](delay::DelayController) (one per avatar) measures how long each segment
 //!   between two deltas takes to arrive in full, keeps the target delay at a quantile of that,
 //!   and moves the avatar's playhead toward `now − offset − delay` by time dilation.
@@ -31,7 +32,7 @@ pub(crate) mod delay;
 
 /// Why a sample was sent. Only a regular delta is stamped close to its send time; every other
 /// kind can carry the server time of an older state (a standing player's full state can be
-/// seconds old), so its `r − s` says nothing about the network.
+/// seconds old), so its receive time minus server time says nothing about the network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SampleKind {
     /// A delta in the regular stream.
@@ -77,10 +78,10 @@ pub(crate) struct Pose {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sample {
     /// Server time of the state, seconds: the Pulse `server_tick`, unwrapped.
-    pub(crate) s: f64,
+    pub(crate) server_secs: f64,
     /// Local real time of the frame that decoded it, seconds. Real, not virtual, time: the
     /// network does not pause or clamp its frame delta.
-    pub(crate) r: f64,
+    pub(crate) received_secs: f64,
     pub(crate) kind: SampleKind,
     /// Bumped on every Pulse reconnect or server change: server times of different epochs are
     /// not comparable.
