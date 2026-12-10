@@ -135,26 +135,40 @@
 .info > * {
   flex-shrink: 0;
 }
+/* The name beside the prices, its first line level with the credits (both 24px at 1.25, the price 4px in) and the
+   MANA equivalent on the line under them: a long name takes a second line before it is cut. */
 .title {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
 }
 .name {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   min-width: 0;
+  padding-top: 4px;
   font-size: var(--type-24);
   font-weight: var(--fw-semibold);
   line-height: 1.25;
   color: var(--text);
 }
-.name > span {
+/* The category glyph, centred on the name's first line. */
+.nameIcon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 1.25em;
+}
+.nameText {
+  display: -webkit-box;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 /* The prices, right-aligned 4px apart: the credits, and under them the MANA equivalent (Figma "Price"). */
 .prices {

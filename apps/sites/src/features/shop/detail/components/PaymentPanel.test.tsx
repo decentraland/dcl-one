@@ -27,6 +27,7 @@ function show(
     listing?: ListingPrice | null;
     wallet?: Partial<WalletView>;
     creditsBalance?: UsdCents | null;
+    cardPurchases?: "open" | "paused";
     manaBalance?: ManaWei | null;
     setupUrl?: string;
     revalidation?: GuidanceRevalidation | null;
@@ -45,6 +46,7 @@ function show(
         wallet={{ ...WALLET, ...opts.wallet }}
         item={{ name: "Nacho Hat", href: "/shop/item/0x1/7" }}
         creditsBalance={opts.creditsBalance}
+        cardPurchases={opts.cardPurchases}
         manaBalance={opts.manaBalance}
         setupUrl={opts.setupUrl}
         revalidation={opts.revalidation}
@@ -97,7 +99,7 @@ describe("an eligible primary wearable (a store mint)", () => {
     fireEvent.click(screen.getByTestId("cta-buy"));
     expect(onBuy).toHaveBeenLastCalledWith("mana", expect.anything(), undefined);
     fireEvent.click(screen.getByTestId("pay-mixed"));
-    expect(screen.getByTestId("cta-buy").querySelector("span")!.textContent).toBe("Buy with Credits and MANA");
+    expect(screen.getByTestId("cta-buy")).toHaveAccessibleName("Buy with Credits and MANA");
     fireEvent.click(screen.getByTestId("cta-buy"));
     expect(onBuy).toHaveBeenLastCalledWith("mana", expect.anything(), expect.objectContaining({ credits: 5, creditsCents: 50 }));
   });
@@ -140,7 +142,7 @@ describe("an eligible primary wearable (a store mint)", () => {
     show(storeMint(web2()), web2());
     expect(screen.queryByTestId("pay-mana")).toBeNull();
     expect(screen.getByTestId("price-credits").textContent).toContain("12");
-    expect(screen.getByTestId("cta-buy").querySelector("span")!.textContent).toBe("Buy with Credits");
+    expect(screen.getByTestId("cta-buy")).toHaveAccessibleName("Buy with Credits");
   });
 
   it("signed out: credits, and the action is to sign in", () => {
@@ -150,6 +152,18 @@ describe("an eligible primary wearable (a store mint)", () => {
     fireEvent.click(screen.getByTestId("cta-sign-in"));
     expect(signIn).toHaveBeenCalled();
     expect(screen.queryByTestId("state-signInRequired")).toBeNull();
+  });
+
+  it("short credits with the node's card switch off: no top-up link, a disabled buy and why", () => {
+    show(storeMint(web3()), web3(), { creditsBalance: usdCents(30), cardPurchases: "paused" });
+    expect(screen.getByTestId("state-topUpRequired")).toBeTruthy();
+    expect(screen.queryByTestId("cta-top-up")).toBeNull();
+    expect((screen.getByTestId("cta-buy") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("card-closed").textContent).toContain("Buying Credits by card is paused for now.");
+    cleanup();
+    show(storeMint(web3()), web3(), { creditsBalance: usdCents(30), cardPurchases: "open" });
+    expect(screen.getByTestId("cta-top-up")).toBeTruthy();
+    expect(screen.queryByTestId("card-closed")).toBeNull();
   });
 
   it("signed out with no way to sign in here: the disabled buy says why", () => {
@@ -191,7 +205,7 @@ describe("a MANA-only purchase", () => {
     expect(screen.queryByTestId("pay-credits")).toBeNull();
     expect(panel.textContent).not.toMatch(/Credit/);
     expect(screen.getByTestId("mana-only-reasons").textContent).toContain("This is a resale");
-    expect(screen.getByTestId("cta-buy").querySelector("span")!.textContent).toBe("Buy with MANA");
+    expect(screen.getByTestId("cta-buy")).toHaveAccessibleName("Buy with MANA");
   });
 
   it("web2 resale: the network, exact MANA and wallet guidance, never credits", () => {

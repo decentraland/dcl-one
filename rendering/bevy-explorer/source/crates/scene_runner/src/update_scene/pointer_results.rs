@@ -56,7 +56,9 @@ use dcl_component::{
     SceneComponentId, SceneEntityId,
 };
 use dcl_types::interface::CrdtType;
-use input_manager::{InputManager, InputPriority, InputType, MouseInteractionComponent};
+use input_manager::{
+    InputManager, InputPriority, InputType, MouseInteractionComponent, ScenePresses,
+};
 
 pub trait IaToDcl {
     fn to_dcl(&self) -> InputAction;
@@ -1795,10 +1797,13 @@ fn send_action_events(
     synthetic: Res<SyntheticPointer>,
     mut log: ResMut<PointerEventLog>,
     frame: Res<FrameCount>,
+    mut presses: Local<ScenePresses>,
 ) {
     let mut events_and_consumers = Vec::default(); // (event type, button, option<consuming scene>)
 
-    for down in input_mgr.iter_scene_just_down().map(IaToDcl::to_dcl) {
+    let edges = input_mgr.scene_edges(&mut presses);
+
+    for down in edges.down.iter().map(IaToDcl::to_dcl) {
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1879,7 +1884,7 @@ fn send_action_events(
     // Release lifecycle. The Release category covers PetUp and PetDragEnd —
     // resolved independently from the press so a PetUp-only entity doesn't
     // outbid a PetDown-only proximity candidate for the press itself.
-    for up in input_mgr.iter_scene_just_up().map(IaToDcl::to_dcl) {
+    for up in edges.up.iter().map(IaToDcl::to_dcl) {
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1935,8 +1940,7 @@ fn send_action_events(
     }
 
     // send drag ends
-    for up in input_mgr.iter_scene_just_up() {
-        let up = up.to_dcl();
+    for up in edges.up.iter().map(IaToDcl::to_dcl) {
         if let Some(cap) = action_target.entities.remove(&up) {
             send_action_event(
                 &pointer_requests,

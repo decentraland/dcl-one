@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type CSSProperties, type DragEvent } from 'react'
 import { GeneralWarningError } from '../../foundations/icons/general'
-import { ButtonIcon } from '../ButtonIcon/ButtonIcon'
+import { Button } from '../Button/Button'
 import styles from './CoverUploader.module.css'
 
 export type CoverUploaderProps = {
@@ -48,7 +48,7 @@ function EditIcon() {
 /**
  * Figma's cover-uploader, vertical: a dashed box that picks a picture on a click or takes one dropped on it. Empty
  * it shows the gallery icon and its texts; with `image` it shows the picture; with `error` it draws a red rim and
- * the message. Dragging a file over it, or hovering it, is Figma's hover state.
+ * the message, over the picture when there is one. Dragging a file over it, or hovering it, is Figma's hover state.
  */
 export function CoverUploader({
   label,
@@ -87,14 +87,20 @@ export function CoverUploader({
     <div
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-state={state}
+      data-filled={filled || undefined}
       data-dragging={dragging || undefined}
       data-disabled={disabled || undefined}
-      style={filled ? ({ '--cover-image': `url(${JSON.stringify(image)})` } as CSSProperties) : undefined}
+      style={
+        filled ? ({ '--cover-image': `url(${JSON.stringify(image)})` } as CSSProperties) : undefined
+      }
       onDragOver={over}
-      onDragLeave={() => setDragging(false)}
+      onDragLeave={(event) => {
+        // The drag also leaves the box's own children; only a pointer outside the box ends it.
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false)
+      }}
       onDrop={drop}
     >
-      {!filled && (
+      {(!filled || failed) && (
         <svg className={styles.rim} aria-hidden="true" focusable="false">
           <rect />
         </svg>
@@ -107,14 +113,18 @@ export function CoverUploader({
         disabled={disabled}
         onClick={pick}
       >
-        {!filled && (
+        {(!filled || failed) && (
           <span className={styles.content}>
-            <span className={styles.icon}>
-              <GalleryIcon />
-            </span>
-            {title && <span className={styles.title}>{title}</span>}
-            {description && <span className={styles.description}>{description}</span>}
-            {sizeHint && <span className={styles.hint}>{sizeHint}</span>}
+            {!filled && (
+              <>
+                <span className={styles.icon}>
+                  <GalleryIcon />
+                </span>
+                {title && <span className={styles.title}>{title}</span>}
+                {description && <span className={styles.description}>{description}</span>}
+                {sizeHint && <span className={styles.hint}>{sizeHint}</span>}
+              </>
+            )}
             {failed && (
               <span className={styles.error}>
                 <GeneralWarningError size={16} aria-hidden="true" focusable="false" />
@@ -126,7 +136,17 @@ export function CoverUploader({
       </button>
       {editLabel && (
         <div className={styles.actions}>
-          <ButtonIcon icon={<EditIcon />} label={editLabel} size="sm" disabled={disabled} onClick={pick} />
+          <Button
+            iconOnly
+            square="sm"
+            variant="translucent"
+            aria-label={editLabel}
+            tooltip="top"
+            disabled={disabled}
+            onClick={pick}
+          >
+            <EditIcon />
+          </Button>
         </div>
       )}
       <input
