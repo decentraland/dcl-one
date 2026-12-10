@@ -20,7 +20,7 @@
 //! the wire by a key in place of their hashes: an index this client registers on the way up
 //! ([`SceneContentIndices`]), an id the server names on the way down.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -264,13 +264,13 @@ pub struct PulseCtx<'a> {
     pub last_state: &'a mut Option<pulse::PlayerState>,
     pub local_emote: &'a mut Option<LocalEmote>,
     /// The scene files this connection has registered, for an input to name by index.
-    pub scene_content: &'a mut SceneContentIndices,
+    pub(crate) scene_content: &'a mut SceneContentIndices,
     pub now: f64,
 }
 
 /// The handshake's `protocol_features` bit that asks the server for the scene-driven animation of
 /// the subjects this client observes (dcl-one `FEATURE_SCENE_ANIMATION`).
-pub const FEATURE_SCENE_ANIMATION: u32 = 1 << 5;
+pub(crate) const FEATURE_SCENE_ANIMATION: u32 = 1 << 5;
 
 /// The scene files, clips and sounds, this connection has registered with the server
 /// (`SceneContentRegistration`), so that an input names each by an index in place of its hashes.
@@ -284,7 +284,7 @@ pub const FEATURE_SCENE_ANIMATION: u32 = 1 << 5;
 ///
 /// A pure object: the caller sends what [`Self::take_unsent`] returns, reliably and ahead of the
 /// input that names it, or hands it back to [`Self::forget`].
-pub struct SceneContentIndices {
+pub(crate) struct SceneContentIndices {
     by_file: HashMap<(String, String), u32>,
     last: u32,
     unsent: Vec<pulse::SceneContentRegistration>,
@@ -306,7 +306,7 @@ impl Default for SceneContentIndices {
 }
 
 impl SceneContentIndices {
-    pub const CAPACITY: u32 = 256;
+    pub(crate) const CAPACITY: u32 = 256;
     /// An index this close to retiring is not named any more: the registrations one input makes
     /// (a clip and its sounds) must not retire an index the same input names.
     const RETIRING: u32 = 16;
@@ -317,7 +317,7 @@ impl SceneContentIndices {
     const REGISTRATION_BURST: f64 = 16.0;
 
     /// Whether the server accepts a registration of this file at all.
-    pub fn can_register(scene_hash: &str, content_hash: &str) -> bool {
+    pub(crate) fn can_register(scene_hash: &str, content_hash: &str) -> bool {
         let ok = |hash: &str| !hash.is_empty() && hash.len() <= Self::MAX_HASH_BYTES;
         ok(scene_hash) && ok(content_hash)
     }
@@ -325,7 +325,12 @@ impl SceneContentIndices {
     /// The index of a scene's file, registering the file at `now` if the server does not hold
     /// it. `None` for a file that cannot be named on this input: one the server would refuse, or
     /// a new one while the registration budget is spent.
-    pub fn index_of(&mut self, scene_hash: &str, content_hash: &str, now: f64) -> Option<u32> {
+    pub(crate) fn index_of(
+        &mut self,
+        scene_hash: &str,
+        content_hash: &str,
+        now: f64,
+    ) -> Option<u32> {
         if !Self::can_register(scene_hash, content_hash) {
             return None;
         }
@@ -360,12 +365,12 @@ impl SceneContentIndices {
     }
 
     /// The registrations made since the last call, in order.
-    pub fn take_unsent(&mut self) -> Vec<pulse::SceneContentRegistration> {
+    pub(crate) fn take_unsent(&mut self) -> Vec<pulse::SceneContentRegistration> {
         std::mem::take(&mut self.unsent)
     }
 
     /// Registrations that were not sent: their files are registered afresh when next named.
-    pub fn forget(&mut self, unsent: Vec<pulse::SceneContentRegistration>) {
+    pub(crate) fn forget(&mut self, unsent: Vec<pulse::SceneContentRegistration>) {
         for registration in unsent {
             self.by_file
                 .remove(&(registration.scene_hash, registration.content_hash));
@@ -425,7 +430,9 @@ impl Subject {
             };
             let rider = apply_animation_delta(&mut self.animation, animation);
             self.animation_news.push(AnimationNews {
-                tick: delta.server_tick.wrapping_sub(change.age_ms),
+                tick: delta
+                    .server_tick
+                    .wrapping_sub(change.age_ms.min(MAX_CHANGE_AGE_MS)),
                 pose: ChangePose::of(change, &self.baseline),
                 rider,
             });
@@ -643,6 +650,14 @@ fn delta_precision() -> rfc4::PositionPrecision {
     }
 }
 
+/// The oldest an animation change is taken to be, so that no age can step a tick past the
+/// rollover of the server's clock.
+const MAX_CHANGE_AGE_MS: u32 = 60_000;
+
+/// The most scene file keys held in the order the server sent them (dcl-one
+/// `MAX_SCENE_CONTENT_TOLD`): the server sends an older one again before a state names it.
+const MAX_SCENE_CONTENT_TOLD: usize = 1024;
+
 /// The most animation changes one subject holds while the key of a scene file is on its way.
 const MAX_HELD_ANIMATION_NEWS: usize = 32;
 
@@ -838,6 +853,11 @@ pub struct PulseDecoder {
     /// The scene and content hash of each scene file the server has named by id
     /// (`SceneContentKey`). An id names one file for the whole connection.
     scene_content: HashMap<u32, (String, String)>,
+    /// The latest [`MAX_SCENE_CONTENT_TOLD`] ids of `scene_content`, in the order the server
+    /// named them: the ones it counts this client as holding.
+    scene_content_told: VecDeque<u32>,
+    /// Ids older than those, held only while a subject plays or waits for their file.
+    scene_content_kept: Vec<u32>,
 }
 
 impl PulseDecoder {
@@ -852,6 +872,8 @@ impl PulseDecoder {
             newest_tick: None,
             tick_epoch_ms: 0,
             scene_content: HashMap::new(),
+            scene_content_told: VecDeque::new(),
+            scene_content_kept: Vec::new(),
         }
     }
 
@@ -959,7 +981,7 @@ impl PulseDecoder {
         let animation_news = if movement.scene_driven_animation.is_none() {
             vec![AnimationNews {
                 tick: full.server_tick,
-                pose: None,
+                pose: Some(ChangePose::of_state(&baseline)),
                 rider,
             }]
         } else {
@@ -1335,6 +1357,8 @@ impl PulseDecoder {
         self.subjects.clear();
         self.pending_resync.clear();
         self.scene_content.clear();
+        self.scene_content_told.clear();
+        self.scene_content_kept.clear();
         let mut wallets: Vec<Address> = self.wallets.drain().map(|(wallet, _)| wallet).collect();
         wallets.sort_unstable();
         wallets
@@ -1489,8 +1513,7 @@ impl PulseDecoder {
     /// The server named a scene file: the animation changes that waited for it go out, each as a
     /// movement at the server tick and pose it was made at.
     fn on_scene_content_key(&mut self, key: pulse::SceneContentKey) -> Vec<PulseEvent> {
-        self.scene_content
-            .insert(key.id, (key.scene_hash, key.content_hash));
+        self.hold_scene_content(key);
         let mut waiting: Vec<u32> = self
             .subjects
             .iter()
@@ -1503,6 +1526,45 @@ impl PulseDecoder {
             events.extend(self.take_animation_news(subject_id, true).0);
         }
         events
+    }
+
+    /// Take in a scene file's key. Past [`MAX_SCENE_CONTENT_TOLD`] the oldest gives way, as it
+    /// does on the server, unless a subject still plays or waits for its file: the server sends a
+    /// key again only before a new state that names it.
+    fn hold_scene_content(&mut self, key: pulse::SceneContentKey) {
+        let held = self
+            .scene_content
+            .insert(key.id, (key.scene_hash, key.content_hash));
+        if held.is_some() {
+            self.scene_content_told.retain(|id| *id != key.id);
+            self.scene_content_kept.retain(|id| *id != key.id);
+        }
+        self.scene_content_told.push_back(key.id);
+        if self.scene_content_told.len() <= MAX_SCENE_CONTENT_TOLD {
+            return;
+        }
+        self.scene_content_kept
+            .extend(self.scene_content_told.pop_front());
+        let named: HashSet<u32> = self
+            .subjects
+            .values()
+            .flat_map(|subject| {
+                let news = subject.animation_news.iter().flat_map(|one| {
+                    let clip = one.rider.clip.as_ref().and_then(|clip| clip.clip);
+                    clip.into_iter().chain(one.rider.sounds.iter().copied())
+                });
+                let playing = subject.animation.as_ref().and_then(|clip| clip.clip);
+                playing.into_iter().chain(news)
+            })
+            .collect();
+        let content = &mut self.scene_content;
+        self.scene_content_kept.retain(|id| {
+            let keep = named.contains(id);
+            if !keep {
+                content.remove(id);
+            }
+            keep
+        });
     }
 
     /// Convert an already-stored subject baseline, with the animation news taken in since the last

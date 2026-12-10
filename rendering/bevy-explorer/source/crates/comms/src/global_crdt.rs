@@ -785,6 +785,8 @@ pub struct RemoteAnimState {
     cache: HashMap<Entity, CachedRemoteAnim>,
     /// Highest SDA sequence seen per player, to drop reordered/duplicate datagrams (unreliable).
     last_sequence: HashMap<Entity, u32>,
+    /// Stamp of the newest movement applied per player: an older one leaves the transform alone.
+    last_movement: HashMap<Entity, f64>,
 }
 
 impl RemoteAnimState {
@@ -794,13 +796,12 @@ impl RemoteAnimState {
     fn prune_players(&mut self, live_players: usize, is_live: impl Fn(Entity) -> bool) {
         prune_player_map(&mut self.cache, live_players, &is_live);
         prune_player_map(&mut self.last_sequence, live_players, &is_live);
+        prune_player_map(&mut self.last_movement, live_players, &is_live);
     }
 }
 
 /// Retain only live players' entries in `map`, but only once it holds more entries than there
-/// are live players. Keys are only ever live players when inserted, so a map can only hold stale
-/// keys worth scanning for once it outgrows the live player count; below that it is left alone,
-/// keeping the per-frame cost O(1).
+/// are live players (see [`RemoteAnimState::prune_players`]).
 fn prune_player_map<V>(
     map: &mut HashMap<Entity, V>,
     live_players: usize,
@@ -834,7 +835,8 @@ pub(crate) fn remote_move_kind(
 /// Apply a foreign player's [`rfc4::Movement`], whether it arrived over Pulse (as
 /// [`PlayerMessage::Movement`]) or as a legacy rfc4 packet over a websocket transport (as
 /// [`PlayerMessage::PlayerData`]). Writes the CRDT transform and emits a [`PlayerPositionEvent`]
-/// for `foreign_dynamics` to interpolate.
+/// for `foreign_dynamics` to interpolate. A `stale` movement, one stamped before a movement
+/// already applied, only emits the event: its pose is behind the one scenes read.
 fn apply_foreign_movement(
     m: &rfc4::Movement,
     entity: Entity,
@@ -842,23 +844,26 @@ fn apply_foreign_movement(
     now: f64,
     timestamp: f64,
     teleport: bool,
+    stale: bool,
     commands: &mut Commands,
     state: &mut GlobalCrdtState,
     position_events: &mut EventWriter<PlayerPositionEvent>,
 ) {
     debug!("movement data: {m:?}");
-    commands.entity(entity).try_insert((
-        HeadSync {
-            yaw_deg: m.head_yaw,
-            pitch_deg: m.head_pitch,
-            yaw_enabled: m.head_ik_yaw_enabled,
-            pitch_enabled: m.head_ik_pitch_enabled,
-        },
-        PointAtSync {
-            target_world: Vec3::new(m.point_at_x, m.point_at_y, m.point_at_z),
-            is_pointing: m.is_pointing_at,
-        },
-    ));
+    if !stale {
+        commands.entity(entity).try_insert((
+            HeadSync {
+                yaw_deg: m.head_yaw,
+                pitch_deg: m.head_pitch,
+                yaw_enabled: m.head_ik_yaw_enabled,
+                pitch_enabled: m.head_ik_pitch_enabled,
+            },
+            PointAtSync {
+                target_world: Vec3::new(m.point_at_x, m.point_at_y, m.point_at_z),
+                is_pointing: m.is_pointing_at,
+            },
+        ));
+    }
     let pos = Vec3::new(m.position_x, m.position_y, -m.position_z);
     let vel = Vec3::new(m.velocity_x, m.velocity_y, -m.velocity_z);
     // Yaw only — the render-only lean is not composed here. It rides the scene-driven
@@ -872,12 +877,14 @@ fn apply_foreign_movement(
         parent: SceneEntityId::WORLD_ORIGIN,
     };
 
-    state.update_crdt(
-        SceneComponentId::TRANSFORM,
-        CrdtType::LWW_ANY,
-        scene_id,
-        &dcl_transform,
-    );
+    if !stale {
+        state.update_crdt(
+            SceneComponentId::TRANSFORM,
+            CrdtType::LWW_ANY,
+            scene_id,
+            &dcl_transform,
+        );
+    }
     let remote_move_kind = remote_move_kind(
         m.glide_state(),
         m.jump_count,
@@ -1147,17 +1154,30 @@ pub fn process_transport_updates(
                             movement,
                             teleport,
                             timestamp,
-                        } => apply_foreign_movement(
-                            &movement,
-                            entity,
-                            scene_id,
-                            time.elapsed_secs_f64(),
-                            timestamp,
-                            teleport,
-                            &mut commands,
-                            &mut state,
-                            &mut position_events,
-                        ),
+                        } => {
+                            // A teleport starts the player's stamps anew: a join, or a new
+                            // connection whose server counts from elsewhere.
+                            let newest = remote_anim
+                                .last_movement
+                                .entry(entity)
+                                .or_insert(f64::NEG_INFINITY);
+                            let stale = !teleport && timestamp < *newest;
+                            if !stale {
+                                *newest = timestamp;
+                            }
+                            apply_foreign_movement(
+                                &movement,
+                                entity,
+                                scene_id,
+                                time.elapsed_secs_f64(),
+                                timestamp,
+                                teleport,
+                                stale,
+                                &mut commands,
+                                &mut state,
+                                &mut position_events,
+                            );
+                        }
                         // The wire is the only source of a foreign player's emote lifecycle for
                         // scenes: raised here in wire order, on the client and the headless server
                         // alike, so both report the same sequence.
@@ -1378,7 +1398,7 @@ fn resolve_remote_anim(
 ) -> Option<SceneDrivenAnimationRequest> {
     // Sender didn't attach the nested carrier; nothing to do (and nothing to clear,
     // since we only cache hashes the sender itself told us about).
-    let anim = anim?;
+    let mut anim = anim?;
 
     // Guard against mirror-class bugs where a buggy remote re-emits someone else's
     // nested message byte-for-byte (observed against a Unity client that pooled
@@ -1403,14 +1423,14 @@ fn resolve_remote_anim(
     // scene_hash to clear); between transitions both are omitted and we re-apply the
     // cached entry (hashes + pre-built URN) so ride-along fields (speed, loop, seek)
     // keep updating without rebuilding the URN per packet.
-    let (scene_hash, content_hash, urn) = match anim.scene_hash {
+    let (scene_hash, content_hash, urn) = match anim.scene_hash.take() {
         Some(s) if s.is_empty() => {
             last_anims.remove(&entity);
             return None;
         }
         Some(s) => {
-            let c = anim.content_hash?;
-            let urn = format!("urn:decentraland:off-chain:scene-emote:{s}-{c}-false");
+            let c = anim.content_hash.take()?;
+            let urn = scene_anim_urn(&s, &c);
             last_anims.insert(
                 entity,
                 CachedRemoteAnim {
@@ -1431,22 +1451,33 @@ fn resolve_remote_anim(
         }
     };
 
-    let speed = anim.speed?;
-    let r#loop = anim.r#loop.unwrap_or(false);
-    let transition_seconds = anim.transition_seconds.unwrap_or(EMOTE_TRANSITION_SECONDS);
+    scene_anim_request(urn, scene_hash, content_hash, anim)
+}
 
+/// The URN a scene clip plays under.
+fn scene_anim_urn(scene_hash: &str, content_hash: &str) -> String {
+    format!("urn:decentraland:off-chain:scene-emote:{scene_hash}-{content_hash}-false")
+}
+
+/// The request to play the clip `anim` states, from either carrier. `None` without a speed.
+fn scene_anim_request(
+    urn: String,
+    scene_hash: String,
+    content_hash: String,
+    anim: rfc4::SceneDrivenAnimation,
+) -> Option<SceneDrivenAnimationRequest> {
     Some(SceneDrivenAnimationRequest {
         src: String::new(),
         urn,
         scene_hash,
         content_hash,
-        r#loop,
-        speed,
+        r#loop: anim.r#loop.unwrap_or(false),
+        speed: anim.speed?,
         // Foot-IK on remote avatars gates on this — without it, remotes never apply
         // foot-IK to a scene-driven animation. Defaults to false if the sender
         // predates the field, which matches the conservative pre-field behaviour.
         idle: anim.idle.unwrap_or(false),
-        transition_seconds,
+        transition_seconds: anim.transition_seconds.unwrap_or(EMOTE_TRANSITION_SECONDS),
         seek: anim.playback_time,
         sounds: anim.sound_content_hashes,
         movement_scene: false,
@@ -1456,26 +1487,19 @@ fn resolve_remote_anim(
 /// The animation a movement's rider states: the clip it names (none for an empty or missing hash),
 /// with the seek and sounds the rider brought.
 fn foreign_scene_anim(anim: &rfc4::SceneDrivenAnimation) -> ForeignSceneAnim {
+    let tilt = (anim.tilt_pitch(), anim.tilt_roll());
     let request = match (anim.scene_hash.as_deref(), anim.content_hash.as_deref()) {
-        (Some(scene), Some(content)) if !scene.is_empty() => Some(SceneDrivenAnimationRequest {
-            src: String::new(),
-            urn: format!("urn:decentraland:off-chain:scene-emote:{scene}-{content}-false"),
-            scene_hash: scene.to_owned(),
-            content_hash: content.to_owned(),
-            r#loop: anim.r#loop(),
-            speed: anim.speed.unwrap_or(1.0),
-            // Foot-IK on remote avatars gates on this.
-            idle: anim.idle(),
-            transition_seconds: anim.transition_seconds.unwrap_or(EMOTE_TRANSITION_SECONDS),
-            seek: anim.playback_time,
-            sounds: anim.sound_content_hashes.clone(),
-            movement_scene: false,
-        }),
+        (Some(scene), Some(content)) if !scene.is_empty() => scene_anim_request(
+            scene_anim_urn(scene, content),
+            scene.to_owned(),
+            content.to_owned(),
+            anim.clone(),
+        ),
         _ => None,
     };
     ForeignSceneAnim {
         anim: request,
-        tilt: (anim.tilt_pitch(), anim.tilt_roll()),
+        tilt,
     }
 }
 
@@ -2693,6 +2717,52 @@ mod tests {
         app.world_mut().despawn(gone);
         app.update();
         assert!(foreign_players(&mut app).is_empty());
+    }
+
+    /// A clip released by a late key comes as a movement stamped before ones already applied:
+    /// it reaches `foreign_dynamics`, and leaves what scenes read where the newer one put it.
+    #[test]
+    fn a_movement_older_than_one_applied_leaves_the_scene_state_alone() {
+        let (mut app, context) = presence_app();
+        let peer = Address::repeat_byte(0xab);
+        let transport = spawn_transport(&mut app, context);
+        let queue = |app: &mut App, timestamp: f64, head_yaw: f32| {
+            let movement = rfc4::Movement {
+                head_yaw,
+                ..Default::default()
+            };
+            app.world()
+                .get::<GlobalCrdtState>(context)
+                .unwrap()
+                .get_sender()
+                .try_send(
+                    PlayerUpdate {
+                        transport_id: transport,
+                        message: PlayerMessage::Movement {
+                            movement: Box::new(movement),
+                            teleport: false,
+                            timestamp,
+                        },
+                        address: peer,
+                    }
+                    .into(),
+                )
+                .unwrap();
+        };
+        queue_joined(&mut app, context, transport, peer);
+        queue(&mut app, 2.0, 20.0);
+        queue(&mut app, 1.0, 10.0);
+        app.update();
+
+        let stamps: Vec<f64> = app
+            .world_mut()
+            .resource_mut::<Events<PlayerPositionEvent>>()
+            .drain()
+            .map(|event| event.timestamp)
+            .collect();
+        assert_eq!(stamps, [2.0, 1.0]);
+        let head = app.world_mut().query::<&HeadSync>().single(app.world());
+        assert_eq!(head.unwrap().yaw_deg, 20.0);
     }
 
     #[test]

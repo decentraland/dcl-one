@@ -1025,6 +1025,31 @@ mod tests {
         b.remove(5);
         assert_eq!(b.peer_by_wallet("0xw"), None);
     }
+
+    /// a file something still names keeps its id; one nothing names is forgotten, and comes back
+    /// under an id no file has had
+    #[test]
+    fn a_scene_file_keeps_its_id_while_named_and_no_id_is_given_twice() {
+        let mut table = SceneContentTable::default();
+        let walk = table.intern("scene", "walk");
+        assert_eq!(table.intern("scene", "walk").id, walk.id);
+        assert_ne!(table.intern("other", "walk").id, walk.id);
+
+        let mut ids = std::collections::HashSet::from([walk.id]);
+        for n in 0..3000 {
+            assert!(ids.insert(table.intern("scene", &format!("file-{n}")).id));
+        }
+        // the files nothing names were dropped along the way, the named one was not
+        assert!(table.by_file.len() < 3000);
+        assert_eq!(table.intern("scene", "walk").id, walk.id);
+
+        let first = walk.id;
+        drop(walk);
+        assert!(
+            ids.insert(table.intern("scene", "walk").id),
+            "not {first} again"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -448,6 +448,14 @@ fn a_malformed_animation_or_registration_is_refused() {
             ..clip(WALK)
         },
         SceneAnimation {
+            transition_seconds: Some(spec::SCENE_ANIMATION_TRANSITION.max_code() + 1),
+            ..clip(WALK)
+        },
+        SceneAnimation {
+            tilt_pitch: Some(spec::SCENE_ANIMATION_TILT.max_code() + 1),
+            ..clip(WALK)
+        },
+        SceneAnimation {
             tilt_roll: Some(spec::SCENE_ANIMATION_TILT.max_code() + 1),
             ..clip(WALK)
         },
@@ -583,5 +591,23 @@ fn a_teleport_keeps_the_clip_and_its_key_goes_first() {
     assert!(
         key.zip(teleported).is_some_and(|(key, state)| key < state),
         "key {key:?}, state {teleported:?}"
+    );
+}
+
+/// a batch has no place for the change list, so a delta that lists a change is sent on its own to
+/// an observer on batched deltas
+#[test]
+fn a_delta_with_a_clip_change_is_not_batched() {
+    let mut srv = observed_pair();
+    srv.peers.get_mut(&0).unwrap().features = FEATURE_SCENE_ANIMATION | FEATURE_DELTA_BATCH;
+    srv.dispatch(1, 0, &input(Some(clip(WALK))), 0, 1200);
+    let out = srv.simulate(1250);
+    assert_eq!(sent_keys(&out), [(id(&srv, WALK), "walk".to_string())]);
+    assert_eq!(
+        sent_animation(&out),
+        Some(Some(SceneAnimation {
+            clip: Some(id(&srv, WALK)),
+            ..clip(WALK)
+        }))
     );
 }

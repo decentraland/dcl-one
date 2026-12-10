@@ -214,29 +214,28 @@ pub fn create_delta_message(
     delta
 }
 
-/// The scene files one observer has been sent the key of, by id. A file nothing names any more
-/// is forgotten once the set has grown: its id is not given out again, and telling a key twice
-/// costs only its bytes.
+/// The scene files one observer has been sent the key of, by id.
 #[derive(Default)]
 struct ContentTold {
-    files: HashMap<u32, std::sync::Weak<SceneContent>>,
-    /// The size past which the files nothing names any more are dropped.
-    prune_at: usize,
+    ids: std::collections::HashSet<u32>,
+    /// The ids in the order they were told, oldest first.
+    order: std::collections::VecDeque<u32>,
 }
 
 impl ContentTold {
-    const PRUNE_FROM: usize = 256;
-
-    /// Whether `content` is news to the observer; it is told from now on.
-    fn tell(&mut self, content: &Arc<SceneContent>) -> bool {
-        if self.files.contains_key(&content.id) {
+    /// Whether `content` is news to the observer; it is told from now on. Past
+    /// [`MAX_SCENE_CONTENT_TOLD`] the key told longest ago is forgotten, and told again when a
+    /// state next names it.
+    fn tell(&mut self, content: &SceneContent) -> bool {
+        if !self.ids.insert(content.id) {
             return false;
         }
-        if self.files.len() >= self.prune_at.max(Self::PRUNE_FROM) {
-            self.files.retain(|_, file| file.strong_count() > 0);
-            self.prune_at = self.files.len() * 2;
+        self.order.push_back(content.id);
+        if self.order.len() > MAX_SCENE_CONTENT_TOLD
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.ids.remove(&oldest);
         }
-        self.files.insert(content.id, Arc::downgrade(content));
         true
     }
 }
@@ -258,6 +257,10 @@ struct DeltaSpan<'a> {
 /// The most scene-animation changes one delta lists. Past it the oldest are left out, and the
 /// first one listed states what differs from the baseline.
 pub const MAX_SCENE_ANIMATION_CHANGES: usize = 8;
+
+/// The most scene file keys an observer is counted as holding: the last ones it was told, in the
+/// order they were told (`SceneContentKey`).
+pub const MAX_SCENE_CONTENT_TOLD: usize = 1024;
 
 /// What the changes of one delta may take, encoded, so the delta stays within one datagram.
 pub const MAX_SCENE_ANIMATION_CHANGE_BYTES: usize = 900;
@@ -1310,7 +1313,9 @@ impl PeerSimulation {
         );
         view.last_sent_seq = target.seq;
 
+        // A batch has no place for the animation changes.
         if mode == PacketMode::UnreliableSequenced
+            && delta.scene_animation_changes.is_empty()
             && (self.observer_features
                 & (crate::pulse::server::FEATURE_DELTA_BATCH
                     | crate::pulse::server::FEATURE_DELTA_BATCH_BASELINE

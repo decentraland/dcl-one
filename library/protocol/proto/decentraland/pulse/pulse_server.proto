@@ -197,7 +197,9 @@ message ServerMessage {
 // Names the file of a scene, a clip or a sound, that the server's states refer to by `id`
 // (SceneAnimation). Sent reliably to an observer that set the scene-animation bit of
 // `protocol_features`, before the first state that uses it. An id names the same file for as
-// long as the server runs.
+// long as the server runs. The server counts an observer as holding the last 1024 keys it sent
+// it, in the order sent, and sends an older one again before the next state that names it; so an
+// observer may forget a key older than those once no player it holds plays or waits for its file.
 message SceneContentKey {
   uint32 id = 1;
   string scene_hash = 2;

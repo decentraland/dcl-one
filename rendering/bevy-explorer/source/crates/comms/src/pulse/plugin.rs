@@ -633,7 +633,9 @@ impl Plugin for PulsePlugin {
                 // On the threaded executor, the drain could empty the channel between a join
                 // and its snapshot. Finish pumping before applying membership.
                 pump_pulse.before(process_transport_updates),
-                publish_scene_animation_carrier,
+                // Ahead of the readers of this frame's joins: one in the same batch as the
+                // handshake response states a clip that is not reported again until it changes.
+                publish_scene_animation_carrier.before(process_transport_updates),
                 drain_pulse_outbox,
             )
                 .chain()

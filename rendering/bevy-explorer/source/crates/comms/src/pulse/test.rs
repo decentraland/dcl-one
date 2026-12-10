@@ -2523,3 +2523,97 @@ fn a_retired_or_unsent_file_is_registered_again_under_a_new_index() {
     assert_eq!(index_of(&mut indices, "late"), held + 4);
     assert_eq!(indices.take_unsent().len(), 1);
 }
+
+/// a full state can outrun the key of the clip it names: the clip plays when the key arrives, at
+/// the tick and the pose of that state
+#[test]
+fn a_clip_joined_ahead_of_its_key_plays_when_the_key_arrives() {
+    let pulse::server_message::Message::PlayerJoined(mut join) = joined(5, (1.0, 2.0, 3.0), 0)
+    else {
+        unreachable!()
+    };
+    let state = join.state.as_mut().and_then(|full| full.state.as_mut());
+    state.unwrap().scene_animation = Some(walk_clip());
+
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    let join = pulse::server_message::Message::PlayerJoined(join);
+    let joined = only_movement(decoder.handle(server_msg(join)));
+    assert_eq!(joined.scene_driven_animation, None);
+
+    let released = movements(decoder.handle(key(WALK, "walk")));
+    let [(at, movement)] = released.as_slice() else {
+        panic!("{released:?}");
+    };
+    approx((*at) as f32, 1.0);
+    approx(movement.position_x, joined.position_x);
+    assert_eq!(movement.scene_driven_animation, Some(walk_rider()));
+}
+
+/// the server counts a client as holding only the latest keys it sent: the older ones give way
+/// here too, but for the key of a clip a subject still plays, which the server sends again only
+/// before a new state that names it
+#[test]
+fn the_oldest_keys_give_way_but_for_a_clip_still_played() {
+    let mut decoder = decoder_with_keys();
+    assert_eq!(
+        rider(decoder.handle(animation_delta(6, walk_clip()))),
+        Some(walk_rider())
+    );
+    for id in (100..).take(MAX_SCENE_CONTENT_TOLD) {
+        assert!(decoder.handle(key(id, "other")).is_empty());
+    }
+    assert_eq!(decoder.scene_content.len(), MAX_SCENE_CONTENT_TOLD + 1);
+
+    // the clip the subject plays still resolves
+    let faster = pulse::SceneAnimation {
+        speed: Some(pulse::SceneAnimation::speed_quantized(2.0)),
+        ..Default::default()
+    };
+    assert_eq!(
+        rider(decoder.handle(animation_delta(7, faster))),
+        Some(rfc4::SceneDrivenAnimation {
+            speed: Some(2.0),
+            ..walk_rider()
+        })
+    );
+    // one nothing named is gone, and comes back with its key
+    let run = pulse::SceneAnimation {
+        clip: Some(RUN),
+        ..Default::default()
+    };
+    assert_eq!(rider(decoder.handle(animation_delta(8, run))), None);
+    let released = movements(decoder.handle(key(RUN, "run")));
+    assert!(
+        matches!(released.as_slice(), [(_, m)] if m.scene_driven_animation.as_ref().and_then(|a| a.content_hash.as_deref()) == Some("run")),
+        "{released:?}"
+    );
+    // the walk clip is no longer played, so the next key lets it go
+    assert!(decoder.handle(key(5000, "other")).is_empty());
+    assert!(!decoder.scene_content.contains_key(&WALK));
+}
+
+/// an age no server sends cannot step the connection's clock across the tick rollover
+#[test]
+fn an_impossible_change_age_leaves_the_clock_alone() {
+    let mut decoder = decoder_with_keys();
+    let aged = server_msg(pulse::server_message::Message::PlayerStateDelta(
+        pulse::PlayerStateDeltaTier0 {
+            subject_id: SUBJECT,
+            baseline_seq: 5,
+            new_seq: 6,
+            server_tick: 1600,
+            scene_animation_changes: vec![pulse::SceneAnimationChange {
+                age_ms: 0x8000_0000 + 1000,
+                animation: Some(walk_clip()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ));
+    decoder.handle(aged);
+    let moved = movements(decoder.handle(delta(SUBJECT, 6, 7, 1750, 9.0)));
+    let [(at, _)] = moved.as_slice() else {
+        panic!("{moved:?}");
+    };
+    approx((*at) as f32, 1.75);
+}
