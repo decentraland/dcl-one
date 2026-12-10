@@ -5,7 +5,7 @@ import { colliderNodes } from "./gltf.js";
 
 /**
  * Whether the engine treats a material as the avatar's skin: its name contains the token ("skin", any case), which is how
- * the explorer picks the materials it tints with the player's skin colour (unity-explorer DecentralandMaterialGenerator).
+ * the explorer picks the materials it tints with the player's skin colour.
  * So "AvatarSkin_MAT.001", what Blender names a second copy, is skin as much as "AvatarSkin_MAT" is.
  */
 export function isSkinMaterial(material: Material, token: string): boolean {

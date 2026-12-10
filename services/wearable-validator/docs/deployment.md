@@ -1,54 +1,74 @@
 # Deployment
 
-- **The job** — one image (the root `Dockerfile`), deployed through the shared Decentraland pipeline as a queue-triggered
-  task: a merge to `main` deploys dev (`.github/workflows/docker-next.yml`), a GitHub release deploys prd
-  (`docker-release.yml`), and `manual-deployment.yml` deploys any image tag. A request on the queue starts the task; it
-  drains the queue and exits, so nothing runs between collections. The contract with the Builder:
-  [builder-integration.md](builder-integration.md).
-- **What it reads** — `packages/job/.env.default`: the work queue, the Builder's content and callback URLs, the callback
-  secret and the model token. The content and callback URLs are configuration only, never taken from a request.
-- **Renderer** — the native render server: the Unity avatar scene as a Linux x86_64 player that draws on the CPU with
-  Mesa, no browser. The image downloads it from the `render-server-1` release of dcl-regenesislabs/wearable-validator
-  (sha256-checked) and sets `RENDER_SERVER`, `RENDER_SERVER_BUILD` and `RENDER_SERVER_WORK_DIR`. A 20-view item takes
-  about 20 s with 4 vCPU and about 1 GB.
-- **Isolation** — creator files are hostile input. The code checks run in a worker thread with a deadline. The render
-  server runs as its own Linux user, `renderer` (`packages/job/render-server-user.sh` → `render-server.sh`), gets only the
-  variables it needs, and is never handed a model that names a file outside the item; the job runs as `validator`. An
-  exploit in the player reads neither the model token nor the callback secret.
-- **Slack** — with `SLACK_BOT_TOKEN` and `SLACK_CHANNEL` (a channel name, e.g. `curation-notifications`), one message per collection, edited to its verdict, and one
-  thread reply per item with every finding, the model's summary and the pictures; in the collection's review thread when
-  the request names one (`docs/builder-integration.md`). The job keeps nothing after it exits,
-  so this is the curators' record. A Slack failure only logs; it never changes the result sent to the Builder.
-- **Logs** — one JSON line per event on stdout: each collection and item, the render server's start and failures (with
-  its last log lines), the model calls, the callback and its retries.
+## The image
 
-## The render server build
+`nix build .#image-wearable-validator` (`infra/containers/wearable-validator.nix`, in the flake's `legacyPackages`)
+builds `foundation-wearable-validator:nix` for AMD64 and ARM64 Linux: Node 24 with the job, its rule book and their
+production dependencies (`infra/packages/wearable-validator.nix`), and the Explorer's `item_render` under Mesa's
+software Vulkan driver, so it needs no GPU. Its entrypoint is `tini`, its command `wearable-validator-job`.
+`profile-images-images.yml` builds it for linux/arm64 beside the profile-images image, which shares its renderer
+build, runs the self-test's render part in it, and publishes it to `QUAY_WEARABLE_VALIDATOR_REPOSITORY`. Pair it with
+the APIs image of the same commit: the job speaks the builder's validator routes.
 
-The image downloads the render server from a GitHub release asset of dcl-regenesislabs/wearable-validator and checks its
-sha256: `render-server-1` (sha256 `99f4927a1f044ec3995f59b5610dc97ffaf8d1c4bbb68031fca25f2a4eb4ae76`). It is the
-avatar-preview-renderer project from unity-explorer, branch `feat/render-server-local-items`:
-[PR #10268](https://github.com/decentraland/unity-explorer/pull/10268)'s native server with
-[PR #10053](https://github.com/decentraland/unity-explorer/pull/10053)'s camera controls, plus jobs that take a local
-item and worn, posed views.
+Run one container, one replica. It polls, so it needs no inbound port and no scheduler; a second replica would claim
+other requests and is safe, but the load (about one review a day) does not call for it.
 
-To build the next one: Unity 6000.5.9f1 with **Linux Build Support (IL2CPP)**, Git LFS pulled, then from the
-unity-explorer checkout:
+## What an operator sets
+
+On the node (`catalyst serve`):
+
+- `WEARABLE_VALIDATOR_CALLBACK_SECRET`, at least 32 bytes;
+- `builder-auto-curation` on, in the `builder` flags document or this node's override (`builder-auto-curation-review-flow`
+  as well for a verdict that acts on a curation);
+- `CREATE_WRITES_ENABLED=true`.
+
+On the job's container:
+
+- `WEARABLE_VALIDATOR_CALLBACK_SECRET`: the node's value;
+- `BUILDER_API_URL`: the node's builder API, such as `https://node.example/builder-api`;
+- `DCL_PEER_BASE`: the node's root, which serves the base avatars;
+- `ANTHROPIC_OAUTH_SETUP_TOKEN`: the model credential, a `claude setup-token`;
+- `LP_NUM_THREADS`: the container's CPU limit (4 by default);
+- a writable `/tmp` (the root may be read-only) and memory for the renderer and Node together.
+
+The other variables are in the [README](../README.md#configuration).
+
+## Isolation
+
+Creators' files are hostile input. The code checks run in a worker thread with a deadline. The job runs as root so
+that it can start `item_render` as the image's unprivileged account (`ITEM_RENDER_USER`, 1000:1000), which cannot read
+the job's environment: an exploit in the renderer reaches neither the callback secret nor the model credential. The
+renderer inherits only the variables it needs, writes only to its own folders under `ITEM_RENDER_WORK_DIR`, reads the
+item's files from a folder it cannot change, and is never handed a model that names a file outside the item. Run as
+any other user, the job starts the renderer as itself, without that isolation, and logs a warning.
+
+## Checking a deployed container
 
 ```sh
-Unity -batchmode -nographics -quit -projectPath avatar-preview-renderer -buildTarget Linux64 -executeMethod Editor.RenderServerBuild.Build
-cd avatar-preview-renderer
-tar -czf render-server.tar.gz --exclude='*_BackUpThisFolder_ButDontShipItWithYourGame' --exclude='*_DoNotShip' Builds/RenderServer RenderServer
-shasum -a 256 render-server.tar.gz
-gh release create render-server-2 render-server.tar.gz --repo dcl-regenesislabs/wearable-validator --latest=false
+/bin/wearable-validator-self-test
 ```
 
-Then update the `RENDER_SERVER_RELEASE` / `RENDER_SERVER_SHA256` defaults in the root `Dockerfile` and in
-`packages/job/render-server-docker.sh`.
+One JSON line per part, each falsifiable:
+
+- `claim`: a signed claim answered 200 or 204, which proves the secret, the route, the flag and the clocks agree. A
+  request it claims is not worked on; the builder offers it again once its lease lapses.
+- `render`: the image's fixture hat drawn for both body shapes, with `render-valid` passing.
+- `model`: one `thumbnail-honesty` call on the fixture's pictures, answered.
+
+A part whose settings are missing is skipped; the command exits 1 when a part that ran failed.
+
+## At start and while running
+
+- At start the job draws a stock wearable by its urn. A renderer that cannot draw (a driver, the realm, the network)
+  stops the job with an error line, so the container restarts instead of spending the requests' claims.
+- Logs: one JSON line per event on stdout (`LOG_FORMAT=json`): each claim, item, renderer start and failure (with its
+  last log lines), model call, picture upload, verdict and retry.
+- A stop (`SIGTERM`) finishes the item in hand and posts the verdict with the rest undecided, so the builder frees the
+  request after its backoff instead of waiting for the lease to lapse.
 
 ## Local development
 
-- `npm run poc` — the whole path on a laptop (needs Docker): a real SQS queue (ElasticMQ), a stand-in Builder serving
-  a published `.zone` collection's files and checking the callback's signature, and the job rendering in Docker.
-- `npm run job` — the job against whatever `WORK_QUEUE_URL` and Builder URLs the environment names; set
-  `AWS_ENDPOINT_URL_SQS` for a local queue. Without `RENDER_SERVER` the render server runs in Docker
-  (`packages/job/render-server-docker.sh`).
+- `pnpm run job` with `BUILDER_API_URL`, `WEARABLE_VALIDATOR_CALLBACK_SECRET` and `DCL_PEER_BASE` set, and
+  `ITEM_RENDER_BIN` pointing at an `item_render` built as `apps/bevy-explorer/README.md` ("Wearable validator
+  pictures") says. On macOS it draws with Metal.
+- `pnpm run self-test render --out <dir>` draws the fixture and writes its pictures to `<dir>`.

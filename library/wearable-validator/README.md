@@ -3,7 +3,7 @@
 Decentraland's wearable and emote rule book as code. Hand it a Builder zip, a `.glb` or a published item and it returns every problem at once: what is wrong, where, the measured value against the limit, and how to fix it.
 
 - **38 code checks** (files, model, emote, content) run anywhere: browser or Node.
-- **4 visual checks** render the item and ask Claude to judge it. They run on a Node server only (a native Unity render server).
+- **4 visual checks** render the item and ask Claude to judge it. They run on a Node server only, with the Explorer's headless `item_render`.
 - **1 code review** (`smart-wearable-code`, group `code`) has Claude read a smart wearable's scene and bundle as text, never running it: it says what the code does, and malicious or spam code fails the item. It needs only the `/ai` reviewer.
 
 ## In the browser: the code checks
@@ -38,13 +38,10 @@ const result = await validate({ files: item.files, metadata: item.metadata, cont
 The visual checks need three things next to the package:
 
 1. **The peer**, pinned exactly in the consumer's dependencies: `@earendil-works/pi-ai` `0.84.1`
-2. **The native render server** (a Linux x86_64 Unity player that draws on the CPU through Mesa and Xvfb), a release asset checked by sha256:
-   ```sh
-   curl -fsSL https://github.com/dcl-regenesislabs/wearable-validator/releases/download/render-server-1/render-server.tar.gz -o render-server.tar.gz
-   echo "99f4927a1f044ec3995f59b5610dc97ffaf8d1c4bbb68031fca25f2a4eb4ae76  render-server.tar.gz" | sha256sum -c -
-   mkdir render-server && tar -xzf render-server.tar.gz -C render-server
-   ```
-   It needs `libgl1 libglx-mesa0 libgl1-mesa-dri xvfb`. The repository's root `Dockerfile` is a working image, and on a laptop `packages/job/render-server-docker.sh` runs it in Docker.
+2. **The renderer**: the Explorer's `item_render` (`rendering/bevy-explorer/source/src/bin/item_render.rs`), which draws
+   an item from local files with the engine's own avatar code, and a catalyst root that serves the base avatars. The
+   wearable validator's image carries it under Mesa's software Vulkan driver (`infra/containers/wearable-validator.nix`);
+   on a laptop, build it as `apps/bevy-explorer/README.md` ("Wearable validator pictures") says.
 3. **A Claude setup token** (`claude setup-token`, `sk-ant-oat…`, valid about a year). API keys are refused.
 
 ```ts
@@ -52,8 +49,8 @@ import { validate } from "@dcl-regenesislabs/wearable-validator";
 import { createNativeRenderer } from "@dcl-regenesislabs/wearable-validator/native";
 import { createPiReviewer, setupTokenCredentials } from "@dcl-regenesislabs/wearable-validator/ai";
 
-// one long-running render server per process, reused across items
-const renderer = await createNativeRenderer({ command: "./render-server/Builds/RenderServer/entrypoint.sh", build: "render-server-1" });
+// one long-running item_render per process, reused across items and replaced every `jobsPerProcess` jobs
+const renderer = await createNativeRenderer({ command: "item_render", realm: "https://node.example", build: "<renderer build id>" });
 const reviewer = createPiReviewer({ credentials: setupTokenCredentials(process.env.ANTHROPIC_OAUTH_SETUP_TOKEN!) });
 
 const result = await validate(zipBytes, {
@@ -64,8 +61,19 @@ const result = await validate(zipBytes, {
 await renderer.stop(); // on shutdown
 ```
 
+- **The pictures:** a bare base avatar, a transparent background and a camera fitted to the item. `render-valid` counts
+  the pixels whose alpha is above `renderValid.backgroundTolerance`; the model is shown each picture laid over
+  `rendering.background`.
+- **Isolation:** `user: { uid, gid }` starts the renderer as another user, which cannot read the caller's environment
+  (the caller must be root). The renderer inherits only the variables it needs, and a model that names a file outside
+  the item is refused before it is drawn. `probeRenderer()` draws a stock item by its urn: whether a host can render.
+- **Renderer failures:** one the renderer says another run may pass (a download, its deadline, a crash) is an
+  `errored` row with `retryable: true`. One the item is at fault for (it does not load, or draws nothing on its own)
+  fails `render-valid` and skips the other visual checks.
 - **Cost:** everything renders on the CPU, with no GPU. Each item makes at most two model calls.
-- **Re-runs:** pass the earlier `result.captures` back as `captures` and only missing views are rendered again.
+- **Re-runs:** pass the earlier `result.captures` back as `captures` and only missing views are rendered again. A
+  capture's key names the renderer build (`build`) and `rendering.recipeVersion`, so another renderer's pictures are
+  never reused.
 - **Safe failure:** visual findings are warnings. A missing render, a refused or malformed answer, or no `reviewer` never passes; the row becomes `skipped` or `errored` with the reason. Each visual row carries `review` (model, prompt version, token usage).
 
 ## Options
@@ -90,6 +98,13 @@ Lookups:
 - `checks` and `registry` describe every check: `explanation`, `fix`, `details`, `docs`.
 - `fixes[name]` holds each check's fix steps.
 - `manifest` holds every limit, and its `version` is the rules version.
+
+## The manifest file
+
+Every number the rules use is in one file, `library/wearable-validator/src/manifest/manifest.json`, which carries its
+own `version`. Tools outside this tree, such as the Blender toolkit, read it from this repository at a commit or tag
+by that path: it is not moved or renamed, and the keys they read (`version`, `triangles`, `textures`, `materials`,
+`emote`, `fileSize` and what they hold) keep their names and places.
 
 ## CLI
 
