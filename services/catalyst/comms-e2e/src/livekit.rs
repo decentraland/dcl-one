@@ -75,7 +75,9 @@ pub struct LiveKitView {
     /// Every scene-driven animation packet the client received, in the order it received them.
     /// Other data packets are not kept.
     pub data: Vec<DataReceived>,
-    /// Every packet the client published, in the order it sent them.
+    /// Every packet the client published, in the order its sends returned. The client sends each
+    /// packet from its own task, so packets published back to back can return, and reach the
+    /// wire, in either order; a receiver drops a lower sequence that arrives after a higher one.
     pub published: Vec<Published>,
 }
 
@@ -595,7 +597,9 @@ impl LiveKitJoin {
     }
 
     /// Sends a scene-driven animation packet to the room, as the explorer sends one. The child
-    /// answers with a `published` event ([`LiveKitView::published`]) or an error.
+    /// answers with a `published` event ([`LiveKitView::published`]) or an error. Packets sent
+    /// back to back can reach the wire in either order; a scenario that needs them in order waits
+    /// for each one's `published` before sending the next.
     pub async fn publish(&self, animation: &SceneAnimation, reliable: bool) -> Result<()> {
         self.command(&publish_line(animation, reliable)?).await
     }

@@ -3,7 +3,8 @@
 //!
 //! Commands: `status` prints the room as seen now; `publish <JSON object>` sends a scene-driven
 //! animation packet as the explorer sends it (fields in [`crate::data::parse_publish`]) and
-//! prints `published` once the send returns; `leave` leaves. Every data packet received is
+//! prints `published` once the send returns; `leave` waits up to 2 s for the publishes still in
+//! flight to answer, then leaves. Every data packet received is
 //! printed as a `data` event.
 //!
 //! The token never appears on the command line (it is read from an environment variable) and is
@@ -20,7 +21,7 @@ use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::DisconnectReason;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::data::{self, Command};
 
@@ -173,6 +174,21 @@ fn publish(
     });
 }
 
+/// How long leaving waits for the publishes still in flight.
+const LEAVE_DRAIN: Duration = Duration::from_secs(2);
+
+/// Prints the answers of the publishes still in flight, so each gets its `published` or `error`
+/// before the room closes. Returns once every send has answered, or after [`LEAVE_DRAIN`]; a
+/// publish still pending then gets no answer. The caller has dropped its own sender.
+async fn drain_answers(answers: &mut UnboundedReceiver<Value>) {
+    let _ = tokio::time::timeout(LEAVE_DRAIN, async {
+        while let Some(answer) = answers.recv().await {
+            emit(answer);
+        }
+    })
+    .await;
+}
+
 fn snapshot(room: &Room) -> Value {
     let participants: Vec<Value> = room
         .remote_participants()
@@ -265,6 +281,8 @@ pub async fn run(arguments: JoinArguments) -> i32 {
                 match data::command(line.as_deref()) {
                     Command::Status => emit(snapshot(&room)),
                     Command::Leave => {
+                        drop(answer_sender);
+                        drain_answers(&mut answers).await;
                         room.close().await.ok();
                         emit(json!({ "event": "disconnected", "reason": DisconnectReason::ClientInitiated.as_str_name() }));
                         return 0;
