@@ -128,32 +128,39 @@ describe('createCustomAssetSaga', () => {
       .run();
   });
 
-  it('should collect the files of a model whose extension is upper case', async () => {
-    const resources = ['assets/Tree.GLB', 'assets/bark.png'];
-    const resourcesFromModels = ['assets/leaves.png'];
-    const mockAsset = { id: 'tree-id', name: 'Tree', composite: mockPayload.composite, resources };
-
-    return expectSaga(createCustomAssetSaga, {
-      ...mockAction,
-      payload: { ...mockPayload, name: 'Tree', resources, thumbnail: undefined },
-    })
-      .provide([
-        [call(getDataLayerInterface), mockDataLayer],
-        [call(getResourcesFromModels, ['assets/Tree.GLB']), resourcesFromModels],
-        [
-          call.fn(mockDataLayer.createCustomAsset),
-          { asset: { data: Buffer.from(JSON.stringify(mockAsset)) } },
-        ],
-        [call.fn(analytics.track), undefined],
-      ])
-      .call([mockDataLayer, 'createCustomAsset'], {
+  describe("when a model's extension is upper case", () => {
+    it('should collect the files of that model', async () => {
+      const resources = ['assets/Tree.GLB', 'assets/bark.png'];
+      const resourcesFromModels = ['assets/leaves.png'];
+      const mockAsset = {
+        id: 'tree-id',
         name: 'Tree',
-        composite: Buffer.from(JSON.stringify(mockPayload.composite)),
-        resources: [...resources, ...resourcesFromModels],
-        thumbnail: undefined,
+        composite: mockPayload.composite,
+        resources,
+      };
+
+      return expectSaga(createCustomAssetSaga, {
+        ...mockAction,
+        payload: { ...mockPayload, name: 'Tree', resources, thumbnail: undefined },
       })
-      .put(getAssetCatalog())
-      .run();
+        .provide([
+          [call(getDataLayerInterface), mockDataLayer],
+          [call(getResourcesFromModels, ['assets/Tree.GLB']), resourcesFromModels],
+          [
+            call.fn(mockDataLayer.createCustomAsset),
+            { asset: { data: Buffer.from(JSON.stringify(mockAsset)) } },
+          ],
+          [call.fn(analytics.track), undefined],
+        ])
+        .call([mockDataLayer, 'createCustomAsset'], {
+          name: 'Tree',
+          composite: Buffer.from(JSON.stringify(mockPayload.composite)),
+          resources: [...resources, ...resourcesFromModels],
+          thumbnail: undefined,
+        })
+        .put(getAssetCatalog())
+        .run();
+    });
   });
 
   it('should do nothing if dataLayer is not available', async () => {

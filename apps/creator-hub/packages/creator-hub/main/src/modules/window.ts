@@ -25,8 +25,6 @@ export function createWindow(path: string, options?: BrowserWindowConstructorOpt
   activeWindows.set(path, window);
   window.on('closed', () => activeWindows.delete(path));
 
-  // The inspector logs to the renderer console only, which is lost with the renderer; without
-  // these lines a crashed or frozen editor leaves nothing in main.log.
   window.webContents.on('render-process-gone', (_event, details) => {
     log.error(
       `[Window] renderer of ${path} gone: reason=${details.reason} exitCode=${details.exitCode}`,

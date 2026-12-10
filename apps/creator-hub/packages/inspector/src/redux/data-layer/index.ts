@@ -31,8 +31,6 @@ export enum ErrorType {
   RenameCustomAsset = 'rename-custom-asset',
 }
 
-// Only these mean the editor has lost its data layer; every other error is one operation failing,
-// and the editor must stay usable after it.
 export function isConnectionError(error: ErrorType | undefined): boolean {
   return error === ErrorType.Disconnected || error === ErrorType.Reconnecting;
 }
@@ -48,7 +46,6 @@ export function getDataLayerInterface(): IDataLayer {
 export interface DataLayerState {
   reconnectAttempts: number;
   error: ErrorType | undefined;
-  // Counts the errors shown, so a repeat of the same error still restarts its dismissal timer.
   errorCount: number;
   removingAsset: Record<string, boolean>;
   reloadAssets: string[];
@@ -105,7 +102,6 @@ export const dataLayer = createSlice({
     },
     error: (state, { payload }: PayloadAction<{ error: ErrorType }>) => {
       console.log('[WS] Error', payload.error);
-      // A failed operation must not hide that the connection is down.
       if (isConnectionError(state.error) && !isConnectionError(payload.error)) return;
       state.error = payload.error;
       state.errorCount++;

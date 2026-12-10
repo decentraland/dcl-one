@@ -60,28 +60,32 @@ describe('getResourcesFromModels', () => {
     mocks.maxInFlight = 0;
   });
 
-  it('loads each distinct model once, one at a time, and disposes every load', async () => {
-    const trees = [
-      ...Array<string>(300).fill('assets/birch.glb'),
-      ...Array<string>(200).fill('assets/pine.glb'),
-    ];
+  describe('when a group repeats the same models across many entities', () => {
+    it('should load each distinct model once, one at a time, and dispose every load', async () => {
+      const trees = [
+        ...Array<string>(300).fill('assets/birch.glb'),
+        ...Array<string>(200).fill('assets/pine.glb'),
+      ];
 
-    const resources = await getResourcesFromModels(trees);
+      const resources = await getResourcesFromModels(trees);
 
-    expect(resources).toEqual(['assets/birch.glb.bin', 'assets/pine.glb.bin']);
-    expect(mocks.getFile).toHaveBeenCalledTimes(2);
-    expect(mocks.maxInFlight).toBe(1);
-    expect(mocks.engineDispose).toHaveBeenCalledTimes(2);
-    expect(mocks.sceneDispose).toHaveBeenCalledTimes(2);
+      expect(resources).toEqual(['assets/birch.glb.bin', 'assets/pine.glb.bin']);
+      expect(mocks.getFile).toHaveBeenCalledTimes(2);
+      expect(mocks.maxInFlight).toBe(1);
+      expect(mocks.engineDispose).toHaveBeenCalledTimes(2);
+      expect(mocks.sceneDispose).toHaveBeenCalledTimes(2);
+    });
   });
 
-  it('disposes a load that fails and names the model', async () => {
-    mocks.failing.add('assets/broken.glb');
+  describe('when a model fails to load', () => {
+    it('should dispose the load and reject naming the model', async () => {
+      mocks.failing.add('assets/broken.glb');
 
-    await expect(getResourcesFromModels(['assets/broken.glb'])).rejects.toThrow(
-      'Failed to load assets/broken.glb: bad file',
-    );
-    expect(mocks.engineDispose).toHaveBeenCalledTimes(1);
-    expect(mocks.sceneDispose).toHaveBeenCalledTimes(1);
+      await expect(getResourcesFromModels(['assets/broken.glb'])).rejects.toThrow(
+        'Failed to load assets/broken.glb: bad file',
+      );
+      expect(mocks.engineDispose).toHaveBeenCalledTimes(1);
+      expect(mocks.sceneDispose).toHaveBeenCalledTimes(1);
+    });
   });
 });

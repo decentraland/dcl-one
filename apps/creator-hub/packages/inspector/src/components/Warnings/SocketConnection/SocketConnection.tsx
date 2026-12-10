@@ -36,8 +36,6 @@ const SocketConnection: React.FC = () => {
   const error = useAppSelector(selectDataLayerError);
   const errorCount = useAppSelector(selectDataLayerErrorCount);
 
-  // A connection error lasts until the data layer reconnects; one failed operation is only news.
-  // Each new error, even a repeat of the one shown, gets its full time on screen.
   useEffect(() => {
     if (!error || isConnectionError(error)) return;
     const timeout = setTimeout(() => dispatch(clearError({ error })), OPERATION_ERROR_VISIBLE_MS);

@@ -1,7 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// A one-triangle glTF whose vertex buffer is a separate file, as models exported with external
-// textures or buffers are.
 const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
 const gltfWithBuffer = (uri: string) => ({
   asset: { version: '2.0' },
@@ -20,8 +18,6 @@ const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value
 
 const files = vi.hoisted(() => new Map<string, Uint8Array>());
 
-// Only the data layer is faked: no Babylon renderer runs, so there is no scene context, as in
-// the Bevy editor.
 vi.mock('../../../redux/data-layer', () => {
   const read = (path: string) => {
     const content = files.get(path);
@@ -38,41 +34,59 @@ vi.mock('../../../redux/data-layer', () => {
 
 import { getResourcesFromModels } from './get-resources';
 
-describe('getResourcesFromModels without a renderer scene', () => {
-  beforeEach(() => {
-    files.clear();
-  });
+describe('getResourcesFromModels', () => {
+  describe('when no renderer scene is loaded', () => {
+    beforeEach(() => {
+      files.clear();
+    });
 
-  it('finds the files a model loads from beside it', async () => {
-    files.set('assets/models/triangle.gltf', encode(gltfWithBuffer('triangle.bin')));
-    files.set('assets/models/triangle.bin', new Uint8Array(positions.buffer));
+    describe('and a model loads a file from beside it', () => {
+      it('should list that file', async () => {
+        files.set('assets/models/triangle.gltf', encode(gltfWithBuffer('triangle.bin')));
+        files.set('assets/models/triangle.bin', new Uint8Array(positions.buffer));
 
-    const resources = await getResourcesFromModels(['assets/models/triangle.gltf']);
+        const resources = await getResourcesFromModels(['assets/models/triangle.gltf']);
 
-    expect(resources).toEqual(['assets/models/triangle.bin']);
-  });
+        expect(resources).toEqual(['assets/models/triangle.bin']);
+      });
+    });
 
-  it('reads a file whose URI is percent-encoded under its decoded name', async () => {
-    files.set('assets/models/fabric.gltf', encode(gltfWithBuffer('fabric%20normal.bin')));
-    files.set('assets/models/fabric normal.bin', new Uint8Array(positions.buffer));
+    describe('and the URI of a file is percent-encoded', () => {
+      it('should read and list the file under its decoded name', async () => {
+        files.set('assets/models/fabric.gltf', encode(gltfWithBuffer('fabric%20normal.bin')));
+        files.set('assets/models/fabric normal.bin', new Uint8Array(positions.buffer));
 
-    const resources = await getResourcesFromModels(['assets/models/fabric.gltf']);
+        const resources = await getResourcesFromModels(['assets/models/fabric.gltf']);
 
-    expect(resources).toEqual(['assets/models/fabric normal.bin']);
-  });
+        expect(resources).toEqual(['assets/models/fabric normal.bin']);
+      });
+    });
 
-  it('lists only the files the latest load of a model read', async () => {
-    files.set('assets/models/triangle.gltf', encode(gltfWithBuffer('old.bin')));
-    files.set('assets/models/old.bin', new Uint8Array(positions.buffer));
-    await getResourcesFromModels(['assets/models/triangle.gltf']);
+    describe('and the URI of a file climbs out with an encoded backslash', () => {
+      it('should list the file by its resolved path, with no ".." or "\\" left', async () => {
+        files.set('custom/foo/model.gltf', encode(gltfWithBuffer('..%5Cother_item%5Ctri.bin')));
+        files.set('custom/other_item/tri.bin', new Uint8Array(positions.buffer));
 
-    // The model is exported again with a new buffer, and the old one is deleted.
-    files.set('assets/models/triangle.gltf', encode(gltfWithBuffer('new.bin')));
-    files.delete('assets/models/old.bin');
-    files.set('assets/models/new.bin', new Uint8Array(positions.buffer));
+        const resources = await getResourcesFromModels(['custom/foo/model.gltf']);
 
-    const resources = await getResourcesFromModels(['assets/models/triangle.gltf']);
+        expect(resources).toEqual(['custom/other_item/tri.bin']);
+      });
+    });
 
-    expect(resources).toEqual(['assets/models/new.bin']);
+    describe('and the model is exported again with a new file in place of the old one', () => {
+      it('should list only the files the latest load read', async () => {
+        files.set('assets/models/triangle.gltf', encode(gltfWithBuffer('old.bin')));
+        files.set('assets/models/old.bin', new Uint8Array(positions.buffer));
+        await getResourcesFromModels(['assets/models/triangle.gltf']);
+
+        files.set('assets/models/triangle.gltf', encode(gltfWithBuffer('new.bin')));
+        files.delete('assets/models/old.bin');
+        files.set('assets/models/new.bin', new Uint8Array(positions.buffer));
+
+        const resources = await getResourcesFromModels(['assets/models/triangle.gltf']);
+
+        expect(resources).toEqual(['assets/models/new.bin']);
+      });
+    });
   });
 });

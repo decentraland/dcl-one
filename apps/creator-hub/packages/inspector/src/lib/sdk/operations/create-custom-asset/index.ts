@@ -460,7 +460,6 @@ export function createCustomAsset(engine: IEngine) {
       data: data.data,
     }));
 
-    // Every entity that uses a file adds it again; the item needs each file once.
     return { composite, resources: Array.from(new Set(resources)) };
   };
 }

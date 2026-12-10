@@ -41,7 +41,6 @@ const CreateCustomAsset: React.FC = () => {
         const asset = sdk.operations.createCustomAsset(stagedCustomAsset.entities);
         if (!asset) return;
 
-        // Find the first GLB/GLTF file in resources
         const modelFile = asset.resources.find(
           path => path.toLowerCase().endsWith('.glb') || path.toLowerCase().endsWith('.gltf'),
         );

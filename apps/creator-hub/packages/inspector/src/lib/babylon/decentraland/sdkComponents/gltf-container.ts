@@ -7,6 +7,7 @@ import type { PBGltfContainer } from '@dcl/ecs';
 import { ComponentType } from '@dcl/ecs';
 
 import { getDataLayerInterface } from '../../../../redux/data-layer';
+import { normalizeScenePath } from '../../../utils/path-utils';
 import { markAsCollider } from '../colliders-utils';
 import type { ComponentOperation } from '../component-operations';
 import { EcsEntity } from '../EcsEntity';
@@ -16,9 +17,6 @@ import { applyVideoPlayerMaterialToGltf } from './video-player';
 
 let sceneContext: WeakRef<SceneContext>;
 
-// The files a model load reads, recorded per Babylon scene. Only a caller that asks for them
-// (finding a custom item's files) registers a set, and it loads into a scene of its own, so two
-// loads of the same model never share a list and a model exported again lists only its new files.
 const dependenciesByScene = new WeakMap<BABYLON.Scene, Set<string>>();
 
 export function collectDependencies(scene: BABYLON.Scene): Set<string> {
@@ -55,22 +53,6 @@ function getLoaderFile(loader: GLTFLoader): { gltfFilename: string; base: string
   return { gltfFilename, base: new URLSearchParams(strParams).get('base') || '' };
 }
 
-// Optimized GLBs point at the optimizer's shared texture folder, so their URIs climb out of the
-// model's directory (`../../../optimized-textures/x.png`). Collapse those segments — the data
-// layer keys files by their project-relative path and has no notion of `.`/`..`.
-function normalizeScenePath(path: string): string {
-  const segments: string[] = [];
-  for (const segment of path.split('/')) {
-    if (!segment || segment === '.') continue;
-    if (segment === '..') segments.pop();
-    else segments.push(segment);
-  }
-  return segments.join('/');
-}
-
-// The scene context exists only once the Babylon renderer has loaded a scene model. The Bevy
-// editor never creates one, and loading a model on its own (finding a custom item's files) must
-// still read the textures and buffers beside it, so fall back to the data layer.
 async function readSceneFile(path: string): Promise<Uint8Array | null> {
   const ctx = sceneContext?.deref();
   if (ctx) return ctx.getFile(path);
@@ -80,8 +62,6 @@ async function readSceneFile(path: string): Promise<Uint8Array | null> {
   return data;
 }
 
-// glTF URIs are percent-encoded (a texture named `fabric normal.png` is `fabric%20normal.png`),
-// while the data layer keys files by their name on disk.
 function decodeUri(uri: string): string {
   try {
     return decodeURIComponent(uri);
