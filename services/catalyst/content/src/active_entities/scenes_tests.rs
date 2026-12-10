@@ -221,7 +221,7 @@ async fn active_scenes_reads_a_base_only_where_it_is_a_string() {
 /// text both read. Inlined into both, it would parse the `json` text twice.
 #[tokio::test]
 async fn active_scenes_extracts_the_base_path_once() {
-    require_test_db!(Some(node) = TestNode::with_db("activescenebase").await);
+    require_test_db!(Some(node) = TestNode::with_db("activesceneplan").await);
     let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) {}",
         crate::queries::ACTIVE_SCENES_SQL
