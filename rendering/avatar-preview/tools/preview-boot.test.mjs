@@ -1246,12 +1246,63 @@ test('drafts sent as blobs are worn together in builder mode, each one the page\
   assert.deepEqual([...outfit.requested].sort(), [draftUrn('d-hat'), draftUrn('d-shirt')].sort());
 });
 
-test('blob and blobs are worn together; a draft sent in both is worn once', async () => {
+test('blob and blobs are worn together; a draft sent in both is worn once, and only blob is requested', async () => {
   const hat = draftOf('d-hat', 'hat');
   const { outfit } = await outfitAfter('&mode=builder', { blob: hat, blobs: [hat, draftOf('d-shirt', 'upper_body')] });
   assert.equal(outfit.wearables.filter((urn) => urn === draftUrn('d-hat')).length, 1);
   assert.ok(outfit.wearables.includes(draftUrn('d-shirt')));
-  assert.deepEqual([...outfit.requested].sort(), [draftUrn('d-hat'), draftUrn('d-shirt')].sort());
+  assert.deepEqual(outfit.requested, [draftUrn('d-hat')]);
+});
+
+// with `blob`, that draft is the page's own item and every other definition is a piece of its
+// outfit: a model of one that fails is left out and `load` follows. The engine posts `error` in
+// place of `load` only for a requested item, so these check what is requested
+for (const [mode, query] of [['builder', '&mode=builder'], ['marketplace', '&profile=default1']]) {
+  test(`${mode}: a draft in blobs beside blob is a piece of the outfit, not requested, so its failing model gives load`, async () => {
+    const { page, outfit } = await outfitAfter(query, { blob: draftOf('d-hat', 'hat'), blobs: [draftOf('d-broken', 'upper_body')] });
+    assert.ok(outfit.wearables.includes(draftUrn('d-broken')));
+    assert.deepEqual(outfit.requested, [draftUrn('d-hat')]);
+    page.engine({ type: 'load' });
+    assert.deepEqual(lifecycle(page), ['ready', 'started', 'load']);
+  });
+
+  test(`${mode}: a base64 item beside blob is a piece of the outfit, not requested`, async () => {
+    const { outfit } = await outfitAfter(query, { blob: draftOf('d-hat', 'hat'), base64s: [btoa(JSON.stringify(draftOf('d-broken', 'upper_body')))] });
+    assert.ok(outfit.wearables.includes(draftUrn('d-broken')));
+    assert.deepEqual(outfit.requested, [draftUrn('d-hat')]);
+  });
+
+  test(`${mode}: blob itself stays requested beside blobs, so its failing model is an error`, async () => {
+    const { page, outfit } = await outfitAfter(query, { blob: draftOf('d-broken', 'hat'), blobs: [draftOf('d-shirt', 'upper_body')] });
+    assert.deepEqual(outfit.requested, [draftUrn('d-broken')]);
+    page.engine({ type: 'error', message: `the requested item's model could not be loaded: ${draftUrn('d-broken')}` });
+    assert.deepEqual(lifecycle(page), ['ready', 'started', 'error']);
+  });
+}
+
+test('blob worn over by a draft of its category in blobs leaves nothing requested', async () => {
+  const { outfit } = await outfitAfter('&mode=builder', { blob: draftOf('d-polo', 'upper_body'), blobs: [draftOf('d-tshirt', 'upper_body')] });
+  assert.deepEqual(outfit.requested, []);
+});
+
+const emoteDraftOf = (id) => ({ id, name: '', description: '', image: '', thumbnail: '', i18n: [],
+  emoteDataADR74: { category: 'dance', tags: [], loop: false,
+    representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: `${id}.glb`,
+      contents: [{ key: `${id}.glb`, url: `https://files.invalid/${id}.glb` }] }] } });
+
+test('an emote draft in blobs beside a wearable blob plays as a piece of the outfit, not the item', async () => {
+  const { page } = await outfitAfter('&mode=builder', { blob: draftOf('d-hat', 'hat'), blobs: [emoteDraftOf('d-dance')] });
+  assert.equal(page.commands.filter((command) => command.op === 'emote').at(-1).item, false);
+});
+
+test('an emote sent as blob stays the item beside other drafts in blobs', async () => {
+  const { page } = await outfitAfter('&mode=builder', { blob: emoteDraftOf('d-dance'), blobs: [draftOf('d-hat', 'hat')] });
+  assert.equal(page.commands.filter((command) => command.op === 'emote').at(-1).item, true);
+});
+
+test('without blob, an emote draft in blobs is the item', async () => {
+  const { page } = await outfitAfter('&mode=builder', { blobs: [emoteDraftOf('d-dance'), draftOf('d-hat', 'hat')] });
+  assert.equal(page.commands.filter((command) => command.op === 'emote').at(-1).item, true);
 });
 
 test('of two drafts of one category the later one is worn, blobs coming after blob, as the reference wears them', async () => {

@@ -131,17 +131,18 @@ the content is resolved while the engine starts, and its errors wait for `starte
 before `started` is a start failure: the module did not load, `start()` threw, or the render device
 could not be created, and `started` never follows. An `error` after `started` is a content or
 runtime error (a model that fails, a failed profile lookup). When the previewed item's own model
-(a wearable shown on its own, a draft the host sends as a definition (`blob`, `blobs`, `url`, `base64`), the
-one item of a page that names exactly one item and no definitions, or an emote that is one of
-these) fails to load, `error` ("the requested
+(a wearable shown on its own; the draft sent as `blob`; without `blob`, every item the host
+sends as a definition (`blobs`, `url`, `base64`); the one item of a page that names exactly one item
+and no definitions; or an emote that is one of these) fails to load, `error` ("the requested
 item's model could not be loaded: <urn>", or "the requested emote's ...") comes in place of that
 update's `load`; `getMetrics` then rejects as with no item, `getScreenshot` still answers, and a
 later `update` with a good model loads as usual. A model that is still loading is waited for. A worn
-wearable whose model fails (one of a profile's or the defaults', or one of two or more items the
-page names, which make an outfit) is left out and its
+wearable whose model fails (one of a profile's or the defaults', one of two or more items the
+page names, which make an outfit, or a definition sent beside `blob`, which dresses that draft) is
+left out and its
 category falls back to the body's default, and `load` follows. An emote whose model fails and that
-is none of these (one of several urns a page names, which no host sends today, or a named
-`emote`) is skipped: the avatar is framed without it and `load` follows. `load` comes once what the update
+is none of these (one of several urns a page names, which no host sends today, an emote definition
+sent beside a `blob` wearable, or a named `emote`) is skipped: the avatar is framed without it and `load` follows. `load` comes once what the update
 asked for is ready: an update that leaves the outfit as the avatar already shows it (an emote draft
 on the same avatar, the same options again) needs no build and loads once its emote plays, and a
 good model sent under the urn of one that failed is built again. `controller_request` dispatched to `scene`
@@ -178,7 +179,10 @@ their files map to their urls, `data:` and `blob:` included, and an id that is n
 `urn:decentraland:off-chain:base-avatars:preview-<id>` (or `base-emotes` for an emote). They are
 worn together, in the Unity renderer's order (`url`, `base64`, `blob`, then `blobs`): a later one
 takes its category from an earlier one, and an item sent twice (the same id in `blob` and `blobs`)
-is worn once. An `update` without `blobs` takes them off, as it replaces every override. With
+is worn once. Beside a `blob`, the drafts in `blobs` (and any `url` or `base64` item) are pieces of
+its outfit: one whose model fails is left out and `load` follows; only a failing `blob` is an
+`error`. Without `blob`, each of them is the page's own item. An `update` without `blobs` takes
+them off, as it replaces every override. With
 several of them on the avatar, `getMetrics` rejects as with no item: it measures the item view's
 one wearable, where the Unity renderer sums every item the page sent (1300 triangles for a hat and a
 shirt sent together). `setSpringBonesParams` reaches each of them by its id, and a sized

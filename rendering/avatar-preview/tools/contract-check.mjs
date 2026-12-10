@@ -20,7 +20,10 @@
 //                                      (`performance.now()`), for a probe that times the answer
 //   { "update": { }, "blobs": [{ "file": "<repo path>", "category": "hat", "id": "<id>", "bodyShape": "BaseMale" }] }
 //                                      the same, its `blobs` option one such wearable per entry (for
-//                                      both body shapes unless `bodyShape` names one)
+//                                      both body shapes unless `bodyShape` names one). A step may
+//                                      have both `blob` and `blobs`; `"broken": true` (on the step
+//                                      for its `blob`, or on an entry, which then needs no `file`)
+//                                      sends bytes that are not a model
 //   { "blobFrom": "<repo path>" }      a `blob:` url in the page for that file's bytes
 //   { "call": [ns, method, ...args] }  a controller request: its result, or the error it rejects with
 //   { "probe": "<expression>" }        the expression's value in the page (it may return a promise)
@@ -158,41 +161,41 @@ async function evaluateStrict(expression) {
 
 // the result of one step: `{ value }`, or `{ error }` for a controller call that rejected
 async function runStep(step) {
-  if ('update' in step && 'blob' in step) {
+  if ('update' in step && ('blob' in step || 'blobs' in step)) {
     // the update's `blob` option: a wearable whose one file is that repository file, in the shape
     // Sites' creators pages build for a draft (toWearableWithBlobs), its id the file's name, as each
-    // draft has its own, or the step's `id` (an unsaved model file's is `<item id>:<hashes>`)
-    const name = step.blob.split('/').pop();
-    const bytes = readFileSync(resolve(repoRoot, step.blob)).toString('base64');
-    await evaluateStrict(`fetch('data:application/octet-stream;base64,${bytes}').then((r) => r.blob()).then((blob) => {
-      const id = ${JSON.stringify(step.id || name.replace(/\.[^.]*$/, ''))};
-      const representation = { bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'],
-        mainFile: ${JSON.stringify(name)}, contents: [{ key: ${JSON.stringify(name)}, blob }] };
-      const definition = ${step.emote ? 'true' : 'false'}
-        ? { id, name: '', description: '', image: '', thumbnail: '', i18n: [], emoteDataADR74: { category: 'dance', tags: [], loop: false, representations: [representation] } }
-        : { id, name: '', description: '', image: '', thumbnail: '', i18n: [],
-          data: { category: ${JSON.stringify(step.category || 'hat')}, hides: [], replaces: [], removesDefaultHiding: [], tags: [],
-            representations: [{ ...representation, overrideHides: [], overrideReplaces: [] }],
-            blockVrmExport: false, outlineCompatible: true } };
-      window.__sentAt = performance.now();
-      window.postMessage({ type: 'update', payload: { options: { ...${JSON.stringify(step.update)}, blob: definition } } }, '*');
-    })`);
-    return {};
-  }
-  if ('update' in step && 'blobs' in step) {
-    // the update's `blobs` option: several drafts in the same shape, worn together
-    const entries = step.blobs.map((entry) => ({ ...entry, name: entry.file.split('/').pop(),
-      bytes: readFileSync(resolve(repoRoot, entry.file)).toString('base64') }));
-    await evaluateStrict(`Promise.all(${JSON.stringify(entries)}.map((entry) => fetch('data:application/octet-stream;base64,' + entry.bytes)
-      .then((r) => r.blob()).then((blob) => ({ id: entry.id || entry.name.replace(/\\.[^.]*$/, ''), name: '', description: '', image: '', thumbnail: '', i18n: [],
-        data: { category: entry.category || 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
-          representations: [{ bodyShapes: entry.bodyShape ? ['urn:decentraland:off-chain:base-avatars:' + entry.bodyShape]
-            : ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'],
-            mainFile: entry.name, contents: [{ key: entry.name, blob }], overrideHides: [], overrideReplaces: [] }],
-          blockVrmExport: false, outlineCompatible: true } })))).then((blobs) => {
-      window.__sentAt = performance.now();
-      window.postMessage({ type: 'update', payload: { options: { ...${JSON.stringify(step.update)}, blobs } } }, '*');
-    })`);
+    // draft has its own, or the step's `id` (an unsaved model file's is `<item id>:<hashes>`); its
+    // `blobs` option several such drafts, worn together. A draft with `"broken": true` has bytes
+    // that are not a model
+    const entryOf = (entry) => {
+      const name = entry.file ? entry.file.split('/').pop() : 'broken.glb';
+      const bytes = entry.broken ? Buffer.from('glTF this is not a model').toString('base64')
+        : readFileSync(resolve(repoRoot, entry.file)).toString('base64');
+      return { ...entry, name, bytes, id: entry.id || name.replace(/\.[^.]*$/, '') };
+    };
+    const blob = 'blob' in step ? entryOf({ file: step.blob, category: step.category, id: step.id, emote: step.emote, broken: step.broken }) : null;
+    const blobs = (step.blobs || []).map(entryOf);
+    await evaluateStrict(`(() => {
+      const definition = (entry) => fetch('data:application/octet-stream;base64,' + entry.bytes).then((r) => r.blob()).then((blob) => {
+        const representation = { bodyShapes: entry.bodyShape ? ['urn:decentraland:off-chain:base-avatars:' + entry.bodyShape]
+          : ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'],
+          mainFile: entry.name, contents: [{ key: entry.name, blob }] };
+        return entry.emote
+          ? { id: entry.id, name: '', description: '', image: '', thumbnail: '', i18n: [], emoteDataADR74: { category: 'dance', tags: [], loop: false, representations: [representation] } }
+          : { id: entry.id, name: '', description: '', image: '', thumbnail: '', i18n: [],
+            data: { category: entry.category || 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+              representations: [{ ...representation, overrideHides: [], overrideReplaces: [] }],
+              blockVrmExport: false, outlineCompatible: true } };
+      });
+      const blob = ${JSON.stringify(blob)};
+      return Promise.all([blob ? definition(blob) : null, Promise.all(${JSON.stringify(blobs)}.map(definition))]).then(([one, many]) => {
+        const options = { ...${JSON.stringify(step.update)} };
+        if (one) options.blob = one;
+        if (${'blobs' in step}) options.blobs = many;
+        window.__sentAt = performance.now();
+        window.postMessage({ type: 'update', payload: { options } }, '*');
+      });
+    })()`);
     return {};
   }
   if ('update' in step) {

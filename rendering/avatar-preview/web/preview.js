@@ -442,18 +442,21 @@ function registerDefinition(def) {
   };
 }
 
-// the page's own items sent as definitions, in the Unity renderer's order: `url`, `base64`, `blob`,
-// then `blobs` (several unpublished items, worn together). As there, a later one takes its
-// category from an earlier one, and one sent twice is worn once
+// the items sent as definitions, in the Unity renderer's order: `url`, `base64`, `blob`, then
+// `blobs` (several unpublished items, worn together). As there, a later one takes its category
+// from an earlier one, and one sent twice is worn once. `own` are the page's own items among them:
+// the `blob` draft when there is one, every other definition then being a piece of its outfit;
+// else all of them
 async function inlineDefinitions(o) {
   const defs = [];
   for (const url of o.urls || []) defs.push(await getJson(url));
   for (const b64 of o.base64s || []) defs.push(JSON.parse(atob(b64)));
   if (o.blob) defs.push(o.blob);
   for (const blob of Array.isArray(o.blobs) ? o.blobs : []) defs.push(blob);
-  const items = defs.map(registerDefinition);
-  return items.filter((item, i) => !items.slice(i + 1).some((later) => later.urn === item.urn
+  const all = defs.map(registerDefinition);
+  const items = all.filter((item, i) => !all.slice(i + 1).some((later) => later.urn === item.urn
     || (!item.isEmote && !later.isEmote && item.category && later.category === item.category)));
+  return { items, own: o.blob ? [all[defs.indexOf(o.blob)]] : items };
 }
 
 // the Unity renderer's builder dresses a base avatar, not a profile: the categories nothing
@@ -472,18 +475,18 @@ const BUILDER_FACE = {
 const BUILDER_SKIN = '#cc9b76';
 
 // the urns among `worn` that are the page's own items, whose model failing is an `error` in place of
-// `load`: every item the host sends as a definition (a draft), else the one item of a page that
-// names exactly one. Two or more named items are an outfit, which draws without one that fails, as
-// a profile's or the defaults' wearables do
-function ownItems(drafts, named, worn) {
-  const own = new Set((drafts.length ? drafts : named.length === 1 ? named : []).map((i) => i.urn));
+// `load`: the definitions' own items (`inlineDefinitions`: the `blob` draft, else every definition),
+// else the one item of a page that names exactly one. Two or more named items are an outfit, which
+// draws without one that fails, as a profile's or the defaults' wearables do
+function ownItems(defined, named, worn) {
+  const own = new Set((defined.length ? defined : named.length === 1 ? named : []).map((i) => i.urn));
   return worn.filter((i) => own.has(i.urn)).map((i) => i.urn);
 }
 
 // builder mode, as the Unity renderer loads it: the page's own items, then the requested urns (the
 // page's win a category), dressed with base wearables where nothing covers it (and the face's
 // unless `disableFace`), a male body unless one is asked for, the builder's skin and black hair
-// and eyes. Only an emote of the page's own plays; a urn emote is not worn. A profile gives only
+// and eyes. Only an emote sent as a definition plays; a urn emote is not worn. A profile gives only
 // its body shape, when the page names none (`options.bodyShape || profile.avatar.bodyShape`); its
 // wearables and colours stay out.
 async function resolveBuilder(o, peer) {
@@ -492,8 +495,9 @@ async function resolveBuilder(o, peer) {
   const urns = o.urns || [];
   const described = await describe(peer, urns);
   const requested = urns.map((urn) => ({ urn, isEmote: false, category: null, bodyShapes: [], ...described.get(urn.toLowerCase()) }));
-  const local = await inlineDefinitions(o);
+  const { items: local, own } = await inlineDefinitions(o);
   const wearables = [...local, ...requested].filter((i) => !i.isEmote);
+  const itemEmote = local.find((i) => i.isEmote)?.urn ?? null;
   const covered = new Set(wearables.map((i) => i.category).filter(Boolean));
   const defaults = [];
   if (!o.disableDefaultWearables) {
@@ -507,12 +511,13 @@ async function resolveBuilder(o, peer) {
     outfit: {
       op: 'outfit', bodyShape,
       wearables: [...wearables.map((i) => i.urn), ...defaults],
-      requested: ownItems(local, requested, wearables),
+      requested: ownItems(own, requested, wearables),
       skin: hexOf(o.skin, BUILDER_SKIN), hair: hexOf(o.hair, '#000000'), eyes: hexOf(o.eyes, '#000000'),
       hideFace: !!o.disableFace,
     },
-    itemEmote: local.find((i) => i.isEmote)?.urn ?? null,
-    emoteOwn: true,
+    itemEmote,
+    // by the same rule as a wearable: beside a `blob` wearable, an emote draft is a piece of the outfit
+    emoteOwn: !!itemEmote && ownItems(own, requested, local).includes(itemEmote),
     solo: null,
     locked: false,
   };
@@ -564,7 +569,7 @@ async function resolveOutfit(o) {
   const described = await describe(peer, urns);
   const items = urns.map((urn) => ({ urn, isEmote: false, category: null, bodyShapes: [],
     ...described.get(urn.toLowerCase()), ...(urn === item?.urn && item.category === 'emote' ? { isEmote: true } : {}) }));
-  const drafts = await inlineDefinitions(o);
+  const { items: drafts, own } = await inlineDefinitions(o);
   const named = [...items];
   items.push(...drafts);
   itemEmote = items.find((i) => i.isEmote)?.urn ?? null;
@@ -578,14 +583,14 @@ async function resolveOutfit(o) {
   const locked = !!solo && !fits(solo);
   const worn = wearables.filter(fits);
   outfit.wearables = [...worn.map((i) => i.urn), ...outfit.wearables];
-  outfit.requested = ownItems(drafts, named, worn);
+  outfit.requested = ownItems(own, named, worn);
   // shown even where another wearable would hide it: the item is what the page is about
   outfit.forceRender = [...new Set(worn.map((i) => i.category).filter(Boolean))];
   outfit.hideFace = !!o.disableFace;
   for (const k of ['skin', 'hair', 'eyes']) if (outfit[k] && !outfit[k].startsWith('#')) outfit[k] = '#' + outfit[k];
   // the emote is the previewed item, whose model failing is an `error`, only by the same rule as a
   // wearable; among other named items it is a piece of an outfit
-  const emoteOwn = !!itemEmote && ownItems(drafts, named, items).includes(itemEmote);
+  const emoteOwn = !!itemEmote && ownItems(own, named, items).includes(itemEmote);
   return { outfit, itemEmote, emoteOwn, solo, locked };
 }
 
