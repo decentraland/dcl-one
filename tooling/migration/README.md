@@ -1,5 +1,9 @@
 # Database migration from the TypeScript services
 
+For the complete deployment sequence, including schema setup, all source
+dependencies, media, rebuilt data and separate financial handovers, start with
+[Production data import order and coverage](../../docs/data-migration.md).
+
 `migrate.py` copies rows from the Postgres databases of the Decentraland
 TypeScript services into a `catalyst` database. It is one engine driven by one
 manifest per source service under `sources/<name>/`: the engine owns batching,
@@ -12,21 +16,39 @@ It reads from the sources (sessions are read-only) and writes only to the
 target. It needs `psql` and libpq 16 or later (`sslrootcert=system`) and Python 3.11 or later
 (`tomllib`), nothing else; `blobs --from-s3` also needs `boto3`.
 
-Out of scope: the Catalyst content servers (`content.*` comes from peer sync;
-their operator denylist file has its own import, below),
-transactions-server (its relay history has no chain or contract, which
-`economy.transactions` requires), chain-derived tables the node's indexers
-rebuild, and rows the upstream mirrors fill. Each `MAPPING.md` names the
-tables it leaves to the node. `blobs` copies the blobs of the sources it knows
-(`worlds-content-server` and `camera-reel-service`), `blobs badges` the badge art into the node's
-`BADGES_ASSETS_DIR`, and `blobs social-service-ea` the imported communities' thumbnails, and
-`blobs events` the imported events' posters; the others need an external copy
-that fills the same records.
+## What this importer covers
 
-Known limitations after a cutover: MANA-denominated credits stay spendable
-on-chain until they expire but are in no node balance, and credits from Apple
-in-app purchases cannot be clawed back by a later Apple refund
-(`sources/credits-server/MAPPING.md`).
+This tool copies service databases and supported files. It does not keep a
+continuous copy of production. Use the guide's [source table](../../docs/data-migration.md#database-sources)
+for all 16 sources and their required order.
+
+Profiles, saved avatar appearance and Genesis scenes come from Catalyst peer
+sync instead of SQL. **Copy and check Genesis content before importing
+`comms-gatekeeper` or `world-storage-service`**: moderation needs the active scene
+bindings, and saved scene/player values need the scene records to choose where
+they belong. See [step 3](../../docs/data-migration.md#3-copy-genesis-content-before-dependent-database-imports).
+World scenes use `worlds-content-server`; missing active-profile pictures can be
+recovered with `catalyst content repair-profile-snapshots`.
+
+`dcl-lists`, `feature-flags` and Explorer `denylist.json` have existing download
+paths outside this SQL tool. DCL-One's `_local` admin tables do not by themselves
+identify production data missing from those downloads. See
+[data copied without SQL](../../docs/data-migration.md#data-copied-without-the-sql-importer)
+and [known limits and data to check](../../docs/data-migration.md#known-limits-and-data-to-check).
+
+The guide separates the initial copy from ongoing updates and production
+handover. Neither document establishes what has run on dcl.dev. Source mappings
+remain the detailed reference for omissions, files and financial limits.
+The guide distinguishes tools in this checkout from pending implementation work;
+neither a missing importer nor a target-only table proves production data is missing.
+
+For each source's timestamp-filtered steps versus full reads, see
+[Repeat runs: deltas and full reads](../../docs/data-migration.md#repeat-runs-deltas-and-full-reads).
+`--since last` catches up completed timestamped steps; other steps still read
+their whole extract. Profiles/scenes use content sync's own saved positions,
+not this SQL engine. The guide's final
+[public-launch section](../../docs/data-migration.md#before-opening-dcldev-to-the-community)
+separates missing copy tools, incomplete features and recoverable session loss.
 
 ## Before a cutover run
 
