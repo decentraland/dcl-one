@@ -22,9 +22,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Backpack preview, a photo booth) has no Trilight ambient. The Backpack is lit flat, and so are
   the pictures `avatar_render` takes: a booth has no light of its own, and the cameras that
   render it carry the flat ambient.
+- **The HUD's avatar cut-outs are drawn with no post-processing, and the system scene asks for
+  it.** The cameras of the lobby's avatar, the Backpack's, a passport's and an outfit's thumbnail
+  carry `PostProcessing` with `TONEMAP_NONE`, which on a texture camera means no curve, none of
+  the engine's grading and no bloom, as unity-explorer's avatar preview camera renders with
+  post-processing off: a white wearable comes out white, and a bright one does not glow over the
+  page. The engine has no rule of its own for these cameras. The minimap sets no `PostProcessing`
+  and keeps the engine's processing, and so do the pictures `avatar_render` takes. Such a camera
+  draws to a 16-bit float texture, which `/texture_camera_screenshot` reads as sRGB
+  (`common::frame`).
+- **The Backpack, the outfit thumbnails and the passport ask for a flat ambient of 2.2 light
+  units at the default ambient setting**, which scales it as it scales any scene's override. The
+  toon avatar is fully lit from a quarter of a unit. An emote's prop is a PBR mesh, which the flat
+  ambient lights at 0.45 of its base colour for each unit, so 2.2 units draw it in its own
+  colours, lifted by the ambient's reflection term (0.03 to 0.08 in linear light, by roughness),
+  which shows on dark colours.
 - **Face features are lit by the ambient alone.** As Unity's facial shader: no sun and no bands,
   so they are brighter than the body at noon and darker at night. A view without the sky envmap
-  takes the noon horizon colour, since its flat ambient would light them twentyfold. They keep
+  takes the noon horizon colour, since its flat ambient would light them several times over. They keep
   the body's outline, which Unity's face shader does not draw.
 - **The toon outline is a screen-space line, not an inverted hull.** It keeps Unity's colour,
   width falloff and 8 m cutoff. Kept differences: the cutoff is per mesh, not per avatar; an
@@ -1625,6 +1640,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     keeps the animation non-idle for 1.5 s ends either. So does a jump that a scene raises
     (`jump_height`, `run_jump_height`) or a double jump, when it keeps the animation non-idle
     past 1.5 s from the take-off; Unity plays the player's own emote after the landing.
+- **Only the movement animation turning non-idle takes an emote out over 0.25 s.** For 0.25 s
+  after the movement scene's animation turns non-idle under a playing emote (input, the air, a
+  `movePlayerTo`), each looping clip the scene starts gets a transition that ends at that mark,
+  or its own when that is longer (`movement-scene/src/emote-stop.ts`); a one-shot such as a
+  jump's take-off keeps its own and takes the emote out over it. Unity gives every emote stop
+  that 0.25 s exit. Here an emote ended another way (a scene's `stopEmote`, a dropped scene
+  emote request) fades out over the blend of the clip that replaces it, and so does one the
+  scene cannot see play. The scene reads that from the engine's report of its clip, whose
+  playback time stays frozen under an emote; a one-shot clip that has run out and a clip with
+  speed 0 report a frozen time too, so an emote over either goes unseen. A triggered emote that
+  follows the engine's own velocity choice (the scene publishes no animation, or its clip fails
+  to resolve) gets no report at all and goes unseen too. The report also stays frozen with no
+  emote on screen: while a triggered emote's clip still loads (the idle keeps playing), while a
+  stand-in plays for a scene clip that is still loading, and while the prop of the
+  scene's clip still loads. When that lasts past two ticks, the next turn to non-idle takes the
+  0.25 s too, so idle blends into a walk over 0.25 s instead of the walk's 0.1 s. Remote avatars
+  get this exit only when the animation reaches them before the emote's stop. The sender ends a
+  looping emote with an explicit stop over Pulse within a frame or two, which the receiver
+  applies at once, while the receiver holds a scene animation about one packet interval so it
+  lands with the interpolated body. When the stop arrives first, the remote emote fades out over
+  the transition of the clip the avatar already holds.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left

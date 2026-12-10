@@ -62,6 +62,18 @@ describe('when a Shop card shows a favorite and a discount', () => {
     expect(count).toEqual({ fontSize: '12px', fontWeight: '600', color: 'rgb(0, 0, 0)' })
   })
 
+  it('should draw a saved heart all in ruby, its outline too, and an unsaved one in black', async () => {
+    expect((await corners('with-sale-tag')).heart).toBe('rgb(255, 45, 85)')
+    expect((await corners('with-discount')).heart).toBe('rgb(0, 0, 0)')
+  })
+
+  it.each(['with-discount', 'with-sale-tag', 'no-count'])(
+    'should take a press in the corner gap beside or under the pill on the %s card, and none past it',
+    async (id) => {
+      expect((await corners(id)).reach).toEqual({ left: true, below: true, beyond: false })
+    }
+  )
+
   it('should keep a favorite nobody saved yet a 24px circle around its heart', async () => {
     const { pill } = await corners('no-count')
     expect(pill).toMatchObject({ height: 24, radius: '9999px', padding: '0px' })

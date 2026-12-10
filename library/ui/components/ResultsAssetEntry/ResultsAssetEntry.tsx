@@ -1,5 +1,5 @@
 import { textClasses } from '../../text-styles'
-import { CardImage } from '../CardImage/CardImage'
+import { ItemThumb } from '../ItemThumb/ItemThumb'
 import type { RarityTagRarity } from '../RarityTag/RarityTag'
 import styles from './ResultsAssetEntry.module.css'
 
@@ -46,9 +46,7 @@ export function ResultsAssetEntry({
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-product={product}
     >
-      <span className={styles.thumb} data-rarity={rarity}>
-        <CardImage src={image} alt="" fit="contain" className={styles.image} />
-      </span>
+      <ItemThumb image={image} rarity={rarity} />
       <span className={styles.text}>
         <span className={`${styles.name} ${textClasses.bodyMd}`} title={name}>
           {runs.map((segment, i) =>
