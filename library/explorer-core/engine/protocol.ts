@@ -324,7 +324,6 @@ export type PageToScene =
   | EngineViewportRequest
   | InteractableAreaMessage
   | GetGalleryRequest
-  | QuitRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
   | GetFeatureFlagsRequest
@@ -1079,6 +1078,8 @@ export interface RealmInfoMessage {
   kind: 'realmInfo'
   realm: string
   satelliteView: SatelliteView | null
+  /** A scene preview's realm, which has no place to link to. */
+  preview?: boolean
 }
 
 /** Title of the scene the player is standing in, for the minimap header. Resolved by parcel
@@ -2192,11 +2193,6 @@ export interface FeatureFlagsMessage {
   kind: 'featureFlags'
   requestId: number
   flags: FeatureFlag[] | null
-}
-
-/** Native only: the web page has nothing to close. */
-export interface QuitRequest {
-  kind: 'quit'
 }
 
 /** One page of the local player's camera reel (signed, so private photos are included), newest

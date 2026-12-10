@@ -836,6 +836,7 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="filled" />
             <CloseButton variant="plain" aria-label="Dismiss" />
             <CloseButton variant="thick" />
+            <CloseButton variant="thick" size="lg" />
           </div>
         )
       },
