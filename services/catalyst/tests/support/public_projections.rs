@@ -308,8 +308,8 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
         .await
         .unwrap();
     assert_eq!(fixture.get("/live-data").await["data"]["totalUsers"], 1);
-    // The established hot-scenes endpoint counts positional connector peers,
-    // independently of LiveKit world/scene occupancy and Pulse transport choice.
+    // A client that only speaks the legacy socket has no native Pulse session, so no
+    // statistics route lists it, whatever LiveKit occupancy and its heartbeats say.
     sqlx::query("INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain) VALUES ('0x0000000000000000000000000000000000000001', 'v3', 'scene', 'projection-genesis', $1, timezone('UTC', now()), ARRAY['0,0'], timezone('UTC', now()), '[]'::json)")
         .bind(json!({"v":{"scene":{"base":"0,0","parcels":["0,0"]},"display":{"title":"Genesis"}}}))
         .execute(&fixture.db.pool).await.unwrap();
@@ -323,15 +323,16 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
     })
     .await
     .expect("complete statistics publication follows authenticated observation");
-    let hot = fixture.get("/hot-scenes").await;
-    assert_eq!(hot[0]["id"], "projection-genesis");
-    assert_eq!(hot[0]["usersTotalCount"], 1);
+    assert_eq!(fixture.get("/hot-scenes").await, json!([]));
+    assert_eq!(fixture.get("/peers").await["peers"], json!([]));
     let islands = fixture.get("/islands").await;
     assert!(islands["islands"].as_array().unwrap().iter().any(|i| {
         catalyst::comms::rooms::island_room_name(i["id"].as_str().unwrap()) == island.island_id
     }));
-    let peer = fixture.get(&format!("/peers/{address}")).await;
-    assert!(peer.to_string().contains(&address));
+    let peer = reqwest::get(format!("http://127.0.0.1:{}/peers/{address}", fixture.port))
+        .await
+        .unwrap();
+    assert_eq!(peer.status(), 404, "a socket-only wallet is not a member");
     wait_for(|| fixture.state.statistics.core_status().0).await;
     assert_eq!(
         fixture.state.statistics.core_status().1,
@@ -532,8 +533,8 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     assert_eq!(fixture.get("/core-status").await["healthy"], true);
     assert_eq!(
         fixture.get("/core-status").await["userCount"],
-        1,
-        "discovery is independent of receipt expiry"
+        0,
+        "the route counts published members; this harness drives the tracker, not the member pass"
     );
     assert_eq!(
         fixture

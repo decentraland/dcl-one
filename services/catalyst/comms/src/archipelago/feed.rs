@@ -919,7 +919,18 @@ mod tests {
             &status_message(u64::try_from(now).unwrap(), 7),
         );
 
+        // `/core-status` counts the members Pulse published, not the discovery beacon.
+        let members = (0..7)
+            .map(|i| crate::protocol::bus::statistics::Member {
+                wallet: format!("0x{i:040x}"),
+                realm: Some("main".into()),
+                position: [0.; 3],
+                parcel: Some((0, 0)),
+                updated_ms: now,
+            })
+            .collect();
         let snapshot = crate::protocol::bus::statistics::Snapshot {
+            members,
             islands: islands_message(),
             discovery: status_message(u64::try_from(now).unwrap(), 7),
             ..Default::default()

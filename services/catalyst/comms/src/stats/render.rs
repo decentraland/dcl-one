@@ -1,5 +1,6 @@
 //! Public JSON retains field order and JavaScript number/parcel semantics.
-use crate::protocol::bus::statistics::{Peer, Snapshot};
+use crate::population::{Population, Realm, State, classify};
+use crate::protocol::bus::statistics::{Member, Peer, Snapshot};
 use crate::protocol::pulse::decentraland::kernel::comms::v3::{
     IslandStatusMessage, ServiceDiscoveryMessage,
 };
@@ -308,5 +309,49 @@ pub fn core(snapshot: &Snapshot, now: i64) -> Core {
             (crate::casts::i64_f64(now) - crate::casts::u64_f64(s.current_time)).abs() < 90000.
         }),
         user_count: status.map_or(0, |s| s.user_count),
+    }
+}
+
+/// The legacy routes list the Genesis realm only (World coordinates are not Genesis parcels),
+/// as heartbeat-shaped records: the lower-cased wallet as id, the member's last write as
+/// `lastPing` and its position. A member Pulse has not placed has no position to report and
+/// is left out. Sorted by wallet so every request sees the same order.
+pub fn genesis_peers(population: &Population) -> Vec<Peer> {
+    let genesis = population.genesis_realm();
+    let mut peers: Vec<Peer> = population
+        .members()
+        .filter(|member| {
+            member.parcel.is_some()
+                && member
+                    .realm
+                    .as_deref()
+                    .and_then(|realm| classify(realm, genesis))
+                    == Some(Realm::Genesis)
+        })
+        .map(peer_of)
+        .collect();
+    peers.sort_unstable_by(|a, b| a.address.cmp(&b.address));
+    peers
+}
+/// Every member, in any realm: an island's roster is joined against these records. Sorted by
+/// wallet.
+pub fn member_peers(population: &Population) -> Vec<Peer> {
+    let mut peers: Vec<Peer> = population.members().map(peer_of).collect();
+    peers.sort_unstable_by(|a, b| a.address.cmp(&b.address));
+    peers
+}
+fn peer_of(member: &Member) -> Peer {
+    Peer {
+        address: member.wallet.clone(),
+        position: member.position,
+        time: member.updated_ms,
+    }
+}
+/// `/core-status` from the population: healthy while the view is not `Unavailable`, with the
+/// number of distinct online wallets in every realm.
+pub fn population_core(population: &Population) -> Core {
+    Core {
+        healthy: population.state() != State::Unavailable,
+        user_count: u32::try_from(population.total()).unwrap_or(u32::MAX),
     }
 }
