@@ -363,6 +363,55 @@ class UiStandardsIntegrationTest(unittest.TestCase):
         return subprocess.run(['git', *args], cwd=self.root, check=True, capture_output=True,
                               encoding='utf-8').stdout
 
+    def test_shared_control_paint_tracks_both_the_jsx_binding_and_the_module(self):
+        source = self.path / 'Home.tsx'
+        css = self.path / 'Home.module.css'
+        consumer = ("import { JumpInCTA as CTA } from '@dcl/one-ui'\n"
+                    "import local from './Home.module.css'\n"
+                    "const home = <CTA appearance='hud' className={local.hangOut} />\n")
+        css.write_text('.hangOut { width: 240px; margin: auto }\n'
+                       '.other:hover { color: red }\n.hangOut:hover svg { fill: red }')
+        source.write_text(consumer)
+        self.assertEqual(ui_standards.check('HEAD'), [])
+        self.git('add', '.')
+        self.commit('layout and shared variant')
+        paint = ("\n.hangOut::before { border: 4px solid white; content: '' }\n"
+                 '@media (hover: hover) and (pointer: fine) {\n'
+                 ' .hangOut:hover:not([data-disabled], [data-loading]) { background-color: pink }\n'
+                 ' .hangOut:hover:not([data-disabled], [data-loading])::before { opacity: 1 }\n}'
+                 '\n.hangOut { &:focus-visible { outline: none } }')
+        css.write_text(css.read_text() + paint)
+        issues = ui_standards.check('HEAD')
+        self.assertEqual(len(issues), 5)
+        for prop in ('border', 'content', 'background-color', 'opacity', 'outline'):
+            self.assertTrue(any(f'sets {prop} on a shared control' in issue for issue in issues), prop)
+        self.assertEqual(ui_standards.check('HEAD', staged=True), [])
+        self.git('add', '.')
+        self.assertEqual(ui_standards.check('HEAD', staged=True), issues)
+        source.write_text(consumer.replace("from '@dcl/one-ui'", "from './local'"))
+        self.assertEqual(ui_standards.check('HEAD'), [])
+        self.git('add', '.')
+        self.commit('local decoration')
+        source.write_text(consumer)
+        self.assertEqual(ui_standards.check('HEAD'), issues)
+
+    def test_library_app_relative_control_import_and_component_owned_variants(self):
+        css = '.action:hover { background-color: pink }'
+        shared = self.root / 'library/ui/components/JumpInCTA'
+        shared.mkdir(parents=True)
+        (shared / 'JumpInCTA.tsx').write_text("import styles from './JumpInCTA.module.css'\n"
+                                              'export const JumpInCTA = () => <a className={styles.action} />')
+        (shared / 'JumpInCTA.module.css').write_text(css)
+        page = self.root / 'library/ui/apps/sites/home'
+        page.mkdir(parents=True)
+        (page / 'Home.tsx').write_text("import { JumpInCTA } from '../../../components/JumpInCTA/JumpInCTA'\n"
+                                       "import styles from './Home.module.css'\n"
+                                       'const action = <JumpInCTA className={styles.action} />')
+        (page / 'Home.module.css').write_text(css)
+        issues = ui_standards.check('HEAD')
+        self.assertEqual(len(issues), 1)
+        self.assertIn('library/ui/apps/sites/home/Home.module.css: .action:hover', issues[0])
+
     def check_in_locale(self, encoding):
         """check('HEAD') in a child interpreter whose locale encoding is `encoding`, as Windows' cp1252 is, with
         UTF-8 mode off so the host's PYTHONUTF8 cannot mask a git read that decodes with the locale."""

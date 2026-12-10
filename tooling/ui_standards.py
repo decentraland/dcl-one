@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Check mechanically detectable violations in changed web UI files.
 
-Best effort: a pass means no CSS-in-JS import or new same-name component
-stylesheet was detected in the changed files, not that they follow every rule
-in docs/ui-standards.md.
+The changed-files gate checks CSS-in-JS imports, same-name component stylesheets
+and local paint on direct CSS Module classes passed to shared buttons. See
+docs/ui-standards.md for the checked surfaces and the limits of the binding check.
 
 `--tokens PATH...` is a report instead of a check (exit 0): for every stylesheet
 and CSS Module under the given paths it counts the raw colour literals (hex,
@@ -322,6 +322,132 @@ def imported_paths(base_text, current_text):
     return frozenset(), []
 
 
+# The library-first Sites and Shop surfaces use these controls both through the public entry and
+# directly from library/ui/apps. A component's own CSS and prop-selected variants belong to it.
+CONTROL_SURFACES = ('apps/sites/', 'library/ui/apps/sites/', 'library/ui/apps/shop/')
+SHARED_CONTROLS = {'Button', 'JumpInCTA', 'ButtonDownload', 'ButtonSplit'}
+PAINT = re.compile(r'(?:background(?:-[\w-]+)?|border(?:-(?:color|style|width|radius))?|'
+                   r'box-shadow|outline(?:-[\w-]+)?|color|opacity|filter|fill|stroke)')
+# Matches a class on the control itself with optional state selectors and a pseudo-element.
+# Combinators, including a space before a descendant's :hover, are deliberately outside this check.
+CONTROL_SELECTOR = re.compile(r'\.(?P<name>[\w-]+)(?::[\w-]+(?:\([^()]*\))?|\[[^\]]+\])*'
+                              r'(?P<pseudo>::before|::after)?')
+CSS_TOKENS = re.compile(r"""/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^{};'"/]+|.""", re.S)
+
+
+def shared_control_classes(path, source):
+    """Literal className={module.class} on JSX controls whose named import resolves to the library."""
+    if '.module.css' not in source or 'className' not in source:
+        return set()
+    items = tokens(source)
+    modules = {}
+    controls = set()
+    for index, token in enumerate(items[:-1]):
+        if token != ('word', 'import'):
+            continue
+        clause = import_clause(items, index + 1)
+        if not clause:
+            continue
+        names_, spec = clause
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(path), spec))
+        if spec.startswith('.') and spec.endswith('.module.css') and names_[1:] == ['from']:
+            modules[names_[0]] = target
+        if items[index + 1] != ('punct', '{'):
+            continue
+        for position, original in enumerate(names_):
+            if original in SHARED_CONTROLS and (spec == '@dcl/one-ui' or
+                    target.removesuffix('.tsx') == f'library/ui/components/{original}/{original}'):
+                alias = names_[position + 1:position + 3]
+                controls.add(alias[1] if len(alias) == 2 and alias[0] == 'as' else original)
+    if not controls or not modules:
+        return set()
+    controls = {('word', name) for name in controls}
+    bindings = set()
+    for index, token in enumerate(items[:-1]):
+        if token != ('punct', '<') or items[index + 1] not in controls:
+            continue
+        depth = 0
+        for cursor in range(index + 2, len(items)):
+            kind, value = items[cursor]
+            if kind == 'punct' and value == '>' and depth == 0:
+                break
+            if not depth and (kind, value) == ('word', 'className'):
+                expr = items[cursor + 1:cursor + 7]
+                if (len(expr) == 6 and expr[:2] == [('punct', '='), ('punct', '{')] and
+                        expr[2][0] == 'word' and expr[2][1] in modules and expr[3] == ('punct', '.') and
+                        expr[4][0] == 'word' and expr[5] == ('punct', '}')):
+                    bindings.add((modules[expr[2][1]], expr[4][1]))
+            if kind == 'punct':
+                depth += (value == '{') - (value == '}')
+    return bindings
+
+
+def control_paint(css, name):
+    """Direct selectors and nested & states. Only declarations applying to the control itself count."""
+    # Keep strings intact so braces, commas or semicolons in generated content don't start a rule.
+    stack = [('',)]
+    found = set()
+    parts = []
+    for token in CSS_TOKENS.findall(css):
+        if token.startswith('/*'):
+            continue
+        if token not in ('{', '}', ';'):
+            parts.append(token)
+            continue
+        text = ''.join(parts).strip()
+        parts.clear()
+        if token == '{':
+            parents = stack[-1]
+            if text.startswith('@'):
+                stack.append(parents)
+                continue
+            selectors = [s.strip() for s in re.split(r',(?![^()]*\))', text)]
+            stack.append(tuple((s.replace('&', parent) if '&' in s else f'{parent} {s}').strip()
+                               for s in selectors for parent in parents))
+            continue
+        prop, colon, value = text.partition(':')
+        if colon:
+            for selector in stack[-1]:
+                match = CONTROL_SELECTOR.fullmatch(selector)
+                if match and match['name'] == name and (PAINT.fullmatch(prop.strip()) or
+                                                        (match['pseudo'] and prop.strip() == 'content')):
+                    found.add((selector, prop.strip(), value.strip()))
+        if token == '}' and len(stack) > 1:
+            stack.pop()
+    return found
+
+
+def control_override_issues(changed, untracked, current, previous, staged):
+    """Compare both ends of a binding so changing only the JSX or only the CSS runs the guard."""
+    scripts = {p for p in changed if p.startswith(CONTROL_SURFACES) and p.endswith(COMPONENT_EXTENSIONS)}
+    modules = {posixpath.basename(p) for p in changed if p.endswith('.module.css')}
+    if modules:
+        patterns = [arg for name in sorted(modules) for arg in ('-e', name)]
+        try:
+            files = git('grep', *(('--cached',) if staged else ()), '-lzF', *patterns, '--', *CONTROL_SURFACES)
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 1:
+                raise
+            files = ''
+        scripts.update(p for p in files.split('\0') if p.endswith(COMPONENT_EXTENSIONS))
+    issues = []
+    for script in sorted(scripts):
+        bindings = shared_control_classes(script, current(script))
+        if not bindings:
+            continue
+        old = shared_control_classes(script, previous(script)) if script not in untracked else set()
+        for module, name in sorted(bindings):
+            try:
+                css = current(module)
+            except (OSError, subprocess.CalledProcessError):
+                continue
+            before = control_paint(previous(module), name) if (module, name) in old else set()
+            for selector, prop, _ in sorted(control_paint(css, name) - before):
+                issues.append(f'{module}: {selector} sets {prop} on a shared control in {script}; '
+                              'use its appearance or state variant')
+    return issues
+
+
 def check(base='HEAD', staged=False):
     """List violations in changes from base to the working tree, or to the index when staged."""
     base = resolve_base(base)
@@ -357,6 +483,7 @@ def check(base='HEAD', staged=False):
     changed = names(diff, '--name-only', '--diff-filter=ACMR', '--end-of-options', base, '--') | untracked
     added = new_files(diff, base) | untracked
     exempt, issues = imported_paths(existing(at_base, IMPORTED), existing(current, IMPORTED))
+    issues.extend(control_override_issues(changed, untracked, current, previous, staged))
     imported = exempt & added
     for name in sorted(added - imported):
         if is_ui_source(name) and is_component_stylesheet(name, tracked):
@@ -772,7 +899,7 @@ def main():
     if issues:
         print('\n'.join(issues), file=sys.stderr)
         return 1
-    print('UI standards: checked changed files for CSS-in-JS imports and new component stylesheets')
+    print('UI standards: checked changed files for CSS-in-JS imports, new component stylesheets and shared control paint')
     return 0
 
 
