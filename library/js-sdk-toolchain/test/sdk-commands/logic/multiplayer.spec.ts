@@ -58,7 +58,10 @@ const SPAWN_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        properties: { type: { type: 'string', serializationType: 'utf8-string' } },
+        properties: {
+          type: { type: 'string', serializationType: 'utf8-string' },
+          jsonPayload: { type: 'string', serializationType: 'utf8-string' }
+        },
         serializationType: 'map'
       },
       serializationType: 'array'
@@ -66,6 +69,17 @@ const SPAWN_SCHEMA = {
   },
   serializationType: 'map'
 }
+
+const SYNCED = {
+  name: 'core-schema::Sync-Components',
+  jsonSchema: SYNC_COMPONENTS_SCHEMA,
+  data: { '512': { json: { componentIds: [1043] } } }
+}
+const spawns = (src: string) => ({
+  name: 'asset-packs::Actions-v1',
+  jsonSchema: SPAWN_SCHEMA,
+  data: { '513': { json: { value: [{ type: 'spawn_entity', jsonPayload: JSON.stringify({ src }) }] } } }
+})
 
 describe('when a scene is built', () => {
   let directory: string
@@ -308,27 +322,21 @@ describe('when a scene is built', () => {
     })
 
     describe.each([
-      [
-        'a synced entity',
-        {
-          name: 'core-schema::Sync-Components',
-          jsonSchema: SYNC_COMPONENTS_SCHEMA,
-          data: { '512': { json: { componentIds: [1043] } } }
-        }
-      ],
+      ['a synced entity', SYNCED],
       ['the Admin Toolkit', { name: 'asset-packs::AdminTools', jsonSchema: MAP, data: { '512': { json: {} } } }],
       [
         'a later version of the Admin Toolkit',
         { name: 'asset-packs::AdminTools-v1', jsonSchema: MAP, data: { '512': { json: {} } } }
       ],
       [
-        'an action that spawns another composite, which the build does not read',
+        'an action that spawns a composite it does not name',
         {
           name: 'asset-packs::Actions-v1',
           jsonSchema: SPAWN_SCHEMA,
-          data: { '513': { json: { value: [{ type: 'spawn_entity' }] } } }
+          data: { '513': { json: { value: [{ type: 'spawn_entity', jsonPayload: '{}' }] } } }
         }
-      ]
+      ],
+      ['an action that spawns a composite the scene does not have', spawns('assets/missing/composite.json')]
     ])('with %s', (_, component) => {
       beforeEach(async () => {
         givenScene(PLAIN, false, [ACTIONS, component])
@@ -342,9 +350,38 @@ describe('when a scene is built', () => {
 
       it('should point at the composite', () => {
         expect(logged()).toContain(
-          'Multiplayer server: needed (synced entities, Admin Toolkit or a spawn action in main.composite → @dcl/sdk/network)'
+          'Multiplayer server: needed (synced entities or Admin Toolkit in main.composite or a composite it spawns → @dcl/sdk/network)'
         )
       })
+    })
+  })
+
+  describe('and an action of an editor scene spawns a composite', () => {
+    const givenSpawned = (file: string, components: object[]) => {
+      fs.mkdirSync(path.dirname(path.join(directory, file)), { recursive: true })
+      fs.writeFileSync(path.join(directory, file), JSON.stringify({ version: 1, components }))
+    }
+
+    it('should turn the flag on when the composite holds a synced entity', async () => {
+      givenScene(PLAIN, false, [ACTIONS, spawns('assets/enemy/enemy.composite')])
+      givenSpawned('assets/enemy/enemy.composite', [SYNCED])
+      await bundleProject(components, options, sceneJson)
+      expect(sceneFileFlag()).toBe(true)
+    })
+
+    it('should take the flag out when the composite holds none', async () => {
+      givenScene(PLAIN, true, [ACTIONS, spawns('assets/enemy/enemy.composite')])
+      givenSpawned('assets/enemy/enemy.composite', [ACTIONS])
+      await bundleProject(components, options, sceneJson)
+      expect(sceneFileFlag()).toBeUndefined()
+    })
+
+    it('should take the flag out when the composite spawns another, beside it, that holds none either', async () => {
+      givenScene(PLAIN, true, [ACTIONS, spawns('assets/enemy/enemy.composite')])
+      givenSpawned('assets/enemy/enemy.composite', [spawns('{assetPath}/bullet.composite')])
+      givenSpawned('assets/enemy/bullet.composite', [ACTIONS])
+      await bundleProject(components, options, sceneJson)
+      expect(sceneFileFlag()).toBeUndefined()
     })
   })
 

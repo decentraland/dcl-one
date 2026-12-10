@@ -111,8 +111,9 @@ from what the bundle holds after tree shaking, so a value set by hand does not l
 | `@dcl/sdk/network` (`syncEntity`, `isServer`, …) or `@dcl/sdk/server` (`Storage`, `EnvVar`) | turned on |
 | neither | removed |
 
-An editor scene pulls in `@dcl/sdk/network` only when its `main.composite` has synced entities,
-the Admin Toolkit or an action that spawns another composite. The build prints the decision and
+An editor scene pulls in `@dcl/sdk/network` only when its `main.composite`, or a composite that
+one of its actions spawns, has synced entities or the Admin Toolkit. A spawned composite that the
+build cannot read counts as having them. The build prints the decision and
 what caused it (`Multiplayer server: needed (src/index.ts → @dcl/sdk/network)`). The flag follows
 the bundle on disk, so it is also updated when the type checker then fails. A build that writes no
 bundle and a single-file build leave `scene.json` alone; a build with `--ignoreComposite` can turn

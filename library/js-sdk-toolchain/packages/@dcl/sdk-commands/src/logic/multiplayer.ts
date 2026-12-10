@@ -57,7 +57,8 @@ export function detectMultiplayerUsage(metafile: Metafile, folders: BundleFolder
     return folder === 'network' || folder === 'server' ? `@dcl/sdk/${folder}` : undefined
   }
   const nameOf = (input: string): string => {
-    if (input === SCRIPT_UTILS_MODULE) return 'synced entities, Admin Toolkit or a spawn action in main.composite'
+    if (input === SCRIPT_UTILS_MODULE)
+      return 'synced entities or Admin Toolkit in main.composite or a composite it spawns'
     const resolved = fileOf(input)
     const file = isInside(sdk, resolved) ? path.join('node_modules/@dcl/sdk', path.relative(sdk, resolved)) : input
     const normalized = file.replace(/\\/g, '/')

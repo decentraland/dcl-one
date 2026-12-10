@@ -170,41 +170,97 @@ export async function isEditorScene(components: Pick<CliComponents, 'fs'>, worki
   return mainComposite.some(({ name }) => name.startsWith('asset-packs::') && name !== 'asset-packs::Script')
 }
 
+const MAIN_COMPOSITE = 'assets/scene/main.composite'
+const ASSET_PATH_TOKEN = '{assetPath}'
+
+type CompositeComponent = { name: string; data?: unknown }
+
 /**
- * Says whether an editor scene's asset-packs needs `@dcl/sdk/network`: only for the synced entities
- * and the Admin Toolkit of its `main.composite`. Without them the scene boots asset-packs with no
- * network code, so its bundle holds none and the scene gets no multiplayer server.
+ * Says whether an editor scene's asset-packs needs `@dcl/sdk/network`: only for synced entities and
+ * the Admin Toolkit, in `main.composite` or in a composite that one of its actions spawns. Without
+ * them the scene boots asset-packs with no network code, so its bundle holds none and the scene
+ * gets no multiplayer server.
  */
 export async function editorSceneNeedsNetwork(
   components: Pick<CliComponents, 'fs'>,
   workingDirectory: string
 ): Promise<boolean> {
-  const mainComposite = await mainCompositeComponents(components, workingDirectory)
-  return mainComposite.some(({ name, data }) => {
-    // the editor leaves a component in the composite after its last entity is removed
-    if (!Object.keys(Object(data)).length) return false
-    // asset-packs names the later versions of a component with a suffix
-    if (name === 'core-schema::Sync-Components' || name.startsWith('asset-packs::AdminTools')) return true
-    // a composite that an action spawns may hold synced entities, and the build does not read it
-    return name.startsWith('asset-packs::Actions') && JSON.stringify(data).includes('"type":"spawn_entity"')
-  })
+  const pending = [MAIN_COMPOSITE]
+  const read = new Set<string>()
+  while (pending.length) {
+    const src = pending.pop()!
+    if (read.has(src)) continue
+    read.add(src)
+    const composite = await compositeComponents(components, workingDirectory, src)
+    if (!composite) {
+      if (src === MAIN_COMPOSITE) return false
+      // a spawned composite that the build cannot read may hold synced entities
+      return true
+    }
+    for (const { name, data } of composite) {
+      // the editor leaves a component in the composite after its last entity is removed
+      if (!Object.keys(Object(data)).length) continue
+      // asset-packs names the later versions of a component with a suffix
+      if (name === 'core-schema::Sync-Components' || name.startsWith('asset-packs::AdminTools')) return true
+      if (name.startsWith('asset-packs::Actions')) {
+        const spawned = spawnedComposites(data, src)
+        if (!spawned) return true
+        pending.push(...spawned)
+      }
+    }
+  }
+  return false
+}
+
+/** The composites that the actions of a component spawn; undefined when one of them cannot be told. */
+function spawnedComposites(data: unknown, src: string): string[] | undefined {
+  const spawned: string[] = []
+  for (const entity of Object.values(Object(data))) {
+    const actions = Object(Object(entity).json).value
+    if (!Array.isArray(actions)) {
+      if (JSON.stringify(entity).includes('spawn_entity')) return undefined
+      continue
+    }
+    for (const action of actions) {
+      if (Object(action).type !== 'spawn_entity') continue
+      try {
+        const payload = JSON.parse(action.jsonPayload)
+        if (typeof payload.src !== 'string') return undefined
+        // asset-packs replaces the token with the folder of the composite that holds the action
+        const file = path.posix.normalize(payload.src.split(ASSET_PATH_TOKEN).join(path.posix.dirname(src)))
+        if (file.startsWith('..') || path.posix.isAbsolute(file)) return undefined
+        spawned.push(file)
+      } catch {
+        return undefined
+      }
+    }
+  }
+  return spawned
 }
 
 async function mainCompositeComponents(
   components: Pick<CliComponents, 'fs'>,
   workingDirectory: string
-): Promise<{ name: string; data?: unknown }[]> {
-  const mainCompositePath = path.resolve(workingDirectory, 'assets', 'scene', 'main.composite')
-  if (!(await components.fs.fileExists(mainCompositePath))) return []
+): Promise<CompositeComponent[]> {
+  // Malformed composite — treat as non-editor scene to avoid bundling unnecessary code
+  return (await compositeComponents(components, workingDirectory, MAIN_COMPOSITE)) ?? []
+}
+
+async function compositeComponents(
+  components: Pick<CliComponents, 'fs'>,
+  workingDirectory: string,
+  src: string
+): Promise<CompositeComponent[] | undefined> {
+  const file = path.resolve(workingDirectory, src)
+  if (!(await components.fs.fileExists(file))) return undefined
 
   try {
-    const fileBuffer = await components.fs.readFile(mainCompositePath)
+    const fileBuffer = await components.fs.readFile(file)
     const json = JSON.parse(new TextDecoder().decode(fileBuffer))
     return (json.components as { name?: unknown }[]).filter(
-      (component): component is { name: string } => typeof component.name === 'string'
+      (component): component is CompositeComponent => typeof component.name === 'string'
     )
   } catch {
-    // Malformed composite — treat as non-editor scene to avoid bundling unnecessary code
-    return []
+    return undefined
   }
 }
