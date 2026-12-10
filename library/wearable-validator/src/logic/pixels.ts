@@ -2,17 +2,26 @@
 import { decodePngSafe } from "./images.js";
 
 /**
- * Share of pixels that are not backdrop. The render server frames the item in the middle of a smooth vertical
- * gradient, so each row's first pixel is that row's backdrop; a pixel whose red, green or blue sits farther than
- * `tolerance` from it is something drawn. Channels are compared one by one: a dark red glove (86, 12, 16) is about as
- * bright as the grey backdrop (50, 50, 50), so a brightness-only test read it as backdrop.
- * Measured on the job's real captures: an item alone reads 10–38 %, the worn avatar's front view 9–13 %.
+ * Share of pixels that are drawn. On a picture with transparency (the renderer draws on a transparent background) a
+ * pixel is drawn when its alpha is above `tolerance`. On an opaque one the item sits on a smooth vertical gradient, so each
+ * row's first pixel is that row's backdrop and a pixel whose red, green or blue sits farther than `tolerance` from it is
+ * drawn. Channels are compared one by one: a dark red glove (86, 12, 16) is about as bright as a grey backdrop
+ * (50, 50, 50), so a brightness-only test read it as backdrop.
  */
 export function subjectRatio(bytes: Uint8Array, tolerance: number): number | undefined {
   const png = decodePngSafe(bytes);
   if (!png || png.depth !== 8 || png.channels < 3) return undefined;
   const { width, height, channels, data } = png;
   let subject = 0;
+  if (channels === 4) {
+    let transparent = false;
+    for (let o = 3; o < data.length; o += 4) {
+      if (data[o] > tolerance) subject++;
+      if (data[o] < 255) transparent = true;
+    }
+    if (transparent) return subject / (width * height);
+    subject = 0;
+  }
   for (let y = 0; y < height; y++) {
     const row = y * width * channels;
     const [r, g, b] = [data[row], data[row + 1], data[row + 2]];

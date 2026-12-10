@@ -249,9 +249,8 @@ export function createReviewJob(components: ReviewJobComponents) {
   }
 
   /**
-   * Renders and reviews one item; the render server is started for it and stopped after, whatever happens. A model
-   * check left unanswered is asked again while the server is still up, reusing the views it already drew, so one
-   * failed call does not leave the item without a verdict.
+   * Renders and reviews one item. A model check left unanswered is asked again, reusing the views already drawn, so
+   * one failed call does not leave the item without a verdict; a render that may pass on another run is drawn again.
    */
   async function renderAndReview(item: ReviewItem, input: Input): Promise<Result> {
     const drawer = await renderer.forItem(item.itemId);

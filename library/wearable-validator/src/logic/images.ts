@@ -1,5 +1,5 @@
 /** Image dimensions and bounded pixel decoding shared by checks and adapters. */
-import { decode as decodePng } from "fast-png";
+import { decode as decodePng, encode as encodePng } from "fast-png";
 import { manifest } from "../manifest/index.js";
 import { boundedPng } from "./png.js";
 
@@ -156,3 +156,19 @@ function isColourKey(key: Uint16Array | undefined, channels: number, r: number, 
 
 /** GPUs handle power-of-two texture sizes (512, 1024) best; anything else is worth a warning. */
 export const isPowerOfTwo = (n: number): boolean => n > 0 && (n & (n - 1)) === 0;
+
+/**
+ * An 8-bit RGBA PNG laid over a solid colour (hex, no #); any other PNG is returned as it is. The model reviews the
+ * renderer's transparent pictures on the backdrop its prompts were written for.
+ */
+export function onBackdrop(bytes: Uint8Array, colour: string): Uint8Array {
+  const png = decodePngSafe(bytes);
+  if (!png || png.depth !== 8 || png.channels !== 4) return bytes;
+  const backdrop = [0, 2, 4].map((i) => parseInt(colour.slice(i, i + 2), 16));
+  const out = new Uint8Array(png.width * png.height * 3);
+  for (let p = 0, o = 0; p < png.data.length; p += 4, o += 3) {
+    const alpha = png.data[p + 3] / 255;
+    for (let c = 0; c < 3; c++) out[o + c] = Math.round(png.data[p + c] * alpha + backdrop[c] * (1 - alpha));
+  }
+  return encodePng({ width: png.width, height: png.height, data: out, channels: 3 });
+}

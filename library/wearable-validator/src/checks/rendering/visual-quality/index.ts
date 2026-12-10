@@ -2,7 +2,7 @@
  * V-02/V-03/V-04/V-06 Visual quality — clipping, skinning, textures and scale judged in one look at the same
  * twelve captures thumbnail-honesty uses plus the motion pass (stress poses, green skin). One prompt, one model call, findings tagged with the rule they map to.
  */
-import { captureLabel, recipeRequests, rendererBuild, resolveCaptures, stressRequests } from "../../../logic/captures.js";
+import { recipeRequests, rendererBuild, resolveCaptures, reviewImage, stressRequests } from "../../../logic/captures.js";
 import { askReviewer, boundedText, coversEveryImage, errored, isExecution, knownIds, object, skipped, unreadable } from "../../../logic/review.js";
 import { manifest } from "../../../manifest/index.js";
 import { finding, type CheckDefinition, type CheckMeta, type Prompt, type ReviewImage } from "../../../types.js";
@@ -113,7 +113,7 @@ export const visualQuality: CheckDefinition = {
     const empty = emptyCaptures(ctx, captures.filter((capture) => capture.request.azimuthDegrees === 0 && capture.request.view === "wearable"));
     if (empty.length) return skipped(`The item renders as nothing visible (${empty.map(({ capture }) => capture.request.id).join(", ")}); see render-valid.`);
 
-    const images: ReviewImage[] = captures.map((capture) => ({ id: capture.request.id, label: captureLabel(capture.request), bytes: capture.bytes, mimeType: "image/png" as const }));
+    const images: ReviewImage[] = captures.map((capture) => reviewImage(ctx, capture));
     const outcome = await askReviewer(ctx, meta.name, visualQualityPrompt, images);
     if (isExecution(outcome)) return outcome;
     const answer = parseVisualQualityAnswer(outcome.answer, images.map((image) => image.id), { maxFindings: ctx.manifest.visualQuality.maxFindings, maxTextLength: ctx.manifest.ai.maxTextLength });

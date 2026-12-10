@@ -92,6 +92,7 @@ export async function validate(input: Input, options: Options = {}): Promise<Res
         status: "errored",
         coverage: "missing",
         skipReason: err instanceof Error ? err.message : String(err),
+        ...((err as { retryable?: unknown } | null)?.retryable === true ? { retryable: true } : {}),
         durationMs: Date.now() - started
       });
       options.onProgress?.({ type: "check-finished", result: checkResults.at(-1)!, findings: [] });

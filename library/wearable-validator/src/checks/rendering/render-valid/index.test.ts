@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { validate } from "../../../validate.js";
-import { digest } from "../../../logic/captures.js";
+import { digest, RenderError } from "../../../logic/captures.js";
+import { onBackdrop } from "../../../logic/images.js";
 import { subjectRatio } from "../../../logic/pixels.js";
 import { manifest } from "../../../manifest/index.js";
 import type { Renderer, Reviewer, ReviewRequest, ReviewResult } from "../../../types.js";
@@ -188,5 +189,35 @@ describe("render-valid (V-01)", () => {
     assert.deepEqual(mock.rendered.map((batch) => batch.length), [28]);
     assert.equal(result.captures.length, 28);
     assert.deepEqual(result.checks.map((row) => `${row.check}:${row.status}`), ["render-valid:passed", "thumbnail-honesty:skipped", "visual-quality:skipped"]);
+  });
+  it("measures a transparent picture by its alpha, a dark item included", () => {
+    const tolerance = manifest.renderValid.backgroundTolerance;
+    const data = new Uint8Array(SIZE * SIZE * 4);
+    const side = SIZE / 4;
+    for (let y = side; y < 2 * side; y++) for (let x = side; x < 2 * side; x++) data.set([5, 5, 5, 255], (y * SIZE + x) * 4);
+    data[(SIZE * SIZE - 1) * 4 + 3] = tolerance;
+    const transparent = encodePng({ width: SIZE, height: SIZE, data, channels: 4 });
+    assert.equal(subjectRatio(transparent, tolerance), 1 / 16);
+    const opaque = encodePng({ width: SIZE, height: SIZE, data: new Uint8Array(SIZE * SIZE * 4).fill(255), channels: 4 });
+    assert.equal(subjectRatio(opaque, tolerance), 0, "an opaque RGBA picture is read against its backdrop");
+    const shown = onBackdrop(transparent, manifest.rendering.background);
+    assert.equal(subjectRatio(shown, tolerance), 1 / 16, "the model's copy keeps the item on the backdrop");
+  });
+
+  it("fails an item the renderer cannot load or that draws nothing, and leaves a renderer failure worth another run to it", async () => {
+    const refusing = (retryable: boolean): Renderer => ({
+      buildId: "test-renderer",
+      capture: async () => {
+        throw new RenderError("The renderer could not draw the item: the item draws nothing on its own", retryable);
+      },
+      stop: async () => {}
+    });
+    const fault = await validate(await syntheticZip(), { checks: ["render-valid"], services: { renderer: refusing(false) } });
+    assert.equal(fault.checks[0].status, "failed");
+    assert.match(fault.findings[0].message, /^"model\.glb" could not be drawn: the item draws nothing on its own\./);
+    const flaky = await validate(await syntheticZip(), { checks: ["render-valid"], services: { renderer: refusing(true) } });
+    assert.deepEqual([flaky.checks[0].status, flaky.checks[0].retryable], ["errored", true]);
+    const others = await validate(await syntheticZip(), { checks: ["thumbnail-honesty"], services: { renderer: refusing(false) } });
+    assert.equal(others.checks[0].status, "skipped", "a check that cannot see the item leaves it to a person");
   });
 });

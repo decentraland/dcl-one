@@ -147,9 +147,11 @@ export interface Manifest {
       poses: Record<string, { clip: string; fraction: number }[]>;
       categoryPoses: Record<string, string>;
     };
-    background: string; skin: string;
+    /** The backdrop the model is shown the renderer's transparent pictures on (hex, no #). */
+    background: string;
+    skin: string;
     wearablePose: string; wearablePoseFraction: number;
-    /** One render server job's deadline. */
+    /** One renderer job's deadline. */
     loadTimeoutMs: number;
     maxCaptureBytes: number;
   };

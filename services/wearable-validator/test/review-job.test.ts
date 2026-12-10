@@ -248,7 +248,7 @@ describe("the review job", () => {
     assert.equal(reviewer.calls["visual-quality"], 2, "asked once more");
     assert.equal(reviewer.calls["thumbnail-honesty"], 1, "an answered check is not asked again");
     assert.deepEqual(sleeps, [10_000]);
-    assert.equal(calls.started, 1, "one render server for the item");
+    assert.equal(calls.started, 1, "one render for the item");
     assert.equal(calls.frames, once.calls.frames, "no view drawn twice");
     // every drawing has bytes of its own: the same digests are the same views, not new ones
     assert.deepEqual(reviewer.seen["visual-quality"][1], reviewer.seen["visual-quality"][0], "asked about the views drawn the first time");

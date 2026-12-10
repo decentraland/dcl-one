@@ -5,7 +5,7 @@
  */
 import { imageSize } from "image-size";
 import { decode as decodeJpeg } from "jpeg-js";
-import { captureLabel, recipeRequests, rendererBuild, resolveCaptures } from "../../../logic/captures.js";
+import { recipeRequests, rendererBuild, resolveCaptures, reviewImage } from "../../../logic/captures.js";
 import { askReviewer, errored, isExecution, skipped, unreadable } from "../../../logic/review.js";
 import { emptyCaptures } from "../render-valid/index.js";
 import { decodePngSafe, isJpegBytes, isPngBytes } from "../../../logic/images.js";
@@ -177,7 +177,7 @@ export const thumbnailHonesty: CheckDefinition = {
     const empty = emptyCaptures(ctx, captures.filter((capture) => capture.request.azimuthDegrees === 0 && capture.request.view === (ctx.itemType === "wearable" ? "wearable" : "avatar")));
     if (empty.length) return skipped(`The item renders as nothing visible (${empty.map(({ capture }) => capture.request.id).join(", ")}); see render-valid.`);
     const images: ReviewImage[] = [
-      ...captures.map((capture) => ({ id: capture.request.id, label: captureLabel(capture.request), bytes: capture.bytes, mimeType: "image/png" as const })),
+      ...captures.map((capture) => reviewImage(ctx, capture)),
       thumbnail
     ];
     const outcome = await askReviewer(ctx, meta.name, thumbnailPrompt, images);
