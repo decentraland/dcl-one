@@ -72,7 +72,7 @@ diff --git a/crates/bevy_winit/src/state.rs b/crates/bevy_winit/src/state.rs
 +    }
 +
 +    #[cfg(target_arch = "wasm32")]
-+    fn early_key_ready(&self, event_loop: &ActiveEventLoop, mode: UpdateMode) -> bool {
++    fn early_key_ready(&mut self, event_loop: &ActiveEventLoop, mode: UpdateMode) -> bool {
 +        if self.lifecycle != AppLifecycle::Running || self.startup_forced_updates != 0
 +            || self.app.plugins_state() != PluginsState::Cleaned || event_loop.exiting()
 +            || self.update_mode != mode || !winit::platform::web::worker_attached()
