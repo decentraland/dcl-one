@@ -26,6 +26,19 @@ to `~/.local/share/cef` at runtime; on Linux the loader needs `LD_LIBRARY_PATH` 
 `source/readme.md`), and on Windows the desktop workflow's staging shows what CEF needs; there
 `CEF_PATH` takes a Windows path, and `just` runs from Git Bash (see [Platforms](platforms.md#native)).
 
+A `--realm` (or a `--deep-link`'s realm) that is not Decentraland's or the deployment's own asks
+first: the client holds the world on the home realm and the HUD shows its launch gate, where
+Continue travels to the realm and Exit quits. Trusted without asking: a world name; loopback on any
+scheme; over https only, the three named `decentraland.org` hosts, any host under
+`decentraland.zone` and a host under a custom `--base-domain`; and the realm provider, worlds server
+and catalyst the client resolved (`common::trusted_realm`); the HUD also looks the realm up in the
+catalyst server list before it asks. `--preview` and `--editor` never ask, and neither does a run
+with nobody to answer (`--autopilot`, `--testing`, `--system-scene`). A `--content-server` does not
+change the question: its override reaches the realm when Continue takes the player there. The web page
+applies the same rule to `?realm=` before the engine loads, with no exemption a link could set. It
+reads the server list only from a catalyst the gate does not ask about itself: with an untrusted
+`baseDomain`, `gateway` or `catalyst` in the link nothing is fetched before the player answers.
+
 For an isolated native session, set `DCL_PROFILE_DIR` to an absolute directory before launching.
 Config, logs and content cache use that directory instead of the OS profile. Temporary
 embedded-browser data continues to use the process's temporary directory. Relative or empty
@@ -637,7 +650,9 @@ State, in every build:
   owner's, or absent) lands in `lastError`. The E2E capture scenario restores with it.
 - `/open_deep_link <url>` (standalone): applies a `decentraland://` place link (realm, position)
   as `--deep-link` does at launch, and answers once the realm or the teleport is set. Sign-in links
-  are not handled.
+  are not handled. A realm the launch would have asked about is refused, with the reason: a
+  running client has nothing to ask a link with. That covers every catalyst but the client's own,
+  since the command does not read the server list.
 
 - `/tree_wind [true|false]`: whether the landscape's trees, bushes, grass, flowers and reeds sway
   in the wind. Still, they stand in their rest pose, so two frames of them agree whenever they
@@ -653,23 +668,29 @@ State, in every build:
   layer and a value it shows or hides that layer, in preview mode only. The debug panel's
   "Landscape" section binds it.
 - `/scene_logs [count] [--since seq] [--severity trace|debug|info|warn|error] [--client]
-  [--panel]`: the active scene's log lines (the debug panel's parcel with `--panel`), oldest
-  first, from the scene's own ring of its last 1000 lines. Every line, of any scene and of the
-  client, takes its `seq` from one counter. The first line is a header `latestSeq=N dropped=N
-  source=scene` (`scene+client` with `--client`, ` omitted=N` when `count` left older lines out):
+  [--panel | --all-scenes]`: the active scene's log lines (the debug panel's parcel with `--panel`,
+  or every loaded scene labelled as `[scene:<label>]` with `--all-scenes`, which conflicts with
+  `--panel`), oldest first, from each scene's ring of its last 1000 lines. Every line, of any scene
+  and of the client, takes its `seq` from one counter. The first line is a header `latestSeq=N
+  dropped=N source=scene` (`scene+client` with `--client`, ` omitted=N` when `count` or the
+  `--all-scenes` exact 512 KiB rendered byte budget left older lines out):
   `latestSeq` is the newest seq given out, to pass as the next read's `--since` (only lines after
   it), and `dropped` counts the lines after the cursor that were evicted before this read (exact
   without `--since`; with it, the most it can be). A `/reload` starts the scene's ring again: the
   new scene's lines take later seqs, so the cursor still selects only them, but the lines the old
   scene wrote after the cursor are gone and `dropped` does not count them. `count` keeps the
   newest lines (20, or all with `--since`). `--client` adds the engine's own warnings and errors
-  from a ring of the last 1000 (never its info lines; a line is cut at 4096 bytes and a credential
-  in it is replaced). On the web a client line logged while the ring is being read or written is
+  from a ring of the last 1000 (and with `--all-scenes`, its info lines from a separate ring of
+  the last 1000). Every returned line (scene or client) is cut at 4096 bytes, scrubbed of
+  credentials on read, and has control/line-separator/bidi characters escaped; scene labels are
+  truncated to 64 bytes with brackets and control characters escaped. On the web a client line
+  logged while its ring is being read or written is
   not kept, and a read whose cursor it follows counts it in `dropped`. Every line reads
-  `<seq> [<time>] [scene] <severity> <text>` or `<seq> [<time>] [client:<target>] <severity>
-  <text>`, whatever the flags. A scene line's time is the scene's own clock, in seconds since it
-  started; a client line's is the engine's, in seconds since launch: the two clocks differ, and
-  the seq gives the order across them. A text's further lines are indented four spaces.
+  `<seq> [<time>] [scene] <severity> <text>`, `<seq> [<time>] [scene:<label>] <severity> <text>`
+  or `<seq> [<time>] [client:<target>] <severity> <text>`. A scene line's time is the scene's own
+  clock, in seconds since it started; a client line's is the engine's, in seconds since launch: the
+  two clocks differ, and the seq gives the order across them. A text's further lines are indented
+  four spaces.
   `--severity` is the least severity shown. A scene's lines are `info` (its `console.log`) or
   `error` (what it writes with `console.error` or throws, and what the engine reports about it),
   so `--severity error` reads every failure of the scene; the client's lines are `warn` or
@@ -885,7 +906,8 @@ of the contract.
 
 - **Out-of-bounds culling can't be tested against localhost.** A loopback realm forces
   show-out-of-bounds on regardless of `--preview`. Point the client at the same preview server
-  by LAN address, `--realm http://$(ipconfig getifaddr en0):<port>`. Colliders follow the same
+  by LAN address, `--realm http://$(ipconfig getifaddr en0):<port>`, and continue past the launch
+  gate, which asks about a LAN address. Colliders follow the same
   switch: a run that shows out-of-bounds geometry keeps its colliders on, and any other run turns
   off a collider that leaves the bounds and counts it in the debug panel's Scene Content section,
   and cuts collider queries to the space each scene is drawn in.

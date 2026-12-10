@@ -57,7 +57,7 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
 
 #[cfg(test)]
 mod tests {
-    use common::rpc::RpcCall;
+    use common::rpc::{PeerMessage, RpcCall};
     use dcl_types::{
         CommsMessageType, RpcCalls, SceneElapsedTime, SceneLogMessage, SceneResourceCounters,
         MAX_BINARY_MESSAGE_BYTES, MAX_RPC_CALLS_PER_TICK,
@@ -110,7 +110,10 @@ mod tests {
 
         let sender = "0x1111111111111111111111111111111111111111";
         bus.expect("the tick subscribed to the bus")
-            .send((sender.to_owned(), vec![4]))
+            .send(PeerMessage {
+                sender: sender.to_owned(),
+                data: vec![4],
+            })
             .unwrap();
         let reply = send_binary(
             &state,
@@ -233,7 +236,11 @@ mod tests {
             panic!("the first tick subscribes to the bus");
         };
         let sender = "0x1111111111111111111111111111111111111111";
-        bus.send((sender.to_owned(), vec![9])).unwrap();
+        bus.send(PeerMessage {
+            sender: sender.to_owned(),
+            data: vec![9],
+        })
+        .unwrap();
 
         fill_rpc_queue(&state, 2);
         let reply = send_binary(
