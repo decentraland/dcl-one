@@ -23,13 +23,17 @@
 //! engine data directory, empty when the first phase starts.
 //!
 //! A phase lasts until none of its jobs is open, so a job that waits for a
-//! retry (a download that failed, an avatar the renderer refused) is waited
-//! for and its wait is part of the phase's time. The first pass over the
-//! backlog also sorts the profiles: the phases after it draw only the ones it
-//! drew, so every one of them measures the same avatars and none waits out
-//! the retries of an avatar the renderer cannot draw. A profile that was not
-//! drawn is reported in its phase's row; the benchmark fails only when the
-//! renderer drew nothing at all.
+//! short retry (a download that failed, an avatar the renderer refused) is
+//! waited for and its wait is part of the phase's time. A job whose next
+//! retry is further off than [`RETRY_ALLOWANCE`] ends the phase still queued,
+//! and its row says so. The first pass over the backlog also sorts the
+//! profiles: the phases after it draw only the ones it drew, so every one of
+//! them measures the same avatars and none waits out the retries of an avatar
+//! the renderer cannot draw. The sampled profiles have distinct avatars, so
+//! none ends `reused`, and the jobs that end `done` are all the drawn ones. A
+//! profile that was not drawn is reported in its phase's row; when the first
+//! pass draws none, the phases after it are not run and the report says so.
+//! The benchmark fails only when the renderer drew nothing at all.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -47,20 +51,62 @@ use crate::profile_images::{RawSettings, Settings};
 /// One renderer run: avatars asked, avatars drawn, seconds.
 type RunTime = (usize, usize, f64);
 
-/// What a phase may add to its renderers' time limits for jobs that wait to
-/// run again: a failed download waits a minute, a refused avatar a minute and
-/// then two before its job ends `failed`.
-const RETRY_ALLOWANCE: Duration = Duration::from_secs(300);
+/// The longest a phase sits with nothing to draw, waiting for a job's next
+/// retry. A refused avatar is retried after a minute and then two before its
+/// job ends `failed`. A failed download is retried after a minute, then two,
+/// then four, the wait doubling up to 32 minutes over `jobs::DOWNLOAD_RETRIES`
+/// runs (`jobs::retry_download`). The waits of a minute and of two are sat
+/// out, so a download that fails once is drawn on its retry; a longer wait
+/// ends the phase with the job still queued.
+const RETRY_ALLOWANCE: Duration = Duration::from_secs(150);
 
-/// The jobs of a phase that are not closed: being drawn, due, or waiting for
-/// a retry.
-async fn open_jobs(pool: &PgPool) -> i64 {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM social.profile_image_jobs WHERE status IN ('queued', 'rendering')",
+/// What the jobs of a phase are doing at one moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Open {
+    /// The jobs not closed: being drawn, due, or waiting for a retry.
+    jobs: i64,
+    /// Of those, the ones being drawn or due.
+    busy: i64,
+    /// Seconds until the first of the others is due.
+    next_due: Option<f64>,
+}
+
+/// The jobs of a phase at `now`, or at the database's clock if it is later.
+async fn open_jobs(pool: &PgPool, now: chrono::NaiveDateTime) -> Open {
+    let (jobs, busy, next_due) = sqlx::query_as(
+        "WITH clock AS (SELECT GREATEST($1, timezone('UTC', now())) AS at) \
+         SELECT o.jobs, o.busy, EXTRACT(EPOCH FROM o.next - clock.at)::float8 \
+         FROM clock, ( \
+             SELECT count(*) AS jobs, \
+                    count(*) FILTER (WHERE j.status = 'rendering' OR j.next_attempt_at <= c.at) AS busy, \
+                    min(j.next_attempt_at) \
+                        FILTER (WHERE j.status = 'queued' AND j.next_attempt_at > c.at) AS next \
+             FROM social.profile_image_jobs j, clock c \
+             WHERE j.status IN ('queued', 'rendering')) o",
     )
+    .bind(now)
     .fetch_one(pool)
     .await
-    .unwrap()
+    .unwrap();
+    Open {
+        jobs,
+        busy,
+        next_due,
+    }
+}
+
+/// Whether a phase is over: none of its jobs is open, or none is being drawn
+/// or due and the next is due more than [`RETRY_ALLOWANCE`] after the last
+/// moment one was, `idle` ago.
+fn over(open: Open, idle: Duration) -> bool {
+    if open.jobs == 0 {
+        return true;
+    }
+    if open.busy > 0 {
+        return false;
+    }
+    open.next_due
+        .is_none_or(|due| idle.as_secs_f64() + due > RETRY_ALLOWANCE.as_secs_f64())
 }
 
 /// The renderer, with every run timed.
@@ -106,9 +152,10 @@ fn variable(name: &str) -> Option<String> {
 }
 
 /// Drains `profiles` through `workers` workers on one database, each running
-/// one renderer at a time, and reports how it went. Ends when no job is open
-/// ([`open_jobs`]), or when the renderers' time limits and [`RETRY_ALLOWANCE`]
-/// have passed.
+/// one renderer at a time, and reports how it went. Ends when no job is open,
+/// when the only open jobs wait for a retry further off than
+/// [`RETRY_ALLOWANCE`] ([`over`]), or when the renderers' time limits and
+/// [`RETRY_ALLOWANCE`] have passed.
 async fn phase(
     name: &str,
     profiles: &[(String, Value)],
@@ -165,7 +212,15 @@ async fn phase(
             tokio::spawn(worker.run(cancel.clone()))
         })
         .collect();
-    while open_jobs(&pool).await > 0 && started.elapsed() <= limit {
+    let mut last_busy = Instant::now();
+    loop {
+        let open = open_jobs(&pool, jobs::now()).await;
+        if open.busy > 0 {
+            last_busy = Instant::now();
+        }
+        if over(open, last_busy.elapsed()) || started.elapsed() > limit {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let wall = started.elapsed().as_secs_f64();
@@ -203,46 +258,82 @@ async fn phase(
     })
 }
 
+#[test]
+fn a_phase_sits_out_short_retries_only() {
+    let waiting = |next_due| Open {
+        jobs: 1,
+        busy: 0,
+        next_due: Some(next_due),
+    };
+    let none = Open {
+        jobs: 0,
+        busy: 0,
+        next_due: None,
+    };
+    assert!(over(none, Duration::ZERO), "no job open");
+    let drawn = Open {
+        jobs: 1,
+        busy: 1,
+        next_due: None,
+    };
+    assert!(!over(drawn, Duration::from_secs(3600)), "a job being drawn");
+    // Right after a run that failed: waits of a minute and of two are sat
+    // out, four minutes are not.
+    assert!(!over(waiting(60.0), Duration::ZERO));
+    assert!(!over(waiting(120.0), Duration::ZERO));
+    assert!(over(waiting(240.0), Duration::ZERO));
+    // The allowance counts from the last moment a job was drawn or due.
+    assert!(!over(waiting(20.0), Duration::from_secs(100)));
+    assert!(over(waiting(60.0), Duration::from_secs(100)));
+}
+
 #[tokio::test]
-async fn a_job_that_waits_for_a_retry_keeps_its_phase_open() {
+async fn a_failed_download_holds_its_phase_for_its_first_two_retries() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
     };
-    assert_eq!(open_jobs(&pool).await, 0);
+    // The benchmark's clock leads the database's, so the waits are exact.
+    let mut at = jobs::now() + chrono::Duration::seconds(1);
+    assert!(over(open_jobs(&pool, at).await, Duration::ZERO), "no job");
     let waiting = super::tests::entity("bench");
-    jobs::enqueue(
-        &pool,
-        &waiting,
-        "0xbench",
-        jobs::now(),
-        jobs::PRIORITY_DEPLOYMENT,
-    )
-    .await
-    .unwrap();
-    assert_eq!(open_jobs(&pool).await, 1, "due");
-    let lease = Duration::from_secs(120);
-    let claimed = jobs::claim(&pool, jobs::now(), lease, jobs::Take::Shared, 1)
+    jobs::enqueue(&pool, &waiting, "0xbench", at, jobs::PRIORITY_DEPLOYMENT)
         .await
         .unwrap();
-    assert_eq!(open_jobs(&pool).await, 1, "being drawn");
-    // Its run ended on a failed download: not due for a minute, and still open.
-    let back = jobs::retry_download(
-        &pool,
-        std::slice::from_ref(&waiting),
-        claimed[0].claim,
-        "520",
-        jobs::now(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(back, vec![waiting]);
-    assert!(
-        jobs::claim(&pool, jobs::now(), lease, jobs::Take::Alone, 1)
+    let busy = Open {
+        jobs: 1,
+        busy: 1,
+        next_due: None,
+    };
+    assert_eq!(open_jobs(&pool, at).await, busy, "due");
+    let lease = Duration::from_secs(120);
+    // Three runs in a row end on a file that is not downloaded.
+    let mut retries = Vec::new();
+    for _ in 0..3 {
+        let claimed = jobs::claim(&pool, at, lease, jobs::Take::Shared, 1)
             .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(open_jobs(&pool).await, 1, "waiting for its retry");
+            .unwrap();
+        let claim = match claimed.first() {
+            Some(job) => job.claim,
+            None => {
+                jobs::claim(&pool, at, lease, jobs::Take::Alone, 1)
+                    .await
+                    .unwrap()[0]
+                    .claim
+            }
+        };
+        assert_eq!(open_jobs(&pool, at).await, busy, "being drawn");
+        let back = jobs::retry_download(&pool, std::slice::from_ref(&waiting), claim, "520", at)
+            .await
+            .unwrap();
+        assert_eq!(back, vec![waiting.clone()]);
+        let open = open_jobs(&pool, at).await;
+        assert_eq!((open.jobs, open.busy), (1, 0), "waiting for its retry");
+        let wait = open.next_due.unwrap();
+        retries.push((wait, over(open, Duration::ZERO)));
+        at += chrono::Duration::from_std(Duration::from_secs_f64(wait)).unwrap();
+    }
+    // The waits of a minute and of two hold the phase open; four minutes end it.
+    assert_eq!(retries, vec![(60.0, false), (120.0, false), (240.0, true)]);
 }
 
 /// Runs one phase, prints its row and keeps it. False when no test database
@@ -478,7 +569,9 @@ async fn a_backlog_of_real_profiles_is_drawn_by_each_number_of_workers() {
         .collect();
     // Every batch size with every number of workers: where an avatar costs
     // more in a batch than alone, small runs draw a backlog faster.
-    if !drawable.is_empty() {
+    if drawable.is_empty() {
+        println!("The first pass drew no profile: the backlog phases are not run.");
+    } else {
         for batch in &batches {
             for count in &workers {
                 let name = format!("Backlog, at most {batch} to a run");
@@ -546,6 +639,13 @@ async fn a_backlog_of_real_profiles_is_drawn_by_each_number_of_workers() {
     );
     for done in &phases {
         let _ = writeln!(report, "{}", row(done));
+    }
+    if drawable.is_empty() {
+        let _ = writeln!(
+            report,
+            "\nThe first pass drew no profile, so the phases that compare batch sizes and numbers of \
+             workers were not run."
+        );
     }
     println!("\n{report}");
     if let Some(file) = variable("PROFILE_IMAGES_BENCH_REPORT") {
