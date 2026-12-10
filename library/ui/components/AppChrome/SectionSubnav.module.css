@@ -32,11 +32,13 @@
   box-sizing: border-box;
   border-bottom: 1px solid rgba(255, 255, 255, 0.3);
   background: var(--dcl-transparencies-black-20);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: var(--dcl-subnav-backdrop-filter, blur(12px));
+  backdrop-filter: var(--dcl-subnav-backdrop-filter, blur(12px));
   pointer-events: none;
   transition: background 0.25s ease;
 }
+/* A section that draws its bars without the blur (--dcl-subnav-backdrop-filter: none) gives the scrolled bar an
+   opaque fill here, so the page passing under it doesn't show through. */
 .wash[data-scrolled]::before {
-  background: var(--dcl-transparencies-black-60);
+  background: var(--dcl-subnav-scrolled-background, var(--dcl-transparencies-black-60));
 }

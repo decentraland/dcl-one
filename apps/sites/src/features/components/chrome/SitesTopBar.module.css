@@ -36,8 +36,8 @@
     0 1.333px 24px rgba(0, 0, 0, 0.12),
     0 8px 13.333px rgba(0, 0, 0, 0.14),
     0 4px 6.667px var(--dcl-transparencies-black-20);
-  -webkit-backdrop-filter: saturate(1.8) blur(20px);
-  backdrop-filter: saturate(1.8) blur(20px);
+  -webkit-backdrop-filter: var(--sites-top-bar-backdrop-filter, saturate(1.8) blur(20px));
+  backdrop-filter: var(--sites-top-bar-backdrop-filter, saturate(1.8) blur(20px));
   pointer-events: none;
 }
 /* Under a section sub nav (the Shop's, Create's) the bar keeps its light scrim at every width so the violet field shows
@@ -46,7 +46,7 @@
   --sites-top-bar-bg: var(--dcl-bg-navbar);
 }
 :global(body[data-page-scrolled] [data-site-layout]:has([data-section-subnav])) .root {
-  --sites-top-bar-bg: rgba(22, 21, 24, 0.8);
+  --sites-top-bar-bg: var(--sites-top-bar-scrolled-bg, rgba(22, 21, 24, 0.8));
 }
 :global([data-site-layout]:has([data-section-subnav])) .root::before {
   transition: background 0.25s ease;

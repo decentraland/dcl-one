@@ -18822,7 +18822,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopChrome.tsx",
-      "sha256": "9fd12a4f5897c9ded530f05e18763c8f3f7cc562ed2af983a7cadbc9eea17073"
+      "sha256": "04e9669d1f851ea4c3c488eefd3da921beddfeccdfe10cd31fafe1427d9eef25"
     },
     {
       "path": "library/ui/apps/shop/ShopCollection.module.css",
@@ -20950,7 +20950,7 @@
     },
     {
       "path": "library/ui/components/AppChrome/SectionSubnav.module.css",
-      "sha256": "1a5d83eb0f1ff877cc8f45bee526de6f38bac3030577b6e8003091406f345f2b"
+      "sha256": "346626d7f27c8c1b23c7c84ec4e79174864cb041413a13ae771a3b5d5264ffec"
     },
     {
       "path": "library/ui/components/AppChrome/SectionSubnav.tsx",

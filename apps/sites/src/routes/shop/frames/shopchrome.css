@@ -1,5 +1,17 @@
 /* from: shop@3a322cf9:app/src/components/NavBar/NavBar.styles.ts (Subnav, Tabs, Search, MobileDivider, Credits,
    Fav, Activity, Cart, CartBadge). */
+
+/* The Shop's two pinned bars (the site's top bar and the subnav) draw no backdrop blur: Chrome could drop a blurred
+   pinned bar for a frame while the page scrolled under it, and the whole bar flashed away. At the top of the page only
+   the page field lies under them, so they look as before; once the page scrolls they turn opaque in the field's dark
+   violet, the tone the blur gave them, so nothing shows through. */
+.shop-site {
+  --shop-bar-scrolled: color-mix(in srgb, var(--dcl-background-web-dark) 55%, var(--dcl-neutrals-shadow));
+  --sites-top-bar-backdrop-filter: none;
+  --sites-top-bar-scrolled-bg: var(--shop-bar-scrolled);
+  --dcl-subnav-backdrop-filter: none;
+  --dcl-subnav-scrolled-background: var(--shop-bar-scrolled);
+}
 .shop-subnav {
   position: relative;
   z-index: 40;

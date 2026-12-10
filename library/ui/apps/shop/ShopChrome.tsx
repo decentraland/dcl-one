@@ -25,7 +25,7 @@ type ShopChromeProps = {
 
 export default function ShopChrome({ topbar, tools, footer, children }: ShopChromeProps) {
   return (
-    <SiteLayout className="ui2" navigation={topbar}>
+    <SiteLayout className="ui2 shop-site" navigation={topbar}>
       <ChromeBody className="shop-chrome" ariaLabel="Shop" tools={tools} footer={footer}>
         {children}
       </ChromeBody>
