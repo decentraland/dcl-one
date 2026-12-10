@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import {
   Button,
+  ButtonSplit,
   BarButton,
   CardActionButton,
   CardActionLink,
@@ -16,6 +18,9 @@ import {
   GeneralRightArrow,
   HintsButton,
   KeyCap,
+  FavoriteCounter,
+  MarkAsFavorite,
+  type MarkAsFavoriteViewport,
   MenusNotifications,
   MenusPlayers,
   MenusSettings,
@@ -28,11 +33,101 @@ import {
   ProfilePic,
   RailButton,
   SocialLink,
+  ToggleIconTextButton,
   type FriendCTAStatus
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
 import { people } from './data'
 import layout from './layout.module.css'
+
+const favoriteSizes = ['xl', 'lg', 'md', 'sm'] as const
+
+// A fake request: the heart is busy for 800ms, then flips.
+function FavoriteToggle({ viewport, label }: { viewport: MarkAsFavoriteViewport; label: string }) {
+  const [selected, setSelected] = useState(false)
+  const [busy, setBusy] = useState(false)
+  return (
+    <MarkAsFavorite
+      selected={selected}
+      busy={busy}
+      viewport={viewport}
+      aria-label={label}
+      onClick={() => {
+        setBusy(true)
+        setTimeout(() => {
+          setSelected((value) => !value)
+          setBusy(false)
+        }, 800)
+      }}
+    />
+  )
+}
+
+// The product page's counter: the heart toggles after a fake 800ms request, the count follows.
+function FavoriteCounterToggle({ theme }: { theme: 'light' | 'dark' }) {
+  const [selected, setSelected] = useState(false)
+  const [busy, setBusy] = useState(false)
+  return (
+    <FavoriteCounter
+      theme={theme}
+      selected={selected}
+      busy={busy}
+      aria-label={selected ? 'Unfavorite Hat' : 'Favorite Hat'}
+      count={{ text: selected ? '13' : '12' }}
+      onToggle={() => {
+        setBusy(true)
+        setTimeout(() => {
+          setSelected((value) => !value)
+          setBusy(false)
+        }, 800)
+      }}
+    />
+  )
+}
+
+function ToggleIconTextButtonExample({
+  product,
+  viewport
+}: {
+  product: 'web' | 'explorer'
+  viewport: 'desktop' | 'mobile'
+}) {
+  const [selected, setSelected] = useState('xl')
+  return (
+    <div className={layout.stack}>
+      {(['xl', 'lg', 'md', 'sm'] as const).map((size) => (
+        <div key={size} className={layout.row}>
+          <ToggleIconTextButton
+            label={`Selected ${size}`}
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={selected === size}
+            onClick={() => setSelected(size)}
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+          <ToggleIconTextButton
+            label="Default"
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={false}
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+          <ToggleIconTextButton
+            label="Disabled"
+            icon={<GeneralStar aria-hidden="true" />}
+            selected={false}
+            disabled
+            product={product}
+            size={size}
+            viewport={viewport}
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
 
 const variants = [
   'primary',
@@ -45,6 +140,12 @@ const variants = [
   'quaternary'
 ] as const
 const sizes = ['xl', 'lg', 'md', 'sm'] as const
+const splitItems = [
+  { label: 'Save as draft' },
+  { label: 'Schedule' },
+  { kind: 'separator' as const },
+  { label: 'Discard', danger: true }
+]
 const friendStatuses: FriendCTAStatus[] = ['add', 'sent', 'friend', 'reject', 'blocked']
 
 export const actionEntries: GalleryEntry[] = [
@@ -344,6 +445,104 @@ export const actionEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'ButtonSplit',
+    group: 'Actions',
+    summary: 'A main action and a chevron that opens a menu of related actions.',
+    components: ['ButtonSplit'],
+    examples: [
+      ...(['primary', 'secondary'] as const).map((variant) => ({
+        id: `${variant}-sizes`,
+        title: `${variant === 'primary' ? 'Primary' : 'Secondary'} · sizes, desktop and mobile`,
+        render: () => (
+          <div className={layout.stack}>
+            {(['desktop', 'mobile'] as const).map((viewport) => (
+              <div key={viewport} className={layout.row}>
+                {sizes.map((size) => (
+                  <ButtonSplit
+                    key={size}
+                    variant={variant}
+                    size={size}
+                    viewport={viewport}
+                    label={`${size} ${viewport}`}
+                    menuLabel={`More ${size} ${viewport} actions`}
+                    items={splitItems}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      })),
+      {
+        id: 'icon',
+        title: 'With an icon · sizes',
+        render: () => (
+          <div className={layout.stack}>
+            {(['primary', 'secondary'] as const).map((variant) => (
+              <div key={variant} className={layout.row}>
+                {sizes.map((size) => (
+                  <ButtonSplit
+                    key={size}
+                    variant={variant}
+                    size={size}
+                    icon={<JumpInIcon />}
+                    label={`Jump in ${size}`}
+                    menuLabel={`More ${variant} ${size} jump options`}
+                    items={splitItems}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      },
+      ...(['primary', 'secondary'] as const).map((variant) => ({
+        id: `${variant}-states`,
+        title: `${variant === 'primary' ? 'Primary' : 'Secondary'} · states`,
+        note: 'Hover and pressed are forced on one part. Press the chevron of the last one to see the open state.',
+        render: () => (
+          <div className={layout.row}>
+            {(['main', 'menu'] as const).flatMap((part) =>
+              (['hover', 'pressed'] as const).map((state) => (
+                <ButtonSplit
+                  key={`${part}-${state}`}
+                  variant={variant}
+                  size="md"
+                  label={`${part} ${state}`}
+                  menuLabel={`More actions (${part} ${state})`}
+                  items={splitItems}
+                  forceState={{ part, state }}
+                />
+              ))
+            )}
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="Disabled"
+              menuLabel="More actions (disabled)"
+              items={splitItems}
+              disabled
+            />
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="No entries"
+              menuLabel="More actions (none)"
+              items={[]}
+            />
+            <ButtonSplit
+              variant={variant}
+              size="md"
+              label="Default"
+              menuLabel="More actions"
+              items={splitItems}
+            />
+          </div>
+        )
+      }))
+    ]
+  },
+  {
     name: 'Chip',
     group: 'Actions',
     summary: 'A filter chip: a toggle with an optional icon and an optional clear button.',
@@ -603,6 +802,97 @@ export const actionEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'MarkAsFavorite',
+    group: 'Actions',
+    summary:
+      'The favorite toggle (heart): default, selected and blocked, in four sizes on desktop and mobile.',
+    components: ['MarkAsFavorite'],
+    examples: [
+      ...(['desktop', 'mobile'] as const).map((viewport) => ({
+        id: `${viewport}-states`,
+        title: `${viewport === 'desktop' ? 'Desktop' : 'Mobile'}: default, selected and blocked in xl, lg, md and sm`,
+        render: () => (
+          <div className={layout.stack}>
+            {(['default', 'selected', 'blocked'] as const).map((state) => (
+              <div key={state} className={layout.row}>
+                {favoriteSizes.map((size) => (
+                  <MarkAsFavorite
+                    key={size}
+                    size={size}
+                    viewport={viewport}
+                    selected={state === 'selected'}
+                    blocked={state === 'blocked'}
+                    aria-label={`${state} ${size}`}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      })),
+      {
+        id: 'interactive',
+        title:
+          'Interactive: click to toggle, busy for 800ms while a fake request runs (desktop, mobile and responsive lg)',
+        render: () => (
+          <div className={layout.row}>
+            <FavoriteToggle viewport="desktop" label="Favorite Hat (desktop)" />
+            <FavoriteToggle viewport="mobile" label="Favorite Hat (mobile)" />
+            <FavoriteToggle viewport="responsive" label="Favorite Hat (responsive)" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'FavoriteCounter',
+    group: 'Actions',
+    summary:
+      'The favorite heart with the saves in one pill: light (card hover) and dark (product page), md and sm, default and selected.',
+    components: ['FavoriteCounter'],
+    examples: [
+      ...(['light', 'dark'] as const).map((theme) => ({
+        id: `${theme}-states`,
+        title: `${theme === 'light' ? 'Light' : 'Dark'}: default and selected in md and sm`,
+        render: () => (
+          <div className={layout.stack}>
+            {(['md', 'sm'] as const).map((size) => (
+              <div key={size} className={layout.row}>
+                <FavoriteCounter
+                  theme={theme}
+                  size={size}
+                  selected={false}
+                  aria-label={`Favorite ${size}`}
+                  count={{ text: '12' }}
+                  onToggle={() => {}}
+                />
+                <FavoriteCounter
+                  theme={theme}
+                  size={size}
+                  selected
+                  aria-label={`Unfavorite ${size}`}
+                  count={{ text: '12' }}
+                  onToggle={() => {}}
+                />
+              </div>
+            ))}
+          </div>
+        )
+      })),
+      {
+        id: 'interactive',
+        title:
+          'Interactive: press anywhere on the pill to toggle, busy for 800ms while a fake request runs',
+        render: () => (
+          <div className={layout.row}>
+            <FavoriteCounterToggle theme="light" />
+            <FavoriteCounterToggle theme="dark" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'CloseButton',
     group: 'Actions',
     summary: 'The icon-only close control.',
@@ -617,6 +907,7 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="filled" />
             <CloseButton variant="plain" aria-label="Dismiss" />
             <CloseButton variant="thick" />
+            <CloseButton variant="thick" size="lg" />
           </div>
         )
       },
@@ -794,6 +1085,17 @@ export const actionEntries: GalleryEntry[] = [
             <FriendCTA status="sent" viewport="mobile" loading />
           </div>
         )
+      },
+      {
+        id: 'fixed-width',
+        title: 'Fixed width',
+        note: 'Stays 170px when hover or focus shows the longer text, so nothing beside it moves.',
+        render: () => (
+          <div className={layout.row}>
+            <FriendCTA status="sent" fixedWidth />
+            <FriendCTA status="friend" fixedWidth />
+          </div>
+        )
       }
     ]
   },
@@ -849,5 +1151,22 @@ export const actionEntries: GalleryEntry[] = [
         )
       }
     ]
+  },
+  {
+    name: 'ToggleIconTextButton',
+    group: 'Actions',
+    summary: 'A selectable rectangular button with an icon, for tabs, filters and title bars.',
+    components: ['ToggleIconTextButton'],
+    examples: (['web', 'explorer'] as const).flatMap((product) =>
+      (['desktop', 'mobile'] as const).map((viewport) => ({
+        id: `${product}-${viewport}`,
+        title: `${product === 'web' ? 'Web' : 'Explorer'} · ${viewport}`,
+        note:
+          viewport === 'desktop'
+            ? 'Click a button in the first column to select its size; hover the others.'
+            : 'The mobile button is taller and has no hover state.',
+        render: () => <ToggleIconTextButtonExample product={product} viewport={viewport} />
+      }))
+    )
   }
 ]

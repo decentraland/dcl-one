@@ -63,10 +63,13 @@ describe('profile passport', () => {
     expect(screen.getByText('0xkur...6b635')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Copy name' }))
     expect(writeText).toHaveBeenLastCalledWith('kurd')
-    expect((await screen.findByText('Name copied!')).parentElement).toContainElement(screen.getByRole('button', { name: 'Copy name' }))
+    // the notice beside the button, and the same words for assistive technology
+    const copyName = screen.getByRole('button', { name: 'Copy name' })
+    expect(await within(copyName.parentElement as HTMLElement).findAllByText('Name copied!')).toHaveLength(2)
+    expect(within(copyName.parentElement as HTMLElement).getByRole('status')).toHaveTextContent('Name copied!')
     fireEvent.click(screen.getByRole('button', { name: 'Copy address' }))
     expect(writeText).toHaveBeenLastCalledWith(profile.address)
-    expect(await screen.findByText('User ID copied!')).toBeInTheDocument()
+    expect(await screen.findAllByText('User ID copied!')).toHaveLength(2)
     vi.unstubAllGlobals()
   })
 
@@ -95,7 +98,7 @@ describe('profile passport', () => {
     render(<ProfilePassport profile={profile} relationship="friend" onMessage={vi.fn()} onCall={vi.fn()} onJump={vi.fn()} onReport={vi.fn()} onClose={vi.fn()} />)
     const actions = screen.getByRole('button', { name: 'Close' }).parentElement as HTMLElement
     expect(within(actions).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual([
-      'FRIENDREMOVE FRIEND',
+      'FRIEND REMOVE FRIEND',
       'Chat',
       'Call',
       'Jump to Location',
@@ -311,6 +314,26 @@ describe('profile passport', () => {
     expect(screen.queryByAltText('Vertical Voyager')).not.toBeInTheDocument()
   })
 
+  it('the Overview row stops at nine badges', () => {
+    const many = Array.from({ length: 11 }, (_, i) => ({ id: `b${i}`, name: `Badge ${i}`, description: '', image: `https://x/b${i}.png`, unlockedAt: 1 }))
+    render(<ProfilePassport profile={{ ...profile, badges: many }} onClose={vi.fn()} />)
+    expect(screen.getByAltText('Badge 8')).toBeInTheDocument()
+    expect(screen.queryByAltText('Badge 9')).not.toBeInTheDocument()
+  })
+
+  it('the read-only field grid has its own class, apart from the edit form\'s grid', () => {
+    render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
+    const grid = screen.getByText('Gender').closest('div')!.parentElement!
+    expect(grid.className).toMatch(/infoGrid/)
+    expect(grid.className).not.toMatch(/_fields_/)
+  })
+
+  it('an About Me field shows its mark, and a link its chip mark', () => {
+    render(<ProfilePassport profile={{ ...profile, info: { country: 'Argentina' }, links: [{ title: 'Site', url: 'https://example.com' }] }} onClose={vi.fn()} />)
+    expect(screen.getByText('Country').querySelector('svg')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Site' }).querySelector('svg')).not.toBeNull()
+  })
+
   describe('Badges tab', () => {
     const open = async (isSelf = false) => {
       render(<ProfilePassport profile={profile} isSelf={isSelf} onClose={vi.fn()} />)
@@ -418,6 +441,26 @@ describe('passport equipped items', () => {
       expect(a).toHaveAttribute('target', '_blank')
       expect(a).toHaveAttribute('rel', 'noopener noreferrer')
     }
+  })
+
+  it('opens a Polygon collectible in the in-world Shop where the host has one, and links any other listed item', async () => {
+    const C = '0xc0ffee0000000000000000000000000000000000'
+    const tiara: Wearable = { ...TIARA, urn: `urn:decentraland:matic:collections-v2:${C}:3` }
+    const disco: Emote = { ...DISCO, urn: `urn:decentraland:amoy:collections-v2:${C}:1` }
+    const SHOP_L1 = 'https://decentraland.org/shop/item/0xbeef/7'
+    const L1_HAT: Wearable = { urn: 'urn:decentraland:ethereum:collections-v1:beef_hats:top_hat', name: 'Top Hat', rarity: 'rare', category: 'hat', equipped: true, shopUrl: SHOP_L1 }
+    // a collection urn whose contract is not a 20-byte address: the Shop could not read it, so its page stays
+    const SHOP_ODD = 'https://decentraland.org/shop/item/0xodd/2'
+    const ODD: Wearable = { urn: 'urn:decentraland:matic:collections-v2:0xodd:2', name: 'Odd Cape', rarity: 'rare', category: 'top_head', equipped: true, shopUrl: SHOP_ODD }
+    const onShopItem = vi.fn()
+    render(<ProfilePassport profile={{ ...equippedProfile, equippedWearables: [tiara, BASE_HAIR, L1_HAT, ODD], equippedEmotes: [disco, WAVE] }} onShopItem={onShopItem} onClose={vi.fn()} />)
+    // the tiara and the Disco emote: buttons into the in-world Shop; the Ethereum hat and the odd cape: their pages
+    const buttons = screen.getAllByRole('button', { name: 'Shop' })
+    expect(buttons).toHaveLength(2)
+    expect(screen.getAllByRole('link', { name: 'Shop' }).map((a) => a.getAttribute('href'))).toEqual([SHOP_L1, SHOP_ODD])
+    await userEvent.click(buttons[0]!)
+    await userEvent.click(buttons[1]!)
+    expect(onShopItem.mock.calls).toEqual([[tiara.urn], [disco.urn]])
   })
 
   it('drops the body shape (Unity skips BODY_SHAPE before filling the grid)', () => {
