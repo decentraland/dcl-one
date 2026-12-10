@@ -5723,6 +5723,14 @@ then take sorted wallet transaction locks before locking/upserting the call.
 A conflict preserves its existing parties, creation time and prior participants.
 Pending expiry remains effective while a media writer waits for a wallet.
 
+### Pulse World avatar admission
+
+Settings serializes claims to an explicit realm override with a transaction advisory lock on the normalized label. Settings and `/about` use the partial `worlds_realm_name_override_idx` for one label at a time. The index allows existing duplicate rows. A deployed canonical name keeps priority. Among stored overrides for the same label, `/about` and the Pulse catalogue select the oldest deployed World row and break ties by World key. Other settings edits leave ownership of the label unchanged.
+
+Gatekeeper keeps successful password admissions in `social.pulse_world_password_admissions`. The additive object pass creates the table and its expiry index. The key is `(world_name, wallet, session)` where the session is the final login delegate verified by both signed fetch and Pulse. A successful World mint writes `authorized_at`, the stamp from before policy evaluation, and `expires_at`, the earliest expiry on that login chain. An earlier response cannot replace a later one. The scheduled secret sweep drains expired proofs in bounded batches after pruning throttle windows. A password proof belongs to the lifetime of the World row. Deleting that row immediately invalidates the proofs, including when the same name is later deployed again.
+
+An admission read first checks the same Worlds policy as a token mint. A password admission additionally requires a live row for the exact World and session whose `authorized_at` is later than the retained `social.world_access_rechecks.changed_at`. Gatekeeper never stores the password in the proof. Wallet and community admission evaluates current policy on each renewal. Pulse limits checks to 32 concurrent requests per process, waits outside the packet loop, and stops routing World avatars when a lease expires. A Gatekeeper replica keeps a complete alias snapshot and refreshes it in a background task on demand, at most once every two seconds. Only one query per replica can refresh it at a time. A snapshot can supply aliases for up to six seconds from the start of its query. Once it ages out, admission renewals wait for a usable snapshot under their original lease deadline.
+
 ### Durable world admission edits and stable bans
 
 World scene bans use `<world>:<base parcel>` keys; Genesis bans use the place
@@ -10674,9 +10682,23 @@ network's publication and projection generation.
 aggregate for creator search and suggest. It keeps its stated staleness (15
 minutes, kept up to an hour), so it is filed under which source serves each
 network: an ownership change files it anew.
+- **Who reads it.** A request answers from the fresh directory. Past 15
+  minutes, it answers from the kept one (up to an hour old) and starts one
+  background refresh per key; only a directory kept for an hour or none is
+  read by the request itself.
+- **The background refresh.** It opens a catalogue read of its own, holds it
+  only for the statement, and runs in a read scope of its own (route
+  `creator-directory refresh`) with no deadline, so each of its statements
+  has the read routes' 10 s bound in full, whatever the pool or the gate took
+  before it. One that does not fill its key (refused, failed, filed under other
+  sources, panicked or cancelled) holds the key off for 60 s before another
+  starts.
 - **What it reads.** Every approved creator, with its catalogue counts, its
   active profile and its NAMEs. On the development deployment that is about
   1,600 creators.
+- **The profile metadata.** `content.deployments.entity_metadata` is `json`:
+  each `->` on it parses the whole document. The statement takes the first
+  avatar once per row, in a lateral subquery fenced with `OFFSET 0`.
 - **The NAME probes.** Each creator has two: its NAMEs in mint order, and
   whether one is spelled exactly as the profile name was deployed. Both read
   `nft_named_owner_idx` index-only. That index holds only the NAMEs (a few tens
@@ -11793,8 +11815,9 @@ builds it from its own indexes.
   lock lasts only as long as migrate does. The token fold writes both with
   each right, from the event at its position (0 when that event has no time
   yet: the row then reads the event, which the block-time repair sets later
-  without writing the right). The land-authz pass fills the rows whose
-  pair is not their position's (`indexer::fill_token_times`), after the
+  without writing the right, and a walk that reaches the row after that
+  fills it). The land-authz pass fills the rows whose pair is not their
+  position's or whose stored time is 0 (`indexer::fill_token_times`), after the
   publication and the block-time and transfer repairs, within their 30 s
   limit (`LEGACY_REPAIR_TIME_LIMIT`), so the fill never extends a pass
   past that limit and the scene rewards' freshness window covers it:
@@ -11805,11 +11828,16 @@ builds it from its own indexes.
     memory: a new process walks once more, and the rows already filled
     match nothing.
   - A batch fills the rows whose `updated_time_block` is not their
-    `updated_block` and whose event has a positive time. It is one
-    statement, not under the fold's lock: ROW EXCLUSIVE on the table and
-    row locks on at most 1,000 rows, which the readers do not wait for. A row
-    the fold moves while a batch runs is re-read and no longer joins the
-    event the batch read, so it keeps its pair and its readers take the log.
+    `updated_block`, or whose `updated_time` is 0 or less, and whose event
+    has a positive time. It is one statement in its own transaction, not
+    under the fold's lock, with a 1 s `lock_timeout`: ROW EXCLUSIVE on the
+    table and row locks on at most 1,000 rows, which the readers do not wait
+    for. A batch that waits longer for a lock (a row an overlapping fold
+    holds after a lost lease, or the table behind a schema change) commits
+    nothing: the walk stops for the pass with its position unchanged, and
+    the pass logs it as `deferred`. A row the fold moves while a batch runs
+    is re-read and no longer joins the event the batch read, so it keeps
+    its pair and its readers take the log.
   - Each row it writes runs `rank_right_for_name`, which returns at once
     for an unchanged owner and estate size, and the Account listing's
     capture, which captures nothing for an update that keeps the four
@@ -11868,7 +11896,9 @@ builds it from its own indexes.
   lease acquisition, and after an attempt is cut short, after that index's
   first Ethereum fold commits. It is one `UPDATE` joined to
   `shop.nft_event` by primary key, for the rows whose `updated_time_block`
-  is not their `updated_block` and whose log has a positive time. It takes
+  is not their `updated_block`, or whose `updated_time` is 0 or less, and
+  whose log has a positive time, so a row the fold stored while its log had
+  no time is filled by the first run after the log has one. It takes
   row locks only, so the map's reads do not wait for it, and no cursor lock,
   so the names authorization's publication hold does not wait either. With
   rows to fill it reads each one's log by primary key; with none it is one

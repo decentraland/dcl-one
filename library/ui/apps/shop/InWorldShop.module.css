@@ -86,17 +86,13 @@
   pointer-events: auto;
 }
 /* In the lobby's modal (BackpackModal, `wide`): the page stacks on its own, so the modal's Close draws and takes
-   the pointer over the header, which leaves room for it (42px, 20px in). Under the header, the stage fills the
-   frame's height, and the avatar's window with it. */
+   the pointer over the header, which leaves room for it (42px, 20px in). Under the header, the avatar's window fills
+   the frame's height, as the stage does. */
 .inModal {
   isolation: isolate;
 }
 .inModal .head {
   padding-right: 82px;
-}
-.inModal .stage {
-  bottom: 0;
-  height: auto;
 }
 .inModal .preview {
   height: 100%;
@@ -205,12 +201,15 @@
   z-index: 6;
 }
 
+/* Under the title bar to the canvas's foot: the design's 942px at 16:9, taller on a screen narrower than that (the HUD
+   then scales by its width, so the canvas is taller than 1080), where the catalogue goes on down rather than stopping at
+   942px over the backdrop. The avatar's window keeps the design's 942px (the engine draws the stage image behind it). */
 .stage {
   position: absolute;
   top: 68px;
   left: 0;
   right: 0;
-  height: 942px;
+  bottom: 0;
 }
 .preview {
   position: absolute;
@@ -306,10 +305,24 @@
   color: var(--silver);
 }
 .body {
+  /* The scroller's gutter for the thumb, past the columns (below), which the closed width leaves out too. */
+  --scroller-end: 13px;
+  position: relative;
   display: flex;
   flex: 1;
   gap: 20px;
   min-height: 0;
+}
+/* The width the scroller's columns have with no item panel open, whether one is open or not: the body's width less the
+   thumb's gutter (the scroller bleeds 12px left and takes it back in padding). The grids size their columns by it
+   (cardColumns.ts), so a grid first shown beside an open panel has the columns it keeps once the panel closes. */
+.closedWidth {
+  position: absolute;
+  left: 0;
+  right: var(--scroller-end);
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 .scrollWrap {
   position: relative;
@@ -334,21 +347,20 @@
      taken back in padding so the grid starts where the design's does. */
   margin: -8px 0 0 -12px;
   /* The columns and their gaps fill what is left beside the thumb's gutter. */
-  padding: 12px 13px 20px 12px;
+  padding: 12px var(--scroller-end) 20px 12px;
   /* A home rail's arrows sit over its cards' edges: the scroller clips what stands past them, and the thumb is there. */
   --paged-rail-arrow-outset: 0px;
 }
-/* The design's Shop grid (Shop | DCL-1 Explorer 2.0, the Shop frames, 1:10790): explorer-shop-card at Fill, six to the
-   row beside the avatar, 16px apart, each card keeping 8px around its visible card for its ring. So the visible cards
-   stand 32px apart both ways: here 187px cards in the 1283px row (the design's 191px in a row that starts 22px further
-   left, under the chips' edge), never stretched, as many as fit, the row's spare width spread between them. The columns keep their width when the item panel opens, so no
-   card resizes: only fewer fit. Once the row's width is measured (cardColumns.ts), the spread gap is set from the
-   left edge instead, and kept while the panel is open, so the columns it leaves stay where they were. */
+/* The design's Shop grid (Shop | DCL-1 Explorer 2.0, the Shop frames, 1:10790 and 1:12690): explorer-shop-card at Fill,
+   six to the row beside the avatar, 16px apart, each card keeping 8px around its visible card for its ring. So the
+   visible cards stand 32px apart both ways, at every screen width: as many columns as fit at least 187px wide (the
+   design's 191px in a row that starts 22px further left, under the chips' edge), stretched to fill the row. Once the
+   row's width is measured (cardColumns.ts), the columns take the width they have with no item panel open and keep it
+   while one is, so no card resizes and the columns the panel leaves stay where they were: only fewer fit. */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, 187px);
-  justify-content: space-between;
-  gap: 32px 12px;
+  grid-template-columns: repeat(auto-fill, minmax(187px, 1fr));
+  gap: 32px;
   align-content: start;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
@@ -364,13 +376,12 @@
   align-content: start;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
-/* RESALE NAME: the NAMEs variant's 197px cards, six to the design's 1282px row, 20px apart both ways there. As the
-   catalogue's, the columns may close to 12px on a row a little short of it, so six still fit rather than five spread wide. */
+/* RESALE NAME: the NAMEs variant's cards, six to the design's 1282px row at 197px, 20px apart both ways at every width:
+   as the catalogue's, as many columns as fit at least 197px wide, stretched to fill the row. */
 .nameGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, 197px);
-  justify-content: space-between;
-  gap: 20px 12px;
+  grid-template-columns: repeat(auto-fill, minmax(197px, 1fr));
+  gap: 20px;
   align-content: start;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
