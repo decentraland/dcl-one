@@ -194,7 +194,7 @@ impl MaskedEmote {
 /// which booth avatars lack, and spring bones simulate only for the player or for avatars in
 /// front of a `PrimaryCamera`, so neither moves a booth avatar.
 #[derive(Component, Default, Debug, Clone, Copy)]
-pub(crate) struct FrozenPose;
+pub struct FrozenPose;
 
 /// Why a frozen avatar has no pose: its standing clip could not be loaded. The renderer that
 /// set `FrozenPose` reads it and ends the run.
@@ -803,7 +803,7 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
 
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
-pub(crate) fn animate(
+pub fn animate(
     mut commands: Commands,
     mut avatars: Query<
         (

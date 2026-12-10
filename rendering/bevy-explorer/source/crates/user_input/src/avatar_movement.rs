@@ -90,9 +90,11 @@ impl Plugin for AvatarMovementPlugin {
                 update_priority_scene.after(
                     ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
                 ),
-                update_scene_driven_animation.after(
-                    ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
-                ),
+                update_scene_driven_animation
+                    .after(
+                        ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
+                    )
+                    .before(avatar::animate::animate),
                 start_movement_periods,
             )
                 .in_set(SceneSets::PostLoop),
