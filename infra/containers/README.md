@@ -145,14 +145,15 @@ are external. Explorer images: pipeline.
 - The wearable validator runs from its own image (`.#image-wearable-validator`,
   `infra/containers/wearable-validator.nix`): the job (`infra/packages/wearable-validator.nix`, Node 24 with the job,
   its rule book and their production dependencies) and the Explorer's `item_render` from the same renderer build as
-  the profile-images image, under lavapipe. Its entrypoint is `tini` and its command `wearable-validator-job`;
+  the profile-images image (its `item` output, so neither image carries the other's renderer), under lavapipe. Its entrypoint is `tini` and its command `wearable-validator-job`;
   `/bin/wearable-validator-self-test` checks a deployed container (services/wearable-validator/docs/deployment.md).
   The job runs as root so it can start `item_render` as the image's unprivileged account (`ITEM_RENDER_USER`,
   1000:1000), which parses creators' files and cannot read the job's secrets; its home, downloads and Mesa shader
   cache are under `/tmp`, so it runs with a read-only root and a writable `/tmp`. Set `LP_NUM_THREADS` (4 by default)
-  to the container's CPU limit as for the profile-images image. `profile-images-images.yml` builds it beside that image
-  for linux/arm64, runs the self-test's render part in it (a fixture hat drawn on its own for both body shapes, no
-  secrets) and publishes it to `QUAY_WEARABLE_VALIDATOR_REPOSITORY` as it publishes the profile-images image. Pair it
+  to the container's CPU limit as for the profile-images image. `profile-images-images.yml` builds it in a job of its own
+  after that image, for linux/arm64, runs the self-test's render part in it (a fixture hat drawn on its own for both
+  body shapes, no secrets) and publishes it to `QUAY_WEARABLE_VALIDATOR_REPOSITORY` when that variable is set; its
+  failure neither holds nor fails the profile-images image. Pair it
   with the APIs image of the same commit: the job speaks the builder's validator routes.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
