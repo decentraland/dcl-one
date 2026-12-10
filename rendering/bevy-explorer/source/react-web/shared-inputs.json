@@ -12969,7 +12969,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
-      "sha256": "889e8bb109c86649c11b61650b89177f1ad9476c33a905d2d95b028e661534e6"
+      "sha256": "4afd1072d723d6a6a03d843e666ac4f34a0f9607ffcfac783e555eb0c16a7158"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bindings.ts",
@@ -13073,7 +13073,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/previewView.ts",
-      "sha256": "c480057bc2ed5f0c115354fa5a3809102e3bf8b37c10c31de50280be73dd3815"
+      "sha256": "b65c48167b3e13ae86c840f2f8cb1e41c209359ff66da77dfb3567fffad6def3"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/profile.ts",
@@ -13309,7 +13309,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarPreviewShop.test.ts",
-      "sha256": "1508f1631f6a93933e7b3dfc8bbc9025468b52345a9b8d080c8b4b3ced931bde"
+      "sha256": "81f3d7e8c32162dec79984d32beb79ce3506d9d56e862748f52833323e1f3f69"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
@@ -13401,7 +13401,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePreviewView.test.ts",
-      "sha256": "b53c43911324ea7a9ec7e440046573444dcefeea275ea1e96bcfa3da49173a41"
+      "sha256": "c3f88d24233690c9549226fb4097cac9dbf5c49dd539e1906d018def7a2e0424"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeProfileReads.test.ts",
@@ -13860,7 +13860,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "63f1bbeecc873df06ac8966c7e401e1dca5cd1edc2c1d8afe25503fc103691c3"
+      "sha256": "a2b28149e99f1ec2749b5a519eee7f7619d01e0f3c7d7fee2f59e79785a8bdb8"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -16672,7 +16672,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "sha256": "9d2cbe2ccd798dd53470a0708f086b091b911b71dd1fad8802a47faf4bb4e550"
+      "sha256": "df779ba183bf91158d325ecd614a69a3ba38a8df1a14e4b279bcb7da861707a6"
     },
     {
       "path": "library/ui/apps/hud/features/engine/BootProgress.module.css",
@@ -17500,7 +17500,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "e101430a2c1c0d1f390a261e434c3663d2cf4d61c0fd84a6a052d58fb5678e5a"
+      "sha256": "acd7aa4ed9409e017032eaa43dfcf99b31e4e515bd574a37a095a0c33eee342d"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -17820,7 +17820,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/avatarDragSurface.test.tsx",
-      "sha256": "575ea7bb3d3aaff27ead9eb0a426c8d22414802815b79978b7d7a9714fda0a4e"
+      "sha256": "e57ff49d697df092cd96f3332c0ab626da2e651d6762848487b87e2d98308d57"
     },
     {
       "path": "library/ui/apps/hud/test/avatarTurner.test.ts",
@@ -21644,11 +21644,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "879f204ded89e66eb3de85af070821f9c80e1a684bc0fe075d3486d9209dd289"
+      "sha256": "e52285fc25eeeb01990768dc43ef0b600034e6e50a603a20212ceb0149c4f432"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "270816926781324d9725ab6526b9161a3975a837c6ee1cd97c6b42d3a25210f1"
+      "sha256": "d8b102cebca31dd8080abf8ddb8548417f1762bec7f6127d13b72fd261534e4d"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
@@ -85690,6 +85690,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
       "to": "library/ui/apps/hud/test/sliderKeys.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarPreviewShop.test.ts",
+      "to": "library/explorer-core/engine/protocol.ts",
       "kind": "test:runtime"
     },
     {

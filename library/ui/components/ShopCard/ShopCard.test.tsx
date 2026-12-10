@@ -517,6 +517,36 @@ describe('ShopCard', () => {
   })
 })
 
+describe('ShopCard flap size and status price', () => {
+  it('draws the regular flap and an amount price by default', () => {
+    const { container } = setup({ categoryIcon: <svg />, price: '25' })
+    expect(screen.getByRole('article')).not.toHaveAttribute('data-flap')
+    expect(container.querySelector('[data-price-status]')).toBeNull()
+  })
+
+  it('marks the large flap and a status price for its styles', () => {
+    const { container } = setup({ categoryIcon: <svg />, flapSize: 'large', price: 'Not for sale', priceStatus: true })
+    expect(screen.getByRole('article')).toHaveAttribute('data-flap', 'large')
+    expect(container.querySelector('[data-price-status]')).toHaveTextContent('Not for sale')
+  })
+
+  it("sizes the large flap as the design's size=large CategoryFlap, at any width", () => {
+    const flap = blockOf(css, ".card[data-flap='large'] .flap")
+    expect(flap).toContain('width: 74.47px')
+    expect(flap).toContain('height: 74.2px')
+    expect(blockOf(css, ".card[data-flap='large'] .flapIcon")).toContain('width: 26px')
+    // not behind the viewport query the catalogue's large flap waits on
+    expect(mediaOf('min-width: 721px')).not.toContain("data-flap='large'")
+  })
+
+  it('lets a status price take the room the tags leave, never under its longest word, the tags keeping their width', () => {
+    expect(blockOf(css, '.meta[data-price-status] > .tags')).toContain('flex: none')
+    const price = blockOf(css, '.meta[data-price-status] > .price')
+    expect(price).toContain('flex: 1 1 0')
+    expect(price).toContain('min-width: min-content')
+  })
+})
+
 describe('ShopCardPrice', () => {
   describe('when the price is in MANA on Ethereum', () => {
     beforeEach(() => {
