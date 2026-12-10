@@ -24,8 +24,10 @@ NFT changes made by supported SQL, mirror and import paths. Unrelated settings d
 not invalidate secret grants. A delayed callback rechecks current policy and the
 captured connection revision, rather than unconditionally voiding a fresh grant.
 
-Root owns one per-serve subscription to the existing `new_deployment` and
-`world_authority` channels. Its callbacks only coalesce bounded local work:
+Root `serve_authority` owns one subscription on each configured serve to the existing
+`new_deployment` and `world_authority` channels; the leased `abgen-conversion` job
+holds a second, on the serve that holds its lease, as a wake-up for its own reconcile.
+Each holds one connection of the serve pool. The root subscription's callbacks only coalesce bounded local work:
 Comms retains its lease for stream-key effects and Worlds wakes its host loop.
 Recognized world hints retain their world name. The host coalesces pending work
 only for currently hosted worlds, retaining per-world cursors across repeated

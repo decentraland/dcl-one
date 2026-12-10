@@ -9,9 +9,15 @@ export type PaginationDotsProps = {
   onSelect: (page: number) => void
   /**
    * `default` is Figma's `pagination-dots`: 14px dots and a 40px pill for the current page. `plain` is
-   * decentraland.org's carousels and rails: 8px dots, the current one white.
+   * decentraland.org's carousels and rails: 8px dots, the current one white. `lobby` is the Explorer
+   * Lobby's: the default dots 10px apart, so each target is 24px square, with a brighter hover fill and a 200ms ease-out.
    */
-  appearance?: 'default' | 'plain'
+  appearance?: 'default' | 'plain' | 'lobby'
+  /**
+   * The current page's fill. `ruby` (default) is the design's. `yellow` keeps 3:1 contrast on the purple of the
+   * Explorer's loading screen, where ruby measures about 2:1. The `plain` look keeps its white current dot.
+   */
+  tone?: 'ruby' | 'yellow'
   /**
    * `compact` (default) keeps the design's 8px between dots, so a plain dot's target is 16px wide. `wide` puts 24px
    * between dots, so every target is at least 24px square, the WCAG 2.5.8 minimum.
@@ -35,6 +41,7 @@ export function PaginationDots({
   current,
   onSelect,
   appearance = 'default',
+  tone = 'ruby',
   spacing = 'compact',
   label,
   pageLabel = slideName,
@@ -45,6 +52,7 @@ export function PaginationDots({
     <div
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-appearance={appearance}
+      data-tone={tone}
       data-spacing={spacing}
       {...(label ? { role: 'group', 'aria-label': label } : null)}
     >

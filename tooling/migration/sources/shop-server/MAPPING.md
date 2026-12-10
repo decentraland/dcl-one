@@ -62,7 +62,8 @@ instant as a `timestamptz`.
 
 - `treasury_proceeds_reconciliation`: audit snapshots of the
   proceeds-to-treasury flow, which the node does not run. There is no
-  target table.
+  target table. Seller funds that flow still holds need reconciliation
+  ([credits boundaries ADR](../../../../docs/adr/2026-12-05-credits-boundaries-at-cutover.md)).
 - `outfit_thumbnails.bytes`: blobs (see above).
 - `pgmigrations`.
 
