@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { CartLine } from "../model/purchase";
 import { isResale, listingTypeFor, marketplaceAccess, needsMarketplace, type MarketplaceAudience } from "./access-rule";
-import type { Session } from "../model/settlement";
+import { SIGNED_OUT, type Session } from "../model/settlement";
+import { evmAddress } from "../model/address";
 
 /** Only the fields the rule reads. */
 function line(token: "item" | "token", opts: { category?: string; name?: string; rentalId?: string } = {}): CartLine {
@@ -39,9 +40,9 @@ describe("the listings a visitor is offered", () => {
 });
 
 describe("who a Marketplace feature is for", () => {
-  const web3 = { kind: "web3", wallet: "0x0000000000000000000000000000000000000001" } as Session;
-  const web2 = { kind: "web2", account: "0x0000000000000000000000000000000000000002" } as Session;
-  const out = { kind: "signedOut" } as Session;
+  const web3: Session = { kind: "web3", wallet: evmAddress("0x0000000000000000000000000000000000000001") };
+  const web2: Session = { kind: "web2", account: evmAddress("0x0000000000000000000000000000000000000002") };
+  const out: Session = SIGNED_OUT;
   const access = (session: Session, audience: MarketplaceAudience, manaHeld?: boolean | null) => marketplaceAccess(true, { session, resolving: false, manaHeld }, true, audience);
 
   it("is off with the flag off or the node not offering resales, and waits while the flag or the session is unknown", () => {
