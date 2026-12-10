@@ -663,8 +663,14 @@ class WorkflowTest(unittest.TestCase):
             owners = set()
             for step in re.split(r'^      - ', job, flags=re.M):
                 step = re.split(r'(?m)^    \S', step)[0]
-                # One file per step, or a later step overwrites the units an earlier one named.
-                for file in set(re.findall(r'(?<![0-9&])>\s*target/cargo-messages/([\w.-]+\.jsonl)', step)):
+                # One writer per file, or a later step overwrites the units an earlier one named.
+                # Exclude read-only invocations that only consume an earlier step's jsonl manifest.
+                step_without_readers = re.sub(
+                    r'(?m)^[^\n]*(?:bevy-test-bin\.py|dev-regressions\.py\s+--bevy-artifacts)[^\n]*$',
+                    '',
+                    step,
+                )
+                for file in set(re.findall(r'target/cargo-messages/([\w.-]+\.jsonl)', step_without_readers)):
                     with self.subTest(job=name, file=file):
                         self.assertNotIn(file, owners)
                     owners.add(file)

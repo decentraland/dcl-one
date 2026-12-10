@@ -35,5 +35,21 @@ class RunUnittestParallelTests(unittest.TestCase):
         self.assertEqual(mod.main(['-s', str(self.dir), '-p', 'test_fail.py']), 1)
 
 
+    def test_discovers_nested_subpackages_like_unittest_discover(self):
+        sub = self.dir / 'nested'
+        sub.mkdir()
+        (sub / '__init__.py').write_text('', encoding='utf-8')
+        (sub / 'test_sub.py').write_text(
+            'import unittest\nclass S(unittest.TestCase):\n def test_ok(self): pass\n',
+            encoding='utf-8',
+        )
+        non_pkg = self.dir / 'not_a_package'
+        non_pkg.mkdir()
+        (non_pkg / 'test_ignored.py').write_text('raise RuntimeError("must not run")\n', encoding='utf-8')
+        files = mod.discover_files(self.dir, ['test_*.py'])
+        self.assertEqual([p.name for p in files], ['test_sub.py'])
+        self.assertEqual(mod.main(['-s', str(self.dir), '-p', 'test_*.py', '-j', '2']), 0)
+
+
 if __name__ == '__main__':
     unittest.main()

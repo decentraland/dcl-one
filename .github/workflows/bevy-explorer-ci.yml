@@ -34,7 +34,6 @@
       - .github/actions/bevy-explorer-ci-status/**
       - .github/actions/bevy-explorer-tools/**
       - .github/actions/bevy-explorer-scene-runtime/**
-      - .github/actions/setup-sccache/**
       - flake.*
       - rendering/bevy-explorer/**
       - rendering/avatar-preview/**
@@ -239,6 +238,8 @@ jobs:
     env:
       # Use system Git for LiveKit's libyuv submodule; libgit2's macOS TLS fetch can fail.
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      SCCACHE_GHA_ENABLED: 'true'
+      SCCACHE_GHA_VERSION: dcl-bevy-windows-v1
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -386,26 +387,33 @@ jobs:
         run: |
           python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target
           mkdir -p target/cargo-messages
-      # Scope RUSTC_WRAPPER to compilation so the dependency-cache key stays unchanged,
-      # and activate sccache only when the target cache restored an entry so a cold miss
-      # does not flood the repository Actions cache.
-      - name: Set up optional compiler cache
-        id: compiler-cache
-        uses: ./.github/actions/setup-sccache
+      # Scope RUSTC_WRAPPER to compilation so the dependency-cache key stays unchanged.
+      - name: Restore the Windows compiler cache tool
+        id: compiler-cache-tool
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          enabled: ${{ steps.target-cache.outputs.cache-matched-key != '' }}
-          cache-version: dcl-bevy-test-${{ runner.os }}-${{ runner.arch }}-v1
+          path: ${{ runner.tool_cache }}/sccache/0.19.0
+          key: bevy-sccache-tool-${{ runner.os }}-${{ runner.arch }}-0.19.0
+      - name: Install the optional Windows compiler cache
+        id: compiler-cache
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.19.0
+          disable_annotations: true
+      - name: Save the Windows compiler cache tool
+        if: runner.os == 'Windows' && steps.compiler-cache.outcome == 'success' && steps.compiler-cache-tool.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/sccache/0.19.0
+          key: ${{ steps.compiler-cache-tool.outputs.cache-primary-key }}
       # Every cargo call of a native job writes its messages to target/cargo-messages: the prune keeps only the units they name.
       - name: Test the texture decoder boundaries
-        env:
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
         run: |
-          if ! cargo test --manifest-path vendor/basisu/Cargo.toml --locked --lib --target-dir target \
-            --no-run --message-format=json-render-diagnostics > target/cargo-messages/basisu.jsonl; then
-            export RUSTC_WRAPPER=
-            cargo test --manifest-path vendor/basisu/Cargo.toml --locked --lib --target-dir target \
-              --no-run --message-format=json-render-diagnostics > target/cargo-messages/basisu.jsonl
-          fi
+          cargo test --manifest-path vendor/basisu/Cargo.toml --locked --lib --target-dir target \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/basisu.jsonl
           cargo test --manifest-path vendor/basisu/Cargo.toml --locked --lib --target-dir target
       # the patched Bevy crates are git dependencies, not workspace members, so `cargo test --all`
       # never compiles their tests, and cargo tests a non-member with dev-dependencies only from
@@ -415,26 +423,15 @@ jobs:
       # transitions, with the features the explorer enables on them, and `bevy_pbr`, whose skinning
       # the explorer patches: a run of its own, so its dependencies add no feature to the first three.
       - name: Test the patched Bevy crates
-        env:
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
         run: |
           cp Cargo.lock ../bevy/Cargo.lock
-          if ! cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform --lib \
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform --lib \
             --features bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests \
-            --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests.jsonl; then
-            export RUSTC_WRAPPER=
-            cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform --lib \
-              --features bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests \
-              --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests.jsonl
-          fi
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests.jsonl
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p bevy_transform --lib \
             --features bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd --target-dir target/fork-tests
-          if ! cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests \
-            --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-pbr.jsonl; then
-            export RUSTC_WRAPPER=
-            cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests \
-              --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-pbr.jsonl
-          fi
+          cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/fork-tests-pbr.jsonl
           cargo test --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib --target-dir target/fork-tests
       - name: Take the scene runtime from its job
         if: runner.os == 'Linux'
@@ -444,7 +441,7 @@ jobs:
       - name: Run the native test suite
         env:
           DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '1'
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
+          RUSTC_WRAPPER: ${{ runner.os == 'Windows' && steps.compiler-cache.outcome == 'success' && 'sccache' || '' }}
         run: |
           # Reports belong to this run, including when an older target was restored.
           rm -rf target/cargo-timings
@@ -455,6 +452,7 @@ jobs:
           fi
           # The dcl_deno_ipc integration test makes Cargo build the sidecar in this invocation.
           if ! cargo test --all "${runtime_features[@]}" --profile ci-test --locked --timings --no-run --message-format=json-render-diagnostics > target/cargo-messages/native-tests.jsonl; then
+            [ -n "${RUSTC_WRAPPER:-}" ] || exit 1
             export RUSTC_WRAPPER=
             cargo test --all "${runtime_features[@]}" --profile ci-test --locked --timings --no-run --message-format=json-render-diagnostics > target/cargo-messages/native-tests.jsonl
           fi
@@ -511,15 +509,9 @@ jobs:
         # The node's profile-image renderer. The bin needs its feature, which `cargo test --all` does not enable;
         # this is the feature set apps/bevy-explorer/build-avatar-render.py ships. Linux only, as the node is.
         if: runner.os == 'Linux'
-        env:
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
         run: |
-          if ! cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
-            > target/cargo-messages/avatar-render.jsonl; then
-            export RUSTC_WRAPPER=
-            cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
-              > target/cargo-messages/avatar-render.jsonl
-          fi
+          cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
+            > target/cargo-messages/avatar-render.jsonl
           cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked
       - name: Use Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -559,7 +551,7 @@ jobs:
         # performance-testing uses the Windows and macOS binaries from main on the laptops
         # and the Linux binary to assemble the report.
         env:
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
+          RUSTC_WRAPPER: ${{ runner.os == 'Windows' && steps.compiler-cache.outcome == 'success' && 'sccache' || '' }}
         run: |
           if ! cargo build --package benchmark --release --locked --message-format=json-render-diagnostics > target/cargo-messages/benchmark.jsonl; then
             export RUSTC_WRAPPER=
@@ -580,11 +572,9 @@ jobs:
           path: rendering/bevy-explorer/source/target/release/benchmark${{ runner.os == 'Windows' && '.exe' || '' }}
           if-no-files-found: error
           retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
-      - name: Record compiler cache results
-        if: always() && steps.compiler-cache.outputs.ready == 'true'
-        run: |
-          sccache --show-stats || true
-          sccache --show-stats --stats-format=json > target/sccache-stats.json || true
+      - name: Record Windows compiler cache results
+        if: always() && runner.os == 'Windows' && steps.compiler-cache.outcome == 'success'
+        run: sccache --show-stats --stats-format=json > target/sccache-stats.json
       - name: Upload native compilation timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -678,12 +668,6 @@ jobs:
         run: |
           python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target
           mkdir -p target/cargo-messages
-      - name: Set up optional compiler cache
-        id: compiler-cache
-        uses: ./.github/actions/setup-sccache
-        with:
-          enabled: ${{ steps.target-cache.outputs.cache-matched-key != '' }}
-          cache-version: dcl-bevy-headless-${{ runner.os }}-${{ runner.arch }}-v1
       # The sidecar is compiled with the scene runtime inside, so it is taken before the build.
       - name: Take the scene runtime from its job
         uses: ./.github/actions/bevy-explorer-scene-runtime
@@ -692,25 +676,12 @@ jobs:
       - name: Build headless engine and sidecar
         env:
           CARGO_MESSAGES: ${{ github.workspace }}/rendering/bevy-explorer/source/target/cargo-messages/headless.jsonl
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
-        run: |
-          if ! python3 ../../../apps/bevy-explorer/build-headless.py --scene-runtime-cache ../../../.cache/scene-runtime; then
-            export RUSTC_WRAPPER=
-            rm -f "$CARGO_MESSAGES"
-            python3 ../../../apps/bevy-explorer/build-headless.py --scene-runtime-cache ../../../.cache/scene-runtime
-          fi
+        run: python3 ../../../apps/bevy-explorer/build-headless.py --scene-runtime-cache ../../../.cache/scene-runtime
       - name: Test the headless sandbox CLI
-        env:
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
         run: |
-          if ! cargo test --release --locked --no-default-features --features headless,livekit --bin headless --no-run \
-            --message-format=json-render-diagnostics > target/cargo-messages/headless-tests.jsonl; then
-            export RUSTC_WRAPPER=
-            cargo test --release --locked --no-default-features --features headless,livekit --bin headless --no-run \
-              --message-format=json-render-diagnostics > target/cargo-messages/headless-tests.jsonl
-          fi
+          cargo test --release --locked --no-default-features --features headless,livekit --bin headless --no-run \
+            --message-format=json-render-diagnostics > target/cargo-messages/headless-tests.jsonl
           cargo test --release --locked --no-default-features --features headless,livekit --bin headless
-          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
       - name: Strip the Linux distribution before testing
@@ -979,40 +950,15 @@ jobs:
         run: |
           python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target
           mkdir -p target/cargo-messages
-      - name: Set up optional compiler cache
-        id: compiler-cache
-        uses: ./.github/actions/setup-sccache
-        with:
-          enabled: ${{ steps.target-cache.outputs.cache-matched-key != '' }}
-          cache-version: dcl-bevy-clippy-${{ runner.os }}-${{ runner.arch }}-v1
-      - env:
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
-        run: |
-          if ! cargo clippy --locked --workspace --all-targets --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/clippy.jsonl; then
-            export RUSTC_WRAPPER=
-            cargo clippy --locked --workspace --all-targets --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/clippy.jsonl
-          fi
+      - run: cargo clippy --locked --workspace --all-targets --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/clippy.jsonl
         shell: bash
       - name: Avatar crate without the explorer feature
-        env:
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
-        run: |
-          if ! cargo check --locked -p avatar --no-default-features --message-format=json-render-diagnostics > target/cargo-messages/avatar.jsonl; then
-            export RUSTC_WRAPPER=
-            cargo check --locked -p avatar --no-default-features --message-format=json-render-diagnostics > target/cargo-messages/avatar.jsonl
-          fi
+        run: cargo check --locked -p avatar --no-default-features --message-format=json-render-diagnostics > target/cargo-messages/avatar.jsonl
         shell: bash
       # `--workspace --all-targets` skips the bin: it needs a feature the default set lacks. This is the feature
       # set apps/bevy-explorer/build-avatar-render.py ships.
       - name: Avatar renderer binary with its feature
-        env:
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
-        run: |
-          if ! cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render.jsonl; then
-            export RUSTC_WRAPPER=
-            cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render.jsonl
-          fi
-          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
+        run: cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render.jsonl
         shell: bash
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
@@ -1104,28 +1050,15 @@ jobs:
         run: |
           python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target
           mkdir -p target/cargo-messages
-      - name: Set up optional compiler cache
-        id: compiler-cache
-        uses: ./.github/actions/setup-sccache
-        with:
-          enabled: ${{ steps.target-cache.outputs.cache-matched-key != '' }}
-          cache-version: dcl-bevy-relay-wake-${{ runner.os }}-${{ runner.arch }}-v1
       # The runner image's Chrome and its matching driver; the test runner serves the page cross-origin
       # isolated, so the memory is shared.
       - name: Test the relay wake in headless Chrome
-        env:
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
         run: |
           export CHROMEDRIVER="${CHROMEWEBDRIVER:?the runner image provides Chrome and its driver}/chromedriver"
           export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
-          if ! cargo test --locked -p dcl_wasm --lib --target wasm32-unknown-unknown \
-            --no-run --message-format=json-render-diagnostics > target/cargo-messages/relay-wake.jsonl; then
-            export RUSTC_WRAPPER=
-            cargo test --locked -p dcl_wasm --lib --target wasm32-unknown-unknown \
-              --no-run --message-format=json-render-diagnostics > target/cargo-messages/relay-wake.jsonl
-          fi
+          cargo test --locked -p dcl_wasm --lib --target wasm32-unknown-unknown \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/relay-wake.jsonl
           cargo test --locked -p dcl_wasm --lib --target wasm32-unknown-unknown
-          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
       # Saved as the Clippy job saves its cache.
@@ -1388,13 +1321,6 @@ jobs:
       - name: Restore the path dependencies' cached file times
         if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target ../../avatar-preview/target
-      - name: Set up optional compiler cache
-        id: compiler-cache
-        if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')
-        uses: ./.github/actions/setup-sccache
-        with:
-          enabled: ${{ steps.wasm-pr-cache.outputs.cache-matched-key != '' || steps.wasm-own-cache.outputs.cache-matched-key != '' || steps.wasm-cache.outputs.cache-matched-key != '' || steps.preview-target-cache.outputs.cache-matched-key != '' }}
-          cache-version: dcl-bevy-wasm-${{ env.BEVY_WEB_OPT }}-${{ runner.os }}-${{ runner.arch }}-v1
       # The pnpm store is kept between runs, keyed on the three lockfiles (the CDN package job restores it
       # under the same key); only main saves it.
       - name: Restore the pnpm store
@@ -1412,17 +1338,7 @@ jobs:
       - name: Build and test the local web app
         env:
           pnpm_config_store_dir: ${{ runner.temp }}/pnpm-store
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
-        run: |
-          if ! python3 ../../../apps/bevy-explorer/build-web.py --engine-cache ../../../.cache/bevy-engine --preview-cache ../../../.cache/avatar-preview --scene-runtime-cache ../../../.cache/scene-runtime ${{ env.BEVY_WEB_OPT == 'unoptimized' && '--no-opt' || '' }} --shared-build; then
-            if [ -n "${RUSTC_WRAPPER:-}" ]; then
-              export RUSTC_WRAPPER=
-              python3 ../../../apps/bevy-explorer/build-web.py --engine-cache ../../../.cache/bevy-engine --preview-cache ../../../.cache/avatar-preview --scene-runtime-cache ../../../.cache/scene-runtime ${{ env.BEVY_WEB_OPT == 'unoptimized' && '--no-opt' || '' }} --shared-build
-            else
-              exit 1
-            fi
-          fi
-          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
+        run: python3 ../../../apps/bevy-explorer/build-web.py --engine-cache ../../../.cache/bevy-engine --preview-cache ../../../.cache/avatar-preview --scene-runtime-cache ../../../.cache/scene-runtime ${{ env.BEVY_WEB_OPT == 'unoptimized' && '--no-opt' || '' }} --shared-build
       - name: Save the pnpm store from main
         if: github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1886,27 +1802,9 @@ jobs:
         uses: ./.github/actions/bevy-explorer-tools
         with:
           package: bevy-web-tools
-      - name: Set up optional compiler cache
-        id: compiler-cache
-        if: steps.wasm-pr-probe.outputs.cache-hit != 'true'
-        uses: ./.github/actions/setup-sccache
-        with:
-          enabled: ${{ steps.wasm-pr-cache.outputs.cache-matched-key != '' }}
-          cache-version: dcl-bevy-wasm-unoptimized-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Compile the web engine as a pull request does
         if: steps.wasm-pr-probe.outputs.cache-hit != 'true'
-        env:
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
-        run: |
-          if ! python3 ../../../apps/bevy-explorer/build-web.py --no-opt --target-only; then
-            if [ -n "${RUSTC_WRAPPER:-}" ]; then
-              export RUSTC_WRAPPER=
-              python3 ../../../apps/bevy-explorer/build-web.py --no-opt --target-only
-            else
-              exit 1
-            fi
-          fi
-          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
+        run: python3 ../../../apps/bevy-explorer/build-web.py --no-opt --target-only
       - name: Record the path dependencies' file times for the cache
         if: steps.wasm-pr-probe.outputs.cache-hit != 'true'
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
