@@ -202,7 +202,8 @@ def web(no_opt=False, engine_cache=None, shared_build=False, performance_profile
     run(*pnpm(), '--dir', 'react-web', 'run', 'test', env={**web_env, 'NODE_OPTIONS': node_options})
     run(*pnpm(), '--dir', 'react-web/bridge-scene', 'run', 'bundle', env=web_env)
     # The engine's default portable on every web host, versioned with it (scripts/scene-export.mjs).
-    run(*pnpm(), '--dir', 'movement-scene', 'run', 'export-web', env=web_env)
+    if not os.environ.get('DCL_PRIVATE_SAME_FRAME_CONTROLLER'):
+        run(*pnpm(), '--dir', 'movement-scene', 'run', 'export-web', env=web_env)
     output = APP / 'dist/web'
     if output.exists():
         shutil.rmtree(output)

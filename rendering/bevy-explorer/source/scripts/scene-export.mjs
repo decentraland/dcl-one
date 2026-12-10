@@ -15,7 +15,7 @@
 // still a pointer it fails and exports nothing, and a failed build or export, or a realm that does
 // not name the scene by that url, removes what it wrote.
 import { spawnSync } from 'node:child_process'
-import { closeSync, openSync, readFileSync, readSync, readdirSync, rmSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -94,10 +94,51 @@ if (pointers.length > 0) {
   for (const file of pointers) console.error(`  ${relative(scene, file)}`)
   process.exit(1)
 }
+const exact = process.env.SCENE_EXPORT_EXACT_CONTROLLER
+if (exact !== undefined && !/^baf[a-z2-7]{56}$/.test(exact)) throw new Error('Invalid diagnostic controller CID')
+
+function allowDiagnosticCandidate() {
+  const file = join(scene, 'bin/game.js')
+  const source = readFileSync(file, 'utf8')
+  const original = 'filter(t){return t.componentId>Yd?!1:!!t},type:"renderer"'
+  const replacement = 'filter(t){return t.componentId>Yd&&t.componentId!==3344680846?!1:!!t},type:"renderer"'
+  if (source.split(original).length !== 2 || !/\bYd=2048\b/.test(source)) {
+    throw new Error('Expected the pinned renderer component filter exactly once')
+  }
+  writeFileSync(file, source.replace(original, replacement))
+}
+
+function compareDiagnosticContent(a, b) {
+  const dir = file => file.slice(0, Math.max(0, file.lastIndexOf('/')))
+  const left = dir(a.file)
+  const right = dir(b.file)
+  const compare = (first, second) => first === second ? 0 : first > second ? 1 : -1
+  if (left === right) return compare(a.file, b.file)
+  if (!left || right.startsWith(`${left}/`)) return -1
+  if (!right || left.startsWith(`${right}/`)) return 1
+  return compare(right, left)
+}
+
+function orderDiagnosticContent() {
+  const aboutPath = join(destination, realm, 'about')
+  const about = readFileSync(aboutPath, 'utf8')
+  const exported = sceneUrn(about).split(':')[3].split('?')[0]
+  const entityPath = join(destination, exported)
+  const entity = JSON.parse(readFileSync(entityPath, 'utf8'))
+  entity.content.sort(compareDiagnosticContent)
+  writeFileSync(join(destination, exact), JSON.stringify(entity))
+  if (exported !== exact) rmSync(entityPath)
+  writeFileSync(aboutPath, about.replace(exported, exact))
+}
+
 try {
   sdk('build', '--production', '--skip-install')
+  if (exact) allowDiagnosticCandidate()
   const comms = values.commsAdapter == null ? [] : ['--commsAdapter', values.commsAdapter]
-  sdk('export-static', '--destination', destination, '--realmName', realm, '--baseUrl', baseUrl, ...comms)
+  const date = process.env.SCENE_EXPORT_TIMESTAMP
+  const timestamp = date ? ['--timestamp', date] : []
+  sdk('export-static', '--destination', destination, '--realmName', realm, '--baseUrl', baseUrl, ...comms, ...timestamp)
+  if (exact) orderDiagnosticContent()
   console.log(sceneUrn(readFileSync(join(destination, realm, 'about'), 'utf8')))
 } catch (error) {
   // a refused export goes too: the native file-realm loader ignores its baseUrl and would load it

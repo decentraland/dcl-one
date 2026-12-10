@@ -1,7 +1,7 @@
 import { AssetLoad, AudioSource, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, Entity, MovementAnimation, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
-import { gait, moveSpeed, orientation, recordSentSlide, relativeDegrees, updateHorizontalVelocity } from './horizontal';
+import { gait, moveSpeed, orientation, recordSentSlide, relativeDegrees, settlePhaseCandidate, updateHorizontalVelocity, writePhaseCandidate } from './horizontal';
 import { animationVerticalSpeed, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, recordSlideReply, stunned, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
 import { slope } from './slope';
@@ -79,6 +79,8 @@ var lastPublished = Vector3.Zero();
 
 function initFrame() {
   tick += 1;
+  const phaseRequestedZ = settlePhaseCandidate();
+  if (phaseRequestedZ !== undefined) lastPublished.z = phaseRequestedZ;
   Vector3.copyFrom(playerPosition, prevPlayerPosition);
   const playerTransform = Transform.get(engine.PlayerEntity)
   Vector3.copyFrom(playerTransform.position, playerPosition);
@@ -261,6 +263,7 @@ function writeMovement() {
   // The glider's loops, from the same tick as the animation's sounds above
   updateGliderLoops();
 
+  writePhaseCandidate();
   Vector3.copyFrom(velocity, lastPublished);
 }
 

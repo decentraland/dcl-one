@@ -14,7 +14,8 @@ import type { Gait } from './animation-parameters';
 import { airLaunchTime, isGliding, leftEdge, slideVelocity, steepAhead, stunEndTime, stunned, wallContact } from './vertical';
 import { NO_SLOPE, Slope, slope } from './slope';
 import { getWalkAxis } from './walk';
-import { oneStep, stepsFor, tickAdvance } from './clock';
+import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
+import { acceptedPhaseAck, admissiblePhaseEdge, currentPhaseTick, publishPhaseCandidate, type CandidateIdentity } from './same-frame-live';
 import { settings } from './settings';
 import { turnToward } from './turn';
 
@@ -230,6 +231,32 @@ function advance(s: State, c: StepInput, time: number) {
   for (let k = 0; k < n; k++) step(s, c, time / n);
 }
 
+// Stock state always advances. The optional split state is committed only on an apply ack.
+let phaseCandidate: { id: CandidateIdentity; state: State; meanZ: number } | undefined;
+
+export function settlePhaseCandidate(): number | undefined {
+  const pending = phaseCandidate;
+  phaseCandidate = undefined;
+  if (!pending) return undefined;
+  const requestedZ = acceptedPhaseAck(currentPhaseTick(), pending.id);
+  if (requestedZ !== undefined) Object.assign(state, pending.state);
+  console.log('LOCOMOTION_PHASE_ACK ' + JSON.stringify({
+    frame: pending.id.frame, generation: pending.id.generation, job: pending.id.job, edge: pending.id.edge,
+    committed: requestedZ !== undefined, requestedZ: requestedZ ?? null, terminalZ: state.vz,
+  }));
+  return requestedZ;
+}
+
+export function writePhaseCandidate() {
+  const pending = phaseCandidate;
+  if (!pending) return;
+  if (Math.abs(velocity.x) > 1e-5 || !Number.isFinite(velocity.z) || !Number.isFinite(pending.meanZ)) {
+    phaseCandidate = undefined;
+    return;
+  }
+  publishPhaseCandidate(pending.id, pending.meanZ, Math.fround(velocity.z));
+}
+
 export function updateHorizontalVelocity() {
   readInput();
   launchTime = airLaunchTime();
@@ -242,6 +269,24 @@ export function updateHorizontalVelocity() {
   // The steps up to this frame use the previous tick's keys, but leaving an edge applies to them at once, so a release a
   // frame before an edge is a release in the air past it.
   if (leftEdge) prevInput.grounded = false;
+  const phase = !horizontalResync && !leftEdge && !stunned() && !isGliding &&
+    prevInput.grounded && input.grounded && slope.angle === 0 && !steepAhead() && !wallContact() &&
+    !inputSystem.isPressed(InputAction.IA_JUMP) && !inputSystem.isPressed(InputAction.IA_MODIFIER) &&
+    !inputSystem.isPressed(InputAction.IA_WALK) && state.ex === 0 && state.ez === 0 &&
+    Math.abs(state.vx) <= 1e-5 && Math.abs(fwd.x) <= 1e-5 && fwd.z >= 1 - 1e-6 &&
+    prevInput.x === 0 && input.x === 0 && (prevInput.z === 0 || prevInput.z === 1) &&
+    (input.z === 0 || input.z === 1) && input.limit === jogSpeed && prevInput.limit === jogSpeed
+    ? admissiblePhaseEdge(prevInput.z === 1, input.z === 1, frameTime, tickAdvance) : null;
+  if (phase) {
+    const split = { ...state };
+    const offset = phase.offsetHi;
+    const tail = frameTime - offset;
+    advance(split, prevInput, offset);
+    const before = split.vz;
+    advance(split, input, tail);
+    const mean = (before * offset + split.vz * tail) / frameTime;
+    phaseCandidate = { id: phase, state: split, meanZ: Math.abs(mean) < 0.01 ? 0 : mean };
+  }
   advance(state, prevInput, tickAdvance);
 
   composeHorizontalReply(state.vx, state.vz, state.ex, state.ez,

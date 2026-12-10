@@ -37,6 +37,7 @@ use ipfs::{
 use scene_runner::{
     initialize_scene::{PortableScenes, PARCEL_SIZE},
     renderer_context::RendererSceneContext,
+    same_frame_probe::{flat_track, PhaseProbe},
     update_world::{
         avatar_modifier_area::InputModifier,
         mesh_collider::{
@@ -689,6 +690,9 @@ pub(crate) fn apply_movement(
     movement_control: Res<EngineMovementControl>,
     central: Res<CentralCollisions>,
     penetration_bounds: Res<PenetrationBounds>,
+    frame: Res<bevy::diagnostic::FrameCount>,
+    phase_contexts: Query<&RendererSceneContext>,
+    mut phase_probe: Option<ResMut<PhaseProbe>>,
 ) {
     let Ok((player, mut transform, mut dynamic_state, movement, mut ground)) = player.single_mut()
     else {
@@ -705,6 +709,28 @@ pub(crate) fn apply_movement(
     // Orientation was already set this frame by `apply_rotation` (pipeline step 1);
     // here we only apply velocity. The same suppression gate still governs velocity.
     let suppress = movement_suppressed(&movement_control, movement);
+    let before = transform.translation;
+    let phase_choice = phase_probe.as_deref_mut().filter(|probe| probe.has_candidate()).and_then(|probe| {
+        let flat = !suppress && landed(dynamic_state.ground_height) && before.y.abs() <= 0.02
+            && (before.x - 384.0).abs() <= 0.25 && (703.90..=734.0).contains(&(-before.z))
+            && requested.x.abs() <= 1e-5 && requested.y.abs() <= 0.05 && movement.component.ground_direction == Vec3::NEG_Y
+            && central.0.is_empty() && penetration_bounds.0 == DVec3::ZERO && penetration_bounds.1 == DVec3::ZERO
+            && movement_control.suppress_clipping.is_empty()
+            && info.0.external_velocity.as_ref().is_none_or(|value| value.world_vec_to_vec3().length_squared() <= 1e-10)
+            && containing_scenes.get(player).iter().any(|entity| {
+                phase_contexts.get(*entity).is_ok_and(|context| !context.is_portable && flat_track(&context.hash))
+            });
+        probe.choose(frame.0, movement.scene, movement.scene_start_tick, movement.scene_last_update,
+            movement.initiated_at, requested, flat)
+    });
+    let requested = phase_choice.map_or(requested, |choice| choice.requested);
+
+    common::latency_probe::mark(
+        "Requested",
+        frame.0,
+        0,
+        [requested.x, requested.y, -requested.z],
+    );
 
     if suppress || requested == Vec3::ZERO {
         // Whoever holds the physics suppression moves the avatar and reports its velocity.
@@ -724,6 +750,19 @@ pub(crate) fn apply_movement(
                 .or(Some(Vector3::world_vec_from_vec3(&Vec3::ZERO))),
             external_velocity: info.0.external_velocity,
         };
+        common::latency_probe::mark(
+            "Pose",
+            frame.0,
+            0,
+            [
+                transform.translation.x,
+                transform.translation.y,
+                -transform.translation.z,
+            ],
+        );
+        if let Some((probe, choice)) = phase_probe.as_deref_mut().zip(phase_choice) {
+            probe.finish(choice, frame.0, before, transform.translation, time_res.delta_secs_f64());
+        }
         return;
     };
 
@@ -809,6 +848,19 @@ pub(crate) fn apply_movement(
     let velocity = velocity.as_vec3();
 
     transform.translation = position.with_y(position.y.max(0.0));
+    if let Some((probe, choice)) = phase_probe.as_deref_mut().zip(phase_choice) {
+        probe.finish(choice, frame.0, before, transform.translation, time_res.delta_secs_f64());
+    }
+    common::latency_probe::mark(
+        "Applied",
+        frame.0,
+        0,
+        [
+            transform.translation.x,
+            transform.translation.y,
+            -transform.translation.z,
+        ],
+    );
 
     // for now we hack in the old dynamic state values for animations
     dynamic_state.velocity = velocity;

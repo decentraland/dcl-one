@@ -760,12 +760,15 @@ pub(crate) fn initialize_scene(
             _ => panic!("bad state"),
         };
 
-        let crdt_component_interfaces = CrdtComponentInterfaces(HashMap::from_iter(
+        let mut crdt_component_interfaces = CrdtComponentInterfaces(HashMap::from_iter(
             crdt_component_interfaces
                 .0
                 .iter()
                 .map(|(id, interface)| (*id, interface.crdt_type())),
         ));
+        if crate::same_frame_probe::matches_portable(&context.hash, context.is_portable) {
+            crdt_component_interfaces.0.insert(crate::same_frame_probe::CANDIDATE, CrdtType::LWW_ROOT);
+        }
 
         let inspected = testing_data
             .inspect_hash

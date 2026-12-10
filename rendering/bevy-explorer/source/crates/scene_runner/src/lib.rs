@@ -90,6 +90,7 @@ pub mod permissions;
 pub mod portables;
 pub mod primary_entities;
 pub mod renderer_context;
+pub mod same_frame_probe;
 pub mod scene_lod;
 pub mod scene_partition;
 pub mod scene_spawn_slice;
@@ -414,6 +415,7 @@ impl Plugin for SceneRunnerPlugin {
 
         // let (sender, receiver) = tokio::sync::mpsc::channel(1000);
         let (sender, receiver) = scene_response_channel();
+        app.init_resource::<same_frame_probe::PhaseProbe>();
         app.insert_resource(SceneUpdates {
             sender,
             receiver: SyncCell::new(receiver),
@@ -1819,6 +1821,7 @@ fn send_scene_updates(
     preview_mode: Res<PreviewMode>,
     mut buf: Local<Vec<u8>>,
     mut realm_info_cache: Local<RealmInfoCache>,
+    mut phase_probe: Option<ResMut<same_frame_probe::PhaseProbe>>,
 ) {
     let updates = &mut *updates;
     let buf = &mut *buf;
@@ -2060,9 +2063,22 @@ fn send_scene_updates(
     let now = time.elapsed_secs_f64();
     let dt = dispatch_dt(context.tick_number, context.last_sent, now);
 
+    let phase_sent = phase_probe.as_deref_mut().and_then(|probe| {
+        (updates.priority_scenes.get("movement_controller") == Some(&ent)).then_some(())?;
+        probe.prepare(ent, &mut context, engine_info.frame.0, now, time.delta_secs_f64(),
+            preview_mode.is_preview && common::util::is_loopback_url(&realm.about_url))
+    });
     let crdt = context.crdt_store.take_updates();
     if let Some(mut traffic) = traffic {
         traffic.record_sent(&crdt);
+    }
+    if updates.priority_scenes.get("movement_controller") == Some(&ent) {
+        common::latency_probe::mark(
+            "SceneSend",
+            engine_info.frame.0,
+            context.tick_number,
+            [0.0; 3],
+        );
     }
     if let Err(e) = sender.send(RendererResponse::Ok(crdt, census, dt)) {
         error!(
@@ -2073,6 +2089,7 @@ fn send_scene_updates(
     } else {
         context.set_in_flight(true);
         context.last_sent = now;
+        if let Some((probe, sent)) = phase_probe.as_deref_mut().zip(phase_sent) { probe.dispatched(sent); }
         dcl_assert!(!updates.jobs_in_flight.contains(&ent));
         updates.jobs_in_flight.insert(ent);
     }
@@ -2093,6 +2110,7 @@ fn receive_scene_updates(
     mut entity_allocated_events: EventWriter<EntityAllocatedEvent>,
     mut profile_events: EventWriter<SceneProfileEvent>,
     mut traffic: Query<&mut scene_traffic::SceneTraffic>,
+    mut phase_probe: Option<ResMut<same_frame_probe::PhaseProbe>>,
 ) {
     loop {
         let maybe_completed_job = match updates.receiver().try_recv() {
@@ -2189,6 +2207,17 @@ fn receive_scene_updates(
                             // can't un-break it; still fall through to free the job slot
                             debug!("[{scene_id:?}] discarding update for broken scene");
                         } else {
+                            if updates.priority_scenes.get("movement_controller") == Some(&root) {
+                                common::latency_probe::mark(
+                                    "SceneReply",
+                                    frame.0,
+                                    context.tick_number,
+                                    [0.0; 3],
+                                );
+                            }
+                            if let Some(probe) = phase_probe.as_deref_mut() {
+                                probe.received(root, context.start_tick, frame.0, &crdt);
+                            }
                             context.tick_number = context.tick_number.wrapping_add(1);
                             if context
                                 .refreeze_at_tick
@@ -2215,6 +2244,7 @@ fn receive_scene_updates(
                             died.extend(std::mem::take(&mut context.death_row));
                             context.death_row = died;
                             for message in messages.into_iter() {
+                                if let Some(probe) = phase_probe.as_deref() { probe.scene_log(root, frame.0, &message.message); }
                                 context.log(message);
                             }
                             // Sync scene timestamps into crdt_store so renderer writes (e.g.

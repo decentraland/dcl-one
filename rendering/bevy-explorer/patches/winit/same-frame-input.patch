@@ -1,0 +1,192 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index dbf1bd7..306ce20 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -334,6 +334,7 @@ web_sys = { package = "web-sys", version = "0.3.70", features = [
+     "OrientationType",
+     "PageTransitionEvent",
+     "Permissions",
++    "Performance",
+     "PermissionState",
+     "PermissionStatus",
+     "PointerEvent",
+diff --git a/src/platform_impl/web/keyboard.rs b/src/platform_impl/web/keyboard.rs
+index 6f8d69c..86b5eb9 100644
+--- a/src/platform_impl/web/keyboard.rs
++++ b/src/platform_impl/web/keyboard.rs
+@@ -3,7 +3,14 @@ use smol_str::SmolStr;
+ use crate::keyboard::{Key, KeyCode, NamedKey, NativeKey, NativeKeyCode, PhysicalKey};
+ 
+ #[derive(Debug, Clone, Eq, PartialEq, Hash)]
+-pub(crate) struct KeyEventExtra;
++pub(crate) struct KeyEventExtra(pub(crate) Option<(u32, web_time::Instant, web_time::Instant)>);
++
++impl crate::event::KeyEvent {
++    /// Private keyboard provenance for the Explorer Web A/B preview.
++    pub fn diagnostic_web_key_timing(&self) -> Option<(u32, web_time::Instant, web_time::Instant)> {
++        self.platform_specific.0
++    }
++}
+ 
+ impl Key {
+     pub(crate) fn from_key_attribute_value(kav: &str) -> Self {
+diff --git a/src/platform_impl/web/web_sys/canvas.rs b/src/platform_impl/web/web_sys/canvas.rs
+index 4c518c1..f6f9127 100644
+--- a/src/platform_impl/web/web_sys/canvas.rs
++++ b/src/platform_impl/web/web_sys/canvas.rs
+@@ -20,6 +20,7 @@ use crate::window::{WindowAttributes, WindowId as RootWindowId};
+ 
+ use super::super::cursor::CursorHandler;
+ use super::super::main_thread::MainThreadMarker;
++use super::super::keyboard::KeyEventExtra;
+ use super::super::WindowId;
+ use super::animation_frame::AnimationFrameHandler;
+ use super::event_handle::EventListenerHandle;
+@@ -28,6 +29,60 @@ use super::media_query_handle::MediaQueryListHandle;
+ use super::pointer::PointerHandler;
+ use super::{event, fullscreen, ButtonsState, ResizeScaleHandle, ScaleFactor};
+ 
++// This sidecar is generated from the same KeyboardEvent used to create the normal KeyEvent.
++fn diagnostic_key_extra(event: &KeyboardEvent, window: &web_sys::Window) -> KeyEventExtra {
++    KeyEventExtra(diagnostic_key_timing(event, window))
++}
++
++fn diagnostic_key_timing(
++    event: &KeyboardEvent,
++    window: &web_sys::Window,
++) -> Option<(u32, web_time::Instant, web_time::Instant)> {
++    use std::{
++        sync::atomic::{AtomicU32, Ordering},
++        time::Duration,
++    };
++
++    // Both arms can record this sidecar on an owned cross-origin-isolated preview.
++    if !event.is_trusted()
++        || event.repeat()
++        || event.target() != event.current_target()
++        || event.code() != "KeyW"
++        || event.alt_key()
++        || event.ctrl_key()
++        || event.meta_key()
++        || event.shift_key()
++        || !window.document()?.has_focus().ok()?
++        || js_sys::Reflect::get(window.as_ref(), &"crossOriginIsolated".into()).ok()?.as_bool() != Some(true)
++    {
++        return None;
++    }
++
++    let performance = window.performance()?;
++    let stamp = event.time_stamp();
++    let before = web_time::Instant::now();
++    let observed = performance.now();
++    let after = web_time::Instant::now();
++    let age_ms = observed - stamp;
++    if !(0.0..=250.0).contains(&age_ms) {
++        return None;
++    }
++
++    // The pair of Instant samples encloses the same-page Performance.now call.
++    // Threaded Web's web-time uses performance.timeOrigin across browser contexts.
++    // Margin covers float rounding and reduced timer resolution in the isolated lab.
++    const CLOCK_MARGIN_MS: f64 = 0.05;
++    let lower = before.checked_sub(Duration::from_secs_f64((age_ms + CLOCK_MARGIN_MS) / 1000.0))?;
++    let upper = if age_ms < CLOCK_MARGIN_MS {
++        after.checked_add(Duration::from_secs_f64((CLOCK_MARGIN_MS - age_ms) / 1000.0))?
++    } else {
++        after.checked_sub(Duration::from_secs_f64((age_ms - CLOCK_MARGIN_MS) / 1000.0))?
++    };
++    static SOURCE_SEQ: AtomicU32 = AtomicU32::new(1);
++    let seq = SOURCE_SEQ.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |seq| seq.checked_add(1)).ok()?;
++    Some((seq, lower, upper))
++}
++
+ #[allow(dead_code)]
+ pub struct Canvas {
+     common: Common,
+@@ -288,9 +343,10 @@ impl Canvas {
+ 
+     pub fn on_keyboard_release<F>(&mut self, mut handler: F)
+     where
+-        F: 'static + FnMut(PhysicalKey, Key, Option<SmolStr>, KeyLocation, bool, ModifiersState),
++        F: 'static + FnMut(PhysicalKey, Key, Option<SmolStr>, KeyLocation, bool, ModifiersState, KeyEventExtra),
+     {
+         let prevent_default = Rc::clone(&self.prevent_default);
++        let window = self.window().clone();
+         self.on_keyboard_release =
+             Some(self.common.add_event("keyup", move |event: KeyboardEvent| {
+                 if prevent_default.get() {
+@@ -305,15 +361,17 @@ impl Canvas {
+                     event::key_location(&event),
+                     event.repeat(),
+                     modifiers,
++                    diagnostic_key_extra(&event, &window),
+                 );
+             }));
+     }
+ 
+     pub fn on_keyboard_press<F>(&mut self, mut handler: F)
+     where
+-        F: 'static + FnMut(PhysicalKey, Key, Option<SmolStr>, KeyLocation, bool, ModifiersState),
++        F: 'static + FnMut(PhysicalKey, Key, Option<SmolStr>, KeyLocation, bool, ModifiersState, KeyEventExtra),
+     {
+         let prevent_default = Rc::clone(&self.prevent_default);
++        let window = self.window().clone();
+         self.on_keyboard_press =
+             Some(self.common.add_event("keydown", move |event: KeyboardEvent| {
+                 if prevent_default.get() {
+@@ -328,6 +386,7 @@ impl Canvas {
+                     event::key_location(&event),
+                     event.repeat(),
+                     modifiers,
++                    diagnostic_key_extra(&event, &window),
+                 );
+             }));
+     }
+diff --git a/src/platform_impl/web/event_loop/window_target.rs b/src/platform_impl/web/event_loop/window_target.rs
+index a166624..57de21a 100644
+--- a/src/platform_impl/web/event_loop/window_target.rs
++++ b/src/platform_impl/web/event_loop/window_target.rs
+@@ -8,7 +8,6 @@ use std::rc::Rc;
+ use web_sys::Element;
+ 
+ use super::super::monitor::MonitorHandle;
+-use super::super::KeyEventExtra;
+ use super::device::DeviceId;
+ use super::proxy::ProxyWaker;
+ use super::runner::EventWrapper;
+@@ -181,7 +180,7 @@ impl ActiveEventLoop {
+         let runner = self.runner.clone();
+         let modifiers = self.modifiers.clone();
+         canvas.on_keyboard_press(
+-            move |physical_key, logical_key, text, location, repeat, active_modifiers| {
++            move |physical_key, logical_key, text, location, repeat, active_modifiers, key_extra| {
+                 let modifiers_changed = (modifiers.get() != active_modifiers).then(|| {
+                     modifiers.set(active_modifiers);
+                     Event::WindowEvent {
+@@ -204,7 +203,7 @@ impl ActiveEventLoop {
+                                 location,
+                                 state: ElementState::Pressed,
+                                 repeat,
+-                                platform_specific: KeyEventExtra,
++                                platform_specific: key_extra,
+                             },
+                             is_synthetic: false,
+                         },
+@@ -217,7 +216,7 @@ impl ActiveEventLoop {
+         let runner = self.runner.clone();
+         let modifiers = self.modifiers.clone();
+         canvas.on_keyboard_release(
+-            move |physical_key, logical_key, text, location, repeat, active_modifiers| {
++            move |physical_key, logical_key, text, location, repeat, active_modifiers, key_extra| {
+                 let modifiers_changed = (modifiers.get() != active_modifiers).then(|| {
+                     modifiers.set(active_modifiers);
+                     Event::WindowEvent {
+@@ -240,7 +239,7 @@ impl ActiveEventLoop {
+                                 location,
+                                 state: ElementState::Released,
+                                 repeat,
+-                                platform_specific: KeyEventExtra,
++                                platform_specific: key_extra,
+                             },
+                             is_synthetic: false,
+                         },

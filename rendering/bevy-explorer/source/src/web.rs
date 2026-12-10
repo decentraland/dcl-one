@@ -1,3 +1,8 @@
+#[path = "web/same_frame_keyboard.rs"]
+mod same_frame_keyboard;
+#[path = "web/same_frame_mode.rs"]
+mod same_frame_mode;
+
 use bevy::{
     asset::WasmLoaderHandle,
     log::{
@@ -50,6 +55,21 @@ static LAUNCH_OPTIONS: OnceCell<EngineRunOptions> = OnceCell::new();
 static VIEWPORT_ACTIVE: AtomicBool = AtomicBool::new(true);
 /// The `perfStream` page param and whether `perfCsv` was set, before `engine_run`.
 static PERF_STREAM: OnceCell<(String, bool)> = OnceCell::new();
+
+#[wasm_bindgen]
+pub fn engine_latency_probe_start() {
+    common::latency_probe::start();
+}
+
+#[wasm_bindgen]
+pub fn engine_latency_probe_stamp() -> f64 {
+    common::latency_probe::stamp()
+}
+
+#[wasm_bindgen]
+pub fn engine_latency_probe_stop() -> String {
+    common::latency_probe::stop()
+}
 
 #[wasm_bindgen]
 pub fn engine_set_viewport_active(active: bool) {
@@ -654,6 +674,8 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
     // The systems that call the page hooks take `JsThread` so the multi-threaded
     // executor keeps them on this thread, off the compute workers (see `JsThread`).
     app.insert_non_send_resource(());
+    same_frame_keyboard::install(&mut app);
+    same_frame_mode::install(&mut app);
     app.add_systems(Update, update_winit_fps)
         .add_systems(Update, update_url_params)
         .add_systems(Update, update_text_focus)

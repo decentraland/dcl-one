@@ -1795,10 +1795,15 @@ fn send_action_events(
     synthetic: Res<SyntheticPointer>,
     mut log: ResMut<PointerEventLog>,
     frame: Res<FrameCount>,
+    key: Option<Res<common::same_frame_key::WebKeyFrame>>,
+    mut phase_probe: Option<ResMut<crate::same_frame_probe::PhaseProbe>>,
 ) {
     let mut events_and_consumers = Vec::default(); // (event type, button, option<consuming scene>)
 
     for down in input_mgr.iter_scene_just_down().map(IaToDcl::to_dcl) {
+        if down == InputAction::IaForward {
+            common::latency_probe::mark("ConsumedDown", frame.0, 0, [0.0; 3]);
+        }
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1880,6 +1885,9 @@ fn send_action_events(
     // resolved independently from the press so a PetUp-only entity doesn't
     // outbid a PetDown-only proximity candidate for the press itself.
     for up in input_mgr.iter_scene_just_up().map(IaToDcl::to_dcl) {
+        if up == InputAction::IaForward {
+            common::latency_probe::mark("ConsumedUp", frame.0, 0, [0.0; 3]);
+        }
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1970,6 +1978,9 @@ fn send_action_events(
         return;
     };
     let containing_scenes = containing_scenes.get_area(player, PARCEL_SIZE);
+    let accepted_key = key.as_deref().filter(|key| key.frame == frame.0)
+        .and_then(|key| key.edge.as_ref().map(|edge| (key.step_secs, edge)))
+        .filter(|_| events_and_consumers.iter().filter(|(_, button, _)| *button == InputAction::IaForward).count() == 1);
 
     for (entity, mut context, _) in scenes
         .iter_mut()
@@ -1982,6 +1993,7 @@ fn send_action_events(
                 continue;
             }
 
+            let action_timestamp = timestamp.next_timestamp();
             context.update_crdt(
                 SceneComponentId::POINTER_RESULT,
                 CrdtType::GO_ENT,
@@ -1990,11 +2002,23 @@ fn send_action_events(
                     button: button as i32,
                     hit: None,
                     state: pet as i32,
-                    timestamp: timestamp.next_timestamp(),
+                    timestamp: action_timestamp,
                     analog: None,
                     tick_number,
                 },
             );
+            if button == InputAction::IaForward && crate::same_frame_probe::matches_portable(&context.hash, context.is_portable) {
+                if let Some((probe, (step, key))) = phase_probe.as_deref_mut().zip(accepted_key) {
+                    if key.held_after == (pet == PointerEventType::PetDown)
+                        && (!key.held_after || input_mgr.check_priority(
+                            &common::inputs::InputIdentifier::Key(bevy::input::keyboard::KeyCode::KeyW), InputPriority::Scene)) {
+                        probe.route(crate::same_frame_probe::RoutedEdge {
+                            root: entity, frame: frame.0, edge: key.source_seq, action_timestamp, step,
+                            down: key.held_after, offset_lo: key.offset_lo_secs, offset_hi: key.offset_hi_secs,
+                        });
+                    }
+                }
+            }
         }
     }
 }

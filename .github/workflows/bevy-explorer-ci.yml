@@ -68,6 +68,19 @@
         description: 'Registry dist-tag to publish the web package under from a branch (empty = build only). Not next/latest; not on main.'
         required: false
         default: ''
+      same-frame-proof:
+        type: boolean
+        description: 'Build the phase-input diagnostic Web artifact only.'
+        default: false
+      controller-timestamp:
+        description: 'ISO timestamp for the content-addressed Movement Controller export.'
+        required: false
+      controller-cid:
+        description: 'Expected Movement Controller entity CID.'
+        required: false
+      controller-game-sha256:
+        description: 'Expected SHA-256 of the compiled Movement Controller JS bundle.'
+        required: false
 concurrency:
   group: bevy-explorer-ci-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   # Main runs finish; runs started meanwhile wait as one pending run (the newest replaces it).
@@ -76,7 +89,7 @@ name: Bevy Explorer / CI
 jobs:
   source:
     # A closed PR runs only preview-cleanup: this job, the format jobs and Changes skip it, and every build job needs Changes.
-    if: github.event.action != 'closed'
+    if: github.event.action != 'closed' && inputs.same-frame-proof != true
     name: Integration guards
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
@@ -189,8 +202,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
           # Fallback only: bevy-ci.py compares the merge tree with the main tip it was merged onto.
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 tooling/bevy-ci.py plan
+          PUBLISH_TAG: ${{ inputs.publish-tag }}
+          EXPERIMENT_REF: ${{ github.ref_name }}
+        run: |
+          if [[ '${{ inputs.same-frame-proof }}' == 'true' ]]; then
+            if [[ "$EXPERIMENT_REF" != 'codex/locomotion-same-frame-proof-ci' || -n "$PUBLISH_TAG" ]]; then
+              echo 'This diagnostic build needs the experiment branch and an empty publish tag.' >&2
+              exit 1
+            fi
+            echo 'web=true' >> "$GITHUB_OUTPUT"
+          else
+            python3 tooling/bevy-ci.py plan
+          fi
       - name: Select image consumers
+        if: inputs.same-frame-proof != true
         id: consumers
         env:
           GH_TOKEN: ${{ github.token }}
@@ -855,7 +880,7 @@ jobs:
       - changes
       - scene-runtime
   fmt:
-    if: github.event.action != 'closed'
+    if: github.event.action != 'closed' && inputs.same-frame-proof != true
     name: Rustfmt
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     steps:
@@ -1125,7 +1150,7 @@ jobs:
     needs:
       - changes
   toml:
-    if: github.event.action != 'closed'
+    if: github.event.action != 'closed' && inputs.same-frame-proof != true
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 100
     steps:
@@ -1164,7 +1189,7 @@ jobs:
       # A same-repo PR publishes under the pr-<n> dist-tag as a preview, which the CI status
       # comment links; no PR job reads the publication. Fork PRs have no secrets. oddish tags a
       # main/master branch next whatever custom-tag says, so a PR from one never publishes.
-      BEVY_WEB_PUBLISH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish-tag != '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref != 'main' && github.head_ref != 'master') }}
+      BEVY_WEB_PUBLISH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish-tag != '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref != 'main' && github.head_ref != 'master' && github.head_ref != 'codex/locomotion-same-frame-proof-ci') }}
     outputs:
       publish: ${{ env.BEVY_WEB_PUBLISH }}
     permissions:
@@ -1185,6 +1210,7 @@ jobs:
           key=$(python3 tooling/play-artifact.py engine-cache-key)
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore compiled engine
+        if: inputs.same-frame-proof != true
         id: engine-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1340,6 +1366,14 @@ jobs:
         uses: ./.github/actions/bevy-explorer-scene-runtime
         with:
           place: --web
+      - name: Prepare the diagnostic Web build inputs
+        if: inputs.same-frame-proof == true
+        working-directory: .
+        env:
+          CONTROLLER_TIMESTAMP: ${{ inputs.controller-timestamp }}
+          CONTROLLER_CID: ${{ inputs.controller-cid }}
+          CONTROLLER_GAME_SHA256: ${{ inputs.controller-game-sha256 }}
+        run: bash tooling/bevy-same-frame-ci.sh
       - name: Build and test the local web app
         env:
           pnpm_config_store_dir: ${{ runner.temp }}/pnpm-store
@@ -1382,7 +1416,7 @@ jobs:
             rendering/bevy-explorer/source/target/
           key: ${{ steps.wasm-cache.outputs.cache-primary-key }}
       - name: Save tested compiled engine
-        if: steps.engine-cache.outputs.cache-matched-key == ''
+        if: inputs.same-frame-proof != true && steps.engine-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # Small finished outputs may be saved on PRs; GitHub isolates their ref.

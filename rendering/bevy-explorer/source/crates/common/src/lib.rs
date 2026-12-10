@@ -10,6 +10,8 @@ pub mod frame;
 pub mod gateway;
 pub mod gpu_time;
 pub mod inputs;
+pub mod latency_probe;
+pub mod same_frame_key;
 pub mod log_fields;
 pub mod memory;
 #[cfg(test)]
