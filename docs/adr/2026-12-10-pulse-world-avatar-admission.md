@@ -1,0 +1,32 @@
+# ADR: Apply World access policy to Pulse avatar routing
+
+- Status: Proposed
+- Date: 2026-12-10
+
+## Context
+
+Gatekeeper evaluates World access for LiveKit. Pulse distributes avatar state through
+its own authenticated connection. World access must govern both directions of avatar
+routing. Scene content remains available through the Worlds content service.
+
+## Decision
+
+Pulse checks the verified wallet, signing session and destination with Gatekeeper
+before placing an avatar in the World. Worlds resolves the destination using the
+names it advertises to clients. Gatekeeper applies the current World access rule.
+For password access, it accepts a successful World admission for the same wallet
+and signing session up to the signing chain's expiry and while the access rule is
+current.
+
+Pulse renews World admissions off the simulation loop. An explicit denial removes
+the avatar and its view of other avatars. If Gatekeeper is unavailable, the last
+permission remains valid until its original deadline, at most ten seconds after
+Pulse requested it. After expiry, avatar routing waits for a fresh permission.
+Genesis and developer preview realms retain their confirmed public decision for
+the connection. Worlds reserves those realm names.
+
+## Rollout
+
+Apply the schema migration and deploy the supporting Gatekeeper and Pulse builds
+before setting `PULSE_AVATAR_ADMISSION_URL`. Validate clients in a restricted
+World and measure the renewal workload before enabling the setting broadly.

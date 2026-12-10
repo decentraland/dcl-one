@@ -1,0 +1,387 @@
+//! Keeps decisions off the packet loop and ties each reply to an authenticated placement.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::FutureExt;
+use futures::stream::{FuturesUnordered, StreamExt};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use crate::gatekeeper::admission::avatar_policy::{Lease, Request};
+use crate::protocol::pulse::decentraland::pulse::{PlayerInitialState, TeleportRequest};
+
+const CHECK_TIMEOUT: Duration = Duration::from_secs(1);
+const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+const LEASE_DURATION: Duration = Duration::from_secs(10);
+const MAX_IN_FLIGHT: usize = 32;
+
+/// The policy backend resolves the announced realm before judging the authenticated session.
+/// An unavailable backend leaves the last decision valid only until its original expiry.
+#[async_trait::async_trait]
+pub trait AvatarAuthority: Send + Sync {
+    async fn admit(&self, realm: &str, wallet: &str, session: &str) -> Verdict;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Verdict {
+    Allowed(Duration),
+    Public,
+    Denied,
+    Unavailable,
+}
+
+pub(crate) struct HttpAvatarAuthority {
+    client: reqwest::Client,
+    url: reqwest::Url,
+    authorization: reqwest::header::HeaderValue,
+}
+
+impl HttpAvatarAuthority {
+    pub(crate) fn new(raw_url: &str, token: &str) -> anyhow::Result<Self> {
+        let url = reqwest::Url::parse(raw_url)
+            .map_err(|_| anyhow::anyhow!("invalid avatar admission URL"))?;
+        let loopback = url
+            .host_str()
+            .and_then(|host| {
+                host.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .ok()
+            })
+            .is_some_and(|ip| ip.is_loopback());
+        anyhow::ensure!(
+            (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "avatar admission URL requires HTTPS or loopback HTTP"
+        );
+        anyhow::ensure!(
+            !token.trim().is_empty(),
+            "avatar admission requires a moderator token"
+        );
+        let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| anyhow::anyhow!("invalid avatar admission bearer"))?;
+        authorization.set_sensitive(true);
+        let client = crate::http::HttpClientCfg::default()
+            .with_total_timeout(CHECK_TIMEOUT)
+            .builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()?;
+        Ok(Self {
+            client,
+            url,
+            authorization,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl AvatarAuthority for HttpAvatarAuthority {
+    async fn admit(&self, realm: &str, wallet: &str, session: &str) -> Verdict {
+        let Ok(mut response) = self
+            .client
+            .post(self.url.clone())
+            .header(reqwest::header::AUTHORIZATION, self.authorization.clone())
+            .json(&Request {
+                realm,
+                wallet,
+                session,
+            })
+            .send()
+            .await
+        else {
+            return Verdict::Unavailable;
+        };
+        if response.status() != reqwest::StatusCode::OK {
+            return Verdict::Unavailable;
+        }
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) if body.len().saturating_add(chunk.len()) <= 256 => {
+                    body.extend_from_slice(&chunk)
+                }
+                Ok(None) => break,
+                _ => return Verdict::Unavailable,
+            }
+        }
+        match serde_json::from_slice::<Lease>(&body) {
+            Ok(lease) if lease.public => Verdict::Public,
+            Ok(lease) if lease.valid_for_ms > 0 => {
+                Verdict::Allowed(Duration::from_millis(lease.valid_for_ms))
+            }
+            Ok(_) => Verdict::Denied,
+            Err(_) => Verdict::Unavailable,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Placement {
+    Initial(PlayerInitialState),
+    Teleport(TeleportRequest),
+}
+
+impl Placement {
+    fn realm(&self) -> &str {
+        match self {
+            Self::Initial(state) => &state.realm,
+            Self::Teleport(request) => &request.realm,
+        }
+    }
+}
+
+struct Entry {
+    registration: u64,
+    wallet: String,
+    session: String,
+    placement: Placement,
+    request: Option<u64>,
+    retry_at: Instant,
+    valid_until: Option<Instant>,
+    public: bool,
+}
+
+struct Reply {
+    peer: u32,
+    request: u64,
+    issued: Instant,
+    verdict: Verdict,
+}
+
+pub(super) struct AvatarAdmissions {
+    authority: Arc<dyn AvatarAuthority>,
+    entries: HashMap<u32, Entry>,
+    jobs: FuturesUnordered<JoinHandle<Reply>>,
+    next_request: u64,
+}
+
+pub(super) enum Update {
+    Publish { peer: u32, placement: Placement },
+    Suspend { peer: u32 },
+}
+
+impl AvatarAdmissions {
+    pub(super) fn new(authority: Arc<dyn AvatarAuthority>) -> Self {
+        Self {
+            authority,
+            entries: HashMap::new(),
+            jobs: FuturesUnordered::new(),
+            next_request: 0,
+        }
+    }
+
+    /// A new destination supersedes the previous check, even while it is in flight.
+    /// Returns true only when this exact registration already holds the destination.
+    pub(super) fn place(
+        &mut self,
+        peer: u32,
+        registration: u64,
+        wallet: &str,
+        session: &str,
+        placement: Placement,
+        now: Instant,
+    ) -> bool {
+        if let Some(entry) = self.entries.get_mut(&peer)
+            && entry.registration == registration
+            && entry.placement.realm() == placement.realm()
+        {
+            entry.placement = placement;
+            return entry.public || entry.valid_until.is_some_and(|until| now < until);
+        }
+        self.entries.insert(
+            peer,
+            Entry {
+                registration,
+                wallet: wallet.to_owned(),
+                session: session.to_owned(),
+                placement,
+                request: None,
+                retry_at: now,
+                valid_until: None,
+                public: false,
+            },
+        );
+        self.schedule(now);
+        false
+    }
+
+    pub(super) fn valid(&self, peer: u32, registration: u64, now: Instant) -> bool {
+        self.entries.get(&peer).is_some_and(|entry| {
+            entry.registration == registration
+                && (entry.public || entry.valid_until.is_some_and(|until| now < until))
+        })
+    }
+
+    pub(super) fn remove(&mut self, peer: u32) {
+        self.entries.remove(&peer);
+    }
+
+    pub(super) fn has_jobs(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
+    pub(super) async fn completed(&mut self) -> Option<Update> {
+        let reply = self.jobs.next().await?.ok()?;
+        self.settle(reply, Instant::now())
+    }
+
+    fn settle(&mut self, reply: Reply, now: Instant) -> Option<Update> {
+        let entry = self.entries.get_mut(&reply.peer)?;
+        if entry.request != Some(reply.request) {
+            return None;
+        }
+        entry.request = None;
+        crate::pulse::metrics::avatar_admission(match reply.verdict {
+            Verdict::Allowed(duration) if now < reply.issued + duration.min(LEASE_DURATION) => {
+                "allowed"
+            }
+            Verdict::Public => "public",
+            Verdict::Denied => "denied",
+            _ => "unavailable",
+        });
+        match reply.verdict {
+            Verdict::Public => {
+                entry.public = true;
+                Some(Update::Publish {
+                    peer: reply.peer,
+                    placement: entry.placement.clone(),
+                })
+            }
+            Verdict::Allowed(duration) if now < reply.issued + duration.min(LEASE_DURATION) => {
+                let until = reply.issued + duration.min(LEASE_DURATION);
+                let publish = entry.valid_until.is_none();
+                entry.valid_until = Some(until);
+                publish.then(|| Update::Publish {
+                    peer: reply.peer,
+                    placement: entry.placement.clone(),
+                })
+            }
+            Verdict::Denied if entry.valid_until.take().is_some() => {
+                Some(Update::Suspend { peer: reply.peer })
+            }
+            _ => None,
+        }
+    }
+
+    /// Remove expired placements before the next simulation tick, even if a refresh is pending.
+    pub(super) fn expire(&mut self, now: Instant) -> Vec<u32> {
+        self.entries
+            .iter_mut()
+            .filter_map(|(&peer, entry)| {
+                if entry.valid_until.is_some_and(|until| now >= until) {
+                    entry.valid_until = None;
+                    crate::pulse::metrics::avatar_admission("expired");
+                    Some(peer)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn schedule(&mut self, now: Instant) {
+        let remaining = MAX_IN_FLIGHT.saturating_sub(self.jobs.len());
+        if remaining == 0 {
+            return;
+        }
+        let mut due: Vec<_> = self
+            .entries
+            .iter_mut()
+            .filter(|(_, entry)| !entry.public && entry.request.is_none() && entry.retry_at <= now)
+            .collect();
+        due.sort_unstable_by_key(|(_, entry)| entry.retry_at);
+        for (&peer, entry) in due.into_iter().take(remaining) {
+            self.next_request += 1;
+            let request = self.next_request;
+            entry.request = Some(request);
+            entry.retry_at = now + RETRY_INTERVAL;
+            let authority = self.authority.clone();
+            let realm = entry.placement.realm().to_owned();
+            let wallet = entry.wallet.clone();
+            let session = entry.session.clone();
+            self.jobs.push(crate::shared::task::spawn_with(async move {
+                let verdict = tokio::time::timeout(
+                    CHECK_TIMEOUT,
+                    std::panic::AssertUnwindSafe(authority.admit(&realm, &wallet, &session))
+                        .catch_unwind(),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(Verdict::Unavailable);
+                Reply {
+                    peer,
+                    request,
+                    issued: now,
+                    verdict,
+                }
+            }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Offline;
+
+    #[async_trait::async_trait]
+    impl AvatarAuthority for Offline {
+        async fn admit(&self, _: &str, _: &str, _: &str) -> Verdict {
+            Verdict::Unavailable
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pulse_avatar_reply_cannot_admit_a_replacement_destination_or_session() {
+        let mut admissions = AvatarAdmissions::new(Arc::new(Offline));
+        let now = Instant::now();
+        let placement = |realm: &str| {
+            Placement::Teleport(TeleportRequest {
+                realm: realm.to_owned(),
+                ..Default::default()
+            })
+        };
+        admissions.place(0, 1, "wallet", "first-session", placement("first"), now);
+        let first = admissions.entries[&0].request.unwrap();
+        admissions.place(0, 1, "wallet", "first-session", placement("second"), now);
+        assert!(
+            admissions
+                .settle(
+                    Reply {
+                        peer: 0,
+                        request: first,
+                        issued: now,
+                        verdict: Verdict::Public
+                    },
+                    now
+                )
+                .is_none()
+        );
+        assert!(!admissions.valid(0, 1, now));
+        let second = admissions.entries[&0].request.unwrap();
+        admissions.remove(0);
+        admissions.place(0, 2, "wallet", "second-session", placement("second"), now);
+        assert!(
+            admissions
+                .settle(
+                    Reply {
+                        peer: 0,
+                        request: second,
+                        issued: now,
+                        verdict: Verdict::Allowed(LEASE_DURATION)
+                    },
+                    now
+                )
+                .is_none()
+        );
+        assert!(!admissions.valid(0, 2, now));
+    }
+}

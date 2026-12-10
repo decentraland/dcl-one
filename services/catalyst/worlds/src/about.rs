@@ -234,6 +234,17 @@ pub fn build_about(
         cfg.realm_name_strip_ens,
         about.has_local_scene,
     );
+    let reserved = |name: &str| {
+        crate::comms::world_identity::is_public_avatar_realm(name, Some(&cfg.realm_name))
+    };
+    if reserved(&rt.name) {
+        if reserved(world_name) {
+            return Err(ApiError::not_found(
+                "World name is reserved by the realm service.",
+            ));
+        }
+        rt.name = world_name.to_owned();
+    }
     if let Some(w) = world {
         if let Some(t) = w.skybox_time {
             rt.skybox_fixed_time = Some(t.into());
@@ -316,7 +327,7 @@ pub fn build_about(
 
 const ENS_WORLD_SUFFIX: &str = ".dcl.eth";
 
-fn strip_ens_suffix(name: &str) -> &str {
+pub(crate) fn strip_ens_suffix(name: &str) -> &str {
     let cut = name.len().saturating_sub(ENS_WORLD_SUFFIX.len());
     let has_suffix = name
         .get(cut..)
@@ -325,6 +336,18 @@ fn strip_ens_suffix(name: &str) -> &str {
         true => &name[..cut],
         false => name,
     }
+}
+
+pub(crate) fn scene_realm_name<'a>(world: &'a str, config: Option<&'a Value>) -> &'a str {
+    config
+        .and_then(|c| {
+            c.get("dclName")
+                .filter(|value| js_truthy(value))
+                .or_else(|| c.get("name"))
+        })
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(world)
 }
 
 /// An explicit override always wins: it is the only value here a republish
@@ -380,12 +403,7 @@ impl RuntimeMeta {
             .get("metadata")
             .and_then(|m| m.get("worldConfiguration"));
         let legacy = |key: &str| wc.and_then(|c| c.get(key)).filter(|v| js_truthy(v));
-        let name = legacy("dclName")
-            .or_else(|| wc.and_then(|c| c.get("name")))
-            .and_then(Value::as_str)
-            .filter(|n| !n.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| world_name.to_string());
+        let name = scene_realm_name(world_name, wc).to_owned();
         let legacy_mini_map = legacy("minimapVisible").map(|v| serde_json::json!({ "visible": v }));
         let mini_map = legacy_mini_map
             .as_ref()

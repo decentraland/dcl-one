@@ -14,6 +14,11 @@
 
 use sqlx::PgPool;
 use sqlx::Row;
+use std::collections::HashMap;
+use std::time::Duration;
+use tokio::time::Instant;
+
+use crate::comms::interfaces::AvatarWorld;
 
 pub use crate::comms::rooms::{
     ActiveDeployment, ResolveError, ResolvedRoom, RoomRequest, parse_room,
@@ -560,16 +565,113 @@ fn as_given(realm: RealmId, scene: SceneId, dep: Option<ActiveDeployment>) -> Re
 /// the same name.
 pub struct SceneResolver {
     pool: PgPool,
+    avatar_realms: tokio::sync::Mutex<Option<AvatarRealms>>,
+    public_realm: Option<String>,
+    strip_local_ens: bool,
 }
 
 impl SceneResolver {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            avatar_realms: tokio::sync::Mutex::new(None),
+            public_realm: None,
+            strip_local_ens: false,
+        }
     }
+
+    pub fn with_avatar_realm_settings(mut self, realm: &str, strip_local_ens: bool) -> Self {
+        self.public_realm = Some(avatar_label(realm));
+        self.strip_local_ens = strip_local_ens;
+        self
+    }
+}
+
+struct AvatarRealms {
+    loaded: Instant,
+    aliases: HashMap<String, AvatarWorld>,
+}
+
+fn avatar_label(label: &str) -> String {
+    label.trim().to_lowercase()
+}
+
+fn register_avatar_alias(
+    aliases: &mut HashMap<String, AvatarWorld>,
+    world: &AvatarWorld,
+    label: &str,
+) {
+    if label.trim().is_empty() {
+        return;
+    }
+    aliases
+        .entry(avatar_label(label))
+        .and_modify(|existing| {
+            if existing != world {
+                *existing = AvatarWorld::Ambiguous;
+            }
+        })
+        .or_insert_with(|| world.clone());
+}
+
+async fn load_avatar_realms(
+    pool: &PgPool,
+    strip_local_ens: bool,
+) -> Result<AvatarRealms, ResolveError> {
+    let loaded = Instant::now();
+    let rows = sqlx::query_as::<_, (String, Option<String>, Option<serde_json::Value>, bool)>(
+        "SELECT w.name, w.realm_name_override, s.entity->'metadata'->'worldConfiguration',
+                $1 AND EXISTS(SELECT 1 FROM worlds.world_scenes local WHERE local.world_name=w.name AND local.mirror_source IS NULL)
+         FROM worlds.worlds w LEFT JOIN LATERAL (
+           SELECT entity FROM worlds.world_scenes WHERE world_name=w.name
+           ORDER BY created_at DESC, entity_id DESC LIMIT 1
+         ) s ON true",
+    ).bind(strip_local_ens)
+    .fetch_all(pool)
+    .await?;
+    let mut aliases = HashMap::new();
+    for (name, override_name, scene_config, strip) in rows {
+        let world = WorldName::parse(&name).map_or(AvatarWorld::Ambiguous, AvatarWorld::World);
+        let derived = crate::about::scene_realm_name(&name, scene_config.as_ref());
+        register_avatar_alias(&mut aliases, &world, &name);
+        register_avatar_alias(&mut aliases, &world, derived);
+        if strip {
+            register_avatar_alias(
+                &mut aliases,
+                &world,
+                crate::about::strip_ens_suffix(derived),
+            );
+        }
+        if let Some(override_name) = override_name {
+            register_avatar_alias(&mut aliases, &world, &override_name);
+        }
+    }
+    Ok(AvatarRealms { loaded, aliases })
 }
 
 #[async_trait::async_trait]
 impl crate::comms::interfaces::SceneIdentity for SceneResolver {
+    async fn avatar_world(&self, realm: &str) -> Result<AvatarWorld, ResolveError> {
+        if crate::comms::world_identity::is_public_avatar_realm(realm, self.public_realm.as_deref())
+        {
+            return Ok(AvatarWorld::OtherRealm);
+        }
+        let mut cached = self.avatar_realms.lock().await;
+        if cached
+            .as_ref()
+            .is_none_or(|index| index.loaded.elapsed() >= Duration::from_secs(2))
+        {
+            *cached = Some(load_avatar_realms(&self.pool, self.strip_local_ens).await?);
+        }
+        let label = avatar_label(realm);
+        let world = cached
+            .as_ref()
+            .and_then(|index| index.aliases.get(&label))
+            .cloned();
+        // A renamed Realm must not regain admission as a public realm after expiring.
+        Ok(world.unwrap_or(AvatarWorld::Ambiguous))
+    }
+
     async fn classify_room(
         &self,
         room: &str,
@@ -612,7 +714,56 @@ impl crate::comms::interfaces::SceneIdentity for SceneResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::comms::interfaces::SceneIdentity;
     use uuid::Uuid;
+
+    #[test]
+    fn pulse_avatar_aliases_fold_spelling_and_refuse_multiple_worlds() {
+        use super::{AvatarWorld, WorldName, register_avatar_alias};
+        use std::collections::HashMap;
+
+        let world = AvatarWorld::World(WorldName::parse("theatre.dcl.eth").unwrap());
+        let other = AvatarWorld::World(WorldName::parse("another.dcl.eth").unwrap());
+        let mut aliases = HashMap::new();
+        register_avatar_alias(&mut aliases, &world, " Theatre ");
+        register_avatar_alias(&mut aliases, &world, "theatre");
+        assert_eq!(aliases.get("theatre"), Some(&world));
+        register_avatar_alias(&mut aliases, &other, "theatre");
+        register_avatar_alias(&mut aliases, &world, "theatre");
+        assert_eq!(aliases.get("theatre"), Some(&AvatarWorld::Ambiguous));
+    }
+    #[tokio::test]
+    async fn pulse_avatar_catalogue_matches_world_and_advertised_names() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let world = unique_world();
+        seed_world_scene(&pool, &world, "AvatarRealm", &["0,0"], None, false, 0).await;
+        let alias = format!("theatre-{}", Uuid::new_v4().simple());
+        sqlx::query("UPDATE worlds.worlds SET realm_name_override=$2 WHERE name=$1")
+            .bind(world.key())
+            .bind(&alias)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let lookup = SceneResolver::new(pool.clone()).with_avatar_realm_settings("genesis", true);
+        assert_eq!(
+            lookup.avatar_world(world.key()).await.unwrap(),
+            AvatarWorld::World(world.clone())
+        );
+        assert_eq!(
+            lookup.avatar_world(&alias).await.unwrap(),
+            AvatarWorld::World(world)
+        );
+        assert_eq!(
+            lookup.avatar_world("genesis").await.unwrap(),
+            AvatarWorld::OtherRealm
+        );
+        assert_eq!(
+            lookup.avatar_world("unknown-test-realm").await.unwrap(),
+            AvatarWorld::Ambiguous
+        );
+    }
 
     fn scene(id: &str) -> SceneId {
         SceneId::parse(id).unwrap()

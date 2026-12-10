@@ -164,6 +164,11 @@ const SWEEP_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 /// so a backlog drains in one run. It stops when a batch is short or when
 /// the time budget is used.
 pub async fn sweep_secret_attempts(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM social.pulse_world_password_admissions WHERE ctid IN (SELECT ctid FROM social.pulse_world_password_admissions WHERE expires_at <= $1 ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED)")
+        .bind(now.and_utc())
+        .bind(SWEEP_BATCH)
+        .execute(pool)
+        .await?;
     let cutoff = window_start_cutoff(now);
     let started = std::time::Instant::now();
     loop {
@@ -704,6 +709,23 @@ async fn mint(
         .map_err(|error| error.world_error(world_name))?;
     if by_secret {
         attempts.clear().await;
+        if let Some((session, expires_ms)) = auth.avatar_session
+            && let Some(expires) = chrono::DateTime::from_timestamp_millis(expires_ms)
+        {
+            let result =
+                super::functions::bounded(super::avatar_policy::record_password_admission(
+                    &state.pool,
+                    world,
+                    &identity,
+                    &session,
+                    started,
+                    expires,
+                ))
+                .await;
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not record Pulse password admission");
+            }
+        }
     }
     Ok(Json(CommsAdapterResponse {
         fixed_adapter: build_adapter_url(&state.livekit.client_url, &token),
