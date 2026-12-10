@@ -485,7 +485,6 @@ wallet = { workspace = true }
 nft = { workspace = true }
 tween = { workspace = true }
 scene_material = { workspace = true }
-world_ui = { workspace = true }
 collectibles = { workspace = true }
 ban_block = { workspace = true }
 social = { workspace = true }
