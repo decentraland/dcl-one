@@ -3345,6 +3345,13 @@ pub struct Clips {
 #[derive(Component, Default, Debug, Clone, Copy)]
 pub struct ForeignAvatar;
 
+/// On a remote player hidden for being farther than the Max Avatars nearest. The avatar crate keeps
+/// it current; the player's visibility reads it as one more reason to hide, and the player's
+/// whole avatar (body, props, nametag, reactions) goes with it. Scene avatars never carry it: the
+/// setting limits the crowd of other players, not a scene's own content.
+#[derive(Component, Default, Debug, Clone, Copy)]
+pub struct BeyondMaxAvatars;
+
 // used for responses to scenes which require strict monotonic timestamps
 // by convention we use T = the protobuf struct containing the timestamp (e.g. PbPointerEventsResult, PbTriggerAreaResult)
 #[derive(Resource)]

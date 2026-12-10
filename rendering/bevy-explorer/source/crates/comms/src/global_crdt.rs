@@ -14,7 +14,8 @@ use common::{
     structs::{
         AudioDecoderError, EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource,
         EmoteMask, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress, PlayerLanguage,
-        PointAtSync, SceneDrivenAnimationRequest, TimeOfDay, EMOTE_TRANSITION_SECONDS,
+        PlayerModifiers, PointAtSync, SceneDrivenAnimationRequest, TimeOfDay,
+        EMOTE_TRANSITION_SECONDS,
     },
     util::{AsH160, ModifyComponentExt},
 };
@@ -565,6 +566,19 @@ impl ForeignPlayer {
             .commands()
             .entity(context.entity)
             .try_insert(PlayerAddress(address));
+    }
+
+    /// Whether the local user may see the player's avatar, the Max Avatars cap aside: not blocked
+    /// or banned, not hidden by a scene's modifier area, and on a Pulse transport that still
+    /// exists. The player's visibility and the cap's count both ask it, so a player hidden for
+    /// one of these never takes a slot from one that would show.
+    pub fn is_shown_apart_from_cap(
+        &self,
+        moderated: bool,
+        modifiers: &PlayerModifiers,
+        transports: &Query<&Transport>,
+    ) -> bool {
+        !moderated && !modifiers.hide && self.has_pulse_transport(transports)
     }
 
     /// Whether the player belongs to a Pulse transport that still exists.

@@ -65,8 +65,8 @@ use scene_runner::{
 
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
-    process_avatar, set_avatar_visibility, upload_cpu_mesh, AvatarDefinition,
-    AvatarRenderDefinition, AvatarShape, BeyondMaxAvatars, AVATAR_DITHER_BASE_OPACITY,
+    process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
+    AVATAR_DITHER_BASE_OPACITY,
 };
 
 #[derive(Component)]
@@ -282,9 +282,7 @@ impl Plugin for AvatarAnimationPlugin {
                 // their loads, so an emote's hash has its owner when its first request is queued
                 (animate, file_emote_downloads, play_systems())
                     .chain()
-                    .after(process_avatar)
-                    // after the cap, so a prop follows its avatar's hiding the frame it happens
-                    .after(set_avatar_visibility),
+                    .after(process_avatar),
                 play_scene_driven_sounds.after(process_avatar),
                 // after the filing, so a preloaded emote's first request has the player as owner
                 preload_equipped_emotes.after(file_emote_downloads),
@@ -305,14 +303,9 @@ impl Plugin for AvatarAnimationPlugin {
 }
 
 /// The play of each avatar's emote slots for the frame: the full-body slot, then the upper-body
-/// overlay over it, then the props they have shown following their avatar's hiding.
+/// overlay over it.
 pub(crate) fn play_systems() -> ScheduleConfigs<ScheduleSystem> {
-    (
-        play_current_emote,
-        play_masked_emote,
-        show_props_of_shown_avatars,
-    )
-        .chain()
+    (play_current_emote, play_masked_emote).chain()
 }
 
 /// File each avatar's emote downloads under the avatar, as its wearables are: the entity hashes
@@ -1493,29 +1486,6 @@ fn resolve_playback<'a>(
 #[derive(Component)]
 pub(crate) struct EmoteProp;
 
-/// On the wrapper of a prop that is set up and playing: `show_props_of_shown_avatars` draws it
-/// while its avatar is. Until then the wrapper stays hidden, loading.
-#[derive(Component)]
-struct PropPlaying;
-
-/// Draw each playing prop with its avatar. The Max Avatars cap hides an avatar's build, a child of
-/// the avatar beside the prop's wrapper, so the visibility the prop inherits from the avatar does
-/// not change: the prop is hidden here, with `BeyondMaxAvatars`, and drawn again with the avatar.
-/// Every other reason an avatar is hidden (a block, an avatar modifier area, its scene, first
-/// person) sits on the avatar itself and reaches its props through the hierarchy.
-fn show_props_of_shown_avatars(
-    mut props: Query<(&ChildOf, &mut Visibility), (With<EmoteProp>, With<PropPlaying>)>,
-    capped: Query<(), With<BeyondMaxAvatars>>,
-) {
-    for (avatar, mut visibility) in &mut props {
-        visibility.set_if_neq(if capped.contains(avatar.parent()) {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        });
-    }
-}
-
 enum PropState {
     /// No prop, or not known yet.
     None,
@@ -1690,8 +1660,7 @@ fn show_prop(
             }
         }
     }
-    // drawn by `show_props_of_shown_avatars` later this frame, unless its avatar is hidden
-    commands.entity(wrapper).try_insert(PropPlaying);
+    commands.entity(wrapper).try_insert(Visibility::Inherited);
 }
 
 /// Run the prop clip alongside the avatar's: (re)started with it and given its loop, speed and
@@ -3931,66 +3900,5 @@ mod prop_tests {
                 ..scene
             }
         );
-    }
-
-    /// the avatar `prop_app`'s fixture spawned
-    fn the_avatar(app: &mut App) -> Entity {
-        let world = app.world_mut();
-        world
-            .query_filtered::<Entity, With<AvatarAnimPlayer>>()
-            .single(world)
-            .expect("the fixture has one avatar")
-    }
-
-    #[test]
-    fn an_emote_prop_is_hidden_with_an_avatar_the_max_avatars_cap_hides() {
-        let (mut app, lit, unlit) = played_prop(SceneBounds::unbounded(), false);
-        let avatar = the_avatar(&mut app);
-        for mesh in [lit, unlit] {
-            assert!(drawn(&app, mesh));
-        }
-
-        // the cap hides the avatar's build, not the avatar, so its props leave with it
-        app.world_mut().entity_mut(avatar).insert(BeyondMaxAvatars);
-        app.update();
-        for mesh in [lit, unlit] {
-            assert!(!drawn(&app, mesh), "a prop stays with its hidden avatar");
-        }
-
-        // and come back with it, still playing
-        app.world_mut()
-            .entity_mut(avatar)
-            .remove::<BeyondMaxAvatars>();
-        app.update();
-        for mesh in [lit, unlit] {
-            assert!(drawn(&app, mesh));
-        }
-    }
-
-    #[test]
-    fn an_emote_prop_is_never_drawn_for_an_avatar_the_cap_already_hides() {
-        let (mut app, _) = prop_app(SceneBounds::unbounded(), false);
-        let avatar = the_avatar(&mut app);
-        app.world_mut().entity_mut(avatar).insert(BeyondMaxAvatars);
-
-        // spawned, then set up: not a frame of it is drawn
-        for _ in 0..3 {
-            app.update();
-            let drawn_props = app
-                .world_mut()
-                .query_filtered::<Entity, With<Mesh3d>>()
-                .iter(app.world())
-                .filter(|mesh| drawn(&app, *mesh))
-                .count();
-            assert_eq!(drawn_props, 0);
-        }
-        // it was set up, though: the body's clip is running, and the prop shows once the cap lifts
-        assert!(body_clip_started(&mut app));
-        app.world_mut()
-            .entity_mut(avatar)
-            .remove::<BeyondMaxAvatars>();
-        app.update();
-        let glider = named(&mut app, "Glider");
-        assert!(drawn(&app, glider));
     }
 }
