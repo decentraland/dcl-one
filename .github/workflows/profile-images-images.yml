@@ -142,6 +142,19 @@ jobs:
           lookup-only: true
           key: ${{ steps.cache-keys.outputs.apis-key }}
           restore-keys: ${{ steps.cache-keys.outputs.apis-main-key }}
+      # `build` looked these up earlier: an entry saved in between leaves it no hand-over, and it then
+      # compiles the `catalyst` after the renderer. This says why.
+      - name: Say why the catalyst is not compiled here
+        if: steps.renderer-cache.outputs.cache-hit == 'true' || steps.apis-cache.outputs.cache-matched-key != ''
+        env:
+          RENDERER_CACHED: ${{ steps.renderer-cache.outputs.cache-hit }}
+          APIS_KEY: ${{ steps.apis-cache.outputs.cache-matched-key }}
+        run: |
+          if [ "$RENDERER_CACHED" = true ]; then
+            echo "::notice::The renderer is cached: build compiles the catalyst itself, without waiting."
+          else
+            echo "::notice::An APIs entry was found ($APIS_KEY): build imports it for the catalyst, without waiting."
+          fi
       - name: Restore the catalyst's compiled dependencies
         if: steps.apis-cache.outcome == 'success' && steps.apis-cache.outputs.cache-matched-key == ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -205,8 +218,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/install-nix
+      # With the checks on the two jobs' hand-over, so a change to this file alone runs them too.
       - name: Test the publication guards
-        run: python3 -m unittest discover -s tooling/tests -p test_image_publish.py -v
+        run: |
+          python3 -m unittest discover -s tooling/tests -p test_image_publish.py -v
+          python3 -m unittest -v tooling.tests.test_image_cache.CatalystJobTest tooling.tests.test_image_cache.CatalystWaitTest
       # The renderer's derivation changes with any Explorer source; that of its dependency layer only
       # with the manifests, the lock file, the patched sources, the in-tree third-party trees and the
       # toolchain (infra/packages/avatar-render.nix). The APIs image's keys come from its own tool.

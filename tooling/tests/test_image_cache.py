@@ -706,7 +706,12 @@ class CatalystJobTest(unittest.TestCase):
     def test_a_failed_catalyst_job_leaves_the_run_to_build(self):
         self.assertIn('\n    continue-on-error: true\n', self.job('catalyst'))
 
-    def test_build_finds_the_catalyst_job_by_its_job_id(self):
+    def test_a_change_to_the_workflow_alone_runs_these_checks(self):
+        # Tooling tests runs on changes under tooling/tests; this workflow runs on changes to itself.
+        for test in ('CatalystJobTest', 'CatalystWaitTest'):
+            self.assertIn(f'tooling.tests.test_image_cache.{test}', self.job('build'))
+
+    def test_the_catalyst_job_has_no_display_name(self):
         # The wait selects `.name == "catalyst"`: a display name would make every run compile in `build`.
         self.assertNotRegex(self.job('catalyst'), r'(?m)^    name:')
         self.assertIn('select(.name == "catalyst")', self.job('build'))
@@ -737,7 +742,9 @@ class CatalystJobTest(unittest.TestCase):
         for step in ('renderer-cache', 'apis-cache', dependencies):
             for field in ('path', 'key', 'restore-keys'):
                 self.assertEqual(catalyst[step].get(field), build[step].get(field), f'{step} {field}')
-            self.assertIn('path', build[step], step)
+            # Present, so the comparison above compares something; `restore-keys` is optional.
+            for field in ('path', 'key'):
+                self.assertIn(field, build[step], f'{step} {field}')
         # The hand-over is an artifact of the run, uploaded under the name build downloads.
         uploaded = catalyst['Hand the catalyst over to the image build']
         for field in ('name', 'path'):
@@ -760,6 +767,7 @@ class CatalystJobTest(unittest.TestCase):
         self.assertEqual(build['handoff'].get('continue-on-error'), 'true')
         self.assertIn('timeout-minutes', build['handoff'])
         self.assertEqual(build[dependencies]['if'], f"{apis_missed} && steps.handoff.outcome != 'success'")
+
 
 @unittest.skipUnless(shutil.which('jq'), 'the stubbed API answers through jq, as `gh --jq` does')
 class CatalystWaitTest(unittest.TestCase):
