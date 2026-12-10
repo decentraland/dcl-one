@@ -16,7 +16,7 @@ import { dealsRequestedIn, itemsFilterDefaults, itemsGrid, itemsPageIndex, items
 import { readUrlFilters } from "@shop/discovery/lib/urlFilters";
 import { REMOTE_FLAG, remoteFlagOn } from "@shop/discovery/lib/rolloutFlags";
 import { RAIL_KEYS, readDeals, readListings, readTrending } from "@shop/discovery/overviewRails";
-import { CAMPAIGN_KEYS, readActiveCampaign, readCampaignItems, readCampaignRail } from "@shop/discovery/campaign";
+import { CAMPAIGN_KEYS, readActiveCampaign, readCampaignRail } from "@shop/discovery/campaign";
 import type { ShopPageId } from "@shop/route-pages";
 import { SHOP_BASE } from "@shop/route-aliases";
 import type { Campaign } from "@catalyst-api/market/Campaign";
@@ -275,9 +275,9 @@ async function itemsPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Promis
 const CAMPAIGN_PAGES: ReadonlySet<ShopPageId> = new Set<ShopPageId>(["overview", "event", "items"]);
 
 /**
- * The active campaign under the page's key, and on the overview its rail, on the event page its single items. The rail
- * or the items wait on the campaign, so both reads share one SSR budget: past it the document goes without them, and the
- * browser reads them. `none`: the read answered that no campaign is running (never set by a failed read).
+ * The active campaign under the page's key, and on the overview its rail. The rail waits on the campaign, so both reads
+ * share one SSR budget: past it the document goes without the rail, and the browser reads it. `none`: the read answered
+ * that no campaign is running (never set by a failed read).
  */
 async function campaignQueries(
   ctx: ReadCtx,
@@ -298,9 +298,6 @@ async function campaignQueries(
   if (page === "overview") {
     const rail = await settleWithin(publicRead(ctx, `shop-campaign-rail|${key}`, (signal) => readCampaignRail(campaign, opts(signal))), budget);
     if (rail.ok) queries.push([CAMPAIGN_KEYS.rail(campaign), rail.value.value, rail.value.at]);
-  } else if (page === "event") {
-    const items = await settleWithin(publicRead(ctx, `shop-campaign-items|${key}`, (signal) => readCampaignItems(campaign, opts(signal))), budget);
-    if (items.ok) queries.push([CAMPAIGN_KEYS.items(campaign), items.value.value, items.value.at]);
   }
   return { queries, none: false };
 }
