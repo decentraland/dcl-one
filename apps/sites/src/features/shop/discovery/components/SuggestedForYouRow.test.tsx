@@ -11,6 +11,7 @@ import { catalogClient, catalogRow, PRIMARY_WEARABLE, ShopHarness } from "../fix
 import { cartInputFor } from "./AssetCard";
 import SuggestedForYouRow, { RAIL_SIZE, useSuggestedForYou } from "./SuggestedForYouRow";
 import { toCatalogItem } from "@shop/discovery/lib/catalogItem";
+import { suggestedHiddenReason } from "@shop/discovery/lib/suggestionEvents";
 
 const ON = { "dapps-shop-suggested-for-you": true };
 const rows = [1, 2, 3].map((n) => ({ ...catalogRow({ ...PRIMARY_WEARABLE, itemId: String(100 + n), name: `Hat ${n}` }), reason: { kind: "seed_similar" } }));
@@ -124,5 +125,26 @@ describe("the reason each suggested card carries", () => {
     await screen.findAllByTestId("card-note");
     expect(screen.queryByText("Cap trending")).toBeNull();
     expect(screen.getAllByTestId("card")).toHaveLength(4);
+  });
+});
+
+describe("an answer of trending rows only", () => {
+  // As the cart's upsell decides (CartPage's CartUpsell): with nothing the rail can explain, its own row hides and
+  // the page shows its generic listings ("You might also like") in its place.
+  function CartDecision() {
+    const s = useSuggestedForYou(RAIL_SIZE, {});
+    const hidden = suggestedHiddenReason({ enabled: s.enabled, hasSignal: s.hasSignal, isLoading: s.isLoading, isError: s.isError, personalized: s.result?.personalized, rowCount: s.result?.data.length ?? 0 });
+    return <span data-testid="decision">{s.isLoading ? "loading" : (hidden ?? "personal")}</span>;
+  }
+
+  it("leaves the rail nothing to show, so the cart falls back to its generic listings", async () => {
+    const trending = [1, 2, 3, 4, 5].map((n) => ({ ...catalogRow({ ...PRIMARY_WEARABLE, itemId: String(300 + n), name: `Hot ${n}` }), reason: { kind: "trending" } }));
+    const client = catalogClient("ok", { "/v3/catalog/suggested": () => ({ data: trending, personalized: true, algorithm: "fixture" }) });
+    render(
+      <ShopHarness session="web3" client={client} remoteFlags={ON}>
+        <CartDecision />
+      </ShopHarness>,
+    );
+    await waitFor(() => expect(screen.getByTestId("decision").textContent).toBe("too_few"));
   });
 });
