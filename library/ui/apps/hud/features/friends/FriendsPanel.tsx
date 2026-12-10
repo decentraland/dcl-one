@@ -157,7 +157,7 @@ function FriendRow({
           <Tooltip appearance="hud" label="Chat" side="top" variant="rail">
             <button
               type="button"
-              className={styles.menuBtn}
+              className={styles.iconBtn}
               aria-label={`Chat with ${actionLabel}`}
               onClick={() => onMessage(friend.address)}
             >
@@ -168,7 +168,7 @@ function FriendRow({
             <Tooltip appearance="hud" label="Jump to Location" side="top" variant="rail">
               <button
                 type="button"
-                className={styles.menuBtn}
+                className={styles.iconBtn}
                 aria-label={`Jump to ${actionLabel}'s location`}
                 onClick={() => onJump(friend.address)}
               >

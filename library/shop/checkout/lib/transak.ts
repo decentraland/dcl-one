@@ -92,8 +92,8 @@ export function readTransakMessage(message: unknown): TransakWidgetEvent | null 
  */
 export const TRANSAK_FOLLOW_MS = 30 * 60_000;
 
-/** The longest wait between two reads after failures, in polls: 1 min at the dialog's 5 s, 3 at the notice's 15 s. */
-const MAX_BACKOFF_POLLS = 12;
+/** The longest wait between two order reads after failures: 12 polls. */
+export const TRANSAK_MAX_BACKOFF_POLLS = 12;
 
 /**
  * The order read's refusals that asking again can't fix: an id the node rejects (400), a signer that is not the order's
@@ -111,7 +111,7 @@ export type TransakOrderReadRetry = { kind: "stop" } | { kind: "retry"; delayMs:
  */
 export function transakOrderReadRetry(status: number | null, failures: number, pollMs: number): TransakOrderReadRetry {
   if (status !== null && FINAL_READ_STATUSES.has(status)) return { kind: "stop" };
-  const polls = Math.min(2 ** Math.max(1, failures), MAX_BACKOFF_POLLS);
+  const polls = Math.min(2 ** Math.max(1, failures), TRANSAK_MAX_BACKOFF_POLLS);
   return { kind: "retry", delayMs: pollMs * polls };
 }
 

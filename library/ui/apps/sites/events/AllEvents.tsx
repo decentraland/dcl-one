@@ -12,6 +12,8 @@ import { Tabs } from '../../../components/Tabs/Tabs'
 import { TabsBar } from '../../../components/TabsBar/TabsBar'
 import { Button } from '../../../components/Button/Button'
 import { ScrollThumb } from '../../../components/ScrollThumb/ScrollThumb'
+import { useArrowFocusHandoff } from '../../../hooks/useArrowFocusHandoff'
+import { pressedWith } from '../../../components/ContextMenu/pressedWith'
 import { Busy } from './Busy'
 import { DayCard, UpcomingCard } from './cards'
 import { MyEvents, type MyEventsProps } from './MyEvents'
@@ -144,6 +146,14 @@ function AllEvents({
   const panelId = useId()
   const [direction, setDirection] = useState<PageDirection>()
   const list = days.flatMap((day) => day.cards)
+  // An arrow is disabled at its end of the days; if it had the keyboard focus, the focus moves to the other one.
+  const previousArrow = useRef<HTMLButtonElement>(null)
+  const nextArrow = useRef<HTMLButtonElement>(null)
+  const noteArrowFocus = useArrowFocusHandoff(
+    previousArrow,
+    nextArrow,
+    `${days[0]?.key}/${days.length}/${canGoBack}/${canGoForward}`
+  )
   const panel = views ? { role: 'tabpanel', id: panelId } : {}
   return (
     <section
@@ -179,8 +189,10 @@ function AllEvents({
               size="sm"
               iconOnly
               aria-label={text('Navigate to previous dates')}
+              ref={previousArrow}
               disabled={!canGoBack}
-              onClick={() => {
+              onClick={(event) => {
+                noteArrowFocus(pressedWith(event) === 'keyboard')
                 setDirection('previous')
                 onPrevious()
               }}
@@ -204,8 +216,10 @@ function AllEvents({
               size="sm"
               iconOnly
               aria-label={text('Navigate to next dates')}
+              ref={nextArrow}
               disabled={!canGoForward}
-              onClick={() => {
+              onClick={(event) => {
+                noteArrowFocus(pressedWith(event) === 'keyboard')
                 setDirection('next')
                 onNext()
               }}
