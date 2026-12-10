@@ -27,11 +27,12 @@ describe('FavoriteCounter', () => {
   })
 
   describe('when the heart is pressed', () => {
-    it('should toggle once', async () => {
+    it('should toggle once, with the click, so a caller inside a link can stop it', async () => {
       const onToggle = vi.fn()
       render(<FavoriteCounter aria-label="Favorite Nacho Hat" selected={false} onToggle={onToggle} count={{ text: '0' }} />)
       await userEvent.click(screen.getByRole('button', { name: 'Favorite Nacho Hat' }))
       expect(onToggle).toHaveBeenCalledTimes(1)
+      expect(onToggle.mock.calls[0]![0]).toHaveProperty('type', 'click')
     })
   })
 
@@ -71,9 +72,10 @@ describe('FavoriteCounter', () => {
   })
 
   describe('when the count is unknown', () => {
-    it('should draw the heart alone', () => {
+    it('should draw the heart alone, marked so the small pill can be a circle', () => {
       const { container } = render(<FavoriteCounter aria-label="Favorite Nacho Hat" selected={false} onToggle={() => {}} />)
       expect(container.firstElementChild?.children).toHaveLength(1)
+      expect(container.firstElementChild).toHaveAttribute('data-alone')
     })
   })
 

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { GeneralMana, GeneralPolygonMana } from "@dcl/one-ui";
 import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
-import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { invalidateShopQueries, peekShopQuery } from "@shop/discovery/queryCache";
 import { landNetwork } from "@shop/land/contracts";
 import { COLLECTION, CREATOR, ITEM_ID, ITEM_META, L1_MINT, PRIMARY_WEARABLE, RESALE_WEARABLE, tokenNft, RESELLER, ShopHarness, TOKEN_ID, catalogClient, catalogTransport, defaultAnswers, fixtureHost, type CatalogAnswers, type CatalogScenario, type SessionKind } from "../discovery/fixtures";
 import { cartLineId } from "@shop/cart/store";
@@ -589,14 +589,29 @@ describe("the slots the item hides", () => {
     expect(items.every((li) => li.querySelector("svg"))).toBe(true);
   });
 
-  it("shows no Hides for a wearable that hides nothing, or whose entity can't be read", async () => {
+  // The page has its answer once the hides query holds it: [] for nothing hidden, null for an entity it couldn't read.
+  const hidesAnswer = () => peekShopQuery<string[] | null>(["item-hides", ITEM_META.urn]);
+
+  it("shows no Hides for a wearable that hides nothing", async () => {
     entity({ category: "hat" });
     itemPage();
-    const read = () => vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith("/content/entities/active"));
-    await waitFor(() => expect(read()).toBe(true));
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await waitFor(() => expect(hidesAnswer()).toEqual([]));
+    expect(screen.getByTestId("detail-tags")).toBeTruthy();
+    expect(screen.queryByTestId("detail-hides")).toBeNull();
+  });
+
+  it("shows no Hides for a wearable whose entity can't be read", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input instanceof Request ? input.url : input);
+        return url.endsWith("/content/entities/active")
+          ? new Response("unavailable", { status: 503 })
+          : new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+    itemPage();
+    await waitFor(() => expect(hidesAnswer()).toBeNull());
     expect(screen.getByTestId("detail-tags")).toBeTruthy();
     expect(screen.queryByTestId("detail-hides")).toBeNull();
   });

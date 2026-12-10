@@ -38,9 +38,16 @@ it("saves the actual collection item and rolls a failed signed update back with 
   expect(wrap).toHaveAttribute("data-failed");
   expect(screen.getByRole("button", { name: "Save Jacket" }).closest(".shop-fav__pill")?.parentElement).toBe(wrap);
   expect(screen.getByRole("alert")).not.toHaveClass("shop-fav__pill");
-  expect(readFileSync(join(__dirname, "../../features/shop/detail/itemdetail.css"), "utf8")).toMatch(
-    /\.shop-fav-wrap\[data-failed\] > \.shop-fav__pill \{\s*box-shadow: 0 0 0 1px var\(--dcl-brand-orange\);/,
-  );
+  // The page's own stylesheet, applied: the orange ring lands on the pill and not on the error.
+  const sheet = document.head.appendChild(document.createElement("style"));
+  sheet.textContent = readFileSync(join(__dirname, "../../features/shop/detail/itemdetail.css"), "utf8");
+  try {
+    const pill = screen.getByRole("button", { name: "Save Jacket" }).closest(".shop-fav__pill")!;
+    expect(getComputedStyle(pill).boxShadow).toBe("0 0 0 1px var(--dcl-brand-orange)");
+    expect(getComputedStyle(screen.getByRole("alert")).boxShadow).not.toContain("--dcl-brand-orange");
+  } finally {
+    sheet.remove();
+  }
   expect(shopFavorites.getState().items).toEqual({});
   fail = false;
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));

@@ -28,8 +28,8 @@
 
 .ava {
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: var(--dcl-space-32);
+  height: var(--dcl-space-32);
   border: 2px solid rgba(255, 255, 255, 0.5);
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.1);
@@ -41,7 +41,7 @@
   align-items: center;
   justify-content: center;
   color: var(--dcl-neutrals-white);
-  font-size: 14px;
+  font-size: var(--dcl-font-size-body-sm);
   font-weight: 700;
   line-height: 1;
   text-transform: uppercase;

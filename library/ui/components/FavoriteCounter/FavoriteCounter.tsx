@@ -1,4 +1,4 @@
-import type { Ref } from 'react'
+import type { MouseEvent, Ref } from 'react'
 import { MarkAsFavorite } from '../MarkAsFavorite/MarkAsFavorite'
 import styles from './FavoriteCounter.module.css'
 
@@ -36,7 +36,8 @@ export type FavoriteCounterProps = {
   'aria-label': string
   /** Whether the item is in the user's favorites: the heart fills. */
   selected: boolean
-  onToggle: () => void
+  /** The heart's press, with its click: a caller inside a link or a card can stop it there. */
+  onToggle: (event: MouseEvent<HTMLButtonElement>) => void
   /** The saves beside the heart. Leave it out while they are unknown: the pill shows the heart alone. */
   count?: FavoriteCounterCount
   /** `light` is the white pill (the Shop's card hover), `dark` the 10% white pill (the product page). */
@@ -68,6 +69,7 @@ export function FavoriteCounter({
       data-theme={theme}
       data-size={size}
       data-busy={busy || undefined}
+      data-alone={count ? undefined : true}
     >
       <MarkAsFavorite
         className={styles.heart}

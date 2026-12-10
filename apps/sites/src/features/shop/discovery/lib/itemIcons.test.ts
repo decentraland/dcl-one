@@ -53,6 +53,13 @@ describe("slotIcon", () => {
     expect(slotIcon(item({ category: "emote", wearableCategory: undefined }))).toBe("emote-misc")
     expect(slotIcon(item({ wearableCategory: "mystery" }))).toBeNull()
   })
+
+  it("draws no icon for a slot named after an object's own property", () => {
+    for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      expect(slotIcon(item({ wearableCategory: name }))).toBeNull()
+      expect(categoryIcon(item({ wearableCategory: name }))).toBeNull()
+    }
+  })
 })
 
 describe("genderIcon", () => {

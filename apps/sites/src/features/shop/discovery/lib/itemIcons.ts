@@ -33,7 +33,8 @@ const CATEGORY_ICON: Record<string, IconName> = {
 /** The card's category chip icon, or null when the category has none. */
 export function categoryIcon(item: Pick<CatalogItem, "category" | "wearableCategory">): IconName | null {
   const key = item.wearableCategory?.toLowerCase();
-  if (key && CATEGORY_ICON[key]) return CATEGORY_ICON[key]!;
+  // Own keys only: a creator's slot name like "constructor" must not reach Object.prototype.
+  if (key && Object.hasOwn(CATEGORY_ICON, key)) return CATEGORY_ICON[key]!;
   if (item.category === "emote") return "emote-misc";
   return null;
 }
@@ -65,7 +66,7 @@ const SLOT_ICON: Record<string, IconName> = {
 /** The product page's category tag icon: the slot's own icon, else the card's. */
 export function slotIcon(item: Pick<CatalogItem, "category" | "wearableCategory">): IconName | null {
   const key = item.wearableCategory?.toLowerCase();
-  if (item.category !== "emote" && key && SLOT_ICON[key]) return SLOT_ICON[key]!;
+  if (item.category !== "emote" && key && Object.hasOwn(SLOT_ICON, key)) return SLOT_ICON[key]!;
   return categoryIcon(item);
 }
 

@@ -32,6 +32,13 @@
     line-height: 1.25;
   }
 
+  /* sm with no count: the heart alone in a 24px circle. */
+  .root[data-size='sm'][data-alone] {
+    justify-content: center;
+    width: 24px;
+    padding-inline: 0;
+  }
+
   .root[data-theme='dark'] {
     background: var(--dcl-transparencies-white-10);
     color: var(--dcl-neutrals-snow);
@@ -43,10 +50,16 @@
     color: inherit;
   }
 
-  /* The heart's press reaches the whole pill. */
+  /* Figma's light selected heart is all ruby, its outline too; the dark one keeps the Snow outline. */
+  .root[data-theme='light'] .heart[data-state='selected'] {
+    color: var(--dcl-primary-primary);
+  }
+
+  /* The heart's press reaches the whole pill, and past it by `--favorite-counter-press-outset` (a card's corner, where
+     the 24px pill is a small target). */
   .root .heart::after {
     position: absolute;
-    inset: 0;
+    inset: var(--favorite-counter-press-outset, 0);
     border-radius: var(--dcl-radius-full);
     content: '';
   }

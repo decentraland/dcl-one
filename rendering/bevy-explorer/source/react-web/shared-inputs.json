@@ -18735,7 +18735,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopDetailBadges.module.css",
-      "sha256": "e0f135b4cd57b5aceaea5f7b58df4e16b84730ff948c34ed1d3664787a8f6190"
+      "sha256": "f6daa906f06130c4611ed85a77e73cdd89fdc6db5709766599963df377878cf0"
     },
     {
       "path": "library/ui/apps/shop/ShopFavorites.module.css",
@@ -21171,11 +21171,11 @@
     },
     {
       "path": "library/ui/components/FavoriteCounter/FavoriteCounter.module.css",
-      "sha256": "3e6b6910a666b2283894707572032949b952820bc04da2b8e6b6bf82393bccbc"
+      "sha256": "7a8cbeb679666f162262599acc49717cfb3fcccf9e95293089441b0ca0540c18"
     },
     {
       "path": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
-      "sha256": "f10e696f0a23238016963e9694587259f5619c405e0a7f297fd13146928d761c"
+      "sha256": "b9636f27b8ae590560b74cf3ac60d939eaee7ac81728d70c4e14db263bce6a3d"
     },
     {
       "path": "library/ui/components/FieldLabel/FieldLabel.module.css",
@@ -21603,11 +21603,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "879f204ded89e66eb3de85af070821f9c80e1a684bc0fe075d3486d9209dd289"
+      "sha256": "3153d3f699cec28224d4ad2a6358c7f4506f8442218164c1405f0679ea64d0fe"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "270816926781324d9725ab6526b9161a3975a837c6ee1cd97c6b42d3a25210f1"
+      "sha256": "0e5bf000851f4475db6c033c84fb8dd038ba95072eddfa8b450c9948e208a38b"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
@@ -81474,6 +81474,21 @@
     {
       "from": "library/ui/components/ShopCard/ShopCard.tsx",
       "to": "library/ui/assets/thumb-shadow.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ShopCard/ShopCard.tsx",
+      "to": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ShopCard/ShopCard.tsx",
+      "to": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ShopCard/ShopCard.tsx",
+      "to": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
       "kind": "test:runtime"
     },
     {

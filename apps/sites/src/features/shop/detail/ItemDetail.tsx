@@ -117,13 +117,13 @@ function genderLabel(gender: CatalogItem["gender"]): string | null {
 
 const TAG_RARITIES = new Set<string>(["base", "common", "uncommon", "rare", "epic", "legendary", "exotic", "mythic", "unique"]);
 
-/** The rarity tag's colour: the item's rarity, or Common's for one the design has no colour for. */
 /** The rarity the tags and thumbnails have colours for, or undefined for any other. */
 function knownRarity(rarity: string | null | undefined): RarityTagRarity | undefined {
   const key = rarity?.toLowerCase();
   return key && TAG_RARITIES.has(key) ? (key as RarityTagRarity) : undefined;
 }
 
+/** The rarity tag's colour: the item's rarity, or Common's for one the design has no colour for. */
 function tagRarity(rarity: string): RarityTagRarity {
   return knownRarity(rarity) ?? "common";
 }
