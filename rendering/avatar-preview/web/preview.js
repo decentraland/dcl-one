@@ -155,6 +155,9 @@ const state = {
   // after the last capture
   heldCamera: [],
   heldOverrides: undefined,
+  // on a page that names no `mode`, the view the visitor picked and the item it was picked for:
+  // an update of that item keeps it
+  picked: null,
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
   // emote events wait for `load`: a host expects the avatar before its animation
   loadSent: false,
@@ -761,10 +764,13 @@ async function apply() {
     state.lastBodyShape = outfit.bodyShape;
     // the view the page asks for (`type`); on a page with neither `mode` nor `type`, the one its
     // subject calls for (`namesAvatar`), except that such a page offering no switcher (the creators'
-    // thumbnail editor frames the item under its own controls) opens on the item; on a page that
-    // names its mode, the view last picked, else the item
+    // thumbnail editor frames the item under its own controls) opens on the item, and keeps the
+    // view the visitor picked through updates of the same item; on a page that names its mode, the
+    // view last picked, else the item
+    const picked = state.picked && solo && state.picked.urn === solo.urn && switcherAvailable(o)
+      ? state.picked.item : null;
     const itemView = !!solo && (locked || (o.type === 'wearable' ? true : o.type === 'avatar' ? false
-      : !o.mode ? !switcherAvailable(o) || !namesAvatar(o) : !savedAvatarShown()));
+      : !o.mode ? (picked ?? (!switcherAvailable(o) || !namesAvatar(o))) : !savedAvatarShown()));
     state.view = itemView ? 'item' : 'avatar';
     ui.configure(o);
     command(cameraFrom(o));
@@ -992,11 +998,13 @@ const ui = (() => {
   showItem?.addEventListener('click', () => {
     if (state.view === 'item') return;
     saveAvatarShown(false);
+    state.picked = state.solo && { urn: state.solo.urn, item: true };
     showView(options(), true);
   });
   showAvatar?.addEventListener('click', () => {
     if (state.view === 'avatar' || state.locked) return;
     saveAvatarShown(true);
+    state.picked = state.solo && { urn: state.solo.urn, item: false };
     showView(options(), false);
   });
 

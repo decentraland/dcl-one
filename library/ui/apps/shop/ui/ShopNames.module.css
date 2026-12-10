@@ -11,8 +11,11 @@
   min-height: 0;
 }
 /* In the lobby's modal (`fit`): the hero and the banner take the content's width, short of 1282 there, and the column
-   scrolls for what doesn't fit under the header; its edge clips the art the banner spills. */
+   scrolls for what doesn't fit under the header; its edge clips the art the banner spills. It reaches 12px left of the
+   content, taken back in padding, so the RESALE NAME grid's left column keeps the ring its scroller bleeds for. */
 .fit {
+  margin-left: -12px;
+  padding-left: 12px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -119,11 +122,13 @@
   gap: 8px;
   width: 400px;
 }
-/* The field's 3px frame: its ring 3px outside it, white while typing, red when the NAME can't be had. */
+/* The field's 3px frame: its ring 3px outside it, white while typing, red when the NAME can't be had. The field is
+   CLAIM NAME's 52px (the CTA size made to stand beside it), and both start 3px down, so they line up whatever the
+   message under the field. */
 .outline {
   position: relative;
   display: flex;
-  height: 51px;
+  height: 58px;
   padding: 3px;
   border-radius: var(--r-card);
   cursor: text;
@@ -137,7 +142,7 @@
 .input {
   flex: 1;
   min-width: 0;
-  height: 45px;
+  height: 52px;
   padding: 0 16px;
   border: none;
   border-radius: var(--r-md);
@@ -214,6 +219,13 @@
 }
 .makeOffer:hover {
   text-decoration: underline;
+}
+/* MAKE OFFER leaves for the web Marketplace: the arrow says so, as Buy resale's does. */
+.makeOffer[data-external] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: bottom;
 }
 .cta {
   display: flex;

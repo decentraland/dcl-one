@@ -73,7 +73,7 @@
   "results": {
     "production": {
       "renderer": "wearable-preview.decentraland.org with unity=true (the wrapper forwards type=avatar for a page that names a urn, a url or base64 item, an emote item or a profile, else type=wearable)",
-      "opens": "the avatar, wearing the hat (evidence/task8/4.2-default-view)"
+      "opens": "the avatar, wearing the hat"
     },
     "before": {
       "renderer": "dcl.dev/avatar-preview and this page at bd38288e62",

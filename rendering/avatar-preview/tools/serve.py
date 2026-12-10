@@ -76,6 +76,8 @@ class Server(ThreadingHTTPServer):
     # Windows it also lets a second server bind a port another one is listening on, and requests
     # then reach either: there the socket takes the port for itself instead.
     allow_reuse_address = sys.platform != "win32"
+    # not left to the Python version's default: a shared port is what the refusal is for
+    allow_reuse_port = False
 
     def server_bind(self):
         if sys.platform == "win32":
@@ -85,6 +87,22 @@ class Server(ThreadingHTTPServer):
 
 class Server6(Server):
     address_family = socket.AF_INET6
+
+
+def answered(port):
+    """Whether a server already accepts connections on `port` at a loopback address. A bind does
+    not always tell: a server on a wildcard address (0.0.0.0 or ::, as most dev servers listen)
+    leaves the loopback address free to bind on Windows, and on macOS and BSD under address
+    reuse, and requests would then reach this one."""
+    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as probe:
+                probe.settimeout(1)
+                if probe.connect_ex((host, port)) == 0:
+                    return True
+        except OSError:
+            continue
+    return False
 
 
 if __name__ == "__main__":
@@ -100,6 +118,8 @@ if __name__ == "__main__":
     def refuse(e):
         sys.exit(f"port {args.port} is already in use ({e}): stop the server listening on it or pick another port")
 
+    if answered(args.port):
+        refuse("a server answers on it")
     try:
         servers = [Server(("127.0.0.1", args.port), handler)]
     except OSError as e:

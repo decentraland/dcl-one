@@ -793,6 +793,7 @@ pub async fn walk_together(
                 close: reached.then_some(chain_walk::Close {
                     fold_since: w.fold_since,
                     remaining: w.budget.remaining,
+                    safe_head: safe,
                 }),
                 out: w.out,
                 checkpoint,

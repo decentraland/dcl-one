@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { PreviewEmote, PreviewEmoteEventType, PreviewUnityMode } from '@dcl/schemas'
+import { EmptyState } from '@dcl/one-ui'
 import { Env } from '@/data/lib/creators/config'
 import {
   WearablePreview,
@@ -33,6 +34,10 @@ type Props = {
   onLoad?: (renderer?: string) => void
   onError?: (error: Error) => void
   onController?: (controller: WearablePreviewController) => void
+  /** Keeps the loader up while the subject's files are still being read. */
+  isPending?: boolean
+  /** Shown over the preview when the subject can't be drawn. */
+  error?: string
   /** Overlay slot along the bottom (playback, customizer, badges). */
   children?: ReactNode
   testId?: string
@@ -86,6 +91,8 @@ function MountedPreview({
   onLoad,
   onError,
   onController,
+  isPending = false,
+  error,
   children,
   testId = 'avatar-preview'
 }: Props & { renderer: 'bevy' | 'unity' }) {
@@ -141,7 +148,7 @@ function MountedPreview({
   }, [options])
 
   return (
-    <div className={styles.wrap} data-testid={testId} data-loading={isLoading || undefined}>
+    <div className={styles.wrap} data-testid={testId} data-loading={(!error && (isLoading || isPending)) || undefined}>
       <WearablePreview
         id={id}
         bodyShape={snapshot.bodyShape}
@@ -170,10 +177,16 @@ function MountedPreview({
         }}
         onRendererFailed={renderer === 'bevy' ? reportBevyFailed : undefined}
       />
-      {isLoading && (
-        <div className={styles.loader} aria-busy="true" data-testid={`${testId}-loading`}>
-          <span className="spinner" aria-hidden />
+      {error ? (
+        <div className={styles.error}>
+          <EmptyState variant="inline" tone="error" title={error} role="alert" data-testid={`${testId}-error`} />
         </div>
+      ) : (
+        (isLoading || isPending) && (
+          <div className={styles.loader} aria-busy="true" data-testid={`${testId}-loading`}>
+            <span className="spinner" aria-hidden />
+          </div>
+        )
       )}
       {children && (
         <div

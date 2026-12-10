@@ -5,7 +5,13 @@ import type {
   MouseEvent,
   ReactNode
 } from 'react'
-import { GeneralLive, GeneralPlayers, GeneralTime } from '../../foundations/icons/general'
+import {
+  GeneralLive,
+  GeneralPlayers,
+  GeneralReminderOn,
+  GeneralTime
+} from '../../foundations/icons/general'
+import { CardActionButton, CardActionLink } from '../CardActionButton/CardActionButton'
 import { CardImage } from '../CardImage/CardImage'
 import styles from './EventCard.module.css'
 
@@ -24,13 +30,16 @@ export type EventCardCreator = {
 /** A start time already formatted for the viewer, and its machine-readable instant. */
 export type EventCardTime = { label: string; dateTime?: string }
 
-export type EventCardProps = {
-  /**
-   * `small` is the design system's `size=small` card (an Upcoming row, the phone's day list): the text
-   * on the left, a square cover on the right. `day` puts the cover above (a day column), and leaves it
-   * out when there is no image and the event is not live.
-   */
-  variant?: 'small' | 'day'
+type EventCardPresentation =
+  | { variant?: 'small' | 'day'; appearance?: never }
+  | {
+      variant: 'day'
+      /** Use the Live Now surface without claiming that the card is an active event. */
+      appearance: 'live'
+      live?: false
+    }
+
+export type EventCardProps = EventCardPresentation & {
   title: string
   /** The event's page. The whole card is the title link's target. */
   href: string
@@ -41,14 +50,13 @@ export type EventCardProps = {
   priority?: boolean
   /**
    * A small card credits the host as plain text: hover folds the row away, so a link there could not
-   * be reached with a pointer. The day card links `profileHref` and shows the face.
+   * be reached with a pointer. The day card links the host name when `profileHref` is supplied.
    */
   creator?: EventCardCreator
   /** The word before the host's name. */
   byLabel?: string
   /**
-   * The start time. In a day card, hover or keyboard focus swaps it for the actions; a small card keeps
-   * it beside them, unless the event is live.
+   * The start time stays above the day card’s actions. A live small card folds it away on hover or focus.
    */
   time?: EventCardTime
   live?: boolean
@@ -83,14 +91,17 @@ function Anchor(props: EventCardLinkProps) {
 
 /**
  * An event in a list: its cover, title, host and start time. On a device that hovers, hover or keyboard
- * focus inside the card lifts it and reveals the caller's actions, which fade and slide in: a day card
- * swaps the start time for them; a small card folds the host away (and a live one its start time too)
- * and opens a row of actions under the time. On a touch screen or a narrow one the actions stay shown.
+ * focus inside the card reveals the caller's actions, which fade and slide in while the card stays in
+ * place: a day card (the design's `size=large`) yields the lower part of its cover to a row of actions
+ * under the time; a small card folds the host away (and a live one its start time too) and opens a row
+ * of actions under the time. Titles keep to one line and end in an ellipsis. On a touch screen or a
+ * narrow one the actions stay shown.
  * The title is the card's link (its hit area covers the card); the host link and the actions stay
  * separate controls above it.
  */
 export function EventCard({
   variant = 'small',
+  appearance,
   title,
   href,
   onOpen,
@@ -161,9 +172,9 @@ export function EventCard({
                 .filter(Boolean)
                 .join(' ')}
             >
-              <div className={[styles.revealInner, styles.timeRow].join(' ')}>
+              <div className={styles.revealInner}>
                 <p className={styles.smallTime}>
-                  <GeneralTime size={20} aria-hidden="true" />
+                  <GeneralTime size={18} aria-hidden="true" />
                   <time dateTime={time.dateTime}>{time.label}</time>
                 </p>
               </div>
@@ -171,7 +182,7 @@ export function EventCard({
           ) : null}
           {hasActions ? (
             <div className={[styles.reveal, styles.showOnHover].join(' ')}>
-              <div className={[styles.revealInner, styles.actionsRow].join(' ')}>
+              <div className={styles.revealInner}>
                 <div className={styles.actions}>{actions}</div>
               </div>
             </div>
@@ -185,12 +196,13 @@ export function EventCard({
       </article>
     )
   const showMedia = Boolean(image) || hasBadges
+  const liveAppearance = live || appearance === 'live'
   return (
     <article
       className={[
         styles.card,
         styles[variant],
-        live ? styles.isLive : undefined,
+        liveAppearance ? styles.isLive : undefined,
         hasActions ? styles.hasActions : undefined
       ]
         .filter(Boolean)
@@ -200,26 +212,48 @@ export function EventCard({
         <div className={styles.media} data-dimmed={dimmed || undefined}>
           {image ? (
             <CardImage className={styles.cover} src={image} alt="" priority={priority} />
-          ) : null}
+          ) : (
+            <span className={styles.cover} aria-hidden="true" />
+          )}
           {badges}
         </div>
       ) : null}
       <div className={styles.body}>
-        {heading}
-        {creator ? <EventCardHost creator={creator} byLabel={byLabel} /> : null}
-        {time || hasActions ? (
-          <div className={styles.footer}>
-            {time ? (
-              <p className={styles.time}>
-                <GeneralTime size={16} aria-hidden="true" />
-                <time dateTime={time.dateTime}>{time.label}</time>
-              </p>
-            ) : null}
-            {hasActions ? <div className={styles.actions}>{actions}</div> : null}
+        <div className={styles.heading}>
+          {heading}
+          {creator ? (
+            <p className={styles.dayBy}>
+              {byLabel}{' '}
+              {creator.profileHref ? (
+                <a className={styles.dayName} href={creator.profileHref}>
+                  {creator.name}
+                </a>
+              ) : (
+                creator.name
+              )}
+            </p>
+          ) : null}
+        </div>
+        {time ? (
+          <p className={styles.time}>
+            <GeneralTime size={18} aria-hidden="true" />
+            <time dateTime={time.dateTime}>{time.label}</time>
+          </p>
+        ) : null}
+        {hasActions ? (
+          <div className={[styles.reveal, styles.showOnHover].join(' ')}>
+            <div className={styles.revealInner}>
+              <div className={styles.actions}>{actions}</div>
+            </div>
           </div>
         ) : null}
         {status}
       </div>
+      {liveAppearance || hasActions ? (
+        <span className={styles.decor} aria-hidden="true">
+          {liveAppearance ? <GeneralLive size={80} /> : <GeneralReminderOn size={80} />}
+        </span>
+      ) : null}
     </article>
   )
 }
@@ -278,7 +312,7 @@ export function EventCardHost({ creator, byLabel = 'by' }: EventCardHostProps) {
 export type EventCardActionProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
   /** The action has no visible text, so it needs an accessible name. */
   'aria-label': string
-  /** The glyph: 20px in a day card, 24px in a small one. */
+  /** The action glyph, 24px in both card sizes. */
   icon: ReactNode
   /**
    * Visible text after the glyph, e.g. "Remind me", for a day card; a small card's actions are
@@ -298,6 +332,11 @@ export function EventCardAction({
   type = 'button',
   ...rest
 }: EventCardActionProps) {
+  if (!label) {
+    return (
+      <CardActionButton {...rest} type={type} className={[styles.action, className].filter(Boolean).join(' ')} icon={icon} />
+    )
+  }
   return (
     <button
       {...rest}
@@ -321,8 +360,6 @@ export type EventCardActionLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorEleme
 /** An icon-only action of an EventCard that goes somewhere, e.g. Add to calendar. */
 export function EventCardActionLink({ icon, className, ...rest }: EventCardActionLinkProps) {
   return (
-    <a {...rest} className={[styles.action, className].filter(Boolean).join(' ')}>
-      {icon}
-    </a>
+    <CardActionLink {...rest} className={[styles.action, className].filter(Boolean).join(' ')} icon={icon} />
   )
 }

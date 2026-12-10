@@ -4,7 +4,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BodyShape, PreviewEmoteEventType, PreviewMessageType, type WearableWithBlobs } from '@dcl/schemas'
-import { EmoteControls, TranslationControls, WearablePreview, createWearablePreviewController } from '.'
+
+const builder = vi.hoisted(() => ({ url: 'http://localhost:3000/builder-api/v1' }))
+vi.mock('@/data/lib/creators/builder', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  getContentsStorageUrl: (hash = '') => `${builder.url}/storage/contents/${hash}`
+}))
+
+const { EmoteControls, TranslationControls, WearablePreview, createWearablePreviewController } = await import('.')
 
 // The Bevy preview is served by the page's own site.
 const ORIGIN = window.location.origin
@@ -40,9 +47,21 @@ function setHidden(hidden: boolean) {
 afterEach(() => {
   vi.useRealTimers()
   Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+  builder.url = 'http://localhost:3000/builder-api/v1'
 })
 
 describe('WearablePreview', () => {
+  it('delegates local network access to the preview when the builder is on this machine', () => {
+    render(<WearablePreview id="preview" renderer="bevy" />)
+    expect(frame().getAttribute('allow')).toBe('autoplay; local-network-access; local-network; loopback-network')
+  })
+
+  it('delegates no local network access when the builder is deployed', () => {
+    builder.url = 'https://peer.example.com/builder-api/v1'
+    render(<WearablePreview id="preview" renderer="bevy" />)
+    expect(frame().getAttribute('allow')).toBe('autoplay')
+  })
+
   it("mounts the Bevy preview of the page's own site with the options baked into its URL", () => {
     render(
       <WearablePreview id="preview" renderer="bevy" bodyShape={BodyShape.FEMALE} skin="aabbcc" urns={['urn:a', 'urn:b']} />

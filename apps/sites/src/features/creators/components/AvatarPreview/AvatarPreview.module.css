@@ -36,6 +36,15 @@
   color: var(--color-err-strong);
 }
 
+.error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  --es-pad: var(--dcl-space-24);
+  background: var(--editor-bg);
+}
+
 .overlay {
   position: absolute;
   inset: auto 0 0 0;

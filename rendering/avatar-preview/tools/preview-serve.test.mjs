@@ -53,3 +53,15 @@ test('a port freed by a stopped server can be served again', async (t) => {
   const again = await serve(t, port);
   assert.equal(again.serving, true, again.out);
 });
+
+test('a port another server listens on at a wildcard address is refused too', async (t) => {
+  // as `python -m http.server` and most dev servers listen: every address, IPv4 and IPv6
+  const other = createServer();
+  await new Promise((resolve, reject) => { other.once('error', reject); other.listen(0, resolve); });
+  t.after(() => other.close());
+  const { port } = other.address();
+  const ours = await serve(t, port);
+  assert.equal(ours.serving, false, ours.out);
+  assert.notEqual(ours.exited, 0);
+  assert.match(ours.out, new RegExp(`port ${port} is already in use`));
+});

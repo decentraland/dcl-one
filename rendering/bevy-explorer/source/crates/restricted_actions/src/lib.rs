@@ -9,6 +9,9 @@ mod map_pins;
 pub mod portables;
 #[cfg(not(target_arch = "wasm32"))]
 mod scene_credits;
+pub mod scene_storage;
+#[cfg(not(target_arch = "wasm32"))]
+mod signed_service;
 pub mod smart_wearables;
 pub mod teleport;
 pub mod world_access;
@@ -35,11 +38,12 @@ use common::{
         EntityDefinitionResponse, PortableLocation, RPCSendableMessage, ReadFileResponse, RpcCall,
         RpcCallEvent, RpcEventSender, RpcOrigin, RpcResultSender, SpawnResponse,
     },
+    runtime_analytics::LoadingEvent,
     sets::SceneSets,
     structs::{
         server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, PermissionType,
         PlayerAddress, PlayerTeleported, PreviewCommand, PreviewMode, PrimaryCamera, PrimaryUser,
-        ReturnedToWorld, SceneMeta, StartupScene, StartupScenes, ZOrder,
+        SceneMeta, StartupScene, StartupScenes, ZOrder,
     },
     util::{AsH160, TaskCompat, TaskExt, UrlLoopbackExt},
 };
@@ -72,7 +76,10 @@ use scene_runner::{
     permissions::Permission,
     realm_base_url_and_name,
     renderer_context::RendererSceneContext,
-    update_world::gltf_container::{GltfDefinition, GltfProcessed},
+    update_world::{
+        gltf_container::{GltfDefinition, GltfProcessed},
+        material::texture_image_settings,
+    },
     ContainingScene, OutOfWorld, SceneEntity,
 };
 use serde::Serialize;
@@ -80,7 +87,9 @@ use serde_json::{json, Value};
 use system_bridge::SystemApi;
 use teleport::handle_out_of_world;
 use ui_core::button::DuiButton;
-use user_input::avatar_movement::{ActivePlayerComponent, AvatarMovement, AvatarMovementInfo};
+use user_input::avatar_movement::{
+    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, PlacedByScene, MAX_SCENE_SPEED,
+};
 use wallet::{browser_auth::remote_send_async, sign_request, Wallet};
 
 pub struct RestrictedActionsPlugin;
@@ -88,7 +97,7 @@ pub struct RestrictedActionsPlugin;
 impl Plugin for RestrictedActionsPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<RpcCallEvent>();
-        app.add_event::<ReturnedToWorld>();
+        app.add_event::<LoadingEvent>();
         app.add_systems(
             Update,
             (
@@ -131,6 +140,7 @@ impl Plugin for RestrictedActionsPlugin {
                 .in_set(SceneSets::RestrictedActions),
         );
         app.add_plugins(SceneCreditsPlugin);
+        app.add_plugins(scene_storage::SceneStoragePlugin);
         app.init_resource::<PendingPortableCommands>();
         app.add_plugins(explorer_ui::ExplorerUiPlugin);
         app.add_plugins(teleport::diagnostics::TeleportDiagnosticsPlugin);
@@ -146,10 +156,21 @@ impl Plugin for RestrictedActionsPlugin {
     }
 }
 
+/// Horizontal travel, in metres, below which a timed move keeps the avatar's facing.
+const MIN_FACED_TRAVEL: f32 = 1e-3;
+
 /// The kind of active player move, each with its own completion and cancellation semantics.
 enum PlayerMoveKind {
     /// Physics-suppressed linear interpolation from `from` to `target` over `duration` seconds.
-    Interpolate { from: Vec3, duration: f32 },
+    /// The avatar faces its travel for the move and turns to `arrival_rotation` when it arrives.
+    /// `velocity` is what the move reports while it runs: its travel over its duration, each of
+    /// the horizontal and the vertical part at most `MAX_SCENE_SPEED`.
+    Interpolate {
+        from: Vec3,
+        duration: f32,
+        velocity: Vec3,
+        arrival_rotation: Option<Quat>,
+    },
     /// Movement-scene-driven walk to `target`; the engine broadcasts the target each frame and
     /// waits for the movement scene to confirm completion via `AvatarMovement::walk_success`.
     Walk {
@@ -205,18 +226,31 @@ impl PendingPlayerMove {
     }
 }
 
+/// A timed move ends, however it does: it gives avatar physics back and takes away the velocity
+/// it wrote, so nothing reads the move's speed at the place the avatar stopped.
+fn release_timed_move(
+    dynamics: &mut AvatarDynamicState,
+    movement_control: &mut EngineMovementControl,
+) {
+    movement_control
+        .suppress_avatar_physics
+        .remove("player_move");
+    dynamics.velocity = Vec3::ZERO;
+}
+
 fn cancel_active_move(
     commands: &mut Commands,
     entity: Entity,
     active: &ActivePlayerMove,
+    dynamics: &mut AvatarDynamicState,
     movement_control: &mut EngineMovementControl,
     movement_info: &mut AvatarMovementInfo,
 ) {
     active.response.send(false);
     if matches!(active.kind, PlayerMoveKind::Interpolate { .. }) {
-        movement_control
-            .suppress_avatar_physics
-            .remove("player_move");
+        release_timed_move(dynamics, movement_control);
+        // the move left the player wherever it had got to
+        commands.entity(entity).try_insert(PlacedByScene);
     }
     movement_info.0.walk_target = None;
     movement_info.0.walk_threshold = None;
@@ -393,6 +427,7 @@ fn apply_player_move(
             commands,
             player_entity,
             active,
+            &mut dynamics,
             movement_control,
             movement_info,
         );
@@ -407,6 +442,14 @@ fn apply_player_move(
             camera_rotation,
             origin,
         } => {
+            // The facing the request asks for: applied at once by a teleport, on arrival by a
+            // timed move.
+            let requested_rotation = looking_at.map(|looking_at| {
+                Transform::IDENTITY
+                    .looking_at((looking_at - target) * Vec3::new(1.0, 0.0, 1.0), Vec3::Y)
+                    .rotation
+            });
+
             if let Some(d) = duration {
                 let d = d.max(f32::EPSILON);
                 let from = player_transform.translation;
@@ -414,15 +457,34 @@ fn apply_player_move(
                 movement_control
                     .suppress_avatar_physics
                     .insert("player_move");
+                // A move with no horizontal travel has no direction to face.
+                let travel = (world_target - from) * Vec3::new(1.0, 0.0, 1.0);
+                if travel.length_squared() > MIN_FACED_TRAVEL * MIN_FACED_TRAVEL {
+                    player_transform.look_to(travel, Vec3::Y);
+                }
+                // A move faster than a scene's own velocity may move the player still arrives on
+                // time, and reports that cap. The speed is capped before it scales the direction,
+                // so the shortest duration cannot overflow it.
+                let rise = ((world_target.y - from.y) / d).clamp(-MAX_SCENE_SPEED, MAX_SCENE_SPEED);
+                let velocity = travel.normalize_or_zero()
+                    * (travel.length() / d).min(MAX_SCENE_SPEED)
+                    + Vec3::Y * rise;
+                // `update_player_move` reports the move's own velocity from its first step.
+                dynamics.velocity = Vec3::ZERO;
                 commands.entity(player_entity).try_insert(ActivePlayerMove {
                     target: world_target,
                     elapsed: 0.0,
                     response: response.unwrap(),
-                    kind: PlayerMoveKind::Interpolate { from, duration: d },
+                    kind: PlayerMoveKind::Interpolate {
+                        from,
+                        duration: d,
+                        velocity,
+                        arrival_rotation: requested_rotation,
+                    },
                 });
             } else {
                 player_transform.translation = world_target;
-                movement_control.deliberate_penetration = true;
+                commands.entity(player_entity).try_insert(PlacedByScene);
                 debug!("player teleported to {world_target}");
                 // Instant reposition → announce as a Pulse teleport so peers snap rather than lerp.
                 teleport_events.write(PlayerTeleported {
@@ -431,21 +493,18 @@ fn apply_player_move(
                 if let Some(r) = response {
                     r.send(true);
                 }
-            }
 
-            if let Some(looking_at) = looking_at {
-                let rotation = Transform::IDENTITY
-                    .looking_at((looking_at - target) * Vec3::new(1.0, 0.0, 1.0), Vec3::Y)
-                    .rotation;
-                dynamics.velocity =
-                    rotation * player_transform.rotation.inverse() * dynamics.velocity;
-                player_transform.rotation = rotation;
-                // Hold this imposed facing against the scene-driven orientation pipeline:
-                // ignore any AvatarMovement initiated up to now, giving the controller
-                // scene time to read the new transform and echo the facing back. Without
-                // this, the next apply_movement re-applies the scene's stale orientation
-                // and the avatar snaps back (e.g. a keeper placed facing the kicker).
-                movement_control.accept_movement_after = now;
+                if let Some(rotation) = requested_rotation {
+                    dynamics.velocity =
+                        rotation * player_transform.rotation.inverse() * dynamics.velocity;
+                    player_transform.rotation = rotation;
+                    // Hold this imposed facing against the scene-driven orientation pipeline:
+                    // ignore any AvatarMovement initiated up to now, giving the controller
+                    // scene time to read the new transform and echo the facing back. Without
+                    // this, the next apply_movement re-applies the scene's stale orientation
+                    // and the avatar snaps back (e.g. a keeper placed facing the kicker).
+                    movement_control.accept_movement_after = now;
+                }
             }
 
             if let Some(camera_rotation) = camera_rotation {
@@ -505,6 +564,7 @@ pub fn update_player_move(
         (
             Entity,
             &mut Transform,
+            &mut AvatarDynamicState,
             &mut ActivePlayerMove,
             Ref<ActivePlayerComponent<AvatarMovement>>,
         ),
@@ -514,7 +574,8 @@ pub fn update_player_move(
     mut movement_control: ResMut<EngineMovementControl>,
     mut movement_info: ResMut<AvatarMovementInfo>,
 ) {
-    let Ok((entity, mut transform, mut active, movement)) = player.single_mut() else {
+    let Ok((entity, mut transform, mut dynamics, mut active, movement)) = player.single_mut()
+    else {
         movement_info.0.walk_target = None;
         movement_info.0.walk_threshold = None;
         return;
@@ -523,7 +584,12 @@ pub fn update_player_move(
     active.elapsed += time.delta_secs();
 
     match &active.kind {
-        PlayerMoveKind::Interpolate { from, duration } => {
+        PlayerMoveKind::Interpolate {
+            from,
+            duration,
+            velocity,
+            arrival_rotation,
+        } => {
             // Cancel if the scene movement controller asserts a new non-zero x/z velocity or jump.
             // Skip the first tick (elapsed just became > 0) to avoid cancelling immediately.
             if active.elapsed > time.delta_secs() && movement.is_changed() {
@@ -531,10 +597,12 @@ pub fn update_player_move(
                 if v.x != 0.0 || v.z != 0.0 || v.y.abs() > 2.0 {
                     debug!("player interpolation cancelled by scene movement controller: {v}");
                     active.response.send(false);
-                    movement_control
-                        .suppress_avatar_physics
-                        .remove("player_move");
-                    commands.entity(entity).remove::<ActivePlayerMove>();
+                    release_timed_move(&mut dynamics, &mut movement_control);
+                    // the move left the player wherever it had got to
+                    commands
+                        .entity(entity)
+                        .try_insert(PlacedByScene)
+                        .remove::<ActivePlayerMove>();
                     return;
                 }
             }
@@ -545,11 +613,27 @@ pub fn update_player_move(
             if t >= 1.0 {
                 debug!("player interpolation complete");
                 active.response.send(true);
-                movement_control
-                    .suppress_avatar_physics
-                    .remove("player_move");
-                movement_control.deliberate_penetration = true;
-                commands.entity(entity).remove::<ActivePlayerMove>();
+                release_timed_move(&mut dynamics, &mut movement_control);
+                if let Some(rotation) = arrival_rotation {
+                    transform.rotation = *rotation;
+                }
+                // Hold the facing the move leaves against the controller's ticks sent before
+                // now, as a teleport's facing is held: one of them may predate the move.
+                movement_control.accept_movement_after = time.elapsed_secs_f64();
+                commands
+                    .entity(entity)
+                    .try_insert(PlacedByScene)
+                    .remove::<ActivePlayerMove>();
+            } else {
+                // The suppression leaves the avatar's velocity to this move: its horizontal
+                // travel, which is what other clients are sent. A rise is no jump, so it adds
+                // nothing there.
+                dynamics.velocity = *velocity * Vec3::new(1.0, 0.0, 1.0);
+                // The controller scene is told the velocity applied, the rise included, with no
+                // requested velocity beside it: it animates the move and publishes none of it.
+                movement_info.0.actual_velocity = Some(
+                    dcl_component::proto_components::common::Vector3::world_vec_from_vec3(velocity),
+                );
             }
         }
 
@@ -2166,7 +2250,10 @@ pub fn handle_texture_size(
             response.send(Err("Scene not found".to_owned()));
             continue;
         };
-        let h_image = ipfas.load_content_file::<Image>(src, scene_hash).unwrap();
+        // as a material with the default texture settings loads it, to share that image
+        let h_image = ipfas
+            .load_image_variant(src, scene_hash, texture_image_settings(None, None, true))
+            .unwrap();
         pending.push((h_image, response.clone()));
     }
 
@@ -2429,17 +2516,52 @@ fn signed_fetch_is_guest(server: bool, profile: Option<&UserProfile>) -> Result<
         .ok_or_else(|| "no player identity!".to_owned())
 }
 
+/// Who waits for a signature: a scene's signing request or the system scene's.
+enum SignatureReply {
+    Scene(RpcResultSender<Result<common::rpc::SignReply, String>>),
+    System(RpcResultSender<Result<Vec<(String, String)>, String>>),
+}
+
+impl SignatureReply {
+    fn send(&self, result: Result<Vec<(String, String)>, String>) {
+        match self {
+            SignatureReply::Scene(sender) => {
+                sender.send(result.map(common::rpc::SignReply::Headers))
+            }
+            SignatureReply::System(sender) => sender.send(result),
+        }
+    }
+}
+
+/// A scene's request to sign: its method, URI, body hash and who waits for the headers. One
+/// `scene_storage` sends itself (`scene_storage::diverts`) is not one.
+fn signature_request(
+    call: &RpcCall,
+    server: bool,
+) -> Option<(&String, &String, &Option<String>, SignatureReply)> {
+    match call {
+        RpcCall::SignRequest(request) if !scene_storage::diverts(request, server) => Some((
+            &request.method,
+            &request.uri,
+            &request.body_hash,
+            SignatureReply::Scene(request.response.clone()),
+        )),
+        _ => None,
+    }
+}
+
 fn handle_sign_request(
     mut events: EventReader<RpcCallEvent>,
     mut system_events: EventReader<SystemApi>,
     mut tasks: Local<
         Vec<(
-            RpcResultSender<Result<Vec<(String, String)>, String>>,
+            SignatureReply,
             Task<Result<Vec<(String, String)>, anyhow::Error>>,
         )>,
     >,
     wallet: Res<Wallet>,
-    // present only in the headless server binary; None everywhere else
+    // present only in the headless server binary, whose signed fetches to the hardcoded storage
+    // hosts `scene_storage` sends; never used to sign here
     delegations: Option<Res<wallet::delegation::StorageDelegations>>,
     realm: Res<CurrentRealm>,
     scene_realms: Res<comms::global_crdt::SceneRealms>,
@@ -2449,18 +2571,11 @@ fn handle_sign_request(
     ipfs: IpfsAssetServer,
 ) {
     for ev in events.read() {
-        // the requesting scene's hash: the engine builds the signed metadata from it, and it
-        // selects a per-scene storage delegation in server mode
-        if let (
-            RpcOrigin::Scene { hash: scene, .. },
-            RpcCall::SignRequest(common::rpc::SignRequest {
-                method,
-                uri,
-                body_hash,
-                response,
-            }),
-        ) = (&ev.origin, &ev.call)
-        {
+        // the requesting scene's hash: the engine builds the signed metadata from it
+        if let (RpcOrigin::Scene { hash: scene, .. }, Some((method, uri, body_hash, response))) = (
+            &ev.origin,
+            signature_request(&ev.call, scene_storage::serves(delegations.as_deref())),
+        ) {
             let (uri, hash_payload) =
                 match validate_signed_fetch(uri, body_hash.as_deref(), preview_mode.is_preview) {
                     Ok(inputs) => inputs,
@@ -2469,40 +2584,6 @@ fn handle_sign_request(
                         continue;
                     }
                 };
-
-            // world-storage requests from a delegated scene are signed with the
-            // delegation's ephemeral key + scope header instead of the engine wallet
-            if let Some(delegation) = delegations
-                .as_ref()
-                .filter(|_| wallet::delegation::is_storage_request(&uri))
-                .and_then(|d| d.get(scene))
-                .filter(|d| {
-                    !d.is_expired(
-                        web_time::SystemTime::now()
-                            .duration_since(web_time::UNIX_EPOCH)
-                            .unwrap()
-                            .as_millis() as i64,
-                    )
-                })
-            {
-                let method = method.clone();
-                let meta = delegation.meta.clone();
-                let scope_header = delegation.scope_header.clone();
-                let ephemeral = delegation.wallet.clone();
-                let task = IoTaskPool::get().spawn_compat(async move {
-                    wallet::delegation::sign_delegated(
-                        &method,
-                        &uri,
-                        &ephemeral,
-                        &meta,
-                        hash_payload,
-                        &scope_header,
-                    )
-                    .await
-                });
-                tasks.push((response.clone(), task));
-                continue;
-            }
 
             let is_guest = match signed_fetch_is_guest(server_mode(), profile.profile.as_ref()) {
                 Ok(is_guest) => is_guest,
@@ -2554,7 +2635,7 @@ fn handle_sign_request(
 
                 sign_request(&method, &uri, &wallet, serde_json::to_string(&meta)?).await
             });
-            tasks.push((response.clone(), task));
+            tasks.push((response, task));
         }
     }
 
@@ -2573,7 +2654,7 @@ fn handle_sign_request(
             let task = IoTaskPool::get().spawn_compat(async move {
                 wallet::sign_service_request(&method, &uri, &wallet, meta).await
             });
-            tasks.push((response.clone(), task));
+            tasks.push((SignatureReply::System(response.clone()), task));
         }
     }
 
@@ -3516,6 +3597,49 @@ mod signed_fetch_identity_tests {
 #[cfg(test)]
 mod signed_fetch_body_tests {
     use super::*;
+
+    #[test]
+    fn a_servers_signed_fetch_to_a_hardcoded_storage_host_is_sent_not_signed() {
+        let storage = "https://storage.decentraland.org/values/k";
+        let request = |uri: &str, takes_performed: bool| {
+            RpcCall::SignRequest(common::rpc::SignRequest {
+                method: "GET".into(),
+                uri: uri.into(),
+                body_hash: None,
+                body: None,
+                content_type: None,
+                takes_performed,
+                response: RpcResultSender::channel().0,
+            })
+        };
+        let signed_fetch = |uri: &str| request(uri, true);
+        let get_headers = |uri: &str| request(uri, false);
+        assert!(signature_request(&signed_fetch(storage), true).is_none());
+        // a client's, and any other host's, are signed as before
+        assert!(signature_request(&signed_fetch(storage), false).is_some());
+        assert!(signature_request(&signed_fetch("https://api.example/values/k"), true).is_some());
+        // getHeaders is signed, never sent
+        assert!(signature_request(&get_headers(storage), true).is_some());
+        assert!(scene_storage::storage_request(&get_headers(storage), true).is_none());
+        // every request is taken by exactly one of the signing and the sending systems
+        for uri in [
+            storage,
+            "https://STORAGE.decentraland.zone/env",
+            "https://storage.decentraland.org:8443/values/k",
+            "https://api.example/values/k",
+        ] {
+            for server in [true, false] {
+                for takes_performed in [true, false] {
+                    let call = request(uri, takes_performed);
+                    let signed = signature_request(&call, server).is_some();
+                    let sent = scene_storage::storage_request(&call, server).is_some();
+                    assert!(signed != sent, "{uri} server={server} {takes_performed}");
+                    // only a signed fetch is ever sent
+                    assert!(takes_performed || signed, "{uri} server={server}");
+                }
+            }
+        }
+    }
     #[test]
     fn malformed_scene_body_hash_is_rejected() {
         for hash in [
@@ -3602,20 +3726,32 @@ mod signed_fetch_body_tests {
 
 #[cfg(test)]
 mod player_move_tests {
-    use std::f32::consts::FRAC_PI_2;
+    use std::{f32::consts::FRAC_PI_2, time::Duration};
 
+    use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use common::structs::{AppConfig, PermissionUsed, PrimaryPlayerRes};
     use scene_runner::{
         initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
         permissions::PermissionManager,
     };
+    use user_input::avatar_movement::FromConfig;
 
     use super::*;
 
-    /// The move and the camera turn it asks for, with a player at the origin and its camera.
+    mod timed;
+
+    /// The length of a frame, in seconds.
+    const FRAME: f32 = 0.02;
+
+    /// The move, its steps and the camera turn it asks for, in the plugin's order, with a player
+    /// at the origin and its camera. Frames last [`FRAME`]; the first has no elapsed time.
     fn app() -> (App, Entity, Entity) {
         let mut app = App::new();
-        app.add_event::<RpcCallEvent>()
+        app.add_plugins(TimePlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                FRAME,
+            )))
+            .add_event::<RpcCallEvent>()
             .add_event::<PlayerTeleported>()
             .add_event::<PermissionUsed>()
             .init_resource::<AppConfig>()
@@ -3626,8 +3762,14 @@ mod player_move_tests {
             .init_resource::<PortableScenes>()
             .init_resource::<EngineMovementControl>()
             .init_resource::<AvatarMovementInfo>()
-            .init_resource::<Time>()
-            .add_systems(Update, (handle_player_move_requests, move_camera).chain());
+            .add_systems(
+                Update,
+                (
+                    handle_player_move_requests,
+                    update_player_move.after(handle_player_move_requests),
+                    move_camera.after(handle_player_move_requests),
+                ),
+            );
         let player = app
             .world_mut()
             .spawn((
@@ -3635,6 +3777,7 @@ mod player_move_tests {
                 Transform::default(),
                 GlobalTransform::default(),
                 AvatarDynamicState::default(),
+                ActivePlayerComponent::<AvatarMovement>::from_config(&default()),
             ))
             .id();
         app.insert_resource(PrimaryPlayerRes(player));

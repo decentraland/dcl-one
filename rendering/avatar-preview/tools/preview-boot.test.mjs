@@ -33,7 +33,7 @@ async function preview(backend, missingCache = false, files = null, initialise =
   window.parent = window;
   const location = new URL(`https://preview.invalid/?backend=${backend}${query}`);
   const context = createContext({
-    window, location, navigator: {}, URL, URLSearchParams, setTimeout, clearTimeout, performance,
+    window, location, navigator: {}, URL, URLSearchParams, setTimeout, clearTimeout, performance, atob,
     fetch: async (...args) => { fetches.push(args); return (fetchFor && await fetchFor(...args)) || { fetched: args }; },
     document: {
       body: { classList: { toggle() {} } },
@@ -763,18 +763,58 @@ async function hatPageStoredItem(query) {
 const openedView = (page) => views(page.commands).find((command) => command.op === 'view');
 
 test('a page with neither mode nor type opens on the avatar when it names a urn, else on the item', async () => {
-  // a urn, a profile or an inline item by url or base64 opens the avatar, whatever view was last
-  // picked
-  for (const query of ['', '&profile=default1']) {
-    const page = await hatPageStoredItem(query);
-    assert.deepEqual(openedView(page), { op: 'view', item: false, instant: undefined }, query || 'urn');
-  }
+  // a urn opens the avatar, whatever view was last picked (url, base64 and a profile: below)
+  const page = await hatPageStoredItem('');
+  assert.deepEqual(openedView(page), { op: 'view', item: false, instant: undefined }, 'urn');
   // a page that names its mode keeps the view last picked
   const marketplace = await hatPageStoredItem('&mode=marketplace');
   assert.deepEqual(openedView(marketplace), { op: 'view', item: true, instant: undefined });
   // and one that names its view gets it
   const wearable = await hatPageStoredItem('&type=wearable');
   assert.deepEqual(openedView(wearable), { op: 'view', item: true, instant: undefined });
+});
+
+// a hat sent by definition, as a host sends a draft
+const DRAFT_HAT = { id: 'draft-hat', name: '', description: '', image: '', thumbnail: '', i18n: [],
+  data: { category: 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+    representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'hat.glb',
+      contents: [{ key: 'hat.glb', url: 'https://files.invalid/hat.glb' }], overrideHides: [], overrideReplaces: [] }] } };
+const DRAFT_URL = 'https://files.invalid/draft-hat.json';
+const draftFetch = async (url) => (String(url) === DRAFT_URL ? { ok: true, json: async () => DRAFT_HAT }
+  : /\/lambdas\/profiles\//.test(String(url)) ? { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) } : null);
+
+test('a page with neither mode nor type opens on the avatar for a url or base64 item, or a draft with a profile', async () => {
+  // no urn in any of them: each opens the avatar on its own account, whatever view was last picked
+  for (const [name, query, blob] of [
+    ['url', `&url=${encodeURIComponent(DRAFT_URL)}`, null],
+    ['base64', `&base64=${encodeURIComponent(btoa(JSON.stringify(DRAFT_HAT)))}`, null],
+    ['profile', '&profile=default1', DRAFT_HAT],
+  ]) {
+    const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true${query}`, draftFetch, { PreviewAvatarShown: '0' });
+    await page.boot();
+    if (blob) await page.update({ blob, profile: 'default1' });
+    assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: false, instant: undefined }, name);
+  }
+});
+
+test("a page with neither mode nor type keeps the visitor's pick through an update of the same item", async () => {
+  // a urn page opens on the avatar; the visitor picks the item, and an update keeps it
+  const page = await hatPageStoredItem('');
+  page.click('show-item');
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+  await page.update({ urns: [HAT], skin: '#aa7755' });
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+  // a draft page opens on the item; the visitor picks the avatar, and an update keeps it
+  const draft = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true', null, { PreviewAvatarShown: '0' });
+  await draft.boot();
+  await draft.update({ blob: DRAFT_HAT });
+  assert.deepEqual(views(draft.commands).at(-1), { op: 'view', item: true, instant: undefined });
+  draft.click('show-avatar');
+  await draft.update({ blob: DRAFT_HAT, skin: '#aa7755' });
+  assert.deepEqual(views(draft.commands).at(-1), { op: 'view', item: false, instant: undefined });
+  // another item opens on the view its page calls for again
+  await draft.update({ blob: { ...DRAFT_HAT, id: 'draft-hat-2' } });
+  assert.deepEqual(views(draft.commands).at(-1), { op: 'view', item: true, instant: undefined });
 });
 
 test('a page with neither mode nor type opens on the item when it names only a draft', async () => {

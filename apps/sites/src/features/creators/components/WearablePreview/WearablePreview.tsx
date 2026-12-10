@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { PreviewMessageType, sendMessage } from '@dcl/schemas/dist/dapps/preview'
+import { getContentsStorageUrl } from '@/data/lib/creators/builder'
 import { config } from '@/data/lib/creators/config'
+import { isLocalName } from '@/data/lib/creators/config/env'
 import styles from './WearablePreview.module.css'
 import type { WearablePreviewProps } from './types'
 
@@ -37,6 +39,15 @@ function toUrl(baseUrl: string, options: Record<string, unknown>, renderer: Wear
   return `${baseUrl}?${params}`
 }
 
+/**
+ * The iframe's permissions. Chrome's Local Network Access blocks a deployed preview's reads of a builder on this
+ * machine or network unless the page delegates it, which it does only for such a builder.
+ */
+function frameAllow(): string {
+  const host = new URL(getContentsStorageUrl(), window.location.href).hostname.replace(/\.$/, '')
+  return isLocalName(host) ? 'autoplay; local-network-access; local-network; loopback-network' : 'autoplay'
+}
+
 const blobIds = new WeakMap<object, number>()
 let nextBlobId = 1
 
@@ -71,6 +82,7 @@ export function WearablePreview({
   const url = useMemo(() => toUrl(baseUrl, options, renderer, dev), [baseUrl, serialized, renderer, dev])
   // The URL the iframe was mounted with: changing `src` would reload the preview, so it never changes.
   const src = useRef(url).current
+  const allow = useMemo(frameAllow, [])
 
   const ready = useRef(false)
   // What the iframe already has. The mount URL carries everything but a blob.
@@ -156,5 +168,5 @@ export function WearablePreview({
     return () => clearTimeout(timeout)
   }, [serialized])
 
-  return <iframe id={id} ref={frame} className={styles.frame} src={src} allow="autoplay" title="" />
+  return <iframe id={id} ref={frame} className={styles.frame} src={src} allow={allow} title="" />
 }
