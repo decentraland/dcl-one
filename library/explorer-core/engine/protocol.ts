@@ -2041,14 +2041,20 @@ export interface CommunityPresenceMessage {
 /** Play a UI sound (page → scene → engine). A chat line landing in the selected conversation
  *  (`chatMessage`, or `chatMention` when it mentions the user) or in any other one
  *  (`chatUnfocused`), a line sent, a change of the chat input's text, an emoji or suggestion
- *  taken or the emoji panel opening, and a gift's "sent" popup, its toast as it arrives and its
- *  "received" popup showing (`giftPopup`). The HUD's controls: a button pressed (`buttonPress`,
+ *  taken or the emoji panel opening, and a gift's "sent" and "received" popups showing
+ *  (`giftPopup`). The HUD's controls: a button pressed (`buttonPress`,
  *  `buttonClose` for one that closes or dismisses), the pointer coming onto one (`buttonHover`),
  *  a tab or page selected (`tabSelect`), a switch or checkbox turned on or off (`toggleOn`,
  *  `toggleOff`), a slider moved (`sliderStep`) and a menu opened from its button
  *  (`contextMenuOpen`). The HUD's surfaces as they open and close: the full-screen pages
  *  (`menuOpen`, `menuClose`), the emotes wheel (`emoteWheelOpen`, `emoteWheelClose`) and the
- *  friends panel (`friendsOpen`, `friendsClose`). */
+ *  friends panel (`friendsOpen`, `friendsClose`). A search field's text changing (`searchInput`).
+ *  The backpack: an item, an emote or an outfit going on (`backpackEquip`) and one coming off
+ *  (`backpackUnequip`). The map: the pointer coming onto a marker (`mapHover`), a click on a
+ *  marker or a parcel (`mapClick`) and a zoom step (`mapZoomIn`, `mapZoomOut`). A toast as it
+ *  shows: a friend request (`toastFriendRequest`), a request accepted (`toastFriendAccepted`),
+ *  a badge or a completed Credits goal (`toastReward`), a gift (`toastGift`) and a friend
+ *  coming online (`toastFriendOnline`). */
 export type UiSound =
   | 'chatMessage'
   | 'chatMention'
@@ -2071,6 +2077,18 @@ export type UiSound =
   | 'friendsOpen'
   | 'friendsClose'
   | 'giftPopup'
+  | 'searchInput'
+  | 'backpackEquip'
+  | 'backpackUnequip'
+  | 'mapHover'
+  | 'mapClick'
+  | 'mapZoomIn'
+  | 'mapZoomOut'
+  | 'toastFriendRequest'
+  | 'toastFriendAccepted'
+  | 'toastReward'
+  | 'toastGift'
+  | 'toastFriendOnline'
 export interface PlayUiSoundRequest {
   kind: 'playUiSound'
   sound: UiSound
