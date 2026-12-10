@@ -116,12 +116,7 @@
   white-space: nowrap;
 }
 
-.ui-designer-roots-error {
+.ui-designer-roots-error.Alert {
+  width: auto;
   margin: var(--uid-space-1) var(--uid-space-2);
-  padding: 6px var(--uid-space-2);
-  border-radius: 4px;
-  background: var(--ui-designer-control-accent-15);
-  color: var(--ui-designer-text);
-  font-size: 11px;
-  line-height: 1.4;
 }

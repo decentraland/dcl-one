@@ -24,7 +24,6 @@ export type ToastProps = {
   resumeDuration?: number;
   /** Draws the content as an `Alert` with a close button. With no severity the children draw their own surface. */
   severity?: AlertSeverity;
-  variant?: AlertProps['variant'];
   title?: ReactNode;
   icon?: AlertProps['icon'];
   action?: ReactNode;
@@ -49,7 +48,6 @@ export function Toast({
   holdOnWindowBlur = false,
   resumeDuration,
   severity,
-  variant,
   title,
   icon,
   action,
@@ -176,7 +174,6 @@ export function Toast({
       {severity ? (
         <Alert
           severity={severity}
-          variant={variant}
           title={title}
           icon={icon}
           action={action}

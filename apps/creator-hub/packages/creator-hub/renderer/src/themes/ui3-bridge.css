@@ -109,13 +109,14 @@
   --z-toast: 1400;
 }
 
-/* The DCL-ONE Design System values that the shared tooltip's dark-bold surface and the notices read
+/* The DCL-ONE Design System values that the shared tooltip's dark-bold surface, the notices and the alerts read
    (library/ui/foundations, colors.css and spacing.css). The renderer loads no foundations stylesheet. */
 :root {
   --dcl-neutrals-shadow: #161518;
   --dcl-neutrals-snow: #fcfcfc;
   --dcl-neutrals-onix: #35333b;
   --dcl-brand-ruby: #ff2d55;
+  --dcl-brand-yellow: #ffc95b;
   --dcl-system-blue: #2196f3;
   --dcl-system-green: #34ce77;
   --dcl-system-orange: #fe9c2a;
