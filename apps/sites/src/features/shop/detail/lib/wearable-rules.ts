@@ -35,6 +35,14 @@ function readEntities(urns: string[], base: string = entityBase(urns)): Promise<
   return fetchEntities(base, urns);
 }
 
+/**
+ * The slot names an entity lists, its string entries only: a malformed or legacy deployment's `hides` or `replaces`
+ * (a null, a number, not a list) must not reach code that reads them as names.
+ */
+function slotNames(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((slot): slot is string => typeof slot === "string") : [];
+}
+
 /** Whether VRM export is blocked for the wearable; null when it could not be read (no badge on a guess). */
 export async function fetchVrmExportBlocked(urn: string): Promise<boolean | null> {
   try {
@@ -53,7 +61,7 @@ export async function fetchItemHides(urn: string): Promise<string[] | null> {
   try {
     const data = (await readEntities([urn])).get(urn.toLowerCase())?.metadata?.data;
     if (!data?.category) return null;
-    const hidden = hiddenBy({ urn, category: data.category, hides: data.hides ?? [], replaces: data.replaces ?? [] });
+    const hidden = hiddenBy({ urn, category: data.category, hides: slotNames(data.hides), replaces: slotNames(data.replaces) });
     hidden.delete(data.category);
     return [...hidden];
   } catch {
@@ -71,7 +79,7 @@ export async function fetchWearableRules(urns: string[], alsoRead: string[] = []
     const entities = await readEntities([...urns, ...alsoRead], base);
     return urns.flatMap((urn) => {
       const data = entities.get(urn.toLowerCase())?.metadata?.data;
-      return data?.category ? [{ urn, category: data.category, hides: data.hides ?? [], replaces: data.replaces ?? [] }] : [];
+      return data?.category ? [{ urn, category: data.category, hides: slotNames(data.hides), replaces: slotNames(data.replaces) }] : [];
     });
   } catch {
     return [];

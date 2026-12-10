@@ -124,6 +124,15 @@ describe("when reading the rules from the Catalyst", () => {
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1)
   })
 
+  it("should read only the slot names of a malformed entity's lists", async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => [{ pointers: ["urn:a"], metadata: { data: { category: "hat", hides: [null, "hair", 7], replaces: { head: true } } } }]
+    } as Response)
+
+    expect(await fetchWearableRules(["urn:a"])).toEqual([{ urn: "urn:a", category: "hat", hides: ["hair"], replaces: [] }])
+  })
+
   it("should skip an urn the Catalyst does not know rather than invent a rule for it", async () => {
     vi.mocked(fetch).mockResolvedValue({
       ok: true,
@@ -234,6 +243,11 @@ describe("when asking what the item hides", () => {
   it("should answer an empty list for a wearable that hides nothing", async () => {
     vi.mocked(fetch).mockResolvedValue(entity({ category: "hat" }))
     expect(await fetchItemHides("urn:a")).toEqual([])
+  })
+
+  it("should keep only the slot names of a malformed entity's lists", async () => {
+    vi.mocked(fetch).mockResolvedValue(entity({ category: "hat", hides: ["hair", 3, null, {}, "eyewear"], replaces: "tiara" }))
+    expect(await fetchItemHides("urn:a")).toEqual(["hair", "eyewear"])
   })
 
   it("should answer null when the item or the Catalyst cannot be read", async () => {

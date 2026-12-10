@@ -592,6 +592,14 @@ describe("the slots the item hides", () => {
   // The page has its answer once the hides query holds it: [] for nothing hidden, null for an entity it couldn't read.
   const hidesAnswer = () => peekShopQuery<string[] | null>(["item-hides", ITEM_META.urn]);
 
+  it("lists only the slot names of an entity whose lists hold something else, and keeps the page up", async () => {
+    entity({ category: "hat", hides: ["hair", null, 3, { slot: "eyewear" }], replaces: "tiara" });
+    itemPage();
+    const hides = await screen.findByTestId("detail-hides");
+    expect(within(hides).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["hair"]);
+    expect(screen.getByRole("heading", { level: 1 })).toBeTruthy();
+  });
+
   it("shows no Hides for a wearable that hides nothing", async () => {
     entity({ category: "hat" });
     itemPage();

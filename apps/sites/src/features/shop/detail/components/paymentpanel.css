@@ -240,7 +240,7 @@
   .shop-pdp .shop-pay__ctas[data-dual] .shop-pay__buy [data-button-label] {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--dcl-space-8);
   }
   .shop-pdp .shop-pay__ctas[data-dual] .shop-pay__ctaprice {
     display: inline-flex;

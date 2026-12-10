@@ -258,6 +258,9 @@
 .shop-pdp .shop-pdp__hides-label {
   gap: var(--dcl-space-8);
 }
+.shop-pdp .shop-pdp__hides-label > svg {
+  flex: none;
+}
 .shop-pdp .shop-pdp__hides {
   display: flex;
   flex-wrap: wrap;
@@ -330,7 +333,7 @@
 
 .shop-pdp .shop-detail__divider {
   width: 100%;
-  margin: 48px 0 0;
+  margin: var(--dcl-space-48) 0 0;
   border: 0;
   border-top: 1px solid var(--dcl-transparencies-white-20);
 }
@@ -741,7 +744,7 @@ button.shop-pdp__textlink {
   /* The buy section's rule stays on top of it, as on desktop (Figma's pdp-buy-section). */
   .shop-pdp .shop-detail__divider {
     order: 3;
-    margin-top: 32px;
+    margin-top: var(--dcl-space-32);
   }
   .shop-pdp .shop-pdp__ctas,
   .shop-pdp .shop-detail__offer,
