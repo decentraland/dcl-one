@@ -128,6 +128,15 @@ pub const LOWER_BODY_BONES: [&str; 9] = [
 /// is invisible.
 const MASKED_MAX_SHARE: f32 = 0.999;
 
+/// How long the velocity fallback's damped velocity takes to follow the avatar's, seconds.
+pub(crate) const VELOCITY_DAMPING_SECS: f32 = 0.1;
+/// The velocity fallback plays idle up to this damped horizontal speed, m/s.
+pub(crate) const FALLBACK_STILL_SPEED: f32 = 0.1;
+/// The velocity fallback walks up to this damped horizontal speed and runs beyond it, m/s.
+pub(crate) const FALLBACK_WALK_SPEED: f32 = 2.6;
+/// The transition into each clip the velocity fallback picks, seconds.
+pub(crate) const FALLBACK_TRANSITION: f32 = 0.4;
+
 fn masked_weight(share: f32) -> f32 {
     let share = share.min(MASKED_MAX_SHARE);
     share / (1.0 - share)
@@ -870,7 +879,7 @@ pub(crate) fn animate(
 
         // calculate/store damped velocity
         let prior_velocity = anim_state.damped_velocity;
-        let ratio = time.delta_secs().clamp(0.0, 0.1) / 0.1;
+        let ratio = time.delta_secs().clamp(0.0, VELOCITY_DAMPING_SECS) / VELOCITY_DAMPING_SECS;
         let damped_velocity = dynamic_state.velocity * ratio + prior_velocity * (1.0 - ratio);
         let damped_velocity_len = damped_velocity.xz().length();
         anim_state.damped_velocity = damped_velocity;
@@ -1102,8 +1111,8 @@ pub(crate) fn animate(
             } else {
                 let directional_velocity_len =
                     (damped_velocity * (Vec3::X + Vec3::Z)).dot(gt.forward().as_vec3());
-                if damped_velocity_len.abs() > 0.1 {
-                    if damped_velocity_len.abs() <= 2.6 {
+                if damped_velocity_len.abs() > FALLBACK_STILL_SPEED {
+                    if damped_velocity_len.abs() <= FALLBACK_WALK_SPEED {
                         (
                             ActiveEmote {
                                 playback: EmotePlayback {
@@ -1112,7 +1121,7 @@ pub(crate) fn animate(
                                     ..Default::default()
                                 },
                                 speed: directional_velocity_len / 1.5,
-                                transition_seconds: 0.4,
+                                transition_seconds: FALLBACK_TRANSITION,
                                 ..Default::default()
                             },
                             MoveKind::Walk,
@@ -1126,7 +1135,7 @@ pub(crate) fn animate(
                                     ..Default::default()
                                 },
                                 speed: directional_velocity_len / 4.5,
-                                transition_seconds: 0.4,
+                                transition_seconds: FALLBACK_TRANSITION,
                                 ..Default::default()
                             },
                             MoveKind::Jog,
@@ -1141,7 +1150,7 @@ pub(crate) fn animate(
                                 ..Default::default()
                             },
                             speed: 1.0,
-                            transition_seconds: 0.4,
+                            transition_seconds: FALLBACK_TRANSITION,
                             ..Default::default()
                         },
                         MoveKind::Idle,

@@ -2,7 +2,7 @@
 
 pub mod access_status;
 pub mod adapter;
-mod anim_announce;
+pub mod anim_announce;
 pub mod archipelago;
 mod automation;
 pub mod broadcast_position;
@@ -14,7 +14,7 @@ pub mod global_crdt;
 #[cfg(feature = "livekit")]
 pub mod livekit;
 pub mod moderation;
-mod movement_animation;
+pub mod movement_animation;
 pub mod nearby_mutes;
 pub mod preview;
 #[cfg(feature = "livekit")]
