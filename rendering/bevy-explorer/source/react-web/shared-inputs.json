@@ -20246,7 +20246,7 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "sha256": "42f686f6488bf5ec12df1d454ee236c89bae705e3bfd4eaf182c9f20f5bf1d2f"
+      "sha256": "f216f1cf5ecc898e17433b16a525b1fa660c4bb88dcbea0c1d0de3f0dee384e0"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
@@ -21378,11 +21378,11 @@
     },
     {
       "path": "library/ui/components/Footer/Footer.module.css",
-      "sha256": "cc0a9cc7fa8b99eaa461db572fd97a9c95a0b10a1e83ecfb974ccb3063ad97a8"
+      "sha256": "6009b58ab1e7fdb019a889cdee86be214fe5a79b86251e6fdfb14f7482c49103"
     },
     {
       "path": "library/ui/components/Footer/Footer.tsx",
-      "sha256": "3593270876447d6b54240660b890a1b14b866382bd85f09bec69bb0c66c26277"
+      "sha256": "6e32c5f9902b8e3541327ae2f9d8ded7fd8d6b078e02b60dc34df240012db682"
     },
     {
       "path": "library/ui/components/FriendCTA/FriendCTA.module.css",
@@ -70561,6 +70561,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/apps/sites/assets/dcl-logo.svg",
       "kind": "native:runtime"
@@ -80638,6 +80653,21 @@
     {
       "from": "library/ui/components/Footer/Footer.tsx",
       "to": "library/ui/components/AppChrome/chrome-nav.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Footer/Footer.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Footer/Footer.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Footer/Footer.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
       "kind": "test:runtime"
     },
     {

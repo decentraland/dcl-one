@@ -1,10 +1,16 @@
-import { useState, type ReactNode } from 'react'
+import { useState, type ComponentType, type ReactNode } from 'react'
+import type { IconProps } from '../../foundations/icons/types'
+import { Button } from '../Button/Button'
 import { chromeLinkProps, useChromeNav, type ChromeNavigate } from '../AppChrome/chrome-nav'
 import styles from './Footer.module.css'
 
 export type FooterLink = { label: string; href: string }
 
-export type FooterColumn = { id: string; title: string; links: readonly FooterLink[] }
+export type FooterColumn = {
+  id: string
+  title: string
+  links: readonly (FooterLink & { icon?: ComponentType<IconProps> })[]
+}
 
 /** A social link drawn as one filled path; `box` is its viewBox and size, 24 by 24 by default. */
 export type FooterSocial = {
@@ -90,17 +96,39 @@ function linkProps(href: string, go: ChromeNavigate | undefined) {
     : chromeLinkProps(href, go)
 }
 
-function Connect({ label, socials, className }: { label: string; socials: readonly FooterSocial[]; className: string | undefined }) {
+function Connect({
+  label,
+  socials,
+  className
+}: {
+  label: string
+  socials: readonly FooterSocial[]
+  className: string | undefined
+}) {
   return (
     <div className={`${styles.connect} ${className}`}>
       <p className={styles.title}>{label}</p>
       <div className={styles.socials}>
         {socials.map(({ name, href, path, box: [w, h] = [24, 24] }) => (
-          <a key={name} href={href} className={styles.social} aria-label={name} target="_blank" rel="noopener noreferrer">
-            <svg viewBox={`0 0 ${w} ${h}`} fill="currentColor" width={w} height={h} aria-hidden="true">
+          <Button
+            key={name}
+            href={href}
+            variant="iconOnly"
+            size="sm"
+            aria-label={name}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <svg
+              viewBox={`0 0 ${w} ${h}`}
+              fill="currentColor"
+              width={w}
+              height={h}
+              aria-hidden="true"
+            >
               <path d={path} />
             </svg>
-          </a>
+          </Button>
         ))}
       </div>
     </div>
@@ -138,9 +166,10 @@ export function Footer({
           {columns.map((column) => (
             <div key={column.id} className={styles.column}>
               <p className={styles.title}>{column.title}</p>
-              {column.links.map((link) => (
-                <a key={link.href} {...linkProps(link.href, go)} className={styles.link}>
-                  {link.label}
+              {column.links.map(({ label, href, icon: Icon }) => (
+                <a key={href} {...linkProps(href, go)} className={styles.link}>
+                  {Icon && <Icon size={16} aria-hidden="true" />}
+                  {label}
                 </a>
               ))}
             </div>
@@ -160,10 +189,15 @@ export function Footer({
                 {column.title}
                 <FooterChevron />
               </button>
-              <div className={styles.dropContent} data-open={openColumn === column.id || undefined}>
-                {column.links.map((link) => (
-                  <a key={link.href} {...linkProps(link.href, go)} className={styles.menuLink}>
-                    {link.label}
+              <div
+                className={styles.dropContent}
+                data-open={openColumn === column.id || undefined}
+                inert={openColumn !== column.id}
+              >
+                {column.links.map(({ label, href, icon: Icon }) => (
+                  <a key={href} {...linkProps(href, go)} className={styles.menuLink}>
+                    {Icon && <Icon size={16} aria-hidden="true" />}
+                    {label}
                   </a>
                 ))}
               </div>

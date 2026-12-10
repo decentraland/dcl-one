@@ -64,6 +64,9 @@ describe('Footer', () => {
         const links = screen.getAllByRole('link', { name: social.name })
         links.forEach((link) => {
           expect(link).toHaveAttribute('href', social.href)
+          expect(link).toHaveAttribute('data-icon-only', 'true')
+          expect(link).toHaveAttribute('data-variant', 'primary')
+          expect(link.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
           expect(link).toHaveAttribute('target', '_blank')
         })
       }
@@ -92,6 +95,8 @@ describe('Footer', () => {
       await user.click(menuButton('Resources'))
       expect(menuButton('Getting started')).toHaveAttribute('aria-expanded', 'false')
       expect(menuButton('Resources')).toHaveAttribute('aria-expanded', 'true')
+      expect(menuButton('Getting started').nextElementSibling).toHaveAttribute('inert')
+      expect(menuButton('Resources').nextElementSibling).not.toHaveAttribute('inert')
     })
 
     it('should collapse it when pressed again', async () => {

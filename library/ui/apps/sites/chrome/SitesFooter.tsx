@@ -2,6 +2,18 @@ import { useContext, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Button } from '../../../components/Button/Button'
 import { Footer, FooterChevron } from '../../../components/Footer/Footer'
 import { InputWebCreatorTools } from '../../../components/InputWebCreatorTools/InputWebCreatorTools'
+import {
+  GeneralDecentraland,
+  GeneralDownload,
+  GeneralGraphics,
+  GeneralQuestion,
+  GeneralSupport,
+  GeneralMarketplace,
+  GeneralTools,
+  GeneralCatalog,
+  GeneralBlog,
+  GeneralVote
+} from '../../../foundations/icons'
 import wordmark from '../assets/dcl_name.svg'
 import { sitesFooterCopy, type SitesFooterCopy } from './footer-copy'
 import {
@@ -21,29 +33,32 @@ function footerColumns(docsUrl: (path?: string) => string, copy: SitesFooterCopy
       links: [
         {
           label: copy.getting_started.what_is,
+          icon: GeneralDecentraland,
           href: docsUrl('player/introduction/about-decentraland')
         },
-        { label: copy.getting_started.download, href: '/download' },
+        { label: copy.getting_started.download, icon: GeneralDownload, href: '/download' },
         {
           label: copy.getting_started.system_requirements,
+          icon: GeneralGraphics,
           href: docsUrl('player/decentraland-in-world/settings-and-performance')
         },
         {
           label: copy.getting_started.faqs,
+          icon: GeneralQuestion,
           href: docsUrl('player/faqs/decentraland-101')
         },
-        { label: copy.getting_started.contact_support, href: '/help' }
+        { label: copy.getting_started.contact_support, icon: GeneralSupport, href: '/help' }
       ]
     },
     {
       id: 'resources',
       title: copy.resources.title,
       links: [
-        { label: copy.resources.marketplace, href: '/shop' },
-        { label: copy.resources.creator_hub, href: '/create' },
-        { label: copy.resources.docs, href: docsUrl() },
-        { label: copy.resources.blog, href: '/blog' },
-        { label: copy.resources.vote, href: 'https://decentraland.org/dao' }
+        { label: copy.resources.marketplace, icon: GeneralMarketplace, href: '/shop' },
+        { label: copy.resources.creator_hub, icon: GeneralTools, href: '/create' },
+        { label: copy.resources.docs, icon: GeneralCatalog, href: docsUrl() },
+        { label: copy.resources.blog, icon: GeneralBlog, href: '/blog' },
+        { label: copy.resources.vote, icon: GeneralVote, href: 'https://decentraland.org/dao' }
       ]
     }
   ]
