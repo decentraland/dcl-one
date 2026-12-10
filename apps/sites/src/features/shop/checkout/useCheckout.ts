@@ -361,26 +361,52 @@ export function useCheckout(
   // A MANA group this buyer can't pay. A web3 wallet pays any. Otherwise every line must offer it MANA without asking
   // for a wallet: a web2 account holding MANA on a credits-eligible Polygon line does; one holding none is shown no MANA,
   // and a MANA-only line (a bundle, a resale, a line settling with gas) asks for a wallet whatever the account holds.
-  const walletNeededKeys = useMemo(
-    () =>
-      session.kind === "web3"
-        ? []
-        : (partition?.groups ?? [])
-            .filter((g) => g.key.method === "mana" && !g.lineIds.every((id) => views[id]?.options.some((o) => o.method === "mana" && o.state.kind !== "walletRequired")))
-            .map((g) => g.keyId),
-    [partition, session.kind, views],
+  const needsWallet = useCallback(
+    (g: CartGroup) =>
+      session.kind !== "web3" &&
+      g.key.method === "mana" &&
+      !g.lineIds.every((id) => views[id]?.options.some((o) => o.method === "mana" && o.state.kind !== "walletRequired")),
+    [session.kind, views],
   );
+  const walletNeededKeys = useMemo(() => (partition?.groups ?? []).filter(needsWallet).map((g) => g.keyId), [partition, needsWallet]);
 
   // A MANA group a web2 account may pay but not now: its in-app signer pays MANA only through the relay, from a balance
   // read that covers the group. Until then the group waits with the reason, and neither a confirmation nor a resume opens
   // its approval (a web3 wallet's own balance and send are its wallet's to judge).
   // The balance covers the MANA groups together, since one sale spends what the next would count on: a web2 account pays
   // MANA on the one chain the relay serves, so its groups' totals add up against that one balance.
-  // A group the checkout already sent or confirmed spends nothing more, and is never bought again.
-  const sentKeys = useMemo(
-    () => new Set((checkout?.groups ?? []).filter((g) => g.status === "confirmed" || g.status === "submitted" || g.status === "pending").map((g) => g.keyId)),
-    [checkout],
-  );
+  // A line the checkout already sent or confirmed spends nothing more, and is never bought again, whatever method it is on
+  // now (a reload can find it still in the cart, and a method change gives it another settlement key).
+  const sentLineIds = useMemo(() => sentLines(checkout), [checkout]);
+  // What a fresh confirmation can buy: the cart's lines less those.
+  const buyPartition = useMemo(() => {
+    const open = lines.filter((l) => !sentLineIds.has(l.id));
+    if (open.length === lines.length) return partition;
+    if (open.length === 0) return null;
+    return partitionCart(
+      open.map((line) => ({ line, offer: offers[line.id] ?? null })),
+      session,
+      { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, report: () => {} },
+    );
+  }, [lines, sentLineIds, partition, offers, session, balance?.balanceCents, shownMana]);
+  // What a resume sends: each unfinished group of the interrupted checkout, built from its own stored lines on its stored
+  // method and taken only while it prices to the same settlement key; a line added since stays out of it.
+  const resumeGroups = useMemo(() => {
+    const out: CartGroup[] = [];
+    for (const stored of checkout?.groups ?? []) {
+      if (stored.status === "confirmed" || stored.status === "submitted" || stored.status === "pending") continue;
+      const own = lines.filter((l) => stored.lineIds.includes(l.id));
+      if (own.length === 0) continue;
+      const priced = partitionCart(
+        own.map((line) => ({ line: { ...line, method: stored.key.method }, offer: offers[line.id] ?? null })),
+        session,
+        { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, report: () => {} },
+      );
+      const group = priced.groups.find((g) => g.keyId === stored.keyId);
+      if (group && priced.refused.length === 0 && priced.groups.length === 1) out.push(group);
+    }
+    return out;
+  }, [checkout, lines, offers, session, balance?.balanceCents, shownMana]);
   // Whether a web2 account's balance covers these MANA groups together (the relay on, the balance read).
   const manaCovers = useCallback(
     (groups: CartGroup[]) => {
@@ -389,21 +415,17 @@ export function useCheckout(
     },
     [relayed, shownMana],
   );
-  const manaGroups = useMemo(
-    () => (partition?.groups ?? []).filter((g) => g.key.method === "mana" && !walletNeededKeys.includes(g.keyId) && !sentKeys.has(g.keyId)),
-    [partition, walletNeededKeys, sentKeys],
-  );
+  const manaGroups = useMemo(() => (buyPartition?.groups ?? []).filter((g) => g.key.method === "mana" && !needsWallet(g)), [buyPartition, needsWallet]);
   // A fresh confirmation pays every MANA group not yet sent.
   const manaHeldKeys = useMemo(
     () => (session.kind === "web3" || manaCovers(manaGroups) ? [] : manaGroups.map((g) => g.keyId)),
     [session.kind, manaGroups, manaCovers],
   );
   // A resume sends only the interrupted checkout's unfinished groups: its MANA is counted on those alone.
-  const resumeManaCovered = useMemo(() => {
-    if (session.kind === "web3") return true;
-    const unfinished = new Set((checkout?.groups ?? []).filter((g) => !sentKeys.has(g.keyId)).map((g) => g.keyId));
-    return manaCovers(manaGroups.filter((g) => unfinished.has(g.keyId)));
-  }, [session.kind, checkout, sentKeys, manaGroups, manaCovers]);
+  const resumeManaCovered = useMemo(
+    () => session.kind === "web3" || manaCovers(resumeGroups.filter((g) => g.key.method === "mana" && !needsWallet(g))),
+    [session.kind, resumeGroups, needsWallet, manaCovers],
+  );
 
   const blocks = useMemo(() => {
     const out: Blocker[] = [];
@@ -437,18 +459,16 @@ export function useCheckout(
   }, [allLines.length, offMarket.length, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
   const blockers = useMemo(() => blocks.map((b) => b.text), [blocks]);
 
-  // What a fresh confirmation buys: never a group already sent or confirmed (a reload can find its lines still in the cart).
+  // What a fresh confirmation buys: the groups of the lines not yet sent (buyPartition) this buyer can pay now.
   const payableGroups = useMemo(
-    () => (partition?.groups ?? []).filter((g) => !walletNeededKeys.includes(g.keyId) && !manaHeldKeys.includes(g.keyId) && !sentKeys.has(g.keyId)),
-    [partition, walletNeededKeys, manaHeldKeys, sentKeys],
+    () => (buyPartition?.groups ?? []).filter((g) => !needsWallet(g) && !manaHeldKeys.includes(g.keyId)),
+    [buyPartition, needsWallet, manaHeldKeys],
   );
-  // What a resume sends: the interrupted checkout's unfinished groups this buyer can pay, its MANA counted on those alone.
-  const resumableGroups = useMemo(() => {
-    const unfinished = new Set((checkout?.groups ?? []).filter((g) => !sentKeys.has(g.keyId)).map((g) => g.keyId));
-    return (partition?.groups ?? []).filter(
-      (g) => unfinished.has(g.keyId) && !walletNeededKeys.includes(g.keyId) && (g.key.method !== "mana" || resumeManaCovered),
-    );
-  }, [checkout, sentKeys, partition, walletNeededKeys, resumeManaCovered]);
+  // What a resume sends: the interrupted checkout's own unfinished groups this buyer can pay, its MANA counted on those alone.
+  const resumableGroups = useMemo(
+    () => resumeGroups.filter((g) => !needsWallet(g) && (g.key.method !== "mana" || resumeManaCovered)),
+    [resumeGroups, needsWallet, resumeManaCovered],
+  );
   const canConfirm = blockers.length === 0 && payableGroups.length > 0;
   const canResume =
     review.kind === "current" &&
@@ -529,8 +549,16 @@ export function useCheckout(
     (groups: CartGroup[], next: Record<string, GroupResult>, resolved: Map<string, ResolvedLine>) => {
       const confirmed = groups.filter((g) => next[g.keyId]?.status === "confirmed");
       if (confirmed.length > 0) invalidateAfterPurchase(qc);
+      // a confirmed group bought the lines its stored checkout group holds: a line added since that shares the
+      // group's settlement key (another mint on the same store) wasn't in the sale, and stays in the cart
+      const stored = services.cart.getSnapshot().checkout;
+      const bought = (keyId: string, id: string) => {
+        const own = stored?.groups.find((s) => s.keyId === keyId)?.lineIds;
+        return !own || own.includes(id);
+      };
       const purchased: PurchasedLine[] = confirmed.flatMap((g) =>
-        g.lineIds.map((id, i) => {
+        g.lineIds.filter((id) => bought(g.keyId, id)).map((id) => {
+          const i = g.lineIds.indexOf(id);
           const r = resolved.get(id);
           const line = r?.line ?? lines.find((l) => l.id === id)!;
           const quantity = r?.quantity ?? line.quantity;

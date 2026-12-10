@@ -878,6 +878,78 @@ describe("the cart page", () => {
     expect(result.current.blockers.some((b) => /doesn't cover the items paid in MANA/.test(b))).toBe(true);
   });
 
+  it("a resume sends the interrupted checkout's own lines, not a mint added since on the same store", async () => {
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    // the interrupted checkout holds mint 7 alone; mint 8, on the same store (the same settlement key), was added after
+    const lines: DemoLine[] = [
+      { offer: (s) => storeMint(s, "wearable", 7n), name: "Hat 7", method: "mana" },
+      { offer: (s) => storeMint(s, "wearable", 8n), name: "Hat 8", method: "mana" },
+    ];
+    const seeded = (wei: bigint) => {
+      const demo = createDemo({
+        session: "web2",
+        lines,
+        checkout: (_lines, cart) => {
+          const [seven] = cart.getSnapshot().lines as [CartLine];
+          const part = partitionCart([{ line: seven, offer: storeMint(session, "wearable", 7n) }], session, { manaBalance: 10n ** 21n as never });
+          return newCheckout(BOOK.buyer, part.groups, Date.now(), "interrupted");
+        },
+      });
+      demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, wei);
+      return demo;
+    };
+    // 2.3 MANA covers mint 7 alone: the resume may run, a fresh confirmation of both may not
+    const exact = seeded(23n * 10n ** 17n);
+    const held = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={exact}>{children}</DemoShell> });
+    await waitFor(() => expect(held.result.current.canResume).toBe(true));
+    expect(held.result.current.canConfirm).toBe(false);
+    held.unmount();
+    // with 5 MANA, the buyer's Resume buys mint 7 and leaves mint 8 in the cart
+    const funded = seeded(5n * 10n ** 18n);
+    render(<DemoShell demo={funded}><CartPage /></DemoShell>);
+    await clickWhenEnabled(() => screen.getByRole("button", { name: "Resume" }));
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 }).catch(() => null);
+    if (approve) await act(async () => fireEvent.click(approve));
+    await waitFor(() => expect(funded.cart.getSnapshot().lines.map((l) => l.display.name)).toEqual(["Hat 8"]), { timeout: 8000 });
+    // the relayed store sale carries item 7 alone (each id is a 32-byte word of its calldata)
+    const word = (n: number) => n.toString(16).padStart(64, "0");
+    const sale = funded.relay.posts
+      .map((b) => (b as { transactionData?: { params?: [string, string] } }).transactionData?.params)
+      .find((p) => p?.[0]?.toLowerCase() === BOOK.store.contract.toLowerCase())?.[1]
+      ?.toLowerCase();
+    expect(sale).toBeDefined();
+    expect(sale).toContain(word(7));
+    expect(sale).not.toContain(word(8));
+  }, 20_000);
+
+  it("a line confirmed in an earlier run isn't bought again after its method changes", async () => {
+    const session = { kind: "web3", wallet: BOOK.buyer } as const;
+    // mint 7 confirmed on MANA, mint 8 unfinished on Credits; then mint 7 is switched to Credits
+    const demo = createDemo({
+      session: "web3",
+      lines: [
+        { offer: (s) => storeMint(s, "wearable", 7n), name: "Hat 7", method: "mana" },
+        { offer: (s) => storeMint(s, "wearable", 8n), name: "Hat 8", method: "credits" },
+      ],
+      checkout: (_lines, cart) => {
+        const [seven, eight] = cart.getSnapshot().lines as [CartLine, CartLine];
+        const part = partitionCart([{ line: seven, offer: storeMint(session, "wearable", 7n) }, { line: eight, offer: storeMint(session, "wearable", 8n) }], session);
+        const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
+        const m = state.groups.findIndex((g) => g.key.method === "mana");
+        state.groups[m] = { ...state.groups[m]!, status: "confirmed", txHash: `0x${"ef".repeat(32)}`, attempts: 1 };
+        return state;
+      },
+    });
+    const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+    await waitFor(() => expect(result.current.partition).not.toBeNull());
+    const seven = demo.cart.getSnapshot().lines.find((l) => l.display.name === "Hat 7")!;
+    act(() => result.current.setMethod(seven.id, "credits"));
+    await waitFor(() => expect(result.current.canConfirm).toBe(true));
+    await act(async () => void (await result.current.confirm()));
+    const auth = demo.shop.log.find((r) => r.name === "authorizeCreditBatch")!;
+    expect((auth.body as { items: { itemId: string }[] }).items.map((i) => i.itemId)).toEqual(["8"]);
+  });
+
   it("web2: MANA held on a line whose default is Credits leaves the Checkout fallback free for the top-up", async () => {
     renderCart({ session: "web2", balanceCents: 30, lines: [{ offer: (s) => storeMint(s), name: "Hat", method: "mana" }] }, (d) => {
       d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 18n);
