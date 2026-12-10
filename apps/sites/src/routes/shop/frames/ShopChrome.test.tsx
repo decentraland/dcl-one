@@ -29,6 +29,7 @@ import { campaignFixture, catalogClient, catalogTransport, ShopHarness, type Ses
 import ChromeNavBridge from "@/features/components/chrome/ChromeNavBridge";
 import ShopChrome, { navSetFor, sectionFor, shopTabs } from "./ShopChrome";
 import ShopCreditsChip from "./ShopCreditsChip";
+import shopThemeCss from "./shoptheme.css?raw";
 import { formatCreditsBalance } from "@shop/credits/balance-query";
 
 beforeEach(resetIapModeCache);
@@ -138,6 +139,15 @@ describe("the Shop frame", () => {
     expect(within(subnav).getByTestId("search")).toBeTruthy();
   });
 
+  it("draws Buy Credits as the design system's credits button, which the router follows without reloading the page", async () => {
+    await chrome("/shop/overview");
+    const buy = within(screen.getAllByTestId("subnav")[0]!).getByRole("link", { name: /buy credits/i });
+    expect(buy.querySelector("svg")).not.toBeNull();
+    // A handled click cancels the browser's own navigation: the router changes the page instead.
+    expect(fireEvent.click(buy)).toBe(false);
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/credits"));
+  });
+
   it("keeps the Shop tools and skip target when the host supplies its own header", async () => {
     await chrome("/shop/overview");
 
@@ -192,6 +202,15 @@ describe("the Shop frame", () => {
     const note = await screen.findByTestId("held-credits");
     expect(note.textContent).toContain("9");
     expect(note.compareDocumentPosition(screen.getAllByRole("link", { name: /buy credits/i })[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("drops the subnav's Buy Credits while the node's card switch is off, and keeps the balance", async () => {
+    const balance = { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: 1_000, credits: 100 }, cardPurchases: "paused" };
+    const transport = catalogTransport("ok", { "/v1/users/0x0000000000000000000000000000000000000b0b/credits": balance });
+    const signer = { address: "0x0000000000000000000000000000000000000001", sign: async () => ({}) };
+    await chrome("/shop/items", "web2", createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: async () => signer }), true);
+    expect(await screen.findByTestId("navbar-credits")).toHaveTextContent("100");
+    await waitFor(() => expect(within(screen.getAllByTestId("subnav")[0]!).queryByRole("link", { name: /buy credits/i })).toBeNull());
   });
 
   it("shows no credits chip signed out", async () => {
@@ -282,12 +301,24 @@ describe("the Shop frame", () => {
 
 describe("the holiday campaign's decorations", () => {
   const withTheme = (theme: string | null) => catalogClient("ok", { "/v1/campaigns/active": { ok: true, data: campaignFixture({ theme }) } });
+  // jsdom has neither media queries (the snow waits for a motion preference) nor a canvas to draw it on.
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: false, media, addEventListener() {}, removeEventListener() {} }));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+  });
 
   it("hangs the lights under the bar and lets the snow fall behind and over the page", async () => {
     await chrome("/shop/items", "signedOut", withTheme("holidays"));
     const lights = await screen.findByTestId("holiday-lights");
     expect(within(screen.getByTestId("subnav")).getByTestId("holiday-lights")).toBe(lights);
     expect(lights).toHaveAttribute("aria-hidden", "true");
+    // The band the pages clear under the bar is the lights' own height.
+    const band = /--shop-holiday-band:\s*([^;]+);/.exec(shopThemeCss)?.[1].trim();
+    expect(band).toBe(lights.style.getPropertyValue("--holiday-lights-h"));
     expect(screen.getByTestId("snowfall-back")).toHaveAttribute("aria-hidden", "true");
     expect(screen.getByTestId("snowfall-front")).toBeInTheDocument();
   });
