@@ -313,7 +313,8 @@
   border-radius: 20px;
   padding: 30px 40px;
 }
-.cardBadges {
+/* Shared by the Overview's badges card and the one card of the Badges, Photos and Creations tabs. */
+.cardLight {
   background: var(--passport-card-light);
 }
 /* An empty tab's card takes the whole section area. */
@@ -356,6 +357,10 @@
   display: flex;
   flex-wrap: wrap;
   gap: 30px;
+}
+/* A Creations heading stands 26px over its items. */
+.creationsTitle {
+  margin-bottom: 26px;
 }
 /* --- Badges tab: the category pills, then a heading over each category's cards --- */
 /* The tab's one card reaches the end of the panel, however few badges it holds. */
@@ -708,52 +713,22 @@
   color: var(--passport-link-icon);
 }
 
-.empty {
-  padding: 32px;
-  text-align: center;
-  color: rgba(255, 255, 255, 0.7);
-}
-/* An empty tab: an outlined glyph tile over one or two centred lines. */
-.emptyState {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-}
+/* An empty tab's mark, passed to the shared empty state: an outlined 70px tile around its glyph. */
 .emptyIcon {
-  width: 60px;
-  height: 60px;
-  margin-top: 34px;
+  width: 70px;
+  height: 70px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 3px solid #fff;
+  border: 3px solid var(--white);
   border-radius: 14px;
-  color: #fff;
+  color: var(--white);
 }
-.emptyTitle {
-  margin: 44px 0 0;
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 26px;
-}
-.emptySub {
-  margin: 12px 0 0;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 24px;
-}
-/* The one-line empty tab (Creations) carries a larger tile and sits a little above the middle. */
-.emptyIcon:has(+ .emptyText) {
-  width: 70px;
-  height: 70px;
-  margin-top: 0;
-}
-.emptyText {
-  margin: 22px 0 40px;
-  font-size: 20px;
-  font-weight: 500;
-  line-height: 26px;
+/* The Photos tab's is 90px. */
+.emptyIconLg {
+  width: 90px;
+  height: 90px;
+  border-radius: 18px;
 }
 /* The header's options menu (⋯): Block and Report, dropped below the button. */
 .menuWrap {
