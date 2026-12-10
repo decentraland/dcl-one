@@ -30,7 +30,7 @@ const GAMEPLAY_ACTIONS: [ActionWire, string][] = [
   [{ Scene: 'IaLeft' }, 'Move Left'],
   [{ Scene: 'IaRight' }, 'Move Right'],
   [{ Scene: 'IaJump' }, 'Jump'],
-  [{ Scene: 'IaWalk' }, 'Walk'],
+  [{ Scene: 'IaWalk' }, 'Walk (tap to toggle)'],
   [{ Scene: 'IaModifier' }, 'Sprint / Modifier'],
   [{ Scene: 'IaPointer' }, 'Pointer / Interact'],
   [{ Scene: 'IaPrimary' }, 'Primary Action'],
