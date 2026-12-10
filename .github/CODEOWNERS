@@ -129,6 +129,10 @@
 /tooling/creator-hub-ci.py @decentraland/web-applications
 /tooling/tests/test_creator_hub_ci.py @decentraland/web-applications
 
+# wearable-validator
+# UNASSIGNED /library/wearable-validator/
+# UNASSIGNED /.github/workflows/wearable-validator.yml
+
 # explorer-client
 /rendering/bevy-explorer/ @decentraland/client
 /library/ui/apps/hud/ @decentraland/client
