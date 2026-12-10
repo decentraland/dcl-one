@@ -424,7 +424,7 @@ fn tune_for_server() {
 }
 
 /// Returns the memory glibc keeps in its arenas to the OS every `every`, from a thread of its own,
-/// so a busy frame never waits on a trim.
+/// so no frame runs a trim. A thread that allocates during one still waits for its arena's lock.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn start_malloc_trim(every: Duration) -> std::io::Result<()> {
     std::thread::Builder::new()
