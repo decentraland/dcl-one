@@ -1,5 +1,4 @@
 """Cache identity and runner setup must not weaken image publication."""
-import datetime
 import importlib.util
 import io
 import json
@@ -627,10 +626,7 @@ class ImageRetentionTest(unittest.TestCase):
         # Each key names one derivation; only main's are swept, and a branch's expire on their own.
         workflow = (Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml').read_text()
         prefixes = sorted(set(re.findall(r'key: (profile-images-[a-z0-9-]+-)\$\{\{', workflow)))
-        # Every prefix the workflow writes; the catalyst hand-over has its own test below.
-        self.assertEqual(prefixes, ['profile-images-handoff-catalyst-arm64-', 'profile-images-renderer-arm64-',
-                                    'profile-images-renderer-deps-arm64-'])
-        prefixes = [prefix for prefix in prefixes if not prefix.startswith('profile-images-handoff-')]
+        self.assertEqual(prefixes, ['profile-images-renderer-arm64-', 'profile-images-renderer-deps-arm64-'])
         rows = []
         for ref in ('refs/heads/main', 'refs/heads/ci/profile-images-measure'):
             for prefix in prefixes:
@@ -641,32 +637,6 @@ class ImageRetentionTest(unittest.TestCase):
         rows.append(dict(id=len(rows) + 1, ref='refs/heads/main', key=prefixes[0] + 'c' * 31,
                          created_at='2026-12-08T00:00:00Z'))
         self.assertEqual(self.sweep(rows), {1, 3})
-
-    def test_a_catalyst_handoff_goes_hours_after_its_run_on_every_ref(self):
-        # Only the run that saved it restores it, so a branch's goes too; a closed pull request's goes at once.
-        workflow = (Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml').read_text()
-        key = 'key: profile-images-handoff-catalyst-arm64-${{ github.run_id }}-${{ steps.cache-keys.outputs.catalyst }}'
-        self.assertEqual(workflow.count(key), 3, 'looked up and saved by the catalyst job, restored by build')
-        now = datetime.datetime.now(datetime.timezone.utc)
-
-        def stamp(hours):
-            return (now - datetime.timedelta(hours=hours)).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
-
-        rows = []
-        for ref in ('refs/heads/main', 'refs/pull/93/merge', 'refs/heads/ci/profile-images-measure',
-                    'refs/pull/94/merge'):
-            for hours in (7, 1):
-                rows.append(dict(id=len(rows) + 1, ref=ref, created_at=stamp(hours),
-                                 key=f'profile-images-handoff-catalyst-arm64-4833615455{len(rows)}-' + 'a' * 32))
-        # Not a run and a derivation hash, or no readable creation time: left alone.
-        rows.append(dict(id=9, ref='refs/heads/main', created_at=stamp(7),
-                         key='profile-images-handoff-catalyst-arm64-48336154550-' + 'a' * 31))
-        rows.append(dict(id=10, ref='refs/heads/main', created_at='',
-                         key='profile-images-handoff-catalyst-arm64-48336154550-' + 'b' * 32))
-        rows.append(dict(id=11, ref='refs/heads/main', created_at=None,
-                         key='profile-images-handoff-catalyst-arm64-48336154551-' + 'c' * 32))
-        self.assertEqual(self.sweep(rows, closed=('94',)), {1, 3, 5, 7, 8})
-        self.assertEqual(self.sweep(rows, event='pull_request', number='93'), {3, 4})
 
     def test_creation_time_then_id_not_listing_order_or_access_time(self):
         rows = [self.entry(i) for i in (1, 2, 3, 4)]
@@ -720,11 +690,13 @@ class CatalystJobTest(unittest.TestCase):
         return job[1]
 
     def steps(self, name):
-        # Each step by its id, else by its name: its condition and its cache path, key and restore keys,
-        # all of which name an entry (actions/cache folds `path` into the entry's version).
+        # Each step by its id, else by its name: its condition and failure handling, and what names an
+        # entry or artifact: a cache's path, key and restore keys (actions/cache folds `path` into the
+        # entry's version), an artifact's name and path.
         steps = {}
         for step in re.split(r'(?m)^      - ', self.job(name))[1:]:
-            fields = dict(re.findall(r'(?m)^ {8,10}(id|if|path|key|restore-keys): (.+)$', step))
+            fields = dict(re.findall(
+                r'(?m)^ {8,10}(id|if|continue-on-error|timeout-minutes|name|path|key|restore-keys): (.+)$', step))
             title = re.match(r'name: (.+)', step)
             label = fields.pop('id', None) or (title and title[1])
             if label:
@@ -762,29 +734,32 @@ class CatalystJobTest(unittest.TestCase):
     def test_both_jobs_look_up_the_same_entries_under_matching_conditions(self):
         catalyst, build = self.steps('catalyst'), self.steps('build')
         dependencies = "Restore the catalyst's compiled dependencies"
-        saved = catalyst['Hand the catalyst over to the image build']
-        for step, theirs in [('renderer-cache', catalyst['renderer-cache']), ('apis-cache', catalyst['apis-cache']),
-                             ('handoff-cache', catalyst['handoff-cache']), ('handoff-cache', saved),
-                             (dependencies, catalyst[dependencies])]:
+        for step in ('renderer-cache', 'apis-cache', dependencies):
             for field in ('path', 'key', 'restore-keys'):
-                self.assertEqual(theirs.get(field), build[step].get(field), f'{step} {field}')
+                self.assertEqual(catalyst[step].get(field), build[step].get(field), f'{step} {field}')
             self.assertIn('path', build[step], step)
+        # The hand-over is an artifact of the run, uploaded under the name build downloads.
+        uploaded = catalyst['Hand the catalyst over to the image build']
+        for field in ('name', 'path'):
+            self.assertEqual(uploaded[field], build['handoff'][field], field)
+        self.assertIn('${{ steps.cache-keys.outputs.catalyst }}', uploaded['name'])
+        self.assertIn('uses: actions/upload-artifact@', self.job('catalyst'))
+        self.assertNotIn('profile-images-handoff', self.WORKFLOW.read_text(), 'no hand-over cache entry')
         renderer_missed = "steps.renderer-cache.outputs.cache-hit != 'true'"
         apis_missed = "steps.apis-cache.outputs.cache-matched-key == ''"
-        # The catalyst job compiles only when build will wait for it and look for its hand-over.
+        # The catalyst job compiles only when build will wait for it and download its hand-over.
         self.assertEqual(catalyst['apis-cache']['if'], renderer_missed)
-        self.assertEqual(catalyst['handoff-cache']['if'],
-                         f"steps.apis-cache.outcome == 'success' && {apis_missed}")
-        handoff_missed = "steps.handoff-cache.outcome == 'success' && steps.handoff-cache.outputs.cache-hit != 'true'"
-        self.assertEqual(catalyst['compile']['if'], handoff_missed)
-        self.assertEqual(self.job('catalyst').count(f'if: {handoff_missed}'), 2, 'its dependencies and its compile')
-        self.assertIn("if: steps.compile.outcome == 'success'", self.job('catalyst'))
+        compiles = f"steps.apis-cache.outcome == 'success' && {apis_missed}"
+        self.assertEqual(catalyst['compile']['if'], compiles)
+        self.assertEqual(catalyst[dependencies]['if'], compiles)
+        self.assertEqual(uploaded['if'], "steps.compile.outcome == 'success'")
         waits = re.search(r'(?m)^      - name: Wait for the catalyst job\n        if: (.+)$', self.job('build'))
         self.assertEqual(waits[1], f'{renderer_missed} && {apis_missed}')
-        self.assertEqual(build['handoff-cache']['if'], f'{renderer_missed} && {apis_missed}')
-        # Without a hand-over, build compiles the catalyst itself from its dependency entry.
-        self.assertEqual(build[dependencies]['if'], f"{apis_missed} && steps.handoff-cache.outputs.cache-hit != 'true'")
-
+        self.assertEqual(build['handoff']['if'], f'{renderer_missed} && {apis_missed}')
+        # A missing or stalled download leaves the compile to build, from its dependency entry.
+        self.assertEqual(build['handoff'].get('continue-on-error'), 'true')
+        self.assertIn('timeout-minutes', build['handoff'])
+        self.assertEqual(build[dependencies]['if'], f"{apis_missed} && steps.handoff.outcome != 'success'")
 
 @unittest.skipUnless(shutil.which('jq'), 'the stubbed API answers through jq, as `gh --jq` does')
 class CatalystWaitTest(unittest.TestCase):

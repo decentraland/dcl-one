@@ -87,7 +87,7 @@ are external. Explorer images: pipeline.
   reuses the APIs image's compiled `catalyst` and its dependencies from `apis-sites-images.yml`'s caches,
   so an Explorer source change recompiles only the Explorer's own crates. While it compiles the renderer,
   a `catalyst` that no APIs entry holds compiles in a second job, on a runner of its own, and reaches the
-  image through a cache entry keyed by the run. Pull requests build it when its packaging changes. It sets
+  image as an artifact of the run. Pull requests build it when its packaging changes. It sets
   `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
   and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
   mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its entrypoint is `tini`, which runs

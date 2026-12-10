@@ -16,7 +16,7 @@ name: Profile images / Images
 # recompiles the workspace's own crates alone. The `catalyst` is the APIs image's: this workflow reads
 # apis-sites-images.yml's entries for it and its dependencies and writes none of them. While `build`
 # compiles the renderer, the `catalyst` job compiles a `catalyst` that no APIs entry holds on a
-# runner of its own, and hands it over through an entry keyed by the run and the derivation.
+# runner of its own, and hands it over as an artifact of the run, named by the derivation.
 on:
   push:
     branches: [main]
@@ -142,17 +142,8 @@ jobs:
           lookup-only: true
           key: ${{ steps.cache-keys.outputs.apis-key }}
           restore-keys: ${{ steps.cache-keys.outputs.apis-main-key }}
-      # A re-run of every job keeps the run id, so attempt 1's hand-over may still be there.
-      - name: Look for this run's hand-over
-        id: handoff-cache
-        if: steps.apis-cache.outcome == 'success' && steps.apis-cache.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/catalyst-handoff-nix
-          lookup-only: true
-          key: profile-images-handoff-catalyst-arm64-${{ github.run_id }}-${{ steps.cache-keys.outputs.catalyst }}
       - name: Restore the catalyst's compiled dependencies
-        if: steps.handoff-cache.outcome == 'success' && steps.handoff-cache.outputs.cache-hit != 'true'
+        if: steps.apis-cache.outcome == 'success' && steps.apis-cache.outputs.cache-matched-key == ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/catalyst-nix
@@ -160,7 +151,7 @@ jobs:
           restore-keys: ${{ steps.cache-keys.outputs.catalyst-main-key }}
       - name: Compile the catalyst
         id: compile
-        if: steps.handoff-cache.outcome == 'success' && steps.handoff-cache.outputs.cache-hit != 'true'
+        if: steps.apis-cache.outcome == 'success' && steps.apis-cache.outputs.cache-matched-key == ''
         run: |
           shopt -s nullglob
           narinfo=(.cache/catalyst-nix/*.narinfo)
@@ -173,15 +164,19 @@ jobs:
           # Its runtime closure, which `build` imports.
           nix copy --to "file://$PWD/.cache/catalyst-handoff-nix?compression=zstd&compression-level=3" .#catalyst
           du -sh .cache/catalyst-handoff-nix
-      # Saved by every run, pull requests' and branches' included, for this run's `build` alone: the
-      # key names the run. Outside `main`, GitHub keeps it to the run's ref. closed-pr-cache.yml
-      # deletes it hours after the run.
+      # An artifact of this run, not a cache entry: only this run's jobs can upload one, while a cache
+      # key in `main`'s scope could be written first by any job that runs there. A re-run of every job
+      # replaces it, compiling meanwhile beside the renderer.
       - name: Hand the catalyst over to the image build
         if: steps.compile.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: profile-images-catalyst-handoff-${{ steps.cache-keys.outputs.catalyst }}
           path: .cache/catalyst-handoff-nix
-          key: profile-images-handoff-catalyst-arm64-${{ github.run_id }}-${{ steps.cache-keys.outputs.catalyst }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
   build:
     runs-on: ${{ vars.RUNNER_LINUX_ARM || 'ubuntu-26.04-arm' }}
     # A cold renderer, then the catalyst job's wait or a catalyst compiled here.
@@ -301,26 +296,32 @@ jobs:
             # Once a minute, at most 26 reads: the token shares the repository's hourly API budget.
             sleep 60
           done
-      # Keyed by the derivation this job evaluated as well, so it holds this `catalyst` or nothing.
-      - name: Restore the catalyst the catalyst job compiled
-        id: handoff-cache
+      # Named by the derivation this job evaluated as well, so it holds this `catalyst` or nothing. A
+      # missing artifact, or a download that fails or stalls, leaves the compile to this job.
+      - name: Download the catalyst the catalyst job compiled
+        id: handoff
         if: steps.renderer-cache.outputs.cache-hit != 'true' && steps.apis-cache.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: profile-images-catalyst-handoff-${{ steps.cache-keys.outputs.catalyst }}
           path: .cache/catalyst-handoff-nix
-          key: profile-images-handoff-catalyst-arm64-${{ github.run_id }}-${{ steps.cache-keys.outputs.catalyst }}
       - name: Restore the catalyst's compiled dependencies
-        if: steps.apis-cache.outputs.cache-matched-key == '' && steps.handoff-cache.outputs.cache-hit != 'true'
+        if: steps.apis-cache.outputs.cache-matched-key == '' && steps.handoff.outcome != 'success'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/catalyst-nix
           key: ${{ steps.cache-keys.outputs.catalyst-key }}
           restore-keys: ${{ steps.cache-keys.outputs.catalyst-main-key }}
-      # The hand-over is unsigned too, and trusted as the other entries are: only code running on this
-      # ref writes keys in its scope, and this key names this run and the derivation evaluated here.
+      # The hand-over is unsigned: only this run's jobs can upload its artifacts. A failed download may
+      # leave a partial directory, which is not imported.
       - name: Import the catalyst's cached store paths
+        env:
+          HANDOFF: ${{ steps.handoff.outcome }}
         run: |
           shopt -s nullglob
+          if [ "$HANDOFF" != success ]; then rm -rf .cache/catalyst-handoff-nix; fi
           for cache in .cache/catalyst-handoff-nix .cache/catalyst-nix; do
             narinfo=("$cache"/*.narinfo)
             if [ ${#narinfo[@]} -gt 0 ]; then
