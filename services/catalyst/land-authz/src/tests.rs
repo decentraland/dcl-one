@@ -1103,6 +1103,19 @@ async fn account_wide_legs_are_revocable_and_do_not_bleed_into_each_other_or_out
     db.drop().await;
 }
 
+/// The explicit ANALYZEs of `land_authz.authz_event`. Autoanalyze counts
+/// apart (`autoanalyze_count`), so only a fold moves this one.
+async fn authz_event_analyzes(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT analyze_count FROM pg_stat_user_tables WHERE relid = 'land_authz.authz_event'::regclass",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A rebuild analyzes the log; an incremental fold leaves the statistics to
+/// autovacuum and still arrives at the rebuild's rows.
 #[tokio::test]
 async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuild() {
     let Some(db) = ScratchDb::create().await else {
@@ -1110,6 +1123,7 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
     };
     let settings = Settings::for_tests();
     indexer::ensure_cursor(&db.pool, &settings).await.unwrap();
+    let analyzed = authz_event_analyzes(&db.pool).await;
     insert(
         &db.pool,
         &[
@@ -1145,6 +1159,11 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
         }
     );
     fold(&db.pool, &settings, None).await.unwrap();
+    assert_eq!(
+        authz_event_analyzes(&db.pool).await,
+        analyzed + 2,
+        "each rebuild analyzes the log"
+    );
     let tokens: i64 = sqlx::query_scalar("SELECT count(*) FROM land_authz.token_right")
         .fetch_one(&db.pool)
         .await
@@ -1181,6 +1200,11 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
             accounts: 0,
             estate_lands: 0
         }
+    );
+    assert_eq!(
+        authz_event_analyzes(&db.pool).await,
+        analyzed + 2,
+        "an incremental fold does not analyze the log"
     );
     assert_eq!(
         token_leg(&db.pool, "6", "update_operator").await.as_deref(),
@@ -1252,6 +1276,68 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
     assert_eq!(reset.1, None, "a reset unpublishes the cursor");
     fold(&db.pool, &settings, None).await.unwrap();
     assert_eq!(snapshot(db.pool.clone()).await, after_incremental);
+    assert_eq!(
+        authz_event_analyzes(&db.pool).await,
+        analyzed + 3,
+        "the rebuild after the reset analyzes the log"
+    );
+    db.drop().await;
+}
+
+/// Every fold statement is planned for its own `since`, however often one
+/// connection runs it. A statement prepared there would otherwise switch to
+/// a generic plan after five runs, and the membership check's generic plan
+/// scans the whole log on a pass with no estate event.
+#[tokio::test]
+async fn repeated_incremental_folds_on_one_connection_keep_custom_plans() {
+    use sqlx::Connection;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let settings = Settings::for_tests();
+    indexer::ensure_cursor(&db.pool, &settings).await.unwrap();
+    insert(
+        &db.pool,
+        &[
+            ev(10, 0, KIND_TRANSFER, Some("6"), Some(ALICE), None, None),
+            estate_ev(11, 0, KIND_ADD_LAND, "500", "6"),
+        ],
+    )
+    .await;
+    fold(&db.pool, &settings, None).await.unwrap();
+    let mut conn = db.pool.acquire().await.unwrap();
+    for _ in 0..7 {
+        let mut tx = conn.begin().await.unwrap();
+        indexer::fold_in_tx(&mut tx, &settings, Some(11))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    // A statement without parameters has only its generic plan: this one,
+    // and the rebuild's ANALYZE if it ran on this connection.
+    let plans: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT statement, generic_plans, custom_plans FROM pg_prepared_statements \
+         WHERE statement LIKE '%land_authz.authz_event%' AND cardinality(parameter_types) > 0",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    let generic: Vec<_> = plans
+        .iter()
+        .filter(|(_, generic, _)| *generic > 0)
+        .collect();
+    assert!(generic.is_empty(), "generic plans: {generic:?}");
+    let membership = plans
+        .iter()
+        .find(|(statement, ..)| {
+            statement.starts_with("SELECT EXISTS (SELECT 1 FROM land_authz.authz_event")
+        })
+        .unwrap_or_else(|| panic!("the membership check ran on this connection: {plans:?}"));
+    assert!(
+        membership.2 >= 7,
+        "seven folds planned the membership check: {membership:?}"
+    );
+    drop(conn);
     db.drop().await;
 }
 
@@ -5838,6 +5924,192 @@ async fn the_publication_check_reads_only_the_newest_event() {
     db.drop().await;
 }
 
+/// Step 0132 adds the rights' time columns without rewriting the table: the
+/// relation keeps its file, the rows written before it keep their rights and
+/// read NULLs, and a second migrate applies nothing.
+#[tokio::test]
+async fn the_token_time_step_adds_its_columns_without_a_rewrite() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("land_time_step", Schema::Full, 4).await else {
+        return;
+    };
+    let pool = &db.pool;
+    sqlx::raw_sql(
+        "ALTER TABLE land_authz.token_right DROP COLUMN updated_time, DROP COLUMN updated_time_block; \
+         DELETE FROM meta.schema_steps WHERE step = '0132_land_authz_token_right_time';",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log) \
+         SELECT $1, g, $2, 100 + g, 0 FROM generate_series(1, 50) g",
+    )
+    .bind(LAND)
+    .bind(ALICE)
+    .execute(pool)
+    .await
+    .unwrap();
+    let file = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT pg_relation_filenode('land_authz.token_right')::bigint",
+        )
+        .fetch_one(pool)
+    };
+    let before = file().await.unwrap();
+    let done =
+        crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+    assert_eq!(done.steps, ["0132_land_authz_token_right_time"]);
+    assert_eq!(file().await.unwrap(), before, "the step rewrites no row");
+    let rows: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(updated_time), count(updated_time_block) FROM land_authz.token_right \
+         WHERE owner = $1 AND updated_block = 100 + token_id",
+    )
+    .bind(ALICE)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, (50, 0, 0));
+    let again =
+        crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+    assert!(again.steps.is_empty(), "{:?}", again.steps);
+    assert_eq!(file().await.unwrap(), before);
+    db.drop().await;
+}
+
+/// The fold stores each right's event time with its position. The fill walks
+/// the table in batches of [`indexer::TOKEN_TIME_FILL_BATCH`] keys and stores
+/// the time of the rows that lack their position's: the rows written before
+/// step 0132 and a row an older binary moved. It leaves a row whose event has
+/// no time, resumes from its last key, stops at its deadline, and once it has
+/// reached the end runs no batch in the same process. A new process walks
+/// again and writes nothing.
+#[tokio::test]
+async fn token_times_are_stored_by_the_fold_and_filled_in_batches() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    const TOKENS: i64 = 2_500;
+    // One mint a token, block 100 + token, time 12 per block; token 7's
+    // event has no time yet.
+    sqlx::query(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
+         SELECT 100 + g, 0, CASE WHEN g = 7 THEN 0 ELSE (100 + g) * 12 END, $1, 'transfer', g, $2 \
+         FROM generate_series(1, $3) g",
+    )
+    .bind(LAND)
+    .bind(ALICE)
+    .bind(TOKENS)
+    .execute(pool)
+    .await
+    .unwrap();
+    fold_all(pool).await;
+    let stored = || {
+        sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT count(*) FILTER (WHERE updated_time_block = updated_block AND updated_time = updated_block * 12), \
+                    count(*) FILTER (WHERE updated_time_block = updated_block AND updated_time = 0), \
+                    count(*) FILTER (WHERE updated_time_block IS DISTINCT FROM updated_block) \
+             FROM land_authz.token_right",
+        )
+        .fetch_one(pool)
+    };
+    assert_eq!(
+        stored().await.unwrap(),
+        (TOKENS - 1, 1, 0),
+        "the fold stores each event's time, 0 included"
+    );
+    // A later transfer moves token 1: the fold's update stores the new
+    // event's time with the new position.
+    insert(
+        pool,
+        &[ev(
+            3_000,
+            0,
+            KIND_TRANSFER,
+            Some("1"),
+            Some(BOB),
+            None,
+            None,
+        )],
+    )
+    .await;
+    fold(pool, &Settings::for_tests(), Some(2_600))
+        .await
+        .unwrap();
+    let moved: (i64, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT updated_block, updated_time, updated_time_block FROM land_authz.token_right WHERE token_id = 1",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(moved, (3_000, Some(36_000), Some(3_000)));
+    assert_eq!(stored().await.unwrap(), (TOKENS - 1, 1, 0));
+
+    // As the step leaves the rows, and token 9 moved by an older binary past
+    // its stored time.
+    sqlx::query("UPDATE land_authz.token_right SET updated_time = NULL, updated_time_block = NULL")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE land_authz.token_right SET updated_time = 5, updated_time_block = 50 WHERE token_id = 9")
+        .execute(pool)
+        .await
+        .unwrap();
+    let state = state_over(pool.clone(), Settings::for_tests());
+    let far = || tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+
+    // A spent deadline runs no batch.
+    let none = indexer::fill_token_times(&state, tokio::time::Instant::now())
+        .await
+        .unwrap();
+    assert_eq!(none, indexer::TokenTimeFillPass::default());
+
+    // Resumed past token 1,000: only the keys after it.
+    state.token_time_fill.lock().after = Some((LAND.to_owned(), "1000".to_owned()));
+    let rest = indexer::fill_token_times(&state, far()).await.unwrap();
+    assert_eq!((rest.batches, rest.filled, rest.done), (2, 1_500, true));
+    assert_eq!(stored().await.unwrap(), (TOKENS - 1_000, 0, 1_000));
+
+    // Done in this process: no batch. A new process walks from the start,
+    // fills the first 1,000 but token 7, and leaves token 7 to its event.
+    assert_eq!(
+        indexer::fill_token_times(&state, far()).await.unwrap(),
+        indexer::TokenTimeFillPass::default()
+    );
+    let restarted = state_over(pool.clone(), Settings::for_tests());
+    let walk = indexer::fill_token_times(&restarted, far()).await.unwrap();
+    assert_eq!((walk.batches, walk.filled, walk.done), (3, 999, true));
+    assert_eq!(stored().await.unwrap(), (TOKENS - 1, 0, 1));
+    let unfilled: (Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT updated_time, updated_time_block FROM land_authz.token_right WHERE token_id = 7",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        unfilled,
+        (None, None),
+        "an event without a time fills nothing"
+    );
+
+    // Once the repair sets the event's time, a new process fills it; the
+    // others match nothing.
+    sqlx::query("UPDATE land_authz.authz_event SET block_time = 107 * 12 WHERE token_id = 7")
+        .execute(pool)
+        .await
+        .unwrap();
+    let again = state_over(pool.clone(), Settings::for_tests());
+    let walk = indexer::fill_token_times(&again, far()).await.unwrap();
+    assert_eq!((walk.batches, walk.filled, walk.done), (3, 1, true));
+    assert_eq!(stored().await.unwrap(), (TOKENS, 0, 0));
+    db.drop().await;
+}
+
 /// An installation published before the rank: the migration backfills each
 /// right's first transfer and each active estate's size (0 with no member),
 /// builds the rank indexes, and seeds the rank row with the cursor's
@@ -6707,5 +6979,294 @@ async fn transfers_indexed_without_their_parties_are_repaired_up_to_the_checkpoi
     .unwrap();
     assert_eq!(due, 0);
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    db.drop().await;
+}
+
+/// A scene reward's LAND evidence: who holds a role now, who gave one up
+/// inside the lookback, and an index that cannot answer, which is no answer.
+#[tokio::test]
+async fn a_role_given_up_inside_the_lookback_still_holds_and_an_unready_index_answers_none() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let state = state_over(pool.clone(), Settings::for_tests());
+    let token = land_token(3, 4);
+    let now = Utc::now().timestamp();
+    let mut minted = ev(9, 0, KIND_TRANSFER, Some(&token), Some(ALICE), None, None);
+    minted.block_time = now - 3600;
+    let mut operated = ev(
+        9,
+        1,
+        KIND_UPDATE_OPERATOR,
+        Some(&token),
+        None,
+        Some(CARL),
+        None,
+    );
+    operated.block_time = now - 3600;
+    let mut sold = ev(10, 0, KIND_TRANSFER, Some(&token), Some(BOB), None, None);
+    sold.block_time = now - 120;
+    let mut approved = ev(9, 2, KIND_APPROVAL, Some(&token), None, Some(CARL), None);
+    approved.block_time = now - 3600;
+    insert(pool, &[minted, operated, approved, sold]).await;
+    let five = chrono::Duration::minutes(5);
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(
+        state
+            .holds_role_on(&mut conn, &[(3, 4)], BOB, five)
+            .await
+            .unwrap(),
+        None,
+        "no published fold: unknown, never a refusal or a pass"
+    );
+    fold_all(pool).await;
+    sqlx::query(
+        "UPDATE land_authz.index_cursor SET last_block = 10, folded_block = 10, \
+         folded_at = timezone('UTC', now()), full_replay_started = true WHERE network = $1",
+    )
+    .bind(NETWORK_MAINNET)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        state
+            .holds_role_on(&mut conn, &[(3, 4)], BOB, five)
+            .await
+            .unwrap(),
+        None,
+        "block times not repaired yet: the past cannot be read"
+    );
+    sqlx::query(
+        "UPDATE land_authz.index_cursor SET history_timestamps_ready = true WHERE network = $1",
+    )
+    .bind(NETWORK_MAINNET)
+    .execute(pool)
+    .await
+    .unwrap();
+    let holds = |wallet: &'static str, lookback: chrono::Duration, parcels: Vec<(i32, i32)>| {
+        let state = state.clone();
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            state
+                .holds_role_on(&mut conn, &parcels, wallet, lookback)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        holds(BOB, five, vec![(3, 4)]).await,
+        Some(true),
+        "the owner now"
+    );
+    assert_eq!(
+        holds(ALICE, five, vec![(3, 4)]).await,
+        Some(true),
+        "the owner five minutes ago"
+    );
+    assert_eq!(
+        holds(CARL, five, vec![(3, 4)]).await,
+        Some(true),
+        "the update operator five minutes ago, cleared by the sale since"
+    );
+    assert_eq!(
+        holds(ALICE, chrono::Duration::minutes(1), vec![(3, 4)]).await,
+        Some(false),
+        "sold before the lookback"
+    );
+    assert_eq!(
+        holds(CARL, chrono::Duration::minutes(1), vec![(3, 4)]).await,
+        Some(false),
+        "the sale before the cutoff cleared the former update operator"
+    );
+    assert_eq!(holds(DANA, five, vec![(3, 4)]).await, Some(false));
+    assert_eq!(
+        holds(DANA, five, vec![(3, 4), (90, 90)]).await,
+        None,
+        "a parcel the index holds no token for"
+    );
+    let mut estate = ev(8, 0, KIND_TRANSFER, Some("501"), Some(DANA), None, None);
+    estate.token_address = ESTATE.into();
+    estate.block_time = now - 3600;
+    let mut added = estate_ev(8, 1, KIND_ADD_LAND, "501", &token);
+    added.block_time = now - 3600;
+    let mut removed = estate_ev(10, 1, KIND_REMOVE_LAND, "501", &token);
+    removed.block_time = now - 120;
+    insert(pool, &[estate, added, removed]).await;
+    fold_all(pool).await;
+    assert_eq!(
+        holds(DANA, five, vec![(3, 4)]).await,
+        Some(true),
+        "the estate owner at the historical membership"
+    );
+    assert_eq!(
+        holds(DANA, chrono::Duration::minutes(1), vec![(3, 4)]).await,
+        Some(false),
+        "the parcel already left that estate before this cutoff"
+    );
+    // A healthy producer can pause for 240 seconds, spend up to 60 seconds
+    // refreshing the publication, and run 30 seconds of legacy repair.
+    for seconds in [120.0, 240.0, SCENE_REWARD_FOLD_WINDOW.as_secs_f64() - 1.0] {
+        sqlx::query("UPDATE land_authz.index_cursor SET folded_at = timezone('UTC', now()) - make_interval(secs => $1)")
+            .bind(seconds).execute(pool).await.unwrap();
+        assert_eq!(
+            holds(DANA, five, vec![(3, 4)]).await,
+            Some(true),
+            "a healthy publication remains usable at {seconds} seconds"
+        );
+    }
+    sqlx::query("UPDATE land_authz.index_cursor SET folded_at = timezone('UTC', now()) - make_interval(secs => $1)")
+        .bind(SCENE_REWARD_FOLD_WINDOW.as_secs_f64() + 1.0)
+        .execute(pool).await.unwrap();
+    assert_eq!(
+        holds(DANA, five, vec![(3, 4)]).await,
+        None,
+        "stale financial evidence is unknown"
+    );
+    sqlx::query("UPDATE land_authz.index_cursor SET folded_at = timezone('UTC', now())")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET folded_block = NULL")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        holds(DANA, five, vec![(3, 4)]).await,
+        None,
+        "an offline reset cannot leave usable financial evidence"
+    );
+    sqlx::query("UPDATE land_authz.index_cursor SET folded_block = 10")
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut pending = ev(11, 0, KIND_APPROVAL, Some(&token), None, Some(DANA), None);
+    pending.block_time = now;
+    insert(pool, &[pending]).await;
+    assert_eq!(
+        holds(DANA, five, vec![(3, 4)]).await,
+        None,
+        "unpublished authorization changes are unknown"
+    );
+    drop(conn);
+    db.drop().await;
+}
+
+/// The consumer's allowance must cover the producer at its slowest supported
+/// healthy cadence, including repair after the previous publication.
+#[test]
+fn scene_reward_freshness_covers_the_healthy_publication_gap() {
+    let schedule = index_schedule(index_interval(u64::MAX));
+    assert_eq!(schedule.interval.as_secs(), MAX_INDEX_INTERVAL_SECS);
+    assert!(
+        schedule.interval + LIVE_PASS_TIME_LIMIT + indexer::LEGACY_REPAIR_TIME_LIMIT
+            <= SCENE_REWARD_FOLD_WINDOW,
+        "the reward freshness bound must cover every healthy publication gap"
+    );
+}
+
+/// A cancelled live pass keeps committed ranges, releases server-side fold
+/// locks and permits a successor to publish, whether RPC or SQL stalls.
+#[tokio::test]
+async fn live_pass_timeouts_keep_progress_release_locks_and_resume_publication() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(
+        START + 100,
+        vec![transfer(START + 10, 0, LAND, ZERO_ADDR, ALICE, TOKEN_37_55)],
+        100,
+        1_000_000,
+    );
+    let url = serve(chain.clone()).await;
+    let settings = Settings {
+        rpc_url: Some(url),
+        index_enabled: true,
+        requests_per_pass: 100,
+        ..Settings::for_tests()
+    };
+    let state = state_over(db.pool.clone(), settings);
+    let (_jobs, ctx) = job_ctx().await;
+    // Bootstrap is allowed to exceed the live budget before its first fold.
+    sqlx::raw_sql("CREATE FUNCTION public.bootstrap_land_fold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.05); RETURN NEW; END $$;
+        CREATE TRIGGER bootstrap_land_fold BEFORE INSERT ON land_authz.token_right FOR EACH ROW EXECUTE FUNCTION public.bootstrap_land_fold();")
+        .execute(&db.pool).await.unwrap();
+    assert!(
+        indexer::run_pass_with_budget(&state, &ctx, std::time::Duration::from_millis(1))
+            .await
+            .unwrap()
+            .published
+    );
+    sqlx::raw_sql("DROP TRIGGER bootstrap_land_fold ON land_authz.token_right; DROP FUNCTION public.bootstrap_land_fold();")
+        .execute(&db.pool).await.unwrap();
+    for sql_stall in [false, true] {
+        let previous = cursor(&db.pool, NETWORK_MAINNET)
+            .await
+            .unwrap()
+            .unwrap()
+            .folded_block;
+        let next = chain.head.fetch_add(100, Ordering::SeqCst) + 50;
+        chain.push(transfer(
+            next,
+            0,
+            LAND,
+            ALICE,
+            if sql_stall { CARL } else { BOB },
+            TOKEN_37_55,
+        ));
+        if sql_stall {
+            sqlx::raw_sql("CREATE FUNCTION public.slow_land_fold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(5); RETURN NEW; END $$;
+                CREATE TRIGGER slow_land_fold BEFORE INSERT OR UPDATE ON land_authz.token_right FOR EACH ROW EXECUTE FUNCTION public.slow_land_fold();")
+                .execute(&db.pool).await.unwrap();
+        } else {
+            // The second head request is after durable ingest and fold.
+            *chain.block_number_hold.lock() = Some(1);
+        }
+        let pass =
+            indexer::run_pass_with_budget(&state, &ctx, std::time::Duration::from_millis(800));
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), pass)
+            .await
+            .unwrap();
+        let error = format!("{:#}", result.unwrap_err());
+        let row = cursor(&db.pool, NETWORK_MAINNET).await.unwrap().unwrap();
+        assert!(
+            row.last_block >= next as i64,
+            "ingest progress must survive"
+        );
+        assert_eq!(row.folded_block, previous, "timeout must not publish");
+        assert_eq!(event_count(&db.pool).await, if sql_stall { 3 } else { 2 });
+        // A server still executing the abandoned fold would retain this
+        // transaction lock (and prevent the next pass from folding).
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let mut tx = db.pool.begin().await.unwrap();
+                let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended('land-authz-fold:' || $1, 0))")
+                    .bind(NETWORK_MAINNET).fetch_one(&mut *tx).await.unwrap();
+                tx.rollback().await.unwrap();
+                if free { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("abandoned SQL must release fold lock within the live budget");
+        if sql_stall {
+            assert!(error.contains("folding the log"), "{error}");
+        } else {
+            assert!(error.contains("publication deadline"), "{error}");
+        }
+        if sql_stall {
+            sqlx::raw_sql("DROP TRIGGER slow_land_fold ON land_authz.token_right; DROP FUNCTION public.slow_land_fold();").execute(&db.pool).await.unwrap();
+        } else {
+            chain.block_number_release.notify_one();
+        }
+        assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+        assert!(
+            cursor(&db.pool, NETWORK_MAINNET)
+                .await
+                .unwrap()
+                .unwrap()
+                .folded_block
+                > previous
+        );
+    }
     db.drop().await;
 }

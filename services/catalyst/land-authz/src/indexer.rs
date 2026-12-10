@@ -91,6 +91,15 @@ pub const HEADER_CLOCK_SKEW_SECONDS: i64 = 60;
 pub const HEADER_BATCH_RETRY_FETCHES: usize = 4;
 /// Repair cannot hold up the next live pass after publishing current rights.
 pub const LEGACY_REPAIR_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Keys one batch of [`fill_token_times`] reads: at most this many rows
+/// written, locked and captured by the account listing in one statement.
+pub const TOKEN_TIME_FILL_BATCH: i64 = 1_000;
+/// How long one pass spends in [`fill_token_times`], after the repairs and
+/// within [`LEGACY_REPAIR_TIME_LIMIT`].
+pub(crate) const TOKEN_TIME_FILL_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+/// No batch of [`fill_token_times`] starts this close to the end of
+/// [`LEGACY_REPAIR_TIME_LIMIT`], so the limit does not cut one short.
+pub(crate) const TOKEN_TIME_FILL_MARGIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
@@ -464,6 +473,104 @@ async fn repair_timestamps(
         sqlx::query("WITH fixed AS (UPDATE land_authz.authz_event e SET block_time = b.time FROM unnest($1::bigint[], $2::bigint[]) b(number, time) WHERE e.block_number = b.number AND e.block_time <= 0 AND e.token_address IN ($3, $4) RETURNING 1) \
                      UPDATE land_authz.index_cursor SET rewrites = rewrites + 1 WHERE network = $5 AND EXISTS (SELECT 1 FROM fixed)")
             .bind(&repaired).bind(&times).bind(&settings.land_registry).bind(&settings.estate_registry).bind(&settings.network).execute(pool).await?;
+    }
+}
+
+/// The progress of [`fill_token_times`] in this process.
+#[derive(Debug, Default)]
+pub struct TokenTimeFill {
+    /// The last key a batch read; `None` before the first batch.
+    pub(crate) after: Option<(String, String)>,
+    /// A walk reached the end of the table: this process fills no more.
+    pub(crate) done: bool,
+}
+
+/// What one pass of [`fill_token_times`] did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TokenTimeFillPass {
+    pub batches: u64,
+    pub filled: u64,
+    /// The walk reached the end of the table in this pass.
+    pub done: bool,
+}
+
+/// One batch of [`fill_token_times`]: the next `$3` keys past (`$1`, `$2`)
+/// in primary-key order, and of them the rows whose stored time is not
+/// their position's and whose event has a positive time, set from the
+/// event. Returns the batch's last key, the rows filled and the keys read.
+/// Materialized so the keys are read once, by the primary key, and the
+/// update joins the event by its primary key.
+const FILL_TOKEN_TIMES_SQL: &str = "
+WITH batch AS MATERIALIZED (
+    SELECT token_address, token_id FROM land_authz.token_right
+    WHERE (token_address, token_id) > ($1, $2::numeric)
+    ORDER BY token_address, token_id LIMIT $3
+), filled AS (
+    UPDATE land_authz.token_right p
+    SET updated_time = e.block_time, updated_time_block = p.updated_block
+    FROM batch b, land_authz.authz_event e
+    WHERE p.token_address = b.token_address AND p.token_id = b.token_id
+      AND p.updated_time_block IS DISTINCT FROM p.updated_block
+      AND e.block_number = p.updated_block AND e.log_index = p.updated_log AND e.block_time > 0
+    RETURNING 1
+), last AS (
+    SELECT token_address, token_id FROM batch ORDER BY token_address DESC, token_id DESC LIMIT 1
+)
+SELECT (SELECT token_address FROM last), (SELECT token_id::text FROM last),
+       (SELECT count(*) FROM filled), (SELECT count(*) FROM batch)";
+
+/// Fills the stored time of every LAND and estate right that lacks its
+/// position's: a row not filled yet, and one an older binary folded during a
+/// rollout. It walks the table in batches of
+/// [`TOKEN_TIME_FILL_BATCH`] keys, from where this process's last batch
+/// stopped, until `deadline` or the end of the table; after the end this
+/// process skips it. A restart walks once more, and the rows already filled
+/// match nothing. Each batch is one statement, outside the fold's lock:
+/// ROW EXCLUSIVE on the table and row locks on the batch's rows, which the
+/// readers do not wait for. A row the fold moves while a batch runs is re-read
+/// and no longer joins the event the batch read, so it keeps its pair and its
+/// readers take the log. A row whose event has no positive time keeps what it
+/// has, and a later walk fills it once the block-time repair sets the time.
+pub async fn fill_token_times(
+    state: &LandAuthzState,
+    deadline: tokio::time::Instant,
+) -> Result<TokenTimeFillPass, sqlx::Error> {
+    let mut pass = TokenTimeFillPass::default();
+    loop {
+        let (after_address, after_id) = {
+            let fill = state.token_time_fill.lock();
+            if fill.done {
+                return Ok(pass);
+            }
+            // The empty address sorts before every registry's.
+            fill.after
+                .clone()
+                .unwrap_or_else(|| (String::new(), "0".to_owned()))
+        };
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(pass);
+        }
+        let (last_address, last_id, filled, read): (Option<String>, Option<String>, i64, i64) =
+            sqlx::query_as(FILL_TOKEN_TIMES_SQL)
+                .bind(&after_address)
+                .bind(&after_id)
+                .bind(TOKEN_TIME_FILL_BATCH)
+                .fetch_one(&state.pool)
+                .await?;
+        pass.batches += 1;
+        pass.filled += u64::try_from(filled).unwrap_or(0);
+        let mut fill = state.token_time_fill.lock();
+        match (last_address, last_id) {
+            (Some(address), Some(id)) if read >= TOKEN_TIME_FILL_BATCH => {
+                fill.after = Some((address, id));
+            }
+            _ => {
+                fill.after = None;
+                fill.done = true;
+                pass.done = true;
+                return Ok(pass);
+            }
+        }
     }
 }
 
@@ -1265,7 +1372,7 @@ WITH touched AS (
     WHERE token_id IS NOT NULL AND kind IN ('approval', 'transfer', 'update_operator') AND block_number > $2
 ),
 latest_touch AS (
-    SELECT DISTINCT ON (e.token_address, e.token_id) e.token_address, e.token_id, e.block_number, e.log_index
+    SELECT DISTINCT ON (e.token_address, e.token_id) e.token_address, e.token_id, e.block_number, e.log_index, e.block_time
     FROM land_authz.authz_event e JOIN touched t ON (t.token_address, t.token_id) = (e.token_address, e.token_id)
     WHERE e.token_id IS NOT NULL AND e.kind IN ('approval', 'transfer', 'update_operator')
     ORDER BY e.token_address, e.token_id, e.block_number DESC, e.log_index DESC
@@ -1301,7 +1408,7 @@ merged AS (
     SELECT token_address, token_id,
            NULLIF(w.owner, $3) AS owner,
            o.operator, u.update_operator,
-           lt.block_number AS updated_block, lt.log_index AS updated_log,
+           lt.block_number AS updated_block, lt.log_index AS updated_log, lt.block_time AS updated_time,
            f.minted_block, f.minted_log
     FROM latest_touch lt
     LEFT JOIN latest_operator o USING (token_address, token_id)
@@ -1310,11 +1417,13 @@ merged AS (
     LEFT JOIN first_transfer f USING (token_address, token_id)
 )
 INSERT INTO land_authz.token_right
-    (token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log)
+    (token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log,
+     updated_time, updated_time_block)
 SELECT token_address, token_id,
        CASE WHEN token_address = $1 THEN land_authz.token_x(token_id) END,
        CASE WHEN token_address = $1 THEN land_authz.token_y(token_id) END,
-       owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log
+       owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log,
+       updated_time, updated_block
 FROM merged
 ON CONFLICT (token_address, token_id) DO UPDATE SET
     owner           = EXCLUDED.owner,
@@ -1325,7 +1434,9 @@ ON CONFLICT (token_address, token_id) DO UPDATE SET
     updated_block   = EXCLUDED.updated_block,
     updated_log     = EXCLUDED.updated_log,
     minted_block    = EXCLUDED.minted_block,
-    minted_log      = EXCLUDED.minted_log";
+    minted_log      = EXCLUDED.minted_log,
+    updated_time    = EXCLUDED.updated_time,
+    updated_time_block = EXCLUDED.updated_time_block";
 
 const FOLD_ACCOUNT_SQL: &str = "
 WITH touched AS (
@@ -1412,6 +1523,36 @@ pub(crate) async fn fold_in_tx(
     settings: &Settings,
     since: Option<i64>,
 ) -> Result<FoldCounts, sqlx::Error> {
+    fold_in_tx_before(tx, settings, since, None).await
+}
+
+async fn fold_in_tx_before(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    settings: &Settings,
+    since: Option<i64>,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<FoldCounts, sqlx::Error> {
+    // Bound server work before taking any locks. The transaction deadline also
+    // releases locks if the client drops this future during a running statement.
+    // Before PostgreSQL 17, only the statement timeout is available.
+    if let Some(deadline) = deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(sqlx::Error::Protocol(
+                "LAND publication deadline elapsed".into(),
+            ));
+        }
+        let millis = remaining.as_millis().max(1);
+        sqlx::query(
+            "SELECT set_config('statement_timeout', $1, true), \
+                    CASE WHEN current_setting('server_version_num')::int >= 170000 \
+                    THEN set_config('transaction_timeout', $2, true) END",
+        )
+        .bind(format!("{}ms", (millis * 9 / 10).max(1)))
+        .bind(format!("{millis}ms"))
+        .execute(&mut **tx)
+        .await?;
+    }
     let since = since.unwrap_or(-1);
     let bound: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM land_authz.index_cursor \
@@ -1428,7 +1569,7 @@ pub(crate) async fn fold_in_tx(
     // One fold of a network at a time. Two could only meet when a pass left
     // running by a lost lease overlaps its successor's, and both would write
     // the same rights rows from different reads of the log. The wait is under
-    // the pool's statement timeout; a fold that cannot start fails its pass,
+    // the transaction's statement timeout; a fold that cannot start fails its pass,
     // which retries.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || $1, 0))")
         .bind(&settings.network)
@@ -1445,24 +1586,41 @@ pub(crate) async fn fold_in_tx(
     .bind(&settings.network)
     .fetch_one(&mut **tx)
     .await?;
-    // A job, not a request: the pool's 60 s statement_timeout is for the
-    // routes. The rebuild fold (since = -1) over the whole registry history
+    // Bootstrap is a job, not a request: the pool's 60 s statement_timeout
+    // is for the routes. The rebuild fold (since = -1) over the whole registry history
     // is one statement per leg and may outlive it (the first live fold of
     // 34,034 events, 0.5 s warm, was cancelled at 60 s while the killed
     // node's orphaned fold still held the rows, 2026-09-25); a failed fold
     // retries with backoff, so the bound stays generous but finite.
-    sqlx::query("SET LOCAL statement_timeout = '1800s'")
+    if deadline.is_none() {
+        sqlx::query("SET LOCAL statement_timeout = '1800s'")
+            .execute(&mut **tx)
+            .await?;
+    }
+    // Each statement is planned for its own `since`. Prepared on a pooled
+    // connection, a statement may otherwise switch to a generic plan after
+    // five runs. The membership check's generic plan scans the whole log on
+    // a pass with no estate event: 15,688 buffers against 3 planned for its
+    // value (METRICS.md, LAND fold statistics).
+    sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
         .execute(&mut **tx)
         .await?;
-    // The fold follows the bulk insert of the same pass, before autoanalyze
-    // has seen the rows: without column statistics the planner sizes the
+    // The rebuild (since = -1) follows a bulk insert, before autoanalyze has
+    // seen the rows. Without column statistics the planner sizes the
     // `touched` CTE at 68 rows and nests loops over it (34,397 events: the
     // live fold ran 169 s until the connection was lost; with statistics
-    // the same statement hash-joins in 0.5 s, 2026-09-25). One ANALYZE per
-    // fold is the price of a plan that matches the data.
-    sqlx::query("ANALYZE land_authz.authz_event")
-        .execute(&mut **tx)
-        .await?;
+    // the same statement hash-joins in 0.5 s, 2026-09-25). An incremental
+    // fold does not analyze: it would read the whole log on every pass.
+    // Its keys are read by index at any statistics age. The planner takes
+    // the log's real maximum from the primary key, so it accounts for rows
+    // appended since the last ANALYZE. On a 498,165-event log, statistics
+    // 25,000 and 50,000 events old (autoanalyze's thresholds at 5% and 10%)
+    // planned folds of up to 1,000 events as fresh ones did.
+    if since < 0 {
+        sqlx::query("ANALYZE land_authz.authz_event")
+            .execute(&mut **tx)
+            .await?;
+    }
     let tokens = sqlx::query(FOLD_TOKEN_SQL)
         .bind(&settings.land_registry)
         .bind(since)
@@ -2069,7 +2227,11 @@ fn replay_begun(state: &LandAuthzState, started: ReplayStart) -> anyhow::Result<
 /// ([`check_cursor_block`]), catch up to the confirmed head under the request
 /// budget, and when caught up fold and (within [`HEAD_LAG_BLOCKS`] of the
 /// confirmed head, with no `stop_block` holding the index short) publish.
-pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Result<PassOutcome> {
+async fn run_pass_to_publication(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+    deadline: Option<tokio::time::Instant>,
+) -> anyhow::Result<(PassOutcome, bool)> {
     let settings = &state.settings;
     let Some(rpc_url) = settings.rpc_url.as_deref() else {
         bail!("ETH_RPC_URL is unset: the land-authz indexer has no log source");
@@ -2090,7 +2252,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
             .await
             .context("beginning the replay")?;
         if !replay_begun(state, started)? {
-            return Ok(PassOutcome::default());
+            return Ok((PassOutcome::default(), false));
         }
     }
     let mut row = match ensure_cursor(pool, settings).await {
@@ -2102,7 +2264,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
                 .is_some_and(lock_not_available) =>
         {
             tracing::warn!(network = %settings.network, "land-authz: the cursor waits on another pass admitting one; retrying next pass");
-            return Ok(PassOutcome::default());
+            return Ok((PassOutcome::default(), false));
         }
         row => row?,
     };
@@ -2112,7 +2274,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
                 .await
                 .context("beginning the replay")?;
             if !replay_begun(state, started)? {
-                return Ok(PassOutcome::default());
+                return Ok((PassOutcome::default(), false));
             }
         }
         row = cursor(pool, &settings.network)
@@ -2125,11 +2287,14 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         .await
         .context("checking the cursor block's hash")?
     {
-        return Ok(PassOutcome {
-            indexed_to: to,
-            reorg_rewound_to: Some(to),
-            ..Default::default()
-        });
+        return Ok((
+            PassOutcome {
+                indexed_to: to,
+                reorg_rewound_to: Some(to),
+                ..Default::default()
+            },
+            false,
+        ));
     }
     let head = rpc.head_block().await.context("eth_blockNumber")?;
     // Every height the pass handles is at most the head ([`row_block`]).
@@ -2158,7 +2323,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         .await
         .context("eth_getLogs")?;
         if outcome.paused {
-            return Ok(outcome);
+            return Ok((outcome, false));
         }
     }
     // The fold's lower bound and the cursor's `rewrites`, read in one
@@ -2174,7 +2339,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     .context("the cursor's fold bound")?;
     let counts = async {
         let mut tx = pool.begin().await?;
-        let counts = fold_in_tx(&mut tx, settings, since).await?;
+        let counts = fold_in_tx_before(&mut tx, settings, since, deadline).await?;
         ctx.check_fence(&mut tx).await?;
         tx.commit().await?;
         Ok::<_, IndexError>(counts)
@@ -2190,13 +2355,13 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     let held_short = settings.stop_block.is_some_and(|s| s < latest_confirmed);
     if held_short {
         ctx.progress(format!("indexed to {target}, head {latest}: LAND_AUTHZ_STOP_BLOCK holds the index short, not published"));
-        return Ok(outcome);
+        return Ok((outcome, false));
     }
     if latest_confirmed.saturating_sub(target) > HEAD_LAG_BLOCKS {
         ctx.progress(format!(
             "folded at {target} but the head moved to {latest}; publishing after the next catch-up"
         ));
-        return Ok(outcome);
+        return Ok((outcome, false));
     }
     // The publication commits under the fence too: a pass that lost its
     // lease does not publish LAND rights on its own reading.
@@ -2212,6 +2377,56 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     if !outcome.published {
         tracing::warn!(network = %settings.network, target, "land-authz: fold not published (cursor moved or rewritten, or no full replay recorded)");
     }
+    ctx.progress(format!(
+        "folded at block {target} (head {latest}): {} tokens, {} account rights, {} estate lands; published={}",
+        counts.tokens, counts.accounts, counts.estate_lands, outcome.published
+    ));
+    Ok((outcome, true))
+}
+
+async fn publication_pass(
+    refreshing: bool,
+    deadline: tokio::time::Instant,
+    pass: impl std::future::Future<Output = anyhow::Result<(PassOutcome, bool)>>,
+) -> anyhow::Result<(PassOutcome, bool)> {
+    if refreshing {
+        tokio::time::timeout_at(deadline, pass)
+            .await
+            .context("LAND live pass exceeded its publication deadline")?
+    } else {
+        pass.await
+    }
+}
+
+/// Refresh a publication within its live deadline, then repair history.
+/// A first replay without a publication keeps the full bootstrap fold budget.
+pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Result<PassOutcome> {
+    run_pass_with_budget(state, ctx, crate::LIVE_PASS_TIME_LIMIT).await
+}
+
+pub(crate) async fn run_pass_with_budget(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+    budget: std::time::Duration,
+) -> anyhow::Result<PassOutcome> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let refreshing = cursor(&state.pool, &state.settings.network)
+        .await?
+        .is_some_and(|cursor| cursor.folded_block.is_some());
+    let pass = run_pass_to_publication(state, ctx, refreshing.then_some(deadline));
+    // A first full replay can need the existing long fold budget. It cannot
+    // supply financial evidence until it publishes. Live refreshes are bounded
+    // so their publication gap has a finite freshness allowance.
+    let (mut outcome, repair) = publication_pass(refreshing, deadline, pass).await?;
+    if !repair {
+        return Ok(outcome);
+    }
+    let settings = &state.settings;
+    let rpc_url = settings
+        .rpc_url
+        .as_deref()
+        .context("ETH_RPC_URL is unset")?;
+    let rpc = Rpc::at(&state.http, rpc_url);
     // Publish ordinary ownership before potentially slow historical repair.
     // A cancelled/timed-out repair retains committed chunks and leaves its
     // collaborator gate false until a subsequent pass observes an empty set.
@@ -2220,6 +2435,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         .max(2)
         .saturating_sub(outcome.requests);
     let before_repairs = outcome.requests;
+    let repairs_started = tokio::time::Instant::now();
     tokio::select! {
         biased;
         _ = ctx.cancel.cancelled() => { outcome.paused = true; }
@@ -2227,23 +2443,38 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
             tracing::warn!("land-authz: historical timestamp repair time budget exhausted");
         }
         result = async {
-            repair_timestamps(state, &rpc, remaining, &mut outcome.requests)
-                .await
-                .map_err(|error| ("timestamp", error))?;
-            let remaining = remaining.saturating_sub(outcome.requests - before_repairs);
-            repair_transfer_parties(state, &rpc, remaining, &mut outcome.requests)
-                .await
-                .map_err(|error| ("transfer", error))
-        } => {
-            if let Err((repair, error)) = result {
+            let repaired = async {
+                repair_timestamps(state, &rpc, remaining, &mut outcome.requests)
+                    .await
+                    .map_err(|error| ("timestamp", error))?;
+                let remaining = remaining.saturating_sub(outcome.requests - before_repairs);
+                repair_transfer_parties(state, &rpc, remaining, &mut outcome.requests)
+                    .await
+                    .map_err(|error| ("transfer", error))
+            }
+            .await;
+            if let Err((repair, error)) = repaired {
                 tracing::warn!(%error, repair, "land-authz: legacy {repair} repair deferred");
+            }
+            // The fill shares the repairs' limit and starts no batch in its
+            // last `TOKEN_TIME_FILL_MARGIN`, so it never extends a pass past
+            // the limit.
+            let deadline = (tokio::time::Instant::now() + TOKEN_TIME_FILL_BUDGET)
+                .min(repairs_started + LEGACY_REPAIR_TIME_LIMIT - TOKEN_TIME_FILL_MARGIN);
+            fill_token_times(state, deadline).await
+        } => {
+            match result {
+                Ok(fill) if fill.batches > 0 => tracing::info!(
+                    batches = fill.batches,
+                    filled = fill.filled,
+                    done = fill.done,
+                    "land-authz: token times filled"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "land-authz: token time fill deferred"),
             }
         }
     }
-    ctx.progress(format!(
-        "folded at block {target} (head {latest}): {} tokens, {} account rights, {} estate lands; published={}",
-        counts.tokens, counts.accounts, counts.estate_lands, outcome.published
-    ));
     Ok(outcome)
 }
 
@@ -2254,6 +2485,19 @@ pub const ESTATE_KINDS: [&str; 2] = [KIND_ADD_LAND, KIND_REMOVE_LAND];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_live_pass_has_a_deadline_but_bootstrap_can_take_longer() {
+        let slow = || async {
+            tokio::time::sleep(crate::LIVE_PASS_TIME_LIMIT + std::time::Duration::from_secs(1))
+                .await;
+            Ok((PassOutcome::default(), false))
+        };
+        let deadline = tokio::time::Instant::now() + crate::LIVE_PASS_TIME_LIMIT;
+        let error = publication_pass(true, deadline, slow()).await.unwrap_err();
+        assert!(error.to_string().contains("publication deadline"));
+        publication_pass(false, deadline, slow()).await.unwrap();
+    }
 
     #[test]
     fn production_rebind_lock_timeout_is_five_seconds() {

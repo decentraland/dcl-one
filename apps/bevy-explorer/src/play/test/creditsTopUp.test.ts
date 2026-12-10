@@ -9,6 +9,7 @@ import { CREDITS_BUSY, CREDITS_EVENT, CREDITS_UNAVAILABLE } from '@dcl/one-ui/ap
 import type { CreditsTopUpHandlers, CreditsTopUpView } from '@hud/features/credits/topUpTypes'
 import type { OrderStatus } from '@dcl/one-ui/apps/shop/credits/payments'
 import { createShellTopUp, payable, type ShellTopUpServices } from '../shell/credits/topUp'
+import { CARD_CLOSED } from '@shop/credits/credits'
 
 const BUYER = '0x' + 'aa'.repeat(20)
 const EXPIRES = new Date(Date.now() + 3_600_000).toISOString()
@@ -43,6 +44,7 @@ function setup(over: Partial<ShellTopUpServices> = {}, opts: { login?: StoredLog
     client: () => CLIENT,
     packs: async () => PACKS,
     balance: async () => 12,
+    cardPurchases: async () => 'open',
     checkout: vi.fn(async () => ({ orderId: 'ord_1', url: PAY, mock: false })),
     // Each watch takes the whole of its time, then answers with the next status given (the last one, once they run out).
     poll: async (_order, phase) => {
@@ -93,6 +95,29 @@ describe('who may buy Credits here', () => {
     expect(await setup({}, { login: null }).topUp.request('credits.capabilities', undefined)).toMatchObject({ available: false, reason: 'signedOut' })
   })
 
+  it("the node's card switch off: Buy Credits is unavailable, saying why; a read that fails leaves it to the node", async () => {
+    const asked = vi.fn(async () => 'paused' as const)
+    expect(await setup({ cardPurchases: asked }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: false, reason: 'paused' })
+    expect(asked).toHaveBeenCalledWith(BUYER, CLIENT)
+    expect(await setup({ cardPurchases: async () => Promise.reject(new Error('down')) }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: true })
+    // Signed out or a guest, the node is not asked.
+    const unasked = vi.fn(async () => 'open' as const)
+    await setup({ cardPurchases: unasked }, { login: null }).topUp.request('credits.capabilities', undefined)
+    await setup({ cardPurchases: unasked }, { login: { ...LOGIN, guest: true } as StoredLogin }).topUp.request('credits.capabilities', undefined)
+    expect(unasked).not.toHaveBeenCalled()
+  })
+
+  it('a dialog opened while the switch is off says why, with no packs, no retry and no payment tab', async () => {
+    const t = setup({ cardPurchases: async () => 'paused' })
+    await t.open()
+    expect(t.steps()).toEqual(['loading', 'failed'])
+    expect(t.views.at(-1)).toEqual({ step: 'failed', message: CARD_CLOSED.paused, retry: false })
+    expect(t.handlers().onBuy).toBeUndefined()
+    expect(t.handlers().onRetry).toBeUndefined()
+    expect(t.tabs).toHaveLength(0)
+    expect(t.services.checkout).not.toHaveBeenCalled()
+  })
+
   it('refuses to open for a guest, while another dialog is up, and while its own is', async () => {
     const guest = await setup({}, { login: { ...LOGIN, guest: true } as StoredLogin }).topUp.request('credits.open', { v: 1 }).catch((e: unknown) => e)
     expect(isShellError(guest, CREDITS_UNAVAILABLE)).toBe(true)
@@ -139,6 +164,18 @@ describe('buying a pack', () => {
         { id: 'pack_10', usd: 11.99, credits: 100, bestValue: true }
       ]
     })
+  })
+
+  it.each([
+    ['the second pack when the catalogue flags none, as the node’s never does', [{}, {}, {}], 'b'],
+    ['the catalogue’s flagged pack', [{}, {}, { bestValue: true }], 'c'],
+    ['no pack when there is only one', [{}], null]
+  ])('marks Recommended %s, as the web Shop’s Buy Credits page does', async (_case, flags, recommended) => {
+    const packs = flags.map((flag, i) => ({ id: 'abc'[i]!, usd: i + 1, credits: (i + 1) * 10, ...flag }))
+    const t = setup({ packs: async () => packs })
+    await t.open()
+    const view = t.views.at(-1)
+    expect(view?.step === 'packs' ? view.packs.filter((p) => p.bestValue).map((p) => p.id) : null).toEqual(recommended ? [recommended] : [])
   })
 
   it('shows the packs without a balance that could not be read, and offers RETRY when the packs could not', async () => {
@@ -249,6 +286,17 @@ describe('a payment that does not start', () => {
     expect(t.tabs).toEqual([{ went: [], closed: true }])
     expect(t.handlers().onRetry == null).toBe(!retry)
     expect(t.posts).toEqual([])
+  })
+
+  it("a 403 CARD_PURCHASES_PAUSED (the switch turned off since the packs were shown) names the switch, with no RETRY", async () => {
+    const code = 'CARD_PURCHASES_PAUSED'
+    const refused = new ShopApiError('refused', 403, 'https://node.test/shop-api/v1/pack-orders', { code }, code)
+    const t = setup({ checkout: async () => Promise.reject(refused) })
+    await t.open()
+    t.handlers().onBuy!('pack_5')
+    await t.settled()
+    expect(t.views.at(-1)).toEqual({ step: 'failed', message: CARD_CLOSED.paused, retry: false })
+    expect(t.tabs).toEqual([{ went: [], closed: true }])
   })
 
   it('RETRY goes back to the packs, where another can be bought', async () => {

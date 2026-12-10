@@ -3,8 +3,10 @@ import {
   BackpackUpperBody,
   BlogBanner,
   BlogCard,
+  CampaignBanner,
   Button,
   CardActionButton,
+  CartItem,
   CommunityCard,
   EquippedItemCard,
   CopyFeedback,
@@ -324,6 +326,48 @@ function FocusedBlogCard() {
 }
 
 export const cardEntries: GalleryEntry[] = [
+  {
+    name: 'CartItem',
+    group: 'Cards',
+    summary:
+      'One item in a cart or a purchase: its card, name, creator and price, with an optional quantity.',
+    components: ['CartItem'],
+    examples: [
+      {
+        id: 'purchase',
+        title: 'In a purchase (no quantity) and in a cart (with one)',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            <CartItem
+              art={
+                <img
+                  src={covers.wearable}
+                  alt=""
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              }
+              title="Cyberpunk gloves"
+              creator={{ name: people.ada.name, avatar: <img src={people.ada.picture} alt="" /> }}
+              price={<span>97 Credits</span>}
+            />
+            <CartItem
+              art={
+                <img
+                  src={covers.emote}
+                  alt=""
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              }
+              title="Unicycle with a name long enough to end in an ellipsis"
+              creator={{ name: people.grace.name }}
+              price={<span>1,200 MANA</span>}
+              quantity={<span>×2</span>}
+            />
+          </div>
+        )
+      }
+    ]
+  },
   {
     name: 'EventCard',
     group: 'Cards',
@@ -683,6 +727,53 @@ export const cardEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'price-start',
+        title: 'Price leading its row',
+        note: 'priceAlign="start", as the NAMEs card draws it (no tags before the price).',
+        render: () => (
+          <div className={layout.cards}>
+            <ShopCard
+              variant="catalogue"
+              name="nacho.dcl.eth"
+              placeholder={<BackpackUpperBody size={48} aria-hidden="true" />}
+              subtitle="Decentraland Name"
+              price={<ShopCardPrice kind="mana" amount="250" network="ethereum" />}
+              priceAlign="start"
+              href="#item"
+            />
+          </div>
+        )
+      },
+      {
+        id: 'large-flap-status',
+        title: 'Large flap and a status price',
+        note: 'flapSize="large" and priceStatus, as the in-world Shop grid draws its 187px cards: the 74px flap, and a status beside the tags, on two lines beside the widest.',
+        render: () => (
+          <div className={layout.cards}>
+            <ShopCard
+              name="Common, not for sale"
+              image={covers.wearable}
+              rarity="common"
+              categoryIcon={<BackpackUpperBody size={26} aria-hidden="true" />}
+              flapSize="large"
+              price="Not for sale"
+              priceStatus
+              href="#item"
+            />
+            <ShopCard
+              name="Legendary, not for sale"
+              image={covers.emote}
+              rarity="legendary"
+              categoryIcon={<BackpackUpperBody size={26} aria-hidden="true" />}
+              flapSize="large"
+              price="Not for sale"
+              priceStatus
+              href="#item"
+            />
+          </div>
+        )
+      },
+      {
         id: 'catalogue',
         title: 'Catalogue variant and toggle selection',
         render: () => (
@@ -1035,6 +1126,72 @@ export const cardEntries: GalleryEntry[] = [
         id: 'minimal',
         title: 'Without cover or summary',
         render: () => <BlogBanner title="Short banner" href="#post" actionLabel="Read" />
+      }
+    ]
+  },
+  {
+    name: 'CampaignBanner',
+    group: 'Cards',
+    summary:
+      "A Shop campaign's banner: its art, lettering included, with the call to action on one side.",
+    components: ['CampaignBanner'],
+    examples: [
+      {
+        id: 'web-right',
+        title: 'Web hero, call to action on the right',
+        note: 'The Shop overview: 1920 by 300, a square below 768px with the action at the bottom, the art painted eagerly at its final size.',
+        render: () => (
+          <CampaignBanner
+            art={{ desktop: covers.plaza, mobile: covers.place }}
+            alt="Genesis Plaza week"
+            cta={{ label: 'Explore collection', href: '#event' }}
+          />
+        )
+      },
+      {
+        id: 'web-left',
+        title: 'Web hero, call to action on the left',
+        render: () => (
+          <CampaignBanner
+            art={{ desktop: covers.gallery }}
+            alt="Watch party"
+            ctaSide="left"
+            background="#1a0b2e"
+            cta={{ label: 'Explore collection', href: '#event' }}
+          />
+        )
+      },
+      {
+        id: 'web-none',
+        title: 'Web hero without a call to action',
+        note: "The campaign's own page, where the action would lead back to itself.",
+        render: () => <CampaignBanner art={{ desktop: covers.plaza }} alt="Genesis Plaza week" />
+      },
+      {
+        id: 'in-world-right',
+        title: 'In-world banner, call to action on the right',
+        note: "The in-world Shop's 1321 by 228 banner, rounded, its HUD button 258 by 48 with the design's chevron, decorative.",
+        render: () => (
+          <CampaignBanner
+            variant="inWorld"
+            art={{ desktop: covers.plaza }}
+            alt="Genesis Plaza week"
+            cta={{ label: 'Explore collection', onPress: () => {} }}
+          />
+        )
+      },
+      {
+        id: 'in-world-left',
+        title: 'In-world banner, call to action on the left',
+        render: () => (
+          <CampaignBanner
+            variant="inWorld"
+            art={{ desktop: covers.gallery }}
+            alt="Watch party"
+            ctaSide="left"
+            cta={{ label: 'Explore collection', onPress: () => {} }}
+          />
+        )
       }
     ]
   }

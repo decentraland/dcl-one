@@ -1707,7 +1707,7 @@ async fn a_profile_deploy_keeps_owner_scope() {
                 .await
                 .unwrap()
                 .is_none(),
-            "only a local scene carries provenance"
+            "a local profile carries no provenance"
         );
     }
     for (id, who) in scope {

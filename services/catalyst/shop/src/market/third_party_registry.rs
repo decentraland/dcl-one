@@ -544,6 +544,9 @@ impl ReadError {
         let source = Source::ThirdPartyRegistryIndex;
         match self {
             Self::Query(error) => {
+                if let Some(e) = error.downcast_ref::<sqlx::Error>() {
+                    crate::db::read_scope::observe(e);
+                }
                 tracing::error!(%error, "third-party registry index query failed");
                 unavailable(source, "Cannot read the third-party registry index")
             }

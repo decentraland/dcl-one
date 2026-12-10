@@ -18,6 +18,7 @@ pub mod packs;
 pub mod prices;
 pub mod publication;
 pub mod reports;
+pub mod scene_rewards;
 pub mod stripe;
 pub mod studio_operators;
 pub mod studios;
@@ -50,6 +51,16 @@ pub async fn signer_from(
     )
     .await
     .map_err(Into::into)
+}
+
+/// Refuses a route that starts or reopens a card payment while `dapps-shop-credits-card` is off
+/// (`market::features::CREDITS_CARD`). Its routes call it right after the signature, before the provider, the pack or
+/// the order is read, so a paused node answers the same 403 whatever else it lacks.
+pub(crate) fn require_card(state: &SharedState) -> Result<(), ApiError> {
+    match state.card_purchases() {
+        crate::market::features::CardAccess::Open => Ok(()),
+        crate::market::features::CardAccess::Paused => Err(ApiError::CardPurchasesPaused),
+    }
 }
 
 static RANDOM_COUNTER: AtomicU64 = AtomicU64::new(0);

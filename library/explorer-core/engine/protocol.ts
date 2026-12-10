@@ -133,7 +133,9 @@ export interface ChatBubbleTextRequest {
 
 /** Reload a scene: the one under the player (the `/reload` chat command), or `scene`, a live scene's
  *  hash such as a preview's scene id (the texture optimization toast's Reload). The scene runs the
- *  engine's `reload <hash>`, which drops the live scene as a preview file save does. */
+ *  engine's `reload <hash>`, which drops the live scene as a preview file save does. Outside a
+ *  preview, the scene under the player also puts the player back on its spawn point once it has
+ *  loaded again; a reload by `scene` moves nobody. */
 export interface ReloadSceneRequest {
   kind: 'reloadScene'
   scene?: string
@@ -322,7 +324,6 @@ export type PageToScene =
   | EngineViewportRequest
   | InteractableAreaMessage
   | GetGalleryRequest
-  | QuitRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
   | GetFeatureFlagsRequest
@@ -1077,6 +1078,8 @@ export interface RealmInfoMessage {
   kind: 'realmInfo'
   realm: string
   satelliteView: SatelliteView | null
+  /** A scene preview's realm, which has no place to link to. */
+  preview?: boolean
 }
 
 /** Title of the scene the player is standing in, for the minimap header. Resolved by parcel
@@ -1086,6 +1089,14 @@ export interface RealmInfoMessage {
 /** The lobby stage and its avatar have been drawn (scene → page), so the page's stand-in can go. */
 export interface LobbyStageReadyMessage {
   kind: 'lobbyStageReady'
+}
+
+/** The lobby stage looks this session offers (scene → page), by `LOBBY_STAGE_PRESETS` id, the
+ *  default one first. Sent once the engine has read its feature flags, and again with each hello
+ *  and each report of the lobby's region. A stored choice that is not among them shows the first. */
+export interface LobbyStagePresetsMessage {
+  kind: 'lobbyStagePresets'
+  ids: string[]
 }
 
 /** The sign-in stage (its background and the new account's avatar podium) has been drawn (scene →
@@ -1426,7 +1437,8 @@ export interface EngineViewportRequest {
   /** Avatar preview region only: the box (same units) the page shows the preview in; the scene draws none
    *  of the preview outside it. Absent: all of `rect`. */
   clip?: { x: number; y: number; width: number; height: number }
-  /** A `LOBBY_STAGE_PRESETS` id; lobby region only. */
+  /** The player's stored choice, a `LOBBY_STAGE_PRESETS` id or `NO_STAGE_CHOICE`; lobby region only.
+   *  The scene shows it while the session offers it, else the session's default look. */
   stagePreset?: string
   /** Lobby region only: the pages that borrow the stage leave the avatar still. */
   idleEmotes?: boolean
@@ -2030,8 +2042,20 @@ export interface CommunityPresenceMessage {
 /** Play a UI sound (page → scene → engine). A chat line landing in the selected conversation
  *  (`chatMessage`, or `chatMention` when it mentions the user) or in any other one
  *  (`chatUnfocused`), a line sent, a change of the chat input's text, an emoji or suggestion
- *  taken or the emoji panel opening, the chat's buttons, and a gift's "sent" popup, its
- *  toast as it arrives and its "received" popup showing (`giftPopup`). */
+ *  taken or the emoji panel opening, and a gift's "sent" and "received" popups showing
+ *  (`giftPopup`). The HUD's controls: a button pressed (`buttonPress`,
+ *  `buttonClose` for one that closes or dismisses), the pointer coming onto one (`buttonHover`),
+ *  a tab or page selected (`tabSelect`), a switch or checkbox turned on or off (`toggleOn`,
+ *  `toggleOff`), a slider moved (`sliderStep`) and a menu opened from its button
+ *  (`contextMenuOpen`). The HUD's surfaces as they open and close: the full-screen pages
+ *  (`menuOpen`, `menuClose`), the emotes wheel (`emoteWheelOpen`, `emoteWheelClose`) and the
+ *  friends panel (`friendsOpen`, `friendsClose`). A search field's text changing (`searchInput`).
+ *  The backpack: an item, an emote or an outfit going on (`backpackEquip`) and one coming off
+ *  (`backpackUnequip`). The map: the pointer coming onto a marker (`mapHover`), a click on a
+ *  marker or a parcel (`mapClick`) and a zoom step (`mapZoomIn`, `mapZoomOut`). A toast as it
+ *  shows: a friend request (`toastFriendRequest`), a request accepted (`toastFriendAccepted`),
+ *  a badge or a completed Credits goal (`toastReward`), a gift (`toastGift`) and a friend
+ *  coming online (`toastFriendOnline`). */
 export type UiSound =
   | 'chatMessage'
   | 'chatMention'
@@ -2042,7 +2066,30 @@ export type UiSound =
   | 'buttonPress'
   | 'buttonHover'
   | 'buttonClose'
+  | 'tabSelect'
+  | 'toggleOn'
+  | 'toggleOff'
+  | 'sliderStep'
+  | 'contextMenuOpen'
+  | 'menuOpen'
+  | 'menuClose'
+  | 'emoteWheelOpen'
+  | 'emoteWheelClose'
+  | 'friendsOpen'
+  | 'friendsClose'
   | 'giftPopup'
+  | 'searchInput'
+  | 'backpackEquip'
+  | 'backpackUnequip'
+  | 'mapHover'
+  | 'mapClick'
+  | 'mapZoomIn'
+  | 'mapZoomOut'
+  | 'toastFriendRequest'
+  | 'toastFriendAccepted'
+  | 'toastReward'
+  | 'toastGift'
+  | 'toastFriendOnline'
 export interface PlayUiSoundRequest {
   kind: 'playUiSound'
   sound: UiSound
@@ -2148,11 +2195,6 @@ export interface FeatureFlagsMessage {
   flags: FeatureFlag[] | null
 }
 
-/** Native only: the web page has nothing to close. */
-export interface QuitRequest {
-  kind: 'quit'
-}
-
 /** One page of the local player's camera reel (signed, so private photos are included), newest
  *  first as the service orders them. `requestId` is echoed in the GalleryMessage that answers it. */
 export interface GetGalleryRequest {
@@ -2215,7 +2257,7 @@ export interface MapPlayer {
   z: number
 }
 
-/** The Skybox menu opens or closes; while it is open the scene reports the time of day, at once
+/** The minimap's Night/Day footer shows or goes; while it shows the scene reports the time of day, at once
  *  and then once a second. */
 export interface WatchSkyTimeRequest {
   kind: 'watchSkyTime'
@@ -2479,9 +2521,10 @@ export interface PreviewRotateRequest {
   stage?: 'lobby'
 }
 
-/** Zoom the preview avatar's camera: `zoom` × the framing in use (1 is the framing as it is, up to
- *  PREVIEW_MAX_ZOOM), keeping what is at `anchor` where it is: a height in the camera's view, 0 its top and 1
- *  its bottom (the pointer's, as the page's wheel over the avatar asks). The view stays inside the framing. */
+/** Zoom the preview avatar's camera: `zoom` × the framing in use (1 is the framing as it is, PREVIEW_MIN_ZOOM to
+ *  PREVIEW_MAX_ZOOM). Zoomed in, what is at `anchor` stays where it is: a height in the camera's view, 0 its top and
+ *  1 its bottom (the pointer's, as the page's wheel over the avatar asks), and the view stays inside the framing.
+ *  Zoomed out, the view widens about the avatar's feet, which stay on the stage's floor where the framing puts them. */
 export interface PreviewZoomRequest {
   kind: 'previewZoom'
   zoom: number
@@ -2558,6 +2601,9 @@ export interface PassportPreviewStateMessage {
 
 /** The furthest the preview avatar's camera zooms in: the head framing is 2.5× the whole body. */
 export const PREVIEW_MAX_ZOOM = 2.5
+
+/** The furthest it zooms out: a view 2.5× the whole body's, for an emote whose props reach well past the avatar. */
+export const PREVIEW_MIN_ZOOM = 0.4
 
 /** What one notch of the wheel counts for in previewScroll's `delta`. */
 export const PREVIEW_SCROLL_PER_NOTCH = 6
@@ -2873,7 +2919,7 @@ export type SceneToPage =
   | WorldAccessMessage
   | FeatureFlagsMessage
   | { kind: 'connectivity'; state: ConnectivitySnapshot }
-  /** The time of day for the Skybox menu, while the page watches it (`watchSkyTime`). */
+  /** The time of day for the minimap's Night/Day footer, while the page watches it (`watchSkyTime`). */
   | { kind: 'skyTime'; state: SkyTime }
   | { kind: 'connectivityRetry'; requestId: string; error?: string }
   | BridgeUnavailableMessage
@@ -2974,6 +3020,7 @@ export type SceneToPage =
   | RealmInfoMessage
   | SceneInfoMessage
   | LobbyStageReadyMessage
+  | LobbyStagePresetsMessage
   | SigninStageReadyMessage
   | AvatarPreviewReadyMessage
   | PassportPreviewStateMessage

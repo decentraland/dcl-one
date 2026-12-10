@@ -17,6 +17,7 @@ import {
 } from '../../foundations/icons/general'
 import { ShopCredits } from '../../foundations/icons/shop'
 import { imageSource } from '../../link.helpers'
+import thumbShadow from '../../assets/thumb-shadow.svg'
 import styles from './ShopCard.module.css'
 
 /** The router's link, passed in so the card opens its item under any router. */
@@ -74,6 +75,12 @@ export type ShopCardProps = {
   rarityDescription?: string
   /** The glyph in the rarity's corner flap, e.g. the wearable category's. */
   categoryIcon?: ReactNode
+  /**
+   * The corner flap's size. `large` is the design's size=large CategoryFlap, as the in-world Shop's grid draws its
+   * explorer-shop-card: about 74px, its glyph 26px (give it a glyph that size). `regular` (45px, a 16px glyph) by
+   * default; the catalogue variant picks its own by the viewport.
+   */
+  flapSize?: 'regular' | 'large'
   /** A sale's tag over the thumbnail, e.g. "-20%", drawn as the design system's discount-badge. */
   discount?: string
   creator?: ShopCardCreator
@@ -81,6 +88,13 @@ export type ShopCardProps = {
   badges?: ReactNode
   /** The price as the caller decided it: a `ShopCardPrice`, or the caller's own price line. */
   price?: ReactNode
+  /** `start` puts the price at the start of its row, as the NAMEs card (no tags beside it) draws it. `end` by default. */
+  priceAlign?: 'start' | 'end'
+  /**
+   * The price is a status (Not for sale, Sold out) rather than an amount: a smaller grey label that keeps to the tags'
+   * row, wrapping inside its own box when they leave it little room, rather than dropping under them.
+   */
+  priceStatus?: boolean
   /** Shown in place of the creator, the label and the price while the card is hovered or holds focus. */
   actions?: ReactNode
   /** The item's page: the whole card links to it. */
@@ -91,6 +105,11 @@ export type ShopCardProps = {
   linkComponent?: ShopCardLinkComponent
   /** Without `href`, the whole card is a toggle button that calls this. */
   onSelect?: () => void
+  /**
+   * The select control's name when picking the card does something of its own (the passport's emote card plays
+   * it: "Play Disco"), which makes it a plain button rather than a toggle; the item's name without it.
+   */
+  selectLabel?: string
   /** Disables both targets of a selectable card when the selection limit is reached. */
   selectDisabled?: boolean
   selectTestId?: string
@@ -142,15 +161,19 @@ export function ShopCard({
   rarityLabel,
   rarityDescription,
   categoryIcon,
+  flapSize = 'regular',
   discount,
   creator,
   badges,
   price,
+  priceAlign = 'end',
+  priceStatus = false,
   actions,
   href,
   linkLabel,
   linkComponent: LinkComponent,
   onSelect,
+  selectLabel,
   selectDisabled = false,
   selectTestId,
   selected = false,
@@ -186,7 +209,8 @@ export function ShopCard({
       type="button"
       className={styles.control}
       data-testid={selectTestId}
-      aria-pressed={selected}
+      aria-label={selectLabel}
+      aria-pressed={selectLabel != null ? undefined : selected}
       aria-describedby={price != null ? priceId : undefined}
       disabled={selectDisabled}
       onClick={onSelect}
@@ -216,10 +240,18 @@ export function ShopCard({
       data-testid={testId}
       data-disabled={onSelect && selectDisabled || undefined}
       data-rarity={tint}
+      data-flap={flapSize === 'large' ? 'large' : undefined}
       data-compact={compactAction != null || undefined}
     >
       {hit}
       {favorite != null && <span className={styles.favoriteSlot}>{favorite}</span>}
+      {variant === 'catalogue' && (
+        <span
+          className={styles.thumbShadow}
+          style={{ backgroundImage: `url("${thumbShadow}")` }}
+          aria-hidden="true"
+        />
+      )}
       <span className={styles.thumb} data-testid={testId && `${testId}-media`}>
         {artwork ??
           (thumbnail && !failed ? (
@@ -279,7 +311,12 @@ export function ShopCard({
             </span>
           </span>
         )}
-        <span className={styles.meta} data-chips={actions != null || undefined}>
+        <span
+          className={styles.meta}
+          data-chips={actions != null || undefined}
+          data-price-align={priceAlign === 'start' ? 'start' : undefined}
+          data-price-status={priceStatus || undefined}
+        >
           <span className={styles.tags}>
             {rarity != null && (
               <span className={styles.rarity} title={rarityDescription}>
@@ -342,11 +379,16 @@ export type ShopDiscountBadgeProps = {
   /** `sm` (18px, a card's) or `lg` (32px, an item panel's). */
   size?: 'sm' | 'lg'
   className?: string
+  testId?: string
 }
 
-export function ShopDiscountBadge({ label, size = 'sm', className }: ShopDiscountBadgeProps) {
+export function ShopDiscountBadge({ label, size = 'sm', className, testId }: ShopDiscountBadgeProps) {
   return (
-    <span className={className ? `${styles.discountBadge} ${className}` : styles.discountBadge} data-size={size}>
+    <span
+      className={className ? `${styles.discountBadge} ${className}` : styles.discountBadge}
+      data-size={size}
+      data-testid={testId}
+    >
       <span className={styles.discountFlame} aria-hidden="true">
         🔥
       </span>

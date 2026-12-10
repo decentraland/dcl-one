@@ -1,5 +1,4 @@
 //! `catalyst serve`: builds every domain's state and router and runs the HTTP server.
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -240,7 +239,18 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     )
     .await
     .context("connecting to DATABASE_URL")?;
+    if db::sessions_read_only(&pool)
+        .await
+        .context("reading whether DATABASE_URL is writable")?
+    {
+        anyhow::bail!(
+            "DATABASE_URL opens read-only sessions (transaction_read_only = on: a standby, or \
+             default_transaction_read_only set): serve writes blob pins, job leases and other \
+             rows, so it needs a writable primary"
+        );
+    }
     db::bootstrap(&pool).await?;
+    crate::settings::warn_over_pg_budget(&config, &pool, config.node.serve_pg_connections()).await;
     let self_hosts = content::own_hosts(&config);
     let market_settings = crate::settings::market_settings(&config, &self_hosts)?;
     worlds::rooms::ensure_world_scene_ban_release(&pool).await?;
@@ -250,19 +260,23 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         comms::gatekeeper::streaming::backfill_admin_place_keys(&pool).await?;
     }
 
-    let storage_root = Path::new(&config.node.storage_root_folder);
-    let storage = Arc::new(
-        storage::Storage::from_config(storage_root)
-            .await
-            .with_context(|| {
-                format!(
-                    "opening STORAGE_ROOT_FOLDER {}",
-                    config.node.storage_root_folder
-                )
-            })?,
-    );
-
-    storage.denylist().bind_authority(pool.clone());
+    let storage = Arc::new(crate::settings::open_node_storage(&config.node.storage, &pool).await?);
+    if let Some(badges) = crate::config::Config::non_empty(&config.social.badges_assets_dir) {
+        crate::settings::refuse_tree_overlap(
+            storage.layout(),
+            "BADGES_ASSETS_DIR",
+            std::path::Path::new(&badges),
+        )?;
+    }
+    if crate::settings::report_evidence_is_public(
+        storage.layout(),
+        config.writes.social_writes_enabled,
+    ) {
+        tracing::warn!(
+            "STORAGE_REPORT_EVIDENCE_DIR is unset: player-report evidence is stored in the \
+             content tree, which /contents serves to anyone with its hash"
+        );
+    }
 
     // ONE SyncStatus: the orchestrator writes it, /about and /status read it.
     let sync_status = Arc::new(content::SyncStatus::default());
@@ -452,7 +466,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "PUBLIC_URL is unset: place report upload URLs and asset links use the bind address"
         );
     }
-    if let Some(warning) = catalyst_config::posture::unscored_votes(&config) {
+    // An `Err` is the mirror refusal `serve_preflight` already returned, as with `worlds_names_reader`.
+    if let Ok(Some(warning)) = catalyst_config::posture::unscored_votes(&config) {
+        tracing::warn!("{warning}");
+    }
+    if let Some(warning) = catalyst_config::posture::unmirrored_world_manifest(&config) {
         tracing::warn!("{warning}");
     }
     let explore_settings = explore::Settings {
@@ -562,10 +580,18 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     api_settings.satellite_source_budget_bytes =
         config.explore.satellite_source_budget_mb.max(1) << 20;
     api_settings.satellite_output_entries = config.explore.satellite_output_entries.max(1);
+    let loopback = explore::api::loopback_upstreams()?;
+    api_settings.loopback_upstreams = loopback;
+    if loopback {
+        tracing::warn!(
+            "{}: explorer-API upstreams may be loopback addresses (test build)",
+            explore::api::LOOPBACK_UPSTREAMS_ENV
+        );
+    }
     let explorer_api = explore::api::State::new(
         api_settings,
         pool.clone(),
-        http_client.clone(),
+        explore::api::loopback_outbound(http_client.clone(), loopback),
         content.clone(),
     )
     .await
@@ -723,6 +749,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &jobs,
         worlds.names.clone(),
         content.denylist.clone(),
+        explorer_api.ab_cdn.published.clone(),
     )?;
     // Spool directories of POST /entities requests a crashed process left;
     // older than any live request, so a running replica's are never touched.
@@ -738,6 +765,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     spawn_staging_sweep(&jobs, storage.clone());
     spawn_rate_limit_sweep(&jobs, pool.clone());
+    spawn_handoff_pin_sweep(&jobs, pool.clone());
     // Expired partial uploads (content::partial_deployments) are reclaimed
     // only where they can be made: a node taking local writes.
     if config.writes.content_writes() {
@@ -1078,6 +1106,15 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     stage5_ops
         .credits
         .attach_publications(Arc::new(adapters::BuilderPublications(builder.clone())));
+    stage5_ops
+        .credits
+        .credits
+        .attach_scene_evidence(Arc::new(adapters::SceneRewardEvidence {
+            land: land.clone(),
+            names: market.authorizing_names.clone(),
+            world_names: worlds.names.clone(),
+            denylist: content.denylist.clone(),
+        }));
 
     // The worlds permission core: ONE instance for the worlds product
     // surface, the storage routes, the scene host, archipelago's ban check
@@ -1159,11 +1196,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let primary = config.node.fleet_jobs_enabled;
     if primary {
         tracing::info!(
-            "FLEET_JOBS_ENABLED=true: this process serves /ws, /ws/v4 and the socket-reading connector routes and runs the island subscriber; run exactly one such process per node"
+            "FLEET_JOBS_ENABLED=true: this process serves /ws, /ws/v4, the socket-reading connector routes and /cast-presenter-service and runs the island subscriber; run exactly one such process per node"
         );
     } else {
         tracing::info!(
-            "FLEET_JOBS_ENABLED=false: this process serves no /ws, /ws/v4 or socket-reading connector route and mints no island; the primary serves them"
+            "FLEET_JOBS_ENABLED=false: this process serves no /ws, /ws/v4, socket-reading connector route or /cast-presenter-service and mints no island; the primary serves them"
         );
     }
     // The gatekeeper's room events feed the worlds access log. The badge
@@ -1332,7 +1369,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         comms_stage.gatekeeper.clone(),
         eip1654,
         &explore,
-        explorer_api.onboarding.clone(),
         analytics,
         referral,
     )?;
@@ -1477,6 +1513,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         stage5.scene_host.clone(),
     );
     social.media.spawn_jobs(&jobs);
+    social.profile_images.spawn_jobs(&jobs);
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);
     if presence_badges {
@@ -1559,15 +1596,21 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         Some(settings) => Some(
             worker::start(
                 settings,
-                db::connect_pool(
-                    &config.node.database_url,
-                    &db::PoolSettings {
-                        max_connections: config.node.sync_pool_size(),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .context("connecting the sync pool to DATABASE_URL")?,
+                if config.node.opens_sync_pool() {
+                    db::connect_pool(
+                        &config.node.database_url,
+                        &db::PoolSettings {
+                            max_connections: config.node.sync_pool_size(),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .context("connecting the sync pool to DATABASE_URL")?
+                } else {
+                    // FLEET_JOBS_ENABLED=false: the sync job stands down here, so
+                    // it gets no pool of its own.
+                    pool.clone()
+                },
                 storage.clone(),
                 sync_status,
                 sync_http.clone(),
@@ -1584,14 +1627,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                  development only, never a readiness signal"
             );
             worker::serve_unsynced(&config, &sync_status);
-            worker::spawn_startup_repair(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone());
             None
         }
         None => {
             tracing::info!(
                 "SYNC_ENABLED=false: no sync worker; the node reports the sync leader's state from the database, Bootstrapping until one has written it"
             );
-            worker::spawn_startup_repair(&jobs, pool.clone());
+            worker::spawn_deleter_drain(&jobs, pool.clone());
             None
         }
     };
@@ -1742,9 +1785,31 @@ fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     );
 }
 
+/// Expired handoff pins of the blob routes, deleted by one process; a full batch runs again
+/// at once, up to `MAX_BATCHES` a pass.
+fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
+    use storage::gc::handoff;
+    const MAX_BATCHES: usize = 20;
+    jobs.spawn_periodic_leased(
+        handoff::SWEEP_JOB,
+        jobs::PeriodicCfg::every(handoff::SWEEP_INTERVAL),
+        move |_ctx| {
+            let pool = pool.clone();
+            async move {
+                for _ in 0..MAX_BATCHES {
+                    if handoff::sweep(&pool).await? < handoff::SWEEP_BATCH.unsigned_abs() {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+        },
+    );
+}
+
 /// Staging files of blob writers that died before their rename, swept by one
-/// process per store: every pod sharing the store would otherwise list all
-/// of its shards.
+/// process per store on every CID tree it binds (the content and item-files
+/// trees): every pod sharing the store would otherwise list all of its shards.
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
     jobs.spawn_periodic_leased(
         storage::STAGING_SWEEP_JOB,
@@ -1752,7 +1817,9 @@ fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
         move |_ctx| {
             let storage = storage.clone();
             async move {
-                storage.sweep_stale_staging().await;
+                for tree in storage.cid_trees() {
+                    tree.sweep_stale_staging().await;
+                }
                 Ok(())
             }
         },
@@ -1772,6 +1839,39 @@ mod staging_sweep_tests {
             uuid::Uuid::new_v4().simple()
         ));
         let storage = Arc::new(storage::Storage::from_config(&dir).await.unwrap());
+        let aged = |path: &std::path::Path| {
+            std::fs::File::create(path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 3600))
+                .unwrap();
+        };
+        // In each tree the store binds: an abandoned staging file under the exact name its
+        // writer generates, with the owner file its crashed writer left unlocked, beside a legacy
+        // staging file without an owner and an aged unknown pair, which the sweep keeps.
+        let (stale, kept): (Vec<_>, Vec<_>) = storage
+            .cid_trees()
+            .map(|tree| {
+                let id = "bafkreie4eisvkzyjuqrcendydk6vikqs2vco5lmib4nlzsxtjzofiqy2pa";
+                let target = storage::resolve_file_path(tree.root(), id).unwrap();
+                let shard = target.parent().unwrap().to_path_buf();
+                std::fs::create_dir_all(&shard).unwrap();
+                let staging = tree.staging_path(&target, "content");
+                let name = staging.file_name().unwrap().to_str().unwrap();
+                let stem = name.strip_suffix(".tmp").unwrap();
+                let owner = shard.join(format!("{stem}{}", storage::STAGING_OWNER_SUFFIX));
+                let kept = [
+                    shard.join("bafkreiabandoned.0123.tmp"),
+                    shard.join(format!("{id}.4242.0.tmp")),
+                    shard.join("junk.own"),
+                    shard.join("junk.tmp"),
+                ];
+                for path in [&staging, &owner].into_iter().chain(&kept) {
+                    aged(path);
+                }
+                ([staging, owner], kept)
+            })
+            .unzip();
+        assert_eq!(stale.len(), 2, "the content and item-files trees");
         let jobs = jobs::Jobs::new();
         spawn_staging_sweep(&jobs, storage);
 
@@ -1782,6 +1882,12 @@ mod staging_sweep_tests {
             crate::shared::test_wait::until(async || jobs.report()[0].passes >= 1).await,
             "the sweep never ran a pass"
         );
+        for path in stale.iter().flatten() {
+            assert!(!path.exists(), "{} was not swept", path.display());
+        }
+        for path in kept.iter().flatten() {
+            assert!(path.exists(), "{} was swept", path.display());
+        }
         jobs.shutdown(Duration::from_secs(1)).await;
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
@@ -2007,6 +2113,10 @@ mod shop_cors_mount_tests {
             .unwrap(),
         );
         shop_routes(shop::States {
+            campaign_images: Arc::new(shop::campaigns::images::ImageState {
+                market: market.clone(),
+                storage: outfits.storage.clone(),
+            }),
             market,
             credits,
             economy,
