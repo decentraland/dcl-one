@@ -872,7 +872,11 @@ The HUD's controls and surfaces sound through one place each, and the page only 
   (`toastSound` in `features/notifications/NotificationToast.tsx`): a friend request
   `toastFriendRequest`, an accepted one `toastFriendAccepted`, a badge or a completed Credits goal
   `toastReward`, a gift `toastGift`; the others are silent. A friend coming online plays
-  `toastFriendOnline` with their toast.
+  `toastFriendOnline` with their pill (`features/friends/FriendOnlineToasts.tsx`), which sits at the
+  screen's bottom right: 10 units from both edges, growing to the left and, for several friends,
+  upward, 5 s each; a name too long for the screen ends in an ellipsis and a
+  stack too tall is cut at the top (`test/friendOnlineToasts.test.tsx`; the position is checked in
+  `?mock=1`).
 - **Surfaces** (`features/sound/usePanelSounds.ts`): the full-screen pages play `menuOpen` as the
   first opens and `menuClose` as the last closes, the emotes wheel `emoteWheelOpen` and
   `emoteWheelClose`, the friends panel `friendsOpen` and `friendsClose`. They follow the
