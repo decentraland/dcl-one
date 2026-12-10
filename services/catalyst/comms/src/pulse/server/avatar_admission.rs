@@ -209,7 +209,7 @@ impl AvatarAdmissions {
             if let Some((_, abort)) = previous.request.take() {
                 abort.abort();
             }
-            if previous.registration == registration && !previous.public {
+            if previous.registration == registration {
                 retry_at = previous.retry_at;
             }
         }
@@ -386,6 +386,18 @@ mod tests {
             assert!(admissions.valid(peer, 1, now));
         }
         assert!(!admissions.has_jobs());
+
+        let place = |realm: &str| {
+            Placement::Teleport(TeleportRequest {
+                realm: realm.to_owned(),
+                ..Default::default()
+            })
+        };
+        assert!(!admissions.place(0, 1, "wallet", "session", place("first.dcl.eth"), now));
+        assert!(admissions.entries[&0].request.is_some());
+        assert!(admissions.place(0, 1, "wallet", "session", place("main"), now));
+        assert!(!admissions.place(0, 1, "wallet", "session", place("second.dcl.eth"), now));
+        assert!(admissions.entries[&0].request.is_none());
     }
 
     #[tokio::test(start_paused = true)]

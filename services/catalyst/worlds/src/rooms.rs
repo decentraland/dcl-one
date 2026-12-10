@@ -668,25 +668,43 @@ async fn load_avatar_realms(
          FROM worlds.worlds w JOIN LATERAL (
            SELECT entity FROM worlds.world_scenes WHERE world_name=w.name
            ORDER BY created_at DESC, entity_id DESC LIMIT 1
-         ) s ON true",
+         ) s ON true ORDER BY w.created_at, w.name COLLATE \"C\"",
     ).bind(strip_local_ens)
     .fetch_all(pool)
     .await?;
     let node_realm = public_realm.unwrap_or(crate::comms::world_identity::GENESIS_CITY_REALM);
     let held: HashSet<_> = rows.iter().map(|(name, ..)| name.clone()).collect();
+    let owns_canonical = |label: &str, name: &str| {
+        crate::queries::override_world(label, node_realm)
+            .is_none_or(|other| other.key() == name || !held.contains(other.key()))
+    };
+    // Match /about's stable precedence for legacy duplicates. Other
+    // settings edits leave this ordering unchanged.
+    let mut overrides = HashMap::new();
+    for (name, label, ..) in &rows {
+        if let Some(label) = label
+            && owns_canonical(label, name)
+        {
+            overrides
+                .entry(crate::queries::realm_label_key(label))
+                .or_insert_with(|| name.clone());
+        }
+    }
     let mut aliases = HashMap::new();
-    for (name, override_name, scene_config, strip) in rows {
+    for (label, name) in &overrides {
+        let world = WorldName::parse(name).map_or(AvatarWorld::Ambiguous, AvatarWorld::World);
+        register_avatar_alias(&mut aliases, &world, label);
+    }
+    for (name, _, scene_config, strip) in rows {
         let world = WorldName::parse(&name).map_or(AvatarWorld::Ambiguous, AvatarWorld::World);
         let derived = crate::about::scene_realm_name(&name, scene_config.as_ref());
         register_avatar_alias(&mut aliases, &world, &name);
         let stripped = strip.then(|| crate::about::strip_ens_suffix(derived));
-        for label in [Some(derived), stripped, override_name.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            // Use the same ownership test as /about, using deployments from this snapshot.
-            if crate::queries::override_world(label, node_realm)
-                .is_none_or(|other| other.key() == name || !held.contains(other.key()))
+        for label in [Some(derived), stripped].into_iter().flatten() {
+            if owns_canonical(label, &name)
+                && overrides
+                    .get(&crate::queries::realm_label_key(label))
+                    .is_none_or(|owner| owner == &name)
             {
                 register_avatar_alias(&mut aliases, &world, label);
             }
@@ -777,6 +795,57 @@ mod tests {
         register_avatar_alias(&mut aliases, &world, "theatre");
         assert_eq!(aliases.get("theatre"), Some(&AvatarWorld::Ambiguous));
     }
+
+    #[tokio::test]
+    async fn pulse_avatar_and_about_agree_on_a_legacy_duplicate_override() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let first = unique_world();
+        let second = unique_world();
+        seed_world_scene(&pool, &first, "FirstClaim", &["0,0"], None, false, 0).await;
+        seed_world_scene(&pool, &second, "SecondClaim", &["0,0"], None, false, 0).await;
+        let alias = format!("shared-{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "UPDATE worlds.worlds
+             SET realm_name_override = CASE WHEN name = $1 THEN $3 ELSE upper($3) END,
+                 created_at = timezone('UTC', now()) - CASE WHEN name = $1 THEN interval '1 day' ELSE interval '0' END
+             WHERE name IN ($1, $2)",
+        )
+        .bind(first.key())
+        .bind(second.key())
+        .bind(&alias)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let snapshot = load_avatar_realms(&pool, Some("genesis"), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            snapshot.aliases.get(&alias),
+            Some(&AvatarWorld::World(first.clone()))
+        );
+        assert_eq!(
+            snapshot.aliases.get(second.key()),
+            Some(&AvatarWorld::World(second.clone()))
+        );
+        assert!(
+            !crate::queries::realm_label_conflicts(&pool, first.key(), &alias, "genesis")
+                .await
+                .unwrap()
+        );
+        assert!(
+            crate::queries::realm_label_conflicts(
+                &pool,
+                second.key(),
+                &alias.to_uppercase(),
+                "genesis"
+            )
+            .await
+            .unwrap()
+        );
+    }
+
     #[tokio::test]
     async fn pulse_avatar_catalogue_matches_world_and_advertised_names() {
         let Some(pool) = crate::db::scratch::pool(4).await else {

@@ -3950,26 +3950,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_migrate_installs_the_pulse_password_admission_objects() {
+    async fn schema_migrate_installs_the_pulse_world_avatar_admission_objects() {
         let Some(pool) = crate::scratch::isolated_pool(2).await else {
             return;
         };
         // Reconstruct the prior layout in the isolated fixture. No step is
         // added to the ledger for a table created by the additive object pass.
-        sqlx::query("DROP TABLE social.pulse_world_password_admissions")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::raw_sql(
+            "DROP TABLE social.pulse_world_password_admissions;
+             DROP INDEX worlds.worlds_realm_name_override_idx;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
             .await
             .unwrap();
-        let index_exists: bool = sqlx::query_scalar(
-            "SELECT to_regclass('social.pulse_world_password_admissions_expiry_idx') IS NOT NULL",
+        let indexes_exist: bool = sqlx::query_scalar(
+            "SELECT to_regclass('social.pulse_world_password_admissions_expiry_idx') IS NOT NULL
+                 AND to_regclass('worlds.worlds_realm_name_override_idx') IS NOT NULL",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert!(index_exists);
+        assert!(indexes_exist);
         let replay = migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
             .await
             .unwrap();

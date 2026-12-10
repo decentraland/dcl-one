@@ -155,13 +155,10 @@ pub async fn get_about(
             .await
             .map_err(|e| ApiError::internal(format!("quota block: {e}")))?;
     }
-    // An override that names another world held here is not handed out: the
-    // client would sign it and the gatekeeper would seat this world's
-    // visitors in that world's room. The world falls back to its own name,
-    // also for an override saved before that world was deployed here.
+    // Only the deployed World that owns a label can advertise it to clients.
     if let Some(world) = about.world.as_mut()
         && let Some(name) = world.realm_name_override.clone()
-        && queries::override_names_another_world(
+        && queries::realm_label_conflicts(
             &state.pool,
             &world.name,
             &name,
@@ -173,7 +170,7 @@ pub async fn get_about(
         tracing::warn!(
             world = %world.name,
             realm_name_override = %name,
-            "realm name override names another world here, not advertised"
+            "realm name override belongs to another deployed World"
         );
         world.realm_name_override = None;
     }
@@ -185,9 +182,9 @@ pub async fn get_about(
     });
     let mut response = build_about(&state.settings, &world_name, about)?;
     if !has_override
-        && queries::override_names_another_world(
+        && queries::realm_label_conflicts(
             &state.pool,
-            &world_name,
+            &world_name.to_lowercase(),
             &response.configurations.realm_name,
             &state.settings.realm_name,
         )
