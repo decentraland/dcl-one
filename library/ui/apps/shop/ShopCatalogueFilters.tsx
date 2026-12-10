@@ -187,7 +187,11 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
   // arrive from outside (Back/Forward, a cleared chip). The props trail the keystrokes (a host's URL catches up in a
   // transition), so the fields keep what they sent and not brought back yet: props with one of those are the typing's
   // echo, and props with anything else came from outside. A handle has nothing to announce: it stops at the other one,
-  // so it never leaves the pair inverted.
+  // so it never leaves the pair inverted. Two known limits, neither reachable today:
+  // - Values repeat, so an echo can't say which keystroke it answers, and the queue drains up to its first match. When
+  //   a host merges the echoes of a repeated value (1, 10, back to 1, answered by one "1"), the later entries stay. An
+  //   outside change to one of them while the same field keeps focus then shows when focus leaves, not at once.
+  // - A host that normalises a value ("010" back as "10") would read as outside. useUrlFilters keeps the raw text.
   const [settled, setSettled] = useState(true)
   const [seen, setSeen] = useState({ min: priceMin, max: priceMax })
   const [sent, setSent] = useState<{ min: readonly string[]; max: readonly string[] }>({ min: [], max: [] })

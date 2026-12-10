@@ -45,7 +45,8 @@ describe('CloseButton', () => {
   })
 
   describe('when another look is given a size', () => {
-    it('should keep its one size', () => {
+    it('should not type-check, and keep its one size for a caller without types', () => {
+      // @ts-expect-error only the thick look takes a size
       render(<CloseButton variant="plain" size="lg" />)
       expect(screen.getByRole('button', { name: 'Close' })).not.toHaveAttribute('data-size')
     })

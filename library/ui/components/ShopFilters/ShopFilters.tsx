@@ -133,10 +133,11 @@ export type ShopFiltersSheetProps = Pick<ModalProps, 'open' | 'onClose' | 'close
  * radius/lg top corners, its title and close button) with one full-width action under them. The title and the
  * action stay in place while the filters between them scroll.
  */
-export function ShopFiltersSheet({ title, actionLabel, onAction, onClose, children, ...modal }: ShopFiltersSheetProps) {
+export function ShopFiltersSheet({ title, actionLabel, onAction, onClose, children, className, ...modal }: ShopFiltersSheetProps) {
   return (
     <Modal
       {...modal}
+      className={[styles.sheet, className].filter(Boolean).join(' ')}
       layout="sheet"
       title={title}
       onClose={onClose}

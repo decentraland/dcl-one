@@ -176,7 +176,7 @@ describe("when a section's title is longer than the 291px filters column", () =>
 })
 
 describe("when the host's own font differs", () => {
-  it("should draw the titles, the switch rows and a closed section's summary in their text styles, not the host's, the summary in text/secondary, and the rest in the library's Inter", async () => {
+  it("should draw the titles, the switch rows and a closed section's summary in their text styles, not the host's, the summary in the sheet's on-brand secondary (text/secondary outside a sheet), and the rest in the library's Inter", async () => {
     await open()
     const fonts = await browser.evaluate<string[]>(`(async()=>{
       document.documentElement.style.setProperty('--shop-sans', 'monospace')
@@ -189,14 +189,20 @@ describe("when the host's own font differs", () => {
       const font = (e) => { const cs = getComputedStyle(e); return [cs.fontFamily, cs.fontWeight, cs.fontSize, cs.lineHeight, cs.textTransform].join(' / ') }
       const row = document.querySelector('[role="switch"]').parentElement
       const panel = head('Rarity').closest('section').parentElement
+      // The same section outside the sheet, as the desktop panel draws it on the page.
+      const outside = document.body.appendChild(document.createElement('div'))
+      outside.appendChild(head('Price').closest('section').cloneNode(true))
+      const desktop = getComputedStyle(outside.querySelector('p')).color
+      outside.remove()
 
-      return [font(head('Rarity').querySelector('span')), font(row), font(head('Price').parentElement.querySelector('p')), getComputedStyle(head('Price').parentElement.querySelector('p')).color, 'panel: ' + getComputedStyle(panel).fontFamily]
+      return [font(head('Rarity').querySelector('span')), font(row), font(head('Price').parentElement.querySelector('p')), getComputedStyle(head('Price').parentElement.querySelector('p')).color, 'desktop: ' + desktop, 'panel: ' + getComputedStyle(panel).fontFamily]
     })()`)
     expect(fonts).toEqual([
       'Inter, sans-serif / 600 / 14px / 21px / none',
       'Inter, sans-serif / 600 / 14px / 21px / none',
       'Inter, sans-serif / 400 / 12px / normal / capitalize',
-      'rgb(160, 155, 168)',
+      'rgb(207, 205, 212)',
+      'desktop: rgb(160, 155, 168)',
       'panel: Inter, sans-serif'
     ])
   })

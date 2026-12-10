@@ -66,7 +66,7 @@
 
     margin: 0;
     padding: 0 var(--dcl-space-12);
-    color: var(--dcl-text-secondary);
+    color: var(--shop-filters-summary-color, var(--dcl-text-secondary));
     line-height: normal;
     text-transform: capitalize;
   }
@@ -143,6 +143,10 @@
     --toggle-knob-shadow: none;
   }
 
+  /* The sheet's bg/surface-brand takes the on-brand secondary text, as Modal's own texts there do (7.85:1 vs 4.56:1). */
+  .sheet {
+    --shop-filters-summary-color: var(--dcl-text-secondary-on-brand);
+  }
   .sheetAction {
     width: 100%;
   }

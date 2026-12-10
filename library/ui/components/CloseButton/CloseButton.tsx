@@ -12,12 +12,20 @@ import styles from './CloseButton.module.css'
 export type CloseButtonVariant = 'solid' | 'filled' | 'plain' | 'thick'
 
 export type CloseButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
-  variant?: CloseButtonVariant
-  /** The `thick` look's size: `md` (32px, a 20px cross) or `lg` (48px, a 36px cross). The other looks have one size. */
-  size?: 'md' | 'lg'
   /** The button has no visible text. Its name defaults to "Close"; pass the localized word. */
   'aria-label'?: string
-}
+} & (
+    | {
+        variant: 'thick'
+        /** The `thick` look's size: `md` (32px, a 20px cross) or `lg` (48px, a 36px cross). */
+        size?: 'md' | 'lg'
+      }
+    | {
+        variant?: Exclude<CloseButtonVariant, 'thick'>
+        /** The other looks have one size. */
+        size?: never
+      }
+  )
 
 /** The thick cross of the Figma `CloseCTA`; the other variants use the foundations' close icons. */
 function SolidCross() {
