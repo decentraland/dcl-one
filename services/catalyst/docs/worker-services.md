@@ -22,9 +22,10 @@ Root `AGENTS.md` says which changes take this review. A reviewer in fresh contex
 against its merge base and the final head's CI results, never the implementer's transcript. Walk, from
 the diff's file list:
 
-- a numbered section from 1 to 10, when the diff adds or changes its subject;
+- a numbered section from 1 to 10, when the diff adds or changes its subject (a `serve` answer for
+  the worker's output is section 10's);
 - section 11 and rule 12.3, when code or tests change;
-- rules 12.1 and 12.2, when a workflow or a build input changes;
+- section 12, when a workflow or a build input changes;
 - section 13, when what ships changes: the image, the schema, settings or endpoints;
 - rule 14.1, when the diff adds or changes a sentence that states behaviour;
 - rule 14.2, at the first review and after a base merge;
@@ -36,9 +37,9 @@ evidence the pull request states for it (the implementer gives it per rule), and
 only where a rule has none or the evidence does not show its Pass. Where a Pass names a test, open
 the test's body and confirm it asserts the claim (11.1). Each rule gets **pass**, **gap**,
 **unverified** (with the smallest observation that would settle it) or **not applicable**. A figure
-that needs the running worker or production-size data (1.2, 1.3, 2.4, 9.2, 9.3, 10.1) is unverified
-until measured, naming the run that will give it, and a gap only when no such run is planned. Report
-each
+or proof that needs the running worker, a deployment or production-size data (1.2, 1.3, 2.4, 6.2,
+9.2, 9.3, 10.1, 10.2, 13.1) is unverified until observed, naming the run that will give it, and a gap
+only when no such run is planned. Report each
 gap as the claim, `file:line`, the mechanism, a concrete fix and the rule number, and each unverified
 rule with its observation; then one line of the rule numbers that pass and one of those not
 applicable. Keep exploitable findings in the private review workspace, never in tracked files
@@ -124,7 +125,8 @@ to the user, who decides; an unresolved gap is not approval.
 - **4.2 Keep the top priority for blocked callers.** Only a caller who waits gets the waiting priority,
   dropped when the wait ends; speculative work such as a warm-up queues at normal priority. **Pass:**
   the claim order is written down; tests show speculative work lifts no queued job and a retry is
-  claimed within one run while a backfill waits. *Example:* `jobs::demote`.
+  claimed within one run while a backfill waits. *Example:* `jobs::demote`, and the warm-up's
+  priority in `social/src/profile_images/produce.rs`.
 - **4.3 Wait without holding a shared slot.** A request that waits for a worker releases its permits
   first, or waits under a cap sized for waiters, and does not wait while no worker was seen.
   **Pass:** for each permit, pool and slot on the path, a test or the code path shows it released
@@ -149,7 +151,8 @@ to the user, who decides; an unresolved gap is not approval.
   policies such as a denylist, identity and peer URLs, secrets, pool size, ports), the worker loads the
   same values, or the difference is intended, logged at start when it turns a feature off, and set in
   the dev stack (`tooling/dev.py`) and the deployment docs. **Pass:** the PR lists each concern with the
-  setting each process reads; every difference has a start-up log line and a dev-stack entry.
+  setting each process reads; every difference that turns a feature off has a start-up log line, and
+  every difference a dev-stack entry.
 
 ## 6. An external process the worker runs
 
@@ -158,7 +161,8 @@ to the user, who decides; an unresolved gap is not approval.
   code; a code outside the contract with nothing produced is a crash. Write it on both sides, decide
   in one function with a table test, test how per-item results combine, and merge a contract change
   in the process before the worker that relies on it. **Pass:** both sides' tests pin
-  the numbers. *Example (the deciding function and its table test):* `fault_of` in `render.rs`.
+  the numbers. *Example (the deciding function and its table test):* `fault_of` in
+  `social/src/profile_images/render.rs`.
 - **6.2 Retry blips inside the process,** from an explicit list (for HTTP, for example: 5xx except 501,
   408, 425, 429, connection and body errors); a failure that recurs identically on every run is
   permanent. Log external failures with their full cause chain. **Pass:** against a stand-in that fails
@@ -169,11 +173,12 @@ to the user, who decides; an unresolved gap is not approval.
   the same one); write outputs to a temporary name and rename; keep outputs completed before a timeout;
   turn core dumps off; bound the process's waits below the caller's timeout; derive sweep ages from the
   run limit. **Pass:** a test per exit path (success, limit, error, stop, panic) finds no process and no
-  scratch left. *Example:* `Group` and `Scratch` in `render.rs`.
+  scratch left. *Example:* `Group` and `Scratch` in `social/src/profile_images/render.rs`.
 - **6.4 Size and place by the container.** Size every thread pool from the container's CPU limit, not
   the host's processors. Point `HOME`, temp and every library cache at pod-local paths, apart from the
   caches kept between runs. **Pass:** the PR lists each thread pool and the setting that sizes it; the
-  end-to-end check fails on anything but outputs on a shared volume.
+  end-to-end check asserts that the shared volume holds only outputs, and that `HOME`, temp and the
+  library caches resolve to pod-local paths.
 
 ## 7. Shared storage, budgets and retention
 
@@ -244,7 +249,7 @@ to the user, who decides; an unresolved gap is not approval.
   `Cache-Control: no-store`; a permanent refusal may be cached. Verify it through the real CDN after
   deploy: a CDN rule can override the origin. **Pass:** a test per answer reads the header, and the
   deployment list carries a CDN header check with an owner; after deploy, the proof (13.1) shows the
-  CDN passing it. *Example:* `images.rs`.
+  CDN passing it. *Example:* `social/src/profile_images/images.rs`.
 
 ## 11. Checks
 

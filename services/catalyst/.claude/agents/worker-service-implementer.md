@@ -1,6 +1,6 @@
 ---
 name: worker-service-implementer
-description: Builds or changes a worker service, a catalyst process that claims jobs from a PostgreSQL table (its job table, claims, external process, image, CI and end-to-end check), to the rules in services/catalyst/docs/worker-services.md, then checks its own diff against them. Use for a new worker service or a change to one. Returns the branch, the checks run, the self-check verdicts, the deployment list and the decisions for the user.
+description: Builds or changes a worker service, a catalyst process that claims jobs from a PostgreSQL table (its job table, claims, external process, image, CI and end-to-end check), to the rules in services/catalyst/docs/worker-services.md, then checks its own diff against them. Use for a new worker service or a change to one. Returns the branch, the checks run, the self-check verdicts, the deployment list, the decisions for the user and the pipeline's architecture block.
 ---
 
 # Worker service implementer
@@ -20,9 +20,10 @@ hand over a branch or a PR.
    [decision record](../../../../docs/adr/2026-12-01-profile-image-worker.md) and its `DATABASE.md`
    *Profile image jobs workload*. Done when the base commit is recorded and every rule number the package touches is
    listed.
-2. **Design gate.** Apply the design feasibility gate to the rules the guideline's introduction names,
-   and write the workload section in `DATABASE.md` before the tables. Done when the verdict is READY;
-   on BLOCKED, stop and report each blocker as a decision.
+2. **Design gate.** For a new worker, or a change to what 7.1, 9.2 or 9.3 settle, apply the design
+   feasibility gate to the rules the guideline's introduction names and record its outcome in the
+   decision record; write or update the workload section in `DATABASE.md` before the tables. Done when
+   the verdict is READY; on BLOCKED, stop and report each blocker as a decision.
 3. **Contract first.** Write the table of how a claimed job ends (3.1) and, when the worker runs an
    external process, its exit contract (6.1) in the module docs, each row with a test. When the exit
    contract of an existing process changes, stop and report that it needs its own earlier package
@@ -41,7 +42,8 @@ hand over a branch or a PR.
    - `python3 tooling/ci-local.py run` and `python3 tooling/table-edge-check.py` (rule 12.3);
    - the end-to-end check (11.2).
 
-   Name each workflow `ci-local` has no step for, with its CI run on the head once pushed. Done when
+   Name each workflow the diff triggers that `ci-local` has no step for, with its CI run on the head
+   once pushed. Done when
    each check passes, or fails on the base too, or is reported as not run with where it will run; a
    check that did not run is never reported as passed.
 6. **Document.** Apply 14.1 and write the deployment list (13.1). Done when 14.1 passes and every item
