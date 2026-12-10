@@ -34,6 +34,8 @@ export const VISUAL_RETRY_DELAYS_MS = [10_000, 30_000];
 const PICTURE_MAX_BYTES = 2 * 1024 * 1024;
 const PICTURE_MAX_SIDE = 2048;
 export const PICTURES_PER_ITEM = 8;
+// one item's pictures, retries included: eight pictures retried to the end would take most of the verdict's margin
+const PICTURES_TIME_MS = 2 * 60_000;
 // the file an item's finding points at starts with its body shape's folder: `male/shirt.glb` or `"male/shirt.glb" › Albedo`
 const BODY_SHAPE = /^"?(male|female)\//i;
 
@@ -103,6 +105,8 @@ export interface ReviewJobComponents {
   leaseEveryMs?: number;
   /** How long after its claim a collection may be worked on (default: the lease limit less a margin for the verdict). */
   claimTimeMs?: number;
+  /** How long one item's pictures may take to store, within the claim's time (default PICTURES_TIME_MS). */
+  picturesTimeMs?: number;
 }
 
 export interface RunOptions {
@@ -229,6 +233,7 @@ export function createReviewJob(components: ReviewJobComponents) {
   const sleep = components.sleep ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }).catch(() => {}));
   const leaseEveryMs = components.leaseEveryMs ?? LEASE_EVERY_MS;
   const claimTimeMs = components.claimTimeMs ?? LEASE_LIMIT_MS - VERDICT_MARGIN_MS;
+  const picturesTimeMs = components.picturesTimeMs ?? PICTURES_TIME_MS;
   const log = logs.getLogger("review-job");
   let stopping = false;
   // stop() aborts it: a wait before a retry ends at once
@@ -281,14 +286,22 @@ export function createReviewJob(components: ReviewJobComponents) {
 
   /**
    * Stores the item's pictures under the claim and names the ones the Builder took. A picture refused is left out,
-   * not a reason to fail the item; a claim the Builder no longer holds stops the work.
+   * not a reason to fail the item; a claim the Builder no longer holds stops the work. Once the job is stopping or the
+   * item's time for pictures (`picturesTimeMs`, never past the claim's time) is spent, the pictures left are skipped.
    */
   async function storePictures(request: ValidationRequest, item: ReviewItem, captures: CaptureRecord[], lost: AbortController): Promise<ItemPicture[]> {
     const stored: ItemPicture[] = [];
-    for (const { view, capture } of picturesOf(captures)) {
+    const end = Math.min(Date.now() + picturesTimeMs, deadline);
+    const cut = AbortSignal.any([stopped.signal, lost.signal, AbortSignal.timeout(Math.max(0, end - Date.now()))]);
+    const pictures = picturesOf(captures);
+    for (const [n, { view, capture }] of pictures.entries()) {
       if (lost.signal.aborted) break;
+      if (cut.aborted || Date.now() >= end) {
+        log.warn("pictures skipped", { item: item.itemId, skipped: pictures.length - n, reason: stopping ? "the job is stopping" : "the time for pictures is spent" });
+        break;
+      }
       try {
-        const hash = await builder.uploadPicture(request.validationId, request.claimId, item.itemId, capture.bytes);
+        const hash = await builder.uploadPicture(request.validationId, request.claimId, item.itemId, capture.bytes, cut);
         if (hash === "lost") {
           log.warn("claim lost: the work stops", { validation: request.validationId, claim: request.claimId });
           lost.abort();
@@ -296,7 +309,7 @@ export function createReviewJob(components: ReviewJobComponents) {
         }
         if (!stored.some((picture) => picture.hash === hash)) stored.push({ hash, view });
       } catch (error) {
-        log.warn("could not store a picture", { item: item.itemId, view, reason: reasonOf(error) });
+        if (!cut.aborted) log.warn("could not store a picture", { item: item.itemId, view, reason: reasonOf(error) });
       }
     }
     return stored;

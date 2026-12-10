@@ -6,6 +6,7 @@
  * claim cannot point the job at another host.
  */
 import { createHmac } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type { IConfigComponent, ILoggerComponent } from "@well-known-components/interfaces";
 import type { ReviewItem } from "../logic/review-request.js";
 
@@ -25,9 +26,9 @@ export interface IBuilderComponent {
   extend(validationId: string, claimId: string): Promise<"extended" | "lost">;
   /**
    * Stores a PNG of the claim's item: its hash, or "lost" when the claim is no longer current (409). A timeout, 408, 429
-   * or 5xx is retried as a verdict is; rejects on any other answer.
+   * or 5xx is retried as a verdict is; rejects on any other answer, and at once when `signal` aborts.
    */
-  uploadPicture(validationId: string, claimId: string, itemId: string, png: Uint8Array): Promise<string | "lost">;
+  uploadPicture(validationId: string, claimId: string, itemId: string, png: Uint8Array, signal?: AbortSignal): Promise<string | "lost">;
   /** The item's files by path; rejects past the per-item cap or when storage does not answer. */
   fetchFiles(item: ReviewItem): Promise<Map<string, Uint8Array>>;
   /** Rejects unless the verdict route answered 2xx within its retries. */
@@ -39,8 +40,8 @@ export interface BuilderComponents {
   logs: ILoggerComponent;
   /** Injectable so tests stand in for the Builder; defaults to the global fetch. */
   fetch?: typeof globalThis.fetch;
-  /** Injectable so tests do not wait out the backoff. */
-  sleep?: (ms: number) => Promise<void>;
+  /** Injectable so tests do not wait out the backoff; ends early once `signal` aborts. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 /**
@@ -61,7 +62,7 @@ const discard = (res: Response): Promise<void> => res.body?.cancel().catch(() =>
 export async function createBuilderComponent(components: BuilderComponents): Promise<IBuilderComponent> {
   const { config, logs } = components;
   const fetchImpl = components.fetch ?? globalThis.fetch;
-  const sleep = components.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = components.sleep ?? ((ms: number, signal?: AbortSignal) => delay(ms, undefined, { signal }).catch(() => {}));
   const log = logs.getLogger("builder");
   // the node's builder API, e.g. https://node.example/builder-api
   const api = (await config.requireString("BUILDER_API_URL")).replace(/\/+$/, "");
@@ -69,32 +70,37 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
   const maxItemBytes = (await config.getNumber("MAX_UPLOAD_BYTES")) ?? DEFAULT_MAX_ITEM_BYTES;
 
   /** One signed POST; every call is signed anew, since the Builder refuses a signature it has seen. */
-  function signedPost(url: string, body: unknown): Promise<Response> {
+  function signedPost(url: string, body: unknown, signal?: AbortSignal): Promise<Response> {
     const text = JSON.stringify(body);
     const timestamp = String(Date.now());
     return fetchImpl(url, {
       method: "POST",
       headers: { "content-type": "application/json", [TIMESTAMP_HEADER]: timestamp, [SIGNATURE_HEADER]: signature(secret, timestamp, "POST", new URL(url).pathname, text) },
       body: text,
-      signal: AbortSignal.timeout(TIMEOUT_MS)
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS)
     });
   }
 
-  /** A signed POST asked again after a timeout, 408, 429 or 5xx; resolves with the first other answer. */
-  async function postRetrying(url: string, body: unknown, what: string, named: Record<string, string>): Promise<Response> {
+  /**
+   * A signed POST asked again after a timeout, 408, 429 or 5xx; resolves with the first other answer. Once `signal`
+   * aborts, rejects with its reason: the call in flight is cut and no other attempt starts.
+   */
+  async function postRetrying(url: string, body: unknown, what: string, named: Record<string, string>, signal?: AbortSignal): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
       let reason = "";
       try {
-        const res = await signedPost(url, body);
+        const res = await signedPost(url, body, signal);
         if (!retryable(res.status)) return res;
         reason = `HTTP ${res.status}`;
         await discard(res);
       } catch (error) {
+        signal?.throwIfAborted();
         reason = reasonOf(error);
       }
       if (attempt >= RETRY_DELAYS_MS.length) throw new Error(`The Builder did not take ${what}: ${reason}.`);
       log.warn(`${what} not taken: retrying`, { ...named, attempt: attempt + 1, reason });
-      await sleep(RETRY_DELAYS_MS[attempt]);
+      await sleep(RETRY_DELAYS_MS[attempt], signal);
     }
   }
 
@@ -121,10 +127,10 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
       return "extended";
     },
 
-    async uploadPicture(validationId, claimId, itemId, png) {
+    async uploadPicture(validationId, claimId, itemId, png, signal) {
       const picture = Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64");
       const url = `${api}/v1/validator/claims/${encodeURIComponent(validationId)}/pictures`;
-      const res = await postRetrying(url, { claimId, itemId, picture }, "a picture", { validation: validationId, item: itemId });
+      const res = await postRetrying(url, { claimId, itemId, picture }, "a picture", { validation: validationId, item: itemId }, signal);
       if (!res.ok) {
         await discard(res);
         if (res.status === 409) return "lost";

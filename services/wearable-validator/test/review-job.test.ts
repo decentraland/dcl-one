@@ -510,6 +510,70 @@ describe("the review job", () => {
     assert.equal(tries.length, builder.pictures.length + 2, "the 503 and the 429 are asked again");
   });
 
+  it("stops asking again for a picture once the job is stopping, and still posts the verdict", async () => {
+    const builder = fakeBuilder([clean], [], [], [], [503]);
+    const logs = silentLogs();
+    const config = createConfigComponent({ BUILDER_API_URL: API, WEARABLE_VALIDATOR_CALLBACK_SECRET: SECRET });
+    let aborted: boolean | undefined;
+    const client = await createBuilderComponent({
+      config,
+      logs,
+      fetch: builder.fetch,
+      sleep: async (_ms, signal) => {
+        running.reviewJob.stop();
+        aborted = signal?.aborted;
+      }
+    });
+    const running: Awaited<ReturnType<typeof job>> = await job(builder, SECRET, undefined, undefined, { builder: client });
+    await running.reviewJob.process(request([item(clean, ITEMS[0])]));
+    assert.equal(aborted, true, "stop() ends the wait before the retry");
+    assert.equal(builder.signed.filter((call) => call.url.endsWith("/pictures")).length, 1, "no picture is tried again or started after it");
+    assert.deepEqual([builder.posts.length, builder.body().items[0].pictures, builder.body().items[0].passed], [1, undefined, true]);
+  });
+
+  it("stops asking again for a picture once the claim is lost", async () => {
+    const leases: number[] = [];
+    const builder = fakeBuilder([clean], [], [], leases, [503]);
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      if (String(input).endsWith("/pictures")) leases.push(409);
+      return builder.fetch(input, init);
+    };
+    const config = createConfigComponent({ BUILDER_API_URL: API, WEARABLE_VALIDATOR_CALLBACK_SECRET: SECRET });
+    let aborted: boolean | undefined;
+    const sleep = (_ms: number, signal?: AbortSignal) =>
+      new Promise<void>((resolve) => {
+        const done = () => ((aborted = signal?.aborted), resolve());
+        const timer = setTimeout(done, 1_000);
+        signal?.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
+      });
+    const client = await createBuilderComponent({ config, logs: silentLogs(), fetch, sleep });
+    const { reviewJob } = await job({ ...builder, fetch }, SECRET, undefined, undefined, { builder: client, leaseEveryMs: 5 });
+    await reviewJob.process(request([item(clean, ITEMS[0])]));
+    assert.equal(aborted, true, "the lost claim ends the wait");
+    assert.deepEqual([builder.signed.filter((call) => call.url.endsWith("/pictures")).length, builder.pictures.length, builder.posts.length], [1, 0, 0]);
+  });
+
+  it("skips the pictures left once the item's time for pictures is spent, and names fewer", async () => {
+    const builder = fakeBuilder([clean]);
+    let tries = 0;
+    // the first picture is taken; the Builder never answers the next one
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      if (String(input).endsWith("/pictures") && tries++ > 0) {
+        return new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true }));
+      }
+      return builder.fetch(input, init);
+    };
+    const { reviewJob } = await job({ ...builder, fetch }, SECRET, undefined, undefined, { picturesTimeMs: 50 });
+    const started = Date.now();
+    await reviewJob.process(request([item(clean, ITEMS[0])]));
+    assert.ok(Date.now() - started < 5_000, "the hanging picture is cut at the budget, not at the call's timeout");
+    assert.ok(tries >= 2, "a second picture was tried");
+    assert.equal(builder.posts.length, 1);
+    const named = builder.body().items[0].pictures ?? [];
+    assert.deepEqual(named.map((picture) => picture.hash), [builder.pictures[0].hash], "only the picture taken in time is named");
+    assert.equal(builder.body().items[0].passed, true);
+  });
+
   it("draws nothing and asks the model nothing once the claim is lost while the item's files arrive", async () => {
     const builder = fakeBuilder([clean], [], [], [409]);
     const fetch: typeof globalThis.fetch = async (input, init) => {

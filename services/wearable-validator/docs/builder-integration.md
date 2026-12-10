@@ -71,6 +71,9 @@ files are public. The job caps an item's files at `MAX_UPLOAD_BYTES` (32 MB).
 `{"hash"}`, or 409 when the claim is no longer current. The node keeps them only for the claim's current items, as PNG,
 within its bounds (2 MiB and 2,048 px a picture, 8 an item, 400 and 128 MiB a claim), readable by the collection's
 creator and the committee. A picture refused for another reason is left out of the verdict; the item is still judged.
+A timeout, 408, 429 or 5xx is asked again after 1, 2, 4 and 8 s, but an item's pictures get two minutes in all, never
+past the claim's time less the verdict's margin: once that is spent, the job is stopping or the claim is lost, the
+pictures left are skipped and the verdict names fewer.
 
 ## The verdict
 
