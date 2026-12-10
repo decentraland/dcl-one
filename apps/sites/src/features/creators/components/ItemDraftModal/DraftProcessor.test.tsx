@@ -9,6 +9,7 @@ import type { PreviewDraft } from '@/data/lib/creators/draftPreview'
 type PreviewProps = {
   id: string
   renderer: string
+  dev?: boolean
   onLoad?: () => void
   onUpdate?: () => void
   onError?: (error: Error) => void
@@ -58,6 +59,7 @@ vi.mock('../../hooks/usePreviewRenderer', () => ({
 const { captureError } = vi.hoisted(() => ({ captureError: vi.fn() }))
 vi.mock('@/data/lib/creators/monitoring', () => ({ captureError }))
 
+const { config, Env } = await import('@/data/lib/creators/config')
 const { DraftProcessor, BOOT_BUDGET_MS, READ_BUDGET_MS, RUN_BUDGET_MS } = await import('./DraftProcessor')
 
 const REAL_METRICS = { triangles: 708, materials: 3, meshes: 5, textures: 4, bodies: 5, entities: 1 }
@@ -129,6 +131,18 @@ afterEach(() => {
 })
 
 describe('DraftProcessor', () => {
+  it("asks the preview for the development environment's services in development, as the editor's preview does", () => {
+    const isEnv = vi.spyOn(config, 'is')
+    isEnv.mockImplementation(env => env === Env.DEVELOPMENT)
+    const { unmount } = render(<DraftProcessor draft={wearableDraft()} flow="add_items" onResult={vi.fn()} onError={vi.fn()} />)
+    expect(previewProps[previewProps.length - 1].dev).toBe(true)
+    unmount()
+    isEnv.mockImplementation(() => false)
+    render(<DraftProcessor draft={wearableDraft('draft-2')} flow="add_items" onResult={vi.fn()} onError={vi.fn()} />)
+    expect(previewProps[previewProps.length - 1].dev).toBe(false)
+    isEnv.mockRestore()
+  })
+
   it('fills the draft with the metrics the preview reports once it has loaded the model', async () => {
     getMetrics.mockResolvedValue(REAL_METRICS)
     const onResult = vi.fn()

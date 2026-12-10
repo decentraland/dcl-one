@@ -11,6 +11,7 @@ import {
 } from '../WearablePreview'
 import { ZoomControls } from '../ZoomControls'
 import { reportBevyFailed, usePreviewRenderer } from '../../hooks/usePreviewRenderer'
+import { Env, config } from '@/data/lib/creators/config'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { BuilderServerError, COLLECTION_LOCKED_STATUS } from '@/data/lib/creators/builder'
 import { MAX_THUMBNAIL_FILE_SIZE, THUMBNAIL_PATH, toMB } from '@/data/lib/creators/itemFiles'
@@ -175,6 +176,7 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
               id={PREVIEW_ID}
               renderer={drawer}
               blob={blob}
+              dev={config.is(Env.DEVELOPMENT)}
               disableBackground
               disableAutoRotate
               projection={PreviewProjection.PERSPECTIVE}

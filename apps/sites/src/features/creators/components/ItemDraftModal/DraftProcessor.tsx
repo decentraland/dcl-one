@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { PreviewProjection } from '@dcl/schemas'
 import { WearablePreview, createWearablePreviewController } from '../WearablePreview'
 import { reportBevyFailed, usePreviewRenderer } from '../../hooks/usePreviewRenderer'
+import { Env, config } from '@/data/lib/creators/config'
 import { track } from '@/data/lib/creators/analytics'
 import { captureError } from '@/data/lib/creators/monitoring'
 import { ItemType, hasEmptyModelMetrics, type ItemMetrics } from '@/data/lib/creators/items'
@@ -289,6 +290,7 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
           id={PREVIEW_ID}
           renderer={renderer}
           blob={blob}
+          dev={config.is(Env.DEVELOPMENT)}
           disableBackground
           disableAutoRotate
           projection={PreviewProjection.ORTHOGRAPHIC}

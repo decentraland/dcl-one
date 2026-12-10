@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { TranslationProvider } from '@/data/lib/creators/intl'
 import { ItemFileError, THUMBNAIL_PATH } from '@/data/lib/creators/itemFiles'
 import { ItemType } from '@/data/lib/creators/items'
+import { Env, config } from '@/data/lib/creators/config'
 import { ThumbnailModal } from './ThumbnailModal'
 
 let renderer: 'bevy' | 'unity' | 'none' | undefined
@@ -19,6 +20,7 @@ vi.mock('../../hooks/usePreviewRenderer', () => ({
 type PreviewProps = {
   id: string
   renderer?: string
+  dev?: boolean
   onLoad?: () => void
   onError?: (error: Error) => void
   onRendererFailed?: () => void
@@ -60,6 +62,14 @@ beforeEach(() => {
 })
 
 describe('ThumbnailModal', () => {
+  it("asks the preview for the development environment's services in development, as the editor's preview does", () => {
+    renderer = 'bevy'
+    const isEnv = vi.spyOn(config, 'is').mockImplementation(env => env === Env.DEVELOPMENT)
+    renderModal({ 'hat.glb': new Blob(['glb']) })
+    expect(previewProps?.dev).toBe(true)
+    isEnv.mockRestore()
+  })
+
   it('lets a picture be uploaded while the item files and preview are still loading', async () => {
     const { onSave } = renderModal()
     expect(screen.getByTestId('thumbnail-loading')).toBeInTheDocument()
