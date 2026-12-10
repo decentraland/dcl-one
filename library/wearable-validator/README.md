@@ -37,7 +37,7 @@ const result = await validate({ files: item.files, metadata: item.metadata, cont
 
 The visual checks need three things next to the package:
 
-1. **The peer**, pinned exactly: `npm i @earendil-works/pi-ai@0.84.1`
+1. **The peer**, pinned exactly in the consumer's dependencies: `@earendil-works/pi-ai` `0.84.1`
 2. **The native render server** (a Linux x86_64 Unity player that draws on the CPU through Mesa and Xvfb), a release asset checked by sha256:
    ```sh
    curl -fsSL https://github.com/dcl-regenesislabs/wearable-validator/releases/download/render-server-1/render-server.tar.gz -o render-server.tar.gz
@@ -93,8 +93,10 @@ Lookups:
 
 ## CLI
 
+From this folder, after `pnpm install`:
+
 ```sh
-npx @dcl-regenesislabs/wearable-validator validate item.zip [--checks triangle-count] [--groups model] [--json]
+pnpm exec tsx src/cli.ts validate item.zip [--checks triangle-count] [--groups model] [--json]
 ```
 
 ## Hostile input

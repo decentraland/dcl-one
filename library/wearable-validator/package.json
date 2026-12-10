@@ -1,27 +1,17 @@
 {
   "name": "@dcl-regenesislabs/wearable-validator",
   "version": "0.4.0",
+  "private": true,
   "license": "Apache-2.0",
   "description": "The Decentraland wearable & emote rule book as code — every check runnable separately, in node and the browser.",
   "type": "module",
   "engines": {
     "node": ">=22.19"
   },
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./ai": {
-      "types": "./dist/adapters/ai.d.ts",
-      "import": "./dist/adapters/ai.js"
-    },
-    "./native": {
-      "types": "./dist/adapters/native.d.ts",
-      "import": "./dist/adapters/native.js"
-    }
+    ".": "./src/index.ts",
+    "./ai": "./src/adapters/ai.ts",
+    "./native": "./src/adapters/native.ts"
   },
   "bin": {
     "wearable-validator": "dist/cli.js"
@@ -63,5 +53,6 @@
   },
   "imports": {
     "#test/*": "./test/*"
-  }
+  },
+  "packageManager": "pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0"
 }
