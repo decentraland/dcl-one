@@ -1,6 +1,6 @@
 # The engine's headless avatar renderers, for x86_64 and ARM64 Linux: `avatar_render`, the binary
 # `catalyst profile-images` runs (PROFILE_IMAGES_AVATAR_RENDER_BIN), and `item_render`, which draws a
-# wearable or an emote from local files for the wearable validator (infra/containers/item-render.nix).
+# wearable or an emote from local files for the wearable validator (infra/containers/wearable-validator.nix).
 # It is the Nix form of apps/bevy-explorer/build-avatar-render.py: the bins' own feature set (media
 # decoding, the scene inspector and the social service client; no HUD, no CEF, no LiveKit) in the
 # release profile, so the second bin compiles only itself, and the scene sidecar `dcl_deno_ipc`, which
