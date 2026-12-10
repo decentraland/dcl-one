@@ -99,8 +99,8 @@ to the user, who decides; an unresolved gap is not approval.
 - **3.2 Fail one job, not its batch.** Each claimed job ends closed, failed or returned by its own
   statement. Retry each entry of a failed shared run alone, uncounted, and count failures only on a job
   run alone, so a bad input blames no neighbour and one that keeps crashing still ends `failed`.
-  **Pass:** a test with one bad entry in a batch; a panicking run releases its job (drop guard or
-  panic catch).
+  **Pass:** a test with one bad entry in a batch; a job whose run panics every time ends `failed`,
+  the panic leaving its claim counted and clearing only the worker's own note of what it holds.
 - **3.3 Bound every counter.** Cap every backoff exponent and interval (an uncapped one overflows and
   fails the failure write), reset failure counters on success and clamp attempts on reopen.
   **Pass:** tests of the cap at the largest count, of the reset and of a reopen after failure.

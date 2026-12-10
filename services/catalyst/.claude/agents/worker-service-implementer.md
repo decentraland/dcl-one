@@ -32,7 +32,7 @@ hand over a branch or a PR.
 5. **Prove.** Commit locally (pushing stays the caller's call), then run from the worktree and paste
    the tail of each output:
    - the clippy and rustfmt commands in [the catalyst rules](../../AGENTS.md#rules), and the
-     cargo-deny commands there when the diff adds or changes a dependency;
+     commands at the top of `deny.toml` when the diff adds or changes a dependency;
    - `cargo test` for each changed crate with `CATALYST_TEST_DATABASE_URL` set, the output showing the
      database tests ran;
    - `python3 tooling/ci-local.py run` and `python3 tooling/table-edge-check.py` (rule 12.3);
