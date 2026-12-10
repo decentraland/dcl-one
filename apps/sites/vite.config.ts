@@ -1,5 +1,6 @@
 import { reactRouter } from "@react-router/dev/vite";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,12 +14,17 @@ const shopCore = fileURLToPath(new URL("../../library/shop", import.meta.url));
 const webCore = fileURLToPath(new URL("../../library/web-core", import.meta.url));
 // Decentraland's content hashes, which the creators code computes for the files and entities it publishes.
 const hashing = fileURLToPath(new URL("../../library/hashing/src/index.ts", import.meta.url));
-// Part of every cached item validation's key (data/lib/creators/validation/cache.ts).
-const validatorVersion = (
-  JSON.parse(
-    readFileSync(new URL("./node_modules/@dcl-regenesislabs/wearable-validator/package.json", import.meta.url), "utf8"),
-  ) as { version: string }
-).version;
+// Part of every cached item validation's key (data/lib/creators/validation/cache.ts). A digest of the installed
+// rule book's source: the in-tree package's version does not move when its rules do.
+const validatorVersion = (() => {
+  const root = fileURLToPath(new URL("./node_modules/@dcl-regenesislabs/wearable-validator/src", import.meta.url));
+  const digest = createHash("sha256");
+  for (const file of readdirSync(root, { recursive: true, encoding: "utf8" }).sort()) {
+    const path = join(root, file);
+    if (!file.endsWith(".test.ts") && statSync(path).isFile()) digest.update(file).update(readFileSync(path));
+  }
+  return digest.digest("hex").slice(0, 16);
+})();
 // The Explorer HUD UI /play compiles, and the behaviours /play supplies to it (hostContract.ts there).
 const hud = fileURLToPath(new URL("../../library/ui/apps/hud", import.meta.url));
 const explorerCore = fileURLToPath(new URL("../../library/explorer-core", import.meta.url));
