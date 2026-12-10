@@ -5902,6 +5902,10 @@
           "kind": "regular"
         },
         {
+          "name": "menuPageBackdrop.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "photoDetail.test.tsx",
           "kind": "regular"
         },
@@ -16746,7 +16750,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsPage.module.css",
-      "sha256": "b9c7b21f7b7169eaca3c4449d58a0a604d3489f01ca72d180d59a51fcb3b3594"
+      "sha256": "1dd071db184fa651c8ccc2c580038f061bb3305415c1601a55d5ceaf3b35aeb9"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsPage.tsx",
@@ -18495,6 +18499,10 @@
     {
       "path": "library/ui/apps/hud/test/menu.clicks.test.tsx",
       "sha256": "08d593d3686cd7e9da76821284db320f32e5cfa4632be60a132f126e9840a131"
+    },
+    {
+      "path": "library/ui/apps/hud/test/menuPageBackdrop.test.ts",
+      "sha256": "7d79c6d333a4f4dda3d535fbb0f59babc840f021b5e321286dd2c23471a010e4"
     },
     {
       "path": "library/ui/apps/hud/test/photoDetail.test.tsx",
@@ -88959,6 +88967,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/menu.clicks.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/menuPageBackdrop.test.ts",
       "kind": "type"
     },
     {
