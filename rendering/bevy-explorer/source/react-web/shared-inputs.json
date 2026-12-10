@@ -12861,7 +12861,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "6948831a8baa21e9cb5e1c98920e85392e4275733a6a93bb8c5d1d229ee1f06f"
+      "sha256": "e3ebbb3b8c562a037b4f7f4057f53dfb47382581e4814a7724c7925d5890a118"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -13245,7 +13245,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootFullscreen.test.ts",
-      "sha256": "a9b6006764f2c8900931857781a84692e1fb546975295a014a5ee9f987e3df39"
+      "sha256": "e43db5320713a528e28eca3ee6d036f7605f1c15dbe33ef8d468855755296e3d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
