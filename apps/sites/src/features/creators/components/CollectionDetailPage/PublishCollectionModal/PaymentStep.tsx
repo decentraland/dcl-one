@@ -122,6 +122,8 @@ export function PaymentStep({
   }, [methods, paymentMethod, onPaymentMethodChange, creditsFlag.isLoading])
 
   const balances = { credits: credits.data?.credits ?? 0, manaWei: mana.data ?? 0n }
+  // The node's card switch for this creator: no way to buy Credits here until its read says `open`.
+  const creditsBuyable = credits.data?.cardPurchases === 'open'
   const creditsShortfall = Math.max(0, (fee?.total.credits ?? 0) - balances.credits)
   const selectedIsPayable =
     !!fee && !!paymentMethod && methods.includes(paymentMethod) && canPayWith(paymentMethod, fee, balances)
@@ -304,8 +306,14 @@ export function PaymentStep({
                       : undefined
                   }
                   hasEnough={canPayWith(method, fee, balances)}
-                  getMoreUrl={method === 'credits' ? `${config.get('SHOP_URL')}/credits` : config.get('ACCOUNT_URL')}
-                  onGetMore={method === 'credits' ? openBuyCredits : undefined}
+                  getMoreUrl={
+                    method === 'credits'
+                      ? creditsBuyable
+                        ? `${config.get('SHOP_URL')}/credits`
+                        : undefined
+                      : config.get('ACCOUNT_URL')
+                  }
+                  onGetMore={method === 'credits' && creditsBuyable ? openBuyCredits : undefined}
                   selected={paymentMethod === method}
                   showCheckbox={methods.length > 1}
                   compactBuy={methods.length > 1}

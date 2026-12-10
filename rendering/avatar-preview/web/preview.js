@@ -126,6 +126,8 @@ const state = {
   // emote events wait for `load`: a host expects the avatar before its animation
   loadSent: false,
   heldEvents: [],
+  // the view picked on the switcher: { urn, type (the page's `type` then), item }
+  picked: null,
   pending: new Map(), // request id -> { resolve, reject }
   camera: { alpha: 0, beta: DEFAULT_BETA, radius: DEFAULT_RADIUS, target: [0, DEFAULT_TARGET_Y, 0] },
   log: () => {},
@@ -627,8 +629,10 @@ async function apply() {
     state.solo = solo;
     state.locked = locked;
     state.lastBodyShape = outfit.bodyShape;
-    // the view the page asks for (`type`), else the one last picked, else the item, as Unity opens
-    const itemView = !!solo && (locked || (o.type === 'wearable' ? true : o.type === 'avatar' ? false : !savedAvatarShown()));
+    // the view picked on the switcher for this item while the page still asks for the same `type`, else the view the
+    // page asks for (`type`), else the one last picked, else the item, as Unity opens
+    const picked = state.picked && solo && state.picked.urn === solo.urn && state.picked.type === o.type ? state.picked.item : null;
+    const itemView = !!solo && (locked || (picked ?? (o.type === 'wearable' ? true : o.type === 'avatar' ? false : !savedAvatarShown())));
     state.view = itemView ? 'item' : 'avatar';
     ui.configure(o);
     command(cameraFrom(o));
@@ -761,17 +765,23 @@ const ui = (() => {
   });
   const mute = $('mute');
   mute?.addEventListener('click', () => { state.muted = !state.muted; api.sound(); });
+  const switcherGroup = $('switcher');
   const showItem = $('show-item');
   const showAvatar = $('show-avatar');
+  // the view picked here holds for this item until the page asks for another (`type`): a later update that leaves
+  // `type` as it was (a new profile, say) applies again without turning the view back
+  const pick = (item) => {
+    state.picked = { urn: state.solo?.urn ?? null, type: options().type, item };
+    saveAvatarShown(!item);
+    showView(options(), item);
+  };
   showItem?.addEventListener('click', () => {
     if (state.view === 'item') return;
-    saveAvatarShown(false);
-    showView(options(), true);
+    pick(true);
   });
   showAvatar?.addEventListener('click', () => {
     if (state.view === 'avatar' || state.locked) return;
-    saveAvatarShown(true);
-    showView(options(), false);
+    pick(false);
   });
 
   const api = {
@@ -796,12 +806,14 @@ const ui = (() => {
     },
     switcher(o) {
       body.classList.toggle('switcher', !!state.solo && !o.disableSwitcher);
-      showItem?.classList.toggle('selected', state.view === 'item');
-      showAvatar?.classList.toggle('selected', state.view === 'avatar');
+      switcherGroup?.setAttribute('data-view', state.view);
+      showItem?.setAttribute('aria-checked', String(state.view === 'item'));
+      showAvatar?.setAttribute('aria-checked', String(state.view === 'avatar'));
       if (showAvatar) {
         showAvatar.disabled = !!state.locked;
         const shape = /female/i.test(state.lastBodyShape || '') ? 'Female' : 'Male';
-        showAvatar.title = state.locked ? `This wearable does not have a ${shape} representation` : 'Try On';
+        if (state.locked) showAvatar.title = `This wearable does not have a ${shape} representation`;
+        else showAvatar.removeAttribute('title');
       }
     },
     sound() {
