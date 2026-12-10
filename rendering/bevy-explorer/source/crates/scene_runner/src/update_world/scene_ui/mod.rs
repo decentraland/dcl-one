@@ -1071,7 +1071,7 @@ fn update_canvas_atlas(
 /// frame as layout (chained after `update_canvas_atlas`). This keeps the sampled sub-rect
 /// in lockstep with the canvas content the atlas camera renders that frame, avoiding the
 /// 1-2 frame lag (and the per-frame new-material churn) of routing slot changes through
-/// material re-resolution. Mirrors `world_ui::update_worldui_materials`.
+/// material re-resolution.
 fn update_canvas_material_uvs(
     sourced: Query<(&MeshMaterial3d<SceneMaterial>, &MaterialSource)>,
     outputs: Query<&UiTextureOutput>,
