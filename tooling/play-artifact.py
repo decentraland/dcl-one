@@ -23,6 +23,8 @@ LIBRARY_CRATES = ('library/vendor/basisu/', 'library/dcl-satellite-tiles/')
 PROTO = 'library/protocol/proto/'
 # Both the shell and the compiled engine read the commerce receipt contract.
 COMMERCE_WIRE = 'library/explorer-core/features/shop/commerceWire.json'
+# The launch-realm trust cases: the HUD's rule and the engine's `common` tests both check them.
+TRUSTED_REALM_CASES = 'library/explorer-core/lib/trustedRealmCases.json'
 # The avatar preview: its own workspace, compiled from the engine's crates (tools/package.py lays
 # it out under content-hashed names). Its modules depend on the engine's inputs and its crate; the
 # page and its packaging change only the assembled artifact. Its build outputs are never inputs.

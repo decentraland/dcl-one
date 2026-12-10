@@ -57,7 +57,8 @@ TREE = 'rendering/bevy-explorer/bevy'
 TREES = (TREE, 'rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'library/vendor/basisu', 'library/dcl-satellite-tiles',
          'rendering/bevy-explorer/source', 'library/protocol/proto',
          'rendering/bevy-explorer/scene-runtime/scene_rewrite', 'rendering/avatar-preview',
-         'library/explorer-core/features/shop/commerceWire.json')
+         'library/explorer-core/features/shop/commerceWire.json',
+         'library/explorer-core/lib/trustedRealmCases.json')
 # A hashless file in .fingerprint: tooling/bevy-target-cache.py removes only units' hashed entries, so the manifest stays cached.
 MANIFEST = 'bevy-mtimes.json'
 
