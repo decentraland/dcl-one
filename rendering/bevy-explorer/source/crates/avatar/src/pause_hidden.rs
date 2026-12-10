@@ -69,9 +69,10 @@ fn pause_hidden_avatar_animation(
         let avatar = parent.parent();
         // A build loads hidden and is shown by the same commands that mark it processed, so in
         // the frame it is processed its `InheritedVisibility` may not have been propagated yet.
-        // Work it out from its own `Visibility` and the root's (a block, the Max Avatars cap or a
-        // scene hide the root), which are both current, so a visible avatar's new build is never
-        // paused.
+        // Work it out from its own `Visibility` and the root's `InheritedVisibility`, as of the
+        // last propagation (a block, the Max Avatars cap or a scene hide the root, and one decided
+        // this frame is not in it yet: that build stays unpaused until its visibility changes),
+        // so a visible avatar's new build is never paused.
         let visible = match (processed.is_added(), visibility) {
             (true, Some(Visibility::Hidden)) => false,
             (true, Some(Visibility::Visible)) => true,

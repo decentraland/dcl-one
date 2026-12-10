@@ -81,7 +81,7 @@ impl Plugin for AvatarModifierAreaPlugin {
 #[derive(Component)]
 pub struct HiddenNametag;
 
-pub(crate) fn update_avatar_modifier_area(
+pub fn update_avatar_modifier_area(
     mut commands: Commands,
     mut players: Query<
         (

@@ -19,7 +19,9 @@ use common::{
     structs::{AppConfig, BeyondMaxAvatars, PlayerModifiers, PrimaryUser},
 };
 use comms::{global_crdt::ForeignPlayer, BlockedOrBanned, Transport};
-use scene_runner::update_world::avatar_modifier_area::manage_foreign_player_visibility;
+use scene_runner::update_world::avatar_modifier_area::{
+    manage_foreign_player_visibility, update_avatar_modifier_area,
+};
 
 use crate::debug_avatars::DemoAvatar;
 
@@ -27,11 +29,12 @@ pub struct MaxAvatarsPlugin;
 
 impl Plugin for MaxAvatarsPlugin {
     fn build(&self, app: &mut App) {
-        // before the visibility system that reads the marker, so a player is capped the frame the
-        // cap decides
+        // after the modifier areas have said who they hide and before the visibility system that
+        // reads the marker, so a player is capped the frame the cap decides, on the same count
         app.add_systems(
             Update,
             cap_avatars
+                .after(update_avatar_modifier_area)
                 .before(manage_foreign_player_visibility)
                 .in_set(SceneSets::PostLoop),
         );
@@ -65,15 +68,7 @@ fn cap_avatars(
         Has<BlockedOrBanned>,
         Has<BeyondMaxAvatars>,
     )>,
-    mut demos: Query<
-        (
-            Entity,
-            &GlobalTransform,
-            &mut Visibility,
-            Has<BeyondMaxAvatars>,
-        ),
-        With<DemoAvatar>,
-    >,
+    mut demos: Query<(&GlobalTransform, &mut Visibility), With<DemoAvatar>>,
     transports: Query<&Transport>,
 ) {
     let Ok(origin) = primary.single().map(GlobalTransform::translation) else {
@@ -92,10 +87,11 @@ fn cap_avatars(
             })
             .map(|(_, at, ..)| distance(at)),
     );
-    slots.extend(demos.iter().map(|(_, at, ..)| distance(at)));
+    slots.extend(demos.iter().map(|(at, _)| distance(at)));
     let cutoff = cutoff(&mut slots, config.avatar_cap());
 
-    let mut mark = |entity: Entity, capped: bool, marked: bool| {
+    for (entity, at, _, _, _, marked) in &players {
+        let capped = distance(at) >= cutoff;
         // untouched when unchanged, so nothing downstream sees a change it did not get
         if capped != marked {
             let mut entity = commands.entity(entity);
@@ -105,14 +101,11 @@ fn cap_avatars(
                 entity.try_remove::<BeyondMaxAvatars>();
             }
         }
-    };
-    for (entity, at, _, _, _, marked) in &players {
-        mark(entity, distance(at) >= cutoff, marked);
     }
-    // a demo avatar has no player visibility system above it: the cap hides it directly
-    for (entity, at, mut visibility, marked) in &mut demos {
+    // a demo avatar has no player visibility system above it: the cap hides it directly, with no
+    // marker, which only that system reads
+    for (at, mut visibility) in &mut demos {
         let capped = distance(at) >= cutoff;
-        mark(entity, capped, marked);
         visibility.set_if_neq(if capped {
             Visibility::Hidden
         } else {
@@ -177,8 +170,9 @@ mod tests {
             .id()
     }
 
+    /// whether the cap hides a demo avatar
     fn capped(app: &App, entity: Entity) -> bool {
-        app.world().get::<BeyondMaxAvatars>(entity).is_some()
+        app.world().get::<Visibility>(entity) == Some(&Visibility::Hidden)
     }
 
     #[test]
@@ -244,6 +238,7 @@ mod tests {
             app: App,
             sender: tokio::sync::mpsc::Sender<NetworkUpdate>,
             pulse: Entity,
+            livekit: Entity,
         }
 
         impl Crowd {
@@ -273,24 +268,32 @@ mod tests {
                     .get::<GlobalCrdtState>(context)
                     .unwrap()
                     .get_sender();
-                let (transport_sender, _) = tokio::sync::mpsc::channel(1);
-                let pulse = app
-                    .world_mut()
-                    .spawn(Transport {
-                        transport_type: TransportType::Pulse,
-                        sender: transport_sender,
-                        control: None,
-                        context,
-                    })
-                    .id();
-                Self { app, sender, pulse }
+                let mut transport = |transport_type| {
+                    let (sender, _) = tokio::sync::mpsc::channel(1);
+                    app.world_mut()
+                        .spawn(Transport {
+                            transport_type,
+                            sender,
+                            control: None,
+                            context,
+                        })
+                        .id()
+                };
+                let pulse = transport(TransportType::Pulse);
+                let livekit = transport(TransportType::Livekit);
+                Self {
+                    app,
+                    sender,
+                    pulse,
+                    livekit,
+                }
             }
 
-            fn send(&self, address: u8, message: PlayerMessage) {
+            fn send(&self, transport_id: Entity, address: u8, message: PlayerMessage) {
                 self.sender
                     .try_send(
                         PlayerUpdate {
-                            transport_id: self.pulse,
+                            transport_id,
                             address: Address::repeat_byte(address),
                             message,
                         }
@@ -301,7 +304,7 @@ mod tests {
 
             /// A remote player `at` metres from the local one, on the Pulse transport.
             fn join(&mut self, address: u8, at: f32) -> Entity {
-                self.send(address, PlayerMessage::Joined);
+                self.send(self.pulse, address, PlayerMessage::Joined);
                 self.app.update();
                 let player = self
                     .app
@@ -356,7 +359,7 @@ mod tests {
             let capped: Vec<_> = players.iter().map(|p| crowd.capped(*p)).collect();
             assert_eq!(capped, [false, false, false, true]);
 
-            // and so is one a scene's area hides, or that has left Pulse
+            // and so is one a scene's area hides
             crowd
                 .app
                 .world_mut()
@@ -365,16 +368,28 @@ mod tests {
                 .hide = true;
             let capped: Vec<_> = players.iter().map(|p| crowd.capped(*p)).collect();
             assert_eq!(capped, [false, false, false, false]);
+        }
 
+        #[test]
+        fn a_player_that_has_left_pulse_takes_no_slot() {
+            // the player and one other: the nearest of three takes the slot
+            let mut crowd = Crowd::new(2);
+            let players: Vec<_> = (1..=3).map(|i| crowd.join(i, i as f32)).collect();
+            let capped: Vec<_> = players.iter().map(|p| crowd.capped(*p)).collect();
+            assert_eq!(capped, [false, true, true]);
+
+            // the nearest also sits on another transport, so it stays a player but has no Pulse
+            // presence: it is hidden, and its slot goes to the next
+            crowd.send(crowd.livekit, 1, PlayerMessage::Joined);
             crowd
                 .sender
                 .try_send(NetworkUpdate::PlayerLeft {
                     transport_id: crowd.pulse,
-                    address: Address::repeat_byte(3),
+                    address: Address::repeat_byte(1),
                 })
                 .unwrap();
             let capped: Vec<_> = players.iter().map(|p| crowd.capped(*p)).collect();
-            assert_eq!(capped, [false, false, false, false]);
+            assert_eq!(capped, [false, false, true]);
         }
     }
 }
