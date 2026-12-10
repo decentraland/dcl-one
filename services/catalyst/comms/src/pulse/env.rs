@@ -74,6 +74,10 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
         "optional HTTPS Gatekeeper avatar admission endpoint; uses COMMS_MODERATOR_TOKEN (loopback HTTP permitted)",
     ),
     (
+        "REALM_NAME",
+        "additional public Genesis realm when avatar admission is enabled; use the same value as Gatekeeper",
+    ),
+    (
         "PULSE_BANS_POLL_INTERVAL_SECONDS",
         "positive ban poll interval (default 30)",
     ),
@@ -375,8 +379,9 @@ pub async fn run_from_env_with_generation_until(
     )? {
         let token = std::env::var("COMMS_MODERATOR_TOKEN")
             .map_err(|_| anyhow::anyhow!("avatar admission requires COMMS_MODERATOR_TOKEN"))?;
+        let genesis = env_value("REALM_NAME", std::env::var("REALM_NAME"))?;
         server = server.with_avatar_authority(Arc::new(super::server::HttpAvatarAuthority::new(
-            &url, &token,
+            &url, &token, genesis,
         )?));
     }
     server.max_admitted_connections = options.max_peers;

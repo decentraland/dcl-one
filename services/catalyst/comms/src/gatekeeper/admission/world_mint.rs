@@ -164,11 +164,6 @@ const SWEEP_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 /// so a backlog drains in one run. It stops when a batch is short or when
 /// the time budget is used.
 pub async fn sweep_secret_attempts(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<()> {
-    sqlx::query("DELETE FROM social.pulse_world_password_admissions WHERE ctid IN (SELECT ctid FROM social.pulse_world_password_admissions WHERE expires_at <= $1 ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED)")
-        .bind(now.and_utc())
-        .bind(SWEEP_BATCH)
-        .execute(pool)
-        .await?;
     let cutoff = window_start_cutoff(now);
     let started = std::time::Instant::now();
     loop {
@@ -179,9 +174,28 @@ pub async fn sweep_secret_attempts(pool: &PgPool, now: NaiveDateTime) -> anyhow:
             .await?
             .rows_affected();
         if removed < SWEEP_BATCH as u64 || started.elapsed() >= SWEEP_BUDGET {
-            return Ok(());
+            break;
         }
     }
+    let cleanup = async {
+        loop {
+            let removed = sqlx::query("DELETE FROM social.pulse_world_password_admissions WHERE (world_name,wallet,session) IN (SELECT world_name,wallet,session FROM social.pulse_world_password_admissions WHERE expires_at <= $1 ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED)")
+                .bind(now.and_utc())
+                .bind(SWEEP_BATCH)
+                .execute(pool)
+                .await?
+                .rows_affected();
+            if removed < SWEEP_BATCH as u64 {
+                return Ok::<_, sqlx::Error>(());
+            }
+        }
+    };
+    match tokio::time::timeout(SWEEP_BUDGET, cleanup).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "expired World password admission cleanup failed"),
+        Err(_) => tracing::warn!("expired World password admission cleanup timed out"),
+    }
+    Ok(())
 }
 
 fn too_many_attempts() -> ApiError {

@@ -93,9 +93,7 @@ pub trait AccessPolicy: Send + Sync {
 pub trait SceneIdentity: Send + Sync {
     /// Classify a Pulse realm by its world key. An ambiguous alias has no authority.
     async fn avatar_world(&self, _realm: &str) -> Result<AvatarWorld, ResolveError> {
-        Err(ResolveError::UnresolvedRoom(
-            "World realm catalogue is unavailable".to_owned(),
-        ))
+        Err(ResolveError::AvatarCatalogueUnavailable)
     }
     /// Classify complete room bytes. Refusal is distinct from unrelated rooms;
     /// catalogue failures remain errors. Implementations must not infer lobbies.
@@ -734,6 +732,7 @@ pub mod test_support {
     fn copy_resolve(error: &ResolveError) -> ResolveError {
         use ResolveError::*;
         match error {
+            AvatarCatalogueUnavailable => AvatarCatalogueUnavailable,
             UnresolvedRoom(room) => UnresolvedRoom(room.clone()),
             SceneNotInWorld { world, scene } => SceneNotInWorld {
                 world: world.clone(),

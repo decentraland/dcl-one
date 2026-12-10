@@ -37,7 +37,8 @@ pub const GENESIS_CITY_REALM: &str = "main";
 /// Names reserved for the node and local previews cannot be advertised as Worlds.
 pub fn is_public_avatar_realm(realm: &str, genesis: Option<&str>) -> bool {
     let realm = realm.trim();
-    genesis.is_some_and(|genesis| realm.eq_ignore_ascii_case(genesis.trim()))
+    realm.eq_ignore_ascii_case(GENESIS_CITY_REALM)
+        || genesis.is_some_and(|genesis| realm.eq_ignore_ascii_case(genesis.trim()))
         || realm
             .get(..4)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("lsd:"))

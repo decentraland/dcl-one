@@ -177,7 +177,34 @@ pub async fn get_about(
         );
         world.realm_name_override = None;
     }
-    Ok(Json(build_about(&state.settings, &world_name, about)?))
+    let has_override = about.world.as_ref().is_some_and(|world| {
+        world
+            .realm_name_override
+            .as_ref()
+            .is_some_and(|name| !name.trim().is_empty())
+    });
+    let mut response = build_about(&state.settings, &world_name, about)?;
+    if !has_override
+        && queries::override_names_another_world(
+            &state.pool,
+            &world_name,
+            &response.configurations.realm_name,
+            &state.settings.realm_name,
+        )
+        .await
+        .map_err(read)?
+    {
+        if crate::comms::world_identity::is_public_avatar_realm(
+            &world_name,
+            Some(&state.settings.realm_name),
+        ) {
+            return Err(ApiError::not_found(
+                "World name is reserved by the realm service.",
+            ));
+        }
+        response.configurations.realm_name = world_name;
+    }
+    Ok(Json(response))
 }
 
 pub fn build_about(

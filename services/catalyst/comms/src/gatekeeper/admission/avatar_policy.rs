@@ -33,7 +33,6 @@ pub(crate) struct IncomingRequest {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Lease {
     pub valid_for_ms: u64,
-    pub public: bool,
 }
 
 pub(crate) async fn authorize(
@@ -61,10 +60,7 @@ pub(crate) async fn authorize(
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     match verdict {
         Ok(lease) => Ok(Json(lease)),
-        Err(StatusCode::FORBIDDEN) => Ok(Json(Lease {
-            valid_for_ms: 0,
-            public: false,
-        })),
+        Err(StatusCode::FORBIDDEN) => Ok(Json(Lease { valid_for_ms: 0 })),
         Err(status) => Err(status),
     }
 }
@@ -82,24 +78,30 @@ async fn admission(
         .await
         .map_err(unavailable)?
     {
-        AvatarWorld::OtherRealm => {
-            return Ok(Lease {
-                valid_for_ms: 0,
-                public: true,
-            });
-        }
-        AvatarWorld::Ambiguous => return Err(StatusCode::FORBIDDEN),
+        AvatarWorld::Ambiguous | AvatarWorld::OtherRealm => return Err(StatusCode::FORBIDDEN),
         AvatarWorld::World(world) => world,
     };
     let now = chrono::Utc::now().naive_utc();
-    if !matches!(
-        state
-            .policy
-            .world_admission(&world, now)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
-        WorldAdmission::Open(_)
-    ) || state.deny_list.is_denied(wallet.as_str()).await
+    let ban = crate::gatekeeper::moderation::admission_ban(
+        state.policy.as_ref(),
+        state.bans.as_ref(),
+        wallet,
+        None,
+        None,
+        now,
+    )
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if ban.is_some()
+        || state.deny_list.is_denied(wallet.as_str()).await
+        || !matches!(
+            state
+                .policy
+                .world_admission(&world, now)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+            WorldAdmission::Open(_)
+        )
     {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -116,10 +118,7 @@ async fn admission(
             .ok_or(StatusCode::FORBIDDEN),
         Access::NotAllowed | Access::Banned(_) => Err(StatusCode::FORBIDDEN),
     }?;
-    Ok(Lease {
-        valid_for_ms,
-        public: false,
-    })
+    Ok(Lease { valid_for_ms })
 }
 
 pub(super) async fn record_password_admission(

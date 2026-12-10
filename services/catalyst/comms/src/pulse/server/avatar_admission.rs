@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use futures::stream::{FuturesUnordered, StreamExt};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
 use crate::gatekeeper::admission::avatar_policy::{Lease, Request};
@@ -14,6 +14,7 @@ use crate::protocol::pulse::decentraland::pulse::{PlayerInitialState, TeleportRe
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+const DENIAL_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const LEASE_DURATION: Duration = Duration::from_secs(10);
 const MAX_IN_FLIGHT: usize = 32;
 
@@ -21,13 +22,16 @@ const MAX_IN_FLIGHT: usize = 32;
 /// An unavailable backend leaves the last decision valid only until its original expiry.
 #[async_trait::async_trait]
 pub trait AvatarAuthority: Send + Sync {
+    fn is_public_realm(&self, _realm: &str) -> bool {
+        false
+    }
+
     async fn admit(&self, realm: &str, wallet: &str, session: &str) -> Verdict;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Verdict {
     Allowed(Duration),
-    Public,
     Denied,
     Unavailable,
 }
@@ -36,10 +40,11 @@ pub(crate) struct HttpAvatarAuthority {
     client: reqwest::Client,
     url: reqwest::Url,
     authorization: reqwest::header::HeaderValue,
+    genesis: Option<String>,
 }
 
 impl HttpAvatarAuthority {
-    pub(crate) fn new(raw_url: &str, token: &str) -> anyhow::Result<Self> {
+    pub(crate) fn new(raw_url: &str, token: &str, genesis: Option<String>) -> anyhow::Result<Self> {
         let url = reqwest::Url::parse(raw_url)
             .map_err(|_| anyhow::anyhow!("invalid avatar admission URL"))?;
         let loopback = url
@@ -76,12 +81,17 @@ impl HttpAvatarAuthority {
             client,
             url,
             authorization,
+            genesis,
         })
     }
 }
 
 #[async_trait::async_trait]
 impl AvatarAuthority for HttpAvatarAuthority {
+    fn is_public_realm(&self, realm: &str) -> bool {
+        crate::world_identity::is_public_avatar_realm(realm, self.genesis.as_deref())
+    }
+
     async fn admit(&self, realm: &str, wallet: &str, session: &str) -> Verdict {
         let Ok(mut response) = self
             .client
@@ -111,7 +121,6 @@ impl AvatarAuthority for HttpAvatarAuthority {
             }
         }
         match serde_json::from_slice::<Lease>(&body) {
-            Ok(lease) if lease.public => Verdict::Public,
             Ok(lease) if lease.valid_for_ms > 0 => {
                 Verdict::Allowed(Duration::from_millis(lease.valid_for_ms))
             }
@@ -141,7 +150,7 @@ struct Entry {
     wallet: String,
     session: String,
     placement: Placement,
-    request: Option<u64>,
+    request: Option<(u64, AbortHandle)>,
     retry_at: Instant,
     valid_until: Option<Instant>,
     public: bool,
@@ -194,6 +203,19 @@ impl AvatarAdmissions {
             entry.placement = placement;
             return entry.public || entry.valid_until.is_some_and(|until| now < until);
         }
+        let public = self.authority.is_public_realm(placement.realm());
+        let mut retry_at = now;
+        if let Some(mut previous) = self.entries.remove(&peer) {
+            if let Some((_, abort)) = previous.request.take() {
+                abort.abort();
+            }
+            if previous.registration == registration && !previous.public {
+                retry_at = previous.retry_at;
+            }
+        }
+        if public {
+            crate::pulse::metrics::avatar_admission("public");
+        }
         self.entries.insert(
             peer,
             Entry {
@@ -202,13 +224,13 @@ impl AvatarAdmissions {
                 session: session.to_owned(),
                 placement,
                 request: None,
-                retry_at: now,
+                retry_at,
                 valid_until: None,
-                public: false,
+                public,
             },
         );
         self.schedule(now);
-        false
+        public
     }
 
     pub(super) fn valid(&self, peer: u32, registration: u64, now: Instant) -> bool {
@@ -219,7 +241,11 @@ impl AvatarAdmissions {
     }
 
     pub(super) fn remove(&mut self, peer: u32) {
-        self.entries.remove(&peer);
+        if let Some(entry) = self.entries.remove(&peer)
+            && let Some((_, abort)) = entry.request
+        {
+            abort.abort();
+        }
     }
 
     pub(super) fn has_jobs(&self) -> bool {
@@ -233,7 +259,11 @@ impl AvatarAdmissions {
 
     fn settle(&mut self, reply: Reply, now: Instant) -> Option<Update> {
         let entry = self.entries.get_mut(&reply.peer)?;
-        if entry.request != Some(reply.request) {
+        if entry
+            .request
+            .as_ref()
+            .is_none_or(|(id, _)| *id != reply.request)
+        {
             return None;
         }
         entry.request = None;
@@ -241,18 +271,10 @@ impl AvatarAdmissions {
             Verdict::Allowed(duration) if now < reply.issued + duration.min(LEASE_DURATION) => {
                 "allowed"
             }
-            Verdict::Public => "public",
             Verdict::Denied => "denied",
             _ => "unavailable",
         });
         match reply.verdict {
-            Verdict::Public => {
-                entry.public = true;
-                Some(Update::Publish {
-                    peer: reply.peer,
-                    placement: entry.placement.clone(),
-                })
-            }
             Verdict::Allowed(duration) if now < reply.issued + duration.min(LEASE_DURATION) => {
                 let until = reply.issued + duration.min(LEASE_DURATION);
                 let publish = entry.valid_until.is_none();
@@ -262,8 +284,12 @@ impl AvatarAdmissions {
                     placement: entry.placement.clone(),
                 })
             }
-            Verdict::Denied if entry.valid_until.take().is_some() => {
-                Some(Update::Suspend { peer: reply.peer })
+            Verdict::Denied => {
+                entry.retry_at = now + DENIAL_RETRY_INTERVAL;
+                entry
+                    .valid_until
+                    .take()
+                    .map(|_| Update::Suspend { peer: reply.peer })
             }
             _ => None,
         }
@@ -299,13 +325,12 @@ impl AvatarAdmissions {
         for (&peer, entry) in due.into_iter().take(remaining) {
             self.next_request += 1;
             let request = self.next_request;
-            entry.request = Some(request);
             entry.retry_at = now + RETRY_INTERVAL;
             let authority = self.authority.clone();
             let realm = entry.placement.realm().to_owned();
             let wallet = entry.wallet.clone();
             let session = entry.session.clone();
-            self.jobs.push(crate::shared::task::spawn_with(async move {
+            let job = crate::shared::task::spawn_with(async move {
                 let verdict = tokio::time::timeout(
                     CHECK_TIMEOUT,
                     std::panic::AssertUnwindSafe(authority.admit(&realm, &wallet, &session))
@@ -321,7 +346,9 @@ impl AvatarAdmissions {
                     issued: now,
                     verdict,
                 }
-            }));
+            });
+            entry.request = Some((request, job.abort_handle()));
+            self.jobs.push(job);
         }
     }
 }
@@ -339,6 +366,28 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn pulse_avatar_places_public_realms_without_gatekeeper() {
+        let authority = HttpAvatarAuthority::new(
+            "http://127.0.0.1:1/avatar",
+            "test-token",
+            Some("genesis".to_owned()),
+        )
+        .unwrap();
+        let mut admissions = AvatarAdmissions::new(Arc::new(authority));
+        let now = Instant::now();
+        for (peer, realm) in ["main", "genesis", "lsd:preview"].into_iter().enumerate() {
+            let peer = u32::try_from(peer).unwrap();
+            let placement = Placement::Teleport(TeleportRequest {
+                realm: realm.to_owned(),
+                ..Default::default()
+            });
+            assert!(admissions.place(peer, 1, "wallet", "session", placement, now));
+            assert!(admissions.valid(peer, 1, now));
+        }
+        assert!(!admissions.has_jobs());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn pulse_avatar_reply_cannot_admit_a_replacement_destination_or_session() {
         let mut admissions = AvatarAdmissions::new(Arc::new(Offline));
@@ -350,8 +399,9 @@ mod tests {
             })
         };
         admissions.place(0, 1, "wallet", "first-session", placement("first"), now);
-        let first = admissions.entries[&0].request.unwrap();
+        let first = admissions.entries[&0].request.as_ref().unwrap().0;
         admissions.place(0, 1, "wallet", "first-session", placement("second"), now);
+        assert!(admissions.entries[&0].request.is_none());
         assert!(
             admissions
                 .settle(
@@ -359,14 +409,16 @@ mod tests {
                         peer: 0,
                         request: first,
                         issued: now,
-                        verdict: Verdict::Public
+                        verdict: Verdict::Allowed(LEASE_DURATION)
                     },
                     now
                 )
                 .is_none()
         );
         assert!(!admissions.valid(0, 1, now));
-        let second = admissions.entries[&0].request.unwrap();
+        tokio::time::advance(RETRY_INTERVAL).await;
+        admissions.schedule(Instant::now());
+        let second = admissions.entries[&0].request.as_ref().unwrap().0;
         admissions.remove(0);
         admissions.place(0, 2, "wallet", "second-session", placement("second"), now);
         assert!(

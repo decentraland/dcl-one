@@ -107,6 +107,20 @@ fn has_auth_chain_header(obj: &serde_json::Map<String, serde_json::Value>) -> bo
         .any(|k| k.to_lowercase().starts_with(AUTH_CHAIN_HEADER_PREFIX))
 }
 
+/// The final delegate in the chain. Only the last one counts: a chain may delegate more than
+/// once, and every earlier ephemeral is a link in the path to it, not the signer of the payload.
+fn session_address(chain: &AuthChain) -> Option<String> {
+    chain
+        .iter()
+        .rev()
+        .find(|l| l.link_type == AuthLinkType::EcdsaEphemeral)
+        .and_then(|l| {
+            crate::auth::auth_chain::parse_ephemeral_payload(&l.payload)
+                .ok()
+                .map(|(_, ephemeral, _)| ephemeral.trim().to_lowercase())
+        })
+}
+
 fn signer_address(chain: &AuthChain) -> Option<String> {
     chain
         .first()
@@ -165,8 +179,7 @@ pub fn verify_handshake_bytes(
     let user_address = signer_address(&chain)
         .ok_or_else(|| HandshakeError::InvalidAuthChain("First link must be SIGNER".into()))?;
 
-    let session = crate::signed_fetch::avatar_session(&chain)
-        .map_or_else(|| user_address.clone(), |(key, _)| key);
+    let session = session_address(&chain).unwrap_or_else(|| user_address.clone());
 
     Ok(VerifiedHandshake {
         user_address,
