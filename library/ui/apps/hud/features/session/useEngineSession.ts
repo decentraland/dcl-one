@@ -281,8 +281,8 @@ export interface BackpackState {
   emote: (urn: string | null) => void
   /** Turn the preview avatar by `degrees` about its vertical axis (a drag over it). */
   rotate: (degrees: number) => void
-  /** Zoom the preview avatar's camera: `zoom` × the framing in use, 1 to PREVIEW_MAX_ZOOM, keeping the height
-   *  `anchor` (0 top, 1 bottom of the camera's view) where it is (the wheel over it). */
+  /** Zoom the preview avatar's camera: `zoom` × the framing in use, PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM, keeping the
+   *  height `anchor` (0 top, 1 bottom of the camera's view) where it is (the wheel over it); zoomed out, about the feet. */
   zoom: (zoom: number, anchor: number) => void
   /** The wheel over the Backpack's preview avatar (previewScroll). */
   scroll: (delta: number) => void
@@ -2826,6 +2826,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'realmInfo':
           setSatelliteView(msg.satelliteView)
           setRealmName(msg.realm)
+          // from the report the minimap reads Genesis City from, so the two cannot disagree
+          setLinkRealm(msg.preview === true ? null : isGenesisSatelliteView(msg.satelliteView) ? DEFAULT_REALM : worldOfRealm(msg.realm))
           setArrivedRealm(null)
           break
         case 'homeScene':
@@ -2976,8 +2978,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setSceneTitle(msg.title)
           setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: msg.realm ?? '' })
           {
-            const here = donatePlaceOf(msg)
-            setLinkRealm(here == null ? null : 'world' in here ? here.world : DEFAULT_REALM)
             // Donate's place changes with the scene, not with each parcel crossed inside it (the bridge reports
             // every parcel), so the host is asked once per scene; a parcel with no scene names none.
             const sceneKey = donateSceneKey(msg)
@@ -5749,11 +5749,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         (/(auto|scroll)/.test(s.overflowX) && el.scrollWidth > el.clientWidth)
       )
     }
+    // A control that lies over a scrollable element without being inside it (the chat rail's
+    // scroll arrows) names that element's id in `data-scrolls`, and stands for it.
+    const scrolledBy = (el: Element): Element | null => {
+      const id = el.getAttribute('data-scrolls')
+      const named = id == null ? null : document.getElementById(id)
+      return named != null && scrollable(named) ? named : null
+    }
     // from the composed path: inside a shadow root (the scene editor's UI) e.target is its host
     const findScrollable = (t: EventTarget | undefined): Element | null => {
       let el = t instanceof Element ? t : null
       while (el != null && el !== document.body) {
         if (scrollable(el)) return el
+        const named = scrolledBy(el)
+        if (named != null) return named
         const root = el.parentElement == null ? el.getRootNode() : null
         el = root instanceof ShadowRoot ? root.host : el.parentElement
       }

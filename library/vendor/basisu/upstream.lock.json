@@ -90,7 +90,7 @@
     "Import an exact reviewed crates.io release: extract the .crate whose SHA256 Cargo would record, without .cargo-ok; record its SHA256, the .cargo_vcs_info.json revision and the LICENSE digest here.",
     "Regenerate upstream-files.sha256 from the pristine package bytes. Apply the reviewed patches in listed order, regenerating any that no longer apply, then delete the omitted paths (revising the list against the new release).",
     "Regenerate checksums.sha256 for every shipped file, verify.py and each patch; update the manifest and patch hashes here. Do not normalize imported files.",
-    "Run python3 rendering/bevy-explorer/source/vendor/basisu/verify.py and the image_processing tests.",
-    "Review the patch against the new release, the dependency list in Cargo.lock and the image_processing callers before updating the pin."
+    "Run python3 library/vendor/basisu/verify.py, the image_processing tests and the dcl-satellite-tiles tests.",
+    "Review the patch against the new release, the dependency list in Cargo.lock and the callers (image_processing in the Explorer, library/dcl-satellite-tiles) before updating the pin."
   ]
 }
