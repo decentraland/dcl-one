@@ -90,27 +90,45 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const reader = (chainId: number) => (readerFor ? readerFor(chainId) : rpcReader(chainId));
   const formId = useId();
 
-  // After a Credits purchase the header waits for a balance load that answers after it: `useResource` keeps the old
-  // figure "ready" until its reload effect runs, so its status alone would paint the old balance for a frame. A
-  // reload aborts the load in flight, so only one started after the purchase marks the balance fresh.
-  const [balanceFresh, setBalanceFresh] = useState(true);
+  // After a Credits purchase, or a 402 that found the Credits short, the balance shown is stale until a load started
+  // after it settles: `useResource` keeps the old figure "ready" until its reload effect runs (and while it loads), so
+  // its status alone would paint the old balance for a frame. Only a load started after it settles it: "fresh" when it
+  // answers, "failed" when it can't. A reload aborts the load in flight only once its effect runs, so a load from before
+  // can still answer in between: each read again bumps `balanceReads`, and a load settles nothing unless it was started
+  // after the latest one. A first read that fails stays "fresh": with no figure shown, the server decides.
+  const [balanceRead, setBalanceRead] = useState<"fresh" | "stale" | "failed">("fresh");
+  const balanceReads = useRef(0);
   // The node's card switch, from the same read (`cardPurchases`): off, no Credits are offered for sale
   // here, and a note says why. Unknown until the read lands.
   const [card, setCard] = useState<CardPurchases | undefined>(undefined);
   const credits = useResource(
     wallet.account
-      ? (signal) =>
-          client.credits.balance(wallet.account!, { signal }).then((r) => {
-            if (!signal.aborted) {
-              setBalanceFresh(true);
-              setCard(decodeCardPurchases(r.cardPurchases));
-            }
-            return usdCents(Number(r.usd?.balanceCents ?? 0));
-          })
+      ? (signal) => {
+          const read = balanceReads.current;
+          const latest = () => !signal.aborted && read === balanceReads.current;
+          return client.credits.balance(wallet.account!, { signal }).then(
+            (r) => {
+              if (latest()) {
+                setBalanceRead("fresh");
+                setCard(decodeCardPurchases(r.cardPurchases));
+              }
+              return usdCents(Number(r.usd?.balanceCents ?? 0));
+            },
+            (e: unknown) => {
+              if (latest()) setBalanceRead((was) => (was === "stale" ? "failed" : was));
+              throw e;
+            },
+          );
+        }
       : null,
     [wallet.account, client],
   );
   const cardClosed = card === "paused" ? card : null;
+  const readBalanceAgain = () => {
+    balanceReads.current += 1;
+    setBalanceRead("stale");
+    credits.reload();
+  };
   const ethMana = useResource<bigint>(
     wallet.session.kind === "web3" && wallet.account ? (signal) => readContract<bigint>(reader(ethChain), landNetwork(ethChain).mana, erc20Abi, "balanceOf", [wallet.account], signal) : null,
     [wallet.account, wallet.session.kind, ethChain],
@@ -156,7 +174,10 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const priceCredits = creditsQuote?.method === "credits" ? creditsCeil(creditsQuote.quoted) : null;
   const manaQuote = manaOpt?.quote?.method === "mana" ? manaOpt.quote.amount : null;
   const matches = reentry.trim().toLowerCase() === name.toLowerCase();
-  const creditsState = closedCredits ? ({ kind: "unavailable", missing: null } as const) : creditsOpt?.state;
+  // The balance read again after a 402 couldn't be read: the figure shown is known to be stale, so Credits isn't offered
+  // on it. Opening the dialog again reads it again.
+  const unchecked = balanceRead === "failed";
+  const creditsState = closedCredits || unchecked ? ({ kind: "unavailable", missing: null } as const) : creditsOpt?.state;
   const shortBy = creditsState?.kind === "topUpRequired" ? creditsCeil(creditsState.short) : 0;
 
   // The payment rows (`payment-option`): an offered rail that can't pay is a disabled row, and the dialog picks the
@@ -168,17 +189,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   // Nothing can pay and the Credits are short: the step is Not enough funds, whose action buys Credits.
   const noFunds = creditsState?.kind === "topUpRequired" && !offered.some(canPay);
   const showRows = offered.length > 1 && !noFunds;
-  // A row the buyer is on turns disabled when its balance answers short, and the browser then drops focus to the page
-  // (at its next rendering update: right after the commit the input still has it). Focus goes to the row now checked
-  // instead, so the buyer stays in the dialog and hears the method and balance that will pay.
   const rowsRef = useRef<HTMLFieldSetElement>(null);
   const creditsBlocked = !canPay("credits");
   const manaBlocked = !canPay("mana");
-  useLayoutEffect(() => {
-    const focused = document.activeElement;
-    if (!(focused instanceof HTMLInputElement) || !focused.disabled || !rowsRef.current?.contains(focused)) return;
-    rowsRef.current.querySelector<HTMLInputElement>("input:checked:enabled")?.focus();
-  }, [creditsBlocked, manaBlocked, rail]);
   const wrongNetwork = rail === "mana" && !!wallet.provider && !wallet.onChain(ethChain);
 
   const chosenReady =
@@ -197,6 +210,20 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const stepsRef = useRef<HTMLDivElement>(null);
   const [coarse] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches);
   const confirmFocus = coarse ? titleRef : fieldRef;
+  // A row the buyer is on can stop being one: it turns disabled when its balance answers short (the browser then drops
+  // focus to the page at its next rendering update; right after the commit the input still has it), or the rows go
+  // away (Not enough funds) and take the focus with them. Focus goes to the row now checked, so the buyer hears the
+  // method and balance that will pay; with none left, to BUY CREDITS, or to the title. By design, focus on the page body,
+  // however it got there (a tap on blank space included), comes back into the dialog the same way when a balance
+  // changes; focus on the NAME field or a button stays where it is.
+  useLayoutEffect(() => {
+    const rows = rowsRef.current;
+    const focused = document.activeElement;
+    const dropped = !(focused instanceof HTMLElement) || focused === document.body;
+    const disabled = focused instanceof HTMLInputElement && focused.disabled && !!rows?.contains(focused);
+    if (!dropped && !disabled) return;
+    (rows?.querySelector<HTMLInputElement>("input:checked:enabled") ?? buyCreditsRef.current ?? titleRef.current)?.focus();
+  }, [creditsBlocked, manaBlocked, rail]);
   const lastPhase = useRef<Phase>(phase);
   useLayoutEffect(() => {
     const from = lastPhase.current;
@@ -267,8 +294,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         });
         setTxHash(out.originTxHash);
         setPhase(out.status === "registered" ? "success" : "pending");
-        setBalanceFresh(false);
-        credits.reload();
+        readBalanceAgain();
       }
     } catch (e) {
       if (e instanceof TxPendingError) {
@@ -277,6 +303,12 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       } else {
         const closed = e instanceof NameCreditsClosedError;
         if (closed) setClosedCredits(true);
+        // The server found the Credits short: the balance shown was stale. It is read again, and TRY AGAIN waits for it,
+        // so it offers what can pay (the other row, or Not enough funds and its BUY CREDITS) instead of the same BUY.
+        const creditsShort = isShopApiError(e) && e.status === 402;
+        if (creditsShort) {
+          readBalanceAgain();
+        }
         const text =
           e instanceof NameRouteCostTooHighError
             ? "Registering a NAME with Credits is temporarily unavailable due to high network costs. Please try again later."
@@ -292,7 +324,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                       ? `Your wallet does not hold enough MANA on ${chainLabel(ethChain)} to register this NAME.`
                       : (e as { code?: number } | null)?.code === 4001
                         ? "You declined the request in your wallet. Nothing was charged."
-                        : isShopApiError(e) && e.status === 402
+                        : creditsShort
                           ? "Your Credits balance does not cover this NAME. Top up to continue."
                           : (e as { message?: string } | null)?.message || "Couldn't register the name. Please try again.";
         setError({ text, retryUnsafe: e instanceof NameNotRegisteredError || e instanceof NameSettlementUnknownError, creditsClosed: closed });
@@ -314,10 +346,10 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             ? "Something went wrong"
             : "Buy NAME";
 
-  // The header's balance line, read from the balance and hidden while it loads (a reload after a purchase included), so
-  // a purchase never shows a stale one.
+  // The header's balance line, read from the balance and hidden while it loads (a reload after a purchase or a 402
+  // included), so the dialog never shows a stale one.
   const balance =
-    wallet.account && balanceFresh && credits.status === "ready" && credits.data != null ? (
+    wallet.account && balanceRead === "fresh" && credits.status === "ready" && credits.data != null ? (
       <span className={styles.balance}>
         My Credits Balance: <CreditsAmount credits={creditsFloor(credits.data)} size="sm" colour full />
       </span>
@@ -336,7 +368,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
 
   const cartItem = (
     <CartItem
-      className={styles.cartItem}
       art={<ShopNameCardArt name={name} size="regular" />}
       title={`${name}.dcl.eth`}
       creator={{ name: "Decentraland NAMEs", avatar: <DclLogo size={20} /> }}
@@ -349,9 +380,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       ? "Not enough Credits"
       : closedCredits
         ? "Not available right now"
-        : creditsState && creditsState.kind !== "ready"
-          ? optionStateText("credits", creditsState)
-          : null;
+        : unchecked
+          ? "Balance couldn't be checked"
+          : creditsState && creditsState.kind !== "ready"
+            ? optionStateText("credits", creditsState)
+            : null;
   const manaRowNote = manaOpt?.state.kind === "insufficientMana" ? "Not enough MANA" : manaOpt ? optionStateText("mana", manaOpt.state) : null;
   const rate = manaQuote !== null && priceCredits ? formatMana((manaQuote / BigInt(priceCredits)) as ManaWei, { group: true, decimals: 2 }) : null;
 
@@ -373,6 +406,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     closedCredits ? (
       <Alert key="closed" tone="warning">
         Registering a NAME with Credits is not available right now.{wallet.session.kind === "web3" ? " You can still register it with MANA from your wallet." : ""}
+      </Alert>
+    ) : unchecked ? (
+      <Alert key="unchecked" tone="warning">
+        Your Credits balance couldn't be checked. Close this window and open it again to retry.
+        {wallet.session.kind === "web3" ? " You can still register it with MANA from your wallet." : ""}
       </Alert>
     ) : creditsState?.kind === "signInRequired" ? (
       <Alert
@@ -578,7 +616,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           Close
         </Button>
       ) : (
-        <Button size="lg" viewport="responsive" onClick={() => setPhase("confirm")}>
+        // After a 402 it waits (busy) for the balance read again. It can't be left waiting without an account: the page
+        // checks the NAME again when the session changes, which closes this dialog.
+        <Button size="lg" viewport="responsive" loading={balanceRead === "stale"} onClick={() => setPhase("confirm")}>
           Try again
         </Button>
       )
