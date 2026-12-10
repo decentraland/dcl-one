@@ -190,7 +190,7 @@ function CartScreen() {
     lines: buyable,
     views: co.views,
     creditsBalance: co.balance?.balanceCents ?? null,
-    manaBalance: (co.manaBalance ?? null) as ManaWei | null,
+    manaBalance: (co.railManaBalance ?? null) as ManaWei | null,
     manaChain: settlementChainId(),
     manaChainOf: (l) => {
       const offer = co.offers[l.id];
@@ -247,6 +247,8 @@ function CartScreen() {
   // What holds every rail: a short Credits balance doesn't (its button opens the top-up), nor MANA a web2 account can't
   // pay now (the Credits rail moves its lines to Credits; the MANA rail can't confirm until the MANA is covered).
   const railBlockers = co.blocks.filter((b) => b.kind !== "creditsShort" && b.kind !== "manaHeld");
+  // MANA held with no Credits rail to move to: the generic Checkout would only put the lines back on MANA, so it waits too
+  const manaOnlyHeld = co.blocks.some((b) => b.kind === "manaHeld") && !summaryRails.rails.some((r) => r.method === "credits");
 
   // The cart's checkout dialog (upstream's CartCheckoutModal): the progress while the purchase runs (its approval draws
   // its own step), the failure once it stops, the packs when the Credits fall short.
@@ -395,7 +397,7 @@ function CartScreen() {
                   manaShortfall={signedOut ? null : summaryRails.manaShortfall}
                   // dcl-one keeps its guards: a price change to accept, an outage, a gone line or a wallet on
                   // another account holds every rail. A short balance does not: its button opens the top-up.
-                  busy={working || allUnavailable || (!signedOut && railBlockers.length > 0)}
+                  busy={working || allUnavailable || (!signedOut && (railBlockers.length > 0 || manaOnlyHeld))}
                   working={working}
                   onPay={rails.pay}
                 />

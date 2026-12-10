@@ -129,6 +129,8 @@ export type CheckoutView = {
   balance: UsdBalance | undefined;
   balanceError: boolean;
   manaBalance: bigint | null;
+  /** The MANA the cart's MANA rail may spend: a web3 wallet's own; a web2 account's only through the relay, as read. */
+  railManaBalance: bigint | null;
   checkout: PurchaseState | null;
   summary: CheckoutSummary | null;
   results: Record<string, GroupResult>;
@@ -238,10 +240,6 @@ export function useCheckout(
   // What decides whether MANA is shown (with the relay off a web2 account is shown none; its lines then ask how to pay).
   const relayed = manaRelayed(services.gasless);
   const shownMana = shownManaBalance(session, manaBalance, relayed);
-  // A web2 account's saved MANA choice waits for its MANA read (until then MANA isn't offered to it): the cart is still
-  // checking rather than refusing the line. A read that fails leaves MANA out, and the line asks how to pay.
-  const manaReading =
-    session.kind === "web2" && relayed && manaQuery.isLoading && allLines.some((l) => (l.method ?? lineRule(l, session).default) === "mana");
 
   const source = useOfferSource();
   const fetchOffers = useMemo(() => services.fetchOffers === undefined ? cartOfferFetcher(source, session) : services.fetchOffers, [services.fetchOffers, source, session]);
@@ -259,6 +257,19 @@ export function useCheckout(
     }
     return out;
   }, [lines, revalidation.offers]);
+
+  // A web2 account's MANA choice waits for its MANA read (until then MANA isn't offered to it): the cart is still checking
+  // rather than refusing the line. The choice is the line's saved method, else the rule's default for its priced offer
+  // (a bundle's or a resale's is MANA), else for what the line itself says. A read that fails leaves MANA out, and the line
+  // asks how to pay.
+  const manaReading =
+    session.kind === "web2" &&
+    relayed &&
+    manaQuery.isLoading &&
+    allLines.some((l) => {
+      const offer = offers[l.id];
+      return (l.method ?? (offer ? ruleFor(offer, session).default : lineRule(l, session).default)) === "mana";
+    });
 
   const unpriced = !fetchOffers || revalidation.status === "failed";
   // Credits and MANA together, as this render holds the rollout: the MANA option's split and the cart's note about it.
@@ -367,11 +378,13 @@ export function useCheckout(
   // MANA on the one chain the relay serves, so its groups' totals add up against that one balance.
   const manaHeldKeys = useMemo(() => {
     if (session.kind === "web3") return [];
-    const groups = (partition?.groups ?? []).filter((g) => g.key.method === "mana" && !walletNeededKeys.includes(g.keyId));
+    // a group the checkout already sent or confirmed spends nothing more: a resume counts only what it can still dispatch
+    const spent = new Set((checkout?.groups ?? []).filter((g) => g.status === "confirmed" || g.status === "submitted" || g.status === "pending").map((g) => g.keyId));
+    const groups = (partition?.groups ?? []).filter((g) => g.key.method === "mana" && !walletNeededKeys.includes(g.keyId) && !spent.has(g.keyId));
     const total = groups.reduce((sum, g) => sum + (g.total.method === "mana" ? g.total.amount : 0n), 0n);
     const covered = relayed && shownMana !== null && groups.every((g) => g.total.method === "mana") && shownMana >= total;
     return covered ? [] : groups.map((g) => g.keyId);
-  }, [partition, session.kind, walletNeededKeys, relayed, shownMana]);
+  }, [partition, session.kind, walletNeededKeys, relayed, shownMana, checkout]);
 
   const blocks = useMemo(() => {
     const out: Blocker[] = [];
@@ -739,6 +752,7 @@ export function useCheckout(
     balanceError: balanceQuery.isError,
     pricedFor: revalidation.pricedFor,
     manaBalance,
+    railManaBalance: session.kind === "web3" ? manaBalance : shownMana,
     checkout,
     summary: checkout ? checkoutSummary(checkout) : null,
     results,

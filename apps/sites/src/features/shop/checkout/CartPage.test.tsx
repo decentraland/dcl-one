@@ -795,6 +795,73 @@ describe("the cart page", () => {
     await waitFor(() => expect(result.current.canConfirm).toBe(true));
   });
 
+  it("web2: a resume counts only the MANA groups it can still dispatch", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    // reloaded with the 2 MANA bundle confirmed, its line not yet removed, and the 2.3 MANA mint idle; 2.3 MANA left
+    const demo = createDemo({
+      session: "web2",
+      lines: [
+        { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" },
+        { offer: (s) => storeMint(s), name: "Hat", method: "mana" },
+      ],
+      resolvers: { trade: async () => whole },
+      checkout: (_lines, cart) => {
+        const [bundle, hat] = cart.getSnapshot().lines as [CartLine, CartLine];
+        const part = partitionCart([{ line: bundle, offer: bundleOrder(session) }, { line: hat, offer: storeMint(session) }], session, { manaBalance: 10n ** 21n as never });
+        const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "reloaded");
+        const b = state.groups.findIndex((g) => g.key.call.kind === "accept");
+        state.groups[b] = { ...state.groups[b]!, status: "confirmed", txHash: `0x${"ab".repeat(32)}`, attempts: 1 };
+        return state;
+      },
+    });
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 23n * 10n ** 17n);
+    const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+    await waitFor(() => expect(result.current.manaBalance).toBe(23n * 10n ** 17n));
+    await waitFor(() => expect(result.current.partition?.groups.filter((g) => g.key.method === "mana")).toHaveLength(2));
+    // the confirmed bundle spends nothing more: the 2.3 MANA mint is covered, and nothing holds the resume for MANA
+    await waitFor(() => expect(result.current.blockers.some((b) => /MANA/.test(b))).toBe(false));
+    await waitFor(() => expect(result.current.canResume).toBe(true));
+  });
+
+  it("web2 with the relay off: no MANA button and no Checkout fallback for a line only MANA pays", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    renderCart({ session: "web2", lines: [{ offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" }], resolvers: { trade: async () => whole } }, (d) => {
+      HELD(d);
+      d.services.gasless = false;
+    });
+    await screen.findByText(/Paying in MANA isn't available/);
+    expect(screen.queryByTestId("pay-with-mana")).toBeNull();
+    for (const id of ["pay-with-credits", "pay-with-credits-topup"]) {
+      const button = screen.queryByTestId(id) as HTMLButtonElement | null;
+      if (button) expect(button.disabled, id).toBe(true);
+    }
+  });
+
+  it("web2 with a categorized bundle waits for its MANA read too", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    // the bundle's category reads as a wearable mint, which the line alone would put on Credits; its offer says MANA
+    const demo = createDemo({ session: "web2", lines: [{ offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", category: "wearable" }], resolvers: { trade: async () => whole } });
+    HELD(demo);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const call = demo.chain.call.bind(demo.chain);
+    demo.chain.call = async (chainId, to, data) => {
+      if (data.startsWith("0x70a08231")) await pending;
+      return call(chainId, to, data);
+    };
+    const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+    await waitFor(() => expect(Object.keys(result.current.views ?? {})).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(result.current.review.kind).toBe("checking");
+    expect(result.current.blockers.some((b) => /couldn't be read/.test(b))).toBe(false);
+    release();
+    await waitFor(() => expect(result.current.canConfirm).toBe(true));
+  });
+
   it("web2 holding MANA: a Polygon bundle's MANA group can be confirmed, as an eligible mint's can", async () => {
     const own = creatorTrade().sent[0]!;
     const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
