@@ -12,7 +12,7 @@ import { ago } from '../../features/notifications/summary'
 import { setBackpackOpener } from '../../features/backpack/backpackOpener'
 import { NOTIFICATIONS_KEPT, type NotificationsState } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
-import { fakeSession, renderSession, enterAsGuest } from '../harness'
+import { fakeSession, renderSession, enterAsGuest, soundsPlayed } from '../harness'
 
 const notif = (id: string, over: Partial<AppNotification> = {}): AppNotification => ({
   id,
@@ -41,11 +41,7 @@ afterEach(() => {
 describe('new-notification toasts', () => {
   it('a toast with a sound plays it once as it shows, each in its turn; the others are silent', () => {
     const session = fakeSession()
-    const played = (): string[] => {
-      const sounds = vi.mocked(session.playSound).mock.calls.map((c) => c[0] as string)
-      vi.mocked(session.playSound).mockClear()
-      return sounds
-    }
+    const played = (): string[] => soundsPlayed(session)
     const view = render(
       <SessionProvider value={session}>
         <NotificationToastHost notifications={session.notifications} />

@@ -1100,11 +1100,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The full-screen pages share one opening and one closing sound, from the first page opening
     to the last closing; going between pages is the page list's tab press alone.
   - The debug panel's controls and the scene editor's are silent.
-  - A button named "Equip" or "Unequip…" sounds the item going on or coming off, wherever it
-    is; unity-explorer assigns those clips to the backpack's buttons. A double click that puts
-    an item on presses the card twice before the item sounds; unity-explorer's second click
-    plays the equip clip alone. Selecting an emote slot presses as a button; unity-explorer
-    plays the equip clip there.
+  - A double click that puts an item on presses the card twice before the item sounds;
+    unity-explorer's second click plays the equip clip alone. Selecting an emote slot presses
+    as a button; unity-explorer plays the equip clip there.
   - The map's click sounds on a marker and on a click that picks a parcel; unity-explorer plays
     it on every click on the map. The zoom buttons highlight as buttons.
   - A search field sounds as its text changes, at most every 100 ms. unity-explorer plays the

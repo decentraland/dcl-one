@@ -847,23 +847,24 @@ The HUD's controls and surfaces sound through one place each, and the page only 
   (`buttonClose`); a tab plays `tabSelect`, and nothing while it is the selected one; a switch or
   checkbox plays `toggleOn` or `toggleOff` and has no highlight; a button with
   `aria-haspopup="menu"` plays `contextMenuOpen`; a dropdown's field and options press without a
-  highlight; a slider plays `sliderStep` as it moves. A button named "Equip" plays `backpackEquip`
-  and one named "Unequip…" `backpackUnequip` (the backpack's item cards, slots and outfits). A
-  disabled control is silent.
+  highlight; a slider plays `sliderStep` as it moves. A disabled control is silent.
 - **A control that needs another sound** says so with `data-ui-sound`: `soft`, `press` (no
   highlight, for a dense grid), `tab` (a button that selects a page, as the menu's page list),
-  `menu` (a button that opens a menu and has no `aria-haspopup`), `map` (the map's markers and the
+  `menu` (a button that opens a menu and has no `aria-haspopup`), `equip` or `unequip` (a button
+  that puts an item on or takes it off: `backpackEquip` and `backpackUnequip`, on the item card's
+  EQUIP and UNEQUIP, a slot's unequip and an outfit's EQUIP), `map` (the map's markers and the
   minimap: `mapHover` and `mapClick`), `hover` (a highlight alone, where the feature plays the
   press: the map's zoom buttons), or `off`, which silences it and everything under it (the debug
   panel's controls, the scene editor's home, an empty emote slot). A new control needs nothing
   unless one of these applies; a new close button needs an accessible name that begins with
-  "Close" or "Dismiss", or `soft`.
+  "Close" or "Dismiss", or `soft`. No other sound is read from a name, which may be a player's or
+  a creator's text.
 - **Search fields** carry `data-ui-sound="typing"` (`design/SearchField.tsx` and the map's search
   bar) and play `searchInput` as their text changes. A new search field built on `SearchField`
   has it already.
 - **The backpack** (`features/backpack/BackpackPage.tsx`) plays `backpackEquip` itself where no
   button does: a double click on an item or an emote that puts it on, and an emote put in a slot
-  by its number key.
+  by its number key (once for a held key, and not for an emote that slot already holds).
 - **The map** plays `mapClick` for a click that picks a parcel (`features/map/MapCanvas.tsx`) and
   `mapZoomIn` or `mapZoomOut` as a zoom step starts (`useMapCamera`'s `onZoom`), from the buttons
   or the wheel; a zoom refused at either end, or while a step runs, is silent.
@@ -877,8 +878,8 @@ The HUD's controls and surfaces sound through one place each, and the page only 
   `emoteWheelClose`, the friends panel `friendsOpen` and `friendsClose`. They follow the
   session's state, so a key sounds as the button does.
 - **The session** (`playUiSound` in `useEngineSession.ts`) drops a sound from before the bridge
-  scene answers, and lets `sliderStep`, `chatInput`, `searchInput` and `toastFriendOnline` repeat
-  at most every 100 ms. A highlight
+  scene answers, and lets `sliderStep`, `chatInput` and `searchInput` repeat at most every
+  100 ms; `toastFriendOnline`, which the session plays itself, has the same floor. A highlight
   has no such floor: the pointer crossing the rail sounds every button. What a control shows
   changing under a still pointer (a selected page's icon) is not a second highlight.
 - Not sounded: a toggle row or a dropdown option taken from the keyboard (no click reaches the
@@ -1062,8 +1063,8 @@ Expectations:
   `sent_gift`, `successful_gift`, `failed_gift`, `canceled_gift`, with `item` (the item's urn, not the token's), `sender`,
   `receiver` and `item_type` (`wearable` or `emote`, the picker's tab). The picker says what the gift is as it hands the
   token over; a transfer of a token it did not hand over reports nothing. Closing on the confirm step reports nothing.
-- **Sound:** the `giftPopup` UI sound (`bridge-scene/src/domains/uiSound.ts`) plays once when a gift is sent, once
-  as the gift toast shows and once as the gift-received popup shows.
+- **Sound:** the `giftPopup` UI sound (`bridge-scene/src/domains/uiSound.ts`) plays once when a gift is sent and
+  once as the gift-received popup shows; the gift toast plays `toastGift` once as it shows.
 - Tests: `library/ui/apps/hud/test/hosted/gift*.test.tsx`, `library/explorer-core/test/gift*.test.ts`,
   `src/test/bridgeGifting.test.ts`; the shell's side in `apps/bevy-explorer/src/play/test/giftShell.test.ts`, `giftGuard.test.ts`
   and `giftProtocol.test.ts`. The picker shows in `?mock=1`; the transfer panels are drawn by the `/play` shell.

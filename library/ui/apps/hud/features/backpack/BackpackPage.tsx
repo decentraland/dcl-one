@@ -195,6 +195,7 @@ function CategoryTile({
             className={styles.slotUnequip}
             role="button"
             aria-label={`Unequip ${humanize(cat)}`}
+            data-ui-sound="unequip"
             onClick={(e) => { e.stopPropagation(); onUnequip() }}
           >
             <MaskIcon src={closeIcon} size={10} />
@@ -367,8 +368,8 @@ export function BackpackPage({
     emotes.equip(slot, urn)
     playOnPreview(urn)
   }, [emotes.equip, playOnPreview])
-  // The EQUIP and UNEQUIP buttons sound by their names (../sound/uiSounds). An item put on by a
-  // double click or a key has no button to sound it.
+  // The EQUIP and UNEQUIP buttons say their sounds (`data-ui-sound`, ../sound/uiSounds). An item
+  // put on by a double click or a key has no button to sound it.
   const playSound = useOptionalSession()?.playSound
   // Filter & sort (client-side, on the loaded catalog).
   const [showFilter, setShowFilter] = useState(false)
@@ -400,12 +401,17 @@ export function BackpackPage({
     const onKey = (e: KeyboardEvent): void => {
       if (!/^[0-9]$/.test(e.key) || isEditableTarget(e.target)) return
       e.preventDefault()
-      equipEmote(Number(e.key), hoveredEmote)
-      playSound?.('backpackEquip')
+      // a held key is one press
+      if (e.repeat) return
+      const slot = Number(e.key)
+      const held = emotes.list.some((x) => x.urn === hoveredEmote && x.slot === slot)
+      equipEmote(slot, hoveredEmote)
+      // an emote already in that slot is not put on again
+      if (!held) playSound?.('backpackEquip')
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [backpack.open, tab, hoveredEmote, equipEmote, playSound])
+  }, [backpack.open, tab, hoveredEmote, emotes.list, equipEmote, playSound])
 
   // The detail panel's art for every rarity, fetched ahead so a picked item's panel shows with its text.
   useEffect(() => {
@@ -836,7 +842,7 @@ export function BackpackPage({
                           </span>
                         </button>
                         {e && (
-                          <button type="button" className={styles.emoteUnequip} aria-label={`Unequip ${e.name}`} onClick={() => emotes.equip(num, '')}>
+                          <button type="button" className={styles.emoteUnequip} aria-label={`Unequip ${e.name}`} data-ui-sound="unequip" onClick={() => emotes.equip(num, '')}>
                             <MaskIcon src={closeIcon} size={10} />
                           </button>
                         )}

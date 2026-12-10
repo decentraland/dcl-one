@@ -27,7 +27,7 @@ const TOAST_SOUNDS: Readonly<Record<string, UiSound>> = {
 }
 
 /** The sound a notification's toast shows with, if it has one. */
-export function toastSound(n: AppNotification): UiSound | null {
+function toastSound(n: AppNotification): UiSound | null {
   if (giftOf(n) != null) return 'toastGift'
   return Object.hasOwn(TOAST_SOUNDS, n.type) ? TOAST_SOUNDS[n.type] : null
 }

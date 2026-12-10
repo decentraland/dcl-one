@@ -154,23 +154,25 @@ describe('HUD control sounds', () => {
     })
   })
 
-  describe('a button that equips or unequips, by its accessible name', () => {
+  describe('a button that says it equips or unequips', () => {
     it('sounds the item going on or coming off, and highlights', () => {
-      expect(click('<button aria-label="EQUIP"></button>', 'button')).toBe('backpackEquip')
-      expect(click('<span role="button"> EQUIP </span>', 'span')).toBe('backpackEquip')
-      expect(click('<span role="button">UNEQUIP</span>', 'span')).toBe('backpackUnequip')
-      expect(click('<button aria-label="Unequip Hat"></button>', 'button')).toBe('backpackUnequip')
-      expect(hover('<button aria-label="Unequip Hat"></button>', 'button')).toBe('buttonHover')
+      expect(click('<button data-ui-sound="equip">EQUIP</button>', 'button')).toBe('backpackEquip')
+      expect(click('<span role="button" data-ui-sound="unequip">UNEQUIP</span>', 'span')).toBe('backpackUnequip')
+      expect(hover('<button data-ui-sound="unequip" aria-label="Unequip Hat"></button>', 'button')).toBe('buttonHover')
+      expect(click('<button data-ui-sound="equip" disabled>EQUIP</button>', 'button')).toBeNull()
     })
 
     it('sounds inside the card it belongs to, which presses as a button', () => {
-      const html = '<button aria-label="Cool Hat"><span class="art"></span><span role="button">EQUIP</span></button>'
+      const html = '<button aria-label="Cool Hat"><span class="art"></span><span role="button" data-ui-sound="equip">EQUIP</span></button>'
       expect(click(html, '[role="button"]')).toBe('backpackEquip')
       expect(click(html, '.art')).toBe('buttonPress')
     })
 
-    it('is not a button whose name only starts with the word', () => {
-      for (const label of ['Equipped items', 'Equip Me Hat', 'Unequipped']) expect(click(`<button aria-label="${label}"></button>`, 'button')).toBe('buttonPress')
+    it('is not read from a name, which may be the name of a creator\'s item', () => {
+      for (const label of ['Equip', 'EQUIP', 'Unequip', 'Unequip Hat']) {
+        expect(click(`<button aria-label="${label}"></button>`, 'button')).toBe('buttonPress')
+        expect(click(`<button>${label}</button>`, 'button')).toBe('buttonPress')
+      }
     })
   })
 

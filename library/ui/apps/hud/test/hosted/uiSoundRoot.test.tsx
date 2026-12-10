@@ -96,6 +96,12 @@ describe('HUD sound root', () => {
     expect(playedOn()).toEqual(['backpackUnequip'])
   })
 
+  it('an item named after an action still presses as a card', () => {
+    const played = sounding(<WearableCard name="Unequip Hat" rarity="rare" pick />)
+    fireEvent.click(screen.getByRole('button', { name: 'Unequip Hat' }))
+    expect(played()).toEqual(['buttonPress'])
+  })
+
   it('a touch presses without a highlight', () => {
     const played = sounding(<button type="button">Jump in</button>)
     const button = screen.getByRole('button')

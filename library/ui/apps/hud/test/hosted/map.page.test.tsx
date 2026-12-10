@@ -17,7 +17,7 @@ import chromeStyles from '../../features/map/MapChrome.module.css'
 import type { MapState, TravelOutcome } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { UiSoundRoot } from '../../features/sound/UiSoundRoot'
-import { fakeProfileState, fakeSession } from '../harness'
+import { fakeProfileState, fakeSession, soundsPlayed } from '../harness'
 
 const host = vi.hoisted(() => ({
   donations: null as null | { available: () => Promise<boolean>; tippable: (place: unknown) => Promise<boolean>; open: (place: unknown, input?: string) => Promise<void>; onSent: () => () => void }
@@ -872,11 +872,7 @@ describe('map sounds', () => {
         </UiSoundRoot>
       </SessionProvider>
     )
-    return () => {
-      const sounds = vi.mocked(session.playSound).mock.calls.map((c) => c[0] as string)
-      vi.mocked(session.playSound).mockClear()
-      return sounds
-    }
+    return () => soundsPlayed(session)
   }
 
   it('a zoom step sounds in or out, from its button or the wheel, and a zoom that does not happen is silent', async () => {
@@ -923,6 +919,20 @@ describe('map sounds', () => {
     fireEvent.click(plaza)
     expect(played()).toEqual(['mapClick'])
     fireEvent.click(view(), { clientX: 960 + 9.5 * 7.372, clientY: 505 + 5.5 * 7.372 })
+    expect(played()).toEqual(['mapClick'])
+  })
+
+  it('a drag released on the map is silent, and the next click sounds', () => {
+    serve()
+    const played = renderSounding()
+    const at = { clientX: 960 + 9.5 * 7.372, clientY: 505 + 5.5 * 7.372 }
+    fireEvent.pointerDown(view(), { pointerId: 1, button: 0, clientX: 600, clientY: 400 })
+    fireEvent.pointerMove(view(), { pointerId: 1, ...at })
+    fireEvent.pointerUp(view(), { pointerId: 1, ...at })
+    // the click the browser gives the release of a drag
+    fireEvent.click(view(), at)
+    expect(played()).toEqual([])
+    fireEvent.click(view(), at)
     expect(played()).toEqual(['mapClick'])
   })
 

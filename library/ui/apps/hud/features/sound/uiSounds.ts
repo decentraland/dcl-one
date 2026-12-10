@@ -5,15 +5,15 @@
 //   - a tab sounds its own press, and nothing while it is already the selected one;
 //   - a switch or checkbox sounds on or off, by the state the click leaves it in;
 //   - a button that opens a menu sounds the menu opening;
-//   - a button that equips or unequips (by its accessible name) sounds the item going on or
-//     coming off;
 //   - a dropdown's field and options press with no highlight, and a slider sounds as it moves.
 // A control says otherwise with `data-ui-sound`: "soft" for the softer press, "press" for a press
 // with no highlight (the buttons of a dense grid or of every chat line), "tab" for a button that
-// selects a page, "menu" for one that opens a menu, "map" for the map's own highlight and click (a
-// marker), "hover" for a highlight alone, where the feature sounds the press itself (a zoom
-// button, which sounds only when the map zooms). `data-ui-sound="off"` silences a control and
-// everything under it. A disabled control, `aria-disabled` included, is silent.
+// selects a page, "menu" for one that opens a menu, "equip" or "unequip" for one that puts an item on or takes it
+// off, "map" for the map's own highlight and click (a marker), "hover" for a highlight alone,
+// where the feature sounds the press itself (a zoom button, which sounds only when the map
+// zooms). `data-ui-sound="off"` silences a control and everything under it. A disabled control,
+// `aria-disabled` included, is silent. Only "close" and "dismiss" are read from a name: a name may
+// be a player's or a creator's text (an item's card is named after the item).
 // A text field marked `data-ui-sound="typing"` (the search fields) sounds as its text changes.
 import type { UiSound } from '@explorer-core/engine/protocol'
 
@@ -21,8 +21,6 @@ const SOUND_ATTR = 'data-ui-sound'
 const SILENCED = `[${SOUND_ATTR}="off"]`
 const CONTROLS = 'button, [role="button"], [role="tab"], [role="option"], [role="menuitemcheckbox"], input[type="checkbox"]'
 const CLOSES = /^(close|dismiss)\b/i
-const EQUIPS = /^equip$/i
-const UNEQUIPS = /^unequip\b/i
 
 const isCheckbox = (el: Element): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === 'checkbox'
 
@@ -67,6 +65,10 @@ export function clickSound(target: EventTarget | null): UiSound | null {
       return selected(control) ? null : 'tabSelect'
     case 'menu':
       return control.getAttribute('aria-expanded') === 'true' ? 'buttonPress' : 'contextMenuOpen'
+    case 'equip':
+      return 'backpackEquip'
+    case 'unequip':
+      return 'backpackUnequip'
     case 'map':
       return 'mapClick'
     case 'hover':
@@ -78,9 +80,6 @@ export function clickSound(target: EventTarget | null): UiSound | null {
   if (role === 'tab') return selected(control) ? null : 'tabSelect'
   if (control.getAttribute('aria-haspopup') === 'menu') return control.getAttribute('aria-expanded') === 'true' ? 'buttonPress' : 'contextMenuOpen'
   if (CLOSES.test(control.getAttribute('aria-label') ?? '')) return 'buttonClose'
-  const name = (control.getAttribute('aria-label') ?? control.textContent ?? '').trim()
-  if (UNEQUIPS.test(name)) return 'backpackUnequip'
-  if (EQUIPS.test(name)) return 'backpackEquip'
   return 'buttonPress'
 }
 

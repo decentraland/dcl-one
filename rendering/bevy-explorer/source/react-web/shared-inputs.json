@@ -16309,11 +16309,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "f506ba1d9e426ba78b06fb01b95799a41a642746117bfa0c1c251b22ed9a48b0"
+      "sha256": "4600820499e9aa47ebb81208401d234bab8920ee232e4dd647cb6f6962de7908"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
-      "sha256": "706d29aeda05e630de52117c74b04d5002fc3cb0a508dc85f30c9626340713e7"
+      "sha256": "6cac9da7f9cb2add6318b49617eb8a7a9c57eb5108310c689f07c36558ff929f"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/backpackOpener.ts",
@@ -17205,7 +17205,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationToast.tsx",
-      "sha256": "4bd7310756843a464ace635030d702f195b847813da117655808b68a0b6d58bf"
+      "sha256": "da85ec33df985e1706cd89a36fa3337f43c9296356a98cc6281c34443698a9ba"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationsPanel.module.css",
@@ -17413,7 +17413,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "e19c933109f7a20825c4f530ebcc2f56e2849369141db76aedf0e36bbf04c74a"
+      "sha256": "2941ca73ab162ca5444e5b09bd566187941cb3adce65479f4238a5e032253716"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -17521,11 +17521,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/sound/uiSounds.test.ts",
-      "sha256": "f90ab5df22dd3b0ca6b2b313731c90b4293fe2edad88d96adca3800563ca2588"
+      "sha256": "f4083f4274270d3f6046c0187c22df316fc586a6dadae3e182a86e8fc3ffa837"
     },
     {
       "path": "library/ui/apps/hud/features/sound/uiSounds.ts",
-      "sha256": "1336ace3496f7cbd520dd827f4659f61262c50356c05f3429ca2fee410fb0c67"
+      "sha256": "4b36c8d11692e7ff025fc11e921602766516155d4ccfe55c7b1101984dbb9a80"
     },
     {
       "path": "library/ui/apps/hud/features/sound/usePanelSounds.test.tsx",
@@ -17857,7 +17857,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "ba24e567cd52bd91afc0084c91c0bc87712a7aeb09600638689f12b28d9eb920"
+      "sha256": "3e65d9ae5fe5e227d24de7d175affaf10d4fcd795911e5f9dbbcdf9c114d4574"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -17877,7 +17877,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
-      "sha256": "4bcbea64f57377ea1295364ffe35f393bcf6f7de6eed27014188f8130812100c"
+      "sha256": "a7c369b5d17d5046742893fd49c61e26268dfa1d622e1bf373233b82cfac3669"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",
@@ -18209,7 +18209,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/map.page.test.tsx",
-      "sha256": "7bf411e7fce1a6593c61bcae9911f34c6e30b13bbd850717cf04a068b8592b8a"
+      "sha256": "bfffd744230628ac606abfc464b087623bfed7226f0580db100acde903b06f9c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/mapPanel.test.tsx",
@@ -18221,7 +18221,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimap.render.test.tsx",
-      "sha256": "805e79e72016e68da65a4729e791128d5ee3a9af29a4068b3c6d96e2f888ddc9"
+      "sha256": "0961993b50f4ff3a1cfb482c43a4baa79c78debb2a5914cb6b4185163d15cfda"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapCamera.session.test.tsx",
@@ -18265,7 +18265,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.toast.test.tsx",
-      "sha256": "f6ac7e10d58020a990d52db85629e5edb75240351101cf043f84ae693eb25cf0"
+      "sha256": "fb2495a6d0315611b76723c285e32e44b3331fb1f119f22b3e80bc753ff5848a"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
@@ -18385,7 +18385,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
-      "sha256": "41ccc5411f215b7ecc3f2bd6873749e3caea4dbe44eca061a13f4dfd7e249ce5"
+      "sha256": "877b9fbf3dfa842a1d3b3b091aa1bf36320b0b862deee1219ab43e99cffe1a7b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/voiceChat.test.tsx",
@@ -21721,7 +21721,7 @@
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.tsx",
-      "sha256": "b5f4b6951e91167103cc7653e71db437ae6058b5862954e2f5850205f6069cad"
+      "sha256": "7860fd1f3b5280d2bdf60452fc94bc4f8ded12894e2c5bde4d2ef6b83ebf658a"
     },
     {
       "path": "library/ui/components/WearableCard/rarity.module.css",
@@ -58837,6 +58837,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/minimap.render.test.tsx",
       "to": "library/ui/apps/hud/features/minimap/sceneBan.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimap.render.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimap.render.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimap.render.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
       "kind": "test:runtime"
     },
     {
