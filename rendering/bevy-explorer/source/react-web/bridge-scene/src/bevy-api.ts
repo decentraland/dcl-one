@@ -36,6 +36,7 @@ import type {
   LobbyStage,
   MapPinInfo,
   WorldAccessVerdict,
+  FeatureFlag,
   PermanentPermissionItem,
   PermissionRequestEvent,
   PhotoModeState,
@@ -107,7 +108,7 @@ export type VoiceChatApi = {
 
 export type ChatStreamMessage = ChatMessage
 export type SceneLoadingState = SceneLoadingUi
-export type MicState = { enabled: boolean; available: boolean; scene_blocked: boolean; refusals: number }
+export type MicState = { enabled: boolean; available: boolean; scene_blocked: boolean; refusals: number; key_held?: boolean }
 
 // World-entity hover events. targetType: 0=WORLD, 1=UI, 2=AVATAR. eventType: PointerEventType.
 // eventInfo.maxPlayerDistance absent/null → the entry is range-gated by camera distance only (the
@@ -162,7 +163,6 @@ export type BevyApiInterface = {
   getHomeScene: () => Promise<HomeScene>
   /** null takes the lobby stage down. */
   setLobbyStage?: (stage: LobbyStage | null) => Promise<void>
-  quit?: () => void
   /** Whether the local user may enter a world (`name.dcl.eth`), by the realm change's own check. */
   getWorldAccess?: (world: string) => Promise<WorldAccessVerdict>
   /** Pin the home scene the engine boots into and the HUD's home actions go to. */
@@ -209,7 +209,7 @@ export type BevyApiInterface = {
   setAvatarShapeNametag?: (entity: number, nametag: AvatarShapeNametag | null) => void
   getChatStream: () => Promise<AsyncIterable<ChatStreamMessage>>
   /** Add or remove the local user's reaction to a chat message; echoed on getChatReactionStream. */
-  sendChatReaction: (channel: string, messageId: string, emoji: string, remove: boolean) => void
+  sendChatReaction: (channel: string, messageId: string, emoji: string, remove: boolean, participated?: boolean) => void
   /** Every reaction to a chat message, the local user's included. */
   getChatReactionStream: () => Promise<AsyncIterable<ChatReactionData>>
   /** React with an emoji, shown over the local user's avatar; an emoji the wire does not carry
@@ -306,6 +306,9 @@ export type BevyApiInterface = {
   getServiceUrls: () => Promise<Record<string, string>>
   /** The official wallets the nametags mark (lowercase `0x` addresses). Older engines lack it. */
   getOfficialWallets?: () => Promise<string[]>
+  /** The named feature flags after the `ff` overrides, in the order asked; a name the engine
+   *  doesn't read is off. Resolves once the engine has read its flags. Older engines lack it. */
+  getFeatureFlags?: (names: string[]) => Promise<FeatureFlag[]>
   getRealmProvider: () => Promise<string>
   getPreviousLogin: () => Promise<{ userId: string | null }>
   loginPrevious: () => Promise<{ success: boolean; error: string }>

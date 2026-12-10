@@ -288,6 +288,8 @@ describe('the tile manifest', () => {
     expect(parseSatelliteManifest({ sections: { '0,0': 'v1', x: 'v1', '1,1': 3, '2,2': '' } })).toEqual(new Map([['0,0', 'v1']]))
     expect(parseSatelliteManifest(null)).toBeNull()
     expect(parseSatelliteManifest({})).toBeNull()
+    expect(parseSatelliteManifest({ sections: [] })).toBeNull()
+    expect(parseSatelliteManifest({ sections: {} })).toEqual(new Map())
     expect(parseSatelliteManifest('sections')).toBeNull()
   })
 

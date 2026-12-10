@@ -90,6 +90,17 @@ export function registerWorld(ctx: Ctx): void {
   // wherever the player is. Either way the engine's `reload <hash>`, which drops the live scene
   // as a preview file save does. Never the super-user bridge (isSuper filtered out) and never
   // reload-all, so the HUD survives.
+  // The scene under the player also gets the player back on its spawn point: a teleport to the
+  // parcel they stand on, which the engine lands once the new instance of the scene has loaded.
+  // A preview keeps the player where they are, as a file save's reload does.
+  const backToSpawn = async (x: number, y: number): Promise<void> => {
+    try {
+      if ((await getRealm({})).realmInfo?.isPreview ?? false) return
+      await teleport({ worldCoordinates: { x, y } })
+    } catch (e) {
+      console.error('[world] return to spawn after reload failed', e)
+    }
+  }
   ctx.on('reloadScene', (msg) => {
     const op = BevyApi.consoleCommand
     if (op == null) {
@@ -108,6 +119,7 @@ export function registerWorld(ctx: Ctx): void {
           return
         }
         await op('reload', [current.hash]).then(() => { pushSystem(ctx, `Reloading ${current.title || current.hash}…`); });
+        if (msg.scene == null) await backToSpawn(px, py)
       })
       .catch((e: unknown) => {
         console.error('[world] reload failed', e)
@@ -266,11 +278,12 @@ export function registerWorld(ctx: Ctx): void {
     BevyApi.getMicState()
       .then((s) => {
         // a refusal leaves the rest unchanged but must still reset the HUD's optimistic toggle
-        const key = `${String(s.enabled)}|${String(s.available)}|${String(s.scene_blocked)}|${String(s.refusals)}`
+        const keyHeld = s.key_held === true
+        const key = `${String(s.enabled)}|${String(s.available)}|${String(s.scene_blocked)}|${String(s.refusals)}|${String(keyHeld)}`
         if (key === lastKey) return
         lastKey = key
         setNearbyVoiceBlocked(s.scene_blocked)
-        ctx.send({ kind: 'mic', enabled: s.enabled, available: s.available, sceneBlocked: s.scene_blocked, refusals: s.refusals })
+        ctx.send({ kind: 'mic', enabled: s.enabled, available: s.available, sceneBlocked: s.scene_blocked, refusals: s.refusals, keyHeld })
       })
       .catch(() => undefined)
   })

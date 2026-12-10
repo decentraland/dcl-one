@@ -108,6 +108,15 @@ export function useRelayedSubmission({
   // page shown earlier in this document claimed (`adopted`), whose outcome then decides what this page shows. The page
   // only subscribes to it: leaving the page leaves the owner to finish telling the app and to let go of the lock.
   const [owned, setOwned] = useState<{ owner: SubmissionOwner; adopted: boolean } | null>(null);
+  // The page shows an owner from the moment it claims: this holds its place until the effect below subscribes.
+  const claimedRef = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      claimedRef.current?.();
+      claimedRef.current = null;
+    },
+    [],
+  );
   useEffect(() => {
     if (!owned) return;
     const { owner, adopted } = owned;
@@ -132,14 +141,21 @@ export function useRelayedSubmission({
       moveTo(ENDING_PHASE[ending], ending === "failed" && "error" in outcome ? outcome.error.message : undefined);
     };
     follow(owner.view());
-    return owner.subscribe(follow);
+    const unsubscribe = owner.subscribe(follow);
+    claimedRef.current?.();
+    claimedRef.current = null;
+    return unsubscribe;
   }, [owned, moveTo, onLookAgain]);
 
   // Hands a claim on the request to its owner for this document, and shows it here.
   const own = useCallback(
     (claim: SubmissionClaim, sender: string) => {
       const owner = ownSubmission(id, claim, sender, (to, outcome) => authApi.deliverOutcome(id, { sender: to, ...outcome }));
-      if (mountedRef.current) setOwned({ owner, adopted: false });
+      if (mountedRef.current) {
+        claimedRef.current?.();
+        claimedRef.current = owner.subscribe(() => {});
+        setOwned({ owner, adopted: false });
+      }
       return owner;
     },
     [authApi, id, mountedRef],
