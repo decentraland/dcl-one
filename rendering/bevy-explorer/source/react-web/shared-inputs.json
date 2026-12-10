@@ -17550,7 +17550,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "acd7aa4ed9409e017032eaa43dfcf99b31e4e515bd574a37a095a0c33eee342d"
+      "sha256": "1c3c5aca8e2d74d75fc1143a471a86325d9f1c0d6c7e1dab9bac34102289ae99"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18522,7 +18522,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/skybox.test.tsx",
-      "sha256": "8ff9ee1e03eb28f743a82fdbff0a67c650818abc0ff60e54b294a5aca7907242"
+      "sha256": "2d622bc7639154d6e160386f95945c9f167f46414808b3325b8675fcb4a669a1"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sliderCancel.test.tsx",

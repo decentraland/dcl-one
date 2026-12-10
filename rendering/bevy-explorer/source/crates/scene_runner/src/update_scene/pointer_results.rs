@@ -482,6 +482,8 @@ fn update_pointer_target(
             },
         );
 
+    // the player's own avatar is no pointer target: it must not hide what is behind it
+    let own_avatar = ColliderId::new(SceneEntityId::PLAYER, None, 0);
     let maybe_nearest_avatar = avatar_colliders.collider_data.cast_ray_nearest(
         ray.origin,
         ray.direction.into(),
@@ -492,7 +494,7 @@ fn update_pointer_target(
         u32::MAX,
         true,
         false,
-        None,
+        Some(&own_avatar),
     );
 
     world_target.0 = None;
@@ -2433,8 +2435,8 @@ mod pointer_target_tests {
     use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
     use scene_material::SceneBounds;
 
-    #[test]
-    fn the_pointer_passes_a_scenes_collider_over_another_scenes_parcel() {
+    /// A world with the notch scene below and the player aiming along -z at the post behind it.
+    fn notch_world() -> (World, Entity) {
         // A scene around a notch: parcels (0, 0) and (2, 0), joined by the row (0, 1), (1, 1),
         // (2, 1). The notch at (1, 0), which is not the scene's, spans world x 16 to 32 and z
         // -16 to 0; the scene's row behind it spans z -32 to -16.
@@ -2539,10 +2541,39 @@ mod pointer_target_tests {
             started_frame: 0,
         })));
 
+        (world, behind_the_notch)
+    }
+
+    #[test]
+    fn the_pointer_passes_a_scenes_collider_over_another_scenes_parcel() {
+        let (mut world, behind_the_notch) = notch_world();
+
         world.run_system_once(update_pointer_target).unwrap();
 
         let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
         assert_eq!(hit.container, behind_the_notch);
         assert!((hit.camera_distance.0 - 21.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_players_own_avatar_does_not_hide_what_is_behind_it() {
+        let (mut world, behind_the_notch) = notch_world();
+        // the player's capsule across the ray, in front of the post
+        let own_avatar = world.spawn_empty().id();
+        let id = ColliderId::new(SceneEntityId::PLAYER, None, 0);
+        let capsule = ColliderBuilder::capsule_y(0.5, 0.3).build();
+        let mut avatars = world.resource_mut::<AvatarColliders>();
+        avatars
+            .collider_data
+            .set_collider(&id, capsule, Some(own_avatar));
+        avatars
+            .collider_data
+            .update_collider_transform(&id, &GlobalTransform::from_xyz(24.0, 2.0, -8.0));
+        avatars.lookup.insert(id, own_avatar);
+
+        world.run_system_once(update_pointer_target).unwrap();
+
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, behind_the_notch);
     }
 }
