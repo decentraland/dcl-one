@@ -18,6 +18,9 @@
 //                                      (default the file's name); with `"emote": true` an emote of
 //                                      that file. `window.__sentAt` is when the update was posted
 //                                      (`performance.now()`), for a probe that times the answer
+//   { "update": { }, "blobs": [{ "file": "<repo path>", "category": "hat", "id": "<id>", "bodyShape": "BaseMale" }] }
+//                                      the same, its `blobs` option one such wearable per entry (for
+//                                      both body shapes unless `bodyShape` names one)
 //   { "blobFrom": "<repo path>" }      a `blob:` url in the page for that file's bytes
 //   { "call": [ns, method, ...args] }  a controller request: its result, or the error it rejects with
 //   { "probe": "<expression>" }        the expression's value in the page (it may return a promise)
@@ -173,6 +176,22 @@ async function runStep(step) {
             blockVrmExport: false, outlineCompatible: true } };
       window.__sentAt = performance.now();
       window.postMessage({ type: 'update', payload: { options: { ...${JSON.stringify(step.update)}, blob: definition } } }, '*');
+    })`);
+    return {};
+  }
+  if ('update' in step && 'blobs' in step) {
+    // the update's `blobs` option: several drafts in the same shape, worn together
+    const entries = step.blobs.map((entry) => ({ ...entry, name: entry.file.split('/').pop(),
+      bytes: readFileSync(resolve(repoRoot, entry.file)).toString('base64') }));
+    await evaluateStrict(`Promise.all(${JSON.stringify(entries)}.map((entry) => fetch('data:application/octet-stream;base64,' + entry.bytes)
+      .then((r) => r.blob()).then((blob) => ({ id: entry.id || entry.name.replace(/\\.[^.]*$/, ''), name: '', description: '', image: '', thumbnail: '', i18n: [],
+        data: { category: entry.category || 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+          representations: [{ bodyShapes: entry.bodyShape ? ['urn:decentraland:off-chain:base-avatars:' + entry.bodyShape]
+            : ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'],
+            mainFile: entry.name, contents: [{ key: entry.name, blob }], overrideHides: [], overrideReplaces: [] }],
+          blockVrmExport: false, outlineCompatible: true } })))).then((blobs) => {
+      window.__sentAt = performance.now();
+      window.postMessage({ type: 'update', payload: { options: { ...${JSON.stringify(step.update)}, blobs } } }, '*');
     })`);
     return {};
   }

@@ -1,0 +1,163 @@
+{
+ "query": "mode=builder&bodyShape=urn:decentraland:off-chain:base-avatars:BaseMale&disableBackground=true&disableAutoRotate=true&debug=1",
+ "steps": [
+  {
+   "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { if (window.__messages.some((m) => m.type === 'load' || m.type === 'error') || Date.now() - start > 60000) done(true); else setTimeout(tick, 200); }; tick(); })"
+  },
+  {
+   "waitMs": 1500
+  },
+  {
+   "call": [
+    "scene",
+    "getScreenshot",
+    512,
+    512
+   ]
+  },
+  {
+   "probe": "(() => { window.__mark = window.__messages.length; return true; })()"
+  },
+  {
+   "update": {},
+   "blobs": [
+    {
+     "file": "tooling/creators-e2e/fixtures/files/hat.glb",
+     "category": "hat",
+     "id": "blobs-hat"
+    },
+    {
+     "file": "tooling/creators-e2e/fixtures/files/tshirt-male.glb",
+     "category": "upper_body",
+     "id": "blobs-tshirt",
+     "bodyShape": "BaseMale"
+    }
+   ]
+  },
+  {
+   "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const got = window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error'); if (got.length || Date.now() - start > 60000) setTimeout(() => done(window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error').map((m) => m.type === 'error' && /requested item's model could not be loaded/.test(m.payload.message) ? 'item-error' : m.type)), 2000); else setTimeout(tick, 200); }; tick(); })"
+  },
+  {
+   "waitMs": 1500
+  },
+  {
+   "call": [
+    "scene",
+    "getScreenshot",
+    512,
+    512
+   ]
+  },
+  {
+   "call": [
+    "scene",
+    "getMetrics"
+   ]
+  },
+  {
+   "probe": "(() => { window.__mark = window.__messages.length; return true; })()"
+  },
+  {
+   "update": {},
+   "blobs": [
+    {
+     "file": "tooling/creators-e2e/fixtures/files/tshirt-male.glb",
+     "category": "upper_body",
+     "id": "blobs-tshirt",
+     "bodyShape": "BaseMale"
+    },
+    {
+     "file": "tooling/creators-e2e/fixtures/files/polo-male.glb",
+     "category": "upper_body",
+     "id": "blobs-polo",
+     "bodyShape": "BaseMale"
+    }
+   ]
+  },
+  {
+   "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const got = window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error'); if (got.length || Date.now() - start > 60000) setTimeout(() => done(window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error').map((m) => m.type === 'error' && /requested item's model could not be loaded/.test(m.payload.message) ? 'item-error' : m.type)), 2000); else setTimeout(tick, 200); }; tick(); })"
+  },
+  {
+   "waitMs": 1500
+  },
+  {
+   "call": [
+    "scene",
+    "getScreenshot",
+    512,
+    512
+   ]
+  },
+  {
+   "probe": "(() => { window.__mark = window.__messages.length; return true; })()"
+  },
+  {
+   "update": {}
+  },
+  {
+   "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const got = window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error'); if (got.length || Date.now() - start > 60000) setTimeout(() => done(window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error').map((m) => m.type === 'error' && /requested item's model could not be loaded/.test(m.payload.message) ? 'item-error' : m.type)), 2000); else setTimeout(tick, 200); }; tick(); })"
+  },
+  {
+   "waitMs": 1500
+  },
+  {
+   "call": [
+    "scene",
+    "getScreenshot",
+    512,
+    512
+   ]
+  },
+  {
+   "probe": "(() => { window.__mark = window.__messages.length; return true; })()"
+  },
+  {
+   "probe": "(() => { const blob = new Blob(['glTF this is not a model'], { type: 'model/gltf-binary' }); window.postMessage({ type: 'update', payload: { options: { blobs: [{ id: 'blobs-broken', name: '', description: '', image: '', thumbnail: '', i18n: [], data: { category: 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [], representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'broken.glb', contents: [{ key: 'broken.glb', blob }], overrideHides: [], overrideReplaces: [] }] } }] } } }, '*'); return true; })()"
+  },
+  {
+   "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const got = window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error'); if (got.length || Date.now() - start > 60000) setTimeout(() => done(window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error').map((m) => m.type === 'error' && /requested item's model could not be loaded/.test(m.payload.message) ? 'item-error' : m.type)), 2000); else setTimeout(tick, 200); }; tick(); })"
+  }
+ ],
+ "expect": [
+  {
+   "step": 5,
+   "equals": [
+    "load"
+   ]
+  },
+  {
+   "step": 7,
+   "differsFrom": 2
+  },
+  {
+   "step": 8,
+   "rejects": "No requested item is loaded"
+  },
+  {
+   "step": 11,
+   "equals": [
+    "load"
+   ]
+  },
+  {
+   "step": 13,
+   "differsFrom": 7
+  },
+  {
+   "step": 16,
+   "equals": [
+    "load"
+   ]
+  },
+  {
+   "step": 18,
+   "differsFrom": 13
+  },
+  {
+   "step": 21,
+   "equals": [
+    "item-error"
+   ]
+  }
+ ]
+}

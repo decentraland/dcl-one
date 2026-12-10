@@ -442,12 +442,18 @@ function registerDefinition(def) {
   };
 }
 
+// the page's own items sent as definitions, in the Unity renderer's order: `url`, `base64`, `blob`,
+// then `blobs` (several unpublished items, worn together). As there, a later one takes its
+// category from an earlier one, and one sent twice is worn once
 async function inlineDefinitions(o) {
   const defs = [];
   for (const url of o.urls || []) defs.push(await getJson(url));
   for (const b64 of o.base64s || []) defs.push(JSON.parse(atob(b64)));
   if (o.blob) defs.push(o.blob);
-  return defs.map(registerDefinition);
+  for (const blob of Array.isArray(o.blobs) ? o.blobs : []) defs.push(blob);
+  const items = defs.map(registerDefinition);
+  return items.filter((item, i) => !items.slice(i + 1).some((later) => later.urn === item.urn
+    || (!item.isEmote && !later.isEmote && item.category && later.category === item.category)));
 }
 
 // the Unity renderer's builder dresses a base avatar, not a profile: the categories nothing
@@ -741,7 +747,7 @@ const switcherAvailable = (o) => !o.disableSwitcher && !hidesControls(o);
 // the view a page that names no `mode` opens on: the avatar when the page names a urn, an item by
 // `url` or `base64`, or a profile, else the item on its own (a draft sent as `blob`, a marketplace
 // item)
-const namesAvatar = (o) => !!(o.urns?.length || o.urls?.length || o.base64s?.length || o.profile);
+const namesAvatar = (o) => !!(o.urns?.length || o.urls?.length || o.base64s?.length || o.blobs?.length || o.profile);
 
 // a host's camera call, or, while a sized capture is in flight, held until the last one ends
 function cameraCall(cmd) {

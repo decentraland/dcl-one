@@ -1226,3 +1226,65 @@ test('an emote urn among several urns is a piece of an outfit, not the previewed
 test('a profile mode shows the profile as it is: nothing requested', async () => {
   assert.deepEqual((await requestedFor('&mode=profile&profile=default1')).requested, []);
 });
+
+// `blobs`: several drafts sent as definitions at once, worn together like `base64` items
+const draftOf = (id, category, bodyShapes = ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale']) => ({
+  id, name: '', description: '', image: '', thumbnail: '', i18n: [],
+  data: { category, hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+    representations: [{ bodyShapes, mainFile: `${id}.glb`, contents: [{ key: `${id}.glb`, url: `https://files.invalid/${id}.glb` }], overrideHides: [], overrideReplaces: [] }] } });
+const draftUrn = (id) => `urn:decentraland:off-chain:base-avatars:preview-${id}`;
+async function outfitAfter(query, options) {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true${query}`, ownFetch, {});
+  await page.boot();
+  await page.update(options);
+  return { page, outfit: outfitOf(page.commands).at(-1) };
+}
+
+test('drafts sent as blobs are worn together in builder mode, each one the page\'s own item', async () => {
+  const { outfit } = await outfitAfter('&mode=builder', { blobs: [draftOf('d-hat', 'hat'), draftOf('d-shirt', 'upper_body')] });
+  assert.ok(outfit.wearables.includes(draftUrn('d-hat')) && outfit.wearables.includes(draftUrn('d-shirt')));
+  assert.deepEqual([...outfit.requested].sort(), [draftUrn('d-hat'), draftUrn('d-shirt')].sort());
+});
+
+test('blob and blobs are worn together; a draft sent in both is worn once', async () => {
+  const hat = draftOf('d-hat', 'hat');
+  const { outfit } = await outfitAfter('&mode=builder', { blob: hat, blobs: [hat, draftOf('d-shirt', 'upper_body')] });
+  assert.equal(outfit.wearables.filter((urn) => urn === draftUrn('d-hat')).length, 1);
+  assert.ok(outfit.wearables.includes(draftUrn('d-shirt')));
+  assert.deepEqual([...outfit.requested].sort(), [draftUrn('d-hat'), draftUrn('d-shirt')].sort());
+});
+
+test('of two drafts of one category the later one is worn, blobs coming after blob, as the reference wears them', async () => {
+  const among = await outfitAfter('&mode=builder', { blobs: [draftOf('d-tshirt', 'upper_body'), draftOf('d-polo', 'upper_body')] });
+  assert.ok(among.outfit.wearables.includes(draftUrn('d-polo')));
+  assert.ok(!among.outfit.wearables.includes(draftUrn('d-tshirt')));
+  const after = await outfitAfter('&mode=builder', { blob: draftOf('d-polo', 'upper_body'), blobs: [draftOf('d-tshirt', 'upper_body')] });
+  assert.ok(after.outfit.wearables.includes(draftUrn('d-tshirt')));
+  assert.ok(!after.outfit.wearables.includes(draftUrn('d-polo')));
+});
+
+test('an update without blobs takes the drafts off, as it replaces every other override', async () => {
+  const { page, outfit: before } = await outfitAfter('&mode=builder', { blobs: [draftOf('d-hat', 'hat'), draftOf('d-shirt', 'upper_body')] });
+  assert.ok(before.wearables.includes(draftUrn('d-hat')));
+  await page.update({});
+  const outfit = outfitOf(page.commands).at(-1);
+  assert.ok(!outfit.wearables.includes(draftUrn('d-hat')) && !outfit.wearables.includes(draftUrn('d-shirt')));
+  assert.deepEqual(outfit.requested, []);
+});
+
+test('a page with neither mode nor type opens on the avatar for drafts sent as blobs', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true', draftFetch, { PreviewAvatarShown: '0' });
+  await page.boot();
+  await page.update({ blobs: [draftOf('d-hat', 'hat')] });
+  assert.ok(outfitOf(page.commands).at(-1).wearables.includes(draftUrn('d-hat')));
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: false, instant: undefined });
+});
+
+test('spring bone params reach a draft sent in blobs', async () => {
+  const { page } = await outfitAfter('&mode=builder', { blobs: [draftOf('d-hat', 'hat'), draftOf('d-hair', 'hair')] });
+  assert.ok(page.commands.some((command) => command.op === 'collectible' && command.urn === draftUrn('d-hair')));
+  const from = page.commands.length;
+  page.request('physics', 'setSpringBonesParams', ['d-hair', { Hair_springBone_1: { stiffness: 1, gravityPower: 1, gravityDir: [0, -1, 0], drag: 0.5, isRoot: true } }]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(page.commands.slice(from).filter((command) => command.op === 'springBones').map((command) => command.urn), [draftUrn('d-hair')]);
+});
