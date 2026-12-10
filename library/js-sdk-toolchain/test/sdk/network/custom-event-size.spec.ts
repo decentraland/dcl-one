@@ -434,8 +434,8 @@ describe('when fragments are reassembled', () => {
       }
     })
 
-    it('should complete the newest events in place of its oldest', () => {
-      expect(completed).toEqual([events[1], events[2]])
+    it('should drop an older event to complete the one whose fragment arrived', () => {
+      expect(completed).toEqual([events[0], events[2]])
     })
 
     it('should ignore the later fragments of the dropped event', () => {
@@ -447,19 +447,19 @@ describe('when fragments are reassembled', () => {
     let completed: (Uint8Array | undefined)[]
 
     beforeEach(() => {
-      for (let peer = 0; peer < 5; peer++) reassembler.add(`peer-${peer}`, splitEvent(event, 1)[0])
-      completed = [0, 4].map((peer) => {
-        const [, second, third] = splitEvent(event, 1)
+      const [first, second, third] = splitEvent(event, 1)
+      for (let peer = 0; peer < 5; peer++) {
+        reassembler.add(`peer-${peer}`, first)
         reassembler.add(`peer-${peer}`, second)
-        return reassembler.add(`peer-${peer}`, third)
-      })
+      }
+      completed = [0, 4].map((peer) => reassembler.add(`peer-${peer}`, third))
     })
 
     it('should keep only what the overall bytes allow', () => {
       expect(reassembler.pendingBytes()).toBe(6 * FRAGMENT_DATA_BYTES)
     })
 
-    it('should complete the newest sender event and drop the oldest', () => {
+    it('should complete the newest event and drop the oldest', () => {
       expect(completed).toEqual([undefined, event])
     })
   })
@@ -492,6 +492,69 @@ describe('when fragments are reassembled', () => {
 
     it('should hold no more than the overall bytes', () => {
       expect(reassembler.pendingBytes()).toBeLessThanOrEqual(8 * 1024 * 1024)
+    })
+  })
+
+  describe('and a sender starts more partial events than it may hold', () => {
+    let fragments: Uint8Array[][]
+    let result: Uint8Array | undefined
+
+    beforeEach(() => {
+      reassembler = createEventReassembler({ maxPendingEventsPerSender: 2, now: () => now })
+      fragments = [0, 1, 2].map((id) => splitEvent(event, id))
+      for (const pieces of fragments) reassembler.add('peer', pieces[0])
+      reassembler.add('peer', fragments[0][1])
+      result = reassembler.add('peer', fragments[0][2])
+    })
+
+    it('should hold only as many as it may', () => {
+      expect(reassembler.pendingCount()).toBe(2)
+    })
+
+    it('should drop its oldest', () => {
+      expect(result).toBeUndefined()
+    })
+  })
+
+  describe('and many senders each hold a little of an event that declares many pieces', () => {
+    let honest: Uint8Array[]
+    let completed: Uint8Array[]
+    let held: number
+
+    beforeEach(() => {
+      reassembler = createEventReassembler()
+      completed = []
+      held = 0
+      // Together they hold more than the overall bytes.
+      const holders = Array.from({ length: 700 }, (_, i) => `holder-${i}`)
+      const firstPiece = splitEvent(new Uint8Array(9 * FRAGMENT_DATA_BYTES), 0)[0]
+      let nextId = 0
+      let nextHolder = 0
+      const startUnfinished = () => {
+        const fragment = firstPiece.slice()
+        new DataView(fragment.buffer).setUint32(0, nextId++, true)
+        reassembler.add(holders[nextHolder++ % holders.length], fragment)
+        held = Math.max(held, reassembler.pendingBytes())
+      }
+      for (let i = 0; i < holders.length; i++) startUnfinished()
+      honest = Array.from({ length: 20 }, (_, id) =>
+        new Uint8Array(MAX_CUSTOM_EVENT_BYTES).map((_byte, i) => (i + id) % 251)
+      )
+      honest.forEach((data, id) => {
+        for (const fragment of splitEvent(data, id)) {
+          const result = reassembler.add('honest', fragment)
+          if (result) completed.push(result)
+          startUnfinished()
+        }
+      })
+    })
+
+    it('should rebuild every event of a sender that finishes them', () => {
+      expect(completed).toEqual(honest)
+    })
+
+    it('should hold no more than the overall bytes', () => {
+      expect(held).toBeLessThanOrEqual(8 * 1024 * 1024)
     })
   })
 

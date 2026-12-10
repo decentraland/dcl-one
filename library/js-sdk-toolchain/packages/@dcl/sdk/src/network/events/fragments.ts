@@ -67,14 +67,19 @@ type PendingEvent = {
   sender: string
   count: number
   received: number
+  bytes: number
   parts: (Uint8Array | undefined)[]
   startedAt: number
 }
 
+type SenderHolding = { bytes: number; events: number }
+
 export type EventReassemblerOptions = {
   /** Bytes of partial events kept per sender; past it that sender's oldest are dropped. */
   maxPendingBytesPerSender?: number
-  /** Bytes of partial events kept overall; past it the largest holder's oldest is dropped. */
+  /** Partial events kept per sender; past it that sender's oldest is dropped. */
+  maxPendingEventsPerSender?: number
+  /** Bytes of partial events kept overall; past it the oldest partial event is dropped. */
   maxPendingBytes?: number
   /** Finished or dropped event ids remembered, so their late fragments are ignored. */
   maxRememberedIds?: number
@@ -85,14 +90,14 @@ export type EventReassemblerOptions = {
 
 /**
  * Rebuilds events from CUSTOM_EVENT_FRAGMENT payloads. Fragments can be lost or reordered, so
- * partial events are bounded by bytes per sender and overall, and expire. A partial event is
- * charged its declared size when its first fragment arrives. Room for a new event is made by
- * dropping older partial events of its own sender, then of whoever holds the most; only an event
- * larger than a cap is refused.
+ * partial events are bounded by the bytes received, per sender and overall, and by a count per
+ * sender, and expire. Room for a fragment is made by dropping its sender's oldest other partial
+ * events, then the oldest partial events overall; an event that could never fit is refused.
  */
 export function createEventReassembler(options: EventReassemblerOptions = {}) {
   // Eight of the largest events per sender; about 63 of them overall.
   const maxPendingBytesPerSender = options.maxPendingBytesPerSender ?? 8 * MAX_FRAGMENTS * FRAGMENT_DATA_BYTES
+  const maxPendingEventsPerSender = options.maxPendingEventsPerSender ?? 16
   const maxPendingBytes = options.maxPendingBytes ?? 8 * 1024 * 1024
   const maxRememberedIds = options.maxRememberedIds ?? 4096
   const timeoutMs = options.timeoutMs ?? 10_000
@@ -100,20 +105,19 @@ export function createEventReassembler(options: EventReassemblerOptions = {}) {
   // Insertion order is age order in both maps.
   const pending = new Map<string, PendingEvent>()
   const finished = new Map<string, number>()
-  const senderBytes = new Map<string, number>()
+  const senders = new Map<string, SenderHolding>()
   let pendingBytes = 0
 
-  function reserved(entry: PendingEvent) {
-    return entry.count * FRAGMENT_DATA_BYTES
+  function holding(sender: string): SenderHolding {
+    return senders.get(sender) ?? { bytes: 0, events: 0 }
   }
 
   function forget(entry: PendingEvent, at: number) {
     pending.delete(entry.key)
-    const bytes = reserved(entry)
-    pendingBytes -= bytes
-    const left = (senderBytes.get(entry.sender) ?? 0) - bytes
-    if (left > 0) senderBytes.set(entry.sender, left)
-    else senderBytes.delete(entry.sender)
+    pendingBytes -= entry.bytes
+    const held = holding(entry.sender)
+    if (held.events > 1) senders.set(entry.sender, { bytes: held.bytes - entry.bytes, events: held.events - 1 })
+    else senders.delete(entry.sender)
     remember(entry.key, at)
   }
 
@@ -123,27 +127,25 @@ export function createEventReassembler(options: EventReassemblerOptions = {}) {
     if (finished.size > maxRememberedIds) finished.delete(finished.keys().next().value!)
   }
 
-  // Oldest partial event of `sender`, or the oldest of any sender holding the most bytes.
-  function oldestOf(sender?: string): PendingEvent | undefined {
-    let most = 0
-    if (sender === undefined) for (const bytes of senderBytes.values()) most = Math.max(most, bytes)
+  // Oldest partial event other than `keep`, of `sender` when given.
+  function oldestBesides(keep: PendingEvent | undefined, sender?: string): PendingEvent | undefined {
     for (const entry of pending.values()) {
-      if (sender === undefined ? senderBytes.get(entry.sender) === most : entry.sender === sender) return entry
+      if (entry !== keep && (sender === undefined || entry.sender === sender)) return entry
     }
     return undefined
   }
 
-  // Drops older partial events until `bytes` more from `sender` fit both caps.
-  function makeRoom(sender: string, bytes: number, at: number) {
-    while ((senderBytes.get(sender) ?? 0) + bytes > maxPendingBytesPerSender) {
-      const entry = oldestOf(sender)
-      if (!entry) break
-      forget(entry, at)
+  // Drops other partial events until `bytes` more for `entry` fit both byte caps.
+  function makeRoom(entry: PendingEvent, bytes: number, at: number) {
+    while (holding(entry.sender).bytes + bytes > maxPendingBytesPerSender) {
+      const victim = oldestBesides(entry, entry.sender)
+      if (!victim) break
+      forget(victim, at)
     }
     while (pendingBytes + bytes > maxPendingBytes) {
-      const entry = oldestOf()
-      if (!entry) break
-      forget(entry, at)
+      const victim = oldestBesides(entry)
+      if (!victim) break
+      forget(victim, at)
     }
   }
 
@@ -187,20 +189,27 @@ export function createEventReassembler(options: EventReassemblerOptions = {}) {
       return undefined
     }
     if (!entry) {
-      entry = { key, sender, count, received: 0, parts: new Array(count), startedAt: at }
-      const bytes = reserved(entry)
-      makeRoom(sender, bytes, at)
-      if ((senderBytes.get(sender) ?? 0) + bytes > maxPendingBytesPerSender || pendingBytes + bytes > maxPendingBytes) {
+      if (count * FRAGMENT_DATA_BYTES > Math.min(maxPendingBytesPerSender, maxPendingBytes)) {
         remember(key, at)
         return undefined
       }
+      if (holding(sender).events >= maxPendingEventsPerSender) {
+        const oldest = oldestBesides(undefined, sender)
+        if (oldest) forget(oldest, at)
+      }
+      entry = { key, sender, count, received: 0, bytes: 0, parts: new Array(count), startedAt: at }
       pending.set(key, entry)
-      senderBytes.set(sender, (senderBytes.get(sender) ?? 0) + bytes)
-      pendingBytes += bytes
+      const held = holding(sender)
+      senders.set(sender, { bytes: held.bytes, events: held.events + 1 })
     }
     if (entry.parts[index]) return undefined
+    makeRoom(entry, data.byteLength, at)
     entry.parts[index] = data
     entry.received++
+    entry.bytes += data.byteLength
+    pendingBytes += data.byteLength
+    const held = holding(sender)
+    senders.set(sender, { bytes: held.bytes + data.byteLength, events: held.events })
     if (entry.received < count) return undefined
 
     forget(entry, at)
@@ -219,7 +228,7 @@ export function createEventReassembler(options: EventReassemblerOptions = {}) {
     add,
     /** Number of partial events held. */
     pendingCount: () => pending.size,
-    /** Bytes reserved by the partial events held. */
+    /** Bytes received of the partial events held. */
     pendingBytes: () => pendingBytes
   }
 }
