@@ -289,12 +289,7 @@ impl Plugin for AvatarAnimationPlugin {
             )
                 .in_set(SceneSets::PostLoop),
         );
-        app.add_systems(
-            Update,
-            sync_movement_prop_layers
-                .after(SceneSets::PostLoop)
-                .before(PropagateSet::<RenderLayers>::default()),
-        );
+        app.add_systems(Update, movement_prop_layer_system());
         #[cfg(feature = "explorer")]
         {
             app.add_systems(
@@ -1496,7 +1491,14 @@ pub(crate) struct EmoteProp;
 #[derive(Component)]
 struct MovementProp;
 
-/// Use the avatar's layers after the camera and texture cameras have set them.
+fn movement_prop_layer_system() -> ScheduleConfigs<ScheduleSystem> {
+    // Both camera systems write the avatar layers in PostLoop.
+    sync_movement_prop_layers
+        .in_set(SceneSets::RestrictedActions)
+        .before(PropagateSet::<RenderLayers>::default())
+}
+
+/// Keep first-person movement props on the main camera's layer and retain their scene camera layers.
 fn sync_movement_prop_layers(
     mut commands: Commands,
     player: Query<(&Propagate<RenderLayers>, &Children), (With<PrimaryUser>, Without<EmoteProp>)>,
@@ -1527,7 +1529,7 @@ fn sync_movement_prop_layers(
         if let Some(mut own_layers) = own_layers {
             own_layers.set_if_neq(Propagate(layers));
         } else {
-            commands.entity(child).insert(Propagate(layers));
+            commands.entity(child).try_insert(Propagate(layers));
         }
     }
 }
@@ -2402,10 +2404,10 @@ fn play_current_emote(
                     !stand_in && active_emote.source == ActiveEmoteSource::SceneMovementAnim;
                 match (movement, params.movement_props.get(wrapper)) {
                     (true, Ok(false)) => {
-                        commands.entity(wrapper).insert(MovementProp);
+                        commands.entity(wrapper).try_insert(MovementProp);
                     }
                     (false, Ok(true)) => {
-                        commands.entity(wrapper).remove::<MovementProp>();
+                        commands.entity(wrapper).try_remove::<MovementProp>();
                     }
                     _ => {}
                 }
@@ -3955,12 +3957,11 @@ mod prop_tests {
 
         let (mut app, _) = prop_app_with(SceneBounds::unbounded(), true, upper_body, |app| {
             app.add_plugins(HierarchyPropagatePlugin::<RenderLayers>::default())
-                .add_systems(
+                .configure_sets(
                     Update,
-                    sync_movement_prop_layers
-                        .after(SceneSets::PostLoop)
-                        .before(PropagateSet::<RenderLayers>::default()),
-                );
+                    (SceneSets::PostLoop, SceneSets::RestrictedActions).chain(),
+                )
+                .add_systems(Update, movement_prop_layer_system());
         });
         let world = app.world_mut();
         let avatar = world
@@ -4030,6 +4031,45 @@ mod prop_tests {
             .source = ActiveEmoteSource::TriggeredEmote;
         app.update();
         assert_eq!(prop_layers(&mut app), vec![Some(first_person); 2]);
+    }
+
+    #[test]
+    fn a_retiring_movement_prop_tracks_camera_layers_until_its_replacement_is_ready() {
+        use crate::tests::register_test_emote_gltf;
+
+        let (mut app, avatar) = first_person_prop_app(false, ActiveEmoteSource::SceneMovementAnim);
+        let old_glider = named(&mut app, "Glider");
+        let mut gltfs = app.world_mut().resource_mut::<Assets<Gltf>>();
+        let (gltf, _) = gltfs
+            .iter()
+            .find(|(_, gltf)| gltf.named_animations.contains_key("Glide_Avatar"))
+            .unwrap();
+        let gltf = gltfs.get_strong_handle(gltf).unwrap();
+        let replacement = "replacement-glide";
+        register_test_emote_gltf(app.world_mut(), replacement, gltf);
+
+        // A camera's layers change on the frame the next prop spawns.
+        let first_person = PRIMARY_AVATAR_LIGHT_LAYER.with(9);
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(Propagate(first_person));
+        app.world_mut().get_mut::<ActiveEmote>(avatar).unwrap().urn =
+            EmoteUrn::new(replacement).unwrap();
+        app.update();
+        assert!(drawn(&app, old_glider));
+        assert_eq!(
+            app.world().get::<RenderLayers>(old_glider),
+            Some(&RenderLayers::layer(0).with(9))
+        );
+
+        app.update();
+        assert!(app.world().get_entity(old_glider).is_err());
+        let new_glider = named(&mut app, "Glider");
+        assert!(drawn(&app, new_glider));
+        assert_eq!(
+            app.world().get::<RenderLayers>(new_glider),
+            Some(&RenderLayers::layer(0).with(9))
+        );
     }
 
     #[test]
