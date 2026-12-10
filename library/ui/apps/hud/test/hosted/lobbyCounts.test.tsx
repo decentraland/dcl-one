@@ -15,10 +15,18 @@ const place = (over: Partial<LobbyPlace> = {}): LobbyPlace => ({ id: 'p1', title
 const wallets = (n: number): string[] => Array.from({ length: n }, (_, i) => `0x${i}`)
 
 describe('placeOnline', () => {
-  it('is the wallets in the room when the room is known, else the place count', () => {
-    expect(placeOnline({ connected_addresses: wallets(3), user_count: 4 })).toBe(3)
+  it('is the larger of the wallets in the room and the presence count', () => {
+    // players can be present with an empty room roster: an empty room beside a count of three is three
+    expect(placeOnline({ connected_addresses: [], user_count: 3 })).toBe(3)
+    expect(placeOnline({ connected_addresses: wallets(3), user_count: 4 })).toBe(4)
+    expect(placeOnline({ connected_addresses: wallets(5), user_count: 3 })).toBe(5)
+    expect(placeOnline({ connected_addresses: wallets(2), user_count: 0 })).toBe(2)
+  })
+
+  it('falls back to what is known when one side is missing', () => {
     expect(placeOnline({ connected_addresses: null, user_count: 4 })).toBe(4)
     expect(placeOnline({ user_count: 4 })).toBe(4)
+    expect(placeOnline({ connected_addresses: wallets(2) })).toBe(2)
     expect(placeOnline({})).toBe(0)
   })
 })
@@ -40,20 +48,13 @@ describe('the lobby counts while it stays open', () => {
 
   const home = { realm: null, parcel: '0,0', pinned: false }
 
-  it('counts the landing place as the list does: the room when known, else the place count', async () => {
-    vi.mocked(fetchConnected).mockResolvedValueOnce(place({ connected_addresses: wallets(2), user_count: 9 }))
-    const known = renderHook(() => useLanding(home))
+  it('counts the landing place as the cards do, so an empty room roster does not hide the players the presence count has', async () => {
+    vi.mocked(fetchConnected).mockResolvedValueOnce(place({ connected_addresses: [], user_count: 3 }))
+    const { result } = renderHook(() => useLanding(home))
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0)
     })
-    expect(known.result.current.online).toBe(2)
-    known.unmount()
-    vi.mocked(fetchConnected).mockResolvedValueOnce(place({ connected_addresses: null, user_count: 9 }))
-    const unknown = renderHook(() => useLanding(home))
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0)
-    })
-    expect(unknown.result.current.online).toBe(9)
+    expect(result.current.online).toBe(3)
   })
 
   it('reads the landing place again, so players who joined while the lobby was open are counted', async () => {
