@@ -795,6 +795,8 @@ export default function ItemDetail() {
   const isLand = current.category === "parcel" || current.category === "estate";
   const canBuyResale = marketplace && !!pageItemId && !isLand;
   const showResales = canBuyResale && ((hasResales && !isTokenRoute) || resaleListOpen);
+  // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
+  const offersResale = canBuyResale && hasResales;
   const bidHref = isTokenRoute ? shopPath("tokenBid", params2) : shopPath("itemBid", { contractAddress, itemId: pageItemId ?? "" });
   const stock = supply !== null && maxSupply ? { supply, max: maxSupply } : null;
   const siblings = collectionItemsQ.data?.items ?? [];
@@ -1097,10 +1099,10 @@ export default function ItemDetail() {
                       </div>
                     ) : null}
                   </div>
-                  {pageItemId || canBuyResale ? (
+                  {pageItemId || offersResale ? (
                     <div className="shop-pdp__ctas">
                       {pageItemId ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
-                      {canBuyResale ? (
+                      {offersResale ? (
                         <button
                           type="button"
                           className="shop-pdp__resale"

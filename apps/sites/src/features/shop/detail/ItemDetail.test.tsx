@@ -567,6 +567,23 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     expect(within(section).getByTestId("notify-signin").textContent).toBe("Sign in to get notified");
   });
 
+  it("should offer Buy resale only while a resale of the item is listed", async () => {
+    onTestFinished(marketplaceOn());
+    const row = { ...catalogFixtures.PRIMARY_WEARABLE, available: 0 };
+    const withResales = (resales: unknown[]) => ({
+      "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
+      "/v3/catalog/unified": () => ({ data: [row, ...resales], total: 1 + resales.length }),
+    });
+    const none = itemPage({ session: "web3", overrides: withResales([]) });
+    expect(await screen.findByTestId("detail-not-for-sale")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByTestId("buy-resale")).toBeNull());
+    none.unmount();
+    invalidateShopQueries();
+
+    itemPage({ session: "web3", overrides: withResales([RESALE_WEARABLE]) });
+    expect(await screen.findByTestId("buy-resale")).toBeTruthy();
+  });
+
   it("should show up to three related items on sale, each linking to its page, with View all", async () => {
     itemPage({ overrides: soldOut(), host: fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) });
     const similar = await screen.findByTestId("detail-similar");
