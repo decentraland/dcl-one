@@ -571,6 +571,47 @@ button.translationMark {
 .translationLit {
   color: var(--white);
 }
+.translationHover {
+  opacity: 0;
+}
+.translationHover:hover {
+  color: var(--white);
+}
+.entry:hover .translationHover,
+.translationHover:focus-visible {
+  opacity: 1;
+}
+
+/* A message's options, in the bubble's top right corner. */
+.optionsBtn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 27.5px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-xs);
+  background: var(--black-40);
+  color: var(--white);
+  cursor: pointer;
+  opacity: 0;
+}
+.optionsBtn:hover {
+  background: var(--chat-pressed);
+}
+.optionsBtn[aria-expanded='true'] {
+  background: var(--chat-hover);
+}
+.entry:hover .optionsBtn,
+.optionsBtn:focus-visible,
+.optionsBtn[aria-expanded='true'] {
+  opacity: 1;
+}
 
 /* A message that @-mentions you: purple bubble inside a 3px ruby→purple rim. */
 .mentionMe {
@@ -633,29 +674,6 @@ button.translationMark {
   cursor: pointer;
   background: url('../../assets/chat/emoji-idle.png') center / contain no-repeat;
   visibility: hidden;
-}
-/* Translate by hand: beside the reaction button, shown on hover. */
-.translateBtn {
-  align-self: center;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  margin: 0 0 0 4px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--ink-6);
-  cursor: pointer;
-  visibility: hidden;
-}
-.translateBtn:hover {
-  color: var(--white);
-}
-.entry:hover .translateBtn {
-  visibility: visible;
 }
 .entry:hover .reactBtn,
 .reactBtnOn {

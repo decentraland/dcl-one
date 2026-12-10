@@ -39,6 +39,13 @@ export type { SiteLayoutProps } from './components/AppChrome/SiteLayout'
 
 export { Button } from './components/Button/Button'
 export type { ButtonProps } from './components/Button/Button'
+export { ButtonSplit } from './components/ButtonSplit/ButtonSplit'
+export type {
+  ButtonSplitPart,
+  ButtonSplitProps,
+  ButtonSplitSize,
+  ButtonSplitVariant
+} from './components/ButtonSplit/ButtonSplit'
 
 export * from './components/AnimatedBackground/AnimatedBackground'
 export { FRAGMENT_SHADER, VERTEX_SHADER } from './components/AnimatedBackground/shaders'
@@ -46,6 +53,18 @@ export * from './components/BarButton/BarButton'
 export * from './components/CardActionButton/CardActionButton'
 export { CreditsCard } from './components/CreditsCard/CreditsCard'
 export type { CreditsCardProps } from './components/CreditsCard/CreditsCard'
+export {
+  FilterSection,
+  FilterSwitchRow,
+  ShopFilters,
+  ShopFiltersSheet
+} from './components/ShopFilters/ShopFilters'
+export type {
+  FilterSectionProps,
+  FilterSwitchRowProps,
+  ShopFiltersProps,
+  ShopFiltersSheetProps
+} from './components/ShopFilters/ShopFilters'
 export * from './components/CommunityCard/CommunityCard'
 export * from './components/CreditsButton/CreditsButton'
 export * from './components/CopyFeedback/CopyFeedback'
@@ -211,8 +230,18 @@ export { SwapLabel } from './components/SwapLabel/SwapLabel'
 export type { SwapLabelProps } from './components/SwapLabel/SwapLabel'
 export { RarityTag } from './components/RarityTag/RarityTag'
 export type { RarityTagProps, RarityTagRarity } from './components/RarityTag/RarityTag'
+export { MarkAsFavorite } from './components/MarkAsFavorite/MarkAsFavorite'
+export type {
+  MarkAsFavoriteProps,
+  MarkAsFavoriteSize,
+  MarkAsFavoriteViewport
+} from './components/MarkAsFavorite/MarkAsFavorite'
 export { Tag } from './components/Tag/Tag'
 export type { TagProps, TagTone, TagVariant } from './components/Tag/Tag'
+export { TextArrow } from './components/TextArrow/TextArrow'
+export type { TextArrowProps } from './components/TextArrow/TextArrow'
+export { ToggleIconTextButton } from './components/ToggleIconTextButton/ToggleIconTextButton'
+export type { ToggleIconTextButtonProps } from './components/ToggleIconTextButton/ToggleIconTextButton'
 
 export { FriendCTA } from './components/FriendCTA/FriendCTA'
 export type {
@@ -223,7 +252,11 @@ export type {
 
 export { FriendEntry, type FriendEntryProps } from './components/FriendEntry/FriendEntry'
 export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
+export { ResultsAssetEntry } from './components/ResultsAssetEntry/ResultsAssetEntry'
+export type { ResultsAssetEntryProps } from './components/ResultsAssetEntry/ResultsAssetEntry'
 export type { EventEntryProps } from './components/EventEntry/EventEntry'
+export { ResultsBlogEntry } from './components/ResultsBlogEntry/ResultsBlogEntry'
+export type { ResultsBlogEntryProps } from './components/ResultsBlogEntry/ResultsBlogEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'
 export type { CloseButtonProps, CloseButtonVariant } from './components/CloseButton/CloseButton'
 export { Modal } from './components/Modal/Modal'

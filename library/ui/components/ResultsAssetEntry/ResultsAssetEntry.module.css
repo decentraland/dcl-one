@@ -1,0 +1,172 @@
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+/* Figma results-asset-entry: a 72px row, a 56px thumbnail and two lines of text. The row draws its own hover where
+   the pointer can hover; a keyboard-active option, its direct parent with data-active (present, never "false") or
+   aria-selected="true", draws the same state.
+   product=white sits on a light panel (the Explorer's): dark text, a pearl hover.
+   product=semi-transparent sits on the web's dark overlay: secondary text, bg/hover. On both, the matched runs carry
+   the primary colour of that panel, so the rest of the name reads as the part the user did not type. */
+@layer dcl.components {
+  .root {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-16);
+    box-sizing: border-box;
+    min-block-size: 72px;
+    padding: var(--dcl-space-8);
+    border-radius: var(--dcl-radius-sm);
+  }
+
+  .root[data-product='white'] {
+    color: var(--dcl-neutrals-graffito);
+  }
+
+  .root[data-product='white'] .match {
+    color: var(--dcl-neutrals-shadow);
+  }
+
+  .root[data-product='white'] .creator {
+    color: var(--dcl-neutrals-cloudy-sky);
+  }
+
+  :is([data-active]:not([data-active='false']), [aria-selected='true']) > .root[data-product='white'] {
+    background: var(--dcl-neutrals-pearl);
+  }
+
+  .root[data-product='semiTransparent'] {
+    color: var(--dcl-text-secondary);
+  }
+
+  .root[data-product='semiTransparent'] .match {
+    color: var(--dcl-text-primary);
+  }
+
+  :is([data-active]:not([data-active='false']), [aria-selected='true']) > .root[data-product='semiTransparent'] {
+    background: var(--dcl-bg-hover);
+  }
+
+  /* A tap leaves no hover behind on a touch screen. */
+  @media (hover: hover) {
+    .root[data-product='white']:hover {
+      background: var(--dcl-neutrals-pearl);
+    }
+
+    .root[data-product='semiTransparent']:hover {
+      background: var(--dcl-bg-hover);
+    }
+  }
+
+  /* Figma item-card, size=small: Brand/Purple under two radial glows, the rarity's Light from the top left and the
+     rarity from the bottom right (exotic uses its Light for both; base and a missing rarity are Neutrals/Gray), and a
+     1px shine of the Light along the rim, drawn over the image as Figma draws a frame's stroke. The glows and the
+     shine's conic stops are ShopCard's: the same component at another size. */
+  .thumb {
+    --results-asset-rarity: var(--dcl-neutrals-gray);
+    --results-asset-light: var(--dcl-neutrals-gray);
+    --results-asset-glow: var(--results-asset-rarity);
+
+    position: relative;
+    flex: none;
+    inline-size: 56px;
+    block-size: 56px;
+    overflow: hidden;
+    border-radius: var(--dcl-radius-sm);
+    background:
+      radial-gradient(78% 78% at 8% 4%, var(--results-asset-light) 0%, transparent 100%),
+      radial-gradient(100% 100% at 70% 68%, var(--results-asset-glow) 0%, transparent 100%),
+      var(--dcl-brand-purple);
+    isolation: isolate;
+  }
+
+  .thumb[data-rarity='common'] {
+    --results-asset-rarity: var(--dcl-rarities-common);
+    --results-asset-light: var(--dcl-rarities-common-light);
+  }
+
+  .thumb[data-rarity='uncommon'] {
+    --results-asset-rarity: var(--dcl-rarities-uncommon);
+    --results-asset-light: var(--dcl-rarities-uncommon-light);
+  }
+
+  .thumb[data-rarity='rare'] {
+    --results-asset-rarity: var(--dcl-rarities-rare);
+    --results-asset-light: var(--dcl-rarities-rare-light);
+  }
+
+  .thumb[data-rarity='epic'] {
+    --results-asset-rarity: var(--dcl-rarities-epic);
+    --results-asset-light: var(--dcl-rarities-epic-light);
+  }
+
+  .thumb[data-rarity='legendary'] {
+    --results-asset-rarity: var(--dcl-rarities-legendary);
+    --results-asset-light: var(--dcl-rarities-legendary-light);
+  }
+
+  .thumb[data-rarity='exotic'] {
+    --results-asset-rarity: var(--dcl-rarities-exotic);
+    --results-asset-light: var(--dcl-rarities-exotic-light);
+  }
+
+  .thumb[data-rarity='mythic'] {
+    --results-asset-rarity: var(--dcl-rarities-mythic);
+    --results-asset-light: var(--dcl-rarities-mythic-light);
+  }
+
+  .thumb[data-rarity='unique'] {
+    --results-asset-rarity: var(--dcl-rarities-unique);
+    --results-asset-light: var(--dcl-rarities-unique-light);
+  }
+
+  .thumb[data-rarity='exotic'] {
+    --results-asset-glow: var(--results-asset-light);
+  }
+
+  .thumb::after {
+    content: '';
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    box-sizing: border-box;
+    border: 1px solid transparent;
+    border-radius: inherit;
+    background: conic-gradient(
+        from 220.7deg at 52.74% 52.49%,
+        var(--results-asset-light) 0deg,
+        transparent 131.44deg,
+        transparent 154.86deg,
+        var(--results-asset-light) 180deg,
+        color-mix(in srgb, var(--results-asset-light) 50%, transparent) 218.62deg,
+        color-mix(in srgb, var(--results-asset-light) 50%, transparent) 308.73deg,
+        var(--results-asset-light) 360deg
+      )
+      border-box;
+    mask:
+      linear-gradient(var(--dcl-neutrals-black) 0 0) padding-box,
+      linear-gradient(var(--dcl-neutrals-black) 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  .thumb .image {
+    background: transparent;
+  }
+
+  .text {
+    display: grid;
+    min-inline-size: 0;
+  }
+
+  .name,
+  .creator {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Figma's creator line is body/sm at a 20px line: the two lines make the 44px text block, centred in the row. */
+  .creator {
+    line-height: 20px;
+  }
+}
