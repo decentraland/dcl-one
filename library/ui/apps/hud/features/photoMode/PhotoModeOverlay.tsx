@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Close, ControlButton, MouseIcon, ScrollIcon } from '../../design'
 import { bindingsForAction, isKeyWire, keyHintFor, useBindingsSnapshot, type BindingsSnapshot } from '../../lib/bindingLabels'
+import { releasePointerFocus } from '../../lib/pressedWith'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import type { ActionWire } from '@explorer-core/engine/protocol'
 import type { PhotoModeState } from '../session/useEngineSession'
@@ -186,7 +187,8 @@ export function PhotoModeOverlay({ photoMode, onOpenGallery }: Props): React.JSX
                 className={`${styles.button} ${styles.shoot}`}
                 aria-label="Shoot"
                 aria-disabled={!canShoot || undefined}
-                onClick={() => {
+                onClick={(e) => {
+                  releasePointerFocus(e)
                   if (canShoot) photoMode.take()
                 }}
               >

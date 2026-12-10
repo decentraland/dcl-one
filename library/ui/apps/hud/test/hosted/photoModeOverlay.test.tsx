@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { render, screen, act, within } from '@testing-library/react'
+import { render, screen, act, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { PhotoModeSnapshot } from '@explorer-core/engine/protocol'
 import type { PhotoModeState } from '../../features/session/useEngineSession'
@@ -64,6 +64,30 @@ describe('photo mode overlay', () => {
     expect(shoot).not.toBeDisabled()
     await userEvent.click(shoot)
     expect(mode.take).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['ready', {}],
+    ['busy', { phase: 'encoding' }]
+  ] as [string, Partial<PhotoModeSnapshot>][])(
+    'a pointer click on Shoot while %s leaves no focus on it, so Space and Enter reach the engine',
+    async (_what, over) => {
+      render(<PhotoModeOverlay photoMode={photoMode({ snapshot: snapshot(over) })} onOpenGallery={vi.fn()} />)
+      const shoot = screen.getByRole('button', { name: 'Shoot' })
+      await userEvent.click(shoot)
+      expect(shoot).not.toHaveFocus()
+      expect(document.body).toHaveFocus()
+    }
+  )
+
+  it('a keyboard press on Shoot (a click with no count) keeps the focus on it', () => {
+    const mode = photoMode()
+    render(<PhotoModeOverlay photoMode={mode} onOpenGallery={vi.fn()} />)
+    const shoot = screen.getByRole('button', { name: 'Shoot' })
+    shoot.focus()
+    fireEvent.click(shoot, { detail: 0 })
+    expect(shoot).toHaveFocus()
+    expect(mode.take).toHaveBeenCalledTimes(1)
   })
 
   it.each([
