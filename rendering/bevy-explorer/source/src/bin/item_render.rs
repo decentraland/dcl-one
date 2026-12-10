@@ -9,7 +9,8 @@
 //!
 //! `--job` runs one job and exits; `--serve` reads one job per stdin line, answers one result line
 //! per job on stdout and exits 0 at the end of its input. A job that fails is answered and the next
-//! one runs. Only lines that start with `{` on stdout are results.
+//! one runs. Only lines that start with `{` on stdout are results. Between jobs `--serve` runs 20
+//! frames a second instead of uncapped.
 //!
 //! The base body and the eyes, eyebrows and mouth it always wears come from `--realm`, else
 //! `DCL_PEER_BASE`; one of them is required, so a renderer never falls back to a public catalyst.
@@ -132,6 +133,8 @@ const MIN_FIT_FRAME: f32 = 0.05;
 const READBACK_FRAMES: u32 = 60;
 const DEFAULT_SIZE: u32 = 512;
 const DEFAULT_TIMEOUT_MS: u64 = 180_000;
+/// The frame rate of a `--serve` process waiting for a job: enough to pick one up promptly.
+const IDLE_FPS: usize = 20;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -709,7 +712,7 @@ fn main() -> AppExit {
         eye(Vec3::Y * AVATAR_CENTRE_Y, 0.0),
     ));
     log_panics::init();
-    app.add_systems(Update, (take_job, drive, hide_body_meshes).chain());
+    app.add_systems(Update, (take_job, drive, hide_body_meshes, pace).chain());
     app.run()
 }
 
@@ -800,6 +803,20 @@ fn take_job(
         unit: None,
         files: Vec::new(),
     });
+}
+
+/// Runs frames uncapped only while a job is active; the scene loop's limiter sleeps the rest.
+fn pace(active: Option<Res<Active>>, mut config: ResMut<AppConfig>) {
+    let fps = if active.is_some() {
+        common::structs::UNCAPPED_FPS
+    } else {
+        IDLE_FPS
+    };
+    // the scene loop reads the target every frame; systems that react to a changed config
+    // (settings, caches) must not see a pacing change
+    if config.graphics.fps_target != fps {
+        config.bypass_change_detection().graphics.fps_target = fps;
+    }
 }
 
 #[derive(SystemParam)]
@@ -1665,6 +1682,42 @@ mod tests {
         assert!(!fault(CollectibleError::Failed { may_pass: false }, true));
         assert!(fault(CollectibleError::Failed { may_pass: true }, true));
         assert!(fault(CollectibleError::Failed { may_pass: false }, false));
+    }
+
+    #[test]
+    fn frames_run_uncapped_only_while_a_job_is_active() {
+        let mut app = App::new();
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = common::structs::UNCAPPED_FPS;
+        app.insert_resource(config);
+        app.add_systems(Update, pace);
+        let fps = |app: &App| app.world().resource::<AppConfig>().graphics.fps_target;
+        let changed = |app: &App| app.world().resource_ref::<AppConfig>().last_changed();
+        let inserted = changed(&app);
+
+        app.update();
+        assert_eq!(fps(&app), IDLE_FPS);
+
+        let job = job(&format!(
+            r#"{{"id": "j", "entity": {ENTITY}, "bodyShapes": ["male"], "yaws": [0]}}"#
+        ))
+        .unwrap();
+        app.insert_resource(Active {
+            job,
+            started: Instant::now(),
+            started_frame: 0,
+            item_urn: String::new(),
+            next_shape: 0,
+            unit: None,
+            files: Vec::new(),
+        });
+        app.update();
+        assert_eq!(fps(&app), common::structs::UNCAPPED_FPS);
+
+        app.world_mut().remove_resource::<Active>();
+        app.update();
+        assert_eq!(fps(&app), IDLE_FPS);
+        assert_eq!(changed(&app), inserted);
     }
 
     #[test]
