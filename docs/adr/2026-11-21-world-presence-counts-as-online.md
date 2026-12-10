@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-21
-- Amended by: [Pulse is the online authority](2026-12-10-pulse-is-the-online-authority.md) (proposed), which retires the World LiveKit leg once social reads the Pulse view.
+- Superseded in part by: [Pulse is the online authority](2026-12-10-pulse-is-the-online-authority.md) (proposed), for the topology union, once social reads the Pulse view.
 
 ## Context
 

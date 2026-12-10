@@ -2,9 +2,8 @@
 
 - Status: Proposed
 - Date: 2026-12-10
-- Amends: [Pulse owns Archipelago statistics](2026-11-10-pulse-archipelago-statistics.md), for the carrier of the population: the same statistics stream now carries native members.
-- Supersedes: [Pulse owns Archipelago statistics](2026-11-10-pulse-archipelago-statistics.md), for its heartbeat population and the observation and producer feeds that fill it.
-- Amends: [World presence counts as online](2026-11-21-world-presence-counts-as-online.md), for the World LiveKit leg of social presence.
+- Supersedes in part: [Pulse owns Archipelago statistics](2026-11-10-pulse-archipelago-statistics.md), for its heartbeat population and the observation and producer feeds that fill it. The same statistics stream stays and now carries native members.
+- Supersedes in part: [World presence counts as online](2026-11-21-world-presence-counts-as-online.md), for the topology union that decides social presence: its World LiveKit leg and its Genesis island leg.
 - Relates to: [Reserve World capacity when issuing player tokens](2026-12-03-world-player-capacity.md), which stays as it is.
 
 ## Context
@@ -27,10 +26,14 @@ standing in a scene can appear in `/comms/peers` while the place's `user_count` 
 earlier and a roster that is empty until the client joins that scene's room. A
 count that could not be read is shown as 0, which looks the same as an empty place.
 
-Pulse already authenticates every native client, knows its realm and position every
-second, and already publishes a statistics stream that every `serve` process reads.
-The population in that stream, however, is the `/ws` heartbeat set, not Pulse's own
-sessions.
+Pulse already authenticates every native client and holds its realm and position.
+It publishes a statistics stream that every `serve` process reads, and, only while
+`PULSE_CLUSTERS_ENABLED` is on, a one-second cluster pass with island and discovery
+data. The population in the statistics stream, however, is the `/ws` heartbeat set,
+not Pulse's own sessions, and the place `user_count` of Genesis is itself a
+five-minute sample of that heartbeat set rather than an independent observation.
+The member table, the one-second pass that feeds it and its publication without
+clustering are new behaviour introduced by this decision, not existing behaviour.
 
 ## Decision
 
@@ -43,6 +46,16 @@ listeners, the authoritative host, Cast streamers and watchers, voice-only
 participants and bot identities never count. Where a member is means the realm
 string its session stated and the parcel of its last accepted position.
 
+**Which realm is which.** The realm string is compared lower-cased. It names
+Genesis when it equals this node's `REALM_NAME`, the one realm the gatekeeper
+treats as Genesis City. It names a World when it equals a World's name. Place counts
+key on the pair (realm, parcel), so a member in a World realm never counts on a
+Genesis place even when its parcel coordinates coincide, and a World place is the
+members of that World's realm (a World scene place, the members on its parcels in
+that realm). A member whose realm names another catalyst's realm, any other string,
+or none (the realm is optional today) is a member and counts in the node total,
+on no place and no parcel.
+
 **The carrier.** The statistics stream of
 [Pulse owns Archipelago statistics](2026-11-10-pulse-archipelago-statistics.md)
 carries the population. Subject `archipelago.statistics.snapshots.v1`, its
@@ -50,44 +63,91 @@ framing, revisions, recovery and writer fencing stay.
 
 - Its snapshot gains a table of members (wallet, realm, position, parcel and time of
   the last update) and the time Pulse took it.
-- Each one-second pass publishes at most one coalesced members change: joins, leaves,
+- Each one-second pass, a new pass that runs whether or not clustering is on, publishes at most one coalesced members change: joins, leaves,
   realm changes and parcel changes. Movement inside a parcel is not a change.
 - The checkpoint every five seconds carries every member with its current position
   and closes any gap. A position read from a member can therefore be up to five
   seconds old.
 - Pulse publishes the population whenever a broker is configured, whether or not
-  clustering is enabled.
+  clustering is enabled. Today the statistics stream is fed by the cluster feed and
+  exists only with clustering on; this is a change. Each heartbeat is its own change
+  today; the coalesced pass replaces that.
+- With no broker configured nothing is published and every view is permanently
+  `Unavailable`: nobody is online. A deployment without a broker is therefore not
+  supported for counts.
 
 **What retires.** `/ws` heartbeats no longer count for anything. The `/ws` socket,
 its heartbeats and island assignment stay as they are for clients that use them,
 and `engine.islands` and `engine.discovery` stay for that connector. The heartbeat
 population in the statistics snapshot and its changes, and the
 `archipelago.statistics.observations.v2` and `archipelago.statistics.producer.v2`
-feeds, are deleted.
+feeds, are deleted. The LiveKit occupancy check that serves admission and the
+rehoming of orphaned rooms
+([Rehome orphaned LiveKit rooms](2026-12-09-rehome-orphaned-livekit-rooms.md)) stays; it
+is not a count of who is online and is not retired with the World leg of social
+presence.
 
 **One view, honest states.** Every `serve` process turns its statistics reader into
 one in-process view of the population, and every surface answers from that view and
-from nothing else. The view is `Fresh` while updates keep arriving, `Stale` while a
-gap is open or the last update is recent but not current, and `Unavailable` once
-nothing has arrived for long enough. A stale view serves its last state; an
-unavailable view answers `null` (for example `connected_addresses: null`), never an
-invented zero. Freshness is judged by the local receipt time of the last update, so
-clock skew between processes does not matter.
+from nothing else. Freshness is judged by the local receipt time of the last
+applied update, so clock skew between processes does not matter.
+
+| State | When | What every surface does |
+|---|---|---|
+| `Fresh` | an update was applied within 10 s and no gap is open | answers from the view |
+| `Stale` | a gap is open, or the last update is at most 30 s old | answers from the last state |
+| `Unavailable` | nothing applied for more than 30 s | answers as the table below says; never an invented zero |
+
+The 10 s bound is two checkpoint intervals: the checkpoint comes every 5 s, so a
+healthy quiet stream always meets it. The 30 s bound is shorter than the 90 s after
+which `/about` reports `comms.healthy` false. The 15 s of silence that the reader
+requires before it accepts a replacement producer
+([Pulse owns Archipelago statistics](2026-11-10-pulse-archipelago-statistics.md))
+falls inside `Stale`, so a producer switch is never visible as `Unavailable`.
+
+What an `Unavailable` view answers:
+
+| Surface | Answer |
+|---|---|
+| Places and Events `connected_addresses` | `null`; `user_count` 0 together with it, where the shape has no other form |
+| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `core-status` (pinned shapes, no `null`) | HTTP 503, as these routes already answer before the first snapshot, instead of a zero-filled body |
+| `/about` `usersCount` | 0 with `comms.healthy` true until 90 s, false after it; `acceptingUsers` follows `healthy`. While the count is unknown, the capacity gate does not refuse (`acceptingUsers` keeps its other inputs) |
+| `/lambdas/explore/realms` `userParcels` | empty, together with `usersCount` 0 from the same view |
+| Social online status | the last state is kept while `Stale`; when `Unavailable` friends are shown with no online bit rather than all offline, and the stream resumes from the view when it recovers |
+| Presence archive sampler | skips the sample, so history has a gap, never a zero row |
+| HUD and Sites | show no number for `null` |
 
 **Public shapes stay.** HTTP shapes, the `/ws` protocol and the Pulse client
 protocol are unchanged, and the pinned Archipelago statistics shapes stay byte for
 byte. What changes is what the numbers mean: the legacy statistics routes list
-native Pulse members instead of heartbeat peers, with lower-cased ids and positions
-up to five seconds old, and a place's count is the number of distinct wallets on its
+native Pulse members instead of heartbeat peers, with lower-cased ids (the 2026-11-10 ADR keeps exact peer identifiers) and in no
+guaranteed order (it keeps insertion order), with positions up to five seconds old, and a place's count is the number of distinct wallets on its
 parcels now.
+
+**Readers that are not online status.** These keep their sources and are not
+exceptions to the rule, because none of them answers who is online:
+
+- Credits room goals read `Presence::session_observed_at`, which says whether a
+  LiveKit session was observed in a room, fed by LiveKit webhooks. It is a media-room
+  fact, like `/scene-participants`.
+- World admission and capacity, below.
+
+**Readers that move to the view**, so that no answer reads two sources:
+
+- The `/about` capacity gate (`under_capacity`) and `usersCount` read the view's
+  total. The gate is advisory for the node; World admission is separate.
+- `userParcels` in `/lambdas/explore/realms` reads the parcel counts of the view
+  instead of heartbeat peers, in the same response as `usersCount`.
+- The Explore parity contract's rule that the mirrored headcount stands in when no
+  presence snapshot exists ([Explore API parity contract](2026-11-05-explore-api-parity-contract.md))
+  is removed: the view's `Unavailable` answer above replaces the stand-in.
 
 **The named exception.** World admission and capacity stay on LiveKit occupancy
 plus the unexpired grants in PostgreSQL, as in
 [Reserve World capacity when issuing player tokens](2026-12-03-world-player-capacity.md).
 Pulse cannot see Cast participants or grants that have not been redeemed, and the
 realm and position it holds are claimed by the client, so a limit keyed on them
-could be forged. That ADR is unchanged apart from one sentence: capacity is
-resource accounting, not online status.
+could be forged. That ADR is unchanged: capacity is resource accounting, not online status.
 
 **Documented limits.**
 
@@ -98,11 +158,29 @@ resource accounting, not online status.
   be possible.
 
 **Landing.** The standing rule is that an internal contract changes atomically with
-all its users. This change is a named, time-boxed exception, for this series only:
-new fields and the new change type land first; readers move one pull request at a
-time; an old field, change type or subject keeps its old meaning until it is
-deleted, and is deleted in the same change as its last reader; and no answer reads
-two sources. Client-facing contracts stay compatible throughout.
+all its users (`services/catalyst/docs/crates/agents/review-method.md`, "A change
+lands with everything it touches"). This change is a named, time-boxed exception,
+for this series only: new fields and the new change type land first; readers move
+one pull request at a time; an old field, change type or subject keeps its old
+meaning until it is deleted, and is deleted in the same change as its last reader;
+and no answer reads two sources. Client-facing contracts stay compatible
+throughout.
+
+- **Exit condition.** The exception ends with the pull request that deletes
+  `Snapshot.peers`, `Change::Peer` and `Change::Remove` and the observation and
+  producer feeds. From then on the atomic rule applies again, and no pair of old and
+  new forms remains.
+- **Deploy order.** The statistics reader requires matching producer and reader
+  protocols and has no bypass for an older version, so readers that decode the new
+  change type are deployed before Pulse emits it, and Pulse emits members before any
+  surface reads them.
+- **Restart and lease.** A restarted Pulse publishes under a new producer. Readers
+  keep serving the old producer's last state as `Stale` until 15 s of silence and a
+  complete snapshot from the new one, then switch to a view that is low until clients
+  reconnect. A Pulse that loses its deployment lease
+  ([Pulse generation fencing](2026-11-16-pulse-generation-fencing.md)) is cancelled
+  locally and publishes nothing; the successor's snapshot is accepted by the same
+  replacement rule.
 
 ## Relation to earlier decisions
 
@@ -112,9 +190,10 @@ two sources. Client-facing contracts stay compatible throughout.
   population and its feeds are removed. Pulse's ownership of the population, the
   read-only view in `serve`, content enrichment and the compatibility pins stay.
 - [World presence counts as online](2026-11-21-world-presence-counts-as-online.md):
-  its World LiveKit leg retires once social reads the view, so a wallet in a World
-  is online because it is in the view. `comms.room_events.v1` stays for its other
-  consumers.
+  routing social through the view replaces that ADR's whole topology union, its
+  Genesis island leg as well as its World LiveKit leg, so a wallet is online because
+  it is in the view. Its rule that prefixed identities do not count stays.
+  `comms.room_events.v1` stays for its other consumers.
 - [Reserve World capacity when issuing player tokens](2026-12-03-world-player-capacity.md)
   is unchanged, as above.
 
@@ -125,14 +204,23 @@ two sources. Client-facing contracts stay compatible throughout.
 - Pulse is a single process per deployment. When it is down the counts age to
   `Stale` and then `null` instead of silently reading 0; a restart repopulates the
   view as clients reconnect, and the count is low, not frozen, until then.
-- A client that is not on Pulse is not online. Every supported client uses Pulse.
+- A client that is not on Pulse is not online. Every supported client is required to
+  use Pulse. The Bevy explorer in this repository does. Unity and mobile clients are
+  not verified in this repository, and confirming each is a condition of deleting
+  the heartbeat population.
 - Realm and position are claimed by the client, as heartbeats were. One wallet is
   one member, so inflating a count takes many wallets, and admission is not keyed
   on them.
-- A native session whose transport dies without a disconnect stays a member until
-  Pulse removes it; if that is found to occur, native members get an idle expiry.
+- A native session whose transport dies ends by itself: the ENet peer timeout is 5 s
+  (`pulse/transport/host.rs`) and the QUIC idle timeout is 30 s with keepalive
+  (`pulse/transport/webtransport/quic.rs`); each raises a disconnect that removes
+  the member. No separate idle expiry exists.
 - LiveKit rosters (`/scene-participants`, scene-room routes) remain facts about
   media rooms, not online status.
+- Code and agent documentation change with the code, not with this ADR: the module
+  comment of `pulse/statistics.rs` ("never a source of admission or native
+  membership") and the paragraphs of `AGENTS.md` on the statistics population
+  ("without peer expiry") and on social online status.
 - The presence archive becomes a sampler of the view; its routes and shapes stay.
 - The size and rate of the checkpoint and change traffic are to be measured before
   the readers move; this ADR sets no figure.
