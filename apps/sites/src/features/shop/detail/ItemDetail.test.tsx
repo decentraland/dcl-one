@@ -580,13 +580,29 @@ describe("the slots the item hides", () => {
     expect(within(hides).queryByRole("link")).toBeNull();
   });
 
-  it("lists the body parts a skin covers, hands included, each with its icon", async () => {
+  it("lists the slots a skin covers, each with its icon, its hands body part left to HANDS WEAR", async () => {
     entity({ category: "skin" });
     itemPage();
     const hides = await screen.findByTestId("detail-hides");
     const items = within(hides).getAllByRole("listitem");
-    expect(items.map((li) => li.textContent)).toContain("hands");
+    expect(items.map((li) => li.textContent)).toContain("hands wear");
+    expect(items.map((li) => li.textContent)).not.toContain("hands");
     expect(items.every((li) => li.querySelector("svg"))).toBe(true);
+  });
+
+  it("lists the hands, with their icon, where the entity names them", async () => {
+    entity({ category: "skin", hides: ["hands"] });
+    itemPage();
+    const hides = await screen.findByTestId("detail-hides");
+    const hands = within(hides).getAllByRole("listitem").find((li) => li.textContent === "hands");
+    expect(hands?.querySelector("svg")).toBeTruthy();
+  });
+
+  it("lists only what a top declares, not the hands the platform hides by default", async () => {
+    entity({ category: "upper_body", hides: ["lower_body"] });
+    itemPage();
+    const hides = await screen.findByTestId("detail-hides");
+    expect(within(hides).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["lower body"]);
   });
 
   // The page has its answer once the hides query holds it: [] for nothing hidden, null for an entity it couldn't read.

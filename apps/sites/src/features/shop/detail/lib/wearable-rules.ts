@@ -56,13 +56,19 @@ export async function fetchVrmExportBlocked(urn: string): Promise<boolean | null
 /**
  * The slots the wearable hides on the avatar, its own aside, as its entity declares them (a skin covers the whole body);
  * null when it could not be read. The entity is the one the VRM flag and the preview read, so it costs no request.
+ * Only what the entity declares is listed: the platform's default hiding (an upper body hides the hands unless
+ * `removesDefaultHiding` keeps them, explorer-core's `itemHides`) is not, by product decision. A skin's hands, a body
+ * part and not a slot to shop for, are left out too: its HANDS WEAR already says it, unless the entity names them.
  */
 export async function fetchItemHides(urn: string): Promise<string[] | null> {
   try {
     const data = (await readEntities([urn])).get(urn.toLowerCase())?.metadata?.data;
     if (!data?.category) return null;
-    const hidden = hiddenBy({ urn, category: data.category, hides: slotNames(data.hides), replaces: slotNames(data.replaces) });
+    const hides = slotNames(data.hides);
+    const replaces = slotNames(data.replaces);
+    const hidden = hiddenBy({ urn, category: data.category, hides, replaces });
     hidden.delete(data.category);
+    if (data.category === "skin" && !hides.includes("hands") && !replaces.includes("hands")) hidden.delete("hands");
     return [...hidden];
   } catch {
     return null;

@@ -98,12 +98,38 @@ describe("what the iframe mounts with", () => {
     expect(params().get("disableBackground")).toBe("true");
     expect(params().get("unity")).toBe("true");
     expect(params().get("mode")).toBe("marketplace");
+    // Unity's own view switcher hidden: the page draws Figma's toggle over it once it has drawn.
+    expect(params().get("hideControls")).toBe("true");
     expect(thumb()).not.toBeNull();
+    expect(screen.queryByTestId("preview-toggle")).toBeNull();
 
     fromPreview({ type: "load", payload: { renderer: "unity" } });
     expect(thumb()).toBeNull();
-    // Unity draws its own view and emote controls.
+    expect(screen.getByRole("radio", { name: "On avatar" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  test("the page's toggle over Unity shows the item alone in the same frame, by an update", () => {
+    render(<ItemPreview item={item()} renderer="full" />);
+    const first = frame();
+    const posted = vi.spyOn(frame()!.contentWindow!, "postMessage");
+    fromPreview({ type: "ready" });
+    fromPreview({ type: "load", payload: { renderer: "unity" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
+    expect(frame()).toBe(first);
+    const updates = posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update");
+    expect(updates.at(-1)![0]).toMatchObject({ type: "update", payload: { options: { type: "wearable" } } });
+    fromPreview({ type: "load", payload: { renderer: "unity" } });
+    expect(frame()).toBe(first);
+    expect(screen.getByRole("radio", { name: "Item" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  test("an emote through Unity keeps Unity's own controls: none hidden, and no toggle or playbar of the page's", () => {
+    render(<ItemPreview item={item({ category: "emote" } as Partial<CatalogItem>)} renderer="full" />);
+    expect(params().get("unity")).toBe("true");
+    expect(params().has("hideControls")).toBe(false);
+    fromPreview({ type: "load", payload: { renderer: "unity" } });
     expect(screen.queryByTestId("preview-toggle")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Play emote" })).toBeNull();
   });
 
   test("while the 3D preview loads, the thumbnail stands with a spinner under it, the frame hidden behind until it draws", () => {
@@ -588,16 +614,33 @@ describe("the Bevy avatar preview", () => {
   const bevy = (unity: boolean) => primeRemoteFlags({ "dapps-unity-wearable-preview": unity, "dapps-shop-bevy-avatar-preview": true });
   const fromBevy = (data: unknown) => fromPreview(data, frame()!.contentWindow, window.location.origin);
 
-  test("with its flag on, the item page draws with Bevy in marketplace mode, with no controls of the page's own", () => {
+  test("with its flag on, the item page draws with Bevy in marketplace mode, its own controls hidden under the page's toggle", () => {
     bevy(true);
     render(<ItemPreview item={item()} renderer="full" />);
     expect(frame()!.src.startsWith(`${window.location.origin}/avatar-preview/?`)).toBe(true);
     expect(params().get("mode")).toBe("marketplace");
     expect(params().get("profile")).toBe("default");
     expect(params().has("unity")).toBe(false);
+    expect(params().get("hideControls")).toBe("true");
     fromBevy({ type: "load", payload: { renderer: "bevy" } });
     expect(thumb()).toBeNull();
-    expect(screen.queryByTestId("preview-toggle")).toBeNull();
+    expect(screen.getByRole("radio", { name: "On avatar" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  test("the page's toggle over Bevy asks for its item view by `type`, keeping the avatar it draws the item for, in the same frame", () => {
+    bevy(true);
+    render(<ItemPreview item={item()} renderer="full" />);
+    const first = frame();
+    const posted = vi.spyOn(frame()!.contentWindow!, "postMessage");
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
+    const updates = posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update");
+    // Bevy's own switcher keeps the profile and body shape for the item view: it draws the item in that shape and skin.
+    expect(updates.at(-1)![0]).toMatchObject({ type: "update", payload: { options: { type: "wearable", profile: "default", bodyShape: params().get("bodyShape") } } });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    expect(frame()).toBe(first);
+    expect(screen.getByRole("radio", { name: "Item" }).getAttribute("aria-checked")).toBe("true");
   });
 
   test("an emote leaves Bevy its own controls, its playback among them: no framing that hides them, and no second playbar", () => {

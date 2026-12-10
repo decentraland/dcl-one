@@ -271,11 +271,16 @@
 }
 /* Figma's creator and collection row: 32px apart, wrapping 8px under each other, 16px above and below. */
 .shop-pdp .shop-detail__meta {
+  /* Figma's creator and collection share one row; a name that doesn't fit is cut short by its badge (ellipsis). */
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--dcl-space-8) var(--dcl-space-32);
   padding: var(--dcl-space-16) 0;
+}
+/* The collection gives way first: the creator keeps its whole name, up to half the row. */
+.shop-pdp .shop-detail__meta > :not([data-kind="collection"]) {
+  flex: none;
+  max-width: 50%;
 }
 .shop-pdp__col {
   display: flex;
@@ -730,6 +735,12 @@ button.shop-pdp__textlink {
   }
   .shop-pdp .shop-detail__meta {
     order: 1;
+    /* Figma's mobile pdp-info: the creator over the collection, space/8 apart. */
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .shop-pdp .shop-detail__meta > :not([data-kind="collection"]) {
+    max-width: 100%;
   }
   .shop-pdp .shop-pdp__section,
   .shop-pdp .shop-detail__permissions {

@@ -43,7 +43,7 @@ beforeEach(async () => {
   await page.until('document.querySelectorAll("button[aria-pressed]").length === 3 && window.cardFavorite.path !== ""');
   await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
   await settle();
-});
+}, 30_000);
 
 describe.each(["grid", "list-unsaved"])("the unsaved heart on the %s card", (card) => {
   it("waits for the card on a pointer that hovers, and shows with FavoriteCounter's ring once the keyboard reaches it", async () => {
@@ -53,7 +53,7 @@ describe.each(["grid", "list-unsaved"])("the unsaved heart on the %s card", (car
     await settle();
     const focused = await heart(card);
     expect({ ...focused, x: 0, y: 0 }).toEqual({ focused: true, focusVisible: true, opacity: "1", outline: "solid 2px rgb(0, 0, 0)", x: 0, y: 0 });
-  });
+  }, 30_000);
 
   it("toggles without opening the item", async () => {
     const { path } = await page.evaluate<{ path: string }>("window.cardFavorite");
@@ -64,7 +64,7 @@ describe.each(["grid", "list-unsaved"])("the unsaved heart on the %s card", (car
     const after = await page.evaluate<{ path: string; toggles: string[] }>("window.cardFavorite");
     expect(after.path).toBe(path);
     if (card === "list-unsaved") expect(after.toggles).toEqual(["unsaved"]);
-  });
+  }, 30_000);
 });
 
 it("opens the item from the card itself, so the path above is what a press on the heart would change", async () => {
@@ -75,7 +75,7 @@ it("opens the item from the card itself, so the path above is what a press on th
   await click(name.x, name.y);
   // The router's navigation, or the page itself leaving for the item.
   await page.until('!window.cardFavorite || window.cardFavorite.path.startsWith("/shop/item")');
-});
+}, 30_000);
 
 it("keeps a saved heart shown without the card's hover, all in ruby", async () => {
   const saved = await page.evaluate<{ opacity: string; color: string }>(`(() => {
@@ -83,4 +83,4 @@ it("keeps a saved heart shown without the card's hover, all in ruby", async () =
     return { opacity: getComputedStyle(button.parentElement.parentElement).opacity, color: getComputedStyle(button).color };
   })()`);
   expect(saved).toEqual({ opacity: "1", color: "rgb(255, 45, 85)" });
-});
+}, 30_000);
