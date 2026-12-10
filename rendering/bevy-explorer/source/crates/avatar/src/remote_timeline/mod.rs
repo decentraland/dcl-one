@@ -15,14 +15,6 @@
 //! Plain arithmetic on seconds and vectors, no ECS: the receiver systems own the samples and
 //! call in.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the timing core is exercised by its tests until the receiver plays from it"
-    )
-)]
-
 use bevy::math::Vec3;
 
 pub(crate) mod buffer;

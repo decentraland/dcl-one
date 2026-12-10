@@ -665,11 +665,12 @@ impl LocalAudioSource {
 #[derive(Event)]
 pub struct PlayerPositionEvent {
     pub player: Entity,
-    /// Local receive time (`time.elapsed_secs_f64()`) — drives the interpolation catch-up window.
+    /// Local receive time (`time.elapsed_secs_f64()`, virtual). Playback times the state by
+    /// `receipt` and `Time<Real>` instead.
     pub time: f64,
     /// The source clock for this update, in seconds: the Pulse server tick, or the sender's own
-    /// clock on the LiveKit path. Only ever compared against a previous value from the same
-    /// source, to reject reordered/duplicate packets.
+    /// clock on the LiveKit path. Remote avatar playback orders the states of one source by it and
+    /// plays them on it.
     ///
     /// `f64` because a Pulse tick is absolute milliseconds (~2.4e9). In `f32` that has a 256ms
     /// quantum, so consecutive deltas collapse onto one value and the strictly-newer gate drops
@@ -694,11 +695,12 @@ pub struct PlayerPositionEvent {
     pub teleport: bool,
     /// Per-axis ± box the true position lies within (the position quantization half-step). `ZERO`
     /// for precise sources (LiveKit, full-state snapshots); set only by the Pulse delta receiver,
-    /// where position arrives quantized. `foreign_dynamics` dead-reckons inside this box instead of
-    /// snapping to `translation`, so a slowly-moving peer doesn't jitter on the quantization grid.
+    /// where position arrives quantized. Remote avatar playback resolves the position inside this
+    /// box instead of taking `translation`, so a slowly-moving peer doesn't jitter on the grid.
     pub precision: Vec3,
     /// For a Pulse state: its kind, sequence and clock epoch, and when the transport read it.
-    /// `None` on the legacy path.
+    /// `None` from a source that does not say; playback then reads `timestamp` as the sender's
+    /// own clock and the frame's real time as the receive time.
     pub receipt: Option<PulseReceipt>,
 }
 

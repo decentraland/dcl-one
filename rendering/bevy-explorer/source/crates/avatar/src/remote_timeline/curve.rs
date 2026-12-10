@@ -50,6 +50,13 @@ pub(crate) enum EdgeMode {
     OneSidedHermite,
     /// A straight line across every edge segment, and across a segment with an idle end. No
     /// cubic can dip on such a segment, but it cuts any apex inside it short.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "an alternative the replication bench compares with the default; playback uses the default"
+        )
+    )]
     Linear,
     /// The sent velocities as slopes on every segment, edges included: the control the tests
     /// measure the edge modes against.
@@ -66,6 +73,13 @@ pub(crate) enum YawMode {
     Smooth,
     /// Each sample's heading from the moment the playhead reaches it until the next one: turns
     /// lag by up to a segment and step once per sample.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "an alternative the replication bench compares with the default; playback uses the default"
+        )
+    )]
     Stepped,
 }
 

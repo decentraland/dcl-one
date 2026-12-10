@@ -2173,6 +2173,25 @@ fn a_probe_sends_one_resync_and_schedules_no_retry() {
     assert_eq!(decoder.probe(wallet()), None);
 }
 
+/// A receipt's time reads on the scale of `Time<Real>::elapsed`, which starts at the first update,
+/// not at the clock's creation: an app that takes seconds to build must not have every state read
+/// that much later than it was.
+#[test]
+fn a_receipt_reads_on_the_real_clocks_elapsed_scale() {
+    let startup = Instant::now();
+    let mut real = bevy::time::Time::<bevy::time::Real>::new(startup);
+    real.update_with_instant(startup + Duration::from_secs(3));
+    real.update_with_instant(startup + Duration::from_millis(3500));
+    let receipt = PulseReceipt {
+        kind: PulseSampleKind::Delta,
+        seq: 1,
+        clock_epoch: 0,
+        received_at: startup + Duration::from_millis(3400),
+    };
+    assert_eq!(real.elapsed_secs_f64(), 0.5);
+    assert!((receipt.received_secs(&real) - 0.4).abs() < 1e-9);
+}
+
 /// Every new connection follows a reset, and its server ticks are not comparable with the last
 /// one's: the states it brings carry a new clock epoch, shared by all of them.
 #[test]

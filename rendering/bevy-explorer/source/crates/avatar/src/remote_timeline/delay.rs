@@ -61,6 +61,13 @@ pub(crate) enum DelayMode {
     /// The 95th percentile plus 10 ms, about 180 ms in the same conditions. Nearly every
     /// segment is interpolated between two received states, so turns and stops keep their
     /// shape, for about 35 ms more latency.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "an alternative the replication bench compares with the default; playback uses the default"
+        )
+    )]
     Smooth,
 }
 
@@ -94,6 +101,13 @@ impl DelayMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tier {
     Near,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the receiver tells the tiers apart by their cadence, and the near and middle tiers share one"
+        )
+    )]
     Mid,
     Far,
 }

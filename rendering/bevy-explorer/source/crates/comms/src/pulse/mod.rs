@@ -271,10 +271,11 @@ pub struct PulseReceipt {
 }
 
 impl PulseReceipt {
-    /// [`Self::received_at`] on `real`'s scale: seconds since its startup, as `elapsed` counts.
+    /// [`Self::received_at`] on the scale of `real`'s `elapsed`: seconds since its first update,
+    /// which comes after its startup by however long the app took to build.
     pub fn received_secs(&self, real: &bevy::time::Time<bevy::time::Real>) -> f64 {
         self.received_at
-            .saturating_duration_since(real.startup())
+            .saturating_duration_since(real.first_update().unwrap_or(real.startup()))
             .as_secs_f64()
     }
 }
