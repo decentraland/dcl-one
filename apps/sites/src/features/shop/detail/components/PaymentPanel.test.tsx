@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
@@ -237,6 +237,46 @@ describe("a creator's sale on the Credits price (Figma pdp-buy-section, type=off
     expect(screen.queryByTestId("detail-price-was")).toBeNull();
     expect(screen.queryByTestId("detail-countdown")).toBeNull();
     expect(screen.queryByTestId("detail-offer-stock")).toBeNull();
+  });
+});
+
+describe("the phone's pinned buy bar (Figma pdp-buy-bar)", () => {
+  let report: ((intersecting: boolean) => void) | null = null;
+  beforeEach(() => {
+    report = null;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private cb: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe() {
+          report = (isIntersecting) => this.cb([{ isIntersecting }]);
+        }
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("should stay hidden while the panel's own buttons are in view", () => {
+    show(storeMint(web3()), web3());
+    act(() => report!(true));
+    expect(screen.getByTestId("buy-bar")).not.toBeVisible();
+  });
+
+  it("should show the price, Buy now and the cart once the buttons are out of view, and act as they do", () => {
+    const { onBuy, onAddToCart } = show(storeMint(web3()), web3());
+    act(() => report!(false));
+    const bar = screen.getByTestId("buy-bar");
+    expect(bar).not.toHaveAttribute("hidden");
+    expect(bar.textContent).toContain("12");
+    fireEvent.click(within(bar).getByTestId("bar-buy"));
+    expect(onBuy).toHaveBeenCalledWith("credits", expect.anything(), undefined);
+    const cart = within(bar).getByTestId("bar-add-to-cart");
+    expect(cart).toHaveAccessibleName(screen.getByTestId("cta-add-to-cart").getAttribute("aria-label")!);
+    fireEvent.click(cart);
+    expect(onAddToCart).toHaveBeenCalledWith(null);
+    act(() => report!(true));
+    expect(bar).toHaveAttribute("hidden");
   });
 });
 

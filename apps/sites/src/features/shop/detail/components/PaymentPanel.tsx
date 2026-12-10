@@ -96,11 +96,11 @@ function OptionPrice({ row, listing, network, testId = `price-${row.method}`, si
 }
 
 /** Top up keeps the page a single-page app: the link opens the credits page through the router. */
-function TopUpButton({ to }: { to: string }) {
+function TopUpButton({ to, bar = false }: { to: string; bar?: boolean }) {
   const href = useHref(to);
   const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
   return (
-    <Button variant="primary" size="lg" className="shop-pay__buy" href={href} onClick={onClick} data-testid="cta-top-up">
+    <Button variant="primary" size="lg" className={bar ? "shop-pay__barbuy" : "shop-pay__buy"} href={href} onClick={onClick} data-testid={bar ? "bar-top-up" : "cta-top-up"}>
       {t("itemDetail.topUp")}
     </Button>
   );
@@ -108,6 +108,19 @@ function TopUpButton({ to }: { to: string }) {
 
 export default function PaymentPanel(props: PaymentPanelProps) {
   const { offer, status, listing, session, wallet, item } = props;
+  // The phone's pinned bar shows while the panel's own buttons are out of view (Figma pdp-buy-bar); with no observer (a
+  // server render, a test) the buttons count as in view and the bar stays hidden.
+  const [ctas, ctasRef] = useState<HTMLDivElement | null>(null);
+  const [ctasOut, setCtasOut] = useState(false);
+  useEffect(() => {
+    if (!ctas || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(([entry]) => setCtasOut(!entry!.isIntersecting));
+    io.observe(ctas);
+    return () => {
+      io.disconnect();
+      setCtasOut(false);
+    };
+  }, [ctas]);
   const cardClosed = props.cardPurchases === "paused" ? props.cardPurchases : null;
   const groupName = useId();
   const split = useCreditsManaSplit();
@@ -175,6 +188,38 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const stock = props.stock ?? null;
   const inDialog = !!props.onBuyNow;
   const sale = current.method === "credits" ? (props.sale ?? null) : null;
+  const cartLabel = props.atStockCap ? t("itemDetail.maxInCart") : props.inCart ? t("itemDetail.inCart") : t("itemDetail.addToCart");
+  const cartDisabled = props.inCart || props.atStockCap || props.canAdd === false;
+  const addToCart = () => props.onAddToCart(current.method === primary ? null : current.method);
+  // The page's buy action, in the panel and in the phone's pinned bar (`bar`), which takes its own test ids.
+  const primaryCta = (bar: boolean) => {
+    const className = bar ? "shop-pay__barbuy" : "shop-pay__buy";
+    const id = (name: string) => (bar ? `bar-${name}` : `cta-${name}`);
+    if (inDialog)
+      return (
+        <Button variant="primary" size="lg" className={className} onClick={props.onBuyNow} data-testid={id("buy-now")}>
+          {pdpText("assetCard.buyNow")}
+        </Button>
+      );
+    if ((current.state.kind === "signInRequired" || deferToSignIn) && wallet.onSignIn)
+      return (
+        <Button variant="primary" size="lg" className={className} onClick={wallet.onSignIn} data-testid={id("sign-in")}>
+          {pdpText("assetCard.buyNow")}
+        </Button>
+      );
+    if (current.state.kind === "topUpRequired" && !cardClosed) return <TopUpButton to={`${SHOP_BASE}/credits?returnTo=${encodeURIComponent(item.href)}`} bar={bar} />;
+    if (current.state.kind === "walletRequired" && !guidance && wallet.onConnectWallet)
+      return (
+        <Button variant="primary" size="lg" className={className} onClick={wallet.onConnectWallet} data-testid={id("connect")}>
+          {t("itemDetail.connectWallet")}
+        </Button>
+      );
+    return (
+      <Button variant="primary" size="lg" className={className} onClick={() => offer && props.onBuy(current.method, offer, splitting ? mixed! : undefined)} disabled={!ready} data-testid={id("buy")}>
+        {buyLabel}
+      </Button>
+    );
+  };
   return (
     <div className="shop-pay" data-testid="payment-panel" data-mana-only={manaOnly || undefined}>
       <div className="shop-pay__block">
@@ -306,47 +351,31 @@ export default function PaymentPanel(props: PaymentPanelProps) {
 
       {/* Figma's pdp-buy-section: Button primary and secondary, lg and full width. The price inside Buy shows only in
           the pinned mobile bar (paymentpanel.css), which keeps its own layout until the redesigned bar lands. */}
-      <div className="shop-pay__ctas" data-dual>
-        {inDialog ? (
-          <Button variant="primary" size="lg" className="shop-pay__buy" onClick={props.onBuyNow} data-testid="cta-buy-now">
-            {pdpText("assetCard.buyNow")}
-            <span className="shop-pay__ctaprice" aria-hidden>
-              <OptionPrice row={current} listing={listing} network={network} testId="" />
-            </span>
-          </Button>
-        ) : (current.state.kind === "signInRequired" || deferToSignIn) && wallet.onSignIn ? (
-          <Button variant="primary" size="lg" className="shop-pay__buy" onClick={wallet.onSignIn} data-testid="cta-sign-in">
-            {pdpText("assetCard.buyNow")}
-            <span className="shop-pay__ctaprice" aria-hidden>
-              <OptionPrice row={current} listing={listing} network={network} testId="" />
-            </span>
-          </Button>
-        ) : current.state.kind === "topUpRequired" && !cardClosed ? (
-          <TopUpButton to={`${SHOP_BASE}/credits?returnTo=${encodeURIComponent(item.href)}`} />
-        ) : current.state.kind === "walletRequired" && !guidance && wallet.onConnectWallet ? (
-          <Button variant="primary" size="lg" className="shop-pay__buy" onClick={wallet.onConnectWallet} data-testid="cta-connect">
-            {t("itemDetail.connectWallet")}
-          </Button>
-        ) : (
-          <Button variant="primary" size="lg" className="shop-pay__buy" onClick={() => offer && props.onBuy(current.method, offer, splitting ? mixed! : undefined)} disabled={!ready} data-testid="cta-buy">
-            {buyLabel}
-            <span className="shop-pay__ctaprice" aria-hidden>
-              <OptionPrice row={current} listing={listing} network={network} testId="" />
-            </span>
-          </Button>
-        )}
+      <div className="shop-pay__ctas" ref={ctasRef}>
+        {primaryCta(false)}
         <Button
           variant="secondary"
           size="lg"
           className="shop-pay__cart"
           startIcon={<Icon name="cart" size={24} />}
-          onClick={() => props.onAddToCart(current.method === primary ? null : current.method)}
-          disabled={props.inCart || props.atStockCap || props.canAdd === false}
-          aria-label={props.atStockCap ? t("itemDetail.maxInCart") : props.inCart ? t("itemDetail.inCart") : t("itemDetail.addToCart")}
+          onClick={addToCart}
+          disabled={cartDisabled}
+          aria-label={cartLabel}
           data-testid="cta-add-to-cart"
         >
-          <span className="shop-pay__cartlabel">{props.atStockCap ? t("itemDetail.maxInCart") : props.inCart ? t("itemDetail.inCart") : t("itemDetail.addToCart")}</span>
+          <span className="shop-pay__cartlabel">{cartLabel}</span>
         </Button>
+      </div>
+      {/* Figma pdp-buy-bar, on a phone only: the price, Buy now and the cart, pinned to the bottom of the screen while the
+          buttons above are out of view. Hidden, it is out of the page and its reading order. */}
+      <div className="shop-pay__bar" hidden={!ctasOut} data-testid="buy-bar">
+        <span className="shop-pay__barprice">
+          <OptionPrice row={current} listing={listing} network={network} testId="" size="lg" />
+        </span>
+        {primaryCta(true)}
+        <button type="button" className="shop-pay__barcart" onClick={addToCart} disabled={cartDisabled} aria-label={cartLabel} data-testid="bar-add-to-cart">
+          <Icon name="cart" size={36} />
+        </button>
       </div>
     </div>
   );

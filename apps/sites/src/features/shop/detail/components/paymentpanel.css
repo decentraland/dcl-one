@@ -207,6 +207,42 @@
   flex-direction: column;
   gap: 16px;
 }
+/* The phone's pinned bar (Figma pdp-buy-bar): never on a wider screen. */
+.shop-pay__bar,
+.shop-pay__bar[hidden] {
+  display: none;
+}
+.shop-pay__barprice {
+  flex: none;
+  display: inline-flex;
+}
+.shop-pay__barbuy {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 52px;
+}
+/* Figma's cart: 52px of Black 40, the 36px glyph 8px from its edges. */
+.shop-pay__barcart {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-40);
+  color: var(--dcl-text-primary);
+  cursor: pointer;
+}
+.shop-pay__barcart:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.shop-pay__barcart:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}
 /* The buttons are the library's Button (primary and secondary, lg): only their width is the panel's. */
 .shop-pay__buy,
 .shop-pay__cart {
@@ -216,21 +252,6 @@
 .shop-pay__cart {
   --button-icon-size: 24px;
 }
-.shop-pay__ctaprice {
-  display: none;
-  align-items: center;
-  gap: 6px;
-}
-.shop-pay__ctaprice .shop-price__credits,
-.shop-pay__ctaprice .shop-price__mana {
-  font-size: 15px;
-  font-weight: inherit;
-}
-.shop-pay__ctaprice .shop-price__mark {
-  width: 18px !important;
-  height: 18px !important;
-}
-
 .shop-pay__skeleton {
   height: 30px;
   width: 40%;
@@ -244,39 +265,19 @@
 }
 
 @media (max-width: 900px) {
-  .shop-pdp .shop-pay__ctas[data-dual] {
+  /* Figma pdp-buy-bar: surface/brand, 16px around, the price (lg), Buy now filling the row and the 52px cart, 12px
+     apart, pinned to the bottom while the panel's own buttons are out of view. */
+  .shop-pdp .shop-pay__bar:not([hidden]) {
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
     z-index: 40;
-    flex-direction: row;
-    align-items: stretch;
-    margin-top: 0;
-    padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
-    background: #2b0e44;
-    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.35);
-  }
-  .shop-pdp .shop-pay__ctas[data-dual] .shop-pay__buy {
-    flex: 1 1 auto;
-    width: auto;
-  }
-  /* The pinned bar's Buy shows its price 8px after the label, both centred. */
-  .shop-pdp .shop-pay__ctas[data-dual] .shop-pay__buy [data-button-label] {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: var(--dcl-space-8);
-  }
-  .shop-pdp .shop-pay__ctas[data-dual] .shop-pay__ctaprice {
-    display: inline-flex;
-  }
-  .shop-pdp .shop-pay__ctas[data-dual] .shop-pay__cart {
-    flex: 0 0 auto;
-    width: 56px;
-    padding: 0;
-  }
-  .shop-pdp .shop-pay__ctas[data-dual] .shop-pay__cart [data-button-label] {
-    display: none;
+    gap: var(--dcl-space-12);
+    padding: var(--dcl-space-16) var(--dcl-space-16) calc(var(--dcl-space-16) + env(safe-area-inset-bottom));
+    background: var(--dcl-bg-surface-brand, #4c147c);
   }
   .shop-pay__options {
     grid-template-columns: 1fr;
