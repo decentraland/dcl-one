@@ -701,6 +701,27 @@ applies the gates. Expectations:
   `apps/bevy-explorer/src/play/test/inWorldShopNames.test.tsx` (the Shop opening on the section); the
   engine's gates and verdicts in `crates/restricted_actions/src/explorer_ui.rs`.
 
+## Passport-opened Shop
+
+The passport's SHOP (an equipped item's, a creation's Buy or View) opens the in-world Shop on that item
+(`session.shop.openItem`, offered only where the host has the in-world Shop and the scene editor does not hold the
+HUD). Expectations:
+
+- **The item travels with the Shop's state** (`session.shop.item`, a new object per ask, so the same item asked again
+  is a new ask) and is cleared when the Shop closes. `openItem` opens the Shop outright (`showShop`), never as a toggle.
+- **The passport goes first.** Unsaved profile edits ask "Discard changes?" before the Shop opens; Keep editing opens
+  nothing.
+- **Only Polygon collection items** (`inWorldShopItem`: a collections-v2 urn with a 20-byte contract) get the action;
+  any other listed item keeps its web link.
+- **The Shop takes it while rendering**, on its home, reads the urn's own catalogue row
+  (`fetchCatalogItemByUrn`), and opens its panel tried on: an emote at once, a wearable once the look is known, or
+  without the try-on after `ASKED_LOOK_WAIT_MS`. An item it cannot find says so in a toast. The player's own choice
+  (a pick, a try-on, an outfit, a section, a typed search) or closing the Shop drops an ask not opened yet.
+- Tests: `library/ui/apps/hud/test/hosted/shopRequest.test.tsx` (the session contract);
+  `library/ui/apps/hud/test/hosted/passport.container.test.tsx` (the discard confirm); `profile.passport` and
+  `profile.passportCreations` (the tiles' action); `apps/bevy-explorer/src/play/test/inWorldShop.test.tsx` ("opened
+  on an item").
+
 ## Preview texture optimization
 
 A scene preview served by `dcl-scene-cli start` reports its background texture import on the

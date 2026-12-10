@@ -18,6 +18,8 @@ import {
   GeneralRightArrow,
   HintsButton,
   KeyCap,
+  MarkAsFavorite,
+  type MarkAsFavoriteViewport,
   MenusNotifications,
   MenusPlayers,
   MenusSettings,
@@ -36,6 +38,29 @@ import {
 import type { GalleryEntry } from '../registry'
 import { people } from './data'
 import layout from './layout.module.css'
+
+const favoriteSizes = ['xl', 'lg', 'md', 'sm'] as const
+
+// A fake request: the heart is busy for 800ms, then flips.
+function FavoriteToggle({ viewport, label }: { viewport: MarkAsFavoriteViewport; label: string }) {
+  const [selected, setSelected] = useState(false)
+  const [busy, setBusy] = useState(false)
+  return (
+    <MarkAsFavorite
+      selected={selected}
+      busy={busy}
+      viewport={viewport}
+      aria-label={label}
+      onClick={() => {
+        setBusy(true)
+        setTimeout(() => {
+          setSelected((value) => !value)
+          setBusy(false)
+        }, 800)
+      }}
+    />
+  )
+}
 
 function ToggleIconTextButtonExample({
   product,
@@ -748,6 +773,49 @@ export const actionEntries: GalleryEntry[] = [
               aria-label="Add to calendar"
               icon={<GeneralAddToCalendar size={24} aria-hidden="true" />}
             />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'MarkAsFavorite',
+    group: 'Actions',
+    summary:
+      'The favorite toggle (heart): default, selected and blocked, in four sizes on desktop and mobile.',
+    components: ['MarkAsFavorite'],
+    examples: [
+      ...(['desktop', 'mobile'] as const).map((viewport) => ({
+        id: `${viewport}-states`,
+        title: `${viewport === 'desktop' ? 'Desktop' : 'Mobile'}: default, selected and blocked in xl, lg, md and sm`,
+        render: () => (
+          <div className={layout.stack}>
+            {(['default', 'selected', 'blocked'] as const).map((state) => (
+              <div key={state} className={layout.row}>
+                {favoriteSizes.map((size) => (
+                  <MarkAsFavorite
+                    key={size}
+                    size={size}
+                    viewport={viewport}
+                    selected={state === 'selected'}
+                    blocked={state === 'blocked'}
+                    aria-label={`${state} ${size}`}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      })),
+      {
+        id: 'interactive',
+        title:
+          'Interactive: click to toggle, busy for 800ms while a fake request runs (desktop, mobile and responsive lg)',
+        render: () => (
+          <div className={layout.row}>
+            <FavoriteToggle viewport="desktop" label="Favorite Hat (desktop)" />
+            <FavoriteToggle viewport="mobile" label="Favorite Hat (mobile)" />
+            <FavoriteToggle viewport="responsive" label="Favorite Hat (responsive)" />
           </div>
         )
       }
