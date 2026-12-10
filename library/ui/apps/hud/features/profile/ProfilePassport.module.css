@@ -280,7 +280,7 @@
   position: relative;
   flex: 1;
   min-height: 0;
-  margin-top: 19px;
+  margin-top: 20px;
   display: flex;
 }
 .content {
@@ -291,7 +291,7 @@
   padding: 0 36px 37px 0;
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 10px;
 }
 .content::-webkit-scrollbar {
   display: none;
@@ -309,9 +309,13 @@
 .card {
   position: relative;
   flex: none;
-  background: rgba(20, 2, 34, 0.3);
+  background: var(--black-50);
   border-radius: 20px;
-  padding: 29px 40px 30px;
+  padding: 30px 40px;
+}
+/* The Overview's badges card is a little lighter than the others. */
+.cardBadges {
+  background: var(--black-40);
 }
 /* An empty tab's card takes the whole section area. */
 .cardFill {
@@ -336,11 +340,11 @@
 }
 .cardTitle {
   margin: 0 0 16px;
-  font-size: 16px;
-  font-weight: 700;
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
   line-height: 20px;
   text-transform: uppercase;
-  color: #fff;
+  color: var(--text);
 }
 .cardHead .cardTitle {
   margin-bottom: 15px;
@@ -352,7 +356,7 @@
 .badgeRow {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 30px;
 }
 /* --- Badges tab: the category pills, then a heading over each category's cards --- */
 .badgePills {
@@ -558,6 +562,10 @@
   background: rgba(255, 255, 255, 0.15);
 }
 /* Size modifiers for .badge; after it so they win the cascade. */
+.badgeLg {
+  width: 86px;
+  height: 86px;
+}
 .badgeSm {
   width: 36px;
   height: 36px;
@@ -585,52 +593,77 @@
 }
 .about {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--type-16);
   line-height: 20px;
-  color: #fff;
+  color: var(--white);
 }
 .about:empty {
   display: none;
 }
-
+/* "No intro." and "No links.", where the owner has written none. */
+.aboutNone {
+  color: var(--ink-7);
+}
+/* Four 240px columns, 5px apart: the label with its mark over the value. */
 .fields {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px 24px;
+  grid-template-columns: repeat(4, 240px);
+  gap: 16px 5px;
   margin-top: 24px;
 }
 .field {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 .fieldLabel {
-  font-size: 13px;
-  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 20px;
+  font-size: var(--type-14);
+  font-weight: var(--fw-semibold);
   text-transform: uppercase;
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--ink-7);
+}
+.fieldLabel svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
 }
 .fieldValue {
-  font-size: 16px;
-  color: #fff;
+  font-size: var(--type-16);
+  font-weight: var(--fw-regular);
+  overflow-wrap: anywhere;
+  color: var(--white);
 }
-
 .links {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 14px;
 }
 .link {
-  padding: 7px 14px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
-  font-size: 14px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 10px 0 8px;
+  border-radius: var(--r-md);
+  background: var(--shop-chip-bg);
+  color: var(--white);
+  font-size: var(--type-18);
+  font-weight: var(--fw-semibold);
   text-decoration: none;
 }
 .link:hover {
-  background: rgba(255, 255, 255, 0.18);
+  background: var(--black-40);
+}
+.linkIcon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  color: var(--passport-link-icon);
 }
 
 .empty {

@@ -5,7 +5,33 @@
 // when its host gives the `avatar` slot, see PassportAvatar; else the catalyst full-body snapshot,
 // falling back to the face), then badges + about-me + fields + links.
 
-import { Button, CloseButton, CopyFeedback, DclLogo, EmptyState, FriendCTA, MaskIcon, ScrollThumb, ShopCard, ShopCardPrice, Spinner, Tooltip, type FriendCTALabels } from '@dcl/one-ui'
+import {
+  Button,
+  CloseButton,
+  CopyFeedback,
+  DclLogo,
+  EmptyState,
+  FriendCTA,
+  GeneralLink,
+  MaskIcon,
+  ProfileBirthday,
+  ProfileCountry,
+  ProfileEmploymentStatus,
+  ProfileGender,
+  ProfileHobbies,
+  ProfileLanguage,
+  ProfileProfession,
+  ProfilePronouns,
+  ProfileRealName,
+  ProfileRelationship,
+  ProfileSexOrientation,
+  ScrollThumb,
+  ShopCard,
+  ShopCardPrice,
+  Spinner,
+  Tooltip,
+  type FriendCTALabels
+} from '@dcl/one-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Avatar, BlockUserIcon, Check, ColorPicker, ContextMenu, Copy, Icon, Kebab, Message, Pencil, ReportFlag, Search, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
 import giftIcon from '../../assets/gifting/gift.png'
@@ -18,7 +44,7 @@ import { nativeProfileImage } from '@hud-host'
 import { useRetriedPicture } from '../../design/Avatar'
 import { CategoryIcon } from '../backpack/categoryIcons'
 import { catalystThumbUrl, shortWallet, splitName, userColor } from '@explorer-core/lib/identity'
-import type { Badge, Emote, PassportBackground, Profile, ProfileEdit, Wearable } from '@explorer-core/engine/protocol'
+import type { Badge, Emote, PassportBackground, Profile, ProfileEdit, ProfileInfo, Wearable } from '@explorer-core/engine/protocol'
 import { PROFILE_FIELDS } from '@explorer-core/features/profile/profileFields'
 import { ProfileEditForm } from './ProfileEditForm'
 import type { Relationship } from '../chat/ProfileCardPresentation'
@@ -50,6 +76,21 @@ const NAME_COLOR_PRESETS = [
 ] as const
 
 const COPIED_MS = 1600
+
+// The mark before each About Me field's label.
+const FIELD_ICONS: Record<keyof ProfileInfo, typeof ProfileGender> = {
+  gender: ProfileGender,
+  birthdate: ProfileBirthday,
+  pronouns: ProfilePronouns,
+  relationship: ProfileRelationship,
+  sexualOrientation: ProfileSexOrientation,
+  language: ProfileLanguage,
+  country: ProfileCountry,
+  profession: ProfileProfession,
+  employment: ProfileEmploymentStatus,
+  hobby: ProfileHobbies,
+  realName: ProfileRealName
+}
 
 // The friendship button's words, in the capitals the passport reads them in.
 const FRIEND_LABELS: Partial<FriendCTALabels> = {
@@ -112,7 +153,7 @@ function BadgeIcon({ image, alt, className = '' }: { image?: string; alt: string
 function BadgeTile({ badge }: { badge: Badge }): React.JSX.Element {
   return (
     <Tooltip appearance="hud" label={badgeLabel(badge)} side="top">
-      <BadgeIcon image={badge.image} alt={badge.name} />
+      <BadgeIcon image={badge.image} alt={badge.name} className={styles.badgeLg} />
     </Tooltip>
   )
 }
@@ -792,15 +833,21 @@ export function ProfilePassport({
                       </Button>
                     )}
                   </div>
-                  <p className={styles.about}>{profile.description || (canEdit ? 'No intro.' : '')}</p>
+                  <p className={profile.description ? styles.about : `${styles.about} ${styles.aboutNone}`}>{profile.description || (canEdit ? 'No intro.' : '')}</p>
                   {fields.length > 0 && (
                     <div className={styles.fields}>
-                      {fields.map(({ key, label }) => (
-                        <div key={key} className={styles.field}>
-                          <span className={styles.fieldLabel}>{label}</span>
-                          <span className={styles.fieldValue}>{profile.info?.[key]}</span>
-                        </div>
-                      ))}
+                      {fields.map(({ key, label }) => {
+                        const FieldIcon = FIELD_ICONS[key]
+                        return (
+                          <div key={key} className={styles.field}>
+                            <span className={styles.fieldLabel}>
+                              <FieldIcon size={20} aria-hidden="true" />
+                              {label}
+                            </span>
+                            <span className={styles.fieldValue}>{profile.info?.[key]}</span>
+                          </div>
+                        )
+                      })}
                     </div>
                   )}
                   {((profile.links?.length ?? 0) > 0 || canEdit) && (
@@ -817,12 +864,13 @@ export function ProfilePassport({
                         <div className={styles.links}>
                           {profile.links.map((l) => (
                             <a key={l.url} className={styles.link} href={l.url} target="_blank" rel="noreferrer">
+                              <GeneralLink size={22} className={styles.linkIcon} aria-hidden="true" />
                               {l.title}
                             </a>
                           ))}
                         </div>
                       ) : (
-                        <p className={styles.about}>No links.</p>
+                        <p className={`${styles.about} ${styles.aboutNone}`}>No links.</p>
                       )}
                     </>
                   )}
@@ -836,7 +884,7 @@ export function ProfilePassport({
                   </section>
                 )}
                 {hasBadges && (
-                  <section className={styles.card}>
+                  <section className={`${styles.card} ${styles.cardBadges}`}>
                     <h2 className={styles.cardTitle}>Badges</h2>
                     <div className={styles.badgeRow}>
                       {unlockedBadges.map((b) => <BadgeTile key={b.id} badge={b} />)}
