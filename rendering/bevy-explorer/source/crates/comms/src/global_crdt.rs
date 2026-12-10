@@ -10,7 +10,7 @@ use bevy::{
 };
 use bimap::BiMap;
 use common::{
-    rpc::{RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin, RpcStreamSender},
+    rpc::{PeerMessage, RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin, RpcStreamSender},
     structs::{
         AudioDecoderError, EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource,
         EmoteMask, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress, PlayerLanguage,
@@ -1439,7 +1439,7 @@ fn resolve_remote_anim(
 #[derive(SystemParam)]
 pub struct SceneMessageBus<'w, 's> {
     string_senders: Local<'s, HashMap<String, RpcEventSender>>,
-    binary_senders: Local<'s, HashMap<String, RpcStreamSender<(String, Vec<u8>)>>>,
+    binary_senders: Local<'s, HashMap<String, RpcStreamSender<PeerMessage>>>,
     scene_rooms: SceneRooms<'w, 's>,
     scene_topics: SceneTopicRouter<'w, 's>,
     realm: Res<'w, common::structs::CurrentRealm>,
@@ -1520,7 +1520,7 @@ impl SceneMessageBus<'_, '_> {
             }
             CommsMessageType::Binary => {
                 if let Some(sender) = self.binary_senders.get(&scene.scene_id) {
-                    let _ = sender.send((address, scene.data));
+                    let _ = sender.send(PeerMessage::new(address, scene.data));
                 }
             }
             CommsMessageType::CommsData => {
@@ -2007,10 +2007,10 @@ mod tests {
         hash: &str,
     ) -> (
         common::rpc::RpcStreamReceiver<String>,
-        common::rpc::RpcStreamReceiver<(String, Vec<u8>)>,
+        common::rpc::RpcStreamReceiver<PeerMessage>,
     ) {
         let (bus, bus_rx) = RpcStreamSender::<String>::channel();
-        let (topics, topics_rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (topics, topics_rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         let origin = || RpcOrigin::Scene {
             entity: scene,
@@ -2081,7 +2081,7 @@ mod tests {
         app.update();
         assert_eq!(
             topics_rx.try_recv().expect("presentation state delivered"),
-            ("presentation-bot:session".to_owned(), frame[1..].to_vec())
+            PeerMessage::new("presentation-bot:session", frame[1..].to_vec())
         );
         assert!(bus_rx.try_recv().is_err());
     }
@@ -2091,7 +2091,7 @@ mod tests {
         use crate::scene_rooms::test_support::spawn_client_room;
         let (mut app, context) = presence_app();
         let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
-        let (binary, mut binary_rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (binary, mut binary_rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         app.world_mut().send_event(RpcCallEvent {
             origin: RpcOrigin::Scene {
@@ -2124,15 +2124,17 @@ mod tests {
         app.update();
         assert_eq!(
             binary_rx.try_recv().unwrap(),
-            ("authoritative-server".into(), frame[1..].to_vec())
+            PeerMessage::new("authoritative-server", frame[1..].to_vec())
         );
     }
 
     #[test]
     fn presentation_bot_cannot_deliver_other_topics_or_use_another_transport() {
-        use crate::scene_rooms::test_support::spawn_client_room;
+        use crate::scene_rooms::test_support::{spawn_client_room, spawn_server_room};
         let (mut app, context) = presence_app();
         let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
+        let (server_room, _) = spawn_server_room(&mut app, "bafyscene", context);
+        let (other_server_room, _) = spawn_server_room(&mut app, "bafyother", context);
         let socket = spawn_transport(&mut app, context);
         let (mut bus_rx, mut topics_rx) = subscribe_scene(&mut app, "bafyscene");
         for (transport, identity, scene, frame) in [
@@ -2155,6 +2157,12 @@ mod tests {
                 presentation_state_frame(),
             ),
             (
+                other_server_room,
+                "presentation-bot:session",
+                "bafyscene",
+                presentation_state_frame(),
+            ),
+            (
                 socket,
                 "presentation-bot:session",
                 "bafyscene",
@@ -2165,6 +2173,12 @@ mod tests {
                 "presentation-bot:session",
                 "bafyscene",
                 vec![3, 1, 0, b't', b'x'],
+            ),
+            (
+                server_room,
+                "presentation-bot:session",
+                "bafyscene",
+                b"\x03\x0d\x00presentation2{}".to_vec(),
             ),
             (
                 room,
@@ -2184,13 +2198,31 @@ mod tests {
         app.update();
         assert!(topics_rx.try_recv().is_err());
         assert!(bus_rx.try_recv().is_err());
+        queue_presenter_message(
+            &app,
+            context,
+            server_room,
+            "presentation-bot:session",
+            "bafyscene",
+            presentation_state_frame(),
+        );
+        app.update();
+        assert_eq!(
+            topics_rx.try_recv().unwrap(),
+            PeerMessage::new(
+                "presentation-bot:session",
+                presentation_state_frame()[1..].to_vec(),
+            )
+        );
+        // Only socket rooms carry `ConnectionHealth`. This case stands for a LiveKit transport
+        // that would carry one: the gate then reads it, and a lost connection delivers nothing.
         app.world_mut()
-            .entity_mut(room)
+            .entity_mut(server_room)
             .insert(crate::room_connection::ConnectionHealth::default());
         queue_presenter_message(
             &app,
             context,
-            room,
+            server_room,
             "presentation-bot:session",
             "bafyscene",
             presentation_state_frame(),
@@ -2201,13 +2233,16 @@ mod tests {
             "a disconnected presenter cannot deliver queued state"
         );
         app.world_mut()
-            .entity_mut(room)
+            .entity_mut(server_room)
             .remove::<crate::room_connection::ConnectionHealth>();
-        app.world_mut().get_mut::<Transport>(room).unwrap().context = Entity::PLACEHOLDER;
+        app.world_mut()
+            .get_mut::<Transport>(server_room)
+            .unwrap()
+            .context = Entity::PLACEHOLDER;
         queue_presenter_message(
             &app,
             context,
-            room,
+            server_room,
             "presentation-bot:session",
             "bafyscene",
             presentation_state_frame(),
@@ -2217,15 +2252,18 @@ mod tests {
             topics_rx.try_recv().is_err(),
             "a presenter cannot enter another context"
         );
-        app.world_mut().get_mut::<Transport>(room).unwrap().context = context;
         app.world_mut()
-            .get_mut::<Transport>(room)
+            .get_mut::<Transport>(server_room)
+            .unwrap()
+            .context = context;
+        app.world_mut()
+            .get_mut::<Transport>(server_room)
             .unwrap()
             .transport_type = TransportType::WebsocketRoom;
         queue_presenter_message(
             &app,
             context,
-            room,
+            server_room,
             "presentation-bot:session",
             "bafyscene",
             presentation_state_frame(),
@@ -2249,7 +2287,7 @@ mod tests {
         queue_joined(&mut app, context, room, peer);
         app.update();
         let (mut bus_rx, mut topics_rx) = subscribe_scene(&mut app, "bafyscene");
-        let (binary, mut binary_rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (binary, mut binary_rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         app.world_mut().send_event(RpcCallEvent {
             origin: RpcOrigin::Scene {
@@ -2307,7 +2345,7 @@ mod tests {
             let peer = Address::repeat_byte(0xab);
             let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
             queue_joined(&mut app, context, room, peer);
-            let (sender, mut rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+            let (sender, mut rx) = RpcStreamSender::<PeerMessage>::channel();
             let scene = app.world_mut().spawn_empty().id();
             app.world_mut().send_event(RpcCallEvent {
                 origin: RpcOrigin::Scene {
@@ -2326,7 +2364,7 @@ mod tests {
                 queue_scene_message(&mut app, context, room, peer, frame.clone());
                 app.update();
                 assert_eq!(
-                    rx.try_recv().unwrap().1,
+                    rx.try_recv().unwrap().data,
                     if development == "production" {
                         envelope
                     } else {
@@ -2355,7 +2393,7 @@ mod tests {
         let peer = Address::repeat_byte(0xab);
         let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
         queue_joined(&mut app, context, room, peer);
-        let (sender, mut rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (sender, mut rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         app.world_mut().send_event(RpcCallEvent {
             origin: RpcOrigin::Scene {
@@ -2371,13 +2409,13 @@ mod tests {
         }
         queue_scene_message(&mut app, context, room, peer, frame.clone());
         app.update();
-        assert_eq!(rx.try_recv().unwrap().1, vec![1]);
+        assert_eq!(rx.try_recv().unwrap().data, vec![1]);
         let mut metadata = crate::SceneRoomModeration::default();
         metadata.scene_admins.insert(peer);
         app.world_mut().entity_mut(room).insert(metadata);
         queue_scene_message(&mut app, context, room, peer, frame.clone());
         app.update();
-        assert_eq!(rx.try_recv().unwrap().1, frame[1..]);
+        assert_eq!(rx.try_recv().unwrap().data, frame[1..]);
     }
 
     #[test]
@@ -2405,7 +2443,7 @@ mod tests {
         app.update();
         assert_eq!(
             topics_rx.try_recv().unwrap(),
-            (format!("{peer:#x}"), vec![1, 0, b't', b'x'])
+            PeerMessage::new(format!("{peer:#x}"), vec![1, 0, b't', b'x'])
         );
         assert!(topics_rx.try_recv().is_err());
         // the topic message is not taken for a message bus string
@@ -2481,7 +2519,7 @@ mod tests {
         queue_scene_message(&mut app, context, room, peer, over_limit);
         queue_scene_message(&mut app, context, room, peer, at_limit);
         app.update();
-        let (_, payload) = topics_rx.try_recv().unwrap();
+        let payload = topics_rx.try_recv().unwrap().data;
         assert_eq!(payload.len(), dcl_types::MAX_TOPIC_MESSAGE_BYTES - 1);
         assert!(topics_rx.try_recv().is_err());
     }
@@ -2618,6 +2656,78 @@ mod tests {
         assert_eq!(raised[0].sender, player);
         // its bounds are the reader's to enforce: the event carries what the peer sent
         assert_eq!(raised[0].reaction, reaction);
+    }
+
+    /// A room member that sends no data stays present on the room it joined, and avatar state
+    /// that does arrive over a byte transport (an older client's copy to the server) is dropped:
+    /// it neither moves the player nor starts an emote.
+    #[test]
+    fn a_room_member_is_present_without_data_and_its_byte_avatar_state_is_dropped() {
+        let (mut app, context) = presence_app();
+        let peer = Address::repeat_byte(0xab);
+        let (sender, _receiver) = mpsc::channel(1);
+        let room = app
+            .world_mut()
+            .spawn(Transport {
+                transport_type: crate::TransportType::Livekit,
+                sender,
+                control: None,
+                context,
+            })
+            .id();
+        queue_joined(&mut app, context, room, peer);
+        app.update();
+        app.update();
+        assert_eq!(foreign_players(&mut app), vec![HashSet::from_iter([room])]);
+
+        let queue = |app: &mut App, message| {
+            app.world()
+                .get::<GlobalCrdtState>(context)
+                .unwrap()
+                .get_sender()
+                .try_send(
+                    PlayerUpdate {
+                        transport_id: room,
+                        message: PlayerMessage::PlayerData(message),
+                        address: peer,
+                    }
+                    .into(),
+                )
+                .unwrap();
+        };
+        queue(
+            &mut app,
+            Message::Movement(rfc4::Movement {
+                position_x: 20.0,
+                position_y: 5.0,
+                position_z: 20.0,
+                ..Default::default()
+            }),
+        );
+        queue(
+            &mut app,
+            Message::PlayerEmote(rfc4::PlayerEmote {
+                incremental_id: 1,
+                urn: "wave".to_owned(),
+                ..Default::default()
+            }),
+        );
+        app.update();
+
+        assert!(app
+            .world()
+            .resource::<Events<PlayerPositionEvent>>()
+            .is_empty());
+        assert!(app
+            .world()
+            .resource::<Events<EmoteLifecycleEvent>>()
+            .is_empty());
+        let mut players = app
+            .world_mut()
+            .query_filtered::<&Transform, With<ForeignPlayer>>();
+        let transform = players.single(app.world()).unwrap();
+        assert_eq!(transform.translation, Vec3::new(0.0, -10.0, 0.0));
+        assert_eq!(foreign_players(&mut app), vec![HashSet::from_iter([room])]);
     }
 
     #[test]

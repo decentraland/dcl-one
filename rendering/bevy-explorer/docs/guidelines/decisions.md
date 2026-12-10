@@ -22,9 +22,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Backpack preview, a photo booth) has no Trilight ambient. The Backpack is lit flat, and so are
   the pictures `avatar_render` takes: a booth has no light of its own, and the cameras that
   render it carry the flat ambient.
+- **The HUD's avatar cut-outs are drawn with no post-processing, and the system scene asks for
+  it.** The cameras of the lobby's avatar, the Backpack's, a passport's and an outfit's thumbnail
+  carry `PostProcessing` with `TONEMAP_NONE`, which on a texture camera means no curve, none of
+  the engine's grading and no bloom, as unity-explorer's avatar preview camera renders with
+  post-processing off: a white wearable comes out white, and a bright one does not glow over the
+  page. The engine has no rule of its own for these cameras. The minimap sets no `PostProcessing`
+  and keeps the engine's processing, and so do the pictures `avatar_render` takes. Such a camera
+  draws to a 16-bit float texture, which `/texture_camera_screenshot` reads as sRGB
+  (`common::frame`).
+- **The Backpack, the outfit thumbnails and the passport ask for a flat ambient of 2.2 light
+  units at the default ambient setting**, which scales it as it scales any scene's override. The
+  toon avatar is fully lit from a quarter of a unit. An emote's prop is a PBR mesh, which the flat
+  ambient lights at 0.45 of its base colour for each unit, so 2.2 units draw it in its own
+  colours, lifted by the ambient's reflection term (0.03 to 0.08 in linear light, by roughness),
+  which shows on dark colours.
 - **Face features are lit by the ambient alone.** As Unity's facial shader: no sun and no bands,
   so they are brighter than the body at noon and darker at night. A view without the sky envmap
-  takes the noon horizon colour, since its flat ambient would light them twentyfold. They keep
+  takes the noon horizon colour, since its flat ambient would light them several times over. They keep
   the body's outline, which Unity's face shader does not draw.
 - **The toon outline is a screen-space line, not an inverted hull.** It keeps Unity's colour,
   width falloff and 8 m cutoff. Kept differences: the cutoff is per mesh, not per avatar; an
@@ -58,14 +73,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
   when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
-  override is kept for a scene. `~system/Runtime.getWorldTime` tells every scene, next to the
-  time, whether a scene holds it, the clock's speed and whether the clock sets the sky, so
-  that the minimap and a scene that shows the time of day read one source. Two exceptions.
-  `/time --force` beats a
-  scene's time whatever the setting, until the next `/time` that sets a time or a speed: the
-  scene editor lights a stopped scene with it. A portable's time comes after the scene's, wins
-  only over a running clock and never locks the menu: a portable follows the player
-  everywhere, so the player's own stopped time beats it.
+  override is kept for a scene. The day cycle keeps its own time while the clock is stopped or
+  set elsewhere: turning Auto on (`/time --day-cycle`) skips the sky to the time the cycle has
+  reached, so Auto always means the same sky and never carries on from the hour picked.
+  `/time --resume` only runs the clock again, from the time it was left at: the scene editor's
+  Play carries on from the sky its Pause held. `~system/Runtime.getWorldTime` tells every
+  scene, next to the time, whether a scene holds it, the clock's speed and whether the clock
+  sets the sky, so that the minimap and a scene that shows the time of day read one source. Two
+  exceptions. `/time --force` beats a scene's time whatever the setting, until the next `/time`
+  that sets a time or a speed: the scene editor lights a stopped scene with it. A portable's
+  time comes after the scene's, wins only over a running clock and never locks the menu: a
+  portable follows the player everywhere, so the player's own stopped time beats it.
   `transitionMode` in scene.json is ignored. HUD and `/time` skips take the nearest
   direction; SDK `SkyboxTime` keeps its own mode. `/time` reports the effective time.
 - **Scene environment components.** Skybox cloud speed accepts finite negative values for
@@ -737,6 +755,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Pulse only.** unity-explorer falls back to LiveKit-only after five failed start-up attempts,
   through dual-transport proxies and LiveKit broadcast targeting. Here Pulse is the only
   avatar-state transport and none of that exists, so a retryable failure is retried without limit.
+  Movement and emotes go to Pulse alone, with no copy to a scene's `authoritative-server`: a
+  server of this engine reads avatar state from Pulse and drops it from byte transports
+  (`global_crdt.rs`). Profile announcements still go to that participant on every LiveKit room
+  as well, because the server consumes them there (`lib.rs` `Broadcast::copy_to_auth_server`).
   When a peer's Pulse membership ends, its avatar and nametag disappear, its avatar collider is
   removed, and it leaves Nearby and the map's People layer. Overlapping SDK player triggers see
   an exit when the collider is removed and an enter if it overlaps again on rejoin. Peers can
@@ -868,6 +890,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   own Lock/Unlock cursor actions. Here right-click toggles the lock as everywhere else, left-drag
   looks while the cursor is free (Unity's drag), and Escape closes photo mode. The gallery key (K,
   as in Unity) closes photo mode and opens the gallery, where Unity's K only closes it.
+- **Photo mode's Shoot hint names the bound key, and Shoot refuses while busy.** unity-explorer
+  prints a fixed `[SPACE BAR]` under Shoot; here the hint follows the `TakePhoto` binding and
+  reads `SPACE BAR` only for the Space key, so a rebind shows the key that takes the photo.
+  Unity keeps a Shoot click made during the capture effect and takes the photo when the effect
+  ends; here the button keeps its look but ignores the click (`aria-disabled`), as the engine
+  refuses a photo while one is in flight.
 - **Left-drag camera: reticle at the centre, no per-frame cursor warp.** unity-explorer's
   left-button drag hides the cursor, shows its crosshair at the press point and warps the OS
   cursor back to the press point every frame. Here the drag holds the engine's `"camera"` cursor
@@ -1077,7 +1105,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   each TRY AGAIN the player confirms. Closing on the confirm step reports nothing, since no
   transfer started; closing before the wallet signed reports `canceled_gift`. The shell cannot
   reach analytics, so it tells the HUD how each transfer went and the HUD reports it. The sent and
-  received popups play unity-explorer's gift sound; its sound for the gift toast is not ported.
+  received popups play unity-explorer's gift sound, and the gift toast its own.
 - **The HUD's controls sound by what they are, not one by one.** A rule on the HUD's root
   (`library/ui/apps/hud/features/sound/uiSounds.ts`) gives every button a highlight and a press,
   a button named "Close…" or "Dismiss…" the softer press, a tab its own press, a switch its on
@@ -1096,8 +1124,34 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The full-screen pages share one opening and one closing sound, from the first page opening
     to the last closing; going between pages is the page list's tab press alone.
   - The debug panel's controls and the scene editor's are silent.
-  - Not ported: the backpack's equip and unequip sounds, the map's hover, click and zoom sounds,
-    the notification toasts' sounds and the search fields' typing sound.
+  - A double click that puts an item on presses the card twice before the item sounds;
+    unity-explorer's second click plays the equip clip alone. Selecting an emote slot presses
+    as a button; unity-explorer plays the equip clip there.
+  - The map's click sounds on a marker and on a click that picks a parcel; unity-explorer plays
+    it on every click on the map. The zoom buttons highlight as buttons.
+  - A search field sounds as its text changes, at most every 100 ms. unity-explorer plays the
+    same clip as the field takes the focus, on Enter and on its clear button; here the first
+    two are silent and the clear button presses as a button.
+  - A notification's toast sounds as it shows, a friend request, an accepted one, a badge, a
+    completed Credits goal and a gift each with unity-explorer's clip. Friends coming online
+    within 100 ms of each other sound once.
+  - Not ported: the backpack's own highlight and press clips for its items and slots (they
+    sound as buttons), and its outfit save and delete clips.
+- **The emotes wheel opens as B is pressed, and its digits are the quick emotes' bindings.**
+  unity-explorer toggles the wheel as B is released, and B held with a digit plays that slot
+  without showing it. Here B held with a digit opens the wheel and the digit plays from it, so
+  the wheel shows for that moment. A slot's number is the engine's quick emote, bound by default
+  to the numpad key and the top-row digit and rebindable like any action, where unity-explorer
+  fixes the digits. The digits 1 to 4 are also scene actions 3 to 6: a quick emote plays only
+  while the wheel is open, and a scene gets neither the press nor the release of a key pressed
+  on the open wheel, so Settings shows no conflict for those four default pairs. A quick emote
+  on any other scene action's input is marked as a conflict, and a saved table whose digit the
+  player gave to another action keeps it. The engine learns that the wheel is open from the HUD,
+  about a frame after the wheel shows: one of the digits 1 to 4 pressed in that gap plays its
+  emote and also reaches the scene as its action, press and release. The wheel's centre button
+  covers the whole hole and lightens under the pointer, with no highlight sound, where
+  unity-explorer's is smaller and shows nothing, and a slot that holds no emote neither
+  highlights nor sounds, where unity-explorer's does.
 - **The gift tile's corner glyph is the generic one.** The shell's "Preparing Gift for" tile shows
   the marketplace index's item category (wearable or emote), not the item's own.
 - **The Credits balance shows on `/play` only, and not for a guest.** The lobby's top bar and the
@@ -1610,6 +1664,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     keeps the animation non-idle for 1.5 s ends either. So does a jump that a scene raises
     (`jump_height`, `run_jump_height`) or a double jump, when it keeps the animation non-idle
     past 1.5 s from the take-off; Unity plays the player's own emote after the landing.
+- **Only the movement animation turning non-idle takes an emote out over 0.25 s.** For 0.25 s
+  after the movement scene's animation turns non-idle under a playing emote (input, the air, a
+  `movePlayerTo`), each looping clip the scene starts gets a transition that ends at that mark,
+  or its own when that is longer (`movement-scene/src/emote-stop.ts`); a one-shot such as a
+  jump's take-off keeps its own and takes the emote out over it. Unity gives every emote stop
+  that 0.25 s exit. Here an emote ended another way (a scene's `stopEmote`, a dropped scene
+  emote request) fades out over the blend of the clip that replaces it, and so does one the
+  scene cannot see play. The scene reads that from the engine's report of its clip, whose
+  playback time stays frozen under an emote; a one-shot clip that has run out and a clip with
+  speed 0 report a frozen time too, so an emote over either goes unseen. A triggered emote that
+  follows the engine's own velocity choice (the scene publishes no animation, or its clip fails
+  to resolve) gets no report at all and goes unseen too. The report also stays frozen with no
+  emote on screen: while a triggered emote's clip still loads (the idle keeps playing), while a
+  stand-in plays for a scene clip that is still loading, and while the prop of the
+  scene's clip still loads. When that lasts past two ticks, the next turn to non-idle takes the
+  0.25 s too, so idle blends into a walk over 0.25 s instead of the walk's 0.1 s. Remote avatars
+  get this exit only when the animation reaches them before the emote's stop. The sender ends a
+  looping emote with an explicit stop over Pulse within a frame or two, which the receiver
+  applies at once, while the receiver holds a scene animation about one packet interval so it
+  lands with the interpolated body. When the stop arrives first, the remote emote fades out over
+  the transition of the clip the avatar already holds.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left
@@ -1682,6 +1757,41 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - An avatar the engine animates itself, with no scene animation, keeps the engine's marks
     (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s of its 1 s clip, run 0.21 and
     0.54 s of its 0.667 s clip), so such an avatar steps at other times than the local player.
+  - No movement sound varies its pitch. unity-explorer plays each step, jump, landing and slide
+    sound up to 5 % higher or lower at random; `MovementAnimation.sounds` names only the file.
+- **The local player's slide sounds on Slide's four marks.** While a fall state plays Slide, the
+  movement scene (`movement-scene/src/sounds.ts`) plays one of the three slide sounds at random
+  on the clip's frames 0, 10, 20 and 30 (0, 1/6, 1/3 and 1/2 s of its 0.667 s loop), the times of
+  unity-explorer's slide events, with no least interval and off the ground. The marks count from
+  where the clip starts, as the steps' do: Slide takes over part way, from the fall loop's
+  normalized time, so its first sound is the next mark after that start, and the mark at frame 0
+  sounds as the clip loops. A fall state plays Slide (see "Sliding down a steep face plays one
+  clip instead of weights" above) from its start when it starts at a slide blend of 0.5 or more,
+  as after the avatar stuck on a face slips; otherwise once the blend reaches 0.6 while it falls.
+  Slide gives way to the fall loop once the blend drops below 0.4. Kept differences:
+  - unity-explorer's Down and Long Fall trees hold Slide at a `SlideBlend` of 1, and its
+    animator is expected to fire Slide's events at any weight above 0 (not checked in a running
+    client). Its slide sounds would then start as the blend leaves 0 and stop as it returns to
+    0. The blend moves 7 a second in both clients, so here the sounds stop about 0.06 s sooner
+    (the fall from 0.4). In a fall that meets the face they also start about 0.09 s later (the
+    climb to 0.6), about 0.14 s less in all, and a touch of the face too short for the blend to
+    reach 0.6 sounds nothing. When the avatar stuck on a face slips at a blend of 0.5 or more,
+    both clients start Slide as the fall state starts, so the start matches. After a shorter
+    stick the fall state starts on the fall loop here and turns to Slide once the blend reaches
+    0.6, up to about 0.09 s later, while unity-explorer weighs Slide in from the start. For
+    unity-explorer this is read from its animator controller, not checked in a running client.
+  - While Long Fall's tree weighs Slide in part, unity-explorer plays the tree at a pace between
+    the long fall loop's 48 frames and Slide's 40, so its marks come further apart. Here Slide
+    always plays at its own pace.
+  - A Slide that starts at frame 0 (the avatar stuck on a face slips at a blend of 0.5 or more,
+    or Down restarts the Slide that Long Fall played) does not sound the mark it starts on: its
+    first sound comes 1/6 s later, at frame 10, as a step does not sound on the mark its clip
+    starts on. unity-explorer's animator is expected to fire the frame-0 event as the state
+    starts (not checked in a running client), so its first sound would come at once.
+  - On the tick the scene turns back to the fall loop, the engine's report is still of the last
+    engine frame in which Slide played, and a mark Slide crossed in that frame does not sound, as
+    a step's mark does not on the tick its clip gives way. The same holds on the tick the fall
+    state gives way to Grounded or Hard Landing: only a fall state's Slide sounds.
 - **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
   With a `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
@@ -1873,11 +1983,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     one-shots keep playing under an area: the movement scene can't tell that an area hides the
     avatar. Blocking and banning don't reach the loops either way: they play for the local player
     only, whom neither hides.
-- **The glider's opening and closing sounds play 8 dB under Unity's.** Every sound a scene lists
-  in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps and
-  landings; Unity plays the glider's at 1.0. The engine knows a movement sound only by its file,
-  so it cannot tell a glider sound from a step. This holds until the volume is a protocol field
-  beside `MovementAnimation.sounds`, which the scene sets per sound.
+- **The glider's opening and closing sounds and the slide's play 8 dB under Unity's.** Every sound
+  a scene lists in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps
+  and landings; Unity plays the glider's and the slide's at 1.0. The engine knows a movement sound
+  only by its file, so it cannot tell a glider or slide sound from a step. This holds until the
+  volume is a protocol field beside `MovementAnimation.sounds`, which the scene sets per sound.
 - **Movement sounds fall as exact `1 / d` to 32 m, then fade to silence at 50 m.**
   unity-explorer keys the movement sounds' rolloff at each doubling of distance from 1 m to
   32 m, gain halving from 1 to 1/32, and interpolates between the keys. Those keys sample the
@@ -1916,6 +2026,29 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
+- **An untrusted start-up realm stops on the launch gate, not on a dialog of its own.** The rule
+  follows unity-explorer's: loopback on any scheme; over https the named `decentraland.org` hosts,
+  any host under `decentraland.zone` and a custom base domain; the catalyst server list. Kept
+  differences: the named hosts count over https only, where unity-explorer trusts them on any
+  scheme, because on cleartext whoever sits on the network answers as the host; the question is the
+  gate other launch parameters stop on (Exit first, Continue behind Advanced), with its copy; the
+  engine starts held on the home realm and travels on Continue, where Unity asks before it sets any
+  realm; the realm provider, worlds server and catalyst the session resolved are trusted without the
+  lookup, which is what lets a dcl-one node serve its own realms; a server list that cannot be read
+  asks the player, where Unity's start-up fails; a listed catalyst matches without regard to
+  trailing slashes. Exempt here beyond local scene development (`--preview`, `--editor`): runs
+  with nobody to answer (`--autopilot`, `--testing`, `--system-scene`). `--content-server` exempts
+  nothing, since it repoints the realm's scene and asset fetches and says nothing about the realm:
+  its override is left out of the boot on the held home realm and given to the launch's realm by
+  the first change there that lands. On web no link parameter exempts a realm, `preview` included,
+  because a link can set it; a preview served from loopback passes anyway. The web page reads the
+  server list only when the link leaves the session's catalyst where the gate does not ask about
+  it: with an untrusted `baseDomain`, `gateway` or `catalyst` the lookup is skipped and the realm
+  is asked about, so no server a link chose is contacted before the player answers.
+- **`/open_deep_link` refuses a realm the launch would ask about.** unity-explorer opens its
+  ChangeRealm prompt for a deep link that reaches a running client. No link reaches a running
+  client here yet, and the permission prompt belongs to a scene, so the command that stands in
+  for one refuses instead of entering unasked.
 - **Rich text draws part of TextMeshPro's tags.** `TextShape` and `UiText` read them in
   `update_world/rich_text.rs`, and `TextShape`'s `lineSpacing` is applied in
   `update_world/text_shape.rs`, in hundredths of its font size between lines, as TextMeshPro
@@ -2093,6 +2226,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene it is dropped. The flag is true only while that room is connected. A client's room carries
   the scene the player is in. In a local preview or a world with one scene it carries every scene
   of the realm.
+- **A Cast presentation bot's topic messages reach the scene.** A scene message from a sender
+  that is not a wallet is dropped, except from `authoritative-server` and, on the `presentation`
+  topic only, from a non-empty `presentation-bot:` identity arriving on a LiveKit transport of
+  the receiving context that carries the destination scene, which the scene reads as the
+  message's `sender`. A transport whose `ConnectionHealth` is not connected delivers none; only
+  socket rooms carry that component, so the connection state of a LiveKit room does not gate the
+  message. The gatekeeper mints that identity for a holder of the place's streaming key and
+  LiveKit stamps each packet with the identity of its sender's token, so a player, whose identity
+  is a wallet address, cannot send as the bot.
 - **Native HUD preferences are persisted by the engine** (`hud-prefs.json`), because CEF's
   `localStorage` does not survive.
 - **Web is Chrome only.**

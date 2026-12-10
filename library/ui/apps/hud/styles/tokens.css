@@ -188,6 +188,9 @@
   --dur-capture: 500ms; /* photo mode: the flash and the fly-to-gallery of a taken photo */
   --dur-capture-pause: 100ms; /* photo mode: between the flash and the fly */
   --dur-photo-hud: 200ms; /* photo mode: its HUD fades in and out */
+  --photo-mode-shoot-hover: #e2284b; /* photo mode: Shoot hovered */
+  --photo-mode-shoot-pressed: #cc2444; /* photo mode: Shoot pressed */
+  --photo-mode-close-hover: rgba(255, 255, 255, 0.031); /* photo mode: the close button hovered */
   --dur-lobby-preview: 150ms; /* Settings, Lobby: the preview fades to another background */
   --ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
 
@@ -282,6 +285,7 @@
   --r-minimap: 18px; /* the minimap's map, as unity-explorer rounds it */
   --r-xs: var(--dcl-radius-xs);
   --r-shop-cart-close: 7.5px; /* the Shop cart's close button */
+  --r-shop-checkbox: 4px; /* the Shop filters' checkbox (the design system's checkbox, radius/xxs) */
   --r-shop-cart-action: 5.429px; /* the Shop cart card's favourite and remove */
   --r-shop-cart-price: 6.221px; /* the Shop cart card's price */
   --r-sm: var(--dcl-radius-sm);
@@ -360,8 +364,6 @@
   --lobby-status-away: var(--dcl-brand-melon); /* design assigned the brand melon to the away status */
   --lobby-friend-hover: var(--dcl-neutrals-charcoal);
   --lobby-menu-border: rgb(34, 33, 36);
-  --lobby-menu-separator: rgb(42, 41, 44);
-  --lobby-menu-pressed: var(--dcl-neutrals-onix-dark-1);
   --lobby-remove-hover: rgb(43, 42, 46);
   --lobby-drop-valid: var(--dcl-system-green);
   --lobby-drop-valid-edge: rgba(52, 206, 119, 0.5);

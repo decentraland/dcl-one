@@ -26,6 +26,7 @@ import { listingKey } from "@shop/discovery/lib/listingKey";
 import { RARITIES, rarityLabel } from "@shop/discovery/lib/rarity";
 import { NAMES_ROUTE } from "@shop/discovery/lib/routes";
 import searchEmpty from "./assets/search-empty.svg?url";
+import gridPager from "../components/GridPager.module.css";
 import "../components/browselayout.css";
 import "./items.css";
 import { shopReads } from "@/data/lib/shop/reads";
@@ -44,13 +45,14 @@ function pageParams(params: URLSearchParams, page: number): URLSearchParams {
 
 export type ItemsProps = {
   contracts?: string[];
+  itemIds?: string[];
   hideNames?: boolean;
   seo?: { title?: string };
   lockStatus?: FilterStatus;
   paginated?: boolean;
 };
 
-export default function Items({ contracts, hideNames = false, seo, lockStatus, paginated = true }: ItemsProps = {}) {
+export default function Items({ contracts, itemIds, hideNames = false, seo, lockStatus, paginated = true }: ItemsProps = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { rawQuery, q } = itemsQuery(searchParams);
@@ -65,7 +67,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   const setFilters = (patch: Partial<ItemsFilterState>) => patchFilters(paginated ? { ...patch, page: null } : patch);
   const page = paginated ? itemsPageIndex(searchParams) : 0;
   const { subCategory, rarities, priceMin, priceMax, smart } = filterState;
-  const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, hideNames, lockStatus, marketplace });
+  const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace });
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   useScrollTopOnChange(`${category}:${subCategory ?? ""}:${page}`);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -240,7 +242,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
             {!paginated ? <LoadMore hasNextPage={infinite.hasNextPage} isFetching={infinite.isFetchingNextPage} isError={infinite.isFetchNextPageError} onLoadMore={infinite.fetchNextPage} /> : null}
           </>
         )}
-        {paginated && !correctingPage ? <Pager variant="catalogue" previousLabel={t("overview.previous")} nextLabel={t("overview.next")} page={page} count={Math.max(pages, page + 1)} label={t("overview.carouselPages", { title: t("nav.collectibles") })} onChange={pickPage} /> : null}
+        {paginated && !correctingPage ? <Pager variant="catalogue" className={gridPager.pager} previousLabel={t("overview.previous")} nextLabel={t("overview.next")} page={page} count={Math.max(pages, page + 1)} label={t("overview.carouselPages", { title: t("nav.collectibles") })} onChange={pickPage} /> : null}
       </BrowseLayout>
     </div>
   );

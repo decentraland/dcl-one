@@ -393,7 +393,10 @@ SHARED_IMPORT_KEPT = frozenset(
     ('apps/sites/src/features/shop/detail/components/ItemPreview.tsx', SHOP_PREVIEW_ENTRY),
     ('apps/sites/src/features/shop/detail/components/AvatarStage.tsx', SHOP_PREVIEW_ENTRY),
     ('apps/sites/src/features/shop/detail/components/AvatarStage.test.tsx', SHOP_PREVIEW_ENTRY),
+    # the item page's loading overlay, drawn as the page draws it (PreviewPending.browser.test.ts)
+    ('apps/sites/src/features/shop/detail/components/previewPending.browser.tsx', SHOP_PREVIEW_ENTRY),
     ('apps/sites/src/features/shop/discovery/components/LivePromo.tsx', SHOP_PREVIEW_ENTRY),
+    ('apps/sites/src/features/shop/names/NamesLiveAvatar.tsx', SHOP_PREVIEW_ENTRY),
     ('apps/creator-hub/packages/inspector/src/components/ui/Tooltip.ts',
      '@dcl/one-ui/components/Tooltip/Tooltip'),
 }

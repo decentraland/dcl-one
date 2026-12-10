@@ -9,7 +9,8 @@ import { landNetwork } from "@shop/land/contracts";
 import { evmAddress, type EvmAddress } from "@shop/model/address";
 import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers } from "../../discovery/fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
-import LandBranch from "./LandBranch";
+import LandBranch, { LandTokenDetails } from "./LandBranch";
+import type { NftResult } from "@catalyst-api/market/NftResult";
 
 const RENTALS = landNetwork(1).rentals;
 const EARLIER_OWNER = evmAddress("0x00000000000000000000000000000000000a11ce");
@@ -328,6 +329,8 @@ describe("the LAND page", () => {
     offer.focus();
     expect(offer).toHaveFocus();
     expect(offer).toHaveAccessibleDescription("Offers open again once this LAND is back from its rental.");
+    // read once: the description's element is hidden, so the reading order does not reach it again
+    expect(document.getElementById(offer.getAttribute("aria-describedby")!)).toHaveAttribute("hidden");
     const activity = screen.getByTestId("land-activity");
     expect(await within(activity).findByText("Offers open again once this LAND is back from its rental.")).toBeInTheDocument();
   });
@@ -459,6 +462,43 @@ describe("the LAND page", () => {
     await waitFor(() => expect(within(screen.getByTestId("land-attributes")).getByText("Estate")).toBeInTheDocument());
     expect(within(screen.getByTestId("land-attributes")).queryByText("Owner")).toBeNull();
     expect(screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${landNetwork(1).estate}` })).toBeNull();
+  });
+
+  describe("a parcel inside an estate", () => {
+    const ESTATE_OWNER = evmAddress("0x00000000000000000000000000000000000e5ae7");
+    const inEstate = parcel({ owner: landNetwork(1).estate, estate: { name: "Dragon City", tokenId: "6394" } });
+    const estate = (owner: string) => ({ nft: { ...parcel().nft, id: "estate-6394", category: "estate", contractAddress: landNetwork(1).estate, tokenId: "6394", owner, name: "Dragon City", data: { estate: { size: 2, parcels: [{ x: 12, y: -4 }], description: null } } }, order: null, rental: null });
+    const reads = (owner: string): CatalogAnswers => ({ ...NO_ACTIVITY, "/v1/nfts": (url: URL) => ({ data: [url.searchParams.get("tokenId") === "6394" ? estate(owner) : inEstate], total: 1 }) });
+
+    it("gives its estate's owner, who is named on it, no action of an owner on the parcel itself", async () => {
+      renderLand({ nft: inEstate, answers: reads(ESTATE_OWNER), account: ESTATE_OWNER });
+      expect(await ownerLink()).toHaveAttribute("href", `/shop/accounts/${ESTATE_OWNER}`);
+      const box = screen.getByTestId("land-sale-box");
+      expect(within(box).queryByTestId("land-manage")).toBeNull();
+      expect(within(box).queryByRole("link", { name: /sell|rent|manage|transfer/i })).toBeNull();
+      expect(within(box).getByTestId("make-offer")).toHaveAttribute("aria-disabled", "true");
+    });
+
+    it("names nobody while the Rentals contract holds its estate", async () => {
+      renderLand({ nft: inEstate, answers: reads(RENTALS) });
+      const rows = await screen.findByTestId("land-attributes");
+      expect(await within(rows).findByText("In the Rentals contract")).toBeInTheDocument();
+      expect(within(rows).queryByRole("link", { name: (_, el) => el.getAttribute("href")?.startsWith("/shop/accounts/") ?? false })).toBeNull();
+    });
+
+    it("names its estate's owner in the item details too, never the Estate registry", async () => {
+      const client = catalogClient("ok", { "/v1/nfts": (url: URL) => ({ data: [url.searchParams.get("tokenId") === "6394" ? estate(ESTATE_OWNER) : inEstate], total: 1 }) });
+      render(
+        <ShopHarness session="web3" client={client}>
+          <QueryClientProvider client={new QueryClient()}>
+            <LandTokenDetails result={inEstate as unknown as NftResult} />
+          </QueryClientProvider>
+        </ShopHarness>,
+      );
+      const details = screen.getByTestId("land-details");
+      expect(await within(details).findByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${ESTATE_OWNER}` })).toBeInTheDocument();
+      expect(within(details).queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${landNetwork(1).estate}` })).toBeNull();
+    });
   });
 
   it("names nobody for a parcel the Estate registry holds when it names no estate", async () => {

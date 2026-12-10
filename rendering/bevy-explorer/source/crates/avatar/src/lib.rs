@@ -14,12 +14,11 @@ use bevy::{
     prelude::*,
     render::{
         mesh::{
-            skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
+            skinning::{SkinnedMesh, SkinnedMeshBounds, SkinnedMeshInverseBindposes},
             MeshAabb, MeshTag,
         },
-        primitives::Aabb,
         render_resource::Face,
-        view::RenderLayers,
+        view::{DynamicSkinnedMeshBounds, RenderLayers},
     },
     scene::InstanceId,
 };
@@ -1803,21 +1802,11 @@ const AVATAR_DITHER_BASE_OPACITY: f32 = 0.5;
 // update materials and hide base parts
 fn process_avatar(
     mut commands: Commands,
-    query: Query<
-        (
-            Entity,
-            &GlobalTransform,
-            &AvatarDefinition,
-            &AvatarLoaded,
-            &ChildOf,
-        ),
-        Without<AvatarProcessed>,
-    >,
+    query: Query<(Entity, &AvatarDefinition, &AvatarLoaded, &ChildOf), Without<AvatarProcessed>>,
     scene_spawner: SceneSpawnerPlus,
     mut instance_ents: Query<(
         &mut Visibility,
         &ChildOf,
-        &GlobalTransform,
         Option<&MeshMaterial3d<StandardMaterial>>,
         Option<&Mesh3d>,
         Option<&AnimationPlayer>,
@@ -1871,7 +1860,7 @@ fn process_avatar(
 ) {
     let started = bevy::platform::time::Instant::now();
     let mut processed = 0;
-    for (avatar_ent, root_gt, def, loaded_avatar, root_player_entity) in query.iter() {
+    for (avatar_ent, def, loaded_avatar, root_player_entity) in query.iter() {
         let (def, emote) = (&def.render, &def.emote);
         let not_loaded = !scene_spawner.instance_is_really_ready(loaded_avatar.body_instance)
             || loaded_avatar
@@ -1906,12 +1895,6 @@ fn process_avatar(
         }
         processed += 1;
 
-        // https://docs.decentraland.org/creator/wearables/creating-wearables/#max-width-height-and-depth-dimension-of-the-wearables
-        let aabb_bounds = (
-            Vec3::new(-1.24, 0.0, -0.7) + root_gt.translation(),
-            Vec3::new(1.24, 2.42, 0.7) + root_gt.translation(),
-        );
-
         let bounds_key = bounds_bits(&def.bounds);
         // how far the visible meshes reach above the head bone, along it and in its own units:
         // the nametag clears them. read from each skin's bind pose, so the pose the avatar is
@@ -1927,7 +1910,7 @@ fn process_avatar(
 
         // hide and colour the base model
         for scene_ent in scene_spawner.iter_instance_entities(loaded_avatar.body_instance) {
-            let Ok((mut vis, parent, gt, maybe_h_mat, maybe_h_mesh, maybe_player)) =
+            let Ok((mut vis, parent, maybe_h_mat, maybe_h_mesh, maybe_player)) =
                 instance_ents.get_mut(scene_ent)
             else {
                 continue;
@@ -1992,11 +1975,11 @@ fn process_avatar(
                     ));
                 }
 
-                commands.entity(scene_ent).try_insert(calculate_local_aabb(
-                    aabb_bounds.0,
-                    aabb_bounds.1,
-                    gt,
-                ));
+                if skins.contains(scene_ent) && generate_joint_bounds(&mut meshes, h_mesh.id()) {
+                    commands
+                        .entity(scene_ent)
+                        .try_insert(DynamicSkinnedMeshBounds);
+                }
             }
 
             if let Some(h_mat) = maybe_h_mat {
@@ -2319,7 +2302,7 @@ fn process_avatar(
             let mut wearable_armature_to_despawn = HashSet::new();
 
             for scene_ent in scene_spawner.iter_instance_entities(*instance) {
-                let Ok((_, parent, gt, maybe_h_mat, maybe_h_mesh, maybe_player)) =
+                let Ok((_, parent, maybe_h_mat, maybe_h_mesh, maybe_player)) =
                     instance_ents.get_mut(scene_ent)
                 else {
                     continue;
@@ -2370,11 +2353,12 @@ fn process_avatar(
                         &inverse_bindposes,
                         &meshes,
                     ));
-                    commands.entity(scene_ent).try_insert(calculate_local_aabb(
-                        aabb_bounds.0,
-                        aabb_bounds.1,
-                        gt,
-                    ));
+                    if skins.contains(scene_ent) && generate_joint_bounds(&mut meshes, h_mesh.id())
+                    {
+                        commands
+                            .entity(scene_ent)
+                            .try_insert(DynamicSkinnedMeshBounds);
+                    }
                 }
 
                 if let Some(h_mat) = maybe_h_mat {
@@ -2780,43 +2764,6 @@ fn top_above_head(
     top().unwrap_or(f32::NEG_INFINITY)
 }
 
-fn calculate_local_aabb(
-    global_min: Vec3,
-    global_max: Vec3,
-    global_transform: &GlobalTransform,
-) -> Aabb {
-    let transform_matrix = global_transform.compute_matrix();
-    let inverse_transform = transform_matrix.inverse();
-
-    let corners = [
-        Vec3::new(global_min.x, global_min.y, global_min.z),
-        Vec3::new(global_max.x, global_min.y, global_min.z),
-        Vec3::new(global_min.x, global_max.y, global_min.z),
-        Vec3::new(global_max.x, global_max.y, global_min.z),
-        Vec3::new(global_min.x, global_min.y, global_max.z),
-        Vec3::new(global_max.x, global_min.y, global_max.z),
-        Vec3::new(global_min.x, global_max.y, global_max.z),
-        Vec3::new(global_max.x, global_max.y, global_max.z),
-    ];
-
-    let mut local_min = Vec3::splat(f32::MAX);
-    let mut local_max = Vec3::splat(f32::MIN);
-
-    for corner in corners {
-        let local_point = inverse_transform.transform_point3(corner);
-        local_min = local_min.min(local_point);
-        local_max = local_max.max(local_point);
-    }
-
-    let center = (local_min + local_max) * 0.5;
-    let half_extents = (local_max - local_min) * 0.5;
-
-    Aabb {
-        center: center.into(),
-        half_extents: half_extents.into(),
-    }
-}
-
 /// On a player whose avatar is hidden for being farther than the `max_avatars` nearest.
 #[derive(Component)]
 pub struct BeyondMaxAvatars;
@@ -3084,6 +3031,29 @@ fn drop_vertex_colors(meshes: &mut Assets<Mesh>, mesh: impl Into<AssetId<Mesh>>)
             mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
         }
     }
+}
+
+/// Give a skinned mesh the per-joint boxes that `DynamicSkinnedMeshBounds` culls it by. False
+/// for a mesh that cannot have them.
+pub(crate) fn generate_joint_bounds(meshes: &mut Assets<Mesh>, id: AssetId<Mesh>) -> bool {
+    let Some(mesh) = meshes.get(id) else {
+        return false;
+    };
+    if mesh.skinned_mesh_bounds().is_some() {
+        return true;
+    }
+    // `Mesh::attribute` panics on a mesh kept for the GPU alone
+    if !mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) {
+        return false;
+    }
+    let Ok(bounds) = SkinnedMeshBounds::from_mesh(mesh) else {
+        return false;
+    };
+    // a mutable borrow uploads the mesh again
+    if let Some(mesh) = meshes.get_mut(id) {
+        mesh.set_skinned_mesh_bounds(Some(bounds));
+    }
+    true
 }
 
 /// Send a mesh loaded cpu-side only (a scene's glb settings) to the GPU as well.
