@@ -68,6 +68,7 @@ struct FakeGateway {
     occupant_error: Mutex<Option<u16>>,
     /// Island occupant reads never answer while set, as a stalled LiveKit.
     occupant_stalled: AtomicBool,
+    occupant_reads: AtomicUsize,
     mint_parked: AtomicBool,
     mint_pause: Mutex<Option<Arc<Notify>>>,
     mint_entered: Notify,
@@ -203,6 +204,7 @@ impl ClusterGateway for FakeGateway {
         room: &str,
         wallet: &str,
     ) -> Result<IslandOccupant, OccupantError> {
+        self.occupant_reads.fetch_add(1, Ordering::Relaxed);
         if self.occupant_stalled.load(Ordering::Relaxed) {
             std::future::pending::<()>().await;
         }
@@ -811,6 +813,9 @@ async fn an_unknown_or_unreadable_occupant_blocks_even_expired_fenced_recovery()
 struct OccupantReports {
     inner: FakeAssignmentFence,
     reports: Mutex<Vec<bool>>,
+    /// Counts occupant reads as the desire generation, so a failure shows when its was taken.
+    gateway: Mutex<Option<Arc<FakeGateway>>>,
+    failed_generations: Mutex<Vec<Option<u64>>>,
 }
 
 #[async_trait]
@@ -836,7 +841,13 @@ impl AssignmentFence for OccupantReports {
         self.inner.lock_realm(wallet, session).await
     }
 
-    fn selected_occupant_failed(&self, _wallet: &str, _generation: Option<u64>) {
+    fn selected_occupant_generation(&self, _wallet: &str) -> Option<u64> {
+        let gateway = self.gateway.lock().clone()?;
+        u64::try_from(gateway.occupant_reads.load(Ordering::Relaxed)).ok()
+    }
+
+    fn selected_occupant_failed(&self, _wallet: &str, generation: Option<u64>) {
+        self.failed_generations.lock().push(generation);
         self.reports.lock().push(false);
     }
 
@@ -859,6 +870,8 @@ async fn fenced_occupant_reads_report_each_outcome_and_log_a_failure() {
             commit_error: false,
         },
         reports: Mutex::new(Vec::new()),
+        gateway: Mutex::new(None),
+        failed_generations: Mutex::new(Vec::new()),
     });
     let h = harness_with_fence(config(), Some(authority.clone()));
     h.snapshot(WALLET, "current", SESSION_A);
@@ -895,15 +908,20 @@ async fn a_stalled_fenced_occupant_read_is_reported_failed_before_the_recovery_d
             commit_error: false,
         },
         reports: Mutex::new(Vec::new()),
+        gateway: Mutex::new(None),
+        failed_generations: Mutex::new(Vec::new()),
     });
     let h = harness_with_fence(config(), Some(authority.clone()));
     h.snapshot(WALLET, "current", SESSION_A);
     h.gateway.occupant_stalled.store(true, Ordering::Relaxed);
+    *authority.gateway.lock() = Some(h.gateway.clone());
     let started = tokio::time::Instant::now();
     h.connect(WALLET, SESSION_A).await;
     assert!(started.elapsed() < Duration::from_millis(config().recovery_deadline_ms));
     assert!(h.gateway.minted().is_empty());
     assert_eq!(*authority.reports.lock(), vec![false]);
+    // The generation is the one from before the read began.
+    assert_eq!(*authority.failed_generations.lock(), vec![Some(0)]);
 }
 
 #[tokio::test]

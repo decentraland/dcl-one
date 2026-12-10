@@ -967,7 +967,7 @@ impl<'a> RoomServiceClient<'a> {
     /// Every other non-2xx, any other 404 included, is an error, among them the psrpc read's
     /// `503 unavailable` "no response from servers" for a room no node hosts, missing or orphaned
     /// ([`Self::listed_identities`] skips the missing one).
-    async fn strict_identities(&self, room: &str) -> Result<Vec<String>, RoomServiceError> {
+    pub async fn strict_identities(&self, room: &str) -> Result<Vec<String>, RoomServiceError> {
         within_admin_deadline(async {
             let token = room_admin_token(&self.api_key, &self.api_secret, room)?;
             let body = serde_json::json!({ "room": room });

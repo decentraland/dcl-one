@@ -1654,8 +1654,15 @@ impl ClusterSubscriber {
         }
     }
 
+    /// The unfenced path's occupant read: bounded like the fenced one, with no wallet slot to slow.
     async fn recovery_room_available(&self, wallet: &str, session: &str, room: &str) -> bool {
-        let occupant = match self.gateway.island_occupant(room, wallet).await {
+        let occupant = tokio::time::timeout(
+            OCCUPANT_READ_DEADLINE,
+            self.gateway.island_occupant(room, wallet),
+        )
+        .await
+        .unwrap_or(Err(OccupantError::Deadline));
+        let occupant = match occupant {
             Ok(occupant) => occupant,
             Err(error) => {
                 crate::gatekeeper::admission::cluster::metrics::cluster_reannounce_check_failed();

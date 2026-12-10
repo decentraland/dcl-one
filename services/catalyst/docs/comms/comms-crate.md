@@ -651,7 +651,7 @@ Fenced recovery first asks LiveKit whether the wallet already holds its island r
 `ListRooms` names the room, and only a listed room's participant is read. An orphaned room,
 left listed by a node that stopped without closing it, answers that read 503 after about 3 s
 until presence recovery re-homes it ([ADR](../../../../docs/adr/2026-12-09-rehome-orphaned-livekit-rooms.md)). The listing and the read together are cut at
-4 s, inside the 10 s recovery budget. A failed or cut read delays that wallet's next
+4 s, inside the 10 s recovery budget. A recovery reads the occupant again after minting; when the budget ends during that second read it is dropped without a report, after the first read already reported. A failed or cut read delays that wallet's next
 reconciliation 10 s, then 20 s, then 30 s for each further failure, well inside the realm row's
 90 s lapse; a successful read or a new desire resets the delay, and a read begun before a new
 desire sets none. The failure is logged with LiveKit's status.

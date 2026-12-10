@@ -4598,6 +4598,15 @@ async fn live_rosters_read_only_listed_rooms_and_are_unknown_without_an_answer()
     *livekit.list_reply.lock() = None;
     state.listed_rooms.clear();
     assert_eq!(state.live_participants(true, "busy.eth").await, expected);
+    // A room that closed after it was listed is empty, not unknown.
+    *livekit.participants_reply.lock() = Some((
+        404,
+        r#"{"code":"not_found","msg":"requested room does not exist"}"#.into(),
+    ));
+    assert_eq!(
+        state.live_participants(true, "busy.eth").await,
+        Some(Vec::new())
+    );
     let logged = logs.text();
     assert_eq!(
         logged.matches("ListRooms failed").count(),
@@ -4623,9 +4632,9 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         livekit.host(
             room,
             vec![
-                serde_json::json!({"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
-                serde_json::json!({"identity":"authoritative-server"}),
-                serde_json::json!({"identity":"not-a-wallet"}),
+                serde_json::json!({"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sid":"PA_1"}),
+                serde_json::json!({"identity":"authoritative-server","sid":"PA_2"}),
+                serde_json::json!({"identity":"not-a-wallet","sid":"PA_3"}),
             ],
         );
     }

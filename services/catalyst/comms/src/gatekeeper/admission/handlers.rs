@@ -446,14 +446,11 @@ impl CommsState {
         if !self.listed_rooms().await?.contains(&room) {
             return Some(Vec::new());
         }
-        let answer = self.room_service().list_participants(&room).await;
+        // The strict read: a room that closed after the listing is empty.
+        let answer = self.room_service().strict_identities(&room).await;
         crate::gatekeeper::livekit::warn_if_unanswered(&room, &answer);
         match answer {
-            Ok(participants) => {
-                let identities: Vec<String> =
-                    participants.into_iter().map(|p| p.identity).collect();
-                Some(wallet_addresses(&identities))
-            }
+            Ok(identities) => Some(wallet_addresses(&identities)),
             Err(error) => {
                 tracing::debug!(%error, %room, "ListParticipants failed; the roster is unknown");
                 None
