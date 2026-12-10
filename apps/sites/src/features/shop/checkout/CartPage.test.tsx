@@ -11,6 +11,7 @@ import { bundleOrder, creatorOrder, storeMint, wearableResale, parcelResale, BOO
 import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
 import { lineRule, useCheckout } from "./useCheckout";
+import { loadReceipt } from "../history/receipt";
 import { batchAuthorization, creatorTrade, resaleTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
@@ -1562,6 +1563,48 @@ describe("the cart page", () => {
     expect(groups.map((g: { key: { call: { kind: string } } }) => g.key.call.kind)).toEqual(["storeBuy"]);
     expect(demo.cart.getSnapshot().lines).toEqual([]);
     expect(demo.cart.getSnapshot().checkout).toBeNull();
+  });
+
+  describe("a checkout with one group confirmed and another failed, the confirmed lines still in the cart", () => {
+    const session = { kind: "web3", wallet: BOOK.buyer } as const;
+    const scenario = (): DemoScenario => ({
+      session: "web3",
+      lines: [
+        { offer: (s) => storeMint(s), name: "Rainbow Hat" },
+        { offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" },
+      ],
+      // the order's MANA sale confirmed; the hat's Credits failed before anything went out; a reload between the
+      // order's confirmation and the end of the run kept the order's line in the cart
+      checkout: (_lines, cart) => {
+        const [hat, order] = cart.getSnapshot().lines as [CartLine, CartLine];
+        const part = partitionCart([{ line: hat, offer: storeMint(session) }, { line: order, offer: creatorOrder(session) }], session);
+        const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
+        const a = state.groups.findIndex((g) => g.key.call.kind === "accept");
+        const b = state.groups.findIndex((g) => g.key.call.kind === "storeBuy");
+        state.groups[a] = { ...state.groups[a]!, status: "confirmed", txHash: `0x${"a".repeat(64)}`, attempts: 1 };
+        state.groups[b] = { ...state.groups[b]!, status: "failed", failure: { kind: "rejected", message: "declined" } as never, attempts: 1 };
+        return state;
+      },
+    });
+    const names = (demo: { cart: { getSnapshot(): { lines: CartLine[] } } }) => demo.cart.getSnapshot().lines.map((l) => l.display.name);
+
+    it("buying the rest ends the checkout with the confirmed group's lines gone and receipted, never bought again", async () => {
+      const { demo } = renderCart(scenario());
+      await clickWhenEnabled(confirmButton);
+      await waitFor(() => expect(demo.cart.getSnapshot().checkout).toBeNull(), { timeout: 8000 });
+      expect(names(demo)).toEqual([]);
+      // the order was not sent again: only the hat's Credits ran
+      expect(demo.relay.posts.filter((p) => JSON.stringify(p).toLowerCase().includes("accept"))).toHaveLength(0);
+      // the receipt names both: the order confirmed in the earlier run, and the hat bought now
+      expect(loadReceipt()?.items.map((i) => i.name).sort()).toEqual(["Order", "Rainbow Hat"]);
+    }, 20_000);
+
+    it("Start over takes the confirmed group's lines out with the record, so they can't be bought again", async () => {
+      const { demo } = renderCart(scenario());
+      await clickWhenEnabled(() => screen.getByRole("button", { name: "Start over" }));
+      await waitFor(() => expect(demo.cart.getSnapshot().checkout).toBeNull());
+      expect(names(demo)).toEqual(["Rainbow Hat"]);
+    });
   });
 
   it("CHECK AGAIN only checks: a payment held behind one in flight starts on the buyer's own Resume, not on the check", async () => {

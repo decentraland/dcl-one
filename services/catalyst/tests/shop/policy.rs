@@ -414,7 +414,9 @@ fn the_derived_table_matches_the_confirmed_rule() {
                     assert_eq!(got.allowed, vec![Mana], "{case}");
                     assert_eq!(got.default, Some(Mana), "{case}");
                     // a wallet is asked for where the session can't pay the MANA, written out: never
-                    // from a web3 wallet, from a web2 account only off Polygon, always signed out
+                    // from a web3 wallet, always signed out, and from a web2 account off Polygon (every
+                    // Polygon line here goes through the relay; a Polygon legacy order, which doesn't,
+                    // asks a web2 account too, in its own test below)
                     let mana_chain = line
                         .venue(Mana)
                         .map_or(line.asset().chain_id, |venue| venue.chain_id);

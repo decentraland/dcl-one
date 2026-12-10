@@ -26,7 +26,10 @@ export function restrictions(kind: AssetKind, sale: SaleKind, chainId: ChainId, 
 /**
  * `relayed`: whether the line's MANA settles through a call an in-app signer's relayed meta-transaction makes (a trade's
  * `accept`, a store's `buy`). The clients send a legacy `executeOrder` or a rental (a `one` call) from the buyer's own
- * wallet, not through the relay, so only a web3 wallet pays its MANA, and with gas wherever it settles.
+ * wallet, not through the relay, so only a web3 wallet pays its MANA, and with gas wherever it settles. The server works
+ * it out from the offer's type and this mirror from the settlement call, which differ on a NAME registration (relayed on
+ * the server, a `one` call here): no answer differs, since a registration settles on Ethereum, where a web2 account is
+ * asked for a wallet either way. Keep the two in step if that changes.
  */
 export function present(restricted: Reason[], session: Session, manaChain: ChainId, relayed = true): Eligibility {
   if (restricted.length === 0) {

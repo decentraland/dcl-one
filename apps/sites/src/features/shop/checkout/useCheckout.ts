@@ -196,8 +196,9 @@ const RUNNING = "Purchase in progress…";
 export function lineRule(line: CartLine, session: Session): Eligibility {
   const kind = line.listing.rentalId ? "rental" : assetKindOf(line.display.category ?? "");
   const sale = line.asset.token.kind === "item" ? "primaryMint" : kind === "name" && line.listing.name ? "primaryNameRegistration" : "secondary";
-  // a trade or a store sale is relayed; a legacy order or a rental is the buyer's own wallet's
-  return ruleFor({ asset: line.asset, kind, sale, bundle: false, settlement: [] }, session, !line.listing.orderId && !line.listing.rentalId);
+  // a store sale (an item) or a listed trade is relayed; anything else (a legacy order, a rental, no listing named) is
+  // counted as the buyer's own wallet's, as a card counts it
+  return ruleFor({ asset: line.asset, kind, sale, bundle: false, settlement: [] }, session, line.asset.token.kind === "item" || !!line.listing.tradeId);
 }
 
 function inProgress(state: PurchaseState | null): boolean {
@@ -288,14 +289,17 @@ export function useCheckout(
     return out;
   }, [lines, offers, session, balance?.balanceCents, shownMana, unpriced, split]);
 
-  const partition = useMemo(() => {
-    if (lines.length === 0) return null;
-    return partitionCart(
-      lines.map((line) => ({ line, offer: offers[line.id] ?? null })),
-      session,
-      { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, report: () => {} },
-    );
-  }, [lines, offers, session, balance?.balanceCents, shownMana]);
+  // The cart's lines priced into settlement groups, as the buyer would pay them now.
+  const priceCart = useCallback(
+    (ls: CartLine[]) =>
+      partitionCart(
+        ls.map((line) => ({ line, offer: offers[line.id] ?? null })),
+        session,
+        { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, report: () => {} },
+      ),
+    [offers, session, balance?.balanceCents, shownMana],
+  );
+  const partition = useMemo(() => (lines.length === 0 ? null : priceCart(lines)), [lines, priceCart]);
 
   // While a web2 account's MANA read is pending, a line saved as MANA is refused only because MANA isn't offered yet: the
   // refusal waits for the read (the cart is checking meanwhile), and every other refusal shows.
@@ -385,12 +389,8 @@ export function useCheckout(
     const open = lines.filter((l) => !sentLineIds.has(l.id));
     if (open.length === lines.length) return partition;
     if (open.length === 0) return null;
-    return partitionCart(
-      open.map((line) => ({ line, offer: offers[line.id] ?? null })),
-      session,
-      { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, report: () => {} },
-    );
-  }, [lines, sentLineIds, partition, offers, session, balance?.balanceCents, shownMana]);
+    return priceCart(open);
+  }, [lines, sentLineIds, partition, priceCart]);
   // What a resume sends: each unfinished group of the interrupted checkout, built from its own stored lines on its stored
   // method and taken only while it prices to the same settlement key; a line added since stays out of it.
   const storedGroups = useCallback(
@@ -400,17 +400,13 @@ export function useCheckout(
         if (!taken(stored.status)) continue;
         const own = lines.filter((l) => stored.lineIds.includes(l.id));
         if (own.length === 0) continue;
-        const priced = partitionCart(
-          own.map((line) => ({ line: { ...line, method: stored.key.method }, offer: offers[line.id] ?? null })),
-          session,
-          { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, report: () => {} },
-        );
+        const priced = priceCart(own.map((line) => ({ ...line, method: stored.key.method })));
         const group = priced.groups.find((g) => g.keyId === stored.keyId);
         if (group && priced.refused.length === 0 && priced.groups.length === 1) out.push(group);
       }
       return out;
     },
-    [checkout, lines, offers, session, balance?.balanceCents, shownMana],
+    [checkout, lines, priceCart],
   );
   const resumeGroups = useMemo(
     () => storedGroups((status) => status !== "confirmed" && status !== "submitted" && status !== "pending"),
@@ -564,16 +560,23 @@ export function useCheckout(
     [lines, offers, session, account, services.resolvers, revalidation],
   );
 
+  // What this checkout bought so far, receipted when it ends: a group confirmed in an earlier run of it included.
+  const receipted = useRef<PurchasedLine[]>([]);
   const finish = useCallback(
     (groups: CartGroup[], next: Record<string, GroupResult>, resolved: Map<string, ResolvedLine>) => {
       // Every group this run reports confirmed: the ones it ran, and the stored ones it watched or found already done,
-      // which need not price any more (a resale since sold, a MANA option now hidden). A stored group bought exactly the
-      // lines it stored, whatever the cart holds now: a line added since on the same settlement key wasn't in the sale,
-      // and a line since moved to another method was. A line already out of the cart was receipted when it left.
+      // which need not price any more (a resale since sold, a MANA option now hidden). When the checkout ends here (every
+      // stored group confirmed), every confirmed group of it is receipted, whichever run confirmed it, so no line of it
+      // stays in the cart once the record that keeps it from a second purchase is gone. A stored group bought exactly
+      // the lines it stored, whatever the cart holds now: a line added since on the same settlement key wasn't in the
+      // sale, and a line since moved to another method was.
       const stored = services.cart.getSnapshot().checkout;
       const inCart = services.cart.getSnapshot().lines;
       const ran = new Map(groups.map((g) => [g.keyId, g]));
-      const confirmedKeys = Object.keys(next).filter((keyId) => next[keyId]?.status === "confirmed");
+      const allDone = !!stored && stored.groups.length > 0 && stored.groups.every((g) => g.status === "confirmed");
+      const results: Record<string, GroupResult> = { ...next };
+      if (allDone) for (const g of stored.groups) results[g.keyId] ??= { status: "confirmed", txHash: g.txHash };
+      const confirmedKeys = Object.keys(results).filter((keyId) => results[keyId]?.status === "confirmed");
       if (confirmedKeys.length > 0) invalidateAfterPurchase(qc);
       const purchased: PurchasedLine[] = confirmedKeys.flatMap((keyId) => {
         const g = ran.get(keyId);
@@ -586,26 +589,30 @@ export function useCheckout(
           if (!line) return [];
           const i = g ? g.lineIds.indexOf(id) : -1;
           const quantity = r?.quantity ?? line.quantity;
-          const quote = r?.quote ?? (g && i >= 0 ? g.quotes[i] : undefined);
+          // a group watched or recovered rather than run here has no quote of this run: the offer's, as last read
+          const offer = offers[id];
+          const quote = r?.quote ?? (g && i >= 0 ? g.quotes[i] : undefined) ?? (offer ? offerQuote(offer, method) : null);
           const credits = method === "credits" && quote?.method === "credits" ? creditsCeil(quote.quoted) * quantity : undefined;
           const { creator, category, urn } = line.display;
           const itemId = line.asset.token.kind === "item" ? line.asset.token.itemId : undefined;
           return [{ lineId: id, name: line.display.name, thumbnail: line.display.thumbnail, href: line.display.href, quantity, method, keyId, creator, category, urn, contractAddress: line.asset.contract, itemId, credits }];
         });
       });
+      // lines leave the cart as their group confirms; their receipt waits for the checkout's end
+      receipted.current = [...receipted.current.filter((p) => !purchased.some((q) => q.lineId === p.lineId)), ...purchased];
       services.cart.removeLines(purchased.map((p) => p.lineId));
-      const state = services.cart.getSnapshot().checkout;
-      const allDone = !!state && state.groups.every((g) => g.status === "confirmed");
       if (allDone) {
         services.cart.replaceCheckout(null);
         const settled = confirmedKeys.flatMap((keyId) => {
-          const key = stored?.groups.find((s) => s.keyId === keyId)?.key ?? ran.get(keyId)?.key;
+          const key = stored.groups.find((s) => s.keyId === keyId)?.key ?? ran.get(keyId)?.key;
           return key ? [{ keyId, key }] : [];
         });
-        opts.onComplete?.(purchased, next, settled);
+        const receipt = receipted.current;
+        receipted.current = [];
+        opts.onComplete?.(receipt, results, settled);
       }
     },
-    [qc, services.cart, opts],
+    [qc, services.cart, opts, offers],
   );
 
   /** The review of the groups `groups` as they stand now, for this buyer and wallet. */
@@ -767,13 +774,16 @@ export function useCheckout(
       reviewedCart.current = null;
       setRunning(false);
     }
-  }, [services.cart, deps, partition, resumableGroups, settle, finish, canResume, watchInFlight, reviewOf]);
+  }, [services.cart, deps, resumableGroups, settle, finish, canResume, watchInFlight, reviewOf]);
 
   const discardCheckout = useCallback(async () => {
     const state = services.cart.getSnapshot().checkout;
     if (!state || state.groups.some((g) => g.status === "submitted" || g.status === "pending")) return;
     const salts = state.groups.filter((g) => g.status === "authorizing").flatMap((g) => g.creditIds);
     if (salts.length) await cancelUsdIntents(salts, services.client).catch(() => 0);
+    // what it already bought goes with the record that keeps it from a second purchase
+    services.cart.removeLines(state.groups.filter((g) => g.status === "confirmed").flatMap((g) => g.lineIds));
+    receipted.current = [];
     services.cart.replaceCheckout(null);
     setResults({});
   }, [services.cart, services.client]);
@@ -792,8 +802,7 @@ export function useCheckout(
         setResults((prev) => ({ ...prev, [g.keyId]: r }));
         if (r.status !== "confirmed") return;
         if (runningNow.current) {
-          // a run is under way: it receipts and completes the checkout itself
-          services.cart.removeLines(g.lineIds);
+          // a run is under way: its own finish receipts the group, from the stored record, and removes its lines
           invalidateAfterPurchase(qc);
         } else {
           // nothing running: this confirmation is the run's end, receipted, and the checkout's if it was the last
@@ -857,7 +866,7 @@ export function useCheckout(
     balanceError: balanceQuery.isError,
     pricedFor: revalidation.pricedFor,
     manaBalance,
-    railManaBalance: session.kind === "web3" ? manaBalance : shownMana,
+    railManaBalance: shownMana,
     checkout,
     summary: checkout ? checkoutSummary(checkout) : null,
     results,
