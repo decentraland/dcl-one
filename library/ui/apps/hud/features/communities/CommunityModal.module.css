@@ -289,6 +289,24 @@
 .menuDanger {
   color: #ff6b6b;
 }
+/* the Notifications toggle: its label, then the switch at the menu's right edge */
+.menuToggle {
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.menuToggle label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.menuRule {
+  margin: 6px 0;
+  border: none;
+  border-top: 1px solid var(--white-10);
+}
 
 /* Places. */
 .placeGrid {
@@ -459,6 +477,40 @@
   padding: 46px 20px 0;
   background: rgba(0, 0, 0, 0.18);
   border-left: 1px solid var(--white-10);
+}
+/* the members count: text that opens the Members tab */
+.membersCount {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.membersCount:hover {
+  text-decoration: underline;
+}
+/* Voice Stream, above the events */
+.stream {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 28px;
+}
+.streamStart {
+  width: 100%;
+}
+.streamLive {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.streamCount {
+  flex: 1;
+  font-size: var(--fs-sm);
+  color: var(--ink-7);
+}
+.streamCount b {
+  color: var(--text);
 }
 .eventsHead {
   font-size: 20px;

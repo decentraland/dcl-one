@@ -223,6 +223,8 @@ const mockSections: Record<CommunityMemberSection, Map<string, CommunityRequestM
 }
 const mockSection = (section: CommunityMemberSection, id: string): CommunityRequestMember[] => mockSections[section].get(id) ?? []
 
+// The communities whose notifications the mock user turned off.
+const mockOptedOut = new Set<string>()
 const mockCommunities: Community[] = [
   { id: 'c1', name: 'Decentraland Foundation', description: 'The official Decentraland Foundation community. Stay up to date with events, releases and everything happening across the metaverse.', thumbnail: 'https://picsum.photos/seed/dcl/540/360', membersCount: 1242, role: 'member', ownerName: 'DCLOfficial', privacy: 'public' },
   { id: 'c2', name: 'Chiri Storytelling', description: "This space brings to life Chiri's adventures. Gathering cozy Social Gamers, Creators, Digi Fashion lovers, Virtual Citizens & more!", thumbnail: '', membersCount: 374, role: 'none', ownerName: 'Chiri', privacy: 'private' },
@@ -1899,6 +1901,16 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         post.likes = Math.max(0, post.likes + (msg.like ? 1 : -1))
       }
       setTimeout(() => reply({ kind: 'communityPostLiked', id: msg.id, postId: msg.postId, liked: msg.like, ok: post != null }), 200)
+      return
+    }
+    if (msg.kind === 'getCommunityNotifications') {
+      reply({ kind: 'communityNotifications', id: msg.id, subscribed: !mockOptedOut.has(msg.id) })
+      return
+    }
+    if (msg.kind === 'setCommunityNotifications') {
+      if (msg.subscribed) mockOptedOut.delete(msg.id)
+      else mockOptedOut.add(msg.id)
+      setTimeout(() => reply({ kind: 'communityNotifications', id: msg.id, subscribed: msg.subscribed }), 200)
       return
     }
     if (msg.kind === 'getCommunityDetail') {

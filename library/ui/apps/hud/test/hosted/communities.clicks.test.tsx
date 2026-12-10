@@ -282,10 +282,19 @@ describe('community modal clicks', () => {
     ...over
   })
 
-  function renderModal(c: Community, d: CommunityDetailMessage | null = detail()) {
+  type CardProps = Partial<React.ComponentProps<typeof CommunityModal>>
+  /** `over`: more of the card's props, or the detail alone (null while it loads). */
+  function renderModal(c: Community, over: CardProps | CommunityDetailMessage | null = {}) {
     const spies = { onJoin: vi.fn(), onRequestToJoin: vi.fn(), onCancelRequest: vi.fn(), onLeave: vi.fn(), onOpenChat: vi.fn(), onClose: vi.fn() }
-    render(<CommunityModal community={c} detail={d} {...spies} />)
-    return spies
+    const props: CardProps = over == null || 'kind' in over ? { detail: over } : over
+    const card = (more: CardProps): React.JSX.Element => (
+      <>
+        <PopupHost />
+        <CommunityModal community={c} detail={detail()} {...spies} {...props} {...more} />
+      </>
+    )
+    const { rerender } = render(card({}))
+    return { ...spies, rerender: (more: CardProps) => rerender(card(more)) }
   }
 
   it('Join (non-member) joins', async () => {
@@ -294,14 +303,144 @@ describe('community modal clicks', () => {
     expect(s.onJoin).toHaveBeenCalledWith('c1')
   })
 
-  it('member: open chat + leave via the more menu', async () => {
+  // A member leaves from the Joined button, asked first, and the card stays.
+  it('member: open chat, and Joined leaves once the question is answered YES', async () => {
     const s = renderModal(community({ role: 'member' }))
     await userEvent.click(screen.getByRole('button', { name: 'Open chat' }))
     expect(s.onOpenChat).toHaveBeenCalledTimes(1)
-    await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Leave community' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Joined, Leave' }))
+    expect(await screen.findByText("Are you sure you want to leave 'Builders'?")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'NO' }))
+    expect(s.onLeave).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Joined, Leave' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'YES' }))
     expect(s.onLeave).toHaveBeenCalledWith('c1')
+    expect(s.onClose).not.toHaveBeenCalled()
+  })
+
+  // The menu: Notifications for every member, Copy Link for everyone, Leave Community
+  // for a moderator only, Delete Community for the owner only.
+  it.each([
+    ['none', ['Copy Link']],
+    ['member', ['Notifications', 'Copy Link']],
+    ['moderator', ['Notifications', 'Copy Link', 'Leave Community']],
+    ['owner', ['Notifications', 'Copy Link', 'Delete Community']]
+  ] as const)('the menu of a community the user is %s in', async (role, items) => {
+    renderModal(community({ role }), { onDelete: vi.fn(), onNotifications: vi.fn(), notifications: { subscribed: true, busy: false } })
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    const menu = within(screen.getByRole('button', { name: 'Copy Link' }).parentElement!)
+    const shown = [...menu.queryAllByRole('switch').map(() => 'Notifications'), ...menu.getAllByRole('button').map((b) => b.textContent ?? '')]
+    expect(menu.queryByRole('switch', { name: 'Notifications' }) != null).toBe(items[0] === 'Notifications')
+    expect(shown).toEqual(items)
+  })
+
+  it('owners and moderators have no Joined button', () => {
+    for (const role of ['owner', 'moderator']) {
+      renderModal(community({ role }))
+      expect(screen.queryByRole('button', { name: 'Joined, Leave' })).toBeNull()
+      cleanup()
+    }
+  })
+
+  it('a moderator leaves from the menu, asked first', async () => {
+    const s = renderModal(community({ role: 'moderator' }))
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Leave Community' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'YES' }))
+    expect(s.onLeave).toHaveBeenCalledWith('c1')
+    expect(s.onClose).not.toHaveBeenCalled()
+  })
+
+  it('the Notifications toggle shows what was read, switches, and is held until read and while a switch runs', async () => {
+    const onNotifications = vi.fn()
+    const s = renderModal(community({ role: 'member' }), { onNotifications, notifications: { subscribed: null, busy: false } })
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    expect(screen.getByRole('switch', { name: 'Notifications' })).toBeDisabled()
+    s.rerender({ notifications: { subscribed: false, busy: false } })
+    const toggle = screen.getByRole('switch', { name: 'Notifications' })
+    expect(toggle).toBeEnabled()
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    expect(onNotifications).toHaveBeenCalledWith(true)
+    s.rerender({ notifications: { subscribed: false, busy: true } })
+    expect(screen.getByRole('switch', { name: 'Notifications' })).toBeDisabled()
+  })
+
+  it('Copy Link copies the community page with its utm fields and says so', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    render(<ToastHost />)
+    renderModal(community({ id: 'c 1' }))
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Copy Link' }))
+    expect(writeText).toHaveBeenCalledTimes(1)
+    const url = new URL(writeText.mock.calls[0][0] as string)
+    expect(url.pathname).toBe('/social/communities/c%201')
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ utm_org: 'dcl', utm_medium: 'organic', utm_campaign: 'communities' })
+    expect(url.searchParams.get('utm_source')).toMatch(/^bevy-/)
+    expect(await screen.findByText('Link successfully copied!')).toBeInTheDocument()
+    vi.unstubAllGlobals()
+  })
+
+  it('shows Unlisted for an unlisted community, and the members count opens the Members tab', async () => {
+    renderModal(community({ visibility: 'unlisted' }))
+    expect(screen.getByText('Unlisted')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Members$/ }))
+    expect(screen.getByRole('tab', { name: 'MEMBERS' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('offers the chat only in the world', () => {
+    renderModal(community({ role: 'member' }), { inWorld: false })
+    expect(screen.queryByRole('button', { name: 'Open chat' })).toBeNull()
+  })
+
+  it('rejecting an invite, once confirmed, closes the card', async () => {
+    const onRejectInvite = vi.fn()
+    const s = renderModal(community({ role: 'none', pendingInviteId: 'i1' }), { onRejectInvite })
+    const answers = screen.getAllByRole('button', { name: /INVITE$/ }).map((b) => b.textContent?.trim())
+    expect(answers).toEqual(['REJECT INVITE', 'ACCEPT INVITE'])
+    await userEvent.click(screen.getByRole('button', { name: 'REJECT INVITE' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'YES' }))
+    expect(onRejectInvite).toHaveBeenCalledWith('c1', 'i1')
     expect(s.onClose).toHaveBeenCalledTimes(1)
+  })
+
+  // The Voice Stream block, above the events.
+  describe('voice stream', () => {
+    const streamOf = (over: Partial<NonNullable<React.ComponentProps<typeof CommunityModal>['stream']>>) => ({
+      live: false, inStream: false, canStart: false, pending: false, participants: 0,
+      onStart: vi.fn(), onJoin: vi.fn(), onListening: vi.fn(), onLeave: vi.fn(), ...over
+    })
+    it('offers START VOICE STREAM to those who may start one, and nothing to the others', async () => {
+      const stream = streamOf({ canStart: true })
+      const s = renderModal(community({ role: 'owner' }), { stream })
+      await userEvent.click(within(screen.getByRole('region', { name: 'Voice Stream' })).getByRole('button', { name: 'Start stream' }))
+      expect(stream.onStart).toHaveBeenCalledTimes(1)
+      s.rerender({ stream: streamOf({}) })
+      expect(screen.queryByRole('region', { name: 'Voice Stream' })).toBeNull()
+    })
+    it('shows who listens to a live stream with JOIN STREAM, and LISTENING once in it', async () => {
+      const stream = streamOf({ live: true, participants: 7 })
+      const s = renderModal(community({ role: 'member' }), { stream })
+      const block = screen.getByRole('region', { name: 'Voice Stream' })
+      expect(block).toHaveTextContent('7 Listening')
+      await userEvent.click(within(block).getByRole('button', { name: 'Join stream' }))
+      expect(stream.onJoin).toHaveBeenCalledTimes(1)
+      const inIt = streamOf({ live: true, inStream: true, participants: 8 })
+      s.rerender({ stream: inIt })
+      await userEvent.click(screen.getByRole('button', { name: /LISTENING/ }))
+      expect(inIt.onListening).toHaveBeenCalledTimes(1)
+      await userEvent.click(screen.getByRole('button', { name: /Leave stream/ }))
+      expect(inIt.onLeave).toHaveBeenCalledTimes(1)
+    })
+    it('is not shown outside the world, nor on a private community the user is not in', () => {
+      const s = renderModal(community({ role: 'member' }), { stream: streamOf({ live: true }), inWorld: false })
+      expect(screen.queryByRole('region', { name: 'Voice Stream' })).toBeNull()
+      cleanup()
+      renderModal(community({ role: 'none', privacy: 'private' }), { stream: streamOf({ live: true }) })
+      expect(screen.queryByRole('region', { name: 'Voice Stream' })).toBeNull()
+      void s
+    })
   })
 
   it('close button closes the modal', async () => {
@@ -1143,11 +1282,11 @@ describe('community card members', () => {
   })
 
   it('keeps the hold when the new action clears an earlier error', async () => {
-    const s = renderCard('owner', { error: 'There was an error kicking the user. Please try again.' })
+    const s = renderCard('owner', { failure: { action: 'kick' } })
     await openMembers()
     const { actions } = await menuFor(s, 'Mod')
     await act(async () => actions.find((a) => a.label === 'Demote Moderator')?.onClick())
-    s.rerender({ error: null })
+    s.rerender({ failure: null })
     expect(screen.getByRole('button', { name: 'More options for Mod' })).toBeDisabled()
   })
 
@@ -1156,7 +1295,7 @@ describe('community card members', () => {
     await openMembers()
     const { actions } = await menuFor(s, 'Mod')
     await act(async () => actions.find((a) => a.label === 'Demote Moderator')?.onClick())
-    s.rerender({ error: 'There was an error removing moderator from user. Please try again.' })
+    s.rerender({ failure: { action: 'demote' } })
     expect(screen.getByRole('button', { name: 'More options for Mod' })).toBeEnabled()
   })
 

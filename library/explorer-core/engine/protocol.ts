@@ -287,6 +287,8 @@ export type PageToScene =
   | GetInvitableCommunitiesRequest
   | InviteToCommunityRequest
   | GetCommunityDetailRequest
+  | GetCommunityNotificationsRequest
+  | SetCommunityNotificationsRequest
   | GetCommunityChannelsRequest
   | SetCommunityChannelsRequest
   | GetCommunityOnlineMembersRequest
@@ -1711,6 +1713,7 @@ export type CommunityAction =
   | 'createPost'
   | 'deletePost'
   | 'likePost'
+  | CommunityNotificationsAction
 
 /** Lift a member's ban, from the card's Banned section (page → scene → signed DELETE
  *  /v1/communities/{id}/members/{address}/bans). */
@@ -1978,6 +1981,35 @@ export interface CommunityDetailMessage {
   places: CommunityPlace[]
   events: CommunityEvent[]
   photos: CommunityPhoto[]
+}
+
+/** The failures of the card's Notifications toggle, each with its own text: the read of whether the
+ *  user receives a community's notifications, and the switch on or off. */
+export type CommunityNotificationsAction = 'checkNotifications' | 'subscribeNotifications' | 'unsubscribeNotifications'
+
+/** Whether the user receives a community's notifications (page → scene → signed GET
+ *  {notifications}/subscription/opt-outs/community/{id}), read when its card opens for a member. */
+export interface GetCommunityNotificationsRequest {
+  kind: 'getCommunityNotifications'
+  id: string
+}
+
+/** Receive a community's notifications or stop (page → scene): on is a signed DELETE of the
+ *  opt-out, off a signed POST {notifications}/subscription/opt-outs with
+ *  `{scope: 'community', scopeId}`. */
+export interface SetCommunityNotificationsRequest {
+  kind: 'setCommunityNotifications'
+  id: string
+  subscribed: boolean
+}
+
+/** Whether the user receives a community's notifications (scene → page): the answer to the read,
+ *  and to a switch that went through. A read that failed answers `subscribed: true` beside its
+ *  `communityActionFailed`. */
+export interface CommunityNotificationsMessage {
+  kind: 'communityNotifications'
+  id: string
+  subscribed: boolean
 }
 
 // ---- community chat --------------------------------------------------------
@@ -2984,6 +3016,7 @@ export type SceneToPage =
   | OutfitEquippedMessage
   | RequestFailedMessage
   | CommunityDetailMessage
+  | CommunityNotificationsMessage
   | CommunityInvitesMessage
   | CommunityInvitesCountMessage
   | CommunityJoinRequestMessage

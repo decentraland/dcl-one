@@ -62,7 +62,7 @@ describe('private community join requests', () => {
     expect(h.driver.sentOf('requestToJoinCommunity')).toEqual([{ kind: 'requestToJoinCommunity', id: 'c1' }])
     expect(h.driver.sentOf('cancelJoinRequest')).toEqual([{ kind: 'cancelJoinRequest', id: 'c1', requestId: 'r9' }])
     act(() => h.driver.emit({ kind: 'communityActionFailed', id: 'c1', action: 'requestToJoin', message: 'HTTP 400' }))
-    expect(h.session().communities.error).toEqual({ id: 'c1', message: 'There was an error requesting to join community. Please try again.' })
+    expect(h.session().communities.error).toEqual({ id: 'c1', action: 'requestToJoin', message: 'There was an error requesting to join community. Please try again.' })
     act(() => h.session().communities.join('c2'))
     expect(h.session().communities.error).toBeNull()
   })
