@@ -36,16 +36,11 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
 }
 
 #[test]
-fn translation_upstream_is_only_defaulted_for_mirror() {
+fn translation_requires_explicit_settings_under_every_posture() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
-    let mirror = parsed(&[db, (ENV, "mirror")]).social;
-    assert!(mirror.translate_backend.is_empty());
-    assert_eq!(
-        mirror.translate_backend_url,
-        "https://autotranslate-server.decentraland.org"
-    );
     for pairs in [
         vec![db],
+        vec![db, (ENV, "mirror")],
         vec![db, (ENV, "island")],
         vec![db, (ENV, "journey")],
     ] {
@@ -60,6 +55,8 @@ fn translation_explicit_settings_override_posture_defaults() {
     for posture in Posture::ALL {
         for (backend, url) in [
             ("http", "https://translate.example.org"),
+            ("", "https://translate.example.org"),
+            ("disabled", "https://translate.example.org"),
             ("disabled", ""),
             ("", ""),
         ] {
