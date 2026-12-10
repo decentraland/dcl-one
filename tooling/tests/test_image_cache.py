@@ -720,12 +720,15 @@ class CatalystJobTest(unittest.TestCase):
         return job[1]
 
     def steps(self, name):
-        # Each step with an id, by id: its condition and its cache key and restore keys.
+        # Each step by its id, else by its name: its condition and its cache path, key and restore keys,
+        # all of which name an entry (actions/cache folds `path` into the entry's version).
         steps = {}
         for step in re.split(r'(?m)^      - ', self.job(name))[1:]:
-            fields = dict(re.findall(r'(?m)^ {8,10}(id|if|key|restore-keys): (.+)$', step))
-            if 'id' in fields:
-                steps[fields.pop('id')] = fields
+            fields = dict(re.findall(r'(?m)^ {8,10}(id|if|path|key|restore-keys): (.+)$', step))
+            title = re.match(r'name: (.+)', step)
+            label = fields.pop('id', None) or (title and title[1])
+            if label:
+                steps[label] = fields
         return steps
 
     def test_a_failed_catalyst_job_leaves_the_run_to_build(self):
@@ -733,9 +736,14 @@ class CatalystJobTest(unittest.TestCase):
 
     def test_both_jobs_look_up_the_same_entries_under_matching_conditions(self):
         catalyst, build = self.steps('catalyst'), self.steps('build')
-        for step in ('renderer-cache', 'apis-cache', 'handoff-cache'):
-            for field in ('key', 'restore-keys'):
-                self.assertEqual(catalyst[step].get(field), build[step].get(field), f'{step} {field}')
+        dependencies = "Restore the catalyst's compiled dependencies"
+        saved = catalyst['Hand the catalyst over to the image build']
+        for step, theirs in [('renderer-cache', catalyst['renderer-cache']), ('apis-cache', catalyst['apis-cache']),
+                             ('handoff-cache', catalyst['handoff-cache']), ('handoff-cache', saved),
+                             (dependencies, catalyst[dependencies])]:
+            for field in ('path', 'key', 'restore-keys'):
+                self.assertEqual(theirs.get(field), build[step].get(field), f'{step} {field}')
+            self.assertIn('path', build[step], step)
         renderer_missed = "steps.renderer-cache.outputs.cache-hit != 'true'"
         apis_missed = "steps.apis-cache.outputs.cache-matched-key == ''"
         # The catalyst job compiles only when build will wait for it and look for its hand-over.
@@ -749,6 +757,8 @@ class CatalystJobTest(unittest.TestCase):
         waits = re.search(r'(?m)^      - name: Wait for the catalyst job\n        if: (.+)$', self.job('build'))
         self.assertEqual(waits[1], f'{renderer_missed} && {apis_missed}')
         self.assertEqual(build['handoff-cache']['if'], f'{renderer_missed} && {apis_missed}')
+        # Without a hand-over, build compiles the catalyst itself from its dependency entry.
+        self.assertEqual(build[dependencies]['if'], f"{apis_missed} && steps.handoff-cache.outputs.cache-hit != 'true'")
 
 
 @unittest.skipUnless(shutil.which('jq'), 'the stubbed API answers through jq, as `gh --jq` does')

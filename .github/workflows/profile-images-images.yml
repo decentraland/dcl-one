@@ -201,7 +201,11 @@ jobs:
             sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup
           fi
           df -h /
+      # The job's token can read this run's jobs; the wait passes it as GH_TOKEN, and no step needs it
+      # in .git/config while the checked-out code runs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/install-nix
       - name: Test the publication guards
         run: python3 -m unittest discover -s tooling/tests -p test_image_publish.py -v
