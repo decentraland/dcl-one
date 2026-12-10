@@ -375,7 +375,7 @@ impl PhaseProbe {
         stock_reply_frame: u32,
         stock_initiated_at: f64,
         requested: Vec3,
-        flat: bool,
+        flat_scope_failures: u16,
     ) -> Option<ApplyChoice> {
         let accepted = self.accepted.take()?;
         let sent = accepted.sent;
@@ -387,7 +387,7 @@ impl PhaseProbe {
             || requested != accepted.stock
         {
             "stock-priority-winner-mismatch"
-        } else if !flat {
+        } else if flat_scope_failures != 0 {
             "outside-flat-kcc-scope"
         } else if self.split == Some(true) {
             "split"
@@ -407,6 +407,7 @@ impl PhaseProbe {
             json!({
                 "edge": accepted.edge.edge, "generation": sent.generation, "targetFrame": sent.frame,
                 "stockTimestamp": accepted.stock_timestamp, "reason": reason,
+                "flatScopeFailures": flat_scope_failures,
             }),
         );
         Some(ApplyChoice {
