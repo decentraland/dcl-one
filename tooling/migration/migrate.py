@@ -1730,6 +1730,8 @@ SELECT encode(convert_to(k, 'UTF8'), 'hex'), encode(convert_to(id::text, 'UTF8')
 ) x WHERE k = ANY({keys}) ORDER BY k, id""",
     },
 }
+# The sets `cmd_blobs`' own copy serves; Shop and Camera copy through their own commands.
+GENERIC_BLOB_SETS = frozenset(BLOB_SETS) - {'shop-server', CAMERA}
 RECORD_BATCH = 1000
 
 
@@ -2196,8 +2198,8 @@ def cmd_shop_pictures(args, sources):
 def cmd_blobs(args, sources):
     if args.accept_corrupt and (args.verify or not BLOB_SETS.get(args.source, {}).get('corrupt_named_by')):
         raise MigrationError('--accept-corrupt applies only to a copy of `blobs builder-server`')
-    if args.repair and (args.verify or args.source not in BLOB_SETS):
-        raise MigrationError(f'--repair applies only to a copy of {", ".join(sorted(BLOB_SETS))}, not --verify')
+    if args.repair and (args.verify or args.source not in GENERIC_BLOB_SETS):
+        raise MigrationError(f'--repair applies only to a copy of {", ".join(sorted(GENERIC_BLOB_SETS))}, not --verify')
     item_files = BLOB_SETS.get(args.source, {}).get('tree') == 'item-files'
     if getattr(args, 'item_files_dir', None) and not item_files:
         raise MigrationError('--item-files-dir applies only to `blobs builder-server`')

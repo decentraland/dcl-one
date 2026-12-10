@@ -1279,6 +1279,14 @@ class ItemFilesTreeSelection(unittest.TestCase):
                           for source in ('builder-server', 'worlds-content-server')},
                          {'builder-server': self.item_files, 'worlds-content-server': content})
 
+    def test_when_repair_is_asked_of_a_set_copied_by_its_own_command_it_should_refuse_before_any_database(self):
+        with unittest.mock.patch.object(migrate, 'psql', side_effect=AssertionError('no database access')):
+            for source in ('shop-server', migrate.CAMERA):
+                with self.subTest(source=source):
+                    code, err = self.run_cli('blobs', source, '--to', str(self.tmp), '--repair')
+                    self.assertEqual((code, '--repair applies only to a copy of builder-server, worlds-content-server'
+                                      in err), (1, True), err)
+
     def test_when_verifying_a_publication_in_the_legacy_item_files_tree_it_should_open_that_tree(self):
         store = blobs.Store(self.tmp / 'node', tree='item-files')
         self.assertEqual(store.verify_args(), [str((self.tmp / 'node').resolve()), '--tree', 'item-files'])
