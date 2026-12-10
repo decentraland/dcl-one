@@ -423,7 +423,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     other clients keep showing the paused speaker unmuted while no audio arrives; the mute
     entry above holds only for a mute the player chooses.
   - With the setting off, the mic stays live without focus, for nearby voice and calls alike.
-  - Saved On and Off choices are preserved; the default applies when no choice is saved.
+  - The settings update turns background muting off once on existing installs; subsequent
+    On and Off choices are preserved.
   - unity-explorer's setting of the same name pauses only the nearby mic.
 - **Blocked and scene-banned players are not heard nearby.** A player blocked in either
   direction, or banned by the connected scene room, carries `BlockedOrBanned`, and their nearby
