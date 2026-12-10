@@ -22,9 +22,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Backpack preview, a photo booth) has no Trilight ambient. The Backpack is lit flat, and so are
   the pictures `avatar_render` takes: a booth has no light of its own, and the cameras that
   render it carry the flat ambient.
+- **The HUD's avatar cut-outs are drawn with no post-processing, and the system scene asks for
+  it.** The cameras of the lobby's avatar, the Backpack's, a passport's and an outfit's thumbnail
+  carry `PostProcessing` with `TONEMAP_NONE`, which on a texture camera means no curve, none of
+  the engine's grading and no bloom, as unity-explorer's avatar preview camera renders with
+  post-processing off: a white wearable comes out white, and a bright one does not glow over the
+  page. The engine has no rule of its own for these cameras. The minimap sets no `PostProcessing`
+  and keeps the engine's processing, and so do the pictures `avatar_render` takes. Such a camera
+  draws to a 16-bit float texture, which `/texture_camera_screenshot` reads as sRGB
+  (`common::frame`).
+- **The Backpack, the outfit thumbnails and the passport ask for a flat ambient of 2.2 light
+  units at the default ambient setting**, which scales it as it scales any scene's override. The
+  toon avatar is fully lit from a quarter of a unit. An emote's prop is a PBR mesh, which the flat
+  ambient lights at 0.45 of its base colour for each unit, so 2.2 units draw it in its own
+  colours, lifted by the ambient's reflection term (0.03 to 0.08 in linear light, by roughness),
+  which shows on dark colours.
 - **Face features are lit by the ambient alone.** As Unity's facial shader: no sun and no bands,
   so they are brighter than the body at noon and darker at night. A view without the sky envmap
-  takes the noon horizon colour, since its flat ambient would light them twentyfold. They keep
+  takes the noon horizon colour, since its flat ambient would light them several times over. They keep
   the body's outline, which Unity's face shader does not draw.
 - **The toon outline is a screen-space line, not an inverted hull.** It keeps Unity's colour,
   width falloff and 8 m cutoff. Kept differences: the cutoff is per mesh, not per avatar; an
@@ -1981,6 +1996,29 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
+- **An untrusted start-up realm stops on the launch gate, not on a dialog of its own.** The rule
+  follows unity-explorer's: loopback on any scheme; over https the named `decentraland.org` hosts,
+  any host under `decentraland.zone` and a custom base domain; the catalyst server list. Kept
+  differences: the named hosts count over https only, where unity-explorer trusts them on any
+  scheme, because on cleartext whoever sits on the network answers as the host; the question is the
+  gate other launch parameters stop on (Exit first, Continue behind Advanced), with its copy; the
+  engine starts held on the home realm and travels on Continue, where Unity asks before it sets any
+  realm; the realm provider, worlds server and catalyst the session resolved are trusted without the
+  lookup, which is what lets a dcl-one node serve its own realms; a server list that cannot be read
+  asks the player, where Unity's start-up fails; a listed catalyst matches without regard to
+  trailing slashes. Exempt here beyond local scene development (`--preview`, `--editor`): runs
+  with nobody to answer (`--autopilot`, `--testing`, `--system-scene`). `--content-server` exempts
+  nothing, since it repoints the realm's scene and asset fetches and says nothing about the realm:
+  its override is left out of the boot on the held home realm and given to the launch's realm by
+  the first change there that lands. On web no link parameter exempts a realm, `preview` included,
+  because a link can set it; a preview served from loopback passes anyway. The web page reads the
+  server list only when the link leaves the session's catalyst where the gate does not ask about
+  it: with an untrusted `baseDomain`, `gateway` or `catalyst` the lookup is skipped and the realm
+  is asked about, so no server a link chose is contacted before the player answers.
+- **`/open_deep_link` refuses a realm the launch would ask about.** unity-explorer opens its
+  ChangeRealm prompt for a deep link that reaches a running client. No link reaches a running
+  client here yet, and the permission prompt belongs to a scene, so the command that stands in
+  for one refuses instead of entering unasked.
 - **Rich text draws part of TextMeshPro's tags.** `TextShape` and `UiText` read them in
   `update_world/rich_text.rs`, and `TextShape`'s `lineSpacing` is applied in
   `update_world/text_shape.rs`, in hundredths of its font size between lines, as TextMeshPro

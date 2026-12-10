@@ -834,6 +834,21 @@ the ⋮ and Tab closes the menu and moves on from it (§7). A pointer click leav
 inside a menu never focuses the chat input. Tests: `library/ui/test/hud-menus.browser.build.test.ts`
 (real browser) and `library/ui/apps/hud/test/hosted/communityChat.render.test.tsx`.
 
+Every message (another user's, the local user's, a system line) has its options
+(`features/chat/MessageMenu.tsx`): the dots in the bubble's top right corner, shown while the
+message is hovered, the dots hold the keyboard's focus or their menu is open. The menu is Copy, which
+takes the words the bubble shows (the translation while it is shown) and says nothing, and then
+Translate, or See Original on a message showing its translation; a message with nothing to translate
+(emoji, numbers or punctuation alone) has Copy only, and no icon by its time. It opens beside the
+bubble with its top at the bubble's, on the bubble's other side when it would pass the window's
+right edge, follows the message while the list scrolls and closes once the message leaves the list's
+view. The keyboard and focus rules are the conversation options'. The icon by a message's time is also the one-click
+Translate on a message of another user or a system line with no translation; it and the icon of a
+translation set aside show only while the message is hovered or the icon is focused, as does every
+state but a waiting one on the local user's message and in a conversation that translates by itself.
+Tests: `library/ui/apps/hud/test/hosted/chatTranslation.test.tsx` ("message options"). The menu's
+placement needs a look in `?mock=1`.
+
 ## UI sounds
 
 The HUD's controls and surfaces sound through one place each, and the page only names a sound
@@ -873,7 +888,11 @@ The HUD's controls and surfaces sound through one place each, and the page only 
   (`toastSound` in `features/notifications/NotificationToast.tsx`): a friend request
   `toastFriendRequest`, an accepted one `toastFriendAccepted`, a badge or a completed Credits goal
   `toastReward`, a gift `toastGift`; the others are silent. A friend coming online plays
-  `toastFriendOnline` with their toast.
+  `toastFriendOnline` with their pill (`features/friends/FriendOnlineToasts.tsx`), which sits at the
+  screen's bottom right: 10 units from both edges, growing to the left and, for several friends,
+  upward, 5 s each; a name too long for the screen ends in an ellipsis and a
+  stack too tall is cut at the top (`test/friendOnlineToasts.test.tsx`; the position is checked in
+  `?mock=1`).
 - **Surfaces** (`features/sound/usePanelSounds.ts`): the full-screen pages play `menuOpen` as the
   first opens and `menuClose` as the last closes, the emotes wheel `emoteWheelOpen` and
   `emoteWheelClose`, the friends panel `friendsOpen` and `friendsClose`. They follow the
