@@ -52,7 +52,8 @@ import {
   toSceneSpawnPoint,
   type SceneJsonSpawnPoint,
 } from '../../data-layer/host/utils/component';
-import { requireEntity, resolveComponent } from './entity-args';
+import { markNextUpdateAsRollback } from '../../sdk/connect-stream';
+import { requireEntity, requireEntityName, resolveComponent } from './entity-args';
 import {
   applyCreateEntities,
   type CreateEntitiesEntry,
@@ -424,17 +425,18 @@ export class SceneServer extends RPC<Method, Params, Result> {
       this.handle('create_entity', async ({ name, parent }) => {
         const parentEntity =
           parent === undefined ? engine.RootEntity : requireEntity(engine, parent);
-        const entity = operations.addChild(parentEntity, name ?? 'Entity');
+        const entity = operations.addChild(parentEntity, requireEntityName(name ?? 'Entity'));
         await operations.dispatch();
         return { entity: entity as number };
       });
 
-      // Every entry is checked before the first one is added, and the batch reaches the data
-      // layer as one engine update, so it is one undo step and one save, or nothing at all.
       this.handle('create_entities', async ({ entities }) => {
         const plan = planCreateEntities(engine, entities);
         try {
           return { entities: applyCreateEntities(engine, operations, plan) };
+        } catch (e) {
+          markNextUpdateAsRollback(engine);
+          throw e;
         } finally {
           await operations.dispatch();
         }
@@ -456,6 +458,12 @@ export class SceneServer extends RPC<Method, Params, Result> {
         const target = requireEntity(engine, entity);
         const comp = resolveComponent(engine, component);
         if (comp === null) throw new Error(`Unknown component "${component}".`);
+        if (comp.componentName === NameEngine.componentName) {
+          if (typeof value.value !== 'string') {
+            throw new Error('A Name value is { value: string }.');
+          }
+          requireEntityName(value.value);
+        }
         if (comp.has(target)) {
           operations.updateValue(comp as never, target, value);
         } else {
@@ -525,6 +533,7 @@ export class SceneServer extends RPC<Method, Params, Result> {
       // spawn it through the real addAsset (which owns id allocation + {assetPath}/{self}/
       // sync-component/trigger placeholder resolution — see repo CLAUDE.md).
       this.handle('place_smart_item', async ({ assetId, name, position }) => {
+        if (name !== undefined) requireEntityName(name);
         if (enumEntity === undefined) {
           throw new Error('Smart items are unavailable in this session.');
         }

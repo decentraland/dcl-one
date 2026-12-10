@@ -10,6 +10,7 @@ import type { Store } from '../../../redux/store';
 import { getStorage } from '../../data-layer/client/storage';
 import type { Operations } from '../../sdk/operations';
 import { MAX_CREATE_ENTITIES } from './create-entities';
+import { MAX_ENTITY_NAME_LENGTH } from './entity-args';
 import { SceneServer } from './server';
 
 type Created = { entities: { entity: number; name: string }[] };
@@ -31,8 +32,6 @@ describe('create_entities', () => {
   let operations: Operations;
   let compositeWrites: () => number;
 
-  // The composite provider skips saves closer than 100 ms apart, so each case starts after
-  // the previous save has settled and counts only its own writes.
   const settleAutosave = () => new Promise(resolve => setTimeout(resolve, 300));
   const nameOf = (entity: number) =>
     components.Name(context.dataLayerEngine).getOrNull(entity as Entity)?.value;
@@ -185,6 +184,16 @@ describe('create_entities', () => {
         { name: 'Sneaky', components: { Transform: { parent: 512 } } },
         'Entry 1 ("Sneaky"): a Transform value cannot set parent',
       ],
+      [
+        'an editor component',
+        { name: 'Picked', components: { Selection: { gizmo: 0 } } },
+        'Entry 1 ("Picked"): "Selection" is an editor component and cannot be set here.',
+      ],
+      [
+        'an editor component given by its full name',
+        { name: 'Hidden', components: { 'inspector::Hide': { value: true } } },
+        'Entry 1 ("Hidden"): "inspector::Hide" is an editor component and cannot be set here.',
+      ],
     ])('should create nothing for %s and name the entry', async (_case, bad, message) => {
       await expect(
         host.request('create_entities', { entities: [{ name: 'Fine' }, bad] }),
@@ -192,6 +201,36 @@ describe('create_entities', () => {
       await settleAutosave();
       expect(countEntities()).toBe(entitiesBefore);
       expect(compositeWrites()).toBe(0);
+    });
+
+    it.each([
+      ['a double quote', 'x", evil = (()=>{})(), y = "'],
+      ['a backslash', 'back\\slash'],
+      ['a NUL', 'a\u0000b'],
+      ['a line feed', 'a\nb'],
+      ['U+001F', 'a\u001fb'],
+      ['DEL (U+007F)', 'a\u007fb'],
+      ['a line separator (U+2028)', 'a b'],
+      ['a paragraph separator (U+2029)', 'a b'],
+    ])('should create nothing for a name with %s and name the entry', async (_case, name) => {
+      await expect(
+        host.request('create_entities', { entities: [{ name: 'Fine' }, { name }] }),
+      ).rejects.toThrow(
+        `Entry 1 (${JSON.stringify(name)}): A name cannot hold ", \\, control characters, U+2028 or U+2029. Nothing was created.`,
+      );
+      await settleAutosave();
+      expect(countEntities()).toBe(entitiesBefore);
+      expect(compositeWrites()).toBe(0);
+    });
+
+    it('should create nothing for a name over the length limit and show the entry name cut short', async () => {
+      const name = 'x'.repeat(MAX_ENTITY_NAME_LENGTH + 1);
+      await expect(
+        host.request('create_entities', { entities: [{ name: 'Fine' }, { name }] }),
+      ).rejects.toThrow(
+        `Entry 1 ("${'x'.repeat(MAX_ENTITY_NAME_LENGTH)}…"): The name has ${MAX_ENTITY_NAME_LENGTH + 1} characters; a name holds at most ${MAX_ENTITY_NAME_LENGTH}. Nothing was created.`,
+      );
+      expect(countEntities()).toBe(entitiesBefore);
     });
 
     it('should refuse a batch over the size limit', async () => {
@@ -207,7 +246,6 @@ describe('create_entities', () => {
     let marker: number;
     let entitiesBefore: number;
     let counterBefore: number | undefined;
-    let canUndoBefore: boolean;
     let failure: unknown;
 
     const countEntities = () =>
@@ -217,13 +255,11 @@ describe('create_entities', () => {
         ?.value;
 
     beforeEach(async () => {
-      // A step of its own, so the test can tell whether the failed batch added another on top.
       marker = (await host.request('create_entity', { name: 'Marker' })).entity;
       await context.tick();
       await settleAutosave();
       entitiesBefore = countEntities();
       counterBefore = rootCounter();
-      canUndoBefore = (await context.dataLayer.getUndoRedoState({})).canUndo;
 
       const addChild = operations.addChild;
       let calls = 0;
@@ -236,7 +272,6 @@ describe('create_entities', () => {
       try {
         await host.request('create_entities', {
           entities: [
-            // Actions takes its id from the root Counter, so the batch bumps it before failing.
             { name: 'Switch', components: { Actions: { value: [] } } },
             { name: 'Door', parent: { entry: 0 } },
             { name: 'Lamp' },
@@ -262,11 +297,40 @@ describe('create_entities', () => {
     });
 
     it('should add no step to the undo stack', async () => {
-      expect((await context.dataLayer.getUndoRedoState({})).canUndo).toBe(canUndoBefore);
-      // The next undo takes back the step before the batch: the marker entity.
       await context.dataLayer.undo({});
       await context.tick();
       expect(nameOf(marker)).toBeUndefined();
+    });
+  });
+
+  describe('when an ordinary edit is taken back before the scene is saved again', () => {
+    let toggle: number;
+
+    const moveTo = async (x: number) => {
+      await host.request('set_component', {
+        entity: toggle,
+        component: 'Transform',
+        value: { position: { x, y: 0, z: 0 } },
+      });
+      await context.tick();
+    };
+
+    beforeEach(async () => {
+      toggle = (await host.request('create_entity', { name: 'Toggle' })).entity;
+      await context.tick();
+      const { x } = components.Transform(context.inspectorEngine).get(toggle as Entity).position;
+      await moveTo(x + 3);
+      await moveTo(x);
+      await settleAutosave();
+    });
+
+    it('should keep an undo step for the edit and one for taking it back', async () => {
+      await context.dataLayer.undo({});
+      await context.tick();
+      await context.dataLayer.undo({});
+      await context.tick();
+
+      expect(nameOf(toggle)).toBe('Toggle');
     });
   });
 

@@ -32,7 +32,6 @@ describe('dumpEngineToComposite', () => {
 });
 
 describe('entityNamesSource', () => {
-  // Compiles the generated file as the scene build does and returns the enum it exports.
   async function compile(names: string[]): Promise<Record<string, string>> {
     const { code } = await transform(entityNamesSource(names, 'EntityNames'), {
       loader: 'ts',

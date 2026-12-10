@@ -158,7 +158,7 @@ export async function initRpcMethods(
     },
 
     crdtStream(iter) {
-      return createStream(iter, { engine });
+      return createStream(iter, { engine }, update => stateManager.captureRollback(update));
     },
 
     async getAssetData(req) {

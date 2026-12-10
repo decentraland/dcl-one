@@ -4,10 +4,17 @@ import { ReadWriteByteBuffer } from '@dcl/ecs/dist/serialization/ByteBuffer';
 import { getCounterComponent } from '@dcl/asset-packs';
 
 import type { Operations } from '../../sdk/operations';
-import { requireEntity, resolveComponent } from './entity-args';
+import {
+  MAX_ENTITY_NAME_LENGTH,
+  requireEntity,
+  requireEntityName,
+  resolveComponent,
+} from './entity-args';
 
 /** The most entities one `create_entities` call adds. */
 export const MAX_CREATE_ENTITIES = 200;
+
+const EDITOR_COMPONENT_PREFIX = 'inspector::';
 
 /** An existing entity id, or `{ entry }`: the index of an earlier entry of the same batch. */
 export type EntityParent = number | { entry: number };
@@ -33,8 +40,8 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
- * Checks every entry of a batch against the live engine and resolves its parent and
- * components. Throws on the first invalid entry, naming it, before anything is changed.
+ * Checks every entry of a batch against the engine and resolves its parent and components.
+ * Throws an error naming the first invalid entry.
  */
 export function planCreateEntities(engine: IEngine, entries: unknown): PlannedEntry[] {
   if (!Array.isArray(entries) || entries.length === 0) {
@@ -55,7 +62,11 @@ export function planCreateEntities(engine: IEngine, entries: unknown): PlannedEn
 }
 
 function entryError(index: number, name: unknown, cause: unknown): Error {
-  const label = typeof name === 'string' ? ` (${JSON.stringify(name)})` : '';
+  const shown =
+    typeof name === 'string' && name.length > MAX_ENTITY_NAME_LENGTH
+      ? `${name.slice(0, MAX_ENTITY_NAME_LENGTH)}…`
+      : name;
+  const label = typeof shown === 'string' ? ` (${JSON.stringify(shown)})` : '';
   const reason = cause instanceof Error ? cause.message : String(cause);
   return new Error(`Entry ${index}${label}: ${reason} Nothing was created.`);
 }
@@ -65,7 +76,7 @@ function planEntry(engine: IEngine, entry: unknown, index: number): PlannedEntry
   const { name, parent, components } = entry;
   if (name !== undefined && typeof name !== 'string') throw new Error('name must be a string.');
   return {
-    name: name ?? 'Entity',
+    name: requireEntityName(name ?? 'Entity'),
     parent: planParent(engine, parent, index),
     components: planComponents(engine, components ?? {}),
   };
@@ -100,6 +111,9 @@ function planComponents(engine: IEngine, components: unknown): PlannedEntry['com
     if (component.componentType !== ComponentType.LastWriteWinElementSet) {
       throw new Error(`"${key}" cannot be set here: it is not a last-write-wins component.`);
     }
+    if (component.componentName.startsWith(EDITOR_COMPONENT_PREFIX)) {
+      throw new Error(`"${key}" is an editor component and cannot be set here.`);
+    }
     if (component.componentName === NameEngine.componentName) {
       throw new Error('set the name with the entry\'s "name" field, not a Name component.');
     }
@@ -116,8 +130,6 @@ function planComponents(engine: IEngine, components: unknown): PlannedEntry['com
   });
 }
 
-// The engine serializes each value on the tick that follows the batch, after every entity has
-// been added; a value its schema cannot write would fail there with the batch half applied.
 function assertSerializable(component: LwwComponent, key: string, value: Record<string, unknown>) {
   const { schema } = component;
   try {
@@ -134,13 +146,9 @@ function assertSerializable(component: LwwComponent, key: string, value: Record<
 }
 
 /**
- * Adds a validated batch to the engine without ticking it, so the caller's one dispatch
- * turns the whole batch into one engine update: one undo step and one save. Names are made
- * unique the way `create_entity` does it, each entry seeing the ones added before it.
- *
- * An entry that still fails here takes the batch back before the caller's dispatch: the
- * added entities, children first, and the root Counter that ids are drawn from, so the
- * engine ends the tick as it began it and the error names the entry, as a planning error does.
+ * Adds a planned batch to the engine without ticking it and returns the new entities in input
+ * order. If an entry fails, removes the entities already added, restores the root `Counter`
+ * and throws an error naming the entry.
  */
 export function applyCreateEntities(
   engine: IEngine,

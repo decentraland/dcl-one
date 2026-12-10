@@ -1,6 +1,7 @@
 import { RPC, type Transport } from '@dcl/mini-rpc';
 
 import type { SceneBuildEvent } from '/shared/types/ipc';
+import type { CreateEntitiesEntry } from '/shared/types/scene-entities';
 
 export enum AssetsTab {
   FileSystem = 'FileSystem',
@@ -74,13 +75,6 @@ export interface ViewportRect {
 }
 
 type CatalogHit = { id: string; name: string; category: string; tags: string[] };
-// One entity of a create_entities batch (mirrors the inspector's CreateEntitiesEntry).
-// `parent` is an existing entity id, or `{ entry }`: the index of an earlier entry.
-export type CreateEntitiesEntry = {
-  name?: string;
-  parent?: number | { entry: number };
-  components?: Record<string, Record<string, unknown>>;
-};
 // The editor's scene budget counters (mirrors the inspector's SceneMetrics).
 type SceneMetrics = {
   triangles: number;

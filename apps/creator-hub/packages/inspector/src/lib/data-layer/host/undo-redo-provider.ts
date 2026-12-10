@@ -464,9 +464,6 @@ export class UndoRedoProvider implements StateProvider {
     operations.push(crdtOperation);
   }
 
-  // Each operation is compared with the composite as the transaction found it, so when none of
-  // them changes its value the transaction ends where it began: an edit taken back before the
-  // engine ticked, such as a failed AI batch rolled back. Undoing it would do nothing.
   private changesAnyValue(operations: CrdtOperation[]): boolean {
     return operations.some(operation => {
       const component = this.engine.getComponentOrNull(operation.componentName);
@@ -481,7 +478,8 @@ export class UndoRedoProvider implements StateProvider {
 
   async onTransactionComplete(transaction: Transaction): Promise<void> {
     const captured = this.pendingCrdtOperations.get(transaction.id);
-    const operations = captured && this.changesAnyValue(captured) ? captured : undefined;
+    const operations =
+      captured && (!transaction.rollback || this.changesAnyValue(captured)) ? captured : undefined;
     if (operations && operations.length > 0) {
       // Check if we're in deferred mode and should create a composite entry
       if (this.deferredFileOperations) {

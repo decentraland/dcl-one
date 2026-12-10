@@ -1,7 +1,7 @@
 import { type MutableRefObject, useEffect } from 'react';
 
 import type { initRpc } from '/@/modules/rpc';
-import type { CreateEntitiesEntry } from '/@/modules/rpc/scene/client';
+import type { CreateEntitiesEntry } from '/shared/types/scene-entities';
 
 import { ai } from '#preload';
 

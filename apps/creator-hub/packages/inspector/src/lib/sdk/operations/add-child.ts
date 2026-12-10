@@ -45,8 +45,6 @@ export function generateUniqueName(engine: IEngine, Name: NameComponent, value: 
   return `${baseName}${suffix}`;
 }
 
-// The base name itself or the base name followed by `_<digits>`. Compared as plain text, since
-// a name may hold any character a regular expression treats as syntax, such as `(` or `+`.
 function isNumberedName(name: string, base: string): boolean {
   if (name === base) return true;
   return (

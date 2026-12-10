@@ -141,12 +141,7 @@ function setDifference(set: Set<any>, other: Set<any>) {
   return new Set([...set].filter(x => !other.has(x)));
 }
 
-/**
- * Writes a string as a TypeScript string literal. JSON escapes quotes, backslashes and control
- * characters; U+2028 and U+2029 are escaped as well, since parsers older than ES2019 end a
- * string at them. An entity name, which the user or the AI assistant chooses, therefore
- * stays a value and can never end the literal and add code to the scene.
- */
+/** The value as a quoted TypeScript string literal, with U+2028 and U+2029 escaped too. */
 export function toStringLiteral(value: string): string {
   return JSON.stringify(value)
     .replace(/\u2028/g, '\\u2028')
@@ -165,8 +160,7 @@ export function entityNamesSource(names: string[], typeName: string): string {
   source += `export enum ${typeName} {\n`;
 
   for (const name of names) {
-    // Only letters, digits and underscores, never starting with a digit.
-    let key = name.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^[0-9]/, '_$&') || '_';
+    let key = name.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^[0-9]/, '_$&');
     if (keys.has(key)) {
       let suffix = 1;
       while (keys.has(`${key}_${suffix}`)) suffix++;
