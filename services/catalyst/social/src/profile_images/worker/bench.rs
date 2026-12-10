@@ -154,8 +154,9 @@ fn variable(name: &str) -> Option<String> {
 /// Drains `profiles` through `workers` workers on one database, each running
 /// one renderer at a time, and reports how it went. Ends when no job is open,
 /// when the only open jobs wait for a retry further off than
-/// [`RETRY_ALLOWANCE`] ([`over`]), or when the renderers' time limits and
-/// [`RETRY_ALLOWANCE`] have passed.
+/// [`RETRY_ALLOWANCE`] ([`over`]), or, as a last resort, when the renderers'
+/// time limits and twice [`RETRY_ALLOWANCE`] have passed: room for the two
+/// short retries a refused avatar waits for.
 async fn phase(
     name: &str,
     profiles: &[(String, Value)],
@@ -190,8 +191,8 @@ async fn phase(
         inner: renderer,
         runs: Mutex::new(Vec::new()),
     });
-    let limit =
-        timed.time_limit(1) * u32::try_from(profiles.len()).unwrap_or(u32::MAX) + RETRY_ALLOWANCE;
+    let limit = timed.time_limit(1) * u32::try_from(profiles.len()).unwrap_or(u32::MAX)
+        + 2 * RETRY_ALLOWANCE;
     let cancel = CancellationToken::new();
     let (began, started) = (jobs::now(), Instant::now());
     let running: Vec<_> = (0..workers.max(1))
