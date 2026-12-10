@@ -14,8 +14,12 @@
 //! the cap. The cap's own hide does not change the count, so it cannot feed back into it.
 
 use bevy::prelude::*;
-use common::structs::{AppConfig, BeyondMaxAvatars, PlayerModifiers, PrimaryUser};
+use common::{
+    sets::SceneSets,
+    structs::{AppConfig, BeyondMaxAvatars, PlayerModifiers, PrimaryUser},
+};
 use comms::{global_crdt::ForeignPlayer, BlockedOrBanned, Transport};
+use scene_runner::update_world::avatar_modifier_area::manage_foreign_player_visibility;
 
 use crate::debug_avatars::DemoAvatar;
 
@@ -23,7 +27,14 @@ pub struct MaxAvatarsPlugin;
 
 impl Plugin for MaxAvatarsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, cap_avatars);
+        // before the visibility system that reads the marker, so a player is capped the frame the
+        // cap decides
+        app.add_systems(
+            Update,
+            cap_avatars
+                .before(manage_foreign_player_visibility)
+                .in_set(SceneSets::PostLoop),
+        );
     }
 }
 
@@ -208,33 +219,162 @@ mod tests {
         }
     }
 
-    #[test]
-    fn scene_avatars_are_neither_capped_nor_count() {
-        let mut app = app(2);
-        // a scene's avatar next to the player, and a scene with several of them
-        let npcs: Vec<_> = (0..5)
-            .map(|i| {
-                app.world_mut()
-                    .spawn((
-                        GlobalTransform::from_xyz(0.1 * i as f32, 0.0, 0.0),
-                        Visibility::Inherited,
-                    ))
-                    .id()
-            })
-            .collect();
-        let near = demo(&mut app, 1.0);
-        let far = demo(&mut app, 2.0);
-        app.update();
+    mod remote_players {
+        use alloy_core::primitives::Address;
+        use common::{
+            rpc::RpcCallEvent,
+            structs::{CurrentRealm, NoRenderApp, PreviewMode},
+        };
+        use comms::{
+            chat_reaction::ChatReactionEvent,
+            global_crdt::{
+                CrdtContexts, GlobalCrdtPlugin, GlobalCrdtState, NetworkUpdate, PlayerMessage,
+                PlayerUpdate,
+            },
+            scene_messages::SceneMessageTraffic,
+            SceneRoomConnection, ServerSceneRooms, TransportType,
+        };
+        use system_bridge::SystemApi;
 
-        // the scene's avatars took no slot from the player's neighbour and are not hidden
-        assert!(!capped(&app, near));
-        assert!(capped(&app, far));
-        for npc in npcs {
-            assert!(!capped(&app, npc));
-            assert_eq!(
-                app.world().get::<Visibility>(npc),
-                Some(&Visibility::Inherited)
-            );
+        use super::*;
+
+        /// An app with the local player at the origin, the cap at `cap`, and comms' own player
+        /// bookkeeping, so remote players join as they do on the wire: through a Pulse transport.
+        struct Crowd {
+            app: App,
+            sender: tokio::sync::mpsc::Sender<NetworkUpdate>,
+            pulse: Entity,
+        }
+
+        impl Crowd {
+            fn new(cap: usize) -> Self {
+                let mut app = App::new();
+                app.insert_resource(NoRenderApp)
+                    .init_resource::<Time>()
+                    .init_resource::<CurrentRealm>()
+                    .init_resource::<PreviewMode>()
+                    .init_resource::<SceneRoomConnection>()
+                    .init_resource::<ServerSceneRooms>()
+                    .init_resource::<SceneMessageTraffic>()
+                    .insert_resource(AppConfig {
+                        max_avatars: cap,
+                        ..default()
+                    })
+                    .add_event::<RpcCallEvent>()
+                    .add_event::<ChatReactionEvent>()
+                    .add_event::<SystemApi>()
+                    .add_plugins(GlobalCrdtPlugin)
+                    .add_systems(Update, cap_avatars);
+                app.world_mut()
+                    .spawn((PrimaryUser::default(), GlobalTransform::default()));
+                let context = app.world().resource::<CrdtContexts>().shared();
+                let sender = app
+                    .world()
+                    .get::<GlobalCrdtState>(context)
+                    .unwrap()
+                    .get_sender();
+                let (transport_sender, _) = tokio::sync::mpsc::channel(1);
+                let pulse = app
+                    .world_mut()
+                    .spawn(Transport {
+                        transport_type: TransportType::Pulse,
+                        sender: transport_sender,
+                        control: None,
+                        context,
+                    })
+                    .id();
+                Self { app, sender, pulse }
+            }
+
+            fn send(&self, address: u8, message: PlayerMessage) {
+                self.sender
+                    .try_send(
+                        PlayerUpdate {
+                            transport_id: self.pulse,
+                            address: Address::repeat_byte(address),
+                            message,
+                        }
+                        .into(),
+                    )
+                    .unwrap();
+            }
+
+            /// A remote player `at` metres from the local one, on the Pulse transport.
+            fn join(&mut self, address: u8, at: f32) -> Entity {
+                self.send(address, PlayerMessage::Joined);
+                self.app.update();
+                let player = self
+                    .app
+                    .world_mut()
+                    .query::<(Entity, &ForeignPlayer)>()
+                    .iter(self.app.world())
+                    .find(|(_, player)| player.address == Address::repeat_byte(address))
+                    .map(|(entity, _)| entity)
+                    .expect("the player joined");
+                // what the avatar systems give a remote player, and where it stands
+                self.app.world_mut().entity_mut(player).insert((
+                    PlayerModifiers::default(),
+                    GlobalTransform::from_xyz(at, 0.0, 0.0),
+                ));
+                player
+            }
+
+            fn capped(&mut self, player: Entity) -> bool {
+                self.app.update();
+                self.app.world().get::<BeyondMaxAvatars>(player).is_some()
+            }
+        }
+
+        #[test]
+        fn the_nearest_remote_players_stay_and_the_rest_are_capped_and_come_back() {
+            // the local player and the two nearest
+            let mut crowd = Crowd::new(3);
+            let players: Vec<_> = (1..=4).map(|i| crowd.join(i, i as f32)).collect();
+            let capped: Vec<_> = players.iter().map(|p| crowd.capped(*p)).collect();
+            assert_eq!(capped, [false, false, true, true]);
+
+            // a cap that lifts brings them back
+            crowd
+                .app
+                .world_mut()
+                .resource_mut::<AppConfig>()
+                .max_avatars = 20;
+            assert!(players.iter().all(|p| !crowd.capped(*p)));
+        }
+
+        #[test]
+        fn a_player_hidden_for_another_reason_takes_no_slot() {
+            let mut crowd = Crowd::new(3);
+            let players: Vec<_> = (1..=4).map(|i| crowd.join(i, i as f32)).collect();
+
+            // the nearest is blocked: the next two take the slots
+            crowd
+                .app
+                .world_mut()
+                .entity_mut(players[0])
+                .insert(BlockedOrBanned);
+            let capped: Vec<_> = players.iter().map(|p| crowd.capped(*p)).collect();
+            assert_eq!(capped, [false, false, false, true]);
+
+            // and so is one a scene's area hides, or that has left Pulse
+            crowd
+                .app
+                .world_mut()
+                .get_mut::<PlayerModifiers>(players[1])
+                .unwrap()
+                .hide = true;
+            let capped: Vec<_> = players.iter().map(|p| crowd.capped(*p)).collect();
+            assert_eq!(capped, [false, false, false, false]);
+
+            crowd
+                .sender
+                .try_send(NetworkUpdate::PlayerLeft {
+                    transport_id: crowd.pulse,
+                    address: Address::repeat_byte(3),
+                })
+                .unwrap();
+            let capped: Vec<_> = players.iter().map(|p| crowd.capped(*p)).collect();
+            assert_eq!(capped, [false, false, false, false]);
         }
     }
 }

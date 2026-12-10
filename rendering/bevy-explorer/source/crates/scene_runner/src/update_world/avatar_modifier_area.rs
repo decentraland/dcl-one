@@ -453,7 +453,7 @@ pub(crate) fn update_avatar_modifier_area(
 // Pulse supplies the avatar pose. Other transports can keep the player in their rosters
 // for voice and room messages while the avatar and its nametag are hidden. The Max Avatars cap
 // hides the player here too, so everything hung from the player goes with it.
-fn manage_foreign_player_visibility(
+pub fn manage_foreign_player_visibility(
     mut players: Query<(
         &mut Visibility,
         &ForeignPlayer,
