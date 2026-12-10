@@ -35,6 +35,8 @@ let
       "CAST_BOT_BIN=${lib.getExe cast-bot}"
       "HOME=/data" "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt"
       "HTTP_SERVER_HOST=0.0.0.0" "HTTP_SERVER_PORT=5210"
+      "TRANSLATE_BACKEND=http"
+      "TRANSLATE_BACKEND_URL=https://autotranslate-server.decentraland.org"
       "STORAGE_ROOT_FOLDER=/data/content" "AB_CDN_CACHE_DIR=/data/ab-cdn"
       "PROFILE_IMAGES_CACHE_DIR=/data/profile-images" "BVIMPOSTERS_STORE_ROOT=/data/imposters"
       "COMMIT_HASH=${revision}"
