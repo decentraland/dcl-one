@@ -807,56 +807,21 @@
     right: 6px;
     z-index: 4;
   }
-  /* The design system's favorite-counter, light/sm (a card's): a 24px White pill holding a 16px heart and the count in
-     label/tag Black, space/4 apart and 6px in (space/6 has no token); Pearl on hover, and the heart filled in the
-     brand's ruby once saved. With no count it is the heart alone, in a 24px circle. */
+  /* The save action (FavoriteCounter light/sm) in the thumbnail's corner. Its press reaches past the 24px pill, as far
+     as the corner's gap. On a pointer that hovers, an unsaved one waits for the card's hover or focus. */
   .favorite {
-    composes: text6c6162656c2f746167 from '../../foundations/typography/text-styles.module.css';
+    --favorite-counter-press-outset: -4.75px -4.75px -10px -10px;
 
-    position: relative;
     display: inline-flex;
-    box-sizing: border-box;
-    align-items: center;
-    justify-content: center;
-    gap: var(--dcl-space-4);
-    min-width: 24px;
-    height: 24px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--dcl-radius-full);
-    background: var(--dcl-neutrals-white);
-    color: var(--dcl-neutrals-black);
-    cursor: pointer;
-    transition:
-      opacity 140ms ease,
-      background 140ms ease;
-  }
-  .favorite[data-count] {
-    padding: 0 6px;
-  }
-  .favorite[data-on] svg {
-    color: var(--dcl-brand-ruby);
-  }
-  .favorite::after {
-    content: '';
-    position: absolute;
-    inset: -4.75px -4.75px -10px -10px;
-    border-radius: 50%;
-  }
-  .favoriteCount {
-    font-variant-numeric: tabular-nums;
+    transition: opacity 140ms ease;
   }
   @media (hover: hover) {
     .favorite:not([data-on]) {
       opacity: 0;
     }
     .card:hover .favorite,
-    .card:has(:focus-visible) .favorite,
-    .favorite:focus-visible {
+    .card:has(:focus-visible) .favorite {
       opacity: 1;
-    }
-    .favorite:hover {
-      background: var(--dcl-neutrals-pearl);
     }
   }
 }
