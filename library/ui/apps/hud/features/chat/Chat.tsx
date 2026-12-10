@@ -14,6 +14,7 @@ import { ReactionLane } from './ReactionLane'
 import { EmojiSuggestList, emojiSuggestionAt, moveSelection, tokenAtCaret } from './EmojiSuggestList'
 import { ChatMenuOpen, ConversationMenu, MENU_LAYER } from './ConversationMenu'
 import { HeartIcon } from './ChatIcons'
+import { MessageMenu } from './MessageMenu'
 import { ConversationRail } from './ConversationRail'
 import { CommunityHeader } from './CommunityHeader'
 import { clearPingMode } from './ping'
@@ -59,10 +60,13 @@ const AUTO_TRANSLATE_RECENT = 20
 // taken to be that same press.
 const PICKER_CANCEL_PRESS_MS = 300
 
-/** The icon by a message's time saying where its translation stands; its tooltip says what a click does. */
-function TranslationMark({ line, translation, onTranslate, onShowOriginal, onHover }: {
+/** The icon by a message's time saying where its translation stands; its tooltip says what a click
+ *  does. On another sender's message with no translation it is the one-click Translate. */
+function TranslationMark({ line, translation, own, autoTranslate, onTranslate, onShowOriginal, onHover }: {
   line: ChatLine
-  translation: Translation
+  translation?: Translation
+  own: boolean
+  autoTranslate: boolean
   onTranslate: (line: ChatLine) => void
   onShowOriginal: (line: ChatLine, original: boolean) => void
   onHover?: (label: string | null, anchor?: HTMLElement) => void
@@ -72,7 +76,13 @@ function TranslationMark({ line, translation, onTranslate, onShowOriginal, onHov
   let label: string | null = null
   let lit = false
   let act: (() => void) | null = null
-  if (translation.status === 'pending') label = 'Waiting for translation'
+  const untranslated = translation == null || (translation.status === 'failed' && !translation.manual)
+  if (untranslated) {
+    if (!own) {
+      label = 'Translate'
+      act = () => onTranslate(line)
+    }
+  } else if (translation.status === 'pending') label = 'Waiting for translation'
   else if (translation.status === 'same' && translation.manual) label = `Already in ${languageName(translation.to)}`
   else if (translation.status === 'failed' && translation.manual) {
     label = "Couldn't translate · Retry"
@@ -99,6 +109,9 @@ function TranslationMark({ line, translation, onTranslate, onShowOriginal, onHov
     if (hovered.current) onHover?.(null)
   }, [onHover])
   if (label == null) return null
+  // always shown while waiting; a settled one stays only where the reader asked for it by hand
+  const settled = !untranslated && !(translation.status === 'done' && translation.showOriginal)
+  const hoverOnly = translation?.status !== 'pending' && (own || autoTranslate || !settled)
   const hover = {
     onMouseEnter: (e: React.MouseEvent<HTMLElement>) => {
       hovered.current = true
@@ -109,7 +122,7 @@ function TranslationMark({ line, translation, onTranslate, onShowOriginal, onHov
       onHover?.(null)
     }
   }
-  const className = `${styles.translationMark} ${lit ? styles.translationLit : ''}`.trim()
+  const className = `${styles.translationMark} ${lit ? styles.translationLit : ''} ${hoverOnly ? styles.translationHover : ''}`.replace(/\s+/g, ' ').trim()
   return act == null ? (
     <span ref={(el) => { ref.current = el }} className={className} role="img" aria-label={label} {...hover}>
       <Translate size={12} />
@@ -254,6 +267,7 @@ export const ChatBubble = memo(function ChatBubble({
   reacting = false,
   arrive = false,
   translation,
+  autoTranslate = false,
   onTranslate,
   onShowOriginal,
   onTranslationHover
@@ -261,6 +275,7 @@ export const ChatBubble = memo(function ChatBubble({
   line: ChatLine
   /** This line's translation, if one was asked for. */
   translation?: Translation
+  autoTranslate?: boolean
   /** Translate this line by hand. */
   onTranslate?: (line: ChatLine) => void
   /** Show a translated line in its original words, or its translation again. */
@@ -301,7 +316,7 @@ export const ChatBubble = memo(function ChatBubble({
   const highlight = !own && mentionsMe(line.message, me ?? null)
   const clickable = !own && !system && onOpenProfile != null
   const reactable = !system && line.messageId !== '' && onReact != null
-  const translatable = useMemo(() => !system && !own && hasTranslatableText(line.message), [system, own, line.message])
+  const bubble = useRef<HTMLDivElement>(null)
   const text = translation?.status === 'done' && !translation.showOriginal ? translation.text : line.message
 
   const openSender = (e: React.MouseEvent): void => {
@@ -336,7 +351,7 @@ export const ChatBubble = memo(function ChatBubble({
       ) : (
         <span className={styles.avatarBtn}>{avatar}</span>
       )}
-      <div className={`${styles.bubble} ${highlight ? styles.mentionMe : ''}`.trim()}>
+      <div ref={bubble} className={`${styles.bubble} ${highlight ? styles.mentionMe : ''}`.trim()}>
         <div className={styles.content}>
           {clickable ? (
             <button type="button" className={styles.name} style={{ color }} data-ui-sound="press" onClick={openSender} onContextMenu={openSender}>
@@ -352,19 +367,21 @@ export const ChatBubble = memo(function ChatBubble({
           </span>
           <span className={styles.time}>
             {formatTime(line.ts)}
-            {translation != null && onTranslate != null && onShowOriginal != null && (
-              <TranslationMark line={line} translation={translation} onTranslate={onTranslate} onShowOriginal={onShowOriginal} onHover={onTranslationHover} />
+            {onTranslate != null && onShowOriginal != null && (
+              <TranslationMark line={line} translation={translation} own={own} autoTranslate={autoTranslate} onTranslate={onTranslate} onShowOriginal={onShowOriginal} onHover={onTranslationHover} />
             )}
           </span>
           {onToggleReaction != null && <ReactionPills line={line} me={me?.address} onToggle={onToggleReaction} onHover={onReactionHover} />}
         </div>
         <span className={styles.spacer} aria-hidden="true" />
+        <MessageMenu
+          bubble={bubble}
+          text={text}
+          translation={translation}
+          onTranslate={onTranslate != null ? () => onTranslate(line) : undefined}
+          onShowOriginal={onShowOriginal != null ? (original) => onShowOriginal(line, original) : undefined}
+        />
       </div>
-      {translatable && onTranslate != null && (translation == null || translation.status === 'failed') && (
-        <button type="button" className={styles.translateBtn} aria-label="Translate" title="Translate" data-ui-sound="press" onClick={() => onTranslate(line)}>
-          <Translate size={16} />
-        </button>
-      )}
       {reactable && (
         <button
           type="button"
@@ -1279,6 +1296,7 @@ export function Chat({
                   onTranslationHover={hoverReaction}
                   reacting={reactingLine?.id === r.line.id}
                   translation={getTranslation(lineKey(r.line), target)}
+                  autoTranslate={autoTranslate}
                   onTranslate={translateLine}
                   onShowOriginal={showLineOriginal}
                 />
