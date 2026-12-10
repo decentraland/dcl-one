@@ -11,7 +11,6 @@ export const CAMPAIGN_KEYS = {
   active: ["shop-campaign"],
   /** The campaign's id and update time: an edit to its items is a new rail. */
   rail: (campaign: Pick<Campaign, "id" | "updatedAt">) => ["shop-campaign-rail", campaign.id, campaign.updatedAt],
-  items: (campaign: Pick<Campaign, "id" | "updatedAt">) => ["shop-campaign-items", campaign.id, campaign.updatedAt],
 } as const;
 
 /** The campaign running now, or null when none is: the clients show nothing of a campaign then. */

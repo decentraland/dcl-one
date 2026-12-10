@@ -262,43 +262,49 @@ function Carousel<T>({
         if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
       }}
     >
-      <div
-        className={styles.track}
-        data-animated={animated && !reduced}
-        style={
-          { '--carousel-position': position, '--carousel-drag': `${dragOffset}px` } as CSSProperties
-        }
-        onTransitionEnd={(event) => {
-          if (event.target === event.currentTarget) settle()
-        }}
-      >
-        {[...items, ...items, ...items].map((item, index) => {
-          const active = index === position
-          return (
-            <div
-              key={`${getKey(item)}-${index}`}
-              ref={active ? activeSlide : undefined}
-              tabIndex={active ? -1 : undefined}
-              className={[
-                styles.slide,
-                active ? styles.active : index < position ? styles.peekStart : styles.peekEnd,
-                slideClassName
-              ]
-                .filter(Boolean)
-                .join(' ')}
-              role={active ? 'group' : undefined}
-              aria-roledescription={active ? 'slide' : undefined}
-              aria-label={active ? labels.position(current + 1, total) : undefined}
-              aria-live={
-                active ? (autoplayDelay && !paused && !reduced ? 'off' : 'polite') : undefined
-              }
-              aria-hidden={!active || undefined}
-              inert={!active || undefined}
-            >
-              {renderSlide(item, !active)}
-            </div>
-          )
-        })}
+      {/* The slides fade out where the screen or the section cuts them; the arrows stay outside the fade. */}
+      <div className={styles.viewport}>
+        <div
+          className={styles.track}
+          data-animated={animated && !reduced}
+          style={
+            {
+              '--carousel-position': position,
+              '--carousel-drag': `${dragOffset}px`
+            } as CSSProperties
+          }
+          onTransitionEnd={(event) => {
+            if (event.target === event.currentTarget) settle()
+          }}
+        >
+          {[...items, ...items, ...items].map((item, index) => {
+            const active = index === position
+            return (
+              <div
+                key={`${getKey(item)}-${index}`}
+                ref={active ? activeSlide : undefined}
+                tabIndex={active ? -1 : undefined}
+                className={[
+                  styles.slide,
+                  active ? styles.active : index < position ? styles.peekStart : styles.peekEnd,
+                  slideClassName
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                role={active ? 'group' : undefined}
+                aria-roledescription={active ? 'slide' : undefined}
+                aria-label={active ? labels.position(current + 1, total) : undefined}
+                aria-live={
+                  active ? (autoplayDelay && !paused && !reduced ? 'off' : 'polite') : undefined
+                }
+                aria-hidden={!active || undefined}
+                inert={!active || undefined}
+              >
+                {renderSlide(item, !active)}
+              </div>
+            )
+          })}
+        </div>
       </div>
       {total > 1 ? (
         <>

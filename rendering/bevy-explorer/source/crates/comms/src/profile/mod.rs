@@ -135,14 +135,31 @@ const PROFILE_REQUEST_BATCH: usize = 100;
 /// it). Live foreign players touch their entry every frame, so this only reaps departed
 /// peers and addresses scenes/ui asked about once.
 const PROFILE_EVICT_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
-/// How many times the image of a face that failed to load is asked for again.
-const FACE_RETRIES: u8 = 3;
-/// The wait before the first of them; each later wait is twice the one before (12, 24 and 48
-/// seconds). It has to be longer than the time for which the downloader answers a url that
-/// failed from memory (`RETRY_AFTER` in `ipfs`'s `failed_remotes`, 10 seconds), so that each
-/// ask is a request. A profile's face url is served as soon as the profile is deployed, and
-/// its image once the server has rendered it.
+/// How many times the image of a face that failed to load is asked for again. A profile's face
+/// url is served as soon as the profile is deployed, and its image once the server has drawn
+/// it, which takes from seconds to minutes with the drawing queue: ten asks, the wait doubling
+/// to a minute at most ([`face_retry_wait`]), cover about 8 minutes. Each ask is a reader's
+/// [`ProfileManager::get_image`], which keeps the entry from eviction, as no wait comes near
+/// [`PROFILE_EVICT_AFTER`]; a face no reader asks for again is evicted with its retries.
+const FACE_RETRIES: u8 = 10;
+/// The wait before the first of them. It has to be longer than the time for which the
+/// downloader answers a url that failed from memory (`RETRY_AFTER` in `ipfs`'s
+/// `failed_remotes`, 10 seconds), so that each ask is a request.
 const FACE_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+/// The longest wait between two of them.
+const FACE_RETRY_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+const _: () = assert!(
+    FACE_RETRY_WAIT_MAX.as_secs() < PROFILE_EVICT_AFTER.as_secs(),
+    "a face waiting for its next ask must not be evicted before the reader asks"
+);
+
+/// The wait before the ask that follows `retries` asks: [`FACE_RETRY_WAIT`], twice the one before
+/// after that, at most [`FACE_RETRY_WAIT_MAX`] (12, 24 and 48 seconds, then a minute).
+fn face_retry_wait(retries: u8) -> std::time::Duration {
+    FACE_RETRY_WAIT
+        .saturating_mul(1u32 << retries.min(16))
+        .min(FACE_RETRY_WAIT_MAX)
+}
 
 /// Where held profile data came from. Declared in ascending order of authority so the
 /// derived `Ord` ranks them: an equal-version answer only displaces held data when it
@@ -254,7 +271,7 @@ impl ProfileEntry {
         self.face_retry = Some(FaceRetry {
             url: url.to_owned(),
             retries,
-            at: Some(now + FACE_RETRY_WAIT * (1 << retries)),
+            at: Some(now + face_retry_wait(retries)),
         });
         true
     }
@@ -3703,6 +3720,19 @@ mod tests {
         profile
     }
 
+    /// The waits between the asks for a face whose image failed, in seconds: the first past the
+    /// downloader's memory of a failure, then doubling to a minute.
+    const FACE_WAITS_SECS: [u64; 10] = [12, 24, 48, 60, 60, 60, 60, 60, 60, 60];
+
+    #[test]
+    fn a_failed_face_is_asked_for_again_for_about_eight_minutes() {
+        let waits: Vec<u64> = (0..FACE_RETRIES)
+            .map(|retry| face_retry_wait(retry).as_secs())
+            .collect();
+        assert_eq!(waits, FACE_WAITS_SECS);
+        assert_eq!(waits.iter().sum::<u64>(), 504);
+    }
+
     #[test]
     fn a_face_whose_image_failed_reads_as_none_until_it_is_asked_for_again() {
         let own = Address::repeat_byte(0xa1);
@@ -3728,8 +3758,9 @@ mod tests {
             // a second report of the same failure changes nothing
             assert!(!cache.face_failed(own, now));
 
-            // each wait is twice the one before; until it ends the pass leaves the entry alone
-            let wait = FACE_RETRY_WAIT * (1 << retry);
+            // each wait is twice the one before, a minute at most; until it ends the pass leaves
+            // the entry alone
+            let wait = std::time::Duration::from_secs(FACE_WAITS_SECS[usize::from(retry)]);
             cache.sweep(now + wait - std::time::Duration::from_millis(1), Some(own));
             assert_eq!(cache.entries[&own].face_url(), Some(""));
             assert_eq!(cache.revision, revision);
