@@ -253,27 +253,15 @@
   min-width: 0;
   min-height: 52px;
 }
-/* Figma's cart: 52px of Black 40, the 36px glyph 8px from its edges. */
+/* Figma's cart: the library Button (dark, icon only, the phone's 52px), its 36px glyph. */
 .shop-pay__barcart {
   flex: none;
-  display: grid;
-  place-items: center;
   width: 52px;
-  height: 52px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-40);
-  color: var(--dcl-text-primary);
-  cursor: pointer;
+  min-width: 52px;
+  --button-icon-size: 36px;
 }
-.shop-pay__barcart:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-.shop-pay__barcart:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow);
-  outline-offset: 2px;
+.shop-pay__resellers {
+  width: 100%;
 }
 /* The buttons are the library's Button (primary and secondary, lg): only their width is the panel's. */
 .shop-pay__buy,

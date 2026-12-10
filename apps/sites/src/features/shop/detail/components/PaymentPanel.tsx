@@ -389,9 +389,9 @@ export default function PaymentPanel(props: PaymentPanelProps) {
           <span className="shop-pay__cartlabel">{cartLabel}</span>
         </Button>
         {resale ? (
-          <button type="button" className="shop-pdp__resale" onClick={resale.onViewAll} data-testid="view-resellers">
+          <Button variant="text" size="lg" className="shop-pay__resellers" onClick={resale.onViewAll} data-testid="view-resellers">
             {pdpText("itemDetail.viewAllResellers")}
-          </button>
+          </Button>
         ) : null}
       </div>
       {/* Figma pdp-buy-bar, on a phone only: the price, Buy now and the cart, pinned to the bottom of the screen while the
@@ -401,9 +401,9 @@ export default function PaymentPanel(props: PaymentPanelProps) {
           <OptionPrice row={current} listing={listing} network={network} testId="" size="lg" />
         </span>
         {primaryCta(true)}
-        <button type="button" className="shop-pay__barcart" onClick={addToCart} disabled={cartDisabled} aria-label={cartLabel} data-testid="bar-add-to-cart">
+        <Button variant="dark" iconOnly size="lg" viewport="mobile" className="shop-pay__barcart" onClick={addToCart} disabled={cartDisabled} aria-label={cartLabel} data-testid="bar-add-to-cart">
           <Icon name="cart" size={36} />
-        </button>
+        </Button>
       </div>
     </div>
   );

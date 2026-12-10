@@ -124,9 +124,15 @@ const TAG_RARITIES = new Set<string>(["base", "common", "uncommon", "rare", "epi
 const RESALES_SCROLL_GAP = 48;
 
 /** A design-system Button that navigates through the router, as the owner's actions do. */
-function LinkButton({ to, variant, icon, testId, children }: { to: string; variant: "secondary" | "dark"; icon?: ReactNode; testId: string; children: string }) {
+function LinkButton({ to, variant, icon, testId, children }: { to: string; variant: "secondary" | "dark" | "text"; icon?: ReactNode; testId: string; children: string }) {
   const href = useHref(to);
   const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
+  if (variant === "text")
+    return (
+      <Button variant="text" size="lg" className="shop-detail__manage-action" href={href} onClick={onClick} startIcon={icon} data-testid={testId}>
+        {children}
+      </Button>
+    );
   return variant === "dark" ? (
     <Button variant="dark" size="lg" className="shop-detail__manage-action" href={href} onClick={onClick} startIcon={icon} data-testid={testId}>
       {children}
@@ -1018,9 +1024,9 @@ export default function ItemDetail() {
                         <LinkButton to={shopPath("tokenTransfer", params2)} variant="dark" icon={<GeneralTransfer size={24} />} testId="owner-transfer">
                           {t("itemDetail.manageTransfer")}
                         </LinkButton>
-                        <Link className="shop-pdp__resale" to={shopPath("tokenSell", params2)} data-testid="owner-resell">
+                        <LinkButton to={shopPath("tokenSell", params2)} variant="text" testId="owner-resell">
                           {pdpText("itemDetail.resell")}
-                        </Link>
+                        </LinkButton>
                       </>
                     )
                   ) : (
@@ -1105,16 +1111,17 @@ export default function ItemDetail() {
                     <div className="shop-pdp__ctas">
                       {pageItemId ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
                       {offersResale ? (
-                        <button
-                          type="button"
+                        <Button
+                          variant="text"
+                          size="lg"
                           className="shop-pdp__resale"
+                          startIcon={<ShopSale size={20} aria-hidden="true" />}
                           data-testid="buy-resale"
                           aria-controls="shop-resales"
                           onClick={openResales}
                         >
-                          <ShopSale size={20} aria-hidden="true" />
                           {pdpText("itemDetail.buyResale")}
-                        </button>
+                        </Button>
                       ) : null}
                     </div>
                   ) : null}
