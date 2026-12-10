@@ -908,8 +908,12 @@ impl<K: Clone + Hash + Eq> Supply<K> {
     /// file; a shared publication is never removed here (only a repair
     /// replaces it).
     pub fn discard(&self, key: &K, rel: &str) {
-        self.memory.bytes.lock().remove(key);
-        self.memory.landing.lock().slots.remove(key);
+        {
+            // both under the landing lock, or a keeping ending between them would remember the body
+            let mut landing = self.memory.landing.lock();
+            self.memory.bytes.lock().remove(key);
+            landing.slots.remove(key);
+        }
         if let Tier::Local(store) = &self.tier
             && let Some(path) = store.path(rel)
             && let Err(e) = store.evict_file(&path)
