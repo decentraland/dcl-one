@@ -149,7 +149,7 @@ fn an_avatar_that_stops_its_emote_releases_the_emotes_downloads() {
 
 const EQUIPPED_DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
 const EQUIPPED_CLAP: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
-const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
+pub(crate) const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
 
 /// An avatar on its idle pose with `emotes` equipped and their pointers resolved; the player
 /// when `primary`.
@@ -228,7 +228,7 @@ fn register_test_emote(world: &mut World, urn: &str, loaded: bool) {
 }
 
 /// Register `urn` as a built-in emote for the test body shape, its clip in `gltf`.
-fn register_test_emote_gltf(world: &mut World, urn: &str, gltf: Handle<Gltf>) {
+pub(crate) fn register_test_emote_gltf(world: &mut World, urn: &str, gltf: Handle<Gltf>) {
     let emote = Emote {
         gltf,
         default_repeat: false,
@@ -401,7 +401,7 @@ fn an_avatar_keeps_its_body_until_the_body_fails() {
     );
     // another body failing does not move this one
     let default_failed = AvatarLoadFailures {
-        bodies: HashSet::from([base_wearables::default_bodyshape_urn()]),
+        bodies: HashMap::from([(base_wearables::default_bodyshape_urn(), false)]),
         ..Default::default()
     };
     assert_eq!(
@@ -414,7 +414,7 @@ fn an_avatar_keeps_its_body_until_the_body_fails() {
 fn a_failed_body_falls_back_to_the_default_body() {
     let body = other_body();
     let failures = AvatarLoadFailures {
-        bodies: HashSet::from([body.clone()]),
+        bodies: HashMap::from([(body.clone(), false)]),
         ..Default::default()
     };
     assert_eq!(
@@ -428,13 +428,13 @@ fn an_avatar_whose_body_and_default_body_failed_has_no_body_to_build() {
     let default = base_wearables::default_bodyshape_urn();
     let body = other_body();
     let failures = AvatarLoadFailures {
-        bodies: HashSet::from([body.clone(), default.clone()]),
+        bodies: HashMap::from([(body.clone(), false), (default.clone(), false)]),
         ..Default::default()
     };
     assert_eq!(AvatarLoadFailures::body(Some(&failures), body), None);
     // the default body failing alone ends the fallback too
     let failures = AvatarLoadFailures {
-        bodies: HashSet::from([default.clone()]),
+        bodies: HashMap::from([(default.clone(), false)]),
         ..Default::default()
     };
     assert_eq!(AvatarLoadFailures::body(Some(&failures), default), None);
@@ -445,7 +445,7 @@ fn only_the_wearables_that_failed_are_left_out() {
     let hat = urn("urn:decentraland:off-chain:base-avatars:cap");
     let shirt = urn("urn:decentraland:off-chain:base-avatars:f_sweater");
     let failures = AvatarLoadFailures {
-        wearables: HashSet::from([hat.clone()]),
+        wearables: HashMap::from([(hat.clone(), false)]),
         ..Default::default()
     };
     assert!(AvatarLoadFailures::wearable_failed(Some(&failures), &hat));
@@ -461,21 +461,58 @@ fn vertex_colours_kept_by_a_built_avatar(
     body_uses_them: bool,
     wearable_uses_them: bool,
 ) -> [bool; 3] {
+    let (app, handles) = built_avatar(body_uses_them, wearable_uses_them, false);
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    handles.map(|handle| {
+        let mesh = meshes.get(&handle).unwrap();
+        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_POSITION));
+        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
+        mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR)
+    })
+}
+
+/// An avatar built from a body ("Body") and one wearable ("Hat"), with the meshes of the body,
+/// of the wearable and of no avatar. `skinned` skins the two models: the first vertex to
+/// `Avatar_Hips`, the others to a bone of the model's own under it ("Body_Bone", "Hat_Bone").
+fn built_avatar(
+    body_uses_colours: bool,
+    wearable_uses_colours: bool,
+    skinned: bool,
+) -> (App, [Handle<Mesh>; 3]) {
+    use bevy::render::mesh::VertexAttributeValues;
+
     let mut app = app_with_avatar_scenes();
     // the scene spawner fails an instance whose component types are not registered
     app.register_type::<Mesh3d>()
+        .register_type::<SkinnedMesh>()
         .register_type::<bevy::render::view::VisibilityClass>();
     let coloured_mesh = |app: &mut App| {
-        app.world_mut().resource_mut::<Assets<Mesh>>().add(
-            Mesh::new(
-                bevy::render::mesh::PrimitiveTopology::TriangleList,
-                RenderAssetUsages::MAIN_WORLD,
-            )
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3])
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 3])
-            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0f32, 0.0, 0.0, 1.0]; 3]),
+        let mut mesh = Mesh::new(
+            bevy::render::mesh::PrimitiveTopology::TriangleList,
+            RenderAssetUsages::MAIN_WORLD,
         )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 3])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0f32, 0.0, 0.0, 1.0]; 3]);
+        if skinned {
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                VertexAttributeValues::Uint16x4(vec![[0; 4], [1, 0, 0, 0], [1, 0, 0, 0]]),
+            );
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_WEIGHT,
+                vec![[1.0f32, 0.0, 0.0, 0.0]; 3],
+            );
+        }
+        app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh)
     };
+    let inverse_bindposes = app
+        .world_mut()
+        .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+        .add(vec![Mat4::IDENTITY; 2]);
     let body_mesh = coloured_mesh(&mut app);
     let hat_mesh = coloured_mesh(&mut app);
     let bystander_mesh = coloured_mesh(&mut app);
@@ -490,13 +527,35 @@ fn vertex_colours_kept_by_a_built_avatar(
                 Visibility::default(),
             ))
             .id();
-        scene.spawn((
-            Name::new("Avatar_Hips"),
-            Transform::default(),
-            Visibility::default(),
-            ChildOf(armature),
-        ));
-        scene.spawn((Name::new(name), Mesh3d(mesh.clone()), ChildOf(armature)));
+        let hips = scene
+            .spawn((
+                Name::new("Avatar_Hips"),
+                Transform::default(),
+                Visibility::default(),
+                ChildOf(armature),
+            ))
+            .id();
+        let mesh = scene
+            .spawn((
+                Name::new(name),
+                Mesh3d(mesh.clone()),
+                Transform::default(),
+                ChildOf(armature),
+            ))
+            .id();
+        if skinned {
+            let own = scene
+                .spawn((
+                    Name::new(format!("{name}_Bone")),
+                    Transform::default(),
+                    ChildOf(hips),
+                ))
+                .id();
+            scene.entity_mut(mesh).insert(SkinnedMesh {
+                inverse_bindposes: inverse_bindposes.clone(),
+                joints: vec![hips, own],
+            });
+        }
         let scene = app
             .world_mut()
             .resource_mut::<Assets<Scene>>()
@@ -514,7 +573,7 @@ fn vertex_colours_kept_by_a_built_avatar(
 
     let body = base_wearables::default_bodyshape_urn();
     let hat = urn("urn:decentraland:off-chain:base-avatars:fake_hat");
-    register_test_body_model(app.world_mut(), body.clone(), body_gltf, body_uses_them);
+    register_test_body_model(app.world_mut(), body.clone(), body_gltf, body_uses_colours);
     let (hat_urn, body_urn) = (hat.clone(), body.clone());
     app.world_mut()
         .run_system_once(move |mut wearables: CollectibleManager<Wearable>| {
@@ -529,7 +588,7 @@ fn vertex_colours_kept_by_a_built_avatar(
                             model: Some(WearableModel {
                                 gltf: hat_gltf.clone(),
                                 outline_compatible: true,
-                                use_vertex_color: wearable_uses_them,
+                                use_vertex_color: wearable_uses_colours,
                                 spring_bones: None,
                             }),
                             texture: None,
@@ -573,13 +632,63 @@ fn vertex_colours_kept_by_a_built_avatar(
     app.world_mut().run_system_once(process_avatar).unwrap();
     assert!(app.world().get::<AvatarProcessed>(build).is_some());
 
-    let meshes = app.world().resource::<Assets<Mesh>>();
-    [&body_mesh, &hat_mesh, &bystander_mesh].map(|handle| {
-        let mesh = meshes.get(handle).unwrap();
-        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_POSITION));
-        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
-        mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR)
+    (app, [body_mesh, hat_mesh, bystander_mesh])
+}
+
+fn body_and_hat(app: &mut App) -> [Entity; 2] {
+    let world = app.world_mut();
+    let mut meshes = world.query_filtered::<(Entity, &Name), With<Mesh3d>>();
+    ["Body", "Hat"].map(|name| {
+        meshes
+            .iter(world)
+            .find(|(_, n)| n.as_str() == name)
+            .map(|(entity, _)| entity)
+            .expect("the avatar has the mesh")
     })
+}
+
+#[test]
+fn a_built_avatars_skinned_meshes_are_culled_by_their_joints() {
+    use bevy::render::{
+        mesh::skinning::entity_aabb_from_skinned_mesh_bounds, view::DynamicSkinnedMeshBounds,
+    };
+
+    let (mut app, _) = built_avatar(false, false, true);
+    // the wearable's armature is gone, and the transforms are current
+    app.update();
+    for mesh in body_and_hat(&mut app) {
+        assert!(app.world().get::<DynamicSkinnedMeshBounds>(mesh).is_some());
+        // every joint the box is built from is there, the wearable's own bone included: bevy
+        // leaves the box of a mesh with a missing joint as it was
+        app.world_mut()
+            .run_system_once(
+                move |meshes: Query<(&Mesh3d, &SkinnedMesh, &GlobalTransform)>,
+                      joints: Query<&GlobalTransform>,
+                      mesh_assets: Res<Assets<Mesh>>,
+                      inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>| {
+                    let (handle, skin, transform) = meshes.get(mesh).unwrap();
+                    entity_aabb_from_skinned_mesh_bounds(
+                        &joints,
+                        mesh_assets.get(handle).unwrap(),
+                        skin,
+                        inverse_bindposes.get(&skin.inverse_bindposes).unwrap(),
+                        Some(transform),
+                    )
+                    .expect("the joints resolve");
+                },
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_built_avatars_unskinned_meshes_keep_the_box_of_their_vertices() {
+    use bevy::render::view::DynamicSkinnedMeshBounds;
+
+    let (mut app, _) = built_avatar(false, false, false);
+    for mesh in body_and_hat(&mut app) {
+        assert!(app.world().get::<DynamicSkinnedMeshBounds>(mesh).is_none());
+    }
 }
 
 #[test]
@@ -697,7 +806,10 @@ fn a_body_that_exhausted_its_fallback_reports_failure_to_the_renderer_host() {
                 disable_dither: false,
             },
             AvatarLoadFailures {
-                bodies: HashSet::from_iter([body.clone(), base_wearables::default_bodyshape_urn()]),
+                bodies: HashMap::from([
+                    (body.clone(), false),
+                    (base_wearables::default_bodyshape_urn(), false),
+                ]),
                 ..Default::default()
             },
         ))
@@ -708,11 +820,14 @@ fn a_body_that_exhausted_its_fallback_reports_failure_to_the_renderer_host() {
     let reports: Vec<_> = world
         .resource_mut::<Events<AvatarLoadReport>>()
         .drain()
+        .filter(|report| report.scene_state().is_some())
         .collect();
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].owner, owner);
-    assert_eq!(reports[0].body_shape, body.as_str());
-    assert_eq!(reports[0].state, LoadingState::FinishedWithError);
+    assert_eq!(
+        reports[0].scene_state(),
+        Some((LoadingState::FinishedWithError, body.as_str()))
+    );
     assert!(world.get::<RetryRenderAvatar>(owner).is_none());
 }
 
@@ -767,10 +882,13 @@ fn a_build_waits_for_the_face_textures_and_masks() {
         face_images(&worn, failed(&[2, 3])),
         FaceImages {
             loading: false,
-            failed: vec![
-                format!("{:?}", image(2).id()),
-                format!("{:?}", image(3).id())
-            ],
+            failed: AvatarFailedImages {
+                paths: vec![
+                    format!("{:?}", image(2).id()),
+                    format!("{:?}", image(3).id())
+                ],
+                definitive: true,
+            },
         }
     );
 }
@@ -822,6 +940,8 @@ fn a_wearable_whose_fetch_failed_is_noted_until_the_next_pass() {
         failures.sorted(),
         [Vec::new(), Vec::new(), vec![hat.to_string()]]
     );
+    // the file is not there: a retry cannot fix it
+    assert!(failures.definitive());
     // the hat is passed over, not held against the avatar: the build is there without it
     assert!(!AvatarLoadFailures::wearable_failed(Some(failures), &hat));
     let build = avatar_build(app.world_mut(), owner);
@@ -1085,7 +1205,10 @@ fn a_body_failure_waits_for_its_fallback_before_reporting_a_terminal_error() {
 
     world.run_system_once(update_render_avatar).unwrap();
 
-    assert!(world.resource::<Events<AvatarLoadReport>>().is_empty());
+    assert!(world
+        .resource::<Events<AvatarLoadReport>>()
+        .iter_current_update_events()
+        .all(|report| report.scene_state().is_none()));
     assert!(world.get::<RetryRenderAvatar>(owner).is_some());
     assert_eq!(
         AvatarLoadFailures::body(world.get::<AvatarLoadFailures>(owner), body),
@@ -1122,7 +1245,7 @@ impl bevy::asset::AssetLoader for TestGltfLoader {
     }
 }
 
-fn gltf_with_scene(default_scene: Option<Handle<Scene>>) -> Gltf {
+pub(crate) fn gltf_with_scene(default_scene: Option<Handle<Scene>>) -> Gltf {
     Gltf {
         scenes: default_scene.iter().cloned().collect(),
         named_scenes: default(),
@@ -1145,7 +1268,16 @@ pub(crate) fn app_with_avatar_scenes() -> App {
     avatar_scenes_app(App::new())
 }
 
+/// `app_with_avatar_scenes`, with `extend` run on the app before it is finished.
+pub(crate) fn app_with_avatar_scenes_and(extend: impl FnOnce(&mut App)) -> App {
+    avatar_scenes_app_and(App::new(), extend)
+}
+
 fn avatar_scenes_app(app: App) -> App {
+    avatar_scenes_app_and(app, |_| ())
+}
+
+fn avatar_scenes_app_and(app: App, extend: impl FnOnce(&mut App)) -> App {
     let mut app = emote_downloads_app(app);
     app.add_plugins((TransformPlugin, ScenePlugin))
         .register_type::<Name>()
@@ -1164,7 +1296,10 @@ fn avatar_scenes_app(app: App) -> App {
         .init_asset::<AnimationGraph>()
         .init_resource::<AssetCache<AvatarMatKey, SceneMaterial>>()
         .init_resource::<AssetCache<AvatarMaskKey, MaskMaterial>>()
-        .init_resource::<crate::processing_timing::AvatarProcessingRun>();
+        .init_resource::<AssetCache<crate::material_cache::PropMatKey, SceneMaterial>>()
+        .init_resource::<crate::processing_timing::AvatarProcessingRun>()
+        .init_resource::<animate::StandingIdle>();
+    extend(&mut app);
     app.finish();
     app.cleanup();
     app
@@ -1351,6 +1486,206 @@ fn take_load_reports(
         .collect()
 }
 
+#[test]
+fn avatar_load_stages_identify_the_assembly_that_finished() {
+    let mut app = app_with_avatar_scenes();
+    let world = app.world_mut();
+    let model = usable_body_gltf(world);
+    let owner = world
+        .spawn((
+            Transform::default(),
+            PrimaryUser::default(),
+            AvatarShape(PbAvatarShape::default()),
+            AvatarSelection {
+                scene: None,
+                shape: AvatarShape(PbAvatarShape::default()),
+                automatic_delete: true,
+                disable_dither: false,
+            },
+        ))
+        .id();
+    let mut cursor = bevy::ecs::event::EventCursor::default();
+    world.run_system_once(update_render_avatar).unwrap();
+    let requested = take_load_reports(world, &mut cursor);
+    assert!(
+        matches!(requested.as_slice(), [AvatarLoadReport { owner: resolving, stage: AvatarLoadStage::Resolving, .. }] if *resolving == owner)
+    );
+
+    register_test_body(world, base_wearables::default_bodyshape_urn(), model);
+    world.run_system_once(update_render_avatar).unwrap();
+    let build = avatar_build(world, owner);
+    let loading = take_load_reports(world, &mut cursor);
+    assert!(loading.iter().any(|report| report.owner == owner
+        && matches!(report.stage, AvatarLoadStage::Loading { build: actual, outfit_key: Some(_), .. } if actual == build)));
+
+    world.run_system_once(spawn_scenes).unwrap();
+    app.update();
+    let world = app.world_mut();
+    world.run_system_once(process_avatar).unwrap();
+    assert!(world.get::<AvatarProcessed>(build).is_some());
+    let finished = take_load_reports(world, &mut cursor);
+    assert!(finished.iter().any(|report| report.owner == owner
+        && matches!(report.stage, AvatarLoadStage::Finished { build: actual, .. } if actual == build)));
+}
+
+#[cfg(feature = "explorer")]
+#[test]
+fn account_switch_reuses_the_rendered_avatar_until_an_outline_change_rebuilds_it() {
+    use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
+
+    let mut app = app_with_avatar_scenes();
+    app.init_resource::<LiveScenes>()
+        .init_resource::<PortableScenes>()
+        .init_resource::<ScenePointers>()
+        .add_systems(
+            Update,
+            (
+                update_base_avatar_shape,
+                select_avatar,
+                retag_avatars_on_style_change,
+                update_render_avatar,
+                spawn_scenes,
+                process_avatar,
+            )
+                .chain(),
+        );
+    let body = usable_body_gltf(app.world_mut());
+    let body_urn = base_wearables::default_bodyshape_urn();
+    register_test_body(app.world_mut(), body_urn.clone(), body);
+    let profile = |address: &str| {
+        let mut profile = UserProfile::default();
+        profile.content.eth_address = address.to_owned();
+        profile.content.user_id = Some(address.to_owned());
+        profile.content.avatar.body_shape = Some(body_urn.to_string());
+        profile.content.avatar.wearables.clear();
+        profile
+    };
+    let first = "0x0000000000000000000000000000000000000001";
+    let second = "0x0000000000000000000000000000000000000002";
+    let owner = app
+        .world_mut()
+        .spawn((Transform::default(), PrimaryUser::default(), profile(first)))
+        .id();
+    let mut cursor = Default::default();
+    let mut stages = |app: &mut App| {
+        let mut stages = Vec::new();
+        // The scene spawner instantiates the body after Update; the next Update processes it.
+        for _ in 0..3 {
+            app.update();
+            for report in take_load_reports(app.world(), &mut cursor) {
+                assert_eq!(report.owner, owner);
+                stages.push(report.stage);
+            }
+        }
+        stages
+    };
+    let completed = |stages: &[AvatarLoadStage]| match stages {
+        [AvatarLoadStage::Resolving, AvatarLoadStage::Loading {
+            build,
+            outfit_key: Some(key),
+            ..
+        }, AvatarLoadStage::Finished {
+            build: finished, ..
+        }] if build == finished => (*build, *key),
+        _ => panic!("expected one completed player build, got {stages:?}"),
+    };
+    let (original, key) = completed(&stages(&mut app));
+    app.world_mut().entity_mut(owner).remove::<UserProfile>();
+    assert!(stages(&mut app).is_empty());
+    app.world_mut().entity_mut(owner).insert(profile(second));
+    assert!(matches!(
+        stages(&mut app).as_slice(),
+        [AvatarLoadStage::Resolving, AvatarLoadStage::Unchanged]
+    ));
+    assert_eq!(app.world().get::<AvatarShape>(owner).unwrap().0.id, second);
+    assert!(app.world().get::<AvatarProcessed>(original).is_some());
+
+    let mut config = app.world_mut().resource_mut::<AppConfig>();
+    config.graphics.avatar_outline = !config.graphics.avatar_outline;
+    let (rebuilt, rebuilt_key) = completed(&stages(&mut app));
+    assert_ne!(rebuilt, original);
+    assert_eq!(rebuilt_key, key);
+    assert!(app.world().get::<AvatarProcessed>(rebuilt).is_some());
+}
+
+#[test]
+fn scene_selection_never_supplies_an_outfit_key_even_when_it_matches_the_player() {
+    let mut app = app_with_avatar_scenes();
+    let world = app.world_mut();
+    let model = usable_body_gltf(world);
+    register_test_body(world, base_wearables::default_bodyshape_urn(), model);
+    let scene = world.spawn_empty().id();
+    let owner = world
+        .spawn((
+            Transform::default(),
+            PrimaryUser::default(),
+            AvatarShape(PbAvatarShape::default()),
+            AvatarSelection {
+                scene: Some(scene),
+                shape: AvatarShape(PbAvatarShape::default()),
+                automatic_delete: true,
+                disable_dither: false,
+            },
+        ))
+        .id();
+    world.run_system_once(update_render_avatar).unwrap();
+    let reports = take_load_reports(world, &mut Default::default());
+    assert!(reports.iter().any(|report| report.owner == owner
+        && matches!(
+            report.stage,
+            AvatarLoadStage::Loading {
+                outfit_key: None,
+                ..
+            }
+        )));
+}
+
+#[test]
+fn restoring_a_refreshed_profile_reuses_the_rendered_outfit_key() {
+    let mut app = app_with_avatar_scenes();
+    let world = app.world_mut();
+    let model = usable_body_gltf(world);
+    register_test_body(world, base_wearables::default_bodyshape_urn(), model);
+    let base = AvatarShape(PbAvatarShape::default());
+    let other = AvatarShape(PbAvatarShape {
+        skin_color: Some(Color3 {
+            r: 0.1,
+            g: 0.2,
+            b: 0.3,
+        }),
+        ..default()
+    });
+    let owner = world
+        .spawn((Transform::default(), PrimaryUser::default(), base.clone()))
+        .id();
+    let scene = world.spawn_empty().id();
+    let mut cursor = Default::default();
+    let mut build = |world: &mut World, scene, shape| {
+        world.entity_mut(owner).insert(AvatarSelection {
+            scene,
+            shape,
+            automatic_delete: true,
+            disable_dither: false,
+        });
+        world.run_system_once(update_render_avatar).unwrap();
+        take_load_reports(world, &mut cursor)
+            .into_iter()
+            .find_map(|report| match report.stage {
+                AvatarLoadStage::Loading { outfit_key, .. } => Some(outfit_key),
+                _ => None,
+            })
+            .expect("the changed selection should build a new avatar")
+    };
+    let own = build(world, None, base.clone()).expect("player outfit");
+    assert_eq!(build(world, Some(scene), other.clone()), None);
+    // The profile system re-inserts AvatarShape when it refreshes, even if its contents are identical.
+    world.entity_mut(owner).insert(base.clone());
+    assert_eq!(build(world, None, base), Some(own));
+    world.entity_mut(owner).insert(other.clone());
+    let changed = build(world, None, other).expect("changed player outfit");
+    assert_ne!(changed, own);
+}
+
 fn exercise_gltf_fallback(
     failure: BodyGltfFailure,
     exhaust_fallback: bool,
@@ -1439,7 +1774,7 @@ fn exercise_gltf_fallback(
     assert!(
         reports
             .iter()
-            .all(|report| report.state != LoadingState::FinishedWithError),
+            .all(|report| !matches!(report.stage, AvatarLoadStage::Failed { .. })),
         "{failure:?}"
     );
 
@@ -1467,7 +1802,7 @@ fn exercise_gltf_fallback(
     assert!(
         reports
             .iter()
-            .all(|report| report.state != LoadingState::FinishedWithError),
+            .all(|report| !matches!(report.stage, AvatarLoadStage::Failed { .. })),
         "{failure:?}"
     );
 
@@ -1480,11 +1815,14 @@ fn exercise_gltf_fallback(
         reports.extend(take_load_reports(app.world(), &mut cursor));
         let errors: Vec<_> = reports
             .iter()
-            .filter(|report| report.state == LoadingState::FinishedWithError)
+            .filter(|report| matches!(report.stage, AvatarLoadStage::Failed { .. }))
             .collect();
         assert_eq!(errors.len(), 1, "{failure:?}");
         assert_eq!(errors[0].owner, owner);
-        assert_eq!(errors[0].body_shape, requested.as_str());
+        assert_eq!(
+            errors[0].scene_state(),
+            Some((LoadingState::FinishedWithError, requested.as_str()))
+        );
         assert!(app.world().get::<RetryRenderAvatar>(owner).is_none());
     } else {
         assert!(app.world().get::<AvatarLoaded>(fallback_build).is_some());
@@ -1505,10 +1843,9 @@ fn exercise_gltf_fallback(
         ));
         assert!(reports
             .iter()
-            .all(|report| report.state != LoadingState::FinishedWithError));
+            .all(|report| !matches!(report.stage, AvatarLoadStage::Failed { .. })));
         assert!(reports.iter().any(|report| report.owner == owner
-            && report.body_shape == default_body.as_str()
-            && report.state == LoadingState::Finished));
+            && report.scene_state() == Some((LoadingState::Finished, default_body.as_str()))));
     }
     (app, owner, reports)
 }
@@ -1611,7 +1948,10 @@ fn a_hidden_players_avatar_takes_no_max_avatars_slot() {
     );
 }
 
-fn render_definition(avatar_outline: bool, disable_dither: bool) -> AvatarRenderDefinition {
+pub(crate) fn render_definition(
+    avatar_outline: bool,
+    disable_dither: bool,
+) -> AvatarRenderDefinition {
     AvatarRenderDefinition {
         body: Wearable {
             category: WearableCategory::BODY_SHAPE,
@@ -1800,6 +2140,386 @@ fn a_wearable_opts_out_of_the_hover_glow() {
     }
 }
 
+/// A `FrozenPose` owner and its body, written and ready to be processed.
+fn loaded_frozen_avatar() -> (App, Entity, Entity) {
+    let mut app = app_with_avatar_scenes();
+    let body = base_wearables::default_bodyshape_urn();
+    let gltf = usable_body_gltf(app.world_mut());
+    register_test_body(app.world_mut(), body.clone(), gltf);
+    let owner = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            animate::FrozenPose,
+            AvatarSelection {
+                scene: None,
+                shape: AvatarShape(PbAvatarShape {
+                    body_shape: Some(body.as_str().to_owned()),
+                    ..default()
+                }),
+                automatic_delete: true,
+                disable_dither: false,
+            },
+        ))
+        .id();
+    app.world_mut()
+        .run_system_once(update_render_avatar)
+        .unwrap();
+    app.world_mut().run_system_once(spawn_scenes).unwrap();
+    let build = avatar_build(app.world_mut(), owner);
+    app.update();
+    (app, owner, build)
+}
+
+/// The standing clip a frozen avatar waits for decides whether it is built: unasked and loading,
+/// it is not; failed, it is recorded on the avatar for the renderer to end the run on; in, it is,
+/// and holds the clip at its first frame.
+#[test]
+fn a_frozen_avatar_is_built_only_once_its_standing_clip_is_in() {
+    let (mut app, owner, build) = loaded_frozen_avatar();
+    let built = |app: &App| app.world().get::<AvatarProcessed>(build).is_some();
+    let failure = |app: &App| app.world().get::<animate::FrozenPoseFailed>(owner).cloned();
+
+    // nobody has asked for the clip yet
+    app.world_mut().run_system_once(process_avatar).unwrap();
+    assert!(!built(&app));
+    assert_eq!(failure(&app), None);
+
+    // the clip is on its way
+    let loading = app
+        .world()
+        .resource::<AssetServer>()
+        .load::<Gltf>("fake-standing-idle.gltf");
+    app.world_mut().resource_mut::<animate::StandingIdle>().gltf = Some(loading);
+    app.world_mut().run_system_once(process_avatar).unwrap();
+    assert!(!built(&app), "the clip is still loading");
+    assert_eq!(failure(&app), None);
+
+    // the clip failed to load: no avatar, and the reason
+    let failed = broken_body_gltf(&mut app, BodyGltfFailure::FailedLoad);
+    app.world_mut().resource_mut::<animate::StandingIdle>().gltf = Some(failed);
+    app.world_mut().run_system_once(process_avatar).unwrap();
+    assert!(!built(&app), "a failed clip does not build a T-pose");
+    let reason = failure(&app).expect("the failure is recorded").0;
+    assert!(reason.contains("failed to load"), "{reason}");
+
+    // the clip is in: the avatar is built, on the clip, at speed 0 and time 0
+    let clip = Handle::<AnimationClip>::Weak(AssetId::Uuid {
+        uuid: bevy::asset::uuid::Uuid::from_u128(7),
+    });
+    let mut gltf = gltf_with_scene(None);
+    gltf.named_animations = [("Idle".into(), clip)].into_iter().collect();
+    let gltf = app.world_mut().resource_mut::<Assets<Gltf>>().add(gltf);
+    app.world_mut().resource_mut::<animate::StandingIdle>().gltf = Some(gltf);
+    app.world_mut().run_system_once(process_avatar).unwrap();
+    assert!(built(&app));
+    let (idle, _) = app.world().get::<Clips>(owner).unwrap().named["Idle_Male"];
+    let player = app.world().get::<AnimationPlayer>(owner).unwrap();
+    let playing = player.animation(idle).expect("the clip is playing");
+    assert_eq!((playing.speed(), playing.seek_time()), (0.0, 0.0));
+    assert_eq!(
+        app.world()
+            .get::<AnimationTransitions>(owner)
+            .unwrap()
+            .get_main_animation(),
+        Some(idle)
+    );
+}
+
+/// A frozen avatar keeps its pose while `animate` runs: the system leaves it alone (a frozen
+/// avatar gets no emote state and no clip change), so the clip stays on the standing idle's first
+/// frame however many frames pass.
+#[test]
+fn a_frozen_avatar_holds_its_pose_while_animate_runs() {
+    let (mut app, owner, build) = loaded_frozen_avatar();
+    let clip = Handle::<AnimationClip>::Weak(AssetId::Uuid {
+        uuid: bevy::asset::uuid::Uuid::from_u128(7),
+    });
+    let mut gltf = gltf_with_scene(None);
+    gltf.named_animations = [("Idle".into(), clip)].into_iter().collect();
+    let gltf = app.world_mut().resource_mut::<Assets<Gltf>>().add(gltf);
+    app.world_mut().resource_mut::<animate::StandingIdle>().gltf = Some(gltf);
+    app.world_mut().run_system_once(process_avatar).unwrap();
+    assert!(app.world().get::<AvatarProcessed>(build).is_some());
+
+    let pose = |app: &App| {
+        let (idle, _) = app.world().get::<Clips>(owner).unwrap().named["Idle_Male"];
+        let player = app.world().get::<AnimationPlayer>(owner).unwrap();
+        let playing = player.animation(idle).expect("the clip is playing");
+        (
+            app.world()
+                .get::<AnimationTransitions>(owner)
+                .unwrap()
+                .get_main_animation(),
+            playing.speed(),
+            playing.seek_time(),
+        )
+    };
+    let before = pose(&app);
+    assert_eq!((before.1, before.2), (0.0, 0.0));
+
+    // what a booth avatar carries, so that `animate` would match it without its filter
+    app.world_mut()
+        .entity_mut(owner)
+        .insert(common::structs::AvatarDynamicState::default());
+    app.init_resource::<Time>()
+        .add_event::<common::structs::EmoteLifecycleEvent>();
+    for _ in 0..5 {
+        app.world_mut().run_system_once(animate::animate).unwrap();
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        app.world().get::<animate::ActiveEmote>(owner).is_none(),
+        "animate gave the frozen avatar an emote state"
+    );
+    assert_eq!(pose(&app), before);
+}
+
+/// The load state of an image by id: 1 is loading, 2 and 3 have failed, 4 is loaded, any other is
+/// unknown to the asset server.
+fn texture_states(handle: &Handle<Image>) -> Option<bevy::asset::LoadState> {
+    let image = |id: u128| {
+        Handle::<Image>::Weak(AssetId::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(id),
+        })
+    };
+    let failed = || {
+        bevy::asset::LoadState::Failed(Arc::new(
+            bevy::asset::AssetLoadError::RequestedHandleTypeMismatch {
+                path: "wearable.png".into(),
+                requested: std::any::TypeId::of::<Image>(),
+                actual_asset_name: "",
+                loader_name: "",
+            },
+        ))
+    };
+    (1..=4)
+        .find(|id| handle.id() == image(*id).id())
+        .map(|id| match id {
+            1 => bevy::asset::LoadState::Loading,
+            2 | 3 => failed(),
+            _ => bevy::asset::LoadState::Loaded,
+        })
+}
+
+#[test]
+fn only_the_textures_that_failed_are_named_and_each_once() {
+    let image = |id: u128| {
+        Handle::<Image>::Weak(AssetId::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(id),
+        })
+    };
+    assert_eq!(
+        failed_textures([], texture_states),
+        AvatarFailedImages::default()
+    );
+    // loaded, loading and unknown ones are not failures
+    let handles = [image(1), image(4), image(9)];
+    assert_eq!(
+        failed_textures(&handles, texture_states),
+        AvatarFailedImages::default()
+    );
+    // two failed ones, one shared by two materials
+    let handles = [image(2), image(4), image(3), image(2)];
+    assert_eq!(
+        failed_textures(&handles, texture_states),
+        AvatarFailedImages {
+            paths: vec![
+                format!("{:?}", image(2).id()),
+                format!("{:?}", image(3).id())
+            ],
+            definitive: true,
+        }
+    );
+}
+
+/// An image failure a retry cannot fix makes the images' failure one; downloads that may pass
+/// alone do not.
+#[test]
+fn failed_images_are_definitive_unless_every_one_may_pass() {
+    use bevy::asset::{io::AssetReaderError, AssetLoadError, LoadState};
+    let image = |id: u128| {
+        Handle::<Image>::Weak(AssetId::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(id),
+        })
+    };
+    let download = |may_pass: bool| {
+        LoadState::Failed(Arc::new(AssetLoadError::AssetReaderError(
+            ipfs::DownloadFailed::reader_error("failed to retrieve".into(), may_pass),
+        )))
+    };
+    let not_found = || {
+        LoadState::Failed(Arc::new(AssetLoadError::AssetReaderError(
+            AssetReaderError::NotFound("absent.png".into()),
+        )))
+    };
+    // 1 and 2 could not be downloaded for a reason that may pass, 3 not for one that may, 4 is
+    // not there
+    let states = |handle: &Handle<Image>| {
+        Some(match handle.id() {
+            id if id == image(1).id() || id == image(2).id() => download(true),
+            id if id == image(3).id() => download(false),
+            id if id == image(4).id() => not_found(),
+            _ => LoadState::Loaded,
+        })
+    };
+    let failed = failed_textures(&[image(1), image(2), image(5)], states);
+    assert_eq!(failed.paths.len(), 2);
+    assert!(!failed.definitive);
+    for other in [3, 4] {
+        let mut images = failed.clone();
+        images.extend(failed_textures(&[image(other)], states));
+        assert_eq!(images.paths.len(), 3);
+        assert!(images.definitive, "{other}");
+    }
+}
+
+#[test]
+fn failed_bodies_wearables_and_fetches_are_definitive_unless_each_may_pass() {
+    let body = other_body();
+    let hat = urn("urn:decentraland:off-chain:base-avatars:cap");
+    let shirt = urn("urn:decentraland:off-chain:base-avatars:f_sweater");
+    let mut failures = AvatarLoadFailures::default();
+    assert!(!failures.definitive());
+
+    note_failure(&mut failures.bodies, body.clone(), true);
+    note_failure(&mut failures.wearables, hat.clone(), true);
+    failures.fetches = HashMap::from([(shirt.clone(), true)]);
+    assert!(!failures.definitive());
+
+    // a fetch that may not pass
+    failures.fetches.insert(shirt.clone(), false);
+    assert!(failures.definitive());
+    failures.fetches.insert(shirt, true);
+    assert!(!failures.definitive());
+
+    // a later failure a retry cannot fix stays one, whatever comes after it
+    note_failure(&mut failures.wearables, hat.clone(), false);
+    assert!(failures.definitive());
+    note_failure(&mut failures.wearables, hat, true);
+    assert!(failures.definitive());
+    // as does a body
+    let mut failures = AvatarLoadFailures::default();
+    note_failure(&mut failures.bodies, body, false);
+    assert!(failures.definitive());
+}
+
+/// A body whose one mesh, `Head`, has a material with `texture`.
+fn body_with_textured_mesh(world: &mut World, texture: Handle<Image>) -> Handle<Gltf> {
+    let mut scene = World::new();
+    let armature = scene
+        .spawn((
+            Name::new("Armature"),
+            Transform::default(),
+            Visibility::default(),
+        ))
+        .id();
+    scene.spawn((
+        Name::new("Avatar_Hips"),
+        Transform::default(),
+        Visibility::default(),
+        ChildOf(armature),
+    ));
+    let mesh = world.resource_mut::<Assets<Mesh>>().add(Mesh::new(
+        bevy::render::mesh::PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    ));
+    let material = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial {
+            base_color_texture: Some(texture),
+            ..default()
+        });
+    scene.spawn((
+        Name::new("Head"),
+        Transform::default(),
+        Visibility::default(),
+        ChildOf(armature),
+        Mesh3d(mesh),
+        MeshMaterial3d(material),
+    ));
+    let scene = world.resource_mut::<Assets<Scene>>().add(Scene::new(scene));
+    world
+        .resource_mut::<Assets<Gltf>>()
+        .add(gltf_with_scene(Some(scene)))
+}
+
+/// A built avatar records the textures of the meshes it shows that failed to load, with the face
+/// images it was drawn without, for a capture to read; one it hides is not looked at.
+#[test]
+fn a_build_records_the_failed_textures_of_the_meshes_it_shows() {
+    let build_with = |hides: Option<WearableCategory>| {
+        let mut app = app_with_avatar_scenes();
+        app.init_asset::<Image>();
+        app.register_type::<Mesh3d>()
+            .register_type::<MeshMaterial3d<StandardMaterial>>()
+            .register_type::<bevy::render::view::VisibilityClass>();
+        let texture = app
+            .world()
+            .resource::<AssetServer>()
+            .load::<Image>("missing/body.png");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !matches!(
+            app.world()
+                .resource::<AssetServer>()
+                .get_load_state(&texture),
+            Some(bevy::asset::LoadState::Failed(_))
+        ) {
+            app.update();
+            assert!(std::time::Instant::now() < deadline, "the load never ended");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let body = base_wearables::default_bodyshape_urn();
+        let gltf = body_with_textured_mesh(app.world_mut(), texture);
+        register_test_body(app.world_mut(), body.clone(), gltf);
+        let owner = app
+            .world_mut()
+            .spawn((
+                Transform::default(),
+                AvatarSelection {
+                    scene: None,
+                    shape: AvatarShape(PbAvatarShape {
+                        body_shape: Some(body.as_str().to_owned()),
+                        ..default()
+                    }),
+                    automatic_delete: true,
+                    disable_dither: false,
+                },
+            ))
+            .id();
+        app.world_mut()
+            .run_system_once(update_render_avatar)
+            .unwrap();
+        app.world_mut().run_system_once(spawn_scenes).unwrap();
+        let build = avatar_build(app.world_mut(), owner);
+        if let Some(category) = hides {
+            app.world_mut()
+                .get_mut::<AvatarDefinition>(build)
+                .unwrap()
+                .render
+                .hides
+                .insert(category);
+        }
+        app.update();
+        app.world_mut().run_system_once(process_avatar).unwrap();
+        assert!(app.world().get::<AvatarProcessed>(build).is_some());
+        app.world()
+            .get::<AvatarFailedImages>(build)
+            .map(|images| images.paths.clone())
+    };
+
+    let shown = build_with(None).expect("the head shows with a texture that failed");
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].contains("missing/body.png"), "{shown:?}");
+    assert_eq!(
+        build_with(Some(WearableCategory::HEAD)),
+        None,
+        "a hidden head is not drawn, so what it lacks is not missed"
+    );
+}
+
 /// An emote GLB without a prop: an avatar clip and nothing else.
 fn plain_emote_gltf(world: &mut World) -> Gltf {
     let mut clip = AnimationClip::default();
@@ -1958,6 +2678,77 @@ fn play_scene_walk(request: common::structs::SceneDrivenAnimationRequest) -> (Ap
         "{case}: the clip plays"
     );
     (app, player, body)
+}
+
+/// a scene animation that is not idle ends the player's emote, and holds one asked for over it
+/// until the scene's animation is idle again. It is how the movement scene ends an emote for a
+/// walk or for a move the engine makes itself, and lets the next one play on arrival.
+#[test]
+fn a_scene_animation_that_is_not_idle_ends_an_emote_and_holds_the_next() {
+    use animate::ActiveEmoteSource::{SceneMovementAnim, TriggeredEmote};
+    use common::structs::{EmoteCommand, EmoteMask, SceneDrivenAnim};
+
+    let (mut app, player, body) = play_scene_walk(common::structs::SceneDrivenAnimationRequest {
+        r#loop: true,
+        speed: 1.0,
+        transition_seconds: 0.2,
+        idle: true,
+        ..Default::default()
+    });
+    let wave = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:5").unwrap();
+    let world = app.world_mut();
+    let gltf = plain_emote_gltf(world);
+    let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+    register_test_emote_gltf(world, wave.as_str(), gltf);
+
+    let source = |app: &App| {
+        app.world()
+            .get::<animate::ActiveEmote>(player)
+            .unwrap()
+            .source()
+    };
+    let trigger = |app: &mut App, timestamp: i64| {
+        app.world_mut().entity_mut(player).insert(EmoteCommand {
+            urn: wave.as_str().to_owned(),
+            timestamp,
+            r#loop: true,
+            mask: EmoteMask::FullBody,
+        });
+    };
+    let scene_idle = |app: &mut App, idle: bool| {
+        let mut animation = app.world_mut().get_mut::<SceneDrivenAnim>(player).unwrap();
+        animation.active.as_mut().unwrap().idle = idle;
+    };
+    let run = |app: &mut App, frames: usize| {
+        for _ in 0..frames {
+            app.update();
+        }
+    };
+
+    // over the scene's idle animation an emote plays
+    trigger(&mut app, 1);
+    run(&mut app, 2);
+    assert_eq!(source(&app), TriggeredEmote);
+    assert!(body_plays(app.world(), body, &wave));
+
+    // the scene's animation is no longer idle: the emote ends, and stays ended
+    scene_idle(&mut app, false);
+    app.update();
+    assert_eq!(source(&app), SceneMovementAnim);
+    run(&mut app, 3);
+    assert_eq!(source(&app), SceneMovementAnim);
+
+    // an emote asked for now waits
+    trigger(&mut app, 2);
+    run(&mut app, 3);
+    assert_eq!(source(&app), SceneMovementAnim);
+
+    // and plays once the scene's animation is idle again
+    scene_idle(&mut app, true);
+    run(&mut app, 2);
+    assert_eq!(source(&app), TriggeredEmote);
+    app.update();
+    assert!(body_plays(app.world(), body, &wave));
 }
 
 /// a scene animation whose transition time no `Duration` holds plays with a usable one: the

@@ -54,7 +54,7 @@ describe("who saved an item", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input instanceof Request ? input.url : input);
-        const body = url.includes("/lambdas/profiles") ? [{ avatars: [{ ethAddress: NACHO, userId: NACHO, name: "nacho", hasClaimedName: true, avatar: {} }] }] : [];
+        const body = url.includes("/shop-api/v1/profiles/faces") ? [{ avatars: [{ ethAddress: NACHO, userId: NACHO, name: "nacho", hasClaimedName: true, avatar: {} }] }] : [];
         return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
       }),
     );

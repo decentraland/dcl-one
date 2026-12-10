@@ -12,13 +12,30 @@ export type WalletNetworkDisplay = {
   accent: boolean
 }
 
-export function WalletsPanel({ label, children }: { label: string; children: ReactNode }) {
+/**
+ * The wallets' section. With `announcement` (an empty string included), the panel keeps a polite live region, visually
+ * hidden, that says each new text: a change is announced even when what changed (a notice) came and went with it.
+ */
+export function WalletsPanel({
+  label,
+  announcement,
+  children
+}: {
+  label: string
+  announcement?: string
+  children: ReactNode
+}) {
   const titleId = useId()
   return (
     <section className={styles.panel} aria-labelledby={titleId}>
       <h2 id={titleId} className={styles.srOnly}>
         {label}
       </h2>
+      {announcement === undefined ? null : (
+        <p className={styles.srOnly} aria-live="polite">
+          {announcement}
+        </p>
+      )}
       {children}
     </section>
   )
@@ -31,6 +48,8 @@ type WalletBalanceProps = {
   unavailable: boolean
   fetching: boolean
   onRetry: () => void
+  /** Beside the balance, such as Buy MANA for this network. */
+  action?: ReactNode
   children: ReactNode
 }
 
@@ -41,6 +60,7 @@ export function WalletBalance({
   unavailable,
   fetching,
   onRetry,
+  action,
   children
 }: WalletBalanceProps) {
   const titleId = useId()
@@ -48,12 +68,15 @@ export function WalletBalance({
   return (
     <section className={styles.card} aria-labelledby={titleId}>
       <div className={styles.balance}>
-        <h3 id={titleId} className={styles.network}>
-          <span className={styles.networkIcon} data-tone={tone}>
-            <Icon size={14} aria-hidden="true" />
-          </span>
-          {label}
-        </h3>
+        <div className={styles.head}>
+          <h3 id={titleId} className={styles.network}>
+            <span className={styles.networkIcon} data-tone={tone}>
+              <Icon size={14} aria-hidden="true" />
+            </span>
+            {label}
+          </h3>
+          {action}
+        </div>
         {amount !== undefined ? (
           <p className={styles.amount}>
             <Mana size={32} className={styles.mana} data-accent={accent} aria-hidden="true" />
