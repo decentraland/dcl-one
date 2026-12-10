@@ -9212,10 +9212,6 @@
           "kind": "regular"
         },
         {
-          "name": "CatchTheVibe.test.ts",
-          "kind": "regular"
-        },
-        {
           "name": "CatchTheVibe.tsx",
           "kind": "regular"
         },
@@ -20510,7 +20506,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.module.css",
-      "sha256": "4b7f2c7381bca3b48fc26f81928302e7fdca1f7d6b40a69fe0f97d6b3a1fa274"
+      "sha256": "5fa747bb567c4a83b463da25dfdd00cc6a6271e0d5a0695ff35111e3763d8b08"
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.tsx",
