@@ -215,6 +215,13 @@ export function applyCapture(
 // other actions is intentional — e.g. the wheel defaults deliberately overlap camera zoom.
 const isScrollAction = (a: ActionWire): boolean => 'System' in a && a.System.startsWith('Scroll')
 
+// A quick emote is a context action too: it plays only while the emotes wheel is open, and the
+// open wheel mutes scene actions, so a quick emote and a scene action on one input never both
+// act (the defaults share the digits 1 to 4 with Action 3 to 6). Two system actions still do.
+const isQuickEmote = (a: ActionWire): boolean => 'System' in a && /^QuickEmote\d$/.test(a.System)
+const sharedOnPurpose = (a: ActionWire, b: ActionWire): boolean =>
+  (isQuickEmote(a) && 'Scene' in b) || (isQuickEmote(b) && 'Scene' in a)
+
 /** The wheel's scroll role is FIXED (engine-enforced): HUD and scene scrollables use native
  *  wheel scrolling, which can't follow rebinds, so MouseWheel entries on Scroll rows can be
  *  neither removed nor replaced. */
@@ -257,7 +264,7 @@ export function conflictsFor(table: BindingEntry[], action: ActionWire, input: I
   if (!entries) return []
   const result: string[] = []
   for (const entry of entries) {
-    if (!sameAction(entry.action, action)) result.push(entry.label)
+    if (!sameAction(entry.action, action) && !sharedOnPurpose(entry.action, action)) result.push(entry.label)
   }
   return result
 }

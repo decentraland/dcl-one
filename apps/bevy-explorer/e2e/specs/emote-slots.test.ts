@@ -9,12 +9,12 @@
 // | Wheel        | B opens the wheel; each of its ten slots names the emote the Backpack's slot holds   | Port    |
 // | Play         | B, then a slot's digit, plays that slot's emote and closes the wheel                 | Port    |
 //
-// Play: either digit key of the slot, each its own scenario. The top-row digit is the open wheel's
-// own key (EmotesWheel.tsx reads Digit0 to Digit9 while it shows). The numpad's is the engine's
-// quick emote (`QuickEmote0` to `QuickEmote9`, inputs.rs, bound to Numpad0 to Numpad9 only: the
-// top-row digits 1 to 4 are scene actions), which the HUD plays only while the wheel is open
-// (useEngineSession.ts). The emote closes the wheel: B, then `/press_key Digit<n>` or
-// `/press_key Numpad<n>` with the wheel still open.
+// Play: either digit key of the slot, each its own scenario. The explorer binds each quick emote
+// (`QuickEmote0` to `QuickEmote9`, inputs.rs) to its numpad key and its top-row digit (the digits
+// 1 to 4 are scene actions too, which the open wheel mutes), and the HUD plays QuickEmoteN only
+// while the wheel is open (useEngineSession.ts). The emote closes the wheel: B, then
+// `/press_key Digit<n>` or `/press_key Numpad<n>` with the wheel still open. Each scenario plays
+// a slot whose emote the avatar is not already playing, so only its own key can satisfy it.
 //
 // Animations (a slot's emote playing on the Backpack's preview avatar) are backpack-emotes.test.ts's;
 // the wheel's own click is emote-wheel.test.ts.
@@ -63,7 +63,7 @@ scenario(
   { timeoutMs: 180_000 }
 )
 
-// The slot's two digit keys: the wheel's own top-row key, and the engine's quick emote on the numpad.
+// The quick emote's two default keys: the slot's top-row digit and its numpad key.
 for (const { keys, code } of [
   { keys: 'top-row digit', code: 'Digit' },
   { keys: 'numpad key', code: 'Numpad' }
@@ -84,9 +84,17 @@ for (const { keys, code } of [
         const match = WHEEL_SLOT.exec(name)
         if (match?.[2]) occupied.push(Number(match[1]))
       }
-      const slot = occupied[0]
-      assert.ok(slot !== undefined, 'no emote wheel slot has an emote: nothing to play')
-      const expected = (await explorer.myAvatar()).selected.emotes[slot]
+      assert.ok(occupied.length > 0, 'no emote wheel slot has an emote: nothing to play')
+      // Not the emote the avatar is already playing (the scenario before this one's, still running
+      // or looping): the wait below would pass on it before the key did anything.
+      const avatar = await explorer.myAvatar()
+      const playing = avatar.emote !== null && !avatar.emote.finished ? avatar.emote.urn : undefined
+      const slot = occupied.find((candidate) => {
+        const urn = avatar.selected.emotes[candidate]
+        return urn !== undefined && urn !== '' && (playing === undefined || !sameEmote(playing, urn))
+      })
+      assert.ok(slot !== undefined, `every emote the wheel holds is the one the avatar is playing (${playing}): no slot can show its key played it`)
+      const expected = avatar.selected.emotes[slot]
       assert.ok(expected, `the player's emote ${slot} should name the emote the wheel shows`)
       t.diagnostic(`slot ${slot}: ${expected}`)
 

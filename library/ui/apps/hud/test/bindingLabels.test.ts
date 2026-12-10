@@ -92,6 +92,20 @@ describe('conflictsFor', () => {
     expect(conflictsFor(table, { System: 'Map' }, 'KeyU')).toEqual(['Camera Zoom In'])
   })
 
+  it('a quick emote and a scene action share an input without a warning, but not two system actions', () => {
+    const table: BindingEntry[] = [
+      [{ Scene: 'IaAction3' }, ['Digit1']],
+      [{ System: 'QuickEmote1' }, ['Numpad1', 'Digit1']],
+      [{ System: 'QuickEmote2' }, ['Numpad2', 'Digit2']],
+      [{ System: 'Map' }, ['Digit2']]
+    ]
+
+    expect(conflictsFor(table, { System: 'QuickEmote1' }, 'Digit1')).toEqual([])
+    expect(conflictsFor(table, { Scene: 'IaAction3' }, 'Digit1')).toEqual([])
+    expect(conflictsFor(table, { System: 'QuickEmote2' }, 'Digit2')).toEqual(['Map'])
+    expect(conflictsFor(table, { System: 'Map' }, 'Digit2')).toEqual(['Quick Emote 2'])
+  })
+
   it('ignores unlisted actions and deduplicates repeated inputs on the same action', () => {
     const table: BindingEntry[] = [
       [{ Scene: 'IaAny' }, ['KeyE']],

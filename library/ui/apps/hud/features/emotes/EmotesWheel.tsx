@@ -16,7 +16,6 @@ import { MaskIcon } from '@dcl/one-ui'
 const CENTER = 257 // wheel viewport is 514×514 (then HUD-scaled)
 const RADIUS = 182 // centre → slot centre
 const CARD_W = 134
-const DIGIT_KEY = /^Digit(\d)$/ // the physical top-row keys, whatever the layout prints on them
 
 export function EmotesWheel({
   emotes,
@@ -29,28 +28,18 @@ export function EmotesWheel({
   const [hover, setHover] = useState<number | null>(null)
   const hintId = useId()
 
-  // The wheel's own keys, live only while it is open. E (the on-screen "[E]" shortcut) opens the
-  // Backpack's Emotes tab. A top-row digit plays that slot's emote, which closes the wheel: the
-  // engine binds its quick emotes to the numpad alone (the top-row digits 1 to 4 are scene
-  // actions), and those still arrive as QuickEmoteN (useEngineSession), so only the top row is
-  // read here and no key plays twice.
+  // While the wheel is open, E (the on-screen "[E]" shortcut) opens the Backpack's Emotes tab. A
+  // slot's number is not read here: it is the engine's quick emote, which arrives as QuickEmoteN
+  // (useEngineSession) from the numpad or the top row, wherever the player bound it.
   useWindowKeyDown(
     (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return
       if (e.key === 'e' || e.key === 'E') {
-        if (onCustomise == null) return
         e.preventDefault()
-        onCustomise()
-        return
+        onCustomise?.()
       }
-      const digit = DIGIT_KEY.exec(e.code)
-      if (digit == null) return
-      e.preventDefault() // the wheel owns the digits while open, held or not, filled slot or not
-      if (e.repeat) return
-      const emote = emotes.list.find((em) => em.slot === Number(digit[1]))
-      if (emote) emotes.play(emote.urn)
     },
-    { capture: false, enabled: emotes.open }
+    { capture: false, enabled: emotes.open && onCustomise != null }
   )
 
   if (!emotes.open) return null
@@ -98,7 +87,8 @@ export function EmotesWheel({
           )
         })}
 
-        <button type="button" className={styles.center} aria-label="Customise [E]" aria-describedby={hintId} onClick={onCustomise}>
+        {/* the pointer crosses the centre on its way between slots: it presses, with no highlight sound */}
+        <button type="button" className={styles.center} aria-label="Customise [E]" aria-describedby={hintId} data-ui-sound="press" onClick={onCustomise}>
           <span className={styles.centerText}>
             <span className={styles.hoverName}>{hovered?.name ?? ' '}</span>
             <span className={styles.title}>EMOTES</span>

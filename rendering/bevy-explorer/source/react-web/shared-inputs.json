@@ -13761,7 +13761,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "2d43556a5a6aacfb9ffe8e49a85b40604dd551f558447ca1d44d931fdd554128"
+      "sha256": "37878ca6d6068ea8039fed8bc30719b0b5c0810789623a3fd98ff763d70ec128"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -16581,11 +16581,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmotesWheel.module.css",
-      "sha256": "4263086fcbed135c5c470050b8194de55adda1934d5bbdfdc47b2221e965c450"
+      "sha256": "5d248d58aa435bd0db46980b374cf0b4e3bc3b83a116d3e3b6304f97514b5cdc"
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
-      "sha256": "fd07870e31d0852cbff4b739d8d3804bcc8fa7558b84a9e76773d33bcf1ca715"
+      "sha256": "1a19c28a1731778eab6ed6f8231871f64c8f7c2e7a1a1fb82b51b0624b3878e2"
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.module.css",
@@ -17425,7 +17425,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
-      "sha256": "e22da9f8dcae24a55598b829df1de449ddd460d43cd2a2baabde7f065d875cb2"
+      "sha256": "379a08195e07aca38b784f3e50133b6491ad2f381b84e0fb0195a110cf00bbc6"
     },
     {
       "path": "library/ui/apps/hud/features/settings/LobbyStageTab.module.css",
@@ -17749,7 +17749,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/bindingLabels.test.ts",
-      "sha256": "4871b31beb7010063d19b6269c87d075dc7db0d985376b3e205473c2a647c859"
+      "sha256": "303e1a6e88dff755c7da37e33616f37584ebaa15e71f73f8f7c4aaa2041f92f6"
     },
     {
       "path": "library/ui/apps/hud/test/browser/event-actions.tsx",
@@ -18073,7 +18073,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.clicks.test.tsx",
-      "sha256": "149ec7fd2b60fd27e1407d9389e14933e6867e438944ecf6b731800258578b45"
+      "sha256": "f05e3048689c30e911aa81aa9b1dabb3e26f6910f3056d42615f558f8fb2eff7"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.test.tsx",

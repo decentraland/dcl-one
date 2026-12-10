@@ -39,70 +39,37 @@ describe('emotes wheel slot play', () => {
     const centre = screen.getByRole('button', { name: 'Customise [E]' })
     expect(centre).toContainElement(screen.getByText('EMOTES'))
     expect(centre).toHaveAccessibleDescription(/while the wheel is closed/)
+    expect(centre).toHaveAttribute('data-ui-sound', 'press') // the pointer crosses it between slots: no highlight
     fireEvent.click(screen.getByText('EMOTES')) // anywhere in the centre, not only its label
     expect(onCustomise).toHaveBeenCalledTimes(1)
   })
 })
 
-describe('emotes wheel number keys', () => {
-  const wheel = (open = true) => {
+describe('emotes wheel keys', () => {
+  const wheel = () => {
     const s = fakeSession()
-    s.emotes = {
-      ...s.emotes,
-      open,
-      list: [
-        { slot: 0, urn: 'urn:zero', name: 'Zero' },
-        { slot: 3, urn: 'urn:three', name: 'Three' }
-      ],
-      play: vi.fn()
-    }
-    render(<EmotesWheel emotes={s.emotes} />)
-    return vi.mocked(s.emotes.play)
+    s.emotes = { ...s.emotes, open: true, list: [{ slot: 3, urn: 'urn:three', name: 'Three' }], play: vi.fn() }
+    const onCustomise = vi.fn()
+    render(<EmotesWheel emotes={s.emotes} onCustomise={onCustomise} />)
+    return { play: vi.mocked(s.emotes.play), onCustomise }
   }
 
-  it('a top-row digit plays the emote in the slot of that number', () => {
-    const play = wheel()
-    fireEvent.keyDown(window, { code: 'Digit3', key: '3' })
-    expect(play).toHaveBeenLastCalledWith('urn:three')
-    fireEvent.keyDown(window, { code: 'Digit0', key: '0' })
-    expect(play).toHaveBeenLastCalledWith('urn:zero')
-    expect(play).toHaveBeenCalledTimes(2)
-  })
-
-  it('reads the physical key, whatever the layout types with it', () => {
-    const play = wheel()
-    fireEvent.keyDown(window, { code: 'Digit3', key: '"' }) // AZERTY's unshifted 3
-    expect(play).toHaveBeenCalledWith('urn:three')
-  })
-
-  it('an empty slot, a held key and a modifier chord play nothing', () => {
-    const play = wheel()
-    fireEvent.keyDown(window, { code: 'Digit7', key: '7' })
-    fireEvent.keyDown(window, { code: 'Digit3', key: '3', repeat: true })
-    fireEvent.keyDown(window, { code: 'Digit3', key: '3', ctrlKey: true })
-    fireEvent.keyDown(window, { code: 'Digit3', key: '3', metaKey: true })
-    fireEvent.keyDown(window, { code: 'Digit3', key: '3', altKey: true })
-    expect(play).not.toHaveBeenCalled()
-  })
-
-  it('leaves the numpad to the engine, whose QuickEmoteN plays it', () => {
-    const play = wheel()
-    fireEvent.keyDown(window, { code: 'Numpad3', key: '3' })
-    expect(play).not.toHaveBeenCalled()
-  })
-
-  it('a digit typed into a text field is the field\'s', () => {
-    const play = wheel()
+  it('E in a chord, or typed into a text field, does not open the backpack', () => {
+    const { onCustomise } = wheel()
+    fireEvent.keyDown(window, { key: 'e', ctrlKey: true })
+    fireEvent.keyDown(window, { key: 'e', metaKey: true })
+    fireEvent.keyDown(window, { key: 'e', altKey: true })
     const field = document.createElement('input')
     document.body.append(field)
-    fireEvent.keyDown(field, { code: 'Digit3', key: '3' })
+    fireEvent.keyDown(field, { key: 'e' })
     field.remove()
-    expect(play).not.toHaveBeenCalled()
+    expect(onCustomise).not.toHaveBeenCalled()
   })
 
-  it('does nothing while the wheel is closed', () => {
-    const play = wheel(false)
+  it('reads no digit itself: a slot\'s number is the engine\'s quick emote', () => {
+    const { play } = wheel()
     fireEvent.keyDown(window, { code: 'Digit3', key: '3' })
+    fireEvent.keyDown(window, { code: 'Numpad3', key: '3' })
     expect(play).not.toHaveBeenCalled()
   })
 })
