@@ -629,12 +629,14 @@ impl SubjectState {
 }
 
 /// Two animation updates as one rider: the later clip, with both updates' sounds and the later
-/// seek, or the earlier one when the later has none.
+/// seek, or the earlier one when the later has none and plays the same clip.
 fn merge_riders(
     held: rfc4::SceneDrivenAnimation,
     mut news: rfc4::SceneDrivenAnimation,
 ) -> rfc4::SceneDrivenAnimation {
-    news.playback_time = news.playback_time.or(held.playback_time);
+    if held.scene_hash == news.scene_hash && held.content_hash == news.content_hash {
+        news.playback_time = news.playback_time.or(held.playback_time);
+    }
     let mut sounds = held.sound_content_hashes;
     sounds.append(&mut news.sound_content_hashes);
     news.sound_content_hashes = sounds;

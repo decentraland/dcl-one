@@ -151,11 +151,11 @@ async fn world_avatar_admission_excludes_guest_and_removes_expired_views() {
     server.request_avatar_placement(
         0,
         now,
-        Placement::Initial(PlayerInitialState {
+        Placement::Initial(Box::new(PlayerInitialState {
             state: Some(valid_state(0)),
             realm: "invitation-only".into(),
             ..Default::default()
-        }),
+        })),
     );
     assert!(server.board.try_read(0).is_none());
     for (peer, wallet) in [(1, "invited-a"), (2, "invited-b")] {

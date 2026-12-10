@@ -497,7 +497,9 @@ impl PlayerTargetPosition {
         if is_valid {
             self.received_at = ev.time;
             self.teleport = ev.teleport;
-            if is_restart {
+            // A teleport that does not move the server's time on comes from a server that
+            // counts from elsewhere: its stamps mean nothing against the clock held.
+            if is_restart || (ev.teleport && forward <= 0.0) {
                 self.clock = PlayoutClock::new(ev.time, ev.timestamp);
             } else if forward > 0.0 {
                 self.clock.observe(ev.time, ev.timestamp);
@@ -1454,6 +1456,47 @@ mod tests {
             .insert(PendingSceneAnim::default());
         receive_update(&mut app, avatar, Some(clip("walk", None, &[])), true);
         assert_eq!(playing(&app, avatar).as_deref(), Some("walk"));
+    }
+
+    /// a new connection can reach a server whose clock is behind the last one's: the teleport that
+    /// re-announces the player starts its playout clock anew, so a clip after it still plays a
+    /// delay behind its server time
+    #[test]
+    fn a_teleport_stamped_earlier_restarts_the_playout_clock() {
+        use dcl_component::transform_and_parent::{DclQuat, DclTranslation};
+
+        let (mut app, avatar) = playout_app();
+        for _ in 0..5 {
+            let stamp = now(&app) + FRAME.as_secs_f64();
+            receive_stamped(&mut app, avatar, stamp, 0.0, 0.0, None);
+        }
+        // this server's clock reads 30 s less
+        let behind = 30.0;
+        let time = now(&app) + FRAME.as_secs_f64();
+        app.world_mut().send_event(PlayerPositionEvent {
+            player: avatar,
+            time,
+            timestamp: time - behind,
+            translation: DclTranslation([0.0, 0.0, 0.0]),
+            rotation: DclQuat::default(),
+            velocity: Vec3::ZERO,
+            grounded: Some(true),
+            remote_move_kind: None,
+            teleport: true,
+            precision: Vec3::ZERO,
+            scene_anim: None,
+        });
+        app.update();
+
+        let made = now(&app) + FRAME.as_secs_f64();
+        let walk = Some(clip("walk", None, &[]));
+        receive_stamped(&mut app, avatar, made - behind, 0.0, 0.0, walk);
+        assert_eq!(playing(&app, avatar), None, "not on arrival");
+        let delay = started(&mut app, avatar, "walk") - made;
+        assert!(
+            (INITIAL_DELAY_SECS - 0.03..INITIAL_DELAY_SECS + 0.03).contains(&delay),
+            "played {delay} s after its server time"
+        );
     }
 
     /// a newly seen player's clip lands with its first placement, which snaps

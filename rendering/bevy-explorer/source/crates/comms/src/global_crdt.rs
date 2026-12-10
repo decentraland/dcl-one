@@ -551,6 +551,8 @@ pub struct ForeignPlayer {
     pub transports: HashSet<Entity>,
     pub scene_id: SceneEntityId,
     pub profile_version: u32,
+    /// Stamp of the newest movement applied: an older one leaves the transform alone.
+    newest_movement: f64,
     audio_sender: mpsc::Sender<ForeignAudioData>,
 }
 
@@ -785,8 +787,6 @@ pub struct RemoteAnimState {
     cache: HashMap<Entity, CachedRemoteAnim>,
     /// Highest SDA sequence seen per player, to drop reordered/duplicate datagrams (unreliable).
     last_sequence: HashMap<Entity, u32>,
-    /// Stamp of the newest movement applied per player: an older one leaves the transform alone.
-    last_movement: HashMap<Entity, f64>,
 }
 
 impl RemoteAnimState {
@@ -796,7 +796,6 @@ impl RemoteAnimState {
     fn prune_players(&mut self, live_players: usize, is_live: impl Fn(Entity) -> bool) {
         prune_player_map(&mut self.cache, live_players, &is_live);
         prune_player_map(&mut self.last_sequence, live_players, &is_live);
-        prune_player_map(&mut self.last_movement, live_players, &is_live);
     }
 }
 
@@ -1044,6 +1043,7 @@ pub fn process_transport_updates(
                                         transports: HashSet::from_iter([update.transport_id]),
                                         scene_id: next_free,
                                         profile_version: 0,
+                                        newest_movement: f64::NEG_INFINITY,
                                         audio_sender: audio_sender.clone(),
                                     },
                                     ForeignAudioSource {
@@ -1157,14 +1157,17 @@ pub fn process_transport_updates(
                         } => {
                             // A teleport starts the player's stamps anew: a join, or a new
                             // connection whose server counts from elsewhere.
-                            let newest = remote_anim
-                                .last_movement
-                                .entry(entity)
-                                .or_insert(f64::NEG_INFINITY);
-                            let stale = !teleport && timestamp < *newest;
-                            if !stale {
-                                *newest = timestamp;
-                            }
+                            // A player spawned in this batch is not readable yet, and has
+                            // no earlier movement to be older than.
+                            let stale = players.get_mut(entity).is_ok_and(|mut player| {
+                                // Not a change of the player its watchers act on.
+                                let player = player.bypass_change_detection();
+                                let stale = !teleport && timestamp < player.newest_movement;
+                                if !stale {
+                                    player.newest_movement = timestamp;
+                                }
+                                stale
+                            });
                             apply_foreign_movement(
                                 &movement,
                                 entity,
@@ -2750,6 +2753,7 @@ mod tests {
                 .unwrap();
         };
         queue_joined(&mut app, context, transport, peer);
+        app.update();
         queue(&mut app, 2.0, 20.0);
         queue(&mut app, 1.0, 10.0);
         app.update();
@@ -2933,6 +2937,7 @@ mod tests {
                     transports: HashSet::from_iter([transport]),
                     scene_id: SceneEntityId::new(*SceneEntityId::FOREIGN_PLAYER_RANGE.start(), 0),
                     profile_version: 0,
+                    newest_movement: f64::NEG_INFINITY,
                     audio_sender,
                 },
                 ForeignAudioSource {

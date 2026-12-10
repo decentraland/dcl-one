@@ -2617,3 +2617,19 @@ fn an_impossible_change_age_leaves_the_clock_alone() {
     };
     approx((*at) as f32, 1.75);
 }
+
+/// updates merged into one rider keep an earlier seek only for the clip it was made on
+#[test]
+fn a_merged_rider_keeps_a_seek_only_for_the_same_clip() {
+    let seeked = rfc4::SceneDrivenAnimation {
+        playback_time: Some(0.5),
+        sound_content_hashes: vec!["a".into()],
+        ..walk_rider()
+    };
+    let same = merge_riders(seeked.clone(), walk_rider());
+    assert_eq!(same.playback_time, Some(0.5));
+
+    let other = merge_riders(seeked, walk_clip_rider("run"));
+    assert_eq!(other.playback_time, None);
+    assert_eq!(other.sound_content_hashes, ["a"]);
+}

@@ -1289,7 +1289,7 @@ impl PulseServer {
                 self.board.set_active(peer);
 
                 if let Some(init) = initial_state {
-                    self.request_avatar_placement(peer, now, Placement::Initial(*init));
+                    self.request_avatar_placement(peer, now, Placement::Initial(init));
                 }
                 let ok = handshake_response(true, None);
                 self.send(transports, peer, channel::RELIABLE, &ok).await?;
