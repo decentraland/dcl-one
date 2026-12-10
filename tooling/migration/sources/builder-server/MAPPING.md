@@ -347,7 +347,7 @@ tree; after a GC in that gap, delete the `builder-server` rows of
 `dcl_migration.blob_inventory` and copy the blobs again. A rerun of `blobs
 builder-server` restarts the age of the files it already holds, so the GC's
 one-hour grace counts from the last copy; it must run as the uid that owns the
-tree (on an S3 Files access point, any uid: the access point sets the owner).
+tree, as the node must (`services/catalyst/docs/storage.md`).
 
 ```sh
 psql "$TARGET_DATABASE_URL" -X -f tooling/migration/sources/builder-server/start_over.sql

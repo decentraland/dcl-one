@@ -741,7 +741,6 @@ class BlobCopy(unittest.TestCase):
             (directory / f'{cid}.{os.getpid()}.{seq}.tmp').write_bytes(b'left by a killed run')
         path, out = self.store.staging(cid)
         out.close()
-        self.assertNotIn(str(os.getpid()), path.name.split('.')[1])
         self.assertRegex(path.name, rf'^{cid}\.import-[0-9a-f]{{16}}\.[0-9]+\.tmp$')
 
     def test_when_copying_many_keys_it_should_submit_a_bounded_window_in_order(self):

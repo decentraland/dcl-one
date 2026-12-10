@@ -2485,7 +2485,7 @@ def verify_blobs(source, store, target_url, log, skip=frozenset(), rehash=False)
         if key in skip:
             continue
         if key not in checked:
-            checked[key] = store.intact(key) is not None if rehash else store.has(key)
+            checked[key] = store.has(key) and (not rehash or store.intact(key) is not None)
         if not checked[key]:
             lacking.setdefault(owner, []).append(key)
     problem = "missing or corrupt" if rehash else "missing"
