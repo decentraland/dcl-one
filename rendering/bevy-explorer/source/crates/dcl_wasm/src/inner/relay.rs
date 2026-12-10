@@ -50,6 +50,7 @@ extern "C" {
     fn relay_b_next_len() -> u32;
     fn relay_b_next_ptr() -> u32;
     fn relay_b_pop();
+    fn relay_probe_time_ms() -> f64;
 }
 
 // Everything from the scene runtime is untrusted: scene code can reach its memory. These bound
@@ -167,7 +168,7 @@ impl Relay {
                     runtime.0,
                     entry.timestamp.0,
                     [velocity.x, velocity.y, velocity.z],
-                    common::latency_probe::stamp(),
+                    relay_probe_time_ms(),
                 ))
             })()
         } else {
@@ -175,16 +176,14 @@ impl Relay {
         };
         let sent = self.forward(response);
         if let Some((runtime, timestamp, velocity, started)) = observed.filter(|_| sent) {
-            let ended = common::latency_probe::stamp();
-            common::latency_probe::mark_detail(
-                "ReadyStopPublish",
-                0,
-                0,
+            common::latency_probe::mark_relay_publish(
+                started,
+                relay_probe_time_ms(),
+                self.scene_id.0.to_bits(),
+                runtime,
+                timestamp,
                 velocity,
-                serde_json::json!({
-                    "root": self.scene_id.0.to_bits().to_string(), "runtime": runtime, "timestamp": timestamp,
-                    "lower_ms": started, "upper_ms": ended, "credits_after": self.tick_credits,
-                }),
+                self.tick_credits,
             );
         }
         true

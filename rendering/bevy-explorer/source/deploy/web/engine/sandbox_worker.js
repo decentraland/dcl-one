@@ -303,6 +303,8 @@ function tearDown() {
 // they live in this closure only.
 //
 // Captured before scene code runs, so scene code can't swap what the relay loop calls.
+const relayPerformanceNow = performance.now.bind(performance);
+const relayTimeOrigin = performance.timeOrigin;
 const relayAtomicsStore = Atomics.store;
 const relayAtomicsLoad = Atomics.load;
 const relayAtomicsWait = Atomics.wait;
@@ -387,6 +389,7 @@ async function relayStart(compiledModule, sharedMemory, sceneModule) {
     relay_b_next_len: callB(scene.relay_b_next_len),
     relay_b_next_ptr: callB(scene.relay_b_next_ptr),
     relay_b_pop: callB(scene.relay_b_pop),
+    relay_probe_time_ms: () => relayTimeOrigin + relayPerformanceNow(),
   };
 
   let relay;
