@@ -961,6 +961,27 @@ export const formEntries: GalleryEntry[] = [
             />
           </div>
         )
+      },
+      {
+        id: 'filled',
+        title: 'Filled, and filled with an error',
+        render: () => (
+          <div className={layout.row}>
+            <CoverUploader
+              label="Choose a cover"
+              editLabel="Edit cover"
+              image={covers.plaza}
+              onSelect={() => {}}
+            />
+            <CoverUploader
+              label="Choose a cover"
+              editLabel="Edit cover"
+              image={covers.plaza}
+              error="The file is too large. Max 500kb."
+              onSelect={() => {}}
+            />
+          </div>
+        )
       }
     ]
   },

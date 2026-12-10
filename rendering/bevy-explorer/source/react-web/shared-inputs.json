@@ -9765,10 +9765,6 @@
           "kind": "directory"
         },
         {
-          "name": "ButtonIcon",
-          "kind": "directory"
-        },
-        {
           "name": "ButtonSplit",
           "kind": "directory"
         },
@@ -10412,23 +10408,6 @@
       "entries": [
         {
           "name": "ButtonFrame.module.css",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/components/ButtonIcon",
-      "entries": [
-        {
-          "name": "ButtonIcon.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ButtonIcon.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "ButtonIcon.tsx",
           "kind": "regular"
         }
       ]
@@ -21056,7 +21035,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "141d44cd3b1dcc488da953bca9d221c34cb07f426c032ced9eb1550bcff9b357"
+      "sha256": "c6cc2e435ed23be16d455c53ddf1b8d3e1fc67caac7dc1a2fb62b6654560dd50"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -21064,7 +21043,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.tsx",
-      "sha256": "088710b6e835b7c20ceb665b54757c21389d3d4e28912d62d9b9654ff2dd6d05"
+      "sha256": "4d31bd7c0c31255ac99b7b3c1de43555f1867714a86502d05aae49835abc747a"
     },
     {
       "path": "library/ui/components/Button/buttonSize.module.css",
@@ -21081,14 +21060,6 @@
     {
       "path": "library/ui/components/ButtonFrame/ButtonFrame.module.css",
       "sha256": "7ce53b9ea5181158e77cced021b7a24f76985b42b00b18264ff4dae037dc9021"
-    },
-    {
-      "path": "library/ui/components/ButtonIcon/ButtonIcon.module.css",
-      "sha256": "f9cda1c67b4912c8e552387fb23f7f90da674a548d513c155e7848bf80ac5b48"
-    },
-    {
-      "path": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
-      "sha256": "3412b550931d18e31d1b7469450f929b8639031d878fb8bf2b97d777e81b2b6d"
     },
     {
       "path": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
@@ -21248,11 +21219,11 @@
     },
     {
       "path": "library/ui/components/CoverUploader/CoverUploader.module.css",
-      "sha256": "88ba183095c2553c5e1e26fe76f784697c2187650360ed24406953af7f4d84f9"
+      "sha256": "4e52f6b11a47b016346e0b2da208fca1274b73ee9f91796fd720684c74ff4d90"
     },
     {
       "path": "library/ui/components/CoverUploader/CoverUploader.tsx",
-      "sha256": "fd9464a9ee965cbe8dab021d6126a2930f747ca6ecb8e52ceaa1909defbd5ace"
+      "sha256": "e1fc873b12482c9388d03cdfaa8c9f6d914f14c076fdeaf2f2588c95ed8cb7d7"
     },
     {
       "path": "library/ui/components/CreditsButton/CreditsButton.module.css",
@@ -22096,7 +22067,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "663a2118cd55e7c2052c800f04e7d0299e59f985b48efac437f4fceb84560fdc"
+      "sha256": "d8782c5ec0b7ecf1beb2a22cf768d8a59d67745b9e125bb3b15a5549d9c40750"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -78737,6 +78708,21 @@
     },
     {
       "from": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Button/Button.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Button/Button.tsx",
       "to": "library/ui/link.helpers.ts",
       "kind": "native:runtime"
     },
@@ -78841,36 +78827,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
-      "to": "library/ui/components/ButtonIcon/ButtonIcon.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
-      "to": "library/ui/components/ButtonIcon/ButtonIcon.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
-      "to": "library/ui/components/ButtonIcon/ButtonIcon.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
-      "to": "library/ui/components/Tooltip/Tooltip.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
-      "to": "library/ui/components/Tooltip/Tooltip.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
-      "to": "library/ui/components/Tooltip/Tooltip.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
@@ -79727,17 +79683,17 @@
     },
     {
       "from": "library/ui/components/CoverUploader/CoverUploader.tsx",
-      "to": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/components/CoverUploader/CoverUploader.tsx",
-      "to": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/components/CoverUploader/CoverUploader.tsx",
-      "to": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
       "kind": "test:runtime"
     },
     {
@@ -83818,21 +83774,6 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
       "kind": "test:runtime"
     },
     {
@@ -91068,11 +91009,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/ButtonIcon/ButtonIcon.tsx",
       "kind": "type"
     },
     {

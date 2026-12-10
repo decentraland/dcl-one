@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import {
   Button,
-  ButtonIcon,
   ButtonSplit,
   BarButton,
   CardActionButton,
@@ -152,30 +151,6 @@ const friendStatuses: FriendCTAStatus[] = ['add', 'sent', 'friend', 'reject', 'b
 
 export const actionEntries: GalleryEntry[] = [
   {
-    name: 'ButtonIcon',
-    group: 'Actions',
-    summary: "Figma's button-icon: a square icon-only button with its label as a tooltip.",
-    components: ['ButtonIcon'],
-    examples: [
-      {
-        id: 'sizes',
-        title: 'Squared Dark, every size',
-        render: () => (
-          <div className={layout.row}>
-            {(['xl', 'lg', 'md', 'sm', 'xs', 'xxs'] as const).map((size) => (
-              <ButtonIcon key={size} icon={<GeneralEdit />} label={`Edit (${size})`} size={size} />
-            ))}
-          </div>
-        )
-      },
-      {
-        id: 'disabled',
-        title: 'Disabled',
-        render: () => <ButtonIcon icon={<GeneralEdit />} label="Edit" size="sm" disabled />
-      }
-    ]
-  },
-  {
     name: 'Button',
     group: 'Actions',
     summary: 'Native button, or an anchor with href.',
@@ -285,6 +260,43 @@ export const actionEntries: GalleryEntry[] = [
               <GeneralCopy />
             </Button>
           </div>
+        )
+      },
+      {
+        id: 'square',
+        title: "Square icon-only (Figma's button-icon), every size",
+        note: 'square is xl 56, lg 48, md 40, sm 32, xs 22 or xxs 16px, in the translucent look; tooltip shows the aria-label on hover and focus.',
+        render: () => (
+          <div className={layout.row}>
+            {(['xl', 'lg', 'md', 'sm', 'xs', 'xxs'] as const).map((square) => (
+              <Button
+                key={square}
+                variant="translucent"
+                iconOnly
+                square={square}
+                aria-label={`Edit (${square})`}
+                tooltip="top"
+              >
+                <GeneralEdit />
+              </Button>
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'square-disabled',
+        title: 'Square icon-only, disabled',
+        render: () => (
+          <Button
+            variant="translucent"
+            iconOnly
+            square="sm"
+            aria-label="Edit"
+            tooltip="top"
+            disabled
+          >
+            <GeneralEdit />
+          </Button>
         )
       },
       {

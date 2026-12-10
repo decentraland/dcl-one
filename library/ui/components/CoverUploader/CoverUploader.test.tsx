@@ -50,6 +50,19 @@ describe('when CoverUploader is empty', () => {
     expect(root).not.toHaveAttribute('data-dragging')
     expect(onSelect).toHaveBeenCalledWith(file)
   })
+
+  it('should keep the drag over the box children and end it outside the box', () => {
+    const { container } = render(<CoverUploader label="Choose a picture" title="Select" editLabel="Edit" onSelect={() => {}} />)
+    const root = container.firstElementChild as HTMLElement
+    fireEvent.dragOver(root, { dataTransfer: { files: [] } })
+    // jsdom has no DragEvent to carry `relatedTarget`; a mouse event of the same type does.
+    const leave = (from: Element, to: Element) =>
+      fireEvent(from, new MouseEvent('dragleave', { bubbles: true, relatedTarget: to }))
+    leave(screen.getByText('Select'), screen.getByRole('button', { name: 'Edit' }))
+    expect(root).toHaveAttribute('data-dragging', 'true')
+    leave(root, document.body)
+    expect(root).not.toHaveAttribute('data-dragging')
+  })
 })
 
 describe('when CoverUploader has a picture or an error', () => {
@@ -66,6 +79,25 @@ describe('when CoverUploader has a picture or an error', () => {
   it('should describe the box with the error message', () => {
     const { container } = render(<CoverUploader label="Choose a picture" error="The file is too large." onSelect={() => {}} />)
     expect(container.firstElementChild).toHaveAttribute('data-state', 'error')
+    expect(screen.getByRole('button', { name: 'Choose a picture' })).toHaveAccessibleDescription('The file is too large.')
+  })
+
+  it('should keep the picture and describe the box with the error when both are set', () => {
+    const { container } = render(
+      <CoverUploader
+        label="Choose a picture"
+        title="Select"
+        image="data:image/png;base64,AA=="
+        error="The file is too large."
+        onSelect={() => {}}
+      />
+    )
+    const root = container.firstElementChild as HTMLElement
+    expect(root).toHaveAttribute('data-state', 'error')
+    expect(root).toHaveAttribute('data-filled', 'true')
+    expect(root.style.getPropertyValue('--cover-image')).toContain('data:image/png;base64,AA==')
+    expect(container.querySelector('svg rect')).toBeInTheDocument()
+    expect(screen.queryByText('Select')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Choose a picture' })).toHaveAccessibleDescription('The file is too large.')
   })
 
