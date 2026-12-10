@@ -286,6 +286,20 @@ mod tests {
     }
 
     #[test]
+    fn a_shallow_path_along_a_row_crossing_a_parcel_off_the_set_is_refused_both_ways() {
+        // (0,0)-(4,1) less (2,0): both ends in row 0, just under its north edge; the path stays in
+        // row 0 and crosses (2,0)
+        let bounds = rect_less(IVec2::new(4, 1), &[IVec2::new(2, 0)]);
+        let (a, b) = (
+            Vec3::new(8.0, 0.0, -15.99999),
+            Vec3::new(72.0, 0.0, -15.999998),
+        );
+        assert!(!bounds.holds_point(a.lerp(b, 0.5)));
+        assert!(!bounds.holds_line(a, b));
+        assert!(!bounds.holds_line(b, a));
+    }
+
+    #[test]
     fn a_path_ending_on_a_corner_of_held_parcels_is_held_both_ways() {
         let square = rect_less(IVec2::ONE, &[]);
         let (a, b) = (Vec3::new(8.0, 0.0, -24.0), Vec3::new(16.0, 0.0, -16.0));
@@ -349,12 +363,18 @@ mod tests {
                             continue;
                         }
                         held += 1;
-                        for k in 0..=256 {
-                            let at = a.lerp(b, k as f32 / 256.0);
-                            assert!(
-                                bounds.holds_point(at),
-                                "{offset} {missing:?}: {a} -> {b} at {k}/256: {at}"
-                            );
+                        // the engine's weighted lerp, and the bounded run's own step, at sampled
+                        // fractions and at frame fractions
+                        for t in (0..=256)
+                            .map(|k| k as f32 / 256.0)
+                            .chain((0..=60).map(|k| k as f32 / 60.0))
+                        {
+                            for at in [a.lerp(b, t), a + (b - a) * t] {
+                                assert!(
+                                    bounds.holds_point(at),
+                                    "{offset} {missing:?}: {a} -> {b} at {t}: {at}"
+                                );
+                            }
                         }
                     }
                 }

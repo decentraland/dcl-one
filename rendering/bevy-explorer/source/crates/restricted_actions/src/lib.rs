@@ -615,6 +615,21 @@ fn announce_returned_to_world(
     }
 }
 
+/// Where a timed move from `from` to `target` puts the player at `t` in a run held to its parcels
+/// (`--bounds`), or None to leave the player where it is. The move was checked along its path
+/// (`bounds_allow`); each position it writes is held too, whatever the f32 rounding: interpolated so
+/// an axis that doesn't change stays exact, ending on the target itself, and a position off the set
+/// is not written (the player waits on the last held one), so a move cut short at any tick leaves
+/// the player on the set.
+fn bounded_step(bounds: &PlayerBounds, from: Vec3, target: Vec3, t: f32) -> Option<Vec3> {
+    let at = if t >= 1.0 {
+        target
+    } else {
+        from + (target - from) * t
+    };
+    bounds.holds_point(at).then_some(at)
+}
+
 pub fn update_player_move(
     mut commands: Commands,
     mut player: Query<
@@ -630,6 +645,7 @@ pub fn update_player_move(
     time: Res<Time>,
     mut movement_control: ResMut<EngineMovementControl>,
     mut movement_info: ResMut<AvatarMovementInfo>,
+    bounds: Option<Res<PlayerBounds>>,
 ) {
     let Ok((entity, mut transform, mut dynamics, mut active, movement)) = player.single_mut()
     else {
@@ -665,7 +681,14 @@ pub fn update_player_move(
             }
 
             let t = (active.elapsed / duration).min(1.0);
-            transform.translation = from.lerp(active.target, t);
+            match bounds.as_deref() {
+                None => transform.translation = from.lerp(active.target, t),
+                Some(bounds) => {
+                    if let Some(at) = bounded_step(bounds, *from, active.target, t) {
+                        transform.translation = at;
+                    }
+                }
+            }
 
             if t >= 1.0 {
                 debug!("player interpolation complete");
@@ -4051,6 +4074,24 @@ mod player_move_tests {
             Some(true)
         );
         assert_eq!(position(&app), Vec3::new(40.0, 0.0, -8.0));
+    }
+
+    #[test]
+    fn a_bounded_timed_move_writes_only_held_positions_at_every_tick() {
+        // only parcel 3,0 held, a move along its west edge: the weighted f32 lerp puts x at 47.999996
+        // at 2/60, on 2,0; the bounded step keeps the unchanged x exact, and holds every tick
+        let bounds = PlayerBounds::new(vec![IVec2::new(3, 0)]);
+        let (from, target) = (Vec3::new(48.0, 0.0, -4.0), Vec3::new(48.0, 0.0, -12.0));
+        assert!(!bounds.holds_point(from.lerp(target, 2.0 / 60.0)));
+        for k in 0..=60 {
+            let at = bounded_step(&bounds, from, target, k as f32 / 60.0).expect("held");
+            assert_eq!(at.x, 48.0, "{k}/60");
+            assert!(bounds.holds_point(at), "{k}/60: {at}");
+        }
+        assert_eq!(bounded_step(&bounds, from, target, 1.0), Some(target));
+        // a position off the set is not written: the player waits on the last held one
+        let off = Vec3::new(40.0, 0.0, -8.0);
+        assert_eq!(bounded_step(&bounds, from, off, 1.0), None);
     }
 
     #[test]

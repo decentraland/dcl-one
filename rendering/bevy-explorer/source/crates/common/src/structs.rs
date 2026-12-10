@@ -2937,17 +2937,20 @@ impl PlayerBounds {
                     && (at.x - (if step.x > 0 { cell.x + 1 } else { cell.x }) as f64).abs()
                         <= slack(at)
             };
-            if near_corner {
-                if !self.holds(cell + IVec2::new(step.x, 0))
-                    || !self.holds(cell + IVec2::new(0, step.y))
-                {
-                    return false;
-                }
-                cell += step;
-            } else if tx < ty {
+            // close to a corner, the interpolation may take the parcel on either side of it: both
+            // must be held; the walk itself still goes in the order the path crosses
+            if near_corner
+                && (!self.holds(cell + IVec2::new(step.x, 0))
+                    || !self.holds(cell + IVec2::new(0, step.y)))
+            {
+                return false;
+            }
+            if tx < ty {
                 cell.x += step.x;
-            } else {
+            } else if ty < tx {
                 cell.y += step.y;
+            } else {
+                cell += step;
             }
             if !self.holds(cell) {
                 return false;
