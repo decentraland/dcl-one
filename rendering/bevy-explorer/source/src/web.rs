@@ -1,3 +1,5 @@
+#[path = "web/early_worker_key.rs"]
+mod early_worker_key;
 #[path = "web/same_frame_keyboard.rs"]
 mod same_frame_keyboard;
 #[path = "web/same_frame_mode.rs"]
@@ -674,6 +676,7 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
     // The systems that call the page hooks take `JsThread` so the multi-threaded
     // executor keeps them on this thread, off the compute workers (see `JsThread`).
     app.insert_non_send_resource(());
+    early_worker_key::install(&mut app);
     same_frame_keyboard::install(&mut app);
     same_frame_mode::install(&mut app);
     app.add_systems(Update, update_winit_fps)

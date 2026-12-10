@@ -4,7 +4,8 @@ set -euo pipefail
 repo=${GITHUB_WORKSPACE:?}
 scene="$repo/rendering/bevy-explorer/source/movement-scene"
 winit='rendering/bevy-explorer/forks/winit'
-patch="$repo/rendering/bevy-explorer/patches/winit/same-frame-input.patch"
+bevy='rendering/bevy-explorer/forks/bevy'
+patches="$repo/rendering/bevy-explorer/patches"
 
 [[ ${CONTROLLER_TIMESTAMP:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]]
 [[ ${CONTROLLER_CID:-} =~ ^baf[a-z2-7]{56}$ ]]
@@ -12,8 +13,18 @@ patch="$repo/rendering/bevy-explorer/patches/winit/same-frame-input.patch"
 
 # The tracked pins name the normal source. Only this build redirects Cargo to the patched files.
 python3 "$repo/tooling/patched-sources.py" --root "$repo" edit winit
-git -C "$repo" apply --check --directory="$winit" "$patch"
-git -C "$repo" apply --directory="$winit" "$patch"
+git -C "$repo" apply --directory="$winit" "$patches/winit/same-frame-input.patch"
+git -C "$repo" apply --directory="$winit" "$patches/winit/early-worker-w.patch"
+python3 "$repo/tooling/patched-sources.py" --root "$repo" edit bevy
+git -C "$repo" apply --directory="$bevy" "$patches/bevy/early-worker-w.patch"
+
+# Compile the exact scheduling predicate used by the patched runner before the optimized build.
+slot_test_dir=$(mktemp -d)
+trap 'rm -rf -- "$slot_test_dir"' EXIT
+slot_test_source="$repo/$bevy/crates/bevy_winit/src/early_key_slot.rs"
+printf '#[path = "%s"] mod early_key_slot;\n' "$slot_test_source" > "$slot_test_dir/lib.rs"
+rustc --edition 2021 --test "$slot_test_dir/lib.rs" -o "$slot_test_dir/test"
+"$slot_test_dir/test"
 
 corepack pnpm@12.21.0 --dir "$scene" install --frozen-lockfile --ignore-scripts
 SCENE_EXPORT_TIMESTAMP="$CONTROLLER_TIMESTAMP" SCENE_EXPORT_EXACT_CONTROLLER="$CONTROLLER_CID" \

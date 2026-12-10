@@ -4,7 +4,7 @@ use bevy::{
     prelude::*,
     time::{Real, TimeUpdateStrategy, Virtual},
     window::PrimaryWindow,
-    winit::{RawWinitWindowEvent, WinitWindows},
+    winit::{RawWinitWindowEvent, WebEarlyKeyExperiment, WinitWindows},
 };
 use common::{
     inputs::{Action, AxisIdentifier, CommonInputAction, InputDirection, InputIdentifier, InputMap},
@@ -43,6 +43,7 @@ fn sample_keyboard(
     input_map: Res<InputMap>,
     axes: Res<CumulativeAxisData>,
     gamepads: Query<(), With<Gamepad>>,
+    experiment: Option<Res<WebEarlyKeyExperiment>>,
 ) {
     let held = keys.pressed(KeyCode::KeyW);
     let prior = std::mem::replace(&mut *last_held, held);
@@ -51,6 +52,7 @@ fn sample_keyboard(
         frame: frame.0,
         step_secs: step,
         edge: None,
+        logical_source: None,
         reason: "no-edge",
     };
 
@@ -63,6 +65,19 @@ fn sample_keyboard(
         WindowEvent::KeyboardInput { event, is_synthetic, .. }
             if Some(row.window_id) == raw_id && event.physical_key == PhysicalKey::Code(NativeKey::KeyW) =>
         {
+            if !is_synthetic && experiment.is_some() && latency_probe::is_enabled() {
+                if let (Some((id, event_lo, event_hi)), Some((enqueue, dequeue))) =
+                    (event.diagnostic_web_key_timing(), event.diagnostic_web_worker_timing())
+                {
+                    latency_probe::mark_detail("WebWorkerW", frame.0, id, [0.0; 3], serde_json::json!({
+                        "down": event.state.is_pressed(),
+                        "eventLoMs": latency_probe::stamp_at(event_lo),
+                        "eventHiMs": latency_probe::stamp_at(event_hi),
+                        "enqueueMs": latency_probe::stamp_at(enqueue),
+                        "dequeueMs": latency_probe::stamp_at(dequeue),
+                    }));
+                }
+            }
             Some((event, *is_synthetic))
         }
         _ => None,
@@ -123,6 +138,9 @@ fn sample_keyboard(
     {
         reject(&mut witness, "WebWNotConsumed", source_seq);
         return;
+    }
+    if experiment.is_some() && raw.diagnostic_web_worker_timing().is_some() {
+        witness.logical_source = Some((source_seq, down));
     }
     if !matches!(*strategy, TimeUpdateStrategy::Automatic)
         || virtual_time.effective_speed_f64() != 1.0

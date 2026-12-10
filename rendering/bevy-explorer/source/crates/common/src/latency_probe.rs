@@ -39,8 +39,21 @@ pub fn start() {
     ENABLED.store(true, Ordering::Release);
 }
 
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
+
 pub fn stamp() -> f64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// Express an already captured instant on the same axis as subsequent markers.
+pub fn stamp_at(instant: Instant) -> f64 {
+    let epoch = *EPOCH.get_or_init(Instant::now);
+    match instant.checked_duration_since(epoch) {
+        Some(elapsed) => elapsed.as_secs_f64() * 1000.0,
+        None => -epoch.duration_since(instant).as_secs_f64() * 1000.0,
+    }
 }
 
 pub fn mark(stage: &'static str, frame: u32, tick: u32, point: [f32; 3]) {

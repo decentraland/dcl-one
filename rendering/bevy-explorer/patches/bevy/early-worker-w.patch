@@ -1,0 +1,174 @@
+diff --git a/crates/bevy_winit/src/state.rs b/crates/bevy_winit/src/state.rs
+--- a/crates/bevy_winit/src/state.rs
++++ b/crates/bevy_winit/src/state.rs
+@@ -58,6 +58,24 @@
+     RawWinitWindowEvent, UpdateMode, WinitSettings, WinitWindows,
+ };
+ 
++/// Hooks for one explicitly armed Web worker keyboard experiment.
++#[cfg(target_arch = "wasm32")]
++#[derive(Clone, Copy, Resource)]
++pub struct WebEarlyKeyExperiment {
++    pub early: bool,
++    pub ready: fn(&World) -> bool,
++    pub record: fn(&World, WebEarlyKeyTick),
++}
++
++/// One application update, with the original scheduler deadline and measured instants.
++#[cfg(target_arch = "wasm32")]
++pub struct WebEarlyKeyTick {
++    pub early: bool,
++    pub scheduled: Option<Instant>,
++    pub started: Instant,
++    pub completed: Instant,
++}
++
+ /// Persistent state that is used to run the [`App`] according to the current
+ /// [`UpdateMode`].
+ struct WinitAppRunnerState<T: Event> {
+@@ -577,6 +595,18 @@
+ 
+         let mut update_mode = config.update_mode(focused);
+         let mut should_update = self.should_update(update_mode);
++        #[cfg(target_arch = "wasm32")]
++        let experiment = self.world().get_resource::<WebEarlyKeyExperiment>().copied();
++        #[cfg(target_arch = "wasm32")]
++        let scheduled = self.scheduled_tick_start;
++        #[cfg(target_arch = "wasm32")]
++        let early_key = experiment.is_some_and(|experiment| {
++            experiment.early && !should_update && focused && self.early_key_ready(event_loop, update_mode)
++                && (experiment.ready)(self.world())
++        });
++        #[cfg(not(target_arch = "wasm32"))]
++        let early_key = false;
++        should_update |= early_key;
+ 
+         if self.startup_forced_updates > 0 {
+             self.startup_forced_updates -= 1;
+@@ -669,8 +699,18 @@
+             // Additional condition for Windows OS.
+             // If no windows are visible, redraw calls will never succeed, which results in no app update calls being performed.
+             // This is a temporary solution, full solution is mentioned here: https://github.com/bevyengine/bevy/issues/1343#issuecomment-770091684
+-            if !self.ran_update_since_last_redraw || all_invisible {
++            if early_key || !self.ran_update_since_last_redraw || all_invisible {
++                #[cfg(target_arch = "wasm32")]
++                let started = experiment.map(|_| Instant::now());
+                 self.run_app_update();
++                #[cfg(target_arch = "wasm32")]
++                if let (Some(experiment), Some(started)) = (experiment, started) {
++                    (experiment.record)(self.world(), WebEarlyKeyTick {
++                        early: early_key, scheduled, started, completed: Instant::now(),
++                    });
++                }
++                // Consume the same absolute deadline as a timer-triggered update.
++                self.wait_elapsed |= early_key;
+                 #[cfg(feature = "custom_cursor")]
+                 self.update_cursors(event_loop);
+                 #[cfg(not(feature = "custom_cursor"))]
+@@ -763,6 +803,38 @@
+ 
+             event_loop.exit();
+         }
++    }
++
++    #[cfg(target_arch = "wasm32")]
++    fn early_key_ready(&self, event_loop: &ActiveEventLoop, mode: UpdateMode) -> bool {
++        if self.lifecycle != AppLifecycle::Running || self.startup_forced_updates != 0
++            || self.app.plugins_state() != PluginsState::Cleaned || event_loop.exiting()
++            || self.update_mode != mode || !winit::platform::web::worker_attached()
++        {
++            return false;
++        }
++        let (UpdateMode::Reactive { wait, .. }, ControlFlow::WaitUntil(deadline)) = (mode, event_loop.control_flow()) else {
++            return false;
++        };
++        if self.scheduled_tick_start != Some(deadline)
++            || !crate::early_key_slot::take_early_slot(wait, deadline.saturating_duration_since(Instant::now()))
++        {
++            return false;
++        }
++        let mut keys = 0;
++        for raw in &self.raw_winit_events {
++            match &raw.event {
++                // Reject a mixed keyboard batch and dirty focus/window transitions. Any events
++                // still travel through the usual frame and priority path.
++                WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
++                    if event.diagnostic_web_worker_timing().is_some() => keys += 1,
++                WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(_) | WindowEvent::Occluded(_)
++                | WindowEvent::CloseRequested | WindowEvent::Destroyed | WindowEvent::Ime(_)
++                | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => return false,
++                _ => {}
++            }
++        }
++        keys == 1
+     }
+ 
+     fn should_update(&self, update_mode: UpdateMode) -> bool {
+diff --git a/crates/bevy_winit/src/early_key_slot.rs b/crates/bevy_winit/src/early_key_slot.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/bevy_winit/src/early_key_slot.rs
+@@ -0,0 +1,33 @@
++use core::time::Duration;
++
++/// A pending key may advance one scheduled app tick during the last half of its wait.
++/// The caller consumes that deadline once and computes the next deadline from it.
++pub(super) fn take_early_slot(wait: Duration, until_deadline: Duration) -> bool {
++    wait <= Duration::from_millis(100)
++        && !until_deadline.is_zero()
++        && until_deadline <= (wait / 2).min(Duration::from_millis(8))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn near_deadline_takes_one_slot_without_resetting_cadence() {
++        let period = Duration::from_millis(16);
++        let scheduled = Duration::from_millis(32);
++        let now = Duration::from_millis(27);
++        assert!(take_early_slot(period, scheduled - now));
++        let next = scheduled + period;
++        assert!(!take_early_slot(period, next - now));
++        assert!(!take_early_slot(period, next - scheduled));
++        assert!(take_early_slot(period, next - Duration::from_millis(43)));
++    }
++
++    #[test]
++    fn late_or_unbounded_wait_uses_the_normal_tick() {
++        assert!(!take_early_slot(Duration::from_millis(16), Duration::ZERO));
++        assert!(!take_early_slot(Duration::MAX, Duration::from_millis(1)));
++        assert!(!take_early_slot(Duration::from_millis(32), Duration::from_millis(9)));
++    }
++}
+diff --git a/crates/bevy_winit/src/lib.rs b/crates/bevy_winit/src/lib.rs
+--- a/crates/bevy_winit/src/lib.rs
++++ b/crates/bevy_winit/src/lib.rs
+@@ -52,6 +52,10 @@
+ pub mod cursor;
+ #[cfg(feature = "custom_cursor")]
+ mod custom_cursor;
++#[cfg(target_arch = "wasm32")]
++mod early_key_slot;
++#[cfg(target_arch = "wasm32")]
++pub use state::{WebEarlyKeyExperiment, WebEarlyKeyTick};
+ mod state;
+ mod system;
+ mod winit_config;
+diff --git a/crates/bevy_render/src/pipelined_rendering.rs b/crates/bevy_render/src/pipelined_rendering.rs
+--- a/crates/bevy_render/src/pipelined_rendering.rs
++++ b/crates/bevy_render/src/pipelined_rendering.rs
+@@ -63,6 +63,12 @@
+         self.render_app_in_render_thread = true;
+         #[cfg(target_arch = "wasm32")]
+         self.handoff_taken_receiver.recv_blocking().ok();
++    }
++
++    /// Whether the app worker can take the previous render world without blocking.
++    #[cfg(target_arch = "wasm32")]
++    pub fn returned_to_app(&self) -> bool {
++        !self.render_to_app_receiver.is_empty()
+     }
+ 
+     /// Receive the `render_app` from the rendering thread.

@@ -15,5 +15,6 @@ pub struct WebKeyFrame {
     pub frame: u32,
     pub step_secs: f64,
     pub edge: Option<WebKeyEdge>,
+    pub logical_source: Option<(u32, bool)>,
     pub reason: &'static str,
 }

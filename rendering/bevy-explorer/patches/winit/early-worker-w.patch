@@ -1,0 +1,142 @@
+diff --git a/src/platform_impl/web/worker.rs b/src/platform_impl/web/worker.rs
+--- a/src/platform_impl/web/worker.rs
++++ b/src/platform_impl/web/worker.rs
+@@ -55,6 +55,8 @@
+     // claim can replay it to the application.
+     last_size: Mutex<Option<PhysicalSize<u32>>>,
+     notified: AtomicBool,
++    early_key_enabled: AtomicBool,
++    early_key_pending: AtomicBool,
+     user_events: AtomicUsize,
+     closed: AtomicBool,
+     waker: AtomicWaker,
+@@ -73,7 +75,7 @@
+         }
+     }
+ 
+-    fn forward(&self, event: Event<()>) {
++    fn forward(&self, mut event: Event<()>) {
+         if self.closed.load(Ordering::Acquire) {
+             return;
+         }
+@@ -94,9 +96,33 @@
+             },
+             _ => (),
+         }
+-        let _ = self.events.push(ForwardedEvent { event, size_reply });
+-        self.notify();
+-    }
++        let early_key = direct_diagnostic_key(&mut event).is_some_and(|key| {
++            key.platform_specific.1 = Some(Instant::now());
++            self.early_key_enabled.load(Ordering::Acquire)
++        });
++        if self.events.push(ForwardedEvent { event, size_reply }).is_ok() {
++            if early_key {
++                self.early_key_pending.store(true, Ordering::Release);
++            }
++            self.notify();
++        }
++    }
++}
++
++fn direct_diagnostic_key(event: &mut Event<()>) -> Option<&mut crate::event::KeyEvent> {
++    match event {
++        Event::WindowEvent {
++            event: WindowEvent::KeyboardInput { event, is_synthetic: false, .. }, ..
++        } if event.diagnostic_web_key_timing().is_some() => Some(event),
++        _ => None,
++    }
++}
++
++/// Allow eligible physical W to wake an attached application worker ahead of its pending redraw.
++pub fn set_worker_early_key_enabled(enabled: bool) -> bool {
++    let Some(runner) = current() else { return false };
++    runner.shared.early_key_enabled.store(enabled, Ordering::Release);
++    true
+ }
+ 
+ /// Prepare one page canvas for an application hosted in a dedicated worker.
+@@ -121,6 +147,8 @@
+         events: ConcurrentQueue::unbounded(),
+         last_size: Mutex::new(None),
+         notified: AtomicBool::new(false),
++        early_key_enabled: AtomicBool::new(false),
++        early_key_pending: AtomicBool::new(false),
+         user_events: AtomicUsize::new(0),
+         closed: AtomicBool::new(false),
+         waker: AtomicWaker::new(),
+@@ -302,7 +330,9 @@
+                 // native loop batches everything pending, instead of one per forwarded event.
+                 // The frame may not come (a hidden tab stops the worker's rAF), so unless a
+                 // cycle is already timed, arm a fallback the frame cancels when it does run.
+-                if runner.frame.borrow().is_some() {
++                let early_key = shared.early_key_pending.swap(false, Ordering::AcqRel)
++                    && shared.early_key_enabled.load(Ordering::Acquire);
++                if runner.frame.borrow().is_some() && !early_key {
+                     if runner.timer.borrow().is_none() {
+                         let weak = Rc::downgrade(&runner);
+                         *runner.timer.borrow_mut() =
+@@ -334,10 +364,13 @@
+         if matches!(cause, StartCause::Init) {
+             self.emit(Event::Resumed);
+         }
+-        while let Ok(forwarded) = self.shared.events.pop() {
++        while let Ok(mut forwarded) = self.shared.events.pop() {
+             if matches!(forwarded.event, Event::LoopExiting) {
+                 self.exit.set(true);
+                 break;
++            }
++            if let Some(key) = direct_diagnostic_key(&mut forwarded.event) {
++                key.platform_specific.2 = Some(Instant::now());
+             }
+             self.emit(forwarded.event);
+             if let Some((size, initial)) = forwarded.size_reply {
+diff --git a/src/platform_impl/web/keyboard.rs b/src/platform_impl/web/keyboard.rs
+--- a/src/platform_impl/web/keyboard.rs
++++ b/src/platform_impl/web/keyboard.rs
+@@ -3,12 +3,21 @@
+ use crate::keyboard::{Key, KeyCode, NamedKey, NativeKey, NativeKeyCode, PhysicalKey};
+ 
+ #[derive(Debug, Clone, Eq, PartialEq, Hash)]
+-pub(crate) struct KeyEventExtra(pub(crate) Option<(u32, web_time::Instant, web_time::Instant)>);
++pub(crate) struct KeyEventExtra(
++    pub(crate) Option<(u32, web_time::Instant, web_time::Instant)>,
++    pub(crate) Option<web_time::Instant>,
++    pub(crate) Option<web_time::Instant>,
++);
+ 
+ impl crate::event::KeyEvent {
+     /// Private keyboard provenance for the Explorer Web A/B preview.
+     pub fn diagnostic_web_key_timing(&self) -> Option<(u32, web_time::Instant, web_time::Instant)> {
+         self.platform_specific.0
++    }
++
++    /// Times at which the page enqueued this key and the application worker dequeued it.
++    pub fn diagnostic_web_worker_timing(&self) -> Option<(web_time::Instant, web_time::Instant)> {
++        Some((self.platform_specific.1?, self.platform_specific.2?))
+     }
+ }
+ 
+diff --git a/src/platform_impl/web/web_sys/canvas.rs b/src/platform_impl/web/web_sys/canvas.rs
+--- a/src/platform_impl/web/web_sys/canvas.rs
++++ b/src/platform_impl/web/web_sys/canvas.rs
+@@ -31,7 +31,7 @@
+ 
+ // This sidecar is generated from the same KeyboardEvent used to create the normal KeyEvent.
+ fn diagnostic_key_extra(event: &KeyboardEvent, window: &web_sys::Window) -> KeyEventExtra {
+-    KeyEventExtra(diagnostic_key_timing(event, window))
++    KeyEventExtra(diagnostic_key_timing(event, window), None, None)
+ }
+ 
+ fn diagnostic_key_timing(
+diff --git a/src/platform/web.rs b/src/platform/web.rs
+--- a/src/platform/web.rs
++++ b/src/platform/web.rs
+@@ -487,6 +487,6 @@
+ 
+ #[cfg(web_worker)]
+ pub use crate::platform_impl::worker::{
+-    attach_worker, prepare_worker, set_worker_redraw_strategy, worker_attached,
++    attach_worker, prepare_worker, set_worker_early_key_enabled, set_worker_redraw_strategy, worker_attached,
+     WorkerRedrawStrategy,
+ };

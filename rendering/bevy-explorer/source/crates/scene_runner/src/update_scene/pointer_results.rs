@@ -1803,6 +1803,9 @@ fn send_action_events(
     for down in input_mgr.iter_scene_just_down().map(IaToDcl::to_dcl) {
         if down == InputAction::IaForward {
             common::latency_probe::mark("ConsumedDown", frame.0, 0, [0.0; 3]);
+            if let Some((id, true)) = key.as_ref().and_then(|key| key.logical_source) {
+                common::latency_probe::mark("WebWorkerLogicalW", frame.0, id, [1.0, 0.0, 0.0]);
+            }
         }
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
@@ -1887,6 +1890,9 @@ fn send_action_events(
     for up in input_mgr.iter_scene_just_up().map(IaToDcl::to_dcl) {
         if up == InputAction::IaForward {
             common::latency_probe::mark("ConsumedUp", frame.0, 0, [0.0; 3]);
+            if let Some((id, false)) = key.as_ref().and_then(|key| key.logical_source) {
+                common::latency_probe::mark("WebWorkerLogicalW", frame.0, id, [0.0, 0.0, 0.0]);
+            }
         }
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
