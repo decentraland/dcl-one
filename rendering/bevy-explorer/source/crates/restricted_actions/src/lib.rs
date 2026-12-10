@@ -274,14 +274,15 @@ fn scene_move_target(pending: &PendingPlayerMove, base: IVec2) -> Vec3 {
 /// of an estate walled off from the player's stalls at the wall, as any walk into a wall does. A timed
 /// move carries the player with avatar physics off and may be cut short (by another move, a walk or
 /// the movement controller), so every parcel its straight path crosses must be one of them. No move
-/// goes above `PlayerBounds::MOVE_CEILING`, from where a falling body could clear the walls.
+/// goes outside the walls' height: under their bottom, or above `PlayerBounds::MOVE_CEILING`, from
+/// where a falling body could clear them (nor to a height that is not a number).
 fn bounds_allow(
     bounds: &PlayerBounds,
     pending: &PendingPlayerMove,
     from: Vec3,
     target: Vec3,
 ) -> bool {
-    if target.y.is_nan() || target.y > PlayerBounds::MOVE_CEILING {
+    if !(PlayerBounds::WALL_BOTTOM..=PlayerBounds::MOVE_CEILING).contains(&target.y) {
         return false;
     }
     match pending {
@@ -4215,7 +4216,7 @@ mod player_move_tests {
     }
 
     #[test]
-    fn a_bounded_move_above_the_walls_reach_is_refused() {
+    fn a_bounded_move_outside_the_walls_height_is_refused() {
         // over the set, but high enough that a falling body would clear the walls and steer off it
         for duration in [None, Some(1.0)] {
             let (mut app, player, scene) = held_scene(&[IVec2::ZERO]);
@@ -4236,6 +4237,47 @@ mod player_move_tests {
                 Some(false),
                 "{duration:?}"
             );
+            // a scene's height under the ground, or none at all, is the ground: still over the set
+            let (mut app, _player, scene) = held_scene(&[IVec2::ZERO]);
+            assert_ne!(
+                scene_move(&mut app, scene, [8.0, f32::NEG_INFINITY, 8.0], duration),
+                Some(false),
+                "{duration:?}"
+            );
+        }
+        // whoever asks, a move is held to the walls' height: none under their bottom, above the
+        // ceiling, or to a height that is not a number, on any kind of move
+        let bounds = PlayerBounds::new(vec![IVec2::ZERO]);
+        let from = Vec3::new(8.0, 0.0, -8.0);
+        for duration in [None, Some(1.0)] {
+            let pending = |target: Vec3| PendingPlayerMove::Move {
+                origin: RpcOrigin::Engine,
+                target,
+                looking_at: None,
+                duration,
+                camera_rotation: None,
+                response: None,
+            };
+            for y in [
+                f32::NEG_INFINITY,
+                PlayerBounds::WALL_BOTTOM - 0.01,
+                PlayerBounds::MOVE_CEILING + 0.01,
+                f32::INFINITY,
+                f32::NAN,
+            ] {
+                let target = from.with_y(y);
+                assert!(
+                    !bounds_allow(&bounds, &pending(target), from, target),
+                    "{duration:?} {y}"
+                );
+            }
+            for y in [PlayerBounds::WALL_BOTTOM, 0.0, PlayerBounds::MOVE_CEILING] {
+                let target = from.with_y(y);
+                assert!(
+                    bounds_allow(&bounds, &pending(target), from, target),
+                    "{duration:?} {y}"
+                );
+            }
         }
     }
 
