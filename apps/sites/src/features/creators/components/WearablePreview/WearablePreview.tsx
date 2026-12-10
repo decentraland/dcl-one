@@ -103,7 +103,8 @@ export function WearablePreview({
     const target = frame.current?.contentWindow
     if (!ready.current || !target || delivered.current === serialized) return
     delivered.current = serialized
-    sendMessage(target, PreviewMessageType.UPDATE, { options } as never)
+    // The options can hold the draft's files: only the preview's own origin may receive them.
+    sendMessage(target, PreviewMessageType.UPDATE, { options } as never, origin)
     callbacks.current.onUpdate?.()
   }
 
