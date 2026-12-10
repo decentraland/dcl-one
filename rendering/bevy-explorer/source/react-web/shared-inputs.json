@@ -7117,6 +7117,14 @@
           "kind": "regular"
         },
         {
+          "name": "ShopSuggestedReason.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopSuggestedReason.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopThumbnailImage.test.tsx",
           "kind": "regular"
         },
@@ -7368,6 +7376,10 @@
         {
           "name": "stop.svg",
           "kind": "regular"
+        },
+        {
+          "name": "suggested",
+          "kind": "directory"
         }
       ]
     },
@@ -14634,7 +14646,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "46544ec38df8ab44f488a8b63be00986a38ba79497a6d67f2c6f95a4eca55dbd"
+      "sha256": "ebbbcc8084e8e5a9c93b6621e3513af7713627c2a4c8abe5bc55d22ed0b382f7"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -21726,11 +21738,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "da9c9b043c3e267a11fadf485fd2d497196530ff38f73c22bbb3ca3d9fc3c2ab"
+      "sha256": "1f989cdfedad06db991a58a805b2e8adc5a411c25dff4d5fc6bc2d8a5de9a663"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "3f93e1cd710296254544c054fe81f5f8abb980fcbf45b83c502451206d3d8970"
+      "sha256": "a15ec8fcc300f9efc532f55b32afce839e75ab3b4148f0173372fab1b71047ec"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",

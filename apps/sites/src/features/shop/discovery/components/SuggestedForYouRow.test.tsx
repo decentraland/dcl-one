@@ -97,3 +97,32 @@ describe("Suggested for you behind its flag", () => {
     await waitFor(() => expect(askedForSuggestions(client)).toBe(true));
   });
 });
+
+describe("the reason each suggested card carries", () => {
+  // Four rows the rail can explain, one per category, and a trending one it cannot.
+  const KINDS = ["seed_similar", "co_owned", "favorite_similar", "creator_affinity", "trending"] as const;
+  const explained = KINDS.map((kind, n) => ({ ...catalogRow({ ...PRIMARY_WEARABLE, itemId: String(200 + n), name: `Cap ${kind}` }), reason: { kind } }));
+
+  function rail() {
+    const client = catalogClient("ok", { "/v3/catalog/suggested": () => ({ data: explained, personalized: true, algorithm: "fixture" }) });
+    render(
+      <ShopHarness session="web3" client={client} remoteFlags={ON}>
+        <SuggestedForYouRow />
+      </ShopHarness>,
+    );
+  }
+
+  it("is the card's own note, its category's copy, rather than a line under the card", async () => {
+    rail();
+    const notes = await screen.findAllByTestId("card-note");
+    expect(notes.map((n) => n.textContent)).toEqual(["Based on your activity", "Based on items you own", "Based on your favorites", "Because you like this creator"]);
+    for (const note of notes) expect(note.closest('[data-testid="card"]')).toHaveAttribute("data-note", "true");
+  });
+
+  it("leaves out a trending row, which has no reason to give", async () => {
+    rail();
+    await screen.findAllByTestId("card-note");
+    expect(screen.queryByText("Cap trending")).toBeNull();
+    expect(screen.getAllByTestId("card")).toHaveLength(4);
+  });
+});
