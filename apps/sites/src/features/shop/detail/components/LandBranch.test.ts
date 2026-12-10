@@ -59,31 +59,31 @@ describe("tradeManaPrice", () => {
 
 describe("sceneViewHref", () => {
   it("frames the engine alone on the LAND's north-west parcel, walled in to all its parcels", () => {
-    const href = sceneViewHref([{ x: -36, y: -108 }, { x: -37, y: -108 }], true)!;
+    const href = sceneViewHref([{ x: -36, y: -108 }, { x: -37, y: -108 }])!;
     const url = new URL(href, "https://example.test");
     expect(url.pathname).toBe("/play/");
     expect(url.searchParams.get("hud")).toBe("0");
     expect(url.searchParams.get("position")).toBe("-37,-108");
     expect(url.searchParams.get("bounds")).toBe("-37,-108,-36,-108");
-    // signed in: the Explorer reuses the stored sign-in, so the visitor's own avatar
-    expect(url.searchParams.has("guest")).toBe(false);
+    // always a guest: the visitor's account never joins the scene's rooms from this frame, so a session they have
+    // open elsewhere (another tab, the desktop client) is never ended by a second connection as them
+    expect(url.searchParams.get("guest")).toBe("1");
     // the northernmost row first, as the coordinates and Jump In name it, whatever the parcels' order
     const estate = [{ x: 4, y: 1 }, { x: 5, y: 2 }, { x: 6, y: 2 }];
-    expect(new URL(sceneViewHref(estate, true)!, "https://example.test").searchParams.get("position")).toBe("5,2");
+    expect(new URL(sceneViewHref(estate)!, "https://example.test").searchParams.get("position")).toBe("5,2");
     expect(northWestOf(estate)).toEqual({ x: 5, y: 2 });
     expect(northWestOf([])).toBeNull();
   });
 
-  it("enters as a guest without a sign-in, and frames nothing without parcels", () => {
-    expect(new URL(sceneViewHref([{ x: 1, y: 2 }], false)!, "https://example.test").searchParams.get("guest")).toBe("1");
-    expect(sceneViewHref([], true)).toBeNull();
+  it("frames nothing without parcels", () => {
+    expect(sceneViewHref([])).toBeNull();
   });
 
   const square = (x0: number, y0: number, w: number, h: number) =>
     Array.from({ length: w * h }, (_, i) => ({ x: x0 + (i % w), y: y0 + Math.floor(i / w) }));
 
   it("keeps the link short for the largest estate the Explorer walls in", () => {
-    const href = sceneViewHref(square(-100, -60, 64, 64), true)!;
+    const href = sceneViewHref(square(-100, -60, 64, 64))!;
     expect(new URL(href, "https://example.test").searchParams.get("bounds")).toBe("-100,-60,-37,3");
     expect(href.length).toBeLessThan(120);
   });
@@ -91,7 +91,7 @@ describe("sceneViewHref", () => {
   it("writes the parcels unencoded, so a scattered estate of a few hundred entries still fits", () => {
     // 400 parcels that touch only at corners: each its own entry. Encoded, `,` and `;` would take it past the budget.
     const stairs = Array.from({ length: 400 }, (_, i) => ({ x: i - 200, y: i - 200 }));
-    const href = sceneViewHref(stairs, false)!;
+    const href = sceneViewHref(stairs)!;
     expect(href).not.toBeNull();
     expect(href).not.toMatch(/%2C|%3B/i);
     expect(encodeURIComponent(boundsParam(stairs)).length).toBeGreaterThan(4000);
@@ -103,16 +103,16 @@ describe("sceneViewHref", () => {
 
   it("offers no Scene View for a LAND the Explorer would not wall in, or whose link is too long", () => {
     // a parcel past the Explorer's 4096
-    expect(sceneViewHref(square(0, 0, 64, 64).concat({ x: 64, y: 0 }), true)).toBeNull();
+    expect(sceneViewHref(square(0, 0, 64, 64).concat({ x: 64, y: 0 }))).toBeNull();
     // the same parcel twice is still one
-    expect(sceneViewHref(square(0, 0, 64, 64).concat({ x: 0, y: 0 }), true)).not.toBeNull();
+    expect(sceneViewHref(square(0, 0, 64, 64).concat({ x: 0, y: 0 }))).not.toBeNull();
     // out of the Explorer's coordinate range
-    expect(sceneViewHref([{ x: 32_767, y: 0 }], true)).toBeNull();
-    expect(sceneViewHref([{ x: 0, y: -32_767 }], true)).toBeNull();
-    expect(sceneViewHref([{ x: 32_766, y: -32_766 }], true)).not.toBeNull();
+    expect(sceneViewHref([{ x: 32_767, y: 0 }])).toBeNull();
+    expect(sceneViewHref([{ x: 0, y: -32_767 }])).toBeNull();
+    expect(sceneViewHref([{ x: 32_766, y: -32_766 }])).not.toBeNull();
     // a scattered set: every parcel its own entry, past the link budget
     const scattered = Array.from({ length: 600 }, (_, i) => ({ x: (i % 30) * 2 - 100, y: Math.floor(i / 30) * 2 - 100 }));
-    expect(sceneViewHref(scattered, true)).toBeNull();
+    expect(sceneViewHref(scattered)).toBeNull();
   });
 });
 

@@ -443,6 +443,50 @@ mod tests {
     }
 
     #[test]
+    fn a_body_resting_against_a_wall_can_be_carried_back_in_far_from_the_origin_and_at_an_inner_corner(
+    ) {
+        // LAND far from the origin, where the resting centre's f32 rounding lands on the edge itself
+        for p in [
+            IVec2::new(99, 5),
+            IVec2::new(-151, 140),
+            IVec2::new(2000, -3000),
+        ] {
+            let bounds = PlayerBounds::new(vec![p]);
+            let mut walls = colliders_of(&bounds);
+            let middle = Vec3::new(
+                (p.x as f32 + 0.5) * PARCEL_SIZE,
+                0.0,
+                -(p.y as f32 + 0.5) * PARCEL_SIZE,
+            );
+            for direction in [Vec3::X, Vec3::NEG_Z, Vec3::NEG_X, Vec3::Z] {
+                let rest = stop(&mut walls, (middle.x, middle.z), direction);
+                // a timed move, or a platform, back to the middle from where the body rests
+                assert!(bounds.holds_line(rest, middle), "{p} {direction}: {rest}");
+                assert!(
+                    bounds.holds_point(bounds.settle(rest)),
+                    "{p} {direction}: {rest}"
+                );
+            }
+            // a body further out than a wall lets it is no closer to the set than it was
+            let out = middle + Vec3::X * (PARCEL_SIZE / 2.0 + RADIUS + 0.05);
+            assert_eq!(bounds.settle(out), out);
+            assert!(!bounds.holds_line(out, middle), "{p}: {out}");
+        }
+        // the L: a body that got a few centimetres past the inner corner, into the parcel left out
+        let ell = PlayerBounds::new(vec![IVec2::ZERO, IVec2::X, IVec2::ONE]);
+        let mut walls = colliders_of(&ell);
+        let past_up = stop(&mut walls, (15.95, -8.0), Vec3::NEG_Z);
+        let past_left = stop(&mut walls, (24.0, -16.05), Vec3::NEG_X);
+        for rest in [past_up, past_left] {
+            assert!(!ell.holds_point(rest), "{rest}");
+            assert!(ell.holds_line(rest, Vec3::new(8.0, 0.0, -8.0)), "{rest}");
+            assert!(ell.holds_line(rest, Vec3::new(24.0, 0.0, -24.0)), "{rest}");
+        }
+        // settling only moves the start: a path's far end off the set is still refused
+        assert!(!ell.holds_line(Vec3::new(8.0, 0.0, -8.0), past_up));
+    }
+
+    #[test]
     fn the_walls_hold_the_avatar_at_any_height_a_scene_reaches() {
         let mut colliders = colliders_of(&PlayerBounds::new(vec![IVec2::ZERO]));
         // from the middle of parcel 0,0 walking east, on a platform at the edge of a 2048-parcel

@@ -277,14 +277,14 @@ describe("Scene View", () => {
     expect(screen.getByTestId("land-scene")).toBeInTheDocument();
   });
 
-  it("opens the map again when the link changes as the account loads, as for another LAND, since the frame would reload anyway", async () => {
+  it("opens the map again when the link changes, as for another LAND, since the frame would reload anyway", async () => {
     screenIs(false);
     const { rerender } = await renderWith(SCENE);
     fireEvent.click(await screen.findByRole("radio", { name: "Scene View" }));
     expect(screen.getByTestId("land-scene")).toHaveAttribute("src", SCENE);
 
-    // the visitor turns out to be signed in: the link drops guest=1
-    const signedIn = "/play/?hud=0&position=12,-4&bounds=12,-4";
+    // the same LAND's parcels arrive in full: a wider wall, another link
+    const signedIn = "/play/?hud=0&position=12,-4&bounds=12,-4,13,-4&guest=1";
     await act(async () => rerender(preview(signedIn)));
     expect(screen.queryByTestId("land-scene")).toBeNull();
     expect(screen.getByRole("radio", { name: "Map View" })).toHaveAttribute("aria-checked", "true");

@@ -273,13 +273,17 @@ fn scene_move_target(pending: &PendingPlayerMove, base: IVec2) -> Vec3 {
 /// ends on one of them: the walls stand outside them, so the move touches none, and a walk to a part
 /// of an estate walled off from the player's stalls at the wall, as any walk into a wall does. A timed
 /// move carries the player with avatar physics off and may be cut short (by another move, a walk or
-/// the movement controller), so every parcel its straight path crosses must be one of them.
+/// the movement controller), so every parcel its straight path crosses must be one of them. No move
+/// goes above `PlayerBounds::MOVE_CEILING`, from where a falling body could clear the walls.
 fn bounds_allow(
     bounds: &PlayerBounds,
     pending: &PendingPlayerMove,
     from: Vec3,
     target: Vec3,
 ) -> bool {
+    if target.y.is_nan() || target.y > PlayerBounds::MOVE_CEILING {
+        return false;
+    }
     match pending {
         PendingPlayerMove::Move {
             duration: Some(_), ..
@@ -4208,6 +4212,31 @@ mod player_move_tests {
         let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
         assert_eq!(scene_walk(&mut app, scene, [40.0, 0.0, 8.0]), None);
         assert!(app.world().get::<ActivePlayerMove>(player).is_some());
+    }
+
+    #[test]
+    fn a_bounded_move_above_the_walls_reach_is_refused() {
+        // over the set, but high enough that a falling body would clear the walls and steer off it
+        for duration in [None, Some(1.0)] {
+            let (mut app, player, scene) = held_scene(&[IVec2::ZERO]);
+            assert_eq!(
+                scene_move(&mut app, scene, [8.0, 20_000.0, 8.0], duration),
+                Some(false),
+                "{duration:?}"
+            );
+            assert!(app.world().get::<ActivePlayerMove>(player).is_none());
+            // high, and still under the walls' top: allowed
+            assert_ne!(
+                scene_move(
+                    &mut app,
+                    scene,
+                    [8.0, PlayerBounds::MOVE_CEILING, 8.0],
+                    duration
+                ),
+                Some(false),
+                "{duration:?}"
+            );
+        }
     }
 
     #[test]

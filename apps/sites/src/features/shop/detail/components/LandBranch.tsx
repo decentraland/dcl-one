@@ -127,12 +127,13 @@ export function northWestOf<T extends { x: number; y: number }>(parcels: readonl
 
 /**
  * The web Explorer page Scene View frames: the engine alone (`hud=0`) on the LAND's north-west parcel, the one its
- * coordinates and Jump In name, walled in to its parcels (`bounds`). A visitor who is signed in enters with their own avatar, the stored sign-in the Explorer reuses
- * by itself; one who is not enters as a guest (`guest=1`), since a page with no HUD has no sign-in screen. None for a
+ * coordinates and Jump In name, walled in to its parcels (`bounds`). Always as a guest (`guest=1`), signed in or not: the
+ * visitor's own account would join the scene's rooms as them, ending a session they have open elsewhere (a second
+ * connection under the same identity), and a page with no HUD has no sign-in screen to fall back on. None for a
  * LAND the Explorer would not wall in (too many parcels, or out of its range) or whose link would be too long: the
  * page then keeps its map rather than offer a view without walls.
  */
-export function sceneViewHref(parcels: readonly { x: number; y: number }[], signedIn: boolean): string | null {
+export function sceneViewHref(parcels: readonly { x: number; y: number }[]): string | null {
   const first = northWestOf(parcels);
   if (!first) return null;
   const distinct = new Set(parcels.map((p) => `${p.x},${p.y}`));
@@ -140,7 +141,7 @@ export function sceneViewHref(parcels: readonly { x: number; y: number }[], sign
   if (parcels.some((p) => !Number.isInteger(p.x) || !Number.isInteger(p.y) || Math.abs(p.x) > BOUNDS_MAX_COORD || Math.abs(p.y) > BOUNDS_MAX_COORD)) return null;
   // Written as is, not through URLSearchParams: every value is digits, `-`, `,` and `;`, which a query may hold
   // unencoded, and encoding `,` and `;` (`%2C`, `%3B`) would spend about 40% of the budget on them.
-  const href = `/play/?hud=0&position=${first.x},${first.y}&bounds=${boundsParam(parcels)}${signedIn ? "" : "&guest=1"}`;
+  const href = `/play/?hud=0&position=${first.x},${first.y}&bounds=${boundsParam(parcels)}&guest=1`;
   return href.length > SCENE_HREF_MAX ? null : href;
 }
 
@@ -263,7 +264,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
           name={nft.name}
           coordinates={dissolved ? null : coordinates}
           jumpInHref={coordinates && !dissolved ? jumpInHref(coordinates.x, coordinates.y) : null}
-          sceneHref={dissolved ? null : sceneViewHref(parcels, account != null)}
+          sceneHref={dissolved ? null : sceneViewHref(parcels)}
           dissolved={dissolved}
         />
         <div className="shop-landpdp__info">

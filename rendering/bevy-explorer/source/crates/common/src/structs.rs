@@ -2874,6 +2874,9 @@ impl PlayerBounds {
     pub const WALL_BOTTOM: f32 = -20.0;
     pub const WALL_TOP: f32 = 10_000.0;
     pub const WALL_HALF_THICKNESS: f32 = 0.25;
+    /// The highest a move may put the player: a body set down here stays under the walls' top, so it
+    /// cannot fall past them and steer off the set.
+    pub const MOVE_CEILING: f32 = Self::WALL_TOP - crate::dynamics::PLAYER_COLLIDER_HEIGHT;
     /// How far out of the set's edge each wall's inner face stands: the avatar's radius, so a body
     /// whose centre is on a parcel of the set never reaches a wall.
     pub const WALL_OFFSET: f32 = crate::dynamics::PLAYER_COLLIDER_RADIUS;
@@ -2906,13 +2909,67 @@ impl PlayerBounds {
         point.is_finite() && self.holds(crate::partition::vec3_to_parcel(point))
     }
 
+    /// Where a body standing at `point` is on the set: `point` when it is over the set, else the
+    /// nearest point of the nearest parcel it rests on (`rests_on`), else `point` as it is.
+    pub fn settle(&self, point: Vec3) -> Vec3 {
+        if !point.is_finite() || self.holds_point(point) {
+            return point;
+        }
+        self.rests_on(point).first().copied().unwrap_or(point)
+    }
+
+    /// For a point off the set, the nearest point of each parcel of the set within `WALL_OFFSET` and
+    /// a centimetre of it, nearest first. A body resting against a wall has its centre on the set's
+    /// edge, which reads as the parcel beyond on an east or north edge (`floor`, and far from the
+    /// origin the f32 rounding of the resting centre), or a few centimetres past an inner corner,
+    /// where it rests on both parcels beside the corner.
+    fn rests_on(&self, point: Vec3) -> Vec<Vec3> {
+        let size = crate::partition::PARCEL_SIZE;
+        let reach = Self::WALL_OFFSET + 0.01;
+        let cell = crate::partition::vec3_to_parcel(point);
+        let mut out: Vec<(f32, Vec3)> = Vec::new();
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let p = cell + IVec2::new(dx, dy);
+                if !self.holds(p) {
+                    continue;
+                }
+                // parcel (x, y) holds x in [16x, 16(x + 1)) and z in (-16(y + 1), -16y]
+                let (west, east) = (p.x as f32 * size, (p.x + 1) as f32 * size);
+                let (north, south) = (-(p.y + 1) as f32 * size, -p.y as f32 * size);
+                let on = Vec3::new(
+                    point.x.clamp(west, east.next_down()),
+                    point.y,
+                    point.z.clamp(north.next_up(), south),
+                );
+                let gap = (on - point).xz().length();
+                if gap <= reach && self.holds_point(on) {
+                    out.push((gap, on));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.into_iter().map(|(_, on)| on).collect()
+    }
+
     /// Whether every parcel a straight path on the ground from `from` to `to` crosses is one of the
     /// set, so a body carried along it (a scene's timed move, avatar physics off, its position
-    /// interpolated in f32) is on the set wherever it stops. Each boundary crossing is found from the
-    /// endpoints in f64, never from running sums, so crossings keep their order. A crossing within
-    /// the interpolation's rounding of a corner counts the two parcels beside the corner as crossed.
-    /// An endpoint off the set, or a position that is not a number, is never held.
+    /// interpolated in f32) is on the set wherever it stops. `from` is where the body stands: off the
+    /// set but resting against a wall (`rests_on`), the path is walked from each parcel it rests on,
+    /// so the body can be carried back in. Each boundary crossing is found from the endpoints in f64,
+    /// never from running sums, so crossings keep their order. A crossing within the interpolation's
+    /// rounding of a corner counts the two parcels beside the corner as crossed. An endpoint off the
+    /// set, or a position that is not a number, is never held.
     pub fn holds_line(&self, from: Vec3, to: Vec3) -> bool {
+        if !from.is_finite() || self.holds_point(from) {
+            return self.walk(from, to);
+        }
+        self.rests_on(from)
+            .into_iter()
+            .any(|start| self.walk(start, to))
+    }
+
+    fn walk(&self, from: Vec3, to: Vec3) -> bool {
         use bevy::math::DVec2;
         let size = crate::partition::PARCEL_SIZE as f64;
         // parcel units, y north as parcels count it
