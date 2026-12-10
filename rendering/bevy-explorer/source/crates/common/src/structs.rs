@@ -2873,12 +2873,7 @@ impl PlayerBounds {
     /// the bounded parcels may sit in a larger scene than the LAND, so the top leaves room for any.
     pub const WALL_BOTTOM: f32 = -20.0;
     pub const WALL_TOP: f32 = 10_000.0;
-    /// Only the inner face's place matters, so the walls are thick: a moving platform carries the
-    /// player up to 5 m in a frame without a sweep (user_input's avatar_movement), and a body whose
-    /// centre lands short of a wall's middle is pushed back out of it, onto the set. 10 m thick, the
-    /// middle is 5 m past the face. Each wall stays within the parcel off the set beside its edge
-    /// (10.3 m of its 16), and a run-on within the one off the set past its corner.
-    pub const WALL_HALF_THICKNESS: f32 = 5.0;
+    pub const WALL_HALF_THICKNESS: f32 = 0.25;
     /// How far out of the set's edge each wall's inner face stands: the avatar's radius, so a body
     /// whose centre is on a parcel of the set never reaches a wall.
     pub const WALL_OFFSET: f32 = crate::dynamics::PLAYER_COLLIDER_RADIUS;
@@ -2907,7 +2902,8 @@ impl PlayerBounds {
 
     /// Whether the world point is over a parcel of the set.
     pub fn holds_point(&self, point: Vec3) -> bool {
-        self.holds(crate::partition::vec3_to_parcel(point))
+        // a position that is not a number reads as parcel 0,0: never held
+        point.is_finite() && self.holds(crate::partition::vec3_to_parcel(point))
     }
 
     /// Whether every parcel a straight path on the ground from `from` to `to` crosses is one of the

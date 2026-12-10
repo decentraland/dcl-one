@@ -271,7 +271,7 @@ const BOUNDS_MAX_COORD: i32 = i16::MAX as i32 - 1;
 impl ClientOptions {
     /// Whether `bounds` holds the player to parcels (a value that is not a parcel list holds
     /// nothing). No realm change goes through then, so nothing may hold the world waiting for one.
-    pub fn bounded(&self) -> bool {
+    fn bounded(&self) -> bool {
         self.bounds
             .as_deref()
             .is_some_and(|value| parse_bounds(value).is_ok())

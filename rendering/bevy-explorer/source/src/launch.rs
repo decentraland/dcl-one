@@ -139,23 +139,24 @@ pub fn apply_client(
         referrer.as_deref(),
     ));
 
+    // walls around the parcels the player is kept on (visuals::bounds), parsed once; a value that
+    // is not a parcel list leaves the player free rather than stopping the run
+    let parcels = bounds.as_deref().and_then(|value| {
+        system_api_types::launch_options::parse_bounds(value)
+            .map_err(|e| warn!("bounds ignored: {e}"))
+            .ok()
+    });
+
     // preview mode and a run held to its parcels refuse realm changes, so nothing could ever
-    // release the hold
-    if client.holds_world(*hold_world, launch.preview) {
+    // release the hold (`ClientOptions::holds_world`, as the desktop host decides it)
+    if *hold_world && !launch.preview && parcels.is_none() {
         app.insert_resource(WorldHold);
     }
 
-    // walls around the parcels the player is kept on (visuals::bounds); a value that is not a
-    // parcel list leaves the player free rather than stopping the run
-    if let Some(value) = bounds {
-        match system_api_types::launch_options::parse_bounds(value) {
-            Ok(parcels) => {
-                app.insert_resource(PlayerBounds::new(
-                    parcels.into_iter().map(|[x, y]| IVec2::new(x, y)).collect(),
-                ));
-            }
-            Err(e) => warn!("bounds ignored: {e}"),
-        }
+    if let Some(parcels) = parcels {
+        app.insert_resource(PlayerBounds::new(
+            parcels.into_iter().map(|[x, y]| IVec2::new(x, y)).collect(),
+        ));
     }
 
     if let Some(source) = imposter_source {
