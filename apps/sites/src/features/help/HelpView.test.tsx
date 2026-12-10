@@ -402,13 +402,24 @@ describe("HelpView chat banner", () => {
     expect(document.activeElement).toBe(contactLink());
   }
 
+  it.each([
+    ["en", "Need Help?", "Our support team is here to answer your questions!", "CHAT NOW"],
+    ["es", "¿Necesitas ayuda?", "¡Nuestro equipo de soporte está aquí para responder tus preguntas!", "CHATEAR AHORA"],
+    ["fr", "Besoin d’aide ?", "Notre équipe est là pour répondre à vos questions !", "DISCUTER MAINTENANT"],
+    ["ja", "お困りですか？", "サポートチームがご質問にお答えします。", "今すぐチャットする"],
+    ["ko", "도움이 필요하신가요?", "궁금한 점이 있으면 지원팀에 문의해 주세요.", "지금 채팅하기"],
+    ["zh", "需要帮助吗？", "我们的支持团队会为你答疑解惑。", "立即咨询"],
+  ] as const)("should render the %s chat banner", (locale, title, subtitle, action) => {
+    renderView({}, locale);
+    const banner = within(screen.getByRole("complementary", { name: title }));
+    expect(banner.getByRole("heading", { name: title })).toBeTruthy();
+    expect(banner.getByText(subtitle)).toBeTruthy();
+    expect(banner.getByRole("button", { name: action })).toBeTruthy();
+  });
+
   describe("when chat is disabled", () => {
     beforeEach(() => {
       renderView({ intercomAppId: "" });
-    });
-
-    it("should keep the original banner", () => {
-      expect(screen.getByText("Our support team is here to answer your questions!")).toBeTruthy();
     });
 
     it("should reveal a contact on click without loading the widget", async () => {

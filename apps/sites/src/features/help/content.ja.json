@@ -125,9 +125,9 @@
     }
   },
   "chat": {
-    "title": "Need Help?",
-    "subtitle": "Our support team is here to answer your questions!",
-    "button": "CHAT NOW",
+    "title": "お困りですか？",
+    "subtitle": "サポートチームがご質問にお答えします。",
+    "button": "今すぐチャットする",
     "contactPrompt": "メールでのお問い合わせ先：",
     "emailButton": "サポートにメールを送る",
     "copyEmailButton": "メールアドレスをコピー",

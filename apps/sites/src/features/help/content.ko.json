@@ -125,9 +125,9 @@
     }
   },
   "chat": {
-    "title": "Need Help?",
-    "subtitle": "Our support team is here to answer your questions!",
-    "button": "CHAT NOW",
+    "title": "도움이 필요하신가요?",
+    "subtitle": "궁금한 점이 있으면 지원팀에 문의해 주세요.",
+    "button": "지금 채팅하기",
     "contactPrompt": "다음 이메일 주소로도 문의할 수 있습니다:",
     "emailButton": "지원팀에 이메일 보내기",
     "copyEmailButton": "이메일 주소 복사",

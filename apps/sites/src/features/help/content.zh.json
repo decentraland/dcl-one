@@ -125,9 +125,9 @@
     }
   },
   "chat": {
-    "title": "Need Help?",
-    "subtitle": "Our support team is here to answer your questions!",
-    "button": "CHAT NOW",
+    "title": "需要帮助吗？",
+    "subtitle": "我们的支持团队会为你答疑解惑。",
+    "button": "立即咨询",
     "contactPrompt": "你也可以发邮件联系支持团队：",
     "emailButton": "给支持团队发邮件",
     "copyEmailButton": "复制邮箱地址",
