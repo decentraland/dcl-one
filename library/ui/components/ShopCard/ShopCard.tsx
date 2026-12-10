@@ -10,13 +10,12 @@ import {
   type ReactNode
 } from 'react'
 import {
-  GeneralFavorites,
-  GeneralFavoritesFilled,
   GeneralMana,
   GeneralPolygonMana
 } from '../../foundations/icons/general'
 import { ShopCredits } from '../../foundations/icons/shop'
 import { imageSource } from '../../link.helpers'
+import { FavoriteCounter } from '../FavoriteCounter/FavoriteCounter'
 import thumbShadow from '../../assets/thumb-shadow.svg'
 import styles from './ShopCard.module.css'
 
@@ -397,7 +396,11 @@ export function ShopDiscountBadge({ label, size = 'sm', className, testId }: Sho
   )
 }
 
-/** A separately focusable save action overlay for a catalogue or favorites card. */
+/**
+ * A separately focusable save action overlay for a catalogue or favorites card: Figma's favorite-counter light/sm
+ * (FavoriteCounter), hidden until the card is hovered or focused on a pointer that hovers, unless it is saved. `label`
+ * names the heart and the count it shows.
+ */
 export function ShopCardFavorite({
   saved,
   label,
@@ -411,25 +414,21 @@ export function ShopCardFavorite({
   onClick: MouseEventHandler<HTMLButtonElement>
   testId?: string
 }) {
-  const Heart = saved ? GeneralFavoritesFilled : GeneralFavorites
   return (
-    <button
-      type="button"
-      className={styles.favorite}
-      data-on={saved || undefined}
-      data-count={count}
-      data-testid={testId}
-      aria-label={label}
-      aria-pressed={saved}
-      onClick={onClick}
-    >
-      <Heart size={16} aria-hidden="true" />
-      {count !== undefined && (
-        <span className={styles.favoriteCount} data-testid={testId && `${testId}-count`}>
-          {count.toLocaleString('en-US')}
-        </span>
-      )}
-    </button>
+    <span className={styles.favorite} data-on={saved || undefined} data-testid={testId}>
+      <FavoriteCounter
+        theme="light"
+        size="sm"
+        selected={saved}
+        aria-label={label}
+        onToggle={onClick}
+        count={
+          count === undefined
+            ? undefined
+            : { text: count.toLocaleString('en-US'), 'data-testid': testId && `${testId}-count` }
+        }
+      />
+    </span>
   )
 }
 
