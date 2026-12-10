@@ -543,6 +543,12 @@
   --place-chip: var(--dcl-transparencies-white-10); /* a category on the place detail */
   --explore-modal-scrim: rgba(0, 0, 0, 0.85); /* behind the lobby's Map, Places and Events modal */
   --passport-scrim: rgba(0, 0, 0, 0.98); /* the passport's backdrop */
+  /* The passport's overlays are designed for linear-space blending, which reads lighter than the same
+     alpha here: black at 50%, 40% and 20% comes to about 29%, 22% and 10%. */
+  --passport-card: rgba(20, 2, 34, 0.3); /* a passport card: the design's black at 50% */
+  --passport-card-light: rgba(20, 2, 34, 0.22); /* the badges card: black at 40% */
+  --passport-link-bg: rgba(0, 0, 0, 0.1); /* a passport link: black at 20% */
+  --passport-link-hover: rgba(87, 194, 255, 0.16); /* ...under the pointer: its mark's blue at 5%, worked out over the card */
   --passport-link-icon: #57c2ff; /* the mark on a passport link */
 }
 
