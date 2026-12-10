@@ -123,7 +123,9 @@ starts it later if a rebuild turns the flag on. `sdk-commands deploy` sends the 
 it has just run.
 
 `MessageBus` does not turn the flag on: its messages go from player to player, with or without a
-server. Use `room.send` from `@dcl/sdk/network` for messages that go through the server.
+server. It is deprecated, and each player's scene sends at most 30 of them a second, 60 at once:
+the rest are dropped. The build warns when a scene's own code uses it. Use `room.send` from
+`@dcl/sdk/network` for messages that go through the server.
 
 ### Server logs package script
 

@@ -207,6 +207,18 @@ describe('when a scene is built', () => {
     })
   })
 
+  describe.each([
+    ['its code sends its messages through MessageBus', MESSAGE_BUS, undefined, true],
+    ['its code calls syncEntity', SYNC_ENTITY, undefined, false],
+    ['only the asset packs of an editor scene use MessageBus', PLAIN, [ACTIONS], false]
+  ])('and %s', (_, code, composite, deprecated) => {
+    it(`should ${deprecated ? 'warn' : 'not warn'} that MessageBus is deprecated`, async () => {
+      givenScene(code, undefined, composite)
+      await bundleProject(components, options, sceneJson)
+      expect(logged().some((line) => line.includes('MessageBus is deprecated'))).toBe(deprecated)
+    })
+  })
+
   describe('and it uses a library that has network helpers', () => {
     beforeEach(() => {
       const library = path.join(directory, 'node_modules/helpers')
@@ -420,7 +432,7 @@ describe('when the build report lists the network code and none of it is in the 
       }
     }
     expect(detectMultiplayerUsage(report, { workingDirectory: '/scene', sdk: '/scene/node_modules/@dcl/sdk' })).toEqual(
-      { server: false, reasons: [] }
+      { server: false, reasons: [], messageBus: false }
     )
   })
 })

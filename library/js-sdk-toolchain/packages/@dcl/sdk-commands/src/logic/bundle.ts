@@ -357,9 +357,14 @@ export async function bundleSingleProject(components: BundleComponents, options:
   const rebuild = async () => {
     const metafile = await rebuildToDisk(context)
     printProgressInfo(components.logger, `Bundle saved ${colors.bold(options.outputFile)}`)
-    await options.onBuild?.(
-      detectMultiplayerUsage(metafile, { workingDirectory: options.workingDirectory, sdk: sdkPackagePath })
-    )
+    const usage = detectMultiplayerUsage(metafile, { workingDirectory: options.workingDirectory, sdk: sdkPackagePath })
+    if (usage.messageBus) {
+      printWarning(
+        components.logger,
+        'MessageBus is deprecated: it sends at most 30 messages a second and drops the rest. Use registerMessages and room.send from @dcl/sdk/network.'
+      )
+    }
+    await options.onBuild?.(usage)
   }
 
   /* istanbul ignore if */

@@ -13,6 +13,8 @@ export type MultiplayerUsage = {
   server: boolean
   /** Who pulled that code in, for the build log. */
   reasons: string[]
+  /** The scene's own code uses the deprecated `MessageBus`; what its dependencies use does not count. */
+  messageBus: boolean
 }
 
 export type BundleFolders = {
@@ -69,7 +71,18 @@ export function detectMultiplayerUsage(metafile: Metafile, folders: BundleFolder
       if (bytesInOutput > 0) kept.add(input)
     }
   }
-  if (![...kept].some(serverModule)) return { server: false, reasons: [] }
+  const workingDirectory = realPath(folders.workingDirectory)
+  const isMessageBus = (input: string) => path.relative(sdk, fileOf(input)) === 'message-bus.js'
+  const isSceneCode = (input: string) =>
+    isInside(workingDirectory, fileOf(input)) && !input.split(/[\\/]/).includes('node_modules')
+  const messageBus =
+    [...kept].some(isMessageBus) &&
+    [...kept].some(
+      (input) =>
+        isSceneCode(input) &&
+        metafile.inputs[input]?.imports.some((imported) => !imported.external && isMessageBus(imported.path))
+    )
+  if (![...kept].some(serverModule)) return { server: false, reasons: [], messageBus }
 
   const importers = (inputs: Iterable<string>): string[] => {
     const reasons = new Set<string>()
@@ -84,7 +97,7 @@ export function detectMultiplayerUsage(metafile: Metafile, folders: BundleFolder
   }
   // esbuild keeps what a file imports for its side effects, even when it drops the file's own code
   const reasons = importers(kept)
-  return { server: true, reasons: reasons.length ? reasons : importers(Object.keys(metafile.inputs)) }
+  return { server: true, reasons: reasons.length ? reasons : importers(Object.keys(metafile.inputs)), messageBus }
 }
 
 /**
