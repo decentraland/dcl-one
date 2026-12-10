@@ -45,7 +45,7 @@ def discover_files(start_dir, patterns):
     return sorted(selected.values(), key=lambda p: (-p.stat().st_size, p.relative_to(directory).as_posix()))
 
 
-def run_one(start_dir, path, verbose):
+def run_one(start_dir, path, verbose, timeout):
     directory = Path(start_dir).resolve()
     rel = path.relative_to(directory).as_posix()
     started = time.monotonic()
@@ -55,13 +55,28 @@ def run_one(start_dir, path, verbose):
     ]
     if verbose:
         cmd.append('-v')
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors='replace',
+            timeout=timeout if timeout > 0 else None,
+        )
+    except subprocess.TimeoutExpired as exc:
+        elapsed = time.monotonic() - started
+        out = (exc.stdout or b'').decode('utf-8', errors='replace') if isinstance(exc.stdout, bytes) else (exc.stdout or '')
+        err = (exc.stderr or b'').decode('utf-8', errors='replace') if isinstance(exc.stderr, bytes) else (exc.stderr or '')
+        combined = f'{out}{err}\nrun-unittest-parallel.py: timed out after {timeout}s\n'
+        return rel, False, 124, 0, elapsed, combined
     elapsed = time.monotonic() - started
-    output = proc.stdout or ''
-    matches = RAN_RE.findall(output)
+    out = proc.stdout or ''
+    err = proc.stderr or ''
+    matches = RAN_RE.findall(err)
     count = int(matches[-1][0]) if matches else 0
     ok = proc.returncode == 0 and count > 0
-    return rel, ok, proc.returncode, count, elapsed, output
+    return rel, ok, proc.returncode, count, elapsed, out + err
 
 
 def main(argv=None):
@@ -71,6 +86,8 @@ def main(argv=None):
                         help='Filename glob pattern (repeatable; default test*.py)')
     parser.add_argument('-j', '--jobs', type=int, default=0,
                         help='Parallel worker count (default: os.cpu_count())')
+    parser.add_argument('--timeout', type=int, default=600,
+                        help='Per-module timeout in seconds (0 disables; default 600)')
     parser.add_argument('-v', '--verbose', action='store_true')
     args = parser.parse_args(argv)
 
@@ -87,7 +104,7 @@ def main(argv=None):
     failures = []
     print(f'Running {len(files)} test modules across {workers} workers...', flush=True)
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(run_one, args.start_directory, path, args.verbose) for path in files]
+        futures = [pool.submit(run_one, args.start_directory, path, args.verbose, args.timeout) for path in files]
         for future in as_completed(futures):
             name, ok, rc, count, elapsed, output = future.result()
             total_tests += count

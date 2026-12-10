@@ -79,6 +79,7 @@ def main(argv=None):
         print(f'bevy-test-bin.py: {error}', file=sys.stderr)
         return 1
     env = os.environ.copy()
+    env.setdefault('RUST_BACKTRACE', '1')
     cwd = None
     if manifest_dir is not None and manifest_dir.is_dir():
         cwd = str(manifest_dir)
