@@ -95,7 +95,7 @@ describe('Table', () => {
   })
 
   describe('when it has a footer and a minimum width', () => {
-    it('should show the footer and set the minimum width on the table', () => {
+    it('should show the footer and expose the given width to the stylesheet', () => {
       render(
         <Table
           label="Sellers"
@@ -108,7 +108,9 @@ describe('Table', () => {
         />
       )
       expect(screen.getByText('Page 1')).toBeInTheDocument()
-      expect(screen.getByRole('table')).toHaveStyle({ minWidth: '720px' })
+      const table = screen.getByRole('table')
+      expect(table.style.getPropertyValue('--dcl-table-min-width')).toBe('720px')
+      expect(table.style.minWidth).toBe('')
     })
 
     it('should render no footer when none is given', () => {

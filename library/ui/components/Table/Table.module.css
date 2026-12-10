@@ -13,7 +13,10 @@
   }
 
   .table {
+    --dcl-table-min-width: auto;
+
     width: 100%;
+    min-width: var(--dcl-table-min-width);
     border-collapse: collapse;
     color: var(--dcl-text-primary);
     font-size: var(--dcl-font-size-body-sm);

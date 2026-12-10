@@ -1648,18 +1648,30 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
       has the largest weight, a slow walk (a scene's walk speed of 0.6 m/s settles at 0.4) and
       the first 0.1 s of every start play Walk at the tree's rate, where Unity mixes up to half
       walk into Idle.
-    - A switch between Walk, Jog and Run starts the new clip at the normalized time the engine
-      reports for the clip it replaces, as the tree's children share one normalized time: the
-      three clips put each foot down at nearly the same normalized time (the right at 0.03 to
-      0.10, the left at 0.53 to 0.60), so no clip has an offset. A switch from or to Idle starts
-      the clip at its first frame.
-    - Every switch between Idle, Walk, Jog and Run cross-fades over 0.1 s. The clip switches at
-      the blend's midpoint between two gaits, where Unity has already moved half the weight, so
-      a 0.2 s fade showed each gait about 0.1 s late: full Jog 0.52 s into a start, full Run
-      0.28 s after Shift, full Idle 0.38 s after a stop from jog and 0.50 s from run (Unity 0.38
-      to 0.40, 0.18 to 0.20, 0.33 to 0.35 and 0.42 s). With 0.1 s: 0.42, 0.18, 0.32 and 0.40 s.
-      A start switches from Idle to Walk on its first tick, so Walk is full at 0.12 s, where
-      Unity reaches it at 0.18 to 0.20 s as the blend rises to 1.
+    - A switch between Walk, Jog and Run starts the new clip at the gait phase the engine
+      reports for the clip it replaces, as the tree's children share one normalized time. Walk
+      and Jog put each foot down at the same normalized time; Run's feet reach furthest forward
+      and land 0.07 to 0.09 of a cycle earlier, so Run's phase is offset by 0.08.
+    - A stop records the gait phase of the clip that gives way to Idle. While Idle plays, that
+      phase moves on at Idle's rate, as the tree's shared time does with Idle leading. The next
+      start from Idle rounds it up to the next point where Walk's feet pass (0.286, the right
+      foot planted, or 0.784, the left) and opens half way from there to the widest stance
+      (0.5 or 1.0): at 0.393 or 0.891, the stride under way and on the foot the phase reached.
+      Before the first stop the phase starts at 0.
+    - Every switch between Walk, Jog and Run, and a stop's switch from Walk to Idle once the
+      blend falls from Jog, cross-fades over 0.1 s. The clip switches at the blend's midpoint
+      between two gaits, where Unity has already moved half the weight, so a 0.2 s fade showed
+      each gait about 0.1 s late: full Jog 0.52 s into a start, full Run 0.28 s after Shift,
+      full Idle 0.38 s after a stop from jog and 0.50 s from run (Unity 0.38 to 0.40, 0.18 to
+      0.20, 0.33 to 0.35 and 0.42 s). With 0.1 s: 0.42, 0.18, 0.32 and 0.40 s.
+    - A stop that starts on Walk switches to Idle on its first tick and cross-fades over 0.2 s,
+      the time Unity's blend takes to fall from Walk to Idle. Waiting for the blend's midpoint
+      held Walk still for 0.1 s after the release. Only a release does this: a move cut to zero
+      with input held (a wall, a steep slope ahead) is left to the blend, so a tick of contact
+      does not restart the stride.
+    - A start from Idle switches to Walk on its first tick and fades in over the 0.25 s start
+      blend (below), so Walk is full at 0.25 s, where Unity reaches it at 0.18 to 0.20 s as the
+      blend rises to 1.
     - Above a gait's default speed, where the blend stays at the gait's index, the clip plays
       faster by the ground speed over that default: a scene's walk of 7.5 m/s plays Walk 5 times
       as fast. Unity keeps the tree's rate there, so its feet slide.
@@ -1713,23 +1725,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     keeps the animation non-idle for 1.5 s ends either. So does a jump that a scene raises
     (`jump_height`, `run_jump_height`) or a double jump, when it keeps the animation non-idle
     past 1.5 s from the take-off; Unity plays the player's own emote after the landing.
-- **Only the movement animation turning non-idle takes an emote out over 0.25 s.** For 0.25 s
-  after the movement scene's animation turns non-idle under a playing emote (input, the air, a
-  `movePlayerTo`), each looping clip the scene starts gets a transition that ends at that mark,
-  or its own when that is longer (`movement-scene/src/emote-stop.ts`); a one-shot such as a
-  jump's take-off keeps its own and takes the emote out over it. Unity gives every emote stop
-  that 0.25 s exit. Here an emote ended another way (a scene's `stopEmote`, a dropped scene
-  emote request) fades out over the blend of the clip that replaces it, and so does one the
-  scene cannot see play. The scene reads that from the engine's report of its clip, whose
-  playback time stays frozen under an emote; a one-shot clip that has run out and a clip with
-  speed 0 report a frozen time too, so an emote over either goes unseen. A triggered emote that
-  follows the engine's own velocity choice (the scene publishes no animation, or its clip fails
-  to resolve) gets no report at all and goes unseen too. The report also stays frozen with no
-  emote on screen: while a triggered emote's clip still loads (the idle keeps playing), while a
-  stand-in plays for a scene clip that is still loading, and while the prop of the
-  scene's clip still loads. When that lasts past two ticks, the next turn to non-idle takes the
-  0.25 s too, so idle blends into a walk over 0.25 s instead of the walk's 0.1 s. Remote avatars
-  get this exit only when the animation reaches them before the emote's stop. The sender ends a
+- **The pose leaves standing over 0.25 s, a playing emote included.** For 0.25 s after the
+  movement scene's animation turns non-idle (input, the air, a `movePlayerTo`), each looping
+  clip the scene starts gets a transition that ends at that mark, or its own when that is
+  longer (`movement-scene/src/start-blend.ts`); a one-shot such as a jump's take-off keeps its
+  own. The engine ends a playing emote on that turn, so the emote leaves over the same
+  transitions, as Unity gives every emote stop a 0.25 s exit. Here an emote ended another way
+  (a scene's `stopEmote`, a dropped scene emote request) fades out over the blend of the clip
+  that replaces it, and so does one under a scene that publishes no animation (the engine's
+  own velocity choice). Remote avatars get this exit only when the animation reaches them
+  before the emote's stop. The sender ends a
   looping emote with an explicit stop over Pulse within a frame or two, which the receiver
   applies at once, while the receiver holds a scene animation about one packet interval so it
   lands with the interpolated body. When the stop arrives first, the remote emote fades out over

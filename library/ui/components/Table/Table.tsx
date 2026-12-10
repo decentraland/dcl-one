@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import styles from './Table.module.css'
 
 export type TableColumn<Row> = {
@@ -53,7 +53,9 @@ export function Table<Row>({
           className={styles.table}
           aria-label={label}
           aria-labelledby={labelledBy}
-          style={minWidth ? { minWidth } : undefined}
+          style={
+            minWidth ? ({ '--dcl-table-min-width': `${minWidth}px` } as CSSProperties) : undefined
+          }
         >
           <thead>
             <tr>
