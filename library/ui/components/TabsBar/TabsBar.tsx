@@ -1,4 +1,4 @@
-import type { HTMLAttributes, KeyboardEvent, ReactNode } from 'react'
+import type { CSSProperties, HTMLAttributes, KeyboardEvent, ReactNode } from 'react'
 import {
   useLayoutEffect,
   useRef,
@@ -146,6 +146,14 @@ function PanelTabsBar({
   )
 }
 
+const HEX = /^#[0-9a-f]{6}$/i
+
+function campaignGradient(item: TabsBarItem): CSSProperties | undefined {
+  const [from, to] = item.accentColors ?? []
+  if (item.accent !== 'campaign' || !from || !to || !HEX.test(from) || !HEX.test(to)) return undefined
+  return { '--tabs-campaign-gradient': `linear-gradient(90deg, ${from}, ${to}, ${from})` } as CSSProperties
+}
+
 export type TabsBarItem = Readonly<{
   id: string
   label: string
@@ -156,6 +164,8 @@ export type TabsBarItem = Readonly<{
   mobileOnly?: boolean
   /** Apply the campaign gradient to the label while retaining the standard underline and focus ring. */
   accent?: 'campaign'
+  /** The campaign's own two `#rrggbb` stops for that gradient; the rainbow without them. */
+  accentColors?: readonly [string, string]
 }>
 /** Render one native anchor and forward children, className, data-label, aria-current and events. */
 export type TabsBarLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
@@ -302,6 +312,7 @@ function NavigationTabsBar({
                 className={styles.routeItem}
                 data-mobile-only={(item.mobileOnly && item.id !== activeId) || undefined}
                 data-accent={item.accent}
+                style={campaignGradient(item)}
                 data-mobile-hidden={(item.hiddenOnMobile && item.id !== activeId) || undefined}
               >
                 {LinkComponent ? (

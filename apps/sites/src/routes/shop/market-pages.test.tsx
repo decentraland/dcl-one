@@ -76,7 +76,9 @@ describe("My items", () => {
   it("a link to LAND waits while the Marketplace has not answered, rather than mounting the wearables", async () => {
     primeRemoteFlags(null);
     const real = globalThis.fetch;
-    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => (String(input).endsWith("/dapps.json") ? new Promise<Response>(() => {}) : real(input, init))));
+    // A flag request that does not answer, and ends when its caller aborts it.
+    const held = (init?: RequestInit) => new Promise<Response>((_, fail) => init?.signal?.addEventListener("abort", () => fail(init.signal?.reason)));
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => (/\/dapps\.json$|\/internal\/feature-flags\b/.test(String(input)) ? held(init) : real(input, init))));
     onTestFinished(() => {
       vi.unstubAllGlobals();
     });

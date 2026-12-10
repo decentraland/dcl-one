@@ -7,8 +7,10 @@ import { StCastStreamer as CastStreamerView } from "@dcl/one-ui";
 
 import type { TrackContext } from "@/core/lib/telemetry/track";
 import SitesLayout from "../../components/chrome/SitesLayout";
+import { failureWords } from "../cast-live/answer";
+import type { RoomLoss } from "../cast-live/session";
 import { CastNotFoundScreen } from "../cast-not-found/CastNotFound";
-import { castMachine, resolveCastSnapshot, slugToState, stateToSlug, DEFAULT_DEVICES, type EndCastFn, type GoLiveFn, type RequestPermissionsFn, type ResolveTokenFn, type ShareScreenFn, type StopShareFn, type TrackFn } from "./machine";
+import { castMachine, resolveCastSnapshot, slugToState, stateToSlug, DEFAULT_DEVICES, DEVICES_BLOCKED, type EndCastFn, type GoLiveFn, type RequestPermissionsFn, type ResolveTokenFn, type ShareScreenFn, type StopShareFn, type TrackFn } from "./machine";
 
 /** What a real session adds to the console; the story pages leave it out. */
 export type LiveBindings = {
@@ -16,9 +18,8 @@ export type LiveBindings = {
   stopShare: StopShareFn;
   /** Calls `onEnded` when the browser ends the screen capture; answers the unsubscribe. */
   bindShareEnded: (onEnded: () => void) => () => void;
-  /** Calls `onLost` when the room goes away while live (`removed`: on purpose, so joining again
-   * is pointless); answers the unsubscribe. */
-  bindConnectionLost: (onLost: (removed: boolean) => void) => () => void;
+  /** Calls `onLost` when the room goes away while live, with why it ended; answers the unsubscribe. */
+  bindConnectionLost: (onLost: (reason: RoomLoss) => void) => () => void;
   /** The room is getting its connection back: nothing published arrives meanwhile. */
   reconnecting?: boolean;
   /** The microphone or camera could not be used; `dismissDeviceError` closes the notice. */
@@ -31,13 +32,48 @@ export type LiveBindings = {
   cameraOn: boolean;
   toggleMicrophone: () => void;
   toggleCamera: () => void;
-  /** A toggle is under way. */
-  devicesBusy: boolean;
   /** The browser blocked playback until a click; `enableAudio` is that click. */
   audioBlocked: boolean;
   enableAudio: () => void;
   participants?: number;
 };
+
+function endedCard(connectionLost: boolean, lossReason?: RoomLoss): { title: string; message: string; rejoin: boolean } {
+  if (!connectionLost) {
+    return {
+      title: "Your cast has ended",
+      message: "Thanks for casting. Start a new cast from the Admin Smart Item in your scene.",
+      rejoin: false,
+    };
+  }
+  if (lossReason === "removed") {
+    // What the server removed has no Rejoin: the server would refuse it.
+    return {
+      title: "You were removed from this Cast",
+      message: "The server closed your connection. To cast again, get a new stream link from the Admin Smart Item in your scene.",
+      rejoin: false,
+    };
+  }
+  if (lossReason === "ended") {
+    return {
+      title: "This Cast has ended",
+      message: "The Cast room closed. Rejoin checks your stream link and opens its lobby.",
+      rejoin: true,
+    };
+  }
+  if (lossReason === "duplicate") {
+    return {
+      title: "Connected in another tab",
+      message: "This Cast was opened in another tab or window. Rejoin checks your stream link and opens its lobby.",
+      rejoin: true,
+    };
+  }
+  return {
+    title: "Your cast was disconnected",
+    message: "The connection to the scene was lost. Rejoin checks your stream link and opens its lobby.",
+    rejoin: true,
+  };
+}
 
 type CastConsoleProps = {
   trackCtx: TrackContext;
@@ -156,7 +192,7 @@ function CastConsoleInner({
   useEffect(
     () =>
       isLive
-        ? bindConnectionLost?.((removed) => send({ type: "CONNECTION_LOST", removed }))
+        ? bindConnectionLost?.((reason) => send({ type: "CONNECTION_LOST", reason }))
         : undefined,
     [bindConnectionLost, send, isLive],
   );
@@ -217,7 +253,7 @@ function CastConsoleInner({
                   {
                     id: "perm",
                     title: "Camera & microphone blocked",
-                    message: "Allow access to your camera and microphone, then retry to continue.",
+                    message: DEVICES_BLOCKED,
                     action: { label: "Retry", onClick: () => send({ type: "RETRY_PERMISSIONS" }) },
                     onDismiss: () => send({ type: "BACK" }),
                   },
@@ -236,14 +272,14 @@ function CastConsoleInner({
           devices={state.context.devices}
           onJoin={() => send({ type: "JOIN", name })}
           toasts={
-            state.context.joinError
+            state.context.joinWords
               ? [
                   {
                     id: "join",
                     title: state.context.rejoining
                       ? "Your cast was disconnected"
                       : "Could not join the cast",
-                    message: state.context.joinError,
+                    message: state.context.joinWords ?? state.context.joinError,
                     action: { label: "Retry", onClick: () => send({ type: "JOIN", name }) },
                   },
                 ]
@@ -284,13 +320,13 @@ function CastConsoleInner({
           cameraOn={live ? live.cameraOn : simCamera}
           onToggleMic={live ? live.toggleMicrophone : () => setSimMic((on) => !on)}
           onToggleCamera={live ? live.toggleCamera : () => setSimCamera((on) => !on)}
-          devicesBusy={live?.devicesBusy}
           sharing={state.matches({ live: "sharing" })}
           shareBusy={state.matches({ live: "publishingShare" })}
           onToggleShare={() => send({ type: "TOGGLE_SCREENSHARE" })}
           onLeaveStream={() => send({ type: "LEAVE" })}
           tabMuted={tabMuted}
           onToggleTabMute={() => setTabMuted((muted) => !muted)}
+          showLive={!live?.reconnecting}
           toasts={[
             ...(live?.reconnecting
               ? [
@@ -364,31 +400,29 @@ function CastConsoleInner({
         />
       )}
 
-      {value === "ended" && (
+      {value === "ended" && (() => {
+        const card = endedCard(state.context.connectionLost, state.context.lossReason);
+        return (
+          <StCastStreamer
+            state="error"
+            streamName={placeName}
+            errorTitle={card.title}
+            errorMessage={card.message}
+            onRetry={card.rejoin ? () => send({ type: "RETRY" }) : undefined}
+            retryLabel={card.rejoin ? "Rejoin" : undefined}
+            toasts={[]}
+          />
+        );
+      })()}
+
+      {value === "unreachable" && (
         <StCastStreamer
           state="error"
           streamName={placeName}
-          errorTitle={
-            state.context.removed
-              ? "Your cast was closed"
-              : state.context.connectionLost
-                ? "Your cast was disconnected"
-                : "Your cast has ended"
-          }
-          errorMessage={
-            state.context.removed
-              ? "The cast was closed from the scene, or its stream link was replaced. Ask the scene's admin for the current link."
-              : state.context.connectionLost
-                ? "The connection to the scene was lost. Open the stream link again to rejoin."
-                : "Thanks for casting. Start a new cast from the Admin Smart Item in your scene."
-          }
-          // Opening the stream link again is a reload of this page; a replaced link would not load.
-          onRetry={
-            live && state.context.connectionLost && !state.context.removed
-              ? () => window.location.reload()
-              : undefined
-          }
-          retryLabel="Rejoin"
+          errorTitle="Could not open this stream link"
+          errorMessage={failureWords(state.context.invalidReason)}
+          onRetry={() => send({ type: "RETRY" })}
+          retryLabel="Retry"
           toasts={[]}
         />
       )}
@@ -396,7 +430,7 @@ function CastConsoleInner({
       {value === "invalid" && (
         <CastNotFoundScreen
           description={
-            (state.context.invalidReason ?? "Invalid streaming key") +
+            (state.context.invalidWords ?? "Invalid streaming key") +
             ". Stream links are generated on-demand by the Admin Smart Item in Decentraland scenes."
           }
         />
