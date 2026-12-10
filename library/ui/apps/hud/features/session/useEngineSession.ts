@@ -44,6 +44,7 @@ import { showTextureOptimization } from '../preview/textureOptimizationToast'
 import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
 import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { showHideUiToast, type UiHidden } from '../hideUi/hideUiToast'
+import { startBrowserKeyGuard } from '../browserKeys/browserKeyGuard'
 import { getBindingsSnapshot, isCancelKey, isEditableTarget, isSliderTarget, keyHintFor, setBindingsSnapshot, useBindingsSnapshot } from '../../lib/bindingLabels'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
@@ -151,6 +152,9 @@ import type {
 // press-a-key capture, or the HUD's own declared `text` focus. Engine fields live on the
 // canvas, so document.activeElement can't see them.
 type EngineFocusWindow = Window & { __engineTextFocus?: boolean }
+// The page leaves fullscreen on a Cancel that finds the cursor free and nothing the engine sees to
+// close (deploy/web/engine/boot.js __bevyExitFullscreen): this tells it the HUD closes something there.
+type HudCancelWindow = Window & { __hudTakesCancel?: () => boolean }
 
 // Unity's wording (CommunityCardController *_ERROR_MESSAGE); the raw HTTP error only goes to the log.
 // The screen the mock holds (`?mock=1&mockhold=…`): a property of the entry link, read once as the
@@ -203,10 +207,9 @@ function memberProfiles(members: CommunityMember[]): Parameters<typeof seedProfi
   return members.map((m) => ({ address: m.address, name: m.hasClaimedName === true || m.name.includes('#') ? m.name : `${m.name}#${m.address.slice(-4)}`, picture: m.picture, claimed: m.hasClaimedName }))
 }
 
-// The engine's clock starts at 10:00 and runs at 12× (crates/visuals/src/day_night.rs start_clock).
-// Fallbacks only: the engine reports the time of day while the menu is open.
+// The engine's clock starts at 10:00 (crates/visuals/src/day_night.rs start_clock).
+// A fallback only: the engine reports the time of day while the menu is open.
 const SKYBOX_START_HOURS = 10
-const SKYBOX_DAY_SPEED = 12
 
 const NEARBY_VOICE_RESTRICTION = 'Nearby voice disabled'
 
@@ -618,7 +621,8 @@ export interface ShopState {
   openItem?: (urn: string) => void
 }
 
-// Unity's minimap Night/Day footer: time of day, driven through the engine's `/time <hours> <speed>`.
+// Unity's minimap Night/Day footer: time of day, driven through the engine's `/time <hours> 0` and
+// `/time --day-cycle`.
 /** The minimap's Night/Day footer: the time of day, and the Auto switch and slider it opens. */
 export interface SkyboxState {
   /** The footer's switch and slider are shown. */
@@ -629,7 +633,8 @@ export interface SkyboxState {
   watch: () => () => void
   /** Hour of day shown on the slider, 0–24. */
   hours: number
-  /** The sky follows the engine's day cycle; the slider is locked while on. */
+  /** The sky follows the engine's day cycle; the slider is locked while on. Turning it on puts the
+   *  sky back at the time the cycle has reached, not at the hour the slider was left on. */
   progressing: boolean
   /** The scene the player stands in holds the time of day: the menu shows it and changes nothing. */
   sceneLocked: boolean
@@ -1973,8 +1978,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return id
   }
   const chatAccountRef = useRef<string | null>(null)
-  // The speed to restore when Time progression is turned back on (the last running speed seen).
-  const skyboxDaySpeed = useRef(SKYBOX_DAY_SPEED)
   // The player dragged the slider of a stopped clock: the menu keeps that hour over the reports.
   const skyboxDragged = useRef(false)
   // When this menu last sent a `/time`.
@@ -2488,7 +2491,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           const { hours, locked, speed, followsClock } = msg.state
           setSkyboxSceneLocked(locked)
           setSkyboxProgressingState(speed !== 0)
-          if (speed !== 0) skyboxDaySpeed.current = speed
           // The footer shows the time the sky shows, except an hour the player dragged a stopped
           // clock to: the sky is still on its way there.
           const playersClock = followsClock && speed === 0 && !locked
@@ -3843,10 +3845,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const runDebugCommand = useCallback((line: string) =>
     driverRef.current?.command?.(line) ?? Promise.reject(new Error('Engine console unavailable')), [])
 
-  const setClock = useCallback((hours: number, speed: number) => {
+  // Stop the clock at an hour, or with none hand the sky back to the day cycle, which ran on meanwhile.
+  const setClock = useCallback((stopAt: number | null) => {
     skyboxSentAt.current = Date.now()
     driverRef.current
-      ?.command?.(`/time ${hours.toFixed(2)} ${speed}`)
+      ?.command?.(stopAt == null ? '/time --day-cycle' : `/time ${stopAt.toFixed(2)} 0`)
       .catch((e: unknown) => console.warn('[hud] /time failed:', e))
   }, [])
   const toggleSkybox = useCallback(() => setSkyboxOpen((o) => !o), [])
@@ -3862,7 +3865,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       setSkyboxHoursState(hours)
       if (skyboxProgressing) return
       skyboxDragged.current = true
-      setClock(hours, 0)
+      setClock(hours)
     },
     [skyboxProgressing, setClock]
   )
@@ -3870,7 +3873,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     (on: boolean) => {
       setSkyboxProgressingState(on)
       // Off freezes the clock at the hour shown, which follows the engine while the footer shows it.
-      setClock(skyboxHours, on ? skyboxDaySpeed.current : 0)
+      // On drops that hour: the engine skips the sky to the day cycle's time, and its reports move
+      // the footer there.
+      if (on) skyboxDragged.current = false
+      setClock(on ? null : skyboxHours)
     },
     [skyboxHours, setClock]
   )
@@ -5662,6 +5668,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => {
     if (inShell) postToShell({ type: 'bevy-shell:session', live: sessionLive })
   }, [sessionLive])
+  // It asks too while a bound Ctrl, or Cmd on macOS, is held, when Ctrl+W (Cmd+W) would close the tab:
+  // the shell hears the bound keys and the hold from here, and locks the bound keys in fullscreen
+  // (browserKeyGuard.tsx).
+  useEffect(() => (inShell ? startBrowserKeyGuard() : undefined), [])
+  // The debug panel holds no input, so the engine cannot see it: while it is open, a Cancel in
+  // fullscreen closes it (the Cancel dispatch below) rather than leaving fullscreen.
+  useEffect(() => {
+    const page = window as HudCancelWindow
+    page.__hudTakesCancel = isDebugPanelOpen
+    return () => {
+      delete page.__hudTakesCancel
+    }
+  }, [])
 
   // The screens a phase shows (the loading screen's own are the engine's: LOADING_START / END /
   // TIMEOUT come from `crates/analytics/src/loading.rs`).
