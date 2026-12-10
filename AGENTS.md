@@ -68,6 +68,12 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - For changes affecting Explorer scene isolation, including web scene Fetch forwarding and shared
   V8/Deno build, packaging or CI inputs, apply the
   [scene sandbox review checks](rendering/bevy-explorer/docs/guidelines/security.md#reviewing-the-scene-sandbox).
+- For a change to a worker service (a `catalyst` subcommand outside `serve` fed by a PostgreSQL job
+  table: its feed, claims, retries, external process, image or workflows, and the `serve` paths that
+  queue its work or answer for its output), except a mechanical edit (rename, formatting, lint fix)
+  that changes no behaviour, dependency or image content, apply the
+  [worker service review](services/catalyst/docs/worker-services.md#worker-service-review); build one
+  as [worker-service-implementer](services/catalyst/.claude/agents/worker-service-implementer.md).
 - Never reset an existing database to fit a changed schema.
 - Never edit or delete a step under `schemas/migrations/` that the pull request's base already has (in CI), or the merge base with `origin/main` (locally); add a new one. `tooling/migration-immutable-check.py` fails on a step that is edited or gone.
 
@@ -144,7 +150,10 @@ Code that serves none of these deliverables is removed, not kept for reference:
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code
   follows `docs/web-app-standards.md` and `docs/ui-standards.md`.
 - Credits are the main payment option, and a card shows only its Credits price; logged-in web3 wallets can also
-  pay in MANA, offered on the item page and at checkout.
+  pay in MANA, offered on the item page and at checkout, and so can a web2 (managed) account while it holds MANA on
+  Polygon, where its in-app signer signs the relayed payment with no gas (`Session::pays_mana_on` in
+  `services/catalyst/shop/src/policy.rs`'s rule, `offersMana` in `library/shop/model/settlement.ts` for what a buyer is
+  shown, the same in the web Shop and the in-world Shop). Credits and MANA together stay a web3 wallet's.
 - LAND and every secondary sale are MANA-only.
 - Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient.
 
