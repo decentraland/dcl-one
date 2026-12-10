@@ -11,7 +11,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--dcl-space-12);
   margin-bottom: 10px;
 }
 .shop-rail__title {
@@ -20,7 +20,7 @@
   font-weight: var(--ui-title-weight, 600);
   line-height: 1.5;
   letter-spacing: var(--ui-title-tracking, 0);
-  color: #fcfcfc;
+  color: var(--dcl-text-primary);
   min-width: 0;
 }
 .shop-rail__viewport {
@@ -31,7 +31,7 @@
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: calc((100% - 16px) / 2);
-  gap: 16px;
+  gap: var(--dcl-space-16);
   overflow-x: auto;
   scroll-snap-type: x mandatory;
   overflow-y: hidden;
@@ -70,7 +70,7 @@
 @media (max-width: 720px) {
   .shop-rail__track {
     grid-auto-columns: calc((100% - 12px) / 2);
-    gap: 12px;
+    gap: var(--dcl-space-12);
   }
 }
 /* The design system's nav-arrow (NavArrow, desktop): shop-carousel/desktop puts it 20px outside the cards (64px sides,
