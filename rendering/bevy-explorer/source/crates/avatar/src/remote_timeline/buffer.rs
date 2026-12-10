@@ -8,9 +8,7 @@ pub(crate) const CAPACITY: usize = 32;
 /// state carries the server time of the delta before it); the later replaces the earlier.
 const DUPLICATE_SECS: f64 = 0.0005;
 /// Below this speed a sample is at rest, m/s.
-const REST_SPEED: f32 = 0.05;
-/// Without a velocity, a sample that moved less than this from the previous one is at rest, m.
-const REST_MOVE: f32 = 0.001;
+pub(crate) const REST_SPEED: f32 = 0.05;
 /// Bounds of the acceleration a start from rest is given, seconds.
 const START_MIN_SECS: f64 = 1.0 / 60.0;
 const START_MAX_SECS: f64 = 0.1;
@@ -18,10 +16,12 @@ const START_MAX_SECS: f64 = 0.1;
 /// its end. Above any locomotion between two deltas.
 pub(crate) const SNAP_DISTANCE: f32 = 30.0;
 /// A pair faster than this is a discontinuity, m/s: above any locomotion, and above the 50 m/s
-/// speed limit Pulse enforces.
+/// speed limit Pulse enforces. Only over [`SNAP_SPEED_MIN_DISTANCE`]: two samples a millisecond
+/// apart are fast by a grid step alone.
 pub(crate) const SNAP_SPEED: f32 = 60.0;
+const SNAP_SPEED_MIN_DISTANCE: f32 = 1.0;
 /// Samples kept before the newest one the playhead has passed: the start of the segment it
-/// plays has a neighbour behind it for its tangent, and that neighbour another for its rest test.
+/// plays has a neighbour behind it for its tangent, and one more for a playhead that steps back.
 const KEPT_BEHIND: usize = 2;
 
 /// A point of an avatar's path: a received sample with its position resolved, or a start from
@@ -140,11 +140,15 @@ impl SampleBuffer {
         let index = self
             .entries
             .partition_point(|e| e.sample.server_secs <= sample.server_secs - DUPLICATE_SECS);
-        let outcome = if self
+        let outcome = if let Some(kept) = self
             .entries
             .get(index)
-            .is_some_and(|e| e.sample.server_secs < sample.server_secs + DUPLICATE_SECS)
+            .filter(|e| e.sample.server_secs < sample.server_secs + DUPLICATE_SECS)
         {
+            // The same state on the grid says nothing an exact one does not.
+            if kept.sample.kind.exact_position() && !sample.kind.exact_position() {
+                return Inserted::Duplicate;
+            }
             self.entries[index] = entry;
             Inserted::Duplicate
         } else if index == 0 && self.entries.len() >= CAPACITY {
@@ -205,12 +209,15 @@ impl SampleBuffer {
         predicted.clamp(observed - half_step, observed + half_step)
     }
 
-    fn at_rest(&self, k: usize) -> bool {
-        let entry = &self.entries[k];
-        match entry.sample.pose.velocity {
-            Some(velocity) => velocity.length() < REST_SPEED,
-            None => k > 0 && (entry.resolved - self.entries[k - 1].resolved).length() < REST_MOVE,
-        }
+    /// Whether entry `k`, followed by a pause longer than the tier's interval, is at rest. Without
+    /// a velocity the pause itself says so: a moving sender keeps sending, and a standing one sends
+    /// its stop once and then nothing.
+    fn rests_before_pause(&self, k: usize) -> bool {
+        self.entries[k]
+            .sample
+            .pose
+            .velocity
+            .is_none_or(|velocity| velocity.length() < REST_SPEED)
     }
 
     fn rebuild(&mut self) {
@@ -235,9 +242,10 @@ impl SampleBuffer {
                 point.yaw = previous.yaw + wrap_angle(sample.pose.yaw - previous.yaw);
                 point.snap = sample.kind == SampleKind::Teleport
                     || jump.length() > SNAP_DISTANCE
-                    || jump.length() > SNAP_SPEED * gap as f32;
+                    || (jump.length() > SNAP_SPEED * gap as f32
+                        && jump.length() > SNAP_SPEED_MIN_DISTANCE);
                 point.continuous = gap <= interval_cap;
-                if !point.snap && !point.continuous && self.at_rest(k - 1) {
+                if !point.snap && !point.continuous && self.rests_before_pause(k - 1) {
                     self.points.push(Point {
                         s: sample.server_secs - start_secs(jump, sample.pose.velocity),
                         velocity: Some(Vec3::ZERO),
@@ -327,6 +335,24 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_quantized_duplicate_does_not_replace_an_exact_state() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        let exact = Vec3::new(1.234, 0.0, 5.678);
+        buffer.insert(sample(0.2, SampleKind::Full, moving(exact, Vec3::X, true)));
+        let on_grid = Pose {
+            half_step: HALF_STEP,
+            ..moving(quantize(exact), Vec3::X, true)
+        };
+        let revision = buffer.revision();
+        assert_eq!(
+            buffer.insert(sample(0.2002, SampleKind::Delta, on_grid)),
+            Inserted::Duplicate
+        );
+        assert_eq!(buffer.points()[0].position, exact);
+        assert_eq!(buffer.revision(), revision);
+    }
+
+    #[test]
     fn drops_the_oldest_past_capacity_and_refuses_what_it_dropped() {
         let mut buffer = SampleBuffer::new(Tier::Near);
         for k in 0..CAPACITY + 3 {
@@ -366,30 +392,49 @@ pub(super) mod tests {
         assert_eq!(buffer.insert(at(0.2)), Inserted::Stale);
     }
 
+    /// `velocity` on the Pulse velocity grid: per axis a sign and `50·(n/127)²` m/s.
+    fn quantize_velocity(velocity: Vec3) -> Vec3 {
+        velocity.map(|v| {
+            let n = (127.0 * (v.abs() / 50.0).sqrt()).round();
+            v.signum() * 50.0 * (n / 127.0).powi(2)
+        })
+    }
+
     #[test]
     fn the_box_rides_the_velocities_instead_of_the_grid() {
         let velocity = Vec3::new(1.37, 0.0, -0.83);
         let truth = |s: f64| Vec3::new(0.4, 0.0, 2.0) + velocity * s as f32;
-        let mut boxed = SampleBuffer::new(Tier::Near);
-        let mut worst_boxed = 0.0f32;
-        let mut worst_grid = 0.0f32;
-        for k in 0..30 {
-            let s = 0.1 * k as f64;
-            let (kind, position) = if k == 0 {
-                (SampleKind::Full, truth(s))
-            } else {
-                (SampleKind::Delta, quantize(truth(s)))
-            };
-            let pose = Pose {
-                half_step: HALF_STEP,
-                ..moving(position, velocity, true)
-            };
-            boxed.insert(sample(s, kind, pose));
-            worst_boxed = worst_boxed.max((boxed.points()[k].position - truth(s)).length());
-            worst_grid = worst_grid.max((position - truth(s)).length());
+        // The velocities as sent, exact and on their grid: 3 and 36 mm/s off on x and z.
+        let sent = quantize_velocity(velocity);
+        assert!((sent - velocity).abs().max_element() > 0.03);
+        // Exact velocities keep the truth; off ones drift the prediction until it meets a face
+        // of the box, which holds it within a step of the truth on each axis.
+        let within_step = 2.0 * HALF_STEP + 1e-4;
+        for (sent, tolerance) in [(velocity, Vec3::splat(1e-4)), (sent, within_step)] {
+            let mut boxed = SampleBuffer::new(Tier::Near);
+            let mut worst_boxed = Vec3::ZERO;
+            let mut worst_grid = 0.0f32;
+            for k in 0..30 {
+                let s = 0.1 * k as f64;
+                let (kind, position) = if k == 0 {
+                    (SampleKind::Full, truth(s))
+                } else {
+                    (SampleKind::Delta, quantize(truth(s)))
+                };
+                let pose = Pose {
+                    half_step: HALF_STEP,
+                    ..moving(position, sent, true)
+                };
+                boxed.insert(sample(s, kind, pose));
+                worst_boxed = worst_boxed.max((boxed.points()[k].position - truth(s)).abs());
+                worst_grid = worst_grid.max((position - truth(s)).length());
+            }
+            assert!(
+                worst_boxed.cmplt(tolerance).all(),
+                "{sent}: boxed {worst_boxed}"
+            );
+            assert!(worst_grid > 0.02, "the grid alone is off by {worst_grid}");
         }
-        assert!(worst_boxed < 1e-4, "boxed {worst_boxed}");
-        assert!(worst_grid > 0.02, "the grid alone is off by {worst_grid}");
     }
 
     #[test]
@@ -445,20 +490,21 @@ pub(super) mod tests {
         assert!((5.0 - rest.s - 0.05).abs() < 1e-6, "{}", rest.s);
         assert!(points[2].continuous);
 
-        // Without a velocity: 100 ms.
+        // Without a velocity: a run, the one sample that stops it, seconds of silence, 100 ms.
         let mut far = SampleBuffer::new(Tier::Far);
-        far.insert(sample(0.0, SampleKind::Delta, Pose::default()));
-        far.insert(sample(0.2, SampleKind::Delta, Pose::default()));
-        far.insert(sample(
-            5.0,
-            SampleKind::Delta,
-            Pose {
-                position: step,
-                ..Pose::default()
-            },
-        ));
-        let rest = far.points()[2];
+        let at_x = |x: f32| Pose {
+            position: Vec3::new(x, 0.0, 0.0),
+            ..Pose::default()
+        };
+        far.insert(sample(0.0, SampleKind::Delta, at_x(0.0)));
+        far.insert(sample(0.2, SampleKind::Delta, at_x(0.8)));
+        far.insert(sample(0.4, SampleKind::Delta, at_x(1.2)));
+        far.insert(sample(5.0, SampleKind::Delta, at_x(1.3)));
+        let points = far.points();
+        assert_eq!(points.len(), 5);
+        let rest = points[3];
         assert!(rest.synthetic);
+        assert_eq!(rest.position, Vec3::new(1.2, 0.0, 0.0));
         assert!((5.0 - rest.s - START_MAX_SECS).abs() < 1e-9);
     }
 
@@ -487,8 +533,10 @@ pub(super) mod tests {
         buffer.insert(sample(3.1, SampleKind::Delta, at_x(67.0)));
         // A teleport of a metre.
         buffer.insert(sample(3.2, SampleKind::Teleport, at_x(68.0)));
+        // 9 cm in a millisecond: 90 m/s, but a grid step, not a jump.
+        buffer.insert(sample(3.201, SampleKind::Delta, at_x(68.09)));
         let snaps: Vec<bool> = buffer.points().iter().map(|p| p.snap).collect();
-        assert_eq!(snaps, [false, false, true, true, true]);
+        assert_eq!(snaps, [false, false, true, true, true, false]);
     }
 
     #[test]
