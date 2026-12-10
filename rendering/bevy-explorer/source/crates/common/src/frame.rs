@@ -104,7 +104,7 @@ fn linear_float_pixels(frame: &Image) -> Result<DynamicImage, String> {
         .iter()
         .enumerate()
         .map(|(index, half)| {
-            let value = half_to_f32(u16::from_le_bytes(*half));
+            let value = half::f16::from_le_bytes(*half).to_f32();
             // a pixel's fourth value is its alpha, which is not light
             let encoded = if index % 4 == 3 {
                 value
@@ -118,19 +118,6 @@ fn linear_float_pixels(frame: &Image) -> Result<DynamicImage, String> {
     image::RgbaImage::from_raw(frame.width(), frame.height(), bytes)
         .map(DynamicImage::ImageRgba8)
         .ok_or_else(|| "the frame cannot be read: its size does not match its pixels".to_owned())
-}
-
-/// The value of an IEEE 754 half-precision float.
-fn half_to_f32(bits: u16) -> f32 {
-    let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
-    let mantissa = f32::from(bits & 0x03ff);
-    let magnitude = match (bits >> 10) & 0x1f {
-        0 => mantissa * 2f32.powi(-24),
-        0x1f if mantissa == 0.0 => f32::INFINITY,
-        0x1f => f32::NAN,
-        exponent => (1.0 + mantissa / 1024.0) * 2f32.powi(i32::from(exponent) - 15),
-    };
-    sign * magnitude
 }
 
 pub fn encode(image: &DynamicImage, encoding: Encoding) -> Result<Vec<u8>, String> {
@@ -165,22 +152,6 @@ mod tests {
 
     fn size(image: &DynamicImage) -> (u32, u32) {
         (image.width(), image.height())
-    }
-
-    #[test]
-    fn a_half_float_is_read_as_its_value() {
-        for (bits, value) in [
-            (0x0000, 0.0),
-            (0x3c00, 1.0),
-            (0x3800, 0.5),
-            (0xc000, -2.0),
-            (0x4100, 2.5),
-            (0x0001, 2f32.powi(-24)),
-            (0x7c00, f32::INFINITY),
-        ] {
-            assert_eq!(half_to_f32(bits), value, "{bits:#06x}");
-        }
-        assert!(half_to_f32(0x7e00).is_nan());
     }
 
     /// A texture camera with no tonemapping curve draws to a 16-bit float texture.
