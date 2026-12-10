@@ -53,7 +53,7 @@
   "results": {
     "production": {
       "renderer": "wearable-preview.decentraland.org with unity=true (bodyShape: the page's, else the profile's, else male)",
-      "body": "male (evidence/task8/4.2-body-shape)"
+      "body": "male"
     },
     "before": {
       "renderer": "dcl.dev/avatar-preview and this page at bd38288e62",

@@ -776,10 +776,11 @@ fn apply_commands(
         Res<Assets<Mesh>>,
         Res<Assets<SceneMaterial>>,
     ),
-    (items, mut gate, mut face): (
+    (items, mut gate, mut face, failures): (
         Query<Entity, With<PreviewItem>>,
         ResMut<LoadGate>,
         ResMut<HideFace>,
+        Query<&avatar::AvatarLoadFailures, With<PreviewAvatar>>,
     ),
     (flags, mut images, views, mut effect, (mut spring_bones, mut pose_requests)): (
         Res<crate::StageFlags>,
@@ -1095,18 +1096,27 @@ fn apply_commands(
                     // wearing it builds again with them, also when its model failed before (the
                     // avatar code leaves a failed urn out until told otherwise)
                     for (entity, selection, _) in avatars.iter() {
-                        if selection
+                        let worn = selection
                             .shape
                             .0
                             .wearables
                             .iter()
-                            .any(|worn| worn.eq_ignore_ascii_case(&urn))
-                        {
-                            gate.rebuild_expected = true;
-                            commands
-                                .entity(entity)
-                                .remove::<avatar::AvatarLoadFailures>()
-                                .insert(avatar::RetryRenderAvatar);
+                            .any(|worn| worn.eq_ignore_ascii_case(&urn));
+                        let failed = failures.get(entity).ok().map(|f| f.sorted());
+                        match after_registration(worn, failed.as_ref(), &urn) {
+                            Some(Registered::Rebuild) => {
+                                gate.rebuild_expected = true;
+                                commands
+                                    .entity(entity)
+                                    .remove::<avatar::AvatarLoadFailures>()
+                                    .insert(avatar::RetryRenderAvatar);
+                            }
+                            Some(Registered::Forget) => {
+                                commands
+                                    .entity(entity)
+                                    .remove::<avatar::AvatarLoadFailures>();
+                            }
+                            None => {}
                         }
                     }
                 }
@@ -1637,14 +1647,14 @@ fn fit_to_bounds(
         // measure the finished outfit once it plays what the host asked for; the page shows the
         // canvas only on `load`, so the wait is behind the loading spinner (a lost report or an
         // emote that never starts gives up after 10 s)
-        // an update that leaves the outfit as it was brings no new build, so no report: once the
-        // previewed emote has failed, the avatar shown is framed unless a build is under way
-        let emote_failed = gate.emote_failed.is_some();
-        let settled = (state.loaded.is_some_and(|at| now - at > 0.3)
-            || (emote_failed && !built.building))
-            && (!state.emote_wanted || state.emote_started || emote_failed)
-            // a failed emote leaves the avatar waiting on its clip, with none playing
-            && (control.duration > 0.0 || emote_failed);
+        let settled = fit_settled(
+            &state,
+            &built,
+            &gate,
+            &selection.shape.0,
+            control.duration,
+            now,
+        );
         if !settled && now - state.changed_at < 10.0 {
             return;
         }
@@ -2091,11 +2101,22 @@ fn send_load(mut gate: ResMut<LoadGate>) {
         return;
     }
     gate.armed = false;
-    if let Some(message) = failure_message(&mut gate) {
-        emit(&Event::Error { message });
-    } else if !gate.avatar_failed {
-        emit(&Event::Load);
+    if let Some(event) = load_answer(&mut gate) {
+        emit(&event);
     }
+}
+
+/// The answer to a framed outfit: `error` when the previewed item's model failed, else `load`;
+/// none when no body could be built, whose `error` `report_load` has sent already.
+fn load_answer(gate: &mut LoadGate) -> Option<Event> {
+    let failure = failure_message(gate);
+    if gate.avatar_failed {
+        return None;
+    }
+    Some(match failure {
+        Some(message) => Event::Error { message },
+        None => Event::Load,
+    })
 }
 
 /// The `error` that replaces `load`: the previewed item's model failed, a wearable's or its
@@ -2127,6 +2148,31 @@ fn first_failed(requested: &[String], failed: &[Vec<String>; 3]) -> Option<Strin
         .iter()
         .find(|urn| model_failed(failed, urn))
         .cloned()
+}
+
+/// What a wearable registered with new files does to an avatar.
+#[derive(Debug, PartialEq, Eq)]
+enum Registered {
+    /// it wears the item: it builds again with the new files
+    Rebuild,
+    /// it does not wear the item but its earlier files failed: the failure is forgotten, so the
+    /// outfit that wears it next tries the new files
+    Forget,
+}
+
+/// `worn`: the avatar wears `urn`; `failed`: its failures (`AvatarLoadFailures::sorted`).
+fn after_registration(
+    worn: bool,
+    failed: Option<&[Vec<String>; 3]>,
+    urn: &str,
+) -> Option<Registered> {
+    if worn {
+        Some(Registered::Rebuild)
+    } else if failed.is_some_and(|failed| model_failed(failed, urn)) {
+        Some(Registered::Forget)
+    } else {
+        None
+    }
 }
 
 /// Whether `urn` is among an avatar's failed files (`AvatarLoadFailures::sorted`: bodies, models
@@ -2165,7 +2211,7 @@ fn watch_emote(
     let body = shape.0.body_shape.clone().unwrap_or_default();
     let failed = match emotes.get_representation(&emote_urn, &body) {
         Ok(emote) => emote.load_failed(&asset_server),
-        Err(collectibles::CollectibleError::Failed) => true,
+        Err(collectibles::CollectibleError::Failed { .. }) => true,
         Err(_) => false,
     };
     if failed {
@@ -2271,6 +2317,25 @@ struct AvatarBuilt {
     building: bool,
     /// the retry a registration of a worn item asks for has been seen on the avatar
     retry_seen: bool,
+}
+
+/// Whether the avatar can be measured for its framing: its outfit loaded a moment ago and plays
+/// the emote the host asked for. An update that leaves the outfit as it was brings no new build,
+/// so no report: once the emote has failed (it never starts, and the avatar waits on its clip
+/// with none playing) the avatar is measured as soon as it shows this outfit.
+fn fit_settled(
+    state: &FitState,
+    built: &AvatarBuilt,
+    gate: &LoadGate,
+    shape: &PbAvatarShape,
+    duration: f32,
+    now: f32,
+) -> bool {
+    let emote_failed = gate.emote_failed.is_some();
+    (state.loaded.is_some_and(|at| now - at > 0.3)
+        || (emote_failed && outfit_already_built(built, gate, shape)))
+        && (!state.emote_wanted || state.emote_started || emote_failed)
+        && (duration > 0.0 || emote_failed)
 }
 
 /// Whether `shape` is what the avatar already shows: its last build reported, none is under way
@@ -2858,6 +2923,89 @@ mod tests {
             failure_message(&mut gate).as_deref(),
             Some("the requested item's model could not be loaded: urn:hat")
         );
+    }
+
+    #[test]
+    fn a_failed_emote_frames_the_avatar_only_once_it_shows_the_new_outfit() {
+        let old = PbAvatarShape {
+            id: "preview".to_owned(),
+            ..Default::default()
+        };
+        let new = PbAvatarShape {
+            wearables: vec!["urn:decentraland:off-chain:base-avatars:test_hat".to_owned()],
+            ..old.clone()
+        };
+        let gate = LoadGate {
+            emote_failed: Some("urn:example".to_owned()),
+            ..default()
+        };
+        let mut built = AvatarBuilt {
+            shape: Some(old.clone()),
+            ..default()
+        };
+        let mut state = FitState {
+            emote_wanted: true,
+            ..default()
+        };
+        // the new outfit's wearables are still being fetched: no report, no build yet
+        assert!(!fit_settled(&state, &built, &gate, &new, 0.0, 5.0));
+        // nothing built at all yet (the first outfit)
+        assert!(!fit_settled(
+            &state,
+            &AvatarBuilt::default(),
+            &gate,
+            &new,
+            0.0,
+            5.0
+        ));
+        // the outfit as the avatar already shows it
+        assert!(fit_settled(&state, &built, &gate, &old, 0.0, 5.0));
+        // the new outfit's build reported
+        built.shape = Some(new.clone());
+        state.loaded = Some(4.0);
+        assert!(fit_settled(&state, &built, &gate, &new, 0.0, 5.0));
+    }
+
+    #[test]
+    fn a_failed_body_is_answered_once_also_when_the_item_failed() {
+        let mut gate = LoadGate {
+            avatar_failed: true,
+            item_failed: Some("urn:hat".to_owned()),
+            ..default()
+        };
+        // `report_load` already sent the body's `error`
+        assert!(load_answer(&mut gate).is_none());
+        assert_eq!(gate.item_failed, None);
+        let mut gate = LoadGate {
+            item_failed: Some("urn:hat".to_owned()),
+            ..default()
+        };
+        assert!(matches!(load_answer(&mut gate), Some(Event::Error { .. })));
+        assert!(matches!(
+            load_answer(&mut LoadGate::default()),
+            Some(Event::Load)
+        ));
+    }
+
+    #[test]
+    fn a_registration_forgets_the_failure_of_an_item_not_worn() {
+        let urn = "urn:decentraland:off-chain:base-avatars:test_hat";
+        let failed = [vec![], vec![urn.to_owned()], vec![]];
+        let none: [Vec<String>; 3] = [vec![], vec![], vec![]];
+        assert_eq!(
+            after_registration(true, Some(&failed), urn),
+            Some(Registered::Rebuild)
+        );
+        assert_eq!(
+            after_registration(true, None, urn),
+            Some(Registered::Rebuild)
+        );
+        assert_eq!(
+            after_registration(false, Some(&failed), urn),
+            Some(Registered::Forget)
+        );
+        assert_eq!(after_registration(false, Some(&none), urn), None);
+        assert_eq!(after_registration(false, None, urn), None);
     }
 
     #[test]
